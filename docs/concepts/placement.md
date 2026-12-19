@@ -42,16 +42,16 @@ Prefill seats and the role controller's projection of waiting prompts apply the 
 
 Profiling times each prefill with one active request and an idle decode engine. Under live traffic, a prefill call can take longer. On SGLang, the prefill call also waits for the decode engine to accept the KV cache.
 
-For each counted call, the router compares the served time with the engine's profiled time for that prompt. A prefill call counts only when all of these conditions hold:
+For each eligible call, the router compares the observed duration with the engine's profiled duration for that prompt. A prefill call is eligible only when all of these conditions hold:
 
 - It belongs to the request's first attempt.
 - It runs on a prefill engine (lent prefill on decode engines does not count).
 - No other prefill call or decode leg runs on that engine while it runs.
 - Its decode leg does not wait for a sequence seat.
 
-Because queued calls and seat-waiting calls do not count, the router's own queues cannot raise the correction.
+Because the router excludes queued and seat-waiting calls, its own queues cannot raise the correction.
 
-For each engine, the router keeps a smoothed ratio of served time to profiled time and multiplies these prices by it:
+For each engine, the router keeps a smoothed ratio of observed to predicted time and multiplies these estimates by it:
 
 - The prefill price, including resident prompts ahead of the request.
 - The prompt's own prefill time in a `prompt` refusal. See [Admission](admission.md#ttft-check).
@@ -61,9 +61,9 @@ For each engine, the router keeps a smoothed ratio of served time to profiled ti
 
 For prefill work, the role controller uses the median correction across prefill engines.
 
-At the end of each `controller.monitor_interval_s` interval, the router checks the counted calls since the last update. If an engine collected fewer than `controller.reactive.prefill_correction_min_samples` calls, those calls remain for the next interval. Otherwise, the router divides total served time by total profiled time, so long prompts carry the most weight. It clamps that ratio between `controller.reactive.prefill_correction_min` (default `1.0`) and `controller.reactive.prefill_correction_max` (default `2.0`). Each update moves the smoothed ratio toward the clamped value by the fraction in `controller.reactive.prefill_correction_alpha`.
+At the end of each `controller.monitor_interval_s` interval, the router checks the eligible calls since the last update. If an engine collected fewer than `controller.reactive.prefill_correction_min_samples` calls, those calls carry into the next interval. Otherwise, the router divides total observed time by total profiled time, so long prompts carry the most weight. It clamps that ratio between `controller.reactive.prefill_correction_min` (default `1.0`) and `controller.reactive.prefill_correction_max` (default `2.0`). Each update moves the smoothed ratio toward the clamped value by the fraction in `controller.reactive.prefill_correction_alpha`.
 
-The `1.0` floor stops the router from pricing prefill below the profile, such as after an untracked prefix hit. The `2.0` cap limits how far slow calls can raise prices. The router writes each priced engine's correction to `admission_price.prefill_correction`. See [Request journal](../reference/files/journal.md#admission-price).
+The `1.0` floor stops the router from estimating prefill below the profile, such as after an untracked prefix hit. The `2.0` cap limits how far slow calls can raise estimates. The router writes each engine's correction to `admission_price.prefill_correction`. See [Request journal](../reference/files/journal.md#admission-price).
 
 ### Projected first token
 
@@ -161,5 +161,5 @@ Decode legs starting on a lending engine add the remaining resident lent prefill
 
 ## What the operator observes
 
-- Each request's journal row includes `prefill_iid`, `decode_iid`, and `admission_price`. For a cached prefix, `cache_placement` holds the chosen engine, its cached tokens, and the corrected predicted and cold prefill times. It also names the engine the scheduler would choose without the cache. See [Request journal](../reference/files/journal.md).
+- Each request's journal row includes `prefill_iid`, `decode_iid`, and `admission_price`. For a cached prefix, `cache_placement` records the chosen engine, its cached tokens, and the corrected predicted and cold prefill times. It also records the engine the scheduler would choose without the cache. See [Request journal](../reference/files/journal.md).
 - `resident`, `load`, `seats` and `unserved` in `GET /narwhal/state` report the requests on each engine, the load of each role, the seat limits and the placements that met no budget. See [State route](../reference/http-api/state.md).

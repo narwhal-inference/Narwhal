@@ -664,7 +664,7 @@ def no_hca(machine: Machine) -> str:
 def nvlink_mesh(
     machines: Sequence[Machine], engines: Sequence[Engine], env: Mapping[str, str] | None = None
 ) -> bool:
-    """Whether the engines share one machine with NVLink connecting each engine's GPUs."""
+    """Whether all engines run on one host with NVLink between every pair of GPUs."""
     used = {engine.machine for engine in engines}
     if len(used) != 1:
         return False
@@ -741,7 +741,7 @@ def product(record: Mapping[str, Any]) -> dict[str, Any]:
 
 @dataclass
 class Derived:
-    """Values derived by discovery for each engine, with their sources, GPU product and NVLink."""
+    """Per-engine values derived during discovery, with sources, GPU model, and NVLink status."""
 
     values: dict[str, str] = field(default_factory=dict)
     sources: dict[str, str] = field(default_factory=dict)

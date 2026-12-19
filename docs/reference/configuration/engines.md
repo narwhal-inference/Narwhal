@@ -73,7 +73,7 @@ What discover reads to place the engines on nodes and GPUs, and the interface, p
 | `engines.ports.engine` | | 1 to 65535 | The engine's HTTP port. |
 | `engines.ports.attestation` | | 1 to 65535 | The attestation sidecar's HTTP port. |
 | `engines.ports.sideChannel` | | 1 to 65535 | The port the engine's KV connector listens on for its peers' handshakes. |
-| `engines.ports.nccl` | | 1 to 65535 | The port the engine's processes meet on to set up NCCL, for an engine backend that takes one. |
+| `engines.ports.nccl` | | 1 to 65535 | Port used by the engine's processes for NCCL setup, for backends that support it. |
 | `engines.ports.ucxTcpPortRange` | | `LOW-HIGH` port range | LOW-HIGH, the ports UCX TCP listeners take. |
 | `engines.nodes` | | List of 2 to 64 | The engines, one entry each, in place of the engines discover derives from the hosts or nodes. Without it, every host in `ssh.hosts`, or on Kubernetes the nodes `nodeCount` and `nodeSelector` choose, runs the fewest engines each that give the fleet two, and on Kubernetes keep two through the loss of any one node where their GPUs allow, each engine with an equal share of the GPUs. With `gpusPerEngine` on Kubernetes, each node runs as many engines as its GPUs allow. |
 | `engines.nodes[].node` | | DNS subdomain name, at most 253 characters | On SSH hosts, the name of the engine's host in `spec.ssh.hosts`; on Kubernetes, the node its pod runs on. Required. |
@@ -85,7 +85,7 @@ What discover reads to place the engines on nodes and GPUs, and the interface, p
 | `engines.nodes[].ports.engine` | | 1 to 65535 | The engine's HTTP port. |
 | `engines.nodes[].ports.attestation` | | 1 to 65535 | The attestation sidecar's HTTP port. |
 | `engines.nodes[].ports.sideChannel` | | 1 to 65535 | The port the engine's KV connector listens on for its peers' handshakes. |
-| `engines.nodes[].ports.nccl` | | 1 to 65535 | The port the engine's processes meet on to set up NCCL, for an engine backend that takes one. |
+| `engines.nodes[].ports.nccl` | | 1 to 65535 | Port used by the engine's processes for NCCL setup, for backends that support it. |
 | `engines.nodes[].ports.ucxTcpPortRange` | | `LOW-HIGH` port range | LOW-HIGH, the ports UCX TCP listeners take. |
 | `engines.gpusPerEngine` | | 1 to 64 | Number of GPUs each engine uses, which sets each engine pod's GPU request on Kubernetes. Without it, each engine takes an equal share of its host's or node's GPUs. On Kubernetes without nodes, it must divide each node's GPUs, and each node runs as many engines as its GPUs allow. On SSH hosts it needs nodes, and each host needs that many GPUs for each engine nodes places there. |
 | `engines.nodeCount` | | 1 to 64 | How many nodes the engines run on: the first, by name, of the Ready, schedulable nodes that offer the GPU resource and match `nodeSelector`. Every such node by default. Kubernetes only. |

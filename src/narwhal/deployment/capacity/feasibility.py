@@ -27,19 +27,18 @@ TRANSFER: dict[str, tuple[float, float]] = {
     "ucx_rdma": (0.05, 10e9),
 }
 ONE_HOST_TCP = (0.05, 3e9)
-# One SSH host with NVLink between the GPUs of every engine. The values come from the
-# first-token calibrations of 29 one-host 8x B200 fleets, from 2026-12-16 to 2026-12-18. vLLM
-# over NIXL fitted delays up to 0.037 s and rates down to 12.9 GB/s. SGLang over Mooncake
-# nvlink_intra fitted up to 0.014 s and down to 324 GB/s. The fits leave out each engine pair's
-# first transfer, which took up to 0.17 s. The default rounds the largest delay up and the
-# slowest rate down.
+# One SSH host with NVLink between every pair of engine GPUs. Values come from first-token
+# calibrations of 29 one-host 8x B200 fleets (2026-12-16 to 2026-12-18), excluding each pair's
+# first transfer (up to 0.17 s). vLLM/NIXL fitted delays up to 0.037 s and rates down to
+# 12.9 GB/s; SGLang/Mooncake nvlink_intra fitted up to 0.014 s and down to 324 GB/s. Defaults
+# round up the largest delay and round down the slowest rate.
 ONE_HOST_NVLINK = (0.04, 12e9)
 ONE_HOST, NETWORK = "one host", "network"
 PREFILL_FLOPS_PER_GPU = 100e12
-# Share of a GPU's dense BF16 peak that the estimate expects prefill to reach. B200 engines
-# prefilled a 16,382-token prompt of a 27B hybrid model at 38% to 44% of it.
+# Fraction of dense BF16 peak expected during prefill. B200 engines reached 38% to 44% on a
+# 16,382-token prompt of a 27B hybrid model.
 PREFILL_PEAK_SHARE = 0.4
-# Dense BF16 peak in FLOP/s of the slowest variant of each GPU model that a GPU name matches.
+# Dense BF16 peak (FLOP/s) for the slowest variant of each matched GPU model.
 DENSE_BF16_PEAKS = (
     (re.compile(r"\bG?B200\b"), 2.25e15),
     (re.compile(r"\bG?H[12]00\b"), 756e12),
@@ -289,7 +288,7 @@ def _layer_map(
 
 @dataclass(frozen=True)
 class ModelShape:
-    """Model dimensions that price the prefill time and the KV bytes of a prompt."""
+    """Model dimensions used to estimate prefill time and KV cache size."""
 
     full_layers: float
     heads: int
@@ -436,7 +435,7 @@ class Settings:
     nvlink: bool = False
 
     def prefill_rate(self) -> float | None:
-        """Effective prefill FLOP/s of each GPU of the observed model, or None for another model."""
+        """Estimated prefill FLOP/s per GPU for a known GPU model, or None."""
         for pattern, peak in DENSE_BF16_PEAKS:
             if pattern.search(self.gpu):
                 return PREFILL_PEAK_SHARE * peak
@@ -455,7 +454,7 @@ class Settings:
         return shape.prefill_s(tokens, self.gpus, self.prefill_rate() or PREFILL_FLOPS_PER_GPU)
 
     def prefill_basis(self) -> str:
-        """How the prefill term is priced, as a phrase."""
+        """Phrase describing how prefill time is estimated."""
         if self.profiles:
             return "from the profile of the slowest engine"
         rate = self.prefill_rate()

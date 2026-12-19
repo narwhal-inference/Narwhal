@@ -245,7 +245,7 @@ def side_channel_port(env: Mapping[str, str]) -> int:
 
 
 def nccl_port(engine: EngineLauncher, runtime: dict, env: Mapping[str, str]) -> int | None:
-    """NCCL port of an engine: the one its extra arguments set, else the planned one."""
+    """NCCL port from extra arguments, or the planned default port."""
     flag = engine.nccl_port_flag
     if flag is None:
         return None

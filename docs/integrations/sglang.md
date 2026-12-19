@@ -91,7 +91,7 @@ Discovery reads the GPU name from `nvidia-smi`. Here, Blackwell GPUs mean comput
 
 To override these defaults, set `NARWHAL_BLOCK_SIZE` for the page size or `NARWHAL_ENGINE_ARGS` for either backend flag. For a hybrid model with prefix caching enabled whose Mamba cache supports only `no_buffer`, set `NARWHAL_BLOCK_SIZE` to `1`. Discovery then selects `--prefill-attention-backend flashinfer`, because `trtllm_mha` requires a page size of 16, 32, 64, or 128.
 
-On one B200 GPU with Qwen3.8-27B, SGLang 1.0.0 prefilled an uncached 30,000-token prompt in 2.574 s using Triton (page size 1). FlashInfer at page size 1 took 1.833 s, and `trtllm_mha` at page size 64 took 1.460 s. All three backends produced the same greedy output.
+On one B200 GPU with Qwen3.8-27B, SGLang 1.0.0 prefilled an uncached 30,000-token prompt in 2.574 s (Triton, page size 1). FlashInfer at page size 1 took 1.833 s, and `trtllm_mha` at page size 64 took 1.460 s. All three backends produced the same greedy output.
 
 Narwhal rejects launch configurations that break SGLang's page-size rules:
 

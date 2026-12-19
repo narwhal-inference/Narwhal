@@ -606,7 +606,7 @@ def _host_checks(
         config, source = workstation_config(model), str(config_path(model))
     else:
         config, source = _fetched_config(env)
-    # On SSH hosts, the estimate waits for the inspection, which names the GPU product.
+    # On SSH hosts, wait until host inspection reports the GPU model.
     if config is not None and args.target != "ssh":
         estimated = estimate(
             args, env, config, missing, estimate_field, action=action, source=source, inputs=inputs

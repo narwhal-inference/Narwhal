@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "dc15276913c128a037e15515cf040da129de424a7f3e8ba1e461e4a851fd7781"
+    "narwhal-inference.com/schema-sha256": "a9b8d4ff2a3968d9fe46486b7ba8b6f9c4da52c5060f7ebd5f1baf18885c23fe"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -342,7 +342,7 @@ spec:
                           maximum: 65535
                         nccl:
                           type: "integer"
-                          description: "The port the engine's processes meet on to set up NCCL, for an engine backend that takes one"
+                          description: "Port used by the engine's processes for NCCL setup, for backends that support it"
                           minimum: 1
                           maximum: 65535
                         ucxTcpPortRange:
@@ -410,7 +410,7 @@ spec:
                                 maximum: 65535
                               nccl:
                                 type: "integer"
-                                description: "The port the engine's processes meet on to set up NCCL, for an engine backend that takes one"
+                                description: "Port used by the engine's processes for NCCL setup, for backends that support it"
                                 minimum: 1
                                 maximum: 65535
                               ucxTcpPortRange:
@@ -755,7 +755,7 @@ spec:
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                         prefillCorrectionMinSamples:
                           type: "integer"
-                          description: "Prefill legs that each prefill correction update needs. Default 8"
+                          description: "Minimum eligible prefill calls required for each correction update. Default 8"
                           minimum: 0
                           maximum: 2147483647
                         decodeRecovery:

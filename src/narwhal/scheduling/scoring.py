@@ -23,7 +23,7 @@ def queue_prefill(
     prompts: dict[str, int],
     corrections: Mapping[str, float] | None = None,
 ) -> list[tuple[float, float]]:
-    """Queue waiting prefills in turn on the engine where each would finish first."""
+    """Assign waiting prefill requests to the engine that finishes each earliest."""
     queued: list[tuple[float, float]] = []
     for row in rows:
         choices = []

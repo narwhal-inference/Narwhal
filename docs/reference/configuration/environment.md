@@ -78,7 +78,7 @@ The command sets `NARWHAL_PROMETHEUS_URL`, `NARWHAL_GRAFANA_URL`, `NARWHAL_GRAFA
 | `NARWHAL_ENGINE_PORT` | Yes | TCP port of the engine. |
 | `NARWHAL_ATTEST_PORT` | Yes | TCP port of the attestation sidecar. |
 | `NARWHAL_KV_SIDE_CHANNEL_PORT` | Yes | TCP port of the KV side channel. The three ports are distinct. |
-| `NARWHAL_NCCL_PORT` | SGLang engines | Port passed to SGLang as `--nccl-port`, where the engine's processes meet to set up NCCL. It differs from the engine's other ports. A `--nccl-port` in the engine arguments takes its place. |
+| `NARWHAL_NCCL_PORT` | SGLang engines | Port passed to SGLang as `--nccl-port` for NCCL setup. Must differ from the engine's other ports. A `--nccl-port` in engine arguments overrides this value. |
 | `NARWHAL_UCX_TCP_PORT_RANGE` | Yes | Value of `UCX_TCP_PORT_RANGE` of the engine. |
 | `NARWHAL_NODE_<n>_URL` | Yes | Engine URL. It is an `http` URL whose port is `NARWHAL_ENGINE_PORT`. |
 | `NARWHAL_NODE_<n>_IP` | `inspect-host`, container and native plans | Address of the engine on the transfer fabric. `inspect-host` requires an IP address. |

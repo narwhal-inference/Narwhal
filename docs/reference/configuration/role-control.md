@@ -70,5 +70,5 @@ A router that starts or takes over without a state handoff moves decode engines 
 | `controller.reactive.prefillCorrectionMin` | `controller.reactive.prefill_correction_min` | `1.0` | Greater than 0 | Lowest prefill profile correction. |
 | `controller.reactive.prefillCorrectionMax` | `controller.reactive.prefill_correction_max` | `2.0` | At least `prefill_correction_min` | Highest prefill profile correction. |
 | `controller.reactive.prefillCorrectionAlpha` | `controller.reactive.prefill_correction_alpha` | `0.2` | Greater than 0, at most 1 | Smoothing of the prefill profile correction. |
-| `controller.reactive.prefillCorrectionMinSamples` | `controller.reactive.prefill_correction_min_samples` | `8` | 1 or greater | Prefill legs that each prefill correction update needs. |
+| `controller.reactive.prefillCorrectionMinSamples` | `controller.reactive.prefill_correction_min_samples` | `8` | 1 or greater | Minimum eligible prefill calls required for each correction update. |
 | `controller.reactive.decodeRecovery` | `controller.reactive.decode_recovery` | `false` | `true` or `false` | Move engines back to decode when decode recovers. |

@@ -205,8 +205,7 @@ def _ports(description: str) -> dict:
             65535,
         ),
         "nccl": integer_field(
-            "The port the engine's processes meet on to set up NCCL, for an engine backend "
-            "that takes one",
+            "Port used by the engine's processes for NCCL setup, for backends that support it",
             1,
             65535,
         ),

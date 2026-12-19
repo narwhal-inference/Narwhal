@@ -143,7 +143,7 @@ def _check_packages(packages: dict[str, str]) -> None:
 
 
 def pinned_model_files(model: dict) -> dict[str, str]:
-    """Pinned SHA-256 of each model file, keyed by its name in the model's directory."""
+    """Expected SHA-256 digest of each model file, keyed by filename."""
     if "filename" not in model:
         return dict(model["files_sha256"])
     files = {model["filename"]: model["sha256"]}
