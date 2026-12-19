@@ -1,0 +1,1 @@
+**Faster SGLang prefill on Blackwell:** SGLang 1.0.0 and later use page size 64 and `trtllm_mha`, cutting uncached 30,000-token prefill from 2.574 s to 1.460 s (1x B200) and raising Mooncake search throughput from 4.61 to 12.71 requests/s at 90% attainment (8x B200).
