@@ -664,10 +664,7 @@ def no_hca(machine: Machine) -> str:
 def nvlink_mesh(
     machines: Sequence[Machine], engines: Sequence[Engine], env: Mapping[str, str] | None = None
 ) -> bool:
-    """Whether the engines share one machine with NVLink from each engine's GPUs to the others'.
-
-    An engine's GPU_IDS in `env`, as indices or UUIDs, replaces the GPUs of its placement.
-    """
+    """Whether the engines share one machine with NVLink connecting each engine's GPUs."""
     used = {engine.machine for engine in engines}
     if len(used) != 1:
         return False

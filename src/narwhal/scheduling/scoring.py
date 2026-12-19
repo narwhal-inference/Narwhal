@@ -23,13 +23,7 @@ def queue_prefill(
     prompts: dict[str, int],
     corrections: Mapping[str, float] | None = None,
 ) -> list[tuple[float, float]]:
-    """Queue waiting prefills in turn on the engine where each would finish first.
-
-    `loads` holds the predicted prefill seconds of each engine, `constants` the largest curve
-    constant in that load and `prompts` the prompts in it; all three are updated. `corrections`
-    holds the prefill correction of each engine. Returns the predicted completion of each row
-    and the seconds it adds to its engine.
-    """
+    """Queue waiting prefills in turn on the engine where each would finish first."""
     queued: list[tuple[float, float]] = []
     for row in rows:
         choices = []

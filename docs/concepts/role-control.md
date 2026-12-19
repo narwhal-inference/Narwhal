@@ -51,7 +51,7 @@ The controller keeps a history of `controller.reactive.window_s` seconds. Each a
 
 From this history the controller estimates the work of each phase as a number of engines:
 
-- **Prefill work**: The predicted prefill seconds of the arrivals in the window, divided by the window length, times the prefill engines' median [prefill correction](placement.md#prefill-correction). A cached prefix lowers the prediction for a prompt.
+- **Prefill work**: Predicted prefill seconds for window arrivals, divided by window length. The controller scales that rate by the prefill engines' median [prefill correction](placement.md#prefill-correction). A cached prefix lowers a prompt's prediction.
 - **Decode work**: The expected decode requests per second in the window, divided by the per-engine request rate that meets `slo.tpot_s` for those prompts and output lengths. The estimate is never below the mean resident decode load of the fleet during the window.
 
 The expected output length of a request is its requested length, scaled by the share that completed requests of similar prompt and output length delivered. The controller applies a share once it has three completions for that size. For a request with no output limit, it uses the median output of completed requests with a similar prompt length.
@@ -127,7 +127,7 @@ The losing role's pressure limit is a projected ratio of at most `shrink`, or `e
 
 Every `mixed_pressure` move needs profiles for all available engines and a positive objective improvement.
 
-A prefill surge occurs when the TTFT ratio exceeds `controller.thresholds.expand` on recent demand (or window demand outside a departure). When a decode leg misses its calibrated first-token limit, the controller blocks prefill surges under the `risk` gate. During a departure, two recent arrivals suffice if the window TTFT ratio exceeds `shrink`. A decode surge occurs when window or recent decode ratio exceeds `expand`. In either surge, the controller can expand the pressured role while the losing role stays at or below `expand`. For `settled_departure`, this applies after one confirmation period, unless the move leaves decode above `expand`.
+A prefill surge occurs when the TTFT ratio exceeds `controller.thresholds.expand` on recent demand (or window demand outside a departure). When a decode leg misses its calibrated first-token limit, the controller blocks prefill surges under the `risk` gate. During a departure, two recent arrivals suffice if the window TTFT ratio exceeds `shrink`. A decode surge occurs when window or recent decode ratio exceeds `expand`. In either surge, the controller can expand the pressured role while the losing role stays at or below `expand`. On `settled_departure`, the controller waits one confirmation period before lifting that limit, unless the move leaves decode above `expand`.
 
 ### Recent demand
 
@@ -158,7 +158,8 @@ confirmations = max(controller.reactive.confirmations, controller.thresholds.sus
 
 Until then, the decision is `held` with the reason `waiting for sustained demand`. One evaluation is enough in these cases:
 
-- The rule is `projected_ttft_recovery` or `early_decode_recovery`, or `settled_departure` with the losing role at most `shrink` or decode above `expand` after the move.
+- The rule is `projected_ttft_recovery` or `early_decode_recovery`.
+- The rule is `settled_departure`, and the move leaves the losing role at most `shrink` or decode above `expand`.
 - The rule is `source_shrink` with complete demand, the losing role is at most `controller.thresholds.shrink`, and the gaining role is at or above `controller.thresholds.expand`.
 - The move is a later departure move at least one confirmation period plus `controller.reactive.step_s` into the departure. On recent demand alone, the controller must score the split past the target at least `controller.reactive.movement_margin` lower, with the losing role there at most `expand`.
 
@@ -203,7 +204,7 @@ With router-assigned roles, the change takes effect immediately. New requests us
 With engine-held roles, the engine must be idle before switching. If every engine in the source role is busy, the controller holds the least busy one out of new placements for three times `controller.reactive.step_s` (renewing while work remains) and records `blocked`. Once idle, the router sends the role change and keeps the engine out of placement until it confirms:
 
 - **Engine refuses or times out:** The router ejects the engine with cause `role_switch`.
-- **Router runs out of file descriptors or memory:** The router keeps the engine in the fleet, holds it out of placement under `holds.role_switch` in [router state](../reference/http-api/state.md#holds), and retries after 1, 2, 4, and 8 seconds, then every 15 seconds until confirmed. While a retry is pending, the controller defers other role changes. Retries stop if the engine drains, leaves the fleet, is ejected for another cause, receives a new role, or the router loses its lease.
+- **Router runs out of file descriptors or memory:** The router keeps the engine and holds it under `holds.role_switch` ([Holds](../reference/http-api/state.md#holds)). It retries after 1, 2, 4, and 8 s, then every 15 s until confirmed. The controller defers other role changes during retries. Retries stop if the engine drains, leaves, or receives a new role, or if the router ejects it or loses its lease.
 
 ## Role floors
 
@@ -220,7 +221,7 @@ In both urgent evaluations, the controller records `held` when an available engi
 
 ### Projected TTFT
 
-When a request arrives, the controller projects its time to first token. The projection assigns each waiting request, oldest first, to the prefill engine that would finish it earliest, after the corrected prefill work already on the engines. When the projection exceeds `slo.ttft_s`, the controller schedules an evaluation ahead of the next regular one.
+When a request arrives, the controller projects its time to first token. Starting with the oldest waiting request, it assigns each one to the prefill engine that finishes earliest after its corrected prefill work. When the projection exceeds `slo.ttft_s`, the controller schedules an urgent evaluation.
 
 In the urgent evaluation, the controller projects the worst waiting request again and continues only while that projection exceeds `slo.ttft_s`. It considers moving one decode engine to prefill. Inside or outside a [departure](#recent-demand), the controller admits the move after one evaluation when all of these are true:
 

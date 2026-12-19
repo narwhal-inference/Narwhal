@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "7804c5df6c6912b07c0d41650ca500217000bcd0b32277754ae10666b8c0d4cf"
+    "narwhal-inference.com/schema-sha256": "dc15276913c128a037e15515cf040da129de424a7f3e8ba1e461e4a851fd7781"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -323,7 +323,7 @@ spec:
                             - "infiniband"
                     ports:
                       type: "object"
-                      description: "The ports every engine serves on, unless its entry of nodes sets its own. Engine n, the first being 1, uses by default engine port 8000+n, attestation port 9000+n, side channel port 5600+n, NCCL port 5700+n and the UCX TCP ports from 20000+100(n-1) for 100 ports, so engines that share a host never share a port"
+                      description: "The ports every engine serves on, unless its entry of nodes sets its own. Default ports for engine n (starting at 1): HTTP 8000+n, attestation 9000+n, side channel 5600+n, and NCCL 5700+n. Default UCX TCP ports span 100 ports from 20000+100(n-1) so engines on one host never collide"
                       properties:
                         engine:
                           type: "integer"

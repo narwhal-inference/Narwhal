@@ -162,7 +162,13 @@ For an SGLang engine, `narwhal deploy` also sets `NARWHAL_TRANSFER_MEASURE_TOOL`
 | `NARWHAL_STAGE_<STAGE>_TIMEOUT_SECONDS` | `spec.timeouts.stages.<stage>` |
 | A launch input, such as `NARWHAL_ENGINE_BACKEND` or `NARWHAL_NODE_<n>_GPU_IDS` | The `spec.engines.launch` entry of that name |
 
-When the fleet sets no port for an engine, `narwhal deploy` assigns engine `<n>` the engine port `8000 + n`, the attestation port `9000 + n`, the side channel port `5600 + n`, the NCCL port `5700 + n` and a UCX TCP port range of 100 ports that starts at `20000 + 100 × (n - 1)`. Only SGLang engines use the NCCL port.
+When a fleet omits ports for engine `<n>`, `narwhal deploy` assigns these defaults:
+
+- Engine HTTP port: `8000 + n`
+- Attestation port: `9000 + n`
+- Side-channel port: `5600 + n`
+- NCCL port (SGLang only): `5700 + n`
+- UCX TCP port range: 100 ports starting at `20000 + 100 × (n - 1)`
 
 ### SSH target
 

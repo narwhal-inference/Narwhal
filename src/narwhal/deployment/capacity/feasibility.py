@@ -289,15 +289,7 @@ def _layer_map(
 
 @dataclass(frozen=True)
 class ModelShape:
-    """Model dimensions that price the prefill time and the KV bytes of a prompt.
-
-    `full_layers` counts the layers that keep every token, a compressed layer as the fraction
-    it keeps. `windows` holds the window and the KV bytes per token of each layer that keeps a
-    window. `kv_fixed_bytes` holds the recurrent states. `every_layer` is set when the config
-    names a layout the estimate does not read, so the KV counts every layer as full attention,
-    and `states_left_out` when that config may also name recurrent layers. `context` is the
-    context length that the config declares.
-    """
+    """Model dimensions that price the prefill time and the KV bytes of a prompt."""
 
     full_layers: float
     heads: int

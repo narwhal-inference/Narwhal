@@ -712,7 +712,6 @@ def test_estimate_without_a_target_derives_it_with_the_headroom():
     assert "<NARWHAL_TTFT_S> is not set" in found.message
 
 
-# The layout of Qwen3.5-27B: three linear-attention layers to each full-attention layer.
 HYBRID_27B = {
     "hidden_size": 5120,
     "intermediate_size": 17408,
@@ -730,8 +729,6 @@ HYBRID_27B = {
     "dtype": "bfloat16",
 }
 HYBRID_27B["layer_types"] = HYBRID_27B["layer_types"] * 16
-# One SSH host of TP1 engines with a 2.1 s TTFT target, whose margin and router overhead sum
-# to 0.15 s.
 B200_FLEET = ONE_HOST_ENV | {
     "NARWHAL_TTFT_S": "2.1",
     "NARWHAL_FIRST_TOKEN_MARGIN_S": "0.15",
@@ -842,7 +839,6 @@ def test_the_fleet_context_length_bounds_the_longest_fit(context, fit):
 
 def test_a_b200_fleet_with_a_calibrated_transfer_no_longer_exceeds_at_30720_tokens():
     shape = ModelShape.of(HYBRID_27B)
-    # A transfer between the GPUs of one host, measured up to 30,720 tokens.
     measured = replace(settings(B200_FLEET), measured=Measured(0.05, 50e9, 30720))
 
     assert estimate(shape, measured).verdict == "exceeds"

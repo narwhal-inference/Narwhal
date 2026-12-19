@@ -284,9 +284,9 @@ LOCAL = object_field(
         ),
         "engineCount": integer_field("Engines; the template's own count by default", 2, 8),
         "portBase": integer_field(
-            "The router's port. Engine HTTP ports start at +1, and for engines the template "
-            "launches attestation ports at +101, KV side-channel ports at +201 and, for a "
-            "backend that takes them, NCCL ports at +301",
+            "The router's port. Engine HTTP ports start at +1. When the template launches "
+            "engines, attestation starts at +101, KV side-channel at +201, and NCCL at +301 "
+            "for backends that use it",
             1,
             65535,
         ),

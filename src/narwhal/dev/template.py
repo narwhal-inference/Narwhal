@@ -25,7 +25,6 @@ from narwhal.files import digest, write_private
 from narwhal.runtime.listeners import check_engine_bind
 
 _PORT_RANGE_OFFSETS = {"engine_first": 1, "attestation_first": 101, "side_channel_first": 201}
-# Distance from an engine's KV side-channel port to its NCCL port, for a backend that takes one.
 NCCL_ABOVE_SIDE_CHANNEL = 100
 
 
@@ -172,8 +171,8 @@ def _port_layout(template: dict, count: int) -> tuple[dict[str, int], set[int]]:
     if flag is not None:
         if flag in template["runtime"].get("extra_args", []):
             raise ValueError(
-                f"runtime.extra_args must not set {flag}, which would give every engine the "
-                f"same port; each engine takes the NCCL port {NCCL_ABOVE_SIDE_CHANNEL} above its "
+                f"runtime.extra_args must not set {flag}, because all engines would share one "
+                f"port. Each engine uses the NCCL port {NCCL_ABOVE_SIDE_CHANNEL} above its "
                 "KV side-channel port"
             )
         side = ports["side_channel_first"]

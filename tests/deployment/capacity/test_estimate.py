@@ -413,7 +413,6 @@ PROFILE_INPUTS = {
     name: Input.value(name, "test")
     for name in ("destinations", "discovery", "profile_method", "profiling")
 }
-# Seconds per prompt token of each engine's profile.
 PREFILL_TOKEN_S = {"n1": 1e-4, "n2": 2e-4}
 
 
