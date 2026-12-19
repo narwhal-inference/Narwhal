@@ -204,7 +204,7 @@ SETTINGS: tuple[Setting, ...] = (
         "controller.reactive.prefill_correction_min_samples",
         "int",
         8,
-        "Prefill legs that each prefill correction update needs",
+        "Minimum eligible prefill calls required for each correction update",
     ),
     _s(
         "controller.reactive.decode_recovery",

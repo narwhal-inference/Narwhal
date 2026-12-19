@@ -135,7 +135,7 @@ The example covers engines 1 and 2 with the default ranges. To keep the setting 
 | The primary router host | The load balancer host | The load balancer port, which the monitoring stack reads |
 | Router hosts | The witness host | The witness port, open to both router hosts only |
 
-The NCCL port of an SGLang engine needs no rule, because only the engine's own processes connect to it.
+You do not need a firewall rule for an SGLang engine's NCCL port, because only that engine's processes connect to it.
 
 ## Check the network interface
 

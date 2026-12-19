@@ -101,13 +101,12 @@ def group_members(identity: dict) -> dict[int, int]:
 
 
 def _unreaped_leader(identity: dict) -> bool:
-    """Whether the recorded leader has exited and its parent has not reaped it yet."""
+    """Whether the leader process exited but its parent has not reaped it."""
     try:
         found = processes.stat(identity["pid"])
     except (OSError, ValueError):
         return False
-    # Until its parent reaps it, the exited leader keeps its PID, so no other process can lead
-    # a group with that ID.
+    # A zombie leader keeps its PID until reaped, blocking reuse of that process group ID.
     return (
         not found.running
         and processes.boot_id() == identity["boot_id"]
@@ -211,7 +210,7 @@ def _wait_ready(run: Path, plan: dict, identity: dict, seconds: int) -> None:
         if not owns_process(identity):
             path = run / "startup.log"
             log = redact_secrets(path.read_text(errors="replace"), credentials(run, plan))
-            # A local fleet reports only the last line of this error, so the path ends it.
+            # Put the log path on the last line because local fleets print only that line.
             raise ValueError(
                 f"{plan['role']}: native engine exited before readiness: "
                 f"{log[-2000:].rstrip()}; inspect {path}"

@@ -83,7 +83,7 @@ The router writes one request row when a client request ends, whatever its outco
 | `decode_tpot_s` | float or null | Time from the first to the last output token, divided by `output_len - 1`. Null for fewer than two output tokens. |
 | `queue_wait_s` | float | Time waited in all queues. |
 | `queue_waits` | object | Time waited in each of the `admission`, `prefill` and `decode` queues. A stage the request never waited in is null. |
-| `queued_past_limit_s` | float | Time that decode legs waited past their [first-token limit](../../concepts/kv-handoff.md#first-token-limit) because they were queued on a busy engine, summed across attempts. `0.0` when no leg waited past its limit. |
+| `queued_past_limit_s` | float | Total seconds that queued decode legs waited past their [first-token limit](../../concepts/kv-handoff.md#first-token-limit) on a busy engine, across all attempts. `0.0` if none waited. |
 | `admission_price` | object or null | Latest TTFT price that admission computed. See [Admission price](#admission-price). |
 | `duration_s` | float | Time from arrival to the end of the request. |
 | `attempts` | integer | Dispatch attempts. |
@@ -136,8 +136,8 @@ For the status codes and error types of each outcome, see [Completion routes](..
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `attempt` | integer | Attempt that the price belongs to. |
-| `own_prefill_s` | float or null | Prefill time of this prompt alone on the cheapest engine, times `prefill_correction`. |
-| `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) of that engine. `1.0` until it has served enough prefill calls alone. |
+| `own_prefill_s` | float or null | Predicted prefill time for this prompt alone on the cheapest engine, multiplied by `prefill_correction`. |
+| `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) of that engine. `1.0` until the engine serves enough prefill calls alone. |
 | `backlog_s` | float or null | Priced placement minus `own_prefill_s`. |
 | `elapsed_s` | float | Time since arrival when the router priced the request. |
 | `handoff_s` | float | KV handoff time that the scheduler adds. `0.0` when the prefill engine serves the request alone. |
@@ -160,7 +160,7 @@ For the status codes and error types of each outcome, see [Completion routes](..
 | `status` | integer or null | HTTP status of the engine error. |
 | `transient` | boolean | Whether the error is retryable. |
 | `output_started` | boolean | Whether the client had received output. |
-| `queued_past_limit_s` | float | Time that the attempt's decode leg waited past its first-token limit because it was queued. `0.0` when it did not. |
+| `queued_past_limit_s` | float | Seconds that this attempt's queued decode leg waited past its first-token limit. `0.0` if it did not wait. |
 | `retry_scheduled` | boolean | Whether the router scheduled a retry. |
 | `backoff_s` | float or null | Delay before the retry. |
 | `retry_reason` | string | `allowed`, or why no retry followed: `not_dispatched`, `output_started`, `attempt_limit`, `non_transient`, `original_deadline` or `shared_budget`. |
@@ -174,8 +174,8 @@ For the retry rules, see [Admission and retries](../../concepts/admission.md).
 | `placed_iid` | string | Engine that the request was placed on. |
 | `placed_cached_tokens` | integer | Prompt tokens resident on that engine. |
 | `evidence_sequence` | integer or null | Sequence number of the residency evidence used. |
-| `predicted_prefill_s` | float | Prefill time predicted with the resident prefix, times `prefill_correction`. |
-| `cold_prefill_s` | float | Prefill time predicted without it, times `prefill_correction`. |
+| `predicted_prefill_s` | float | Prefill time predicted with the resident prefix, multiplied by `prefill_correction`. |
+| `cold_prefill_s` | float | Prefill time predicted without the resident prefix, multiplied by `prefill_correction`. |
 | `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) of the placed engine. |
 | `cold_choice_iid` | string | Engine that the request would get without residency evidence. |
 

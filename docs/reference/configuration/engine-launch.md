@@ -85,7 +85,7 @@ into `runtime.context_length` of every engine as a number:
 
 The number of IDs in a `GPU_IDS` entry must equal `spec.engines.gpusPerEngine` when the fleet sets that field. The GPUs of one engine must be the same product, and the engines of a host must not share a GPU.
 
-Discovery adds the flag that trusts remote code when the model or tokenizer configuration uses custom code. For a GGUF model on vLLM it adds `--load-format gguf` and `--hf-config-path /model`. From SGLang 0.5.23 it adds `--decode-attention-backend flashinfer`, and from SGLang 1.0.0 `--prefill-attention-backend trtllm_mha` on [Blackwell GPUs](../../integrations/sglang.md#attention-backends-and-page-size), or `flashinfer` on other GPUs or at `BLOCK_SIZE` 1. For a model with convolution or state-space layers, vLLM gets `VLLM_SSM_CONV_STATE_LAYOUT=DS` in `runtime.environment`. On SGLang before 0.5.23, the same model gets `--mamba-radix-cache-strategy no_buffer` and `--disable-overlap-schedule` unless prefix caching is off.
+Discovery adds the flag that trusts remote code when the model or tokenizer configuration uses custom code. For a GGUF model on vLLM it adds `--load-format gguf` and `--hf-config-path /model`. From SGLang 0.5.23, it adds `--decode-attention-backend flashinfer`. From 1.0.0, it sets `--prefill-attention-backend` to `trtllm_mha` on [Blackwell GPUs](../../integrations/sglang.md#attention-backends-and-page-size), or `flashinfer` elsewhere and at `BLOCK_SIZE` 1. For a model with convolution or state-space layers, vLLM gets `VLLM_SSM_CONV_STATE_LAYOUT=DS` in `runtime.environment`. On SGLang before 0.5.23, the same model gets `--mamba-radix-cache-strategy no_buffer` and `--disable-overlap-schedule` unless prefix caching is off.
 
 The fleet refuses an entry in these cases:
 
@@ -229,7 +229,11 @@ SGLang can cap running requests below `max_sequences`. See [Sequence limit](../.
 
 Each option appears at most once. Environment prefixes: `SGLANG_`, `MOONCAKE_`, `MC_`, `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_` and `SAFETENSORS_`. The launcher also owns `SGLANG_HOST_IP`, `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT`, `NARWHAL_SGLANG_BOOTSTRAP_HOST`, `NARWHAL_SGLANG_BOOTSTRAP_PORT` and `NARWHAL_SGLANG_API_KEY`.
 
-`--chunked-prefill-size` must be a multiple of `block_size`, and `--mamba-radix-cache-strategy no_buffer` needs `block_size` 1. SGLang refuses to start an engine that breaks either rule. Validation also refuses an attention backend that SGLang would launch at another page size, such as `trtllm_mha` at `block_size` 1.
+Narwhal rejects these SGLang combinations before launch:
+
+- `--chunked-prefill-size` not divisible by `block_size`.
+- `--mamba-radix-cache-strategy no_buffer` above `block_size` `1`.
+- Any attention backend SGLang launches at another page size, such as `trtllm_mha` at `block_size` `1`.
 
 An SGLang engine takes a model directory. A model file is refused.
 

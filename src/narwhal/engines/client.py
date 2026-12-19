@@ -733,12 +733,7 @@ class EngineClient:
         on_queued_wait: Callable[[float], None] | None = None,
         leg_label: str = "decode",
     ) -> AsyncGenerator[list[SseEvent], None]:
-        """Stream a decode leg or a one-token call as batches of SSE events.
-
-        Past its first-token limit, a leg for which `queued` returns true keeps waiting, up to
-        `QUEUED_LIMITS` limits in all. `on_queued_wait` then receives the seconds that the leg
-        waited past its limit, once its first output arrives or the leg ends.
-        """
+        """Stream a decode leg or a one-token call as batches of SSE events."""
         try:
             leg = self.kv.decode_body(
                 body, result=kv_params, rendezvous=rendezvous, url=url, endpoint=endpoint

@@ -151,7 +151,7 @@ def validate_runtime(runtime: dict) -> None:
 
 
 def check_page_size(args: list[str], page: int) -> None:
-    """Reject a page size and engine arguments that SGLang refuses or launches at another size."""
+    """Reject page sizes and arguments that SGLang refuses or silently changes."""
     if page not in PAGE_SIZES:
         raise ValueError(f"runtime.block_size must be {sizes(PAGE_SIZES)}")
     for flag in ("--prefill-attention-backend", "--decode-attention-backend"):
@@ -179,7 +179,7 @@ def check_page_size(args: list[str], page: int) -> None:
 
 
 def sizes(values: tuple[int, ...]) -> str:
-    """Page sizes listed for a message."""
+    """Format page sizes for an error message."""
     if len(values) == 1:
         return str(values[0])
     return ", ".join(str(value) for value in values[:-1]) + f" or {values[-1]}"

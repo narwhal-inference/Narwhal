@@ -906,11 +906,11 @@ class _Choice:
         return self.decode_surge and row[0].prefill < self.current_p and row[1] <= self.th.expand
 
     def decode_overflow_move(self, row: Evaluation) -> bool:
-        """Whether a decode surge move leaves the decode ratio above expand."""
+        """Whether decode load stays above expand after a surge move."""
         return self.decode_surge_move(row) and _decode_ratio(row[0]) > self.th.expand
 
     def surge_lifts_limit(self, row: Evaluation) -> bool:
-        """Whether a surge lifts the source limit, after confirmation_s on settled_departure."""
+        """Whether a surge overrides the losing role's limit."""
         if (
             self.rule(row) == "settled_departure"
             and self.departure is not None

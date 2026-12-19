@@ -52,7 +52,7 @@ def replace_private(path: Path, data: bytes | str) -> None:
 
 @contextlib.contextmanager
 def private_replacement(path: Path) -> Iterator[BinaryIO]:
-    """Stream whose private content replaces a file atomically when the block ends without error."""
+    """Open a temporary file that atomically replaces the target on success."""
     pending = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}")
     try:
         descriptor = os.open(pending, FLAGS, 0o600)

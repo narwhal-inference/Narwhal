@@ -1,1 +1,1 @@
-When a launched engine of a local fleet exits before it is ready, `narwhal deploy run` stops the engine's remaining processes. The error ends with the engine's last log line and the path of its `startup.log`.
+When a local fleet engine exits before becoming ready, `narwhal deploy run` stops its remaining processes. The command includes the engine's last log line and `startup.log` path in the error.

@@ -110,7 +110,7 @@ def value(env: Mapping[str, str], node: int, field: str, default: str = "") -> s
 
 
 def nccl_port(env: Mapping[str, str], node: int, default: str = "") -> str | None:
-    """NCCL port of an engine from its engine arguments or its own, None for another backend."""
+    """NCCL port from engine arguments or default, or None for other backends."""
     try:
         flag = engine_backend(env.get("NARWHAL_ENGINE_BACKEND")).engine_launcher().nccl_port_flag
     except ValueError:
@@ -385,8 +385,7 @@ def build_records(
             product = products.pop()
             shapes.add((product, len(selected), tp))
             try:
-                # Only the engine's GPUs. The fleet has one GPU product, so every engine gets
-                # the same settings that depend on the GPU.
+                # Pass only this engine's GPUs; all engines share one GPU model.
                 allocation = {**observed, "gpus": selected}
                 runtime = engine.discovered_runtime(
                     allocation, partial(value, env, node), connector
@@ -559,7 +558,7 @@ def derive_topology(env: Mapping[str, str], hosts: Sequence[Host], ssh: Shell) -
 
 
 def _one_product(found: topology.Derived, observed: Mapping[str, Mapping[str, Any]]) -> None:
-    """Check that every engine's GPUs, and the fleet's, are of one product, and record it."""
+    """Check that all GPUs in the fleet share one model name, and record it."""
     products: dict[str, tuple[str, str]] = {}
     for engine in found.engines:
         role, host = engine["role"], engine["machine"]

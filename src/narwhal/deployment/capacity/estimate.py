@@ -165,7 +165,7 @@ def estimate(
 def reused(
     directory: Path, stage: str, name: str, inputs: Mapping[str, Input]
 ) -> tuple[Path, bytes] | None:
-    """Path and content of a host file of a stage that the runner would reuse, or None."""
+    """Path and content of a reusable host file from a stage, or None."""
     secret = run_record.find_salt(directory)
     record = run_record.read(directory)
     entry = record["stages"].get(stage)
@@ -208,7 +208,7 @@ def calibration(
 
 
 def profiles(run: Path, env: Mapping[str, str], inputs: Mapping[str, Input]) -> tuple[Profile, ...]:
-    """Profiles of every engine that the runner would reuse for a run, or none."""
+    """Reusable profiles for every engine in the run, or an empty tuple."""
     try:
         found = reused(run.resolve(), "profile", "profiles.json", inputs)
         rows = () if found is None else ProfileStore(found[0]).all_profiles()
