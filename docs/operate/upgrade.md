@@ -133,7 +133,11 @@ narwhal deploy status --target kubernetes
 
 ## Upgrade across the control token on read routes
 
-If you are upgrading from a release before 0.52.0, HAProxy and the active router briefly disagree on health checks during the upgrade. Starting in 0.52.0, routers require the control token on `GET /narwhal/targets` and report `controls_fleet` on `/ready`, which HAProxy uses for health checks. Pre-0.52.0 HAProxy instances probe `/narwhal/targets` without a token and pre-0.52.0 routers omit `controls_fleet`, so HAProxy takes the active router out of rotation while the two run different versions. `narwhal deploy` upgrades both in one run, and client requests wait until both processes are replaced. For other breaking changes, see the [changelog](https://github.com/narwhal-inference/Narwhal/blob/main/CHANGELOG.md).
+!!! note "Upgrading from before 0.52.0"
+
+    Routers from 0.52.0 onward require the control token on `GET /narwhal/targets` and report `controls_fleet` on `/ready`. Older HAProxy instances probe `/narwhal/targets` without a token, and older routers omit `controls_fleet`. While the two versions differ during an upgrade, HAProxy removes the active router from rotation. `narwhal deploy` replaces both in one run, so client requests wait briefly.
+
+For other breaking changes, see the [changelog](https://github.com/narwhal-inference/Narwhal/blob/main/CHANGELOG.md).
 
 ## Give an SSH fleet its own attestation key
 
@@ -166,7 +170,7 @@ For the state of each router after the start, see [Checking fleet state](state.m
 A router refuses an attestation that isn't signed with its attestation key, and a previous-release router refuses signed attestations. For a fleet with `engine_contract` and manually started sidecars:
 
 1. Stop the routers.
-2. Make sure an attestation key file exists and `engine.attestation_key_path` in the fleet file specifies it, as in [Set the credentials](../deploy/manual.md#set-the-credentials).
+2. Confirm an attestation key file exists and `engine.attestation_key_path` in the fleet file specifies it, as in [Set the credentials](../deploy/manual.md#set-the-credentials).
 3. Restart each sidecar on the new release with `--key-file` and `--attestation-url`. The sidecar loads attestation documents of schema version 1 and 2, so the engines keep running.
 4. Start the routers of the new release.
 

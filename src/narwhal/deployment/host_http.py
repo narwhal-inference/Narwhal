@@ -125,7 +125,7 @@ def _redirected_status(url: str, address: str, context: ssl.SSLContext) -> int:
 
 
 def wait(url: str, seconds: float, ca: str | None = None, connect: str | None = None) -> int:
-    """Wait for a route to return HTTP 200, with optional PEM TLS verification and host override."""
+    """Wait for HTTP 200 on a route, with optional PEM TLS and host override."""
     context = trusting(ca) if ca else None
     deadline = time.monotonic() + seconds
     problem = ""

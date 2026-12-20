@@ -79,7 +79,7 @@ async def _check(body: bytes, routers: dict[str, NarwhalRouter]) -> None:
 
 
 def check(body: bytes) -> None:
-    """Raise UnexpectedOutcome unless every parser accepts or refuses the body with a 4xx status."""
+    """Raise UnexpectedOutcome unless parsers accept or return 4xx for the body."""
     asyncio.run(_check(body, _routers()))
 
 

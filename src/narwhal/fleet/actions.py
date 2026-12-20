@@ -587,7 +587,7 @@ async def _finish(
     changes: list[dict[str, Any]],
     timeout_s: float,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Action document with the state of each engine after the changes, and the view read for it."""
+    """Action result with post-change engine states and the view used."""
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     after = await _try_view(client, read)
     for change in changes:

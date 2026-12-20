@@ -1,4 +1,4 @@
-"""The `narwhal dev ask` command, which sends prompts through the router of a workstation fleet."""
+"""Send prompts through a local fleet's router (`narwhal dev ask`)."""
 
 from __future__ import annotations
 
@@ -177,7 +177,7 @@ def _legs(journal: Path, request_id: str | None) -> dict[str, Any]:
 async def _many(
     url: str, bodies: list[dict[str, Any]], concurrency: int, transport: Any
 ) -> tuple[list[Answer], float]:
-    """Send the requests at the given concurrency and return the answers and the elapsed seconds."""
+    """Send requests at the given concurrency; return answers and elapsed seconds."""
     gate = asyncio.Semaphore(concurrency)
     async with httpx.AsyncClient(
         timeout=REQUEST_TIMEOUT_S,

@@ -125,7 +125,7 @@ The router refuses to hold an engine, eject it for a failed probe, or eject it f
 
 That safeguard doesn't apply to connection failures, liveness misses, process identity mismatches, profile generation mismatches, or failed role changes. Those eject even the last engine in a role. The router also stops sending requests to the last engine if it becomes unattested.
 
-In-flight requests on an ejected engine finish or time out. Because SGLang requires engines to be idle before switching roles, the router cancels requests awaiting their first token on an ejected engine when they block an urgent role switch, retrying them under normal [retry rules](admission.md#retries).
+In-flight requests on an ejected engine finish or time out. SGLang requires engines to be idle before switching roles. When requests awaiting their first token block an urgent role switch on an ejected engine, the router cancels them and retries under normal [retry rules](admission.md#retries).
 
 ## Readmission
 

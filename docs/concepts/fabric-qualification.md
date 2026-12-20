@@ -78,7 +78,16 @@ The measurement tool depends on transport:
 
 The destination listens on `spec.fabric.testPort`.
 
-Before sampling, `fabric-edge` probes both hosts and writes a link record capturing hosts, addresses, interfaces, routes, transport, tool version, and test parameters. The probe fails if the peer route exits via a different interface or source address, or if the fabric address isn't bound to that interface. For `ucx_rdma`, it also fails if the port is inactive, the link layer or GID type mismatches the RoCE mode, or the GID is unset. Under RoCE `v1` and `v2`, the GID must belong to the fabric interface and address.
+Before sampling, `fabric-edge` probes both hosts and writes a link record with:
+
+- Hosts, addresses, interfaces, and routes
+- Transport, tool version, and test parameters
+
+The probe fails under any of these conditions:
+
+- The peer route exits via a different interface or source address, or the fabric address isn't bound to that interface.
+- For `ucx_rdma`, the port is inactive, the link layer or GID type mismatches the RoCE mode, or the GID is unset.
+- Under RoCE `v1` and `v2`, the GID does not belong to the fabric interface and address.
 
 After sampling, `fabric-edge` checks that the tool matched the link record. On `ucx_tcp`, streams must run from source address to destination address and port with the expected stream count. On `ucx_rdma`, the report must name the configured device, RoCE link type, and connection type `RC`, plus the configured GID index on Ethernet links (and any link reporting one). Mismatched samples fail the stage regardless of measured bitrate.
 

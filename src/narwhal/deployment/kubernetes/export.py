@@ -256,7 +256,7 @@ def job_name(uid: str, nonce: str) -> str:
 
 
 def render(directory: Path, request: Request, attempts: Sequence[str]) -> bytes:
-    """Export of a run directory: its run record and the wanted attempts, as the Job prints them."""
+    """Export run record and selected attempts as printed by the Job."""
     capped = len(attempts) > MAX_ATTEMPTS
     env = {
         _ATTEMPTS_ENV: json.dumps(list(attempts)[:MAX_ATTEMPTS]),

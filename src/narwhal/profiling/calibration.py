@@ -255,7 +255,7 @@ def _read_document(path: Path) -> dict[str, Any] | str:
 def next_build_problem(
     cfg: FleetConfig, contract: EngineContract, engines: Sequence[EngineSpec]
 ) -> str:
-    """Problem with the calibration document of a next build for its engines, or an empty string."""
+    """Problem with next-build calibration for its engines, or empty string."""
     path = cfg.first_token_calibration_path
     if path is None:
         return ""

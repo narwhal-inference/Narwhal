@@ -1,4 +1,4 @@
-"""Router stages of the Kubernetes target: preflight, router start, fleet requests and probes."""
+"""Kubernetes router stages: preflight, start, fleet requests, and probes."""
 
 from __future__ import annotations
 

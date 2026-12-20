@@ -151,7 +151,7 @@ def run(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
-    """Load the fleet under the live view and report the requests, role switches and final split."""
+    """Load the fleet under live view; report requests, switches, and final split."""
     if not seconds > 0 or concurrency < 1:
         raise ValueError("--phase-seconds and --concurrency must be positive")
     config = lifecycle.instance(root)

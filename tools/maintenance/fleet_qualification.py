@@ -242,7 +242,7 @@ def live_states(document: dict[str, Any]) -> dict[str, str]:
 
 
 def status_problems(code: int, document: dict[str, Any]) -> list[str]:
-    """Problems of a deployed fleet: a stage not passed, a live check or an unrecorded container."""
+    """Fleet problems: unpassed stage, failing live check, or unrecorded container."""
     data = document.get("data") or {}
     states = live_states(document)
     problems = messages(code, document)
@@ -440,7 +440,7 @@ def rates(run: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
 def baseline_problems(
     result: dict[str, Any], baseline: dict[str, Any], max_ratio: float
 ) -> list[str]:
-    """Medians that exceed the baseline's by more than a ratio, or a baseline of another subject."""
+    """Medians exceeding baseline ratio or baseline from another subject."""
     differences = [
         key for key, value in result["subject"].items() if baseline["subject"].get(key) != value
     ]

@@ -46,7 +46,7 @@ def refresh_identity(
 
 
 class Freshness:
-    """Comparison of the recorded stage results with the current inputs, products and live facts."""
+    """Compare recorded stage results against current inputs, products, and facts."""
 
     def __init__(self, run: Run) -> None:
         self.run = run

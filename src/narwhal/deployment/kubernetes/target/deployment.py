@@ -1,4 +1,4 @@
-"""Kubernetes deployment target: the stage runner, its cluster writes and the stop of a fleet."""
+"""Kubernetes target: stage runner, cluster writes, and fleet stop."""
 
 from __future__ import annotations
 

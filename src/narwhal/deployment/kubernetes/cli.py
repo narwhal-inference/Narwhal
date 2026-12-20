@@ -1,4 +1,4 @@
-"""Workstation session for a Kubernetes fleet: apply, follow, fleet requests and evidence export."""
+"""Kubernetes fleet session: apply, follow, requests, and evidence export."""
 
 from __future__ import annotations
 

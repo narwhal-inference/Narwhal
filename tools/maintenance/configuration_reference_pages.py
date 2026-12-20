@@ -404,10 +404,9 @@ SECRETS: tuple[tuple[str, str, str], ...] = (
     (
         "attestationKey",
         "At least 32 random bytes: 64 hex digits or 43 base64url characters",
-        "Key that the attestation sidecars sign with and the routers verify with. Only the "
-        "engine hosts and the router hosts receive it. It must differ from `routerToken` and "
-        "`engineKey`. Without it, the key derives from `routerToken`, so every holder of the "
-        "control token can sign an attestation.",
+        "Signing key sent only to engine and router hosts (must differ from `routerToken` "
+        "and `engineKey`). If omitted, derives from `routerToken`, letting any control-token "
+        "holder sign attestations.",
     ),
     (
         "engineKey",

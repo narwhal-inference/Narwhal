@@ -98,7 +98,11 @@ On resume, the router uses `builds` and sets its contract to `current` when the 
 
 ### Signature
 
-The standby reads the handoff from `GET /narwhal/handoff` of the primary. With each request it sends a new random nonce of 16 bytes in the header `X-Narwhal-Handoff-Nonce`, as 32 lowercase hexadecimal digits. The primary responds with a version 3 handoff whose `nonce` is that value, and with the header `X-Narwhal-Handoff-Signature: sha256=<hex>`. `<hex>` is the HMAC-SHA256, under the control token, of the JSON list `["handoff", <epoch>, <holder>, <at>, <nonce>]`, a newline and the response body. The list is serialized as Python's `json.dumps` writes it, with a comma and a space between items.
+The standby reads the handoff from `GET /narwhal/handoff` on the primary:
+
+- Request: the standby sends a fresh 16-byte random nonce in `X-Narwhal-Handoff-Nonce` (32 lowercase hexadecimal digits).
+- Response: the primary returns a version 3 handoff echoing that `nonce` and sets `X-Narwhal-Handoff-Signature: sha256=<hex>`.
+- Signature: `<hex>` is the HMAC-SHA256 (keyed by the control token) of `["handoff", <epoch>, <holder>, <at>, <nonce>]`, a newline, and the response body. The JSON list uses Python's `json.dumps` format (comma and space between items).
 
 To a request without a nonce, which a standby of an earlier release sends, the primary responds with version 2. Its `nonce` is null, and the signed list omits `nonce`.
 

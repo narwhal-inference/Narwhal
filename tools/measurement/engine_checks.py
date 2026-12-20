@@ -1,4 +1,4 @@
-"""Readiness and idle checks of aggregated engines that a load balancer serves without a router."""
+"""Readiness and idle checks for load-balanced engines without a router."""
 
 from __future__ import annotations
 

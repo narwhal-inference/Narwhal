@@ -49,7 +49,7 @@ SSH connection settings for the management workstation running `narwhal deploy`,
 | Key | Values | Meaning |
 | --- | --- | --- |
 | `routerToken` | At least 32 random bytes: 64 hex digits or 43 base64url characters | Control token of the routers, which the routes that change membership, trust or lifecycle require. Required. It must differ from `engineKey`. |
-| `attestationKey` | At least 32 random bytes: 64 hex digits or 43 base64url characters | Key that the attestation sidecars sign with and the routers verify with. Only the engine hosts and the router hosts receive it. It must differ from `routerToken` and `engineKey`. Without it, the key derives from `routerToken`, so every holder of the control token can sign an attestation. |
+| `attestationKey` | At least 32 random bytes: 64 hex digits or 43 base64url characters | Signing key sent only to engine and router hosts (must differ from `routerToken` and `engineKey`). If omitted, derives from `routerToken`, letting any control-token holder sign attestations. |
 | `engineKey` | At least 32 random bytes: 64 hex digits or 43 base64url characters | API key for the engines. Required for SGLang and optional for other backends. |
 | `modelToken` | Text | Access token of `spec.engines.model.fetch`: a Hub token, or `<access key ID>:<secret access key>[:<session token>]` for object storage. |
 | `sshPasswords` | Map of host name to password | SSH password of each host, by its name in `spec.ssh.hosts`. A host without one authenticates with a key or the SSH agent. |
@@ -83,6 +83,6 @@ Hosts from `spec.ssh.hosts` assigned to shared fleet services.
 | `ssh.monitoring.grafanaBindAddress` | | Printable text, at most 64 characters | The address Grafana listens on, without a port: Grafana always listens on port 3000. The default is 127.0.0.1. |
 | `ssh.monitoring.prometheusListenAddress` | | Printable text, at most 64 characters | The address and port Prometheus listens on, ADDRESS:PORT, which the capacity trial queries. The default is 127.0.0.1:9090. |
 | `ssh.monitoring.gpuExporterPort` | | 1 to 65535 | The port of the NVIDIA Data Center GPU Manager (DCGM) exporter that you run on each engine host. When set, Prometheus scrapes each engine GPU from the exporter on its host. |
-| `ssh.monitoring.targetsUrl` | | Printable text, at most 256 characters | Origin written to `NARWHAL_TARGETS_URL` in the router role files, used only when you run the monitoring stack outside narwhal deploy. During deployment, Prometheus reads engine targets from the load balancer in a router pair, or from the router in a single-router fleet. |
+| `ssh.monitoring.targetsUrl` | | Printable text, at most 256 characters | Origin written to `NARWHAL_TARGETS_URL` for standalone monitoring stacks. Ignored during deployment, when Prometheus uses the load balancer or router. |
 
 - `ssh`: a router pair needs `spec.ssh.loadBalancer`.

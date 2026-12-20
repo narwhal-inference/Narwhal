@@ -45,7 +45,7 @@ def start(
     timeout_s: float = DEFAULT_READY_TIMEOUT_S,
     target_writer: Callable[[TargetContract, str | None, str], None] = stage_artifacts,
 ) -> dict[str, Container]:
-    """Start the stack, wait for its services and its target collection, and report each service."""
+    """Start stack, wait for services and target scraping, and report status."""
     services = configured_services(env)
     tools = tool_target(env)
     token = read_token(env)

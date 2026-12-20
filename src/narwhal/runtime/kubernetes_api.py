@@ -864,7 +864,7 @@ def _watch_event(line: str) -> WatchEvent:
 
 
 class Informer:
-    """Local cache of one kind, kept current by list and watch, with change events for a handler."""
+    """List-and-watch cache for one resource kind emitting change events."""
 
     def __init__(
         self,

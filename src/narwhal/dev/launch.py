@@ -86,7 +86,7 @@ def launches(run: Path) -> dict[str, list[Path]]:
 
 
 def supervisor(run: Path, name: str) -> ProcessGroups:
-    """Process supervisor of a named process, which gives the router the drain time of the fleet."""
+    """Supervisor for a named process, giving the router the fleet drain time."""
     if name != "router":
         return SUPERVISOR
     try:

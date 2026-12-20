@@ -1,4 +1,4 @@
-"""Checks that an engine process is the trusted one before a connection carries the engine key."""
+"""Verify engine process identity before sending the engine API key."""
 
 from __future__ import annotations
 

@@ -46,7 +46,12 @@ For each engine, the command prints the fitted TTFT and TPOT coefficients, decod
 
 The command rejects a decode fit when its training-sample MAPE exceeds `profiles.max_decode_fit_mape` or its cross-validation MAPE exceeds `profiles.max_decode_cv_mape` in the fleet file. Both limits are fractions: `0.05` means 5%. A NarwhalFleet file sets them in [`spec.profiles`](../reference/configuration/measurement.md#specprofiles).
 
-If both errors stay at or below twice their limits and the sweep covers more than one request count and more than one KV token count, the command retries up to twice. Each retry reruns only the decode sweep and prefill-share measurement, reusing cold- and cached-prefill samples as long as the engine's process generation is unchanged (otherwise it reruns the full sweep). It keeps the first passing measurement and logs rejected attempts in `rejected_measurements`. Any other rejection fails immediately, recording the error next to the failed engine's samples.
+The command retries up to twice when both conditions hold:
+
+- Both errors stay at or below twice their limits.
+- The sweep covers more than one request count and more than one KV token count.
+
+Each retry reruns only the decode sweep and prefill-share measurement, reusing cold- and cached-prefill samples unless the engine's process generation changed (which triggers a full sweep). It keeps the first passing fit and records rejected attempts in `rejected_measurements`. Any other rejection fails immediately and records the error beside the engine's samples.
 
 After a rejected fit in a deployment, run `narwhal deploy run` again, which resumes at the `profile` stage. With `narwhal-profile`, pass `--overwrite`.
 

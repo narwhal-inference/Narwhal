@@ -1,4 +1,4 @@
-"""Release manifest writing, and packaging, stamping, checking and pushing of the Helm charts."""
+"""Write release manifests; package, stamp, check, and push Helm charts."""
 
 from __future__ import annotations
 

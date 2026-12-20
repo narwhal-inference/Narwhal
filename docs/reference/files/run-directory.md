@@ -50,7 +50,11 @@ The line comes from this `stages` entry in `run.json`, trimmed to the fields use
 }
 ```
 
-When a step inside the host image fails, `context` holds `host`, `exit_status`, and the log path in `log`. Failed SSH commands record `host`, `operation`, and `log`, plus `budget_seconds` on timeout. `directory` is relative to the run directory. Open it and look for the `preflight` files listed in your target's stage table: `host/preflight-evidence.json`, and on SSH hosts `logs/<host>.log` with output from every command in the attempt. Failed entries have an empty `outputs` list, so list the directory to inspect what was written. The evidence file appears when `narwhal-check` runs to completion and reports failed gates with `status` set to `failed`. Attempt 7 keeps its files in `stages/preflight/node-1/attempt-7`.
+To locate failure output in `run.json`:
+
+- Check `failure.context`: host-image failures record `host`, `exit_status`, and `log`. Failed SSH commands record `host`, `operation`, `log`, and `budget_seconds` on timeout.
+- List the attempt directory (`directory`, relative to the run directory). Failed entries have an empty `outputs` list, and earlier attempts keep their files (for example, `stages/preflight/node-1/attempt-7`).
+- Open the stage files listed in your target's table. For `preflight`, SSH hosts write command output to `logs/<host>.log`. `host/preflight-evidence.json` appears when `narwhal-check` finishes, with `status` set to `failed` for failed gates.
 
 ## Common layout
 
@@ -164,7 +168,7 @@ The run directory on the state volume also contains `deployment-status.json`, `m
 | Stage | Files in the attempt directory |
 | --- | --- |
 | `access` | `access.json` |
-| `discover` | `inspection/` with `topology.json`, and for each role `<role>.json`, `<role>-checkpoint.json` and `<role>/` with the files of its inspection Job; `config/` with `fleet.json`, `engine-launch.json`, `engine-launch.sources.json`, `deployment.env` and `topology.env`; `package/` with `fleet.json`, `profiling-limits.json` and, for each node, `<node>/` with `.env.<role>`, `engine-launch.<role>.json` and the helper scripts |
+| `discover` | `inspection/` (`topology.json`, per-role `<role>.json`, `<role>-checkpoint.json`, `<role>/` Job files). `config/` (`fleet.json`, `engine-launch.json`, `engine-launch.sources.json`, `deployment.env`, `topology.env`). `package/` (`fleet.json`, `profiling-limits.json`, per-node `<node>/` with `.env.<role>`, `engine-launch.<role>.json`, helper scripts). |
 | `engine-prepare` | `launch/` with `launch.json` and `kubernetes.json` |
 | `install` | `objects.json`, the applied objects with their credentials redacted; `statefulset.json` |
 | `engine-start` | `pod.json` |

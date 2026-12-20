@@ -59,7 +59,7 @@ LOG_LEVELS = {
 
 
 def _first_start(lease: RouterLease, args: argparse.Namespace) -> bool:
-    """Whether the lease is absent, free or stale enough for this router to start as the primary."""
+    """Whether the lease is absent, free, or stale enough to start as primary."""
     try:
         record = lease.read()
     except (LeaseError, ValueError):

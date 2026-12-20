@@ -245,7 +245,7 @@ async def _place(
 
 
 def _stranded(state: RequestLifecycle) -> set[str]:
-    """Engines of each build whose decode engines are all out of service or failed for a request."""
+    """Engines whose build has no live, non-failed decode engines for a request."""
     router = state.router
     scheduler = router.scheduler
     builds = scheduler.builds

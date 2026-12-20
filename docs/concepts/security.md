@@ -14,7 +14,7 @@ Authenticate clients at an ingress in front of Narwhal's serving routes. Operato
 | Engine key | Router, sidecars, `narwhal-check`, and `narwhal-profile` | Each engine | Engine HTTP API calls. |
 | Attestation key | Attestation sidecars (signing) | Router (verification) | Receiving the engine key and joining placement. |
 
-Callers present either the control token or the engine key. Because every engine holds the engine key, both secrets must differ: the router refuses to start if they match, `narwhal deploy` rejects duplicates in the secrets file, and the NarwhalFleet schema rejects matching `spec.controlTokenSecret` and `spec.engines.apiKeySecret`.
+Callers present either the control token or the engine key. Because every engine holds the engine key, both secrets must differ. The router refuses to start if they match. `narwhal deploy` rejects duplicates in the secrets file, and the NarwhalFleet schema rejects matching `spec.controlTokenSecret` and `spec.engines.apiKeySecret`.
 
 Report vulnerabilities via a [GitHub security advisory](https://github.com/narwhal-inference/Narwhal/security/advisories/new).
 
@@ -55,7 +55,7 @@ Every route outside the completion routes, `/v1/models`, `/health`, and `/ready`
 
 In a router pair, the witness shares this same token to authenticate signed lease calls and replies ([Router lease and failover](router-failover.md)).
 
-Each target supplies the token as follows:
+Each target supplies the token from its own source:
 
 - **SSH**: `routerToken` in the secrets file.
 - **Kubernetes**: `spec.controlTokenSecret` (if omitted, the controller creates a fleet-owned Secret).
@@ -84,7 +84,11 @@ In attested fleets, the router verifies every new TCP connection carrying the en
 
 Engines receive the API key and serving traffic only after attestation passes ([Signed attestations](attestation.md#signed-attestations)). Failures withhold the key and exclude the engine from placement.
 
-Anyone holding the attestation key can sign attestations for any engine in the fleet. On SSH, `attestationKey` in the secrets file distributes only to engine and router hosts. When a host loses its router or engine role, the next `roles` stage removes the key and clears stopped processes' credential directories. If `attestationKey` is omitted, Narwhal derives it from `routerToken` (allowing the witness and any token holder to sign, and `narwhal deploy plan` prints a note). To rotate on SSH, update `attestationKey` (or `routerToken` if derived) and redeploy. On Kubernetes, delete Secret `narwhal-attestation-key` and restart routers and engine pods once the controller recreates it.
+Anyone holding the attestation key can sign attestations for any engine in the fleet:
+
+- **SSH:** `attestationKey` in the secrets file distributes only to engine and router hosts. When a host loses its router or engine role, the next `roles` stage removes the key and clears stopped processes' credential directories. If omitted, Narwhal derives it from `routerToken`, letting the witness and any token holder sign (`narwhal deploy plan` prints a note).
+- **Kubernetes:** The controller creates the fleet-owned Secret `narwhal-attestation-key`.
+- **Rotation:** On SSH, update `attestationKey` (or `routerToken` if derived) and redeploy. On Kubernetes, delete Secret `narwhal-attestation-key` and restart routers and engine pods once the controller recreates it.
 
 ## Credentials in containers
 
@@ -100,7 +104,13 @@ Narwhal mounts credentials as read-only files instead of placing values in conta
 | Kubernetes | Engine and attestation sidecar | Engine key, from the Secret in `spec.engines.apiKeySecret`: in the backend's variable for the engine and in `NARWHAL_ENGINE_KEY` for the sidecar |
 | Kubernetes | Gate Job | The credentials of its gate kind, from their Secrets |
 
-On SSH hosts, credential files and directories stay private to the SSH user. Router, witness, and sidecar containers mount the run directory while masking `runs/deployment/env/`, `runs/deployment/credentials/`, and engine launch directories under `runs/deploy/<run id>/stages/engine-prepare/` with empty read-only mounts. Each container sees only its own directory read-only at `/narwhal-credentials` (sidecars also mount their engine's launch directory to read the key and save fence state). `narwhal deploy` copies `attestation.key` only to router and engine hosts, so a witness can read it only if co-located there. All three mount the Docker socket, granting host access.
+On SSH hosts, credential files and directories stay private to the SSH user. Router, witness, and sidecar containers mount the run directory with empty read-only mounts masking these paths:
+
+- `runs/deployment/env/`
+- `runs/deployment/credentials/`
+- Engine launch directories under `runs/deploy/<run id>/stages/engine-prepare/`
+
+Each container sees only its own directory read-only at `/narwhal-credentials`. Sidecars also mount their engine's launch directory to read the key and save fence state. `narwhal deploy` copies `attestation.key` only to router and engine hosts, so a witness can read it only if co-located there. All three mount the Docker socket, granting host access.
 
 On Kubernetes, a projected volume exposes Secret keys to every container mounting it.
 

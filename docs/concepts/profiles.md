@@ -167,7 +167,7 @@ The final `num_kv_shared_layers` layers reuse KV from earlier layers and allocat
 
 The estimator treats a model as LongCat if its architecture or `model_type` starts with `Longcat` or `longcat`. Each decoder layer contains two attention layers, two dense MLPs of width `ffn_hidden_size` and `moe_topk` experts of width `expert_ffn_hidden_size`. The estimator uses these sizes to count active parameters. `num_layers` counts decoder layers. If present, `num_hidden_layers` counts attention layers.
 
-If `config.json` omits the layout fields from the layout table, the estimator assumes full attention. Any of the following settings makes the layout unrecognized instead.
+If `config.json` omits the fields in the layout table, the estimator assumes full attention. These settings mark the layout unrecognized instead:
 
 - It sets `sliding_window`, and `use_sliding_window` is not `false`.
 - `attn_type_list` holds a value other than 1.
@@ -218,7 +218,7 @@ The command estimates KV transfer time using these transport defaults:
 
 On SSH hosts, the command checks NVLink connectivity across engine hosts, just like `discover`, and records the result in `nvlink`. If `nvidia-smi` doesn't return an NVLink topology matrix, the command estimates transfer time without NVLink. The NVLink numbers come from first-token calibrations on single-host B200 fleets running vLLM and SGLang. Those calibrations drop each pair's first transfer (up to 0.17 s) and take the highest fitted delay (rounded up) and lowest rate (rounded down).
 
-For single-host `ucx_tcp` fleets, the command estimates transfer time from the run's [first-token calibration](#first-token-calibration) instead whenever all of the following hold:
+For single-host `ucx_tcp` fleets, the command estimates transfer time from the run's [first-token calibration](#first-token-calibration) instead whenever all these conditions hold:
 
 - The `calibrate` stage passed, and its definition, output files, and inputs haven't changed.
 - The calibration is complete, and its engines and model match the fleet file.

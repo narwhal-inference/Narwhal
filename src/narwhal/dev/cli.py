@@ -25,10 +25,7 @@ def add_commands(commands: Any) -> None:
     dev = commands.add_parser(
         "dev",
         help="Exercise a fleet that narwhal deploy runs on this workstation",
-        description="Exercise a fleet that narwhal deploy run --target local runs on this "
-        "workstation. ask sends prompts through the router of the fleet. watch shows the role and "
-        "load of each engine. demo writes the fleet file, starts the fleet if it is not up and "
-        "shows roles change under load.",
+        description="Exercise a local fleet started by narwhal deploy run --target local.",
         epilog=documentation("reference/cli/dev.md"),
     )
     actions = dev.add_subparsers(dest="action", required=True)
@@ -77,9 +74,8 @@ def add_commands(commands: Any) -> None:
             )
             action.add_argument(
                 "--accelerator",
-                help="engine build to download: auto for a build that fits the devices of the "
-                "host, none to keep the model on the CPU, or the name of a build that the template "
-                "pins. Applies when demo writes the fleet file (default: auto)",
+                help="engine build: auto, none (CPU only), or a pinned build name from the "
+                "template. Used when demo writes the fleet file (default: auto)",
             )
             action.add_argument(
                 "--engine-count",

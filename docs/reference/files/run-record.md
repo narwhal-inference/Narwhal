@@ -74,7 +74,7 @@ A record has exactly these fields beside `schema` and `schema_version`:
 | `narwhal_version` | string | Narwhal version of the latest runner. |
 | `revision` | string | `sha256:` digest of the latest runner's Narwhal source. |
 | `graph_sha256` | string | `sha256:` digest of the stage graph. |
-| `created_at`, `updated_at` | float | Creation time and the time of the latest update, in seconds since the epoch. A runner sets `updated_at` when it opens and when it releases the run. A status read sets it when it records the new identity of a restarted process. |
+| `created_at`, `updated_at` | float | Creation and last-update times in epoch seconds. Runners update `updated_at` when opening or releasing a run. Status reads update it after recording a restarted process identity. |
 | `lock` | object or null | Runner that owns the run: `owner` and `acquired_at`. Null once the runner releases the run. |
 | `stale_locks` | list | Locks of runners that stopped without releasing the run. Each has `owner`, `acquired_at` and `found_at`. |
 | `inputs` | object | Input facts of the run, by name. Each has a keyed `digest` and its `source`. |
@@ -85,7 +85,7 @@ A record has exactly these fields beside `schema` and `schema_version`:
 
 ### Digests
 
-The run directory has a secret salt in `run.salt`, with mode `0600`. The record stores the digest of each input fact, in `inputs` and in `input_digests`, and the digest of each output file in keyed form: `hmac-sha256:` followed by the HMAC-SHA256 of the `sha256:` digest under the salt. The digest of a fact that a stage produced stays a `sha256:` digest. A keyed digest compares only with other digests of the same run directory.
+The run directory stores a secret salt in `run.salt` (mode `0600`). Input fact digests (`inputs` and `input_digests`) and output file digests use keyed form. Each is `hmac-sha256:` followed by the salt-keyed HMAC-SHA256 of the `sha256:` digest. Stage-produced fact digests remain `sha256:`. Compare keyed digests only within the same run directory.
 
 ### Stage entries
 

@@ -87,7 +87,7 @@ At decode dispatch, the router sums up to three parts to set the limit:
 
 The first two parts define the calibrated limit. Once a decode leg starts, its limit is fixed, and the scheduler caps new lent prefill at 80% of every waiting leg's remaining slack before its calibrated limit.
 
-If a first token arrives past the calibrated limit during a seat-wait extension, the router still accepts it, records a role-controller risk event, and excludes the handoff from admission's mean handoff delay (see [TTFT check](admission.md#ttft-check)).
+If a first token arrives past the calibrated limit during a seat-wait extension, the router still accepts it. It also records a role-controller risk event and excludes the handoff from admission's mean handoff delay (see [TTFT check](admission.md#ttft-check)).
 
 Both extensions delay stall detection on a decode engine. Lent prefill can add up to about `slo.ttft_s` (since lending stays within the TTFT budget). Seat-wait extensions can also approach `slo.ttft_s` if prefill finishes faster than projected, starting decode earlier while the projected seat timestamp remains fixed.
 

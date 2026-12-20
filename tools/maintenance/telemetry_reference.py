@@ -1,4 +1,4 @@
-"""Metric and alert reference pages rendered from the metric families and the alert rule file."""
+"""Render metric and alert reference pages from families and alert rules."""
 
 from __future__ import annotations
 

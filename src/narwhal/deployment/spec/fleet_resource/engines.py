@@ -69,10 +69,8 @@ _MODEL_VOLUME = object_field(
             required=["path"],
         ),
         "nfs": object_field(
-            "An NFS export. The controller refuses it unless the cluster admin lists nfs in the "
-            "narwhal chart's modelVolumeSources, its server in modelNfsServers and a directory "
-            "above its path in modelNfsPathPrefixes, and refuses one that is, contains or lies "
-            "in the export behind the state volume.",
+            "NFS export allowed by `modelVolumeSources`, `modelNfsServers`, and "
+            "`modelNfsPathPrefixes`. Cannot match, contain, or lie inside the state volume export.",
             {
                 "server": string_field(
                     "The NFS server's host name or address", 253, pattern=r"^[A-Za-z0-9.:\[\]-]+$"
@@ -445,10 +443,8 @@ ENGINES = object_field(
                     rules=[UNRESERVED],
                 ),
                 "rdma": string_field(
-                    "The extended resource name of the remote direct memory access (RDMA) "
-                    "device plugin, which ucx_rdma engines need. On each engine node it exposes "
-                    "only the host channel adapter (HCA) in the engine's "
-                    "NARWHAL_TRANSFER_NET_DEVICES, shared by the engine pods and the fabric Jobs",
+                    "RDMA device-plugin extended resource required by `ucx_rdma`. Exposes the "
+                    "HCA named in `NARWHAL_TRANSFER_NET_DEVICES` to engine pods and fabric Jobs",
                     316,
                     pattern=RESOURCE,
                     rules=[UNRESERVED],
@@ -491,10 +487,9 @@ ENGINES = object_field(
             min_items=2,
         ),
         "gpusPerEngine": integer_field(
-            "GPUs per engine, setting each pod's GPU request on Kubernetes (defaults to "
-            "splitting host or node GPUs evenly). On Kubernetes without engines.nodes, it must "
-            "divide evenly into each node's GPU count. On SSH hosts, engines.nodes is required "
-            "and each host must have enough GPUs",
+            "GPUs per engine (defaults to splitting node/host GPUs evenly). On Kubernetes "
+            "without `engines.nodes`, must divide evenly into each node's GPU count. On SSH, "
+            "requires `engines.nodes`",
             1,
             MAX_GPUS_PER_ENGINE,
         ),

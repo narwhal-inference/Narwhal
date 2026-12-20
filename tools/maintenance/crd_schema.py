@@ -1,4 +1,4 @@
-"""Generator of the NarwhalFleet CRD, the Helm templates and the dashboard in the narwhal chart."""
+"""Generate the NarwhalFleet CRD, Helm templates, and chart dashboard."""
 
 from __future__ import annotations
 

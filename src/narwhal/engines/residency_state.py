@@ -1,4 +1,4 @@
-"""File that keeps the residency index of a sidecar across restarts beside one engine process."""
+"""Persist a sidecar's residency index across restarts beside its engine."""
 
 from __future__ import annotations
 

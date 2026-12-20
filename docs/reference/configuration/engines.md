@@ -36,7 +36,7 @@ Engine container image, served model checkpoint, and, on Kubernetes, the volume 
 | `engines.modelVolume.hostPath` | | Object | A directory on every engine node. The controller refuses it unless the cluster admin lists `hostPath` in the narwhal chart's `modelVolumeSources` and a prefix of its path in `modelHostPathPrefixes`, which is empty by default. |
 | `engines.modelVolume.hostPath.path` | | Absolute path, at most 4096 characters | The directory's normalized absolute path on the node. Must not hold a `.` or `..` segment. Must not be or lie in a node's system, kubelet or container runtime directory. Required. |
 | `engines.modelVolume.hostPath.type` | `"Directory"` | `Directory` | `Directory`: the kubelet refuses a path that is not an existing directory. |
-| `engines.modelVolume.nfs` | | Object | An NFS export. The controller refuses it unless the cluster admin lists nfs in the narwhal chart's `modelVolumeSources`, its server in `modelNfsServers` and a directory above its path in `modelNfsPathPrefixes`, and refuses one that is, contains or lies in the export behind the state volume. |
+| `engines.modelVolume.nfs` | | Object | NFS export allowed by `modelVolumeSources`, `modelNfsServers`, and `modelNfsPathPrefixes`. Cannot match, contain, or lie inside the state volume export. |
 | `engines.modelVolume.nfs.server` | | Host name or address, at most 253 characters | The NFS server's host name or address. Required. |
 | `engines.modelVolume.nfs.path` | | Absolute path, at most 4096 characters | The exported directory. Must not hold a `.` or `..` segment. Required. |
 | `engines.modelVolume.nfs.readOnly` | `true` | `true` or `false` | Always true: engines read the model and never write it. |
@@ -63,7 +63,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | --- | --- | --- | --- |
 | `engines.resources` | | Object | The device plugins' extended resources, and the engine pods' RuntimeClass. Kubernetes only. |
 | `engines.resources.gpu` | | Extended resource name, `<domain>/<name>`, at most 316 characters | The GPU device plugin's extended resource name, `<domain>/<name>`. Without it, access uses the one `<domain>/gpu` resource the engine nodes offer. |
-| `engines.resources.rdma` | | Extended resource name, `<domain>/<name>`, at most 316 characters | The extended resource name of the remote direct memory access (RDMA) device plugin, which `ucx_rdma` engines need. On each engine node it exposes only the host channel adapter (HCA) in the engine's `NARWHAL_TRANSFER_NET_DEVICES`, shared by the engine pods and the fabric Jobs. |
+| `engines.resources.rdma` | | Extended resource name, `<domain>/<name>`, at most 316 characters | RDMA device-plugin extended resource required by `ucx_rdma`. Exposes the HCA named in `NARWHAL_TRANSFER_NET_DEVICES` to engine pods and fabric Jobs. |
 | `engines.resources.runtimeClassName` | | DNS subdomain name, at most 253 characters | The RuntimeClass of nodes whose default container runtime exposes no GPUs. |
 | `engines.fabricInterface` | | Network interface name, 1 to 15 characters | Network interface for KV transfers on every engine unless overridden in `engines.nodes`. Defaults to the chosen HCA's interface for `ucx_rdma`, or the default route's interface otherwise. |
 | `engines.rdma` | | Object | RDMA port settings for every `ucx_rdma` engine unless overridden in `engines.nodes`. Defaults to each engine's HCA port. |
@@ -87,7 +87,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.nodes[].ports.sideChannel` | | 1 to 65535 | The port the engine's KV connector listens on for its peers' handshakes. |
 | `engines.nodes[].ports.nccl` | | 1 to 65535 | Port used by the engine's processes for NCCL setup, for backends that support it. |
 | `engines.nodes[].ports.ucxTcpPortRange` | | `LOW-HIGH` port range | LOW-HIGH, the ports UCX TCP listeners take. |
-| `engines.gpusPerEngine` | | 1 to 64 | GPUs per engine, setting each pod's GPU request on Kubernetes (defaults to splitting host or node GPUs evenly). On Kubernetes without `engines.nodes`, it must divide evenly into each node's GPU count. On SSH hosts, `engines.nodes` is required and each host must have enough GPUs. |
+| `engines.gpusPerEngine` | | 1 to 64 | GPUs per engine (defaults to splitting node/host GPUs evenly). On Kubernetes without `engines.nodes`, must divide evenly into each node's GPU count. On SSH, requires `engines.nodes`. |
 | `engines.nodeCount` | | 1 to 64 | Number of nodes to run engines on, selecting the first Ready, schedulable nodes (by name) that offer the GPU resource and match `nodeSelector`. Defaults to every matching node. Kubernetes only. |
 | `engines.nodeSelector` | | Map of up to 16; each label value | The labels a node must carry for the engines to run on it. Kubernetes only. |
 | `engines.tolerations` | | List of up to 16 | The tolerations of the engine pods and of the gate Jobs that run on an engine node, so the engines run on nodes with these taints. Kubernetes only. |

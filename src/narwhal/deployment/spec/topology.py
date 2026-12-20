@@ -254,7 +254,7 @@ def _active(port: Mapping[str, Any]) -> bool:
 
 
 def choose_hca(observed: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
-    """First active HCA port with a verbs device, an addressed one when possible, and the reason."""
+    """First active verbs HCA port (preferring addressed) and selection reason."""
     ports = [port for port in observed.get("hcas", []) if _active(port)]
     if not ports:
         return None, "no ACTIVE HCA port with a verbs device"

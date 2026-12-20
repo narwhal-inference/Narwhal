@@ -1,4 +1,4 @@
-"""The router's lease epoch at the engine sidecars: the fence it raises and the writes it signs."""
+"""Router lease-epoch fencing and signed sidecar writes."""
 
 from __future__ import annotations
 

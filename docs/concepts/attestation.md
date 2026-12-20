@@ -114,7 +114,11 @@ The router attests active engines at four points:
 - On every liveness sweep for engines answering `/health`. For `recovery.liveness_every: 0`, see [Liveness sweep](engine-health.md#liveness-sweep).
 - Before readmission. See [Engine lifecycle and membership](engine-lifecycle.md).
 
-If attestation fails, the sidecar is unreachable, or the process start time changed, the router ejects the engine with reason `process_identity` and logs a `process_excluded` event with previous and observed start times. Under `whole_wave` restarts, that ejection triggers a restart wave. When an engine refuses a connection, the router keeps it out of placement until it re-attests. If reading the attestation fails because the router ran out of file descriptors or memory, the router skips ejection and retries on the next pass. See [Engine health](engine-health.md) for other ejection causes.
+Attestation read failures follow three paths (see [Engine health](engine-health.md) for other ejection causes):
+
+- **Verification failure, unreachable sidecar, or changed process start time:** The router ejects the engine with reason `process_identity` and logs `process_excluded` with previous and observed start times. Under `whole_wave` restarts, this triggers a restart wave.
+- **Refused engine connection:** The router keeps the engine out of placement until it re-attests.
+- **Exhausted file descriptors or memory:** The router skips ejection and retries on the next pass.
 
 When an active engine passes attestation, the router compares the reply's binding digest with the engine profile's generation digest. It ejects the engine with `process_identity` if the digests differ, the profile is missing, or the profile is nominal. On a match, the router marks that process start time trusted for the engine key and saves the launch record (including sequence limit and KV lease). The binding digest is `launch_digest`, or `attestation_digest` when no launch record is present. See [Profiles and cost models](profiles.md).
 

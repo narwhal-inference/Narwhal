@@ -1,4 +1,4 @@
-"""Preflight gates for engine reachability, calibration, contract, model, pace and tokenization."""
+"""Engine gates: reachability, calibration, contract, model, pace, tokenization."""
 
 from __future__ import annotations
 

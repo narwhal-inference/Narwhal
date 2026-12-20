@@ -1,4 +1,4 @@
-"""Metric families for demand history, consolidation evidence, role control and the decode floor."""
+"""Metrics for demand history, consolidation, role control, and decode floor."""
 
 from __future__ import annotations
 

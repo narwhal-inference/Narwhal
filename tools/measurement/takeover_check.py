@@ -288,7 +288,7 @@ async def takeovers(
     routers: Routers,
     timeline: Timeline,
 ) -> list[dict]:
-    """Stop the active router the requested number of times and return a record of each takeover."""
+    """Stop the active router N times and return each takeover's record."""
     records = []
     await asyncio.sleep(args.warmup)
     for _ in range(args.takeovers):

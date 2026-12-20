@@ -31,7 +31,7 @@ def install_commit() -> str:
 
 
 def stamp(extra: dict[str, Any] | None = None, *, contract: str | None = None) -> dict[str, Any]:
-    """Metadata header with the package version, git description and source digest of this build."""
+    """Build metadata header: package version, git description, and source digest."""
     meta = {
         "package": DISTRIBUTION,
         "version": version(),

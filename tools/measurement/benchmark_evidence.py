@@ -1,4 +1,4 @@
-"""Evidence collection for one benchmark point from samples, journal rows and client records."""
+"""Collect benchmark-point evidence from samples, journal, and client records."""
 
 from __future__ import annotations
 
@@ -191,7 +191,7 @@ def gpu_evidence(
 
 
 def engine_labels() -> Callable[[str], str]:
-    """Labeler that names engine IDs engine-1, engine-2 and onward, in order of first appearance."""
+    """Labeler mapping engine IDs to engine-1, engine-2, ... by first appearance."""
     identities: dict[str, str] = {}
 
     def label(iid: str) -> str:

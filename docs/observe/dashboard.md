@@ -51,14 +51,14 @@ The panels show these vertical event markers:
 
 1. Set **Fleet** to the affected fleet and start the time range before the rise. The headline tables aggregate across the full displayed range.
 2. Read **Latency** in the headline row. **TTFT %SLO** and **TPOT %SLO** show which target p95 approaches or exceeds. In **Latency and token throughput**, find when that percentile crossed the SLO line.
-3. Inspect traffic at that timestamp. **Request outcomes** shows whether offered rate rose and whether requests began ending as refused, rejected, or expired. **Token throughput** shows whether prompt or output tokens per second shifted with it.
+3. Inspect traffic at that timestamp. Check **Request outcomes** for a rising offered rate or new refused, rejected, or expired requests. Check **Token throughput** for matching prompt or output token shifts.
 4. Find where requests waited. TTFT runs from arrival to end of prefill. Compare a TTFT rise with **Queue depth** and the admission queue and prefill seat lines of **Request waiting time**. TPOT runs from end of prefill to the last output token, including KV handoff and decode seat wait. Compare a TPOT rise with the decode seat line of **Request waiting time**, the decode line of **Queue depth**, and the decode pool in **Pool pressure**.
 5. Check the engines. Markers flag any drain, membership change, or router takeover at that time, and **Engine role history** highlights role switches, ejections, or drains. In the **Engines** table, check **State**, **Resident**, **Running**, and **KV cache** for engines in the loaded role.
 
 ## Read the headline row
 
-- **Requests**: Counts requests that ended in the displayed range: **Offered**, **Served**, **Cancelled**, **Refused**, **Rejected**, **Failed**, and **Expired**. **Within SLO** is the share that met both the TTFT and TPOT targets. **Dropped** is the share refused, rejected, failed, or expired.
-- **Latency**: Shows latency against the SLO. **TTFT %SLO** and **TPOT %SLO** report the 95th percentile as a share of the target (amber from 80%, red from 100%). **TTFT p95** and **TPOT p95** show those percentiles in seconds.
+- **Requests**: Ended requests in the displayed range (**Offered**, **Served**, **Cancelled**, **Refused**, **Rejected**, **Failed**, and **Expired**). **Within SLO** is the share meeting both TTFT and TPOT targets. **Dropped** is the share refused, rejected, failed, or expired.
+- **Latency**: Compares the 95th percentile to each SLO target. **TTFT %SLO** and **TPOT %SLO** report shares of the target (amber from 80%, red from 100%). **TTFT p95** and **TPOT p95** show seconds.
 - **Router**: Shows the readiness of each router scraped in the last 15 seconds and the count of firing Narwhal alerts.
 
 ## Read the Engines row

@@ -68,7 +68,7 @@ Narwhal ships Prometheus and Grafana with preconfigured scraping, 17 alert rules
 
 ## Dashboard
 
-The Narwhal Orchestrator dashboard in Grafana queries Prometheus history over your selected time range. In addition to the live view figures, it displays:
+The Narwhal Orchestrator dashboard in Grafana queries Prometheus history over your selected time range. Beyond the live view figures, it displays:
 
 - Request outcomes by rate and the share within the SLO.
 - Engine-reported running requests, KV cache use, and prefix cache hits.

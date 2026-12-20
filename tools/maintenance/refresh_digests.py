@@ -27,7 +27,7 @@ SKIPPED = ("CHANGELOG.md", "constraints-dev.txt", "tests/")
 
 @dataclass
 class Refresh:
-    """The tags whose digest moved, the tags with no digest from the registry, and unpinned tags."""
+    """Tags with moved digests, missing registry digests, or no pin."""
 
     moved: dict[str, tuple[str, str]] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)

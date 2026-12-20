@@ -324,7 +324,7 @@ def read_engines(hosts: Sequence[Host], run: Path) -> dict[str, Engine]:
 
 
 def transfer_files(role: str, data: bytes, path: Path, prompt_tokens: int) -> dict[str, bytes]:
-    """Transfer record and metric snapshots of a role, checked against the digests in the record."""
+    """Role transfer record and metric snapshots verified against recorded digests."""
     try:
         files = {name: (path.parent / name).read_bytes() for name in TRANSFER_FILES[:2]}
     except OSError as error:

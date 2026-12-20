@@ -1,4 +1,4 @@
-"""Checks of chat requests whose image carries a random code, sent to one engine and the router."""
+"""Check image-code chat requests against one engine and the router."""
 
 from __future__ import annotations
 

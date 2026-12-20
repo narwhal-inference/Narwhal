@@ -134,7 +134,7 @@ def recorded_inspection(engine: PodEngine, name: str, argv: list[str], log: Path
 
 
 def require_model_files(checked: dict) -> None:
-    """Check that the pod's model files match the status hashed by the checkpoint init container."""
+    """Verify pod model files match the checkpoint init container's status hash."""
     recorded = checked.get("model_status_sha256")
     if not isinstance(recorded, str):
         raise ValueError(

@@ -1,4 +1,4 @@
-"""Command line of the attestation contract: capture, serve, verify, fetch and finalize-fleet."""
+"""Attestation contract CLI: capture, serve, verify, fetch, and finalize-fleet."""
 
 from __future__ import annotations
 

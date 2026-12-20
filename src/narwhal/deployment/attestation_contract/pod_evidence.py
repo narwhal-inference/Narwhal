@@ -123,7 +123,7 @@ def _replace(directory: Path, found: Mapping[str, bytes]) -> None:
 
 
 def records_ready(directory: Path) -> str | None:
-    """Empty string once the directory holds the checkpoint and runtime-check records of the pod."""
+    """Empty string once checkpoint and runtime-check records exist, else None."""
     return "" if all(_regular(directory / name) for name in RECORDS) else None
 
 

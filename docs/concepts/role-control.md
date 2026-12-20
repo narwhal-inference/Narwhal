@@ -185,7 +185,7 @@ Evidence counts arrivals since the latest restart event, up to `controller.react
 - **`trend`**: The evidence is closed, the last `controller.reactive.evidence_span_s` has at least `evidence_min_arrivals` arrivals, and the decode work over that span exceeds the window estimate by more than the fraction `controller.reactive.demand_rise_tolerance`.
 - **`none`**: The evidence allows the move.
 
-For a move to prefill scored on window demand, the controller uses the larger of the two decode estimates. In a regular evaluation, when window or recent TTFT ratio exceeds `controller.thresholds.shrink`, demand gates do not block a move to prefill, except when a decode leg missing its calibrated first-token limit triggered the `risk` gate.
+For a move to prefill scored on window demand, the controller uses the larger of the two decode estimates. In a regular evaluation, demand gates do not block a move to prefill when window or recent TTFT ratio exceeds `controller.thresholds.shrink`. The one exception is a `risk` gate triggered by a decode leg missing its calibrated first-token limit.
 
 ## Guards on the move
 

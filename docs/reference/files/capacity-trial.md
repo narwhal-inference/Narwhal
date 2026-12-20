@@ -117,7 +117,7 @@ Each `rates` entry includes `rate_rps`, the summary fields `offered`, `within_ca
 | `control.before`, `control.after` | object or null | Controlling router before and after the rate: `router`, `epoch`, and `holder`. |
 | `reconciled` | boolean | True when client records match router journals and counters. |
 
-A rate fails when its attainment is below `attainment`, when the client missed its schedule, when control of the fleet moved or was not with exactly one router, or when the records do not reconcile. The stage stops at the first failed rate.
+A rate fails if attainment falls below `attainment`, the client misses its schedule, or records do not reconcile. A rate also fails if fleet control moves or is not held by exactly one router. The stage stops at the first failed rate.
 
 ### Reconciliation files
 
@@ -165,7 +165,13 @@ Both commands write `manifest.json` first.
 
 ### `workload.json`
 
-`prepare` asks the router for its one served model and requests a 32-token completion of a fixed seed prompt. On a `--backend` whose streams carry token IDs (`vllm`, `sglang`), it builds a token pool from the prompt token IDs of the reply, or from its output token IDs when the reply omits prompt token IDs. On `trtllm`, which does not stream token IDs, the pool is token IDs 1000 to 1999, and the reply must report 32 completion tokens in its usage. The load client refuses `llamacpp`, whose stream chunks may carry more than one token. It writes the reply to `seed-response.json` and the workload to `workload.json`. `run` copies the workload to its own `--out`.
+`prepare` asks the router for its one served model and requests a 32-token completion of a fixed seed prompt. It handles `--backend` as follows:
+
+- `vllm` and `sglang`: streams carry token IDs, so `prepare` builds the pool from the reply's prompt token IDs. If those are omitted, it uses output token IDs.
+- `trtllm`: streams do not carry token IDs, so the pool uses token IDs 1000 to 1999. The reply must report 32 completion tokens in its usage.
+- `llamacpp`: the load client refuses this backend because stream chunks may carry more than one token.
+
+`prepare` writes the reply to `seed-response.json` and the workload to `workload.json`. `run` copies the workload to its own `--out`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -182,7 +188,11 @@ Both commands write `manifest.json` first.
 | `prefix_tokens` | integer | Shared-prefix workload only: tokens of the prefix, at least 1 and below `input_tokens`. |
 | `families` | integer | Shared-prefix workload only: number of distinct prefixes. With `0`, every prompt has its own prefix. |
 
-Each request is a streamed `/v1/completions` call whose prompt is a list of `input_tokens` token IDs, with `max_tokens` and `min_tokens` set to `output_tokens`, `ignore_eos` true, `add_special_tokens` false, usage in the stream and temperature 0. On a backend that streams token IDs, the request also sets `return_token_ids` true and `stream_interval` 1, and `run` counts the token IDs of each event. On `trtllm`, `run` counts each event that carries a choice as one output token. Either count must equal `completion_tokens` in the usage. A `synthetic-token-length` prompt draws each token with `random.Random(seed + sequence).choice(token_pool)`. A `shared-prefix-token-ids` prompt is a prefix of `prefix_tokens` tokens and a suffix, each drawn from the pool with the seeds in `recipe`.
+Each request is a streamed `/v1/completions` call whose prompt is a list of `input_tokens` token IDs:
+
+- Request fields: `max_tokens` and `min_tokens` equal `output_tokens`, `ignore_eos` is true, `add_special_tokens` is false, usage is included in the stream, and temperature is 0.
+- Token counting: backends that stream token IDs also set `return_token_ids` true and `stream_interval` 1. `run` counts each event's token IDs on those backends, or each event carrying a choice on `trtllm`. Either count must equal `completion_tokens` in the usage.
+- Prompt recipes: `synthetic-token-length` draws each token with `random.Random(seed + sequence).choice(token_pool)`. `shared-prefix-token-ids` combines a prefix of `prefix_tokens` tokens with a suffix, each drawn using the seeds in `recipe`.
 
 ### Files of `run`
 

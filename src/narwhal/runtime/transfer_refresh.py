@@ -61,7 +61,7 @@ async def _refresh(
 
 
 def refresh_consumers(router: NarwhalRouter) -> None:
-    """Refresh one idle stale decode engine, or hold a busy one out of placement for its refresh."""
+    """Refresh an idle stale decode engine, or hold a busy one from placement."""
     state = router.transfer_refresh
     if not router.role_switch.engine_held or state.tasks:
         return

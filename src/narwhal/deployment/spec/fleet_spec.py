@@ -1,4 +1,4 @@
-"""Reading of a fleet file and its secrets, and the stage environment of a fleet on SSH hosts."""
+"""Load fleet files, secrets, and SSH stage environments."""
 
 from __future__ import annotations
 

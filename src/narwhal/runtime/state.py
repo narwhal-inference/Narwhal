@@ -1,4 +1,4 @@
-"""Handoff document of the router state: snapshot, signature, validation, storage and restore."""
+"""Router state handoff: snapshot, signing, validation, storage, and restore."""
 
 from __future__ import annotations
 
@@ -482,7 +482,7 @@ def _restore_reasons(router: NarwhalRouter, saved: Any) -> None:
 
 
 def _adopt_builds(router: NarwhalRouter, raw: Any) -> None:
-    """Adopt saved engine builds whose origin or current build matches the fleet file's contract."""
+    """Adopt saved builds whose origin or current build matches fleet contract."""
     if raw is None:
         return
     saved = EngineBuilds.restore(raw)

@@ -5,7 +5,7 @@
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code.
 - Read the [documentation style guide](docs/contribute/style-guide.md) before writing documentation, comments, commit messages, issues, or pull requests.
 - Search open issues and pull requests for duplicate work. If you find an existing issue or PR covering the same task, stop and tell the user.
-- For a feature or milestone task, make sure a maintainer has approved it on the issue.
+- For a feature or milestone task, confirm a maintainer has approved it on the issue.
 - If the task requires a [live test](DEVELOPMENT.md#live-tests), confirm that the user has the minimum setup.
 - Group small fixes, such as typos, into a single pull request.
 

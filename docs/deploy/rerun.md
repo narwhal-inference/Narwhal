@@ -153,7 +153,7 @@ Read those UIDs from the live fleet:
 kubectl get narwhalfleets fleet --namespace <namespace> -o jsonpath='{.status.previousRuns}'
 ```
 
-Each workstation run directory is bound to one NarwhalFleet. If that fleet was deleted, pass a new `--run` path here and in all subsequent commands. Replace `<uid>` with one of the listed UIDs, which `run` writes to `spec.reuseFrom`:
+Each workstation run directory is bound to one NarwhalFleet. If that fleet was deleted, pass a new `--run` path here and in all subsequent commands. Replace `<uid>` with a listed UID, which `run` writes to `spec.reuseFrom`:
 
 ```bash
 narwhal deploy run --target kubernetes --run .narwhal/runs/<new-name> --reuse-from <uid>

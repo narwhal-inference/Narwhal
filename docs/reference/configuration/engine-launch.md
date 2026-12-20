@@ -281,6 +281,12 @@ A TensorRT-LLM engine takes a model directory. A model file is refused.
 
 On SSH hosts, CUDA engines of one host whose `gpu_tls` is `cuda` each see the GPUs of the others in `CUDA_VISIBLE_DEVICES`, after their own. An engine with `shared_device` is the exception.
 
-When every engine in an SSH fleet runs on one host with `gpu_tls` set to `cuda`, without `shared_device`, and lists all peer GPUs in `nvlink_peers`, SGLang engines also receive `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1` in `environment`. If any engine already sets one of those variables in `runtime.environment`, Narwhal omits all three.
+In a single-host SSH fleet, SGLang engines receive three extra `environment` variables. Every engine must set `gpu_tls` to `cuda`, omit `shared_device`, and list all peer GPUs in `nvlink_peers`:
+
+- `MOONCAKE_PROTOCOL=nvlink_intra`
+- `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`
+- `MC_INTRANODE_NVLINK=1`
+
+If any engine already sets one of those variables in `runtime.environment`, Narwhal omits all three.
 
 For the other variables `narwhal-engine` reads, see [Environment variables](environment.md#engine-role-environment).

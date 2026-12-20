@@ -30,7 +30,7 @@ For the complete option reference with defaults, see [`narwhal deploy`](../refer
 
 ### Choose a template
 
-A dev template pins the model, engine build, ports, and role control settings for a fleet. Pick one of the two llama.cpp templates:
+A dev template pins the model, engine build, ports, and role control settings for a fleet. Pick a llama.cpp template:
 
 | Template | Model | Engines | Memory check on the CPU |
 | --- | --- | :---: | --- |

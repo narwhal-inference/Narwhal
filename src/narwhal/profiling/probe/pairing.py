@@ -134,7 +134,7 @@ async def paired_transport(
     *,
     timeout_s: float,
 ) -> tuple[PairedTransport | None, dict[str, dict[str, Any]]]:
-    """Paired transport for a concurrent KV connector, with the attested launches of the engines."""
+    """Paired transport and attested launches for a concurrent KV connector."""
     if not kv.concurrent:
         if dialect.context_limit_flag is None:
             return None, {}

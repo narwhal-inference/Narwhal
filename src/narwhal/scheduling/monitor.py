@@ -63,7 +63,7 @@ class _Window:
 
 @dataclass
 class _PrefillWindow:
-    """Observed and predicted durations for uncontested prefill legs, with the correction factor."""
+    """Observed vs. predicted uncontested prefill durations and correction factor."""
 
     served_s: float = 0.0
     priced_s: float = 0.0

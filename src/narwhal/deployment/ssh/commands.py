@@ -605,7 +605,7 @@ def _host_checks(
     action: str,
     inputs: Mapping[str, Any],
 ) -> _Checked:
-    """Check the Docker daemon, ports and clock of each host and estimate the first-token budget."""
+    """Check Docker, ports, and clock per host; estimate first-token budget."""
     missing = "no first-token budget estimate: give --model with the model's config.json"
     estimated: Estimated | None = None
     derives = args.target == "ssh" and not feasibility.named(env)

@@ -25,7 +25,7 @@ For the lease and the takeover mechanism, see [Router lease and failover](../con
 
 In a router pair, the standby initiates takeover automatically. No operator command is required.
 
-The standby polls the lease holder's `/ready` route and fetches its state handoff every 0.25 seconds. It reports `shadowing` on its own `/ready` route. Four failed probes in a row trigger a takeover attempt. The standby accepts handoffs up to 30 seconds old and can acquire the lease after the former holder releases it or the lease expires. Set `--standby-probe-interval`, `--standby-takeover-after` and `--standby-max-handoff-age` to change these values. After acquiring the lease, the standby restores roles, ejections, lifecycle state and counters from the handoff, then checks each engine's process identity before serving. Its log entry begins `TAKEOVER: claimed epoch`.
+The standby reports `shadowing` on `/ready`, polls the lease holder every 0.25 s, and attempts takeover after four failed probes (using handoffs up to 30 s old). Tune those limits with `--standby-probe-interval`, `--standby-takeover-after`, and `--standby-max-handoff-age`. See [Router lease and failover](../concepts/router-failover.md) for lease release and expiry details. Once it claims the lease, the standby restores roles, ejections, lifecycle state, and counters from the handoff, verifies each engine's process identity, and logs `TAKEOVER: claimed epoch`.
 
 ### Confirm the new lease holder
 
@@ -124,7 +124,7 @@ A fenced router reports `fenced` on `/health` and returns HTTP 503 on `/ready`. 
 
 | `reason` | Action |
 | --- | --- |
-| `lease renewal failed` | The router lost contact with the lease store. If no other router acquires the lease before the store recovers, serving resumes automatically. Otherwise the router exits and its supervisor restarts it as standby. Restore the witness (SSH) or Lease (Kubernetes). |
+| `lease renewal failed` | Contact with the lease store dropped. Serving resumes if the store recovers before another router claims the lease. Otherwise the router exits and restarts as standby. Restore the witness (SSH) or Lease (Kubernetes). |
 | `lease unavailable: ...` | The router cannot reach the lease store to claim the lease. Restore the lease store. |
 | `no fresh handoff` | The last handoff is older than `--standby-max-handoff-age`. See [The standby does not take over](../troubleshooting/routers.md#the-standby-does-not-take-over). |
 | `no fresh handoff: incompatible handoff version ...` | The two routers run releases with no common handoff version. Stop both and start both on the same release. See [Upgrading a fleet](upgrade.md#upgrade-manually-started-routers). |

@@ -121,7 +121,7 @@ def _donor(scheduler: GlobalScheduler) -> Instance | None:
 
 
 def open_split(scheduler: GlobalScheduler, prefill: int) -> int:
-    """Move live decode engines to prefill until that many engines prefill, and return the count."""
+    """Switch live decode engines to prefill up to the target count; return count."""
     for _ in scheduler.monitor.instances:
         donor = _donor(scheduler)
         if len(scheduler.monitor.pool(Role.PREFILL)) >= prefill or donor is None:

@@ -73,7 +73,7 @@ narwhal dev demo [-h] [--format {text,json}] [--run RUN] [--concurrency CONCURRE
 | `--concurrency` | integer | `8` | Requests in flight at once. |
 | `--phase-seconds` | float | `30.0` | Seconds of the long-reply phase and of the long-prompt phase. |
 | `--model-name` | string | the model of the default template | Served name of the model, from an installed template whose engines start directly. Applies when demo writes the fleet file. |
-| `--accelerator` | string | auto | Engine build to download: auto for a build that fits the devices of the host, none to keep the model on the CPU, or the name of a build that the template pins. Applies when demo writes the fleet file. |
+| `--accelerator` | string | auto | Engine build: auto, none (CPU only), or a pinned build name from the template. Used when demo writes the fleet file. |
 | `--engine-count` | integer | the template's count, 4 | Number of engines, from 2 to 8. Applies when demo writes the fleet file. |
 | `--port-base` | integer | the template's ports, router 18000 and engines from 18101 | TCP port of the router. Engine ports start one above it. Applies when demo writes the fleet file. |
 | `--interval` | float | `1.0` | Seconds between redraws. |

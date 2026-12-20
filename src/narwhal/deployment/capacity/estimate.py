@@ -73,7 +73,7 @@ def quantization_beside(path: Path) -> str:
 
 
 def with_quantization(config: dict[str, Any], text: str) -> dict[str, Any]:
-    """Model configuration with the quantization block of an hf_quant_config.json text merged in."""
+    """Model config with hf_quant_config.json quantization block merged in."""
     try:
         block = json.loads(text)["quantization"]
     except (ValueError, TypeError, KeyError):

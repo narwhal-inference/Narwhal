@@ -111,7 +111,7 @@ def exclude_refused(router: NarwhalRouter, url: str) -> None:
 async def check_process_identities(
     router: NarwhalRouter, engines: list[str] | None = None
 ) -> list[str]:
-    """Attest the engines in service and eject those whose process changed or cannot be verified."""
+    """Attest serving engines; eject any whose process changed or fails verification."""
     from ..standby import controls_fleet
 
     cfg: FleetConfig = router.cfg

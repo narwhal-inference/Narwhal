@@ -133,7 +133,7 @@ In text, it removes:
 - The value of an assignment whose name ends in `key`, `token`, `password`, `passwd`, `secret`, `credential` or `authorization`, except a decimal number
 - Everything from the first credential word followed by `:` or `=` to the end of the string
 
-A source that is not one JSON document is redacted line by line. Each line that parses as JSON follows the JSON rules. On the first other line with a credential word followed by `:` or `=`, or request content when the bundle excludes it, the command cuts the line there and drops the rest of the source.
+A source that is not one JSON document is redacted line by line. Lines that parse as JSON follow the JSON rules. For any other line, `collect` cuts the line and drops the rest of the source at the first credential word followed by `:` or `=`. `collect` applies the same cutoff to excluded request content.
 
 ### Request content
 

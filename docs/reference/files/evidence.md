@@ -133,7 +133,11 @@ A passed record also has the handoff parameters the connector reports for diagno
 
 Each process snapshot has `iid`, `engine_version`, `process_start_time_seconds`, `attestation_digest`, `launch_digest` when the sidecar serves one, `contract_fingerprint`, `cache_layout_sources`, `connector_source`, `transfer_mode_source`, `transfer_count` and `transfer_seconds_sum`. Two snapshots describe the same process generation when `engine_version`, `process_start_time_seconds` and `attestation_digest` are equal.
 
-`--verify-evidence` reports a problem when the fleet file, the profile store, the contract fingerprint or the eligible pairs changed, when a pair has fewer than `repeats` passing records, or when an engine's current snapshot differs in generation from the saved one.
+`--verify-evidence` reports a problem in any of these cases:
+
+- The fleet file, profile store, contract fingerprint, or eligible pairs changed.
+- A pair has fewer than `repeats` passing records.
+- An engine's current snapshot differs in generation from the saved snapshot.
 
 ## Cache layout
 

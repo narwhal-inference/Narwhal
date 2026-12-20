@@ -61,7 +61,7 @@ Per engine, the router maintains a smoothed observed-to-predicted ratio and mult
 
 For prefill work, the role controller uses the median correction across prefill engines.
 
-At the end of each `controller.monitor_interval_s` interval, the router checks eligible calls collected since the previous update. Below `controller.reactive.prefill_correction_min_samples`, calls carry into the next interval. Otherwise, the router divides total observed time by total profiled time (weighting longer prompts more heavily), clamps the ratio between `controller.reactive.prefill_correction_min` (default `1.0`) and `controller.reactive.prefill_correction_max` (default `2.0`), and steps the smoothed ratio toward it by `controller.reactive.prefill_correction_alpha`.
+At the end of each `controller.monitor_interval_s` interval, the router checks eligible calls collected since the previous update. Below `controller.reactive.prefill_correction_min_samples`, calls carry into the next interval. Otherwise, it divides total observed time by total profiled time, weighting longer prompts more heavily. It clamps that ratio between `controller.reactive.prefill_correction_min` (default `1.0`) and `controller.reactive.prefill_correction_max` (default `2.0`). Then it steps the smoothed ratio toward it by `controller.reactive.prefill_correction_alpha`.
 
 The `1.0` floor prevents estimating below profile (for instance after an untracked prefix hit), while the `2.0` cap limits how far slow calls push estimates upward. Each engine's factor is written to `admission_price.prefill_correction`. See [Request journal](../reference/files/journal.md#admission-price).
 

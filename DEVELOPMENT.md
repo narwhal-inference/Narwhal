@@ -181,7 +181,7 @@ If you edit any of the sources below, run `make generate` and commit the updated
 
 ## Local and private files
 
-Git ignores the following paths so local output and sensitive files don't end up in version control:
+Git ignores these paths so local output and sensitive files don't enter version control:
 
 | Contents | Path |
 | --- | --- |
