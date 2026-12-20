@@ -114,7 +114,7 @@ class EngineDialect(ABC):
 
     def tokenize_response(self, payload: dict[str, Any]) -> int | None:
         """Token count in a tokenize response."""
-        value = payload.get("count")
+        value = payload.get("count") if isinstance(payload, dict) else None
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             return None
         try:

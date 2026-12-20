@@ -52,6 +52,11 @@ def test_the_tokenize_reply_gives_the_count_ids_and_context_limit(payload, count
     assert DIALECT.context_limit(payload, "m") == limit
 
 
+def test_tokenize_response_rejects_non_object_payloads():
+    assert DIALECT.tokenize_response([1, 2]) is None
+    assert DIALECT.tokenize_response("invalid") is None
+
+
 def test_a_rendered_prompt_is_counted_without_special_tokens():
     assert DIALECT.render_response({"prompt": "<s>hi"}) == "<s>hi"
     assert DIALECT.render_response({"prompt": 3}) is None
