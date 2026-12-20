@@ -106,7 +106,7 @@ def request_for() -> Callable[..., Request]:
 def serve_prefill(
     request_for: Callable[..., Request],
 ) -> Callable[..., None]:
-    """Server of prefill legs that run alone on an engine and take a ratio of their price."""
+    """Helper that records uncontested prefill legs taking a multiple of their predicted time."""
     rids = itertools.count()
 
     def serve(

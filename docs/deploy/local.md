@@ -39,7 +39,7 @@ A dev template pins the model, the engine build, the ports and the role control 
 
 The other installed templates launch vLLM, SGLang or TensorRT-LLM engines on NVIDIA GPUs and need the engine packages that they pin. For those templates and for every template field, see [Local target and dev templates](../reference/configuration/local.md).
 
-Narwhal and the engines of these templates run in one Python environment. For the vLLM templates, the image from [Build an engine image for GGUF models](release.md#build-an-engine-image-for-gguf-models) holds the pinned packages. In a container of that image, `python3 -m pip install narwhal-inference` adds Narwhal and leaves the image's packages at their versions.
+Narwhal and these template engines share one Python environment. For vLLM templates, use a container from [Build an engine image for GGUF models](release.md#build-an-engine-image-for-gguf-models), which includes the pinned packages. Run `python3 -m pip install narwhal-inference` inside that container to install Narwhal without changing the existing package versions.
 
 ### Write the fleet file
 

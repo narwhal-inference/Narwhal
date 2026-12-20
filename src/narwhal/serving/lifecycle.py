@@ -164,7 +164,7 @@ class RequestLifecycle:
         self.queue_waits[stage] = self.queue_waits.get(stage, 0.0) + seconds
 
     def waited_past_limit(self, seconds: float) -> None:
-        """Add time that a queued decode leg waited past its first-token limit."""
+        """Add the time a queued decode leg waited past its first-token limit."""
         self.queued_past_limit_s += seconds
         self.attempt_queued_s += seconds
 
@@ -189,7 +189,7 @@ class RequestLifecycle:
         return f"{self.rid}-a{self.attempts}-{phase}"
 
     def record_upstream_time(self, phase: str, began: float) -> float:
-        """Add the time spent in an engine call to the totals of its phase, and return it."""
+        """Add an engine call's duration to its phase total and return it."""
         elapsed = max(0.0, self.router._clock() - began)
         self.upstream_seconds[phase] += elapsed
         self.router.upstream_seconds[phase] += elapsed

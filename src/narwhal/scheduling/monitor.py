@@ -1,4 +1,4 @@
-"""Request residency, decode timing and served prefill time of each engine."""
+"""Active requests, decode timing, and observed prefill time for each engine."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ class _Window:
 
 @dataclass
 class _PrefillWindow:
-    """Served and priced seconds of the prefill legs that ran alone, and the prefill correction."""
+    """Observed and predicted durations for uncontested prefill legs, with the correction factor."""
 
     served_s: float = 0.0
     priced_s: float = 0.0
@@ -83,12 +83,10 @@ class _PrefillWindow:
         correction_alpha: float,
         correction_min_samples: int,
     ) -> None:
-        # An engine serves far fewer prefill legs than output tokens, so the legs of an interval
-        # stay in the window until they reach the minimum count.
+        # Keep legs across intervals until enough samples arrive (prefills are sparser than tokens).
         if self.count < correction_min_samples or self.priced_s <= 0.0:
             return
-        # A ratio of sums weights each leg by its priced time, so the long prompts, which come
-        # nearest the TTFT budget, count the most.
+        # Divide sums instead of averaging ratios so long prompts dominate.
         observed = self.served_s / self.priced_s
         bounded = max(correction_min, min(correction_max, observed))
         self.correction += correction_alpha * (bounded - self.correction)
@@ -98,7 +96,7 @@ class _PrefillWindow:
 
 @dataclass
 class _PrefillLeg:
-    """Engine and profile price of a prefill leg in flight, and whether it runs alone there."""
+    """Active prefill leg with its engine, predicted duration, and whether it runs alone."""
 
     iid: str
     priced_s: float | None
@@ -165,7 +163,7 @@ def _lent_spans(
 
 
 class InstanceMonitor:
-    """Tracker of the requests on each engine and of observed decode and prefill timing."""
+    """Track active requests, decode timing, and prefill timing for each engine."""
 
     def __init__(
         self,
@@ -324,7 +322,7 @@ class InstanceMonitor:
         }
 
     def running_prefill_seconds(self, iid: str, waiting: set[str] | None = None) -> float:
-        """Corrected resident prefill time of an engine, without requests that wait for a seat."""
+        """Corrected prefill time remaining on an engine, excluding seat-waiting requests."""
         profile = self.profiles.get(iid) if self.profiles is not None else None
         prefill = self.instances[iid].prefill
         if profile is None or not prefill:
@@ -381,8 +379,7 @@ class InstanceMonitor:
         self._share_prefill(iid, sent)
         profile = self.profiles.get(iid) if self.profiles is not None else None
         leg = legs[rid]
-        # A borrowed leg runs beside the lender's decode streams, which its price leaves out. A
-        # leg whose decode leg waits for a sequence seat sends a prompt that waits for that seat.
+        # Exclude borrowed legs (they share the engine with decode) and legs waiting for a seat.
         self._prefill_legs[rid] = _PrefillLeg(
             iid,
             None if profile is None or leg.borrowed else prefill_seconds(profile, leg),
@@ -392,14 +389,14 @@ class InstanceMonitor:
             self._relend(iid)
 
     def _share_prefill(self, iid: str, rids: Iterable[str]) -> None:
-        """Mark prefill legs in flight on an engine as sharing it with other work."""
+        """Mark active prefill legs on an engine as concurrent with other work."""
         for rid in rids:
             leg = self._prefill_legs.get(rid)
             if leg is not None and leg.iid == iid:
                 leg.alone = False
 
     def prefill_served(self, iid: str, rid: str, served_s: float, *, attempt: int) -> None:
-        """Count a first-attempt prefill leg that ran alone on its engine toward its correction."""
+        """Record a first-attempt uncontested prefill leg for correction updates."""
         leg = self._prefill_legs.pop(rid, None)
         window = self._prefill_windows.get(iid)
         if (
@@ -414,7 +411,7 @@ class InstanceMonitor:
         window.add(served_s, leg.priced_s)
 
     def prefill_correction(self, iid: str) -> float:
-        """Smoothed ratio of the served prefill time of an engine to its profile price."""
+        """Smoothed ratio of observed to predicted prefill time for an engine."""
         window = self._prefill_windows.get(iid)
         return 1.0 if window is None else window.correction
 
@@ -594,7 +591,7 @@ class InstanceMonitor:
         self._prune_lent(iid)
 
     def lent_prefill_s(self, iid: str, added: Request | None = None) -> float:
-        """Corrected cold-priced seconds until an engine's lent prefills (and `added`) finish."""
+        """Corrected cold-prefill seconds until an engine finishes its lent prefills."""
         inst = self.instances.get(iid)
         profile = self.profiles.get(iid) if self.profiles is not None else None
         if inst is None or profile is None:

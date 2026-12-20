@@ -1,0 +1,1 @@
+**Lower memory usage and per-engine NCCL ports:** Sidecar residency saves add about 60 MB instead of 1 GB (3.5M SGLang pages), SGLang keeps 1,000 replay batches (260 vs. 780 MiB scheduler growth), and engines get unique NCCL ports.

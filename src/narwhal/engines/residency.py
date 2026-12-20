@@ -138,11 +138,11 @@ class PageRuns:
         self._pages.clear()
 
     def records(self) -> Records:
-        """Tracked pages as records in the form that `restore` reads."""
+        """Tracked pages formatted for `restore`."""
         return Records(self._pages, _page_record)
 
     def restore(self, saved: Any, shared: dict[Any, Any] | None = None) -> None:
-        """Replace the tracked pages with pages that `records` returned."""
+        """Replace tracked pages with saved records."""
         # `shared` maps each decoded hash to the one object that the restored contents keep.
         shared = {} if shared is None else shared
         pages: dict[Hashable, _Page] = {}
@@ -239,7 +239,7 @@ class PageRuns:
         for block_hash in event.block_hashes:
             page = self._pages.get(block_hash)
             if page is None:
-                # A page of at least min_tokens passed through _store untracked as its own block.
+                # Pages of at least min_tokens bypass buffering and are stored directly as blocks.
                 ends.append(block_hash)
                 continue
             page.copies -= 1
@@ -388,9 +388,9 @@ class ResidencyIndex:
                 self.sequence = -1
 
     def contents(self) -> dict[str, Any] | None:
-        """Contents of the index with a `Records` for each map, or None while they are unknown."""
-        # Only the thread that applies events may call this, and it reads the records before it
-        # applies the next batch. The lock covers only the copies of the map references.
+        """Index contents wrapped in `Records` objects, or None if unknown."""
+        # Call only from the event thread and read records before applying the next batch; the
+        # lock guards only reference copies.
         with self._lock:
             if not self.known or self.sequence is None:
                 return None
@@ -408,7 +408,7 @@ class ResidencyIndex:
             }
 
     def state(self) -> dict[str, Any] | None:
-        """Contents of the index as plain values for `restore`, or None while they are unknown."""
+        """Index contents as plain values for `restore`, or None if unknown."""
         contents = self.contents()
         return None if contents is None else _plain(contents)
 

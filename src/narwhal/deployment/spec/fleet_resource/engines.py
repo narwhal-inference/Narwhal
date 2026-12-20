@@ -189,9 +189,9 @@ def default_ports(engine: int) -> dict[str, Any]:
 
 
 _PORT_DEFAULTS = (
-    "Engine n, the first being 1, uses by default engine port 8000+n, attestation port "
-    "9000+n, side channel port 5600+n, NCCL port 5700+n and the UCX TCP ports from "
-    "20000+100(n-1) for 100 ports, so engines that share a host never share a port"
+    "Default ports for engine n (starting at 1): HTTP 8000+n, attestation 9000+n, "
+    "side channel 5600+n, and NCCL 5700+n. Default UCX TCP ports span 100 ports from "
+    "20000+100(n-1) so engines on one host never collide"
 )
 
 
@@ -205,8 +205,7 @@ def _ports(description: str) -> dict:
             65535,
         ),
         "nccl": integer_field(
-            "The port the engine's processes meet on to set up NCCL, for an engine backend "
-            "that takes one",
+            "Port used by the engine's processes for NCCL setup, for backends that support it",
             1,
             65535,
         ),

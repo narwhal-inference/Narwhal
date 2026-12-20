@@ -20,7 +20,7 @@ log = logging.getLogger("narwhal.residency")
 
 
 def _pack(packer: Any, stream: BinaryIO, value: Any) -> None:
-    # Packs the same bytes as `msgpack.packb` of the document with every `Records` as a list.
+    # Produces the same MessagePack bytes as packing each `Records` object as a list.
     if isinstance(value, Records):
         packer.pack_array_header(len(value))
         for count, record in enumerate(value, start=1):
