@@ -254,7 +254,9 @@ def test_decode_rps_takes_the_lower_of_token_and_seat_rates(output, handoff, exp
         )
     )
 
-    assert profile.decode_rps(2**-5, 512, output, handoff_s=handoff) == pytest.approx(expected)
+    rate = profile.decode_rps(2**-5, 512, output, first_token_wait_s=handoff)
+
+    assert rate == pytest.approx(expected)
 
 
 def test_nominal_profile_states_four_figures():
