@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: If you use narwhal, cite it as below.
 title: narwhal
 type: software
-version: 0.61.0
+version: 0.62.0
 license: Apache-2.0
 repository-code: https://github.com/narwhal-inference/Narwhal
 url: https://narwhal-inference.com

@@ -1,1 +1,0 @@
-**Observed prefill correction and safer SGLang admission:** The router scales prefill estimates by observed-to-predicted time, excludes stale SGLang handoff paths from slot-wait checks, and journals `queued_past_limit_s`.

@@ -1,1 +1,0 @@
-The router writes `queued_past_limit_s` to each [request journal row](https://docs.narwhal-inference.com/reference/files/journal/#request-row) for the total seconds queued decode legs waited past their first-token limit. Each attempt failure includes the same field for its leg.
