@@ -163,7 +163,7 @@ def _lent_spans(
 
 
 def _published_mean(windows: list[_Window]) -> float:
-    """Mean of the samples that the windows published, weighting each sample equally."""
+    """Mean across all samples in the published windows."""
     count = sum(w.published_count for w in windows)
     return math.fsum(w.published * w.published_count for w in windows) / count if count else 0.0
 

@@ -79,7 +79,6 @@ async def test_readiness_names_the_first_cause_that_holds_the_router(
 
 
 async def test_a_router_validating_engines_after_a_takeover_stays_out_of_rotation(client, router):
-    # The load balancer keeps a router out of rotation while this reason is on /ready.
     router.taking_over = True
     router.lifecycle.identities_ready = False
 

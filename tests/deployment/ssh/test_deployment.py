@@ -177,7 +177,7 @@ def test_images_without_a_release_tell_nothing(env):
 
 
 def read_gpus(env, tmp_path):
-    """GPU product and NVLink that nvidia-smi gives for the engines of a fleet."""
+    """Return the GPU model and NVLink status detected via nvidia-smi."""
     found = nvidia_smi_topology(env, SSH(env, tmp_path / "logs"), derive_hosts(env))
     return found.gpu_product, found.nvlink
 
@@ -226,7 +226,7 @@ def test_nvidia_smi_gives_no_nvlink_between_two_hosts(env, tmp_path, answer, smi
 
 
 class ProbeShell:
-    """Shell that answers discover's probe of a host with eight B200 GPUs and no HCA."""
+    """Fake SSH shell that reports eight B200 GPUs and no RDMA ports."""
 
     def run(self, host, stage, operation, script, **_):
         """Observation of the host."""

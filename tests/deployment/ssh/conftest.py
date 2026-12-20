@@ -168,7 +168,7 @@ def round_trip(listing: Callable[[Mapping[str, str]], str]) -> Callable[..., str
 
 @pytest.fixture
 def smi() -> Callable[..., str]:
-    """Function that writes what the nvidia-smi read of a host prints: GPU rows, then a matrix."""
+    """Build fake nvidia-smi GPU and NVLink output for a host."""
 
     def write(
         products: tuple[str, ...] = ("NVIDIA B200",) * 8,

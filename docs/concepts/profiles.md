@@ -48,9 +48,10 @@ The prediction adds `ttft_split` when the suffix ends inside a block. If the req
 
 Single-prompt curves do not capture the overhead each prompt adds when prompts queue on a busy engine. After the cold sweep, `narwhal-profile` measures concurrent bursts:
 
-- **Burst shape:** Sends `--prefill-repeats` bursts of 16 cold prompts at once and times each until its last prompt finishes, using the shortest sweep length and the longest sweep length up to four times the shortest.
-- **KV capacity guard:** Runs a length only if the engine's reported KV capacity holds all 16 prompts, so preemption can't inflate queue time. Without a reported capacity, only the shortest length runs.
-- **Unique prefixes:** Each prompt in a burst starts with distinct text, so no prompt hits the prefix cache.
+- It sends `--prefill-repeats` bursts of 16 cold prompts concurrently and times each burst until all 16 finish.
+- It tests the shortest sweep length, plus the longest sweep length within 4x of the shortest.
+- It skips any length where 16 prompts exceed reported KV capacity, so preemption doesn't skew queue time. If the engine doesn't report KV capacity, it only tests the shortest length.
+- It uses a different text prefix for each prompt in a burst to avoid prefix-cache hits.
 
 From the median burst at each length, `narwhal-profile` fits the queue overhead each prompt after the first adds beyond its non-constant prefill time:
 
@@ -73,7 +74,7 @@ The time between output tokens grows with the work in the decode batch. `narwhal
 token_interval = tpot_slope * kv_tokens + tpot_request_slope * requests + tpot_intercept
 ```
 
-From the plane and `slo.tpot_s`, the scheduler computes the largest batch that an engine decodes within the TPOT target, which is the decode headroom of [Placement](placement.md#decode-price). Its request rate is the lower of that batch over the generation time and the [request limit](#measured-domain) over the slot time. The slot time runs from [decode placement](kv-handoff.md#connectors) through the [handoff](admission.md#ttft-check) and generation.
+Using this plane and `slo.tpot_s`, the scheduler finds the largest batch an engine can decode within the TPOT target ([decode headroom](placement.md#decode-price)). The engine's request rate is the smaller of batch size divided by generation time, or its [request limit](#measured-domain) divided by slot time. Slot time runs from [decode placement](kv-handoff.md#connectors) through [KV transfer](admission.md#ttft-check) and token generation.
 
 With `serving.prefill_on_decode` set, the sweep also measures decode under concurrent prefill, and the profile carries `decode_prefill_slowdown`, the decode time that each second of prefill on the engine adds to its streams. `decode_prefill_max_share` is the largest share of time in prefill that the sweep measured.
 
@@ -104,7 +105,7 @@ A profile describes one launch of an engine. Each measured profile carries a `ge
 - **With `engine_contract`**: The digest is the launch digest of the engine's attestation, or its attestation digest when the attestation has no launch record. See [Engine attestation](attestation.md).
 - **Without `engine_contract`**: The digest covers the engine's version and its process start time.
 
-At start and before each readmission, the router compares each profile's digest with its running engine. It refuses either when an engine has no profile or its profile carries another generation. Profile the engine again in that case. With `engine_contract`, the router also compares the digest on each attestation of an engine in service and ejects an engine that fails. See [Engine lifecycle and membership](engine-lifecycle.md).
+At startup and before readmitting an engine, the router checks that each profile's digest matches the running engine. If an engine has no profile or the digest doesn't match, the router refuses to start or readmit it. Re-profile the engine to fix the mismatch. With `engine_contract`, the router also checks the digest on every attestation and ejects any engine that fails the check. See [Engine lifecycle and membership](engine-lifecycle.md).
 
 A nominal profile is built from a few short requests and has no sweep and no generation. A local fleet whose engines start directly uses nominal profiles. A fleet with `engine_contract` rejects them.
 
@@ -146,12 +147,12 @@ The estimate splits the KV of a prompt into three parts:
 - **`window_bytes`**: For each window layer, the estimator counts the tokens the layer retains, up to the prompt length. The limit is `sliding_window` for sliding-window and compressed layers and `attention_chunk_size` for chunked-attention layers. When configured, a sliding-window layer uses `swa_num_key_value_heads` KV heads, each with dimension `swa_head_dim`.
 - **`kv_fixed_bytes`**: The state of each linear-attention or Mamba layer, which does not grow with the prompt.
 
-`narwhal deploy plan` and `narwhal deploy run` price each KV element at 1 byte when `NARWHAL_KV_CACHE_DTYPE` in `spec.engines.launch` is `fp8` or `fp8_e4m3`. Under `auto`, they price each element at 2 bytes (matching `bfloat16` and `float16`), even if the checkpoint's `torch_dtype` is 8-bit. The price of index keys and `kv_fixed_bytes` doesn't depend on `NARWHAL_KV_CACHE_DTYPE`. Under `auto`, an engine can still use an 8-bit KV cache if `quantization_config` in `config.json` or `quantization` in `hf_quant_config.json` sets either field:
+`narwhal deploy plan` and `narwhal deploy run` assume 1 byte per KV element when `NARWHAL_KV_CACHE_DTYPE` in `spec.engines.launch` is `fp8` or `fp8_e4m3`. When `NARWHAL_KV_CACHE_DTYPE` is `auto`, they assume 2 bytes per element (matching `bfloat16` and `float16`), even if the model's `torch_dtype` is 8-bit. Index keys and `kv_fixed_bytes` use the same byte width regardless of `NARWHAL_KV_CACHE_DTYPE`. Under `auto`, an engine can still run with an 8-bit KV cache if `quantization_config` in `config.json` or `quantization` in `hf_quant_config.json` sets either of these:
 
 - `kv_cache_quant_algo` is `FP8`.
-- `kv_cache_scheme` is `static`, or has a `num_bits` of 8.
+- `kv_cache_scheme` is `static`, or `num_bits` is `8`.
 
-For such a checkpoint, both commands note that the estimate can be high.
+For these checkpoints, both commands note that the estimate may overestimate TTFT.
 
 The estimate reads the layer layout from these `config.json` fields:
 
@@ -195,7 +196,7 @@ The prefill estimate depends on the layer type. Full attention counts every prom
 The command estimates prefill time from the first applicable source, prints it in the output message, and writes it to `prefill_source`:
 
 - **`profile`**: On SSH hosts, the command uses profiles from a passing `profile` stage if its definition, outputs, and checked inputs match the current run. Every engine needs a profile, and the command uses the slowest engine's prefill time.
-- **`gpu_model`**: On SSH hosts, the command reads the GPU model from the engine hosts in the release's host image. It applies that model's rate to each GPU on the engine with the fewest GPUs. Without that image, for a fleet that sets `spec.slo.ttftS`, it reads the GPUs with `nvidia-smi` and prices an unset transport between hosts as `ucx_tcp`.
+- **`gpu_model`**: On SSH hosts, the command detects the GPU model using the release's host image. It applies that model's rate to each GPU on the engine with the fewest GPUs. If a host doesn't have that image yet and `spec.slo.ttftS` is set, the command queries GPUs with `nvidia-smi` instead. When using `nvidia-smi`, it defaults any unset transport between hosts to `ucx_tcp`.
 - **`default`**: The command applies 100 TFLOPS to each GPU on the engine with the fewest GPUs. It uses this rate on Kubernetes, when it cannot read a GPU model, or for unlisted GPU models.
 
 Each GPU model uses 40% of its slowest variant's dense BF16 peak. B200 engines prefilled a 16,382-token prompt of a 27B hybrid model at 38% to 44% of the B200 peak.
@@ -215,15 +216,15 @@ The command estimates KV transfer time using these transport defaults:
 | `ucx_tcp`, every engine on one SSH host | 0.05 s | 3 GB/s |
 | `ucx_tcp`, every engine on one SSH host with NVLink between their GPUs | 0.04 s | 12 GB/s |
 
-On SSH hosts, the command checks NVLink links across engine hosts, like `discover`, and writes the result to `nvlink`. If the command cannot read NVLink from `nvidia-smi`, it prices the transfer without NVLink. Narwhal derives the NVLink row from first-token calibrations on one-host B200 fleets running vLLM and SGLang. Those calibrations exclude each pair's first transfer, which took up to 0.17 s. These defaults use the highest fitted delay (rounded up) and the lowest rate (rounded down).
+On SSH hosts, the command checks NVLink connectivity across engine hosts, just like `discover`, and records the result in `nvlink`. If `nvidia-smi` doesn't return an NVLink topology matrix, the command estimates transfer time without NVLink. The NVLink numbers come from first-token calibrations on single-host B200 fleets running vLLM and SGLang. Those calibrations drop each pair's first transfer (up to 0.17 s) and take the highest fitted delay (rounded up) and lowest rate (rounded down).
 
-With `ucx_tcp` on one SSH host, the command prices the transfer from the run's [first-token calibration](#first-token-calibration) instead when all of these are true:
+For single-host `ucx_tcp` fleets, the command estimates transfer time from the run's [first-token calibration](#first-token-calibration) instead whenever all of the following hold:
 
-- The `calibrate` stage passed, and its definition, its output files and the run inputs that the runner compares before it reuses the stage are unchanged.
+- The `calibrate` stage passed, and its definition, output files, and inputs haven't changed.
 - The calibration is complete, and its engines and model match the fleet file.
-- The calibration has at least two lengths, and its longest length is at least the longest in `spec.calibration.inputTokens`.
+- The calibration covers at least two prompt lengths, up to at least the maximum length in `spec.calibration.inputTokens`.
 
-The command takes the largest candidate deadline over the engine pairs at each calibrated length. It then fits one fixed delay and rate whose deadline covers all of those candidates. The longest fitting length that the command reports is at most the longest calibrated length. After a change that the runner finds only during the run, such as a new GPU layout from `discover`, the command prices the transfer from the old calibration until the `calibrate` stage runs again.
+At each calibrated length, the command takes the slowest deadline across engine pairs and fits one delay and rate covering every point. The longest fitting prompt it reports never exceeds the longest calibrated length. For changes only detected at runtime (such as a new GPU layout from `discover`), the command uses the old calibration until `calibrate` reruns.
 
 The command compares the budget with `spec.slo.ttftS`:
 
