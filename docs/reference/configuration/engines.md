@@ -87,7 +87,7 @@ What discover reads to place the engines on nodes and GPUs, and the interface, p
 | `engines.nodes[].ports.sideChannel` | | 1 to 65535 | The port the engine's KV connector listens on for its peers' handshakes. |
 | `engines.nodes[].ports.nccl` | | 1 to 65535 | Port used by the engine's processes for NCCL setup, for backends that support it. |
 | `engines.nodes[].ports.ucxTcpPortRange` | | `LOW-HIGH` port range | LOW-HIGH, the ports UCX TCP listeners take. |
-| `engines.gpusPerEngine` | | 1 to 64 | GPUs per engine; sets each Kubernetes pod's GPU request (defaults to an even split per host or node). On Kubernetes without `engines.nodes`, it must divide each node's GPU count evenly. On SSH hosts, `engines.nodes` is required and each host needs enough GPUs. See Engine backends for tested sizes. |
+| `engines.gpusPerEngine` | | 1 to 64 | GPUs per engine (defaults to an even split per host or node). Sets each Kubernetes pod's GPU request (dividing node GPUs evenly without `engines.nodes`), and requires `engines.nodes` with enough GPUs per SSH host. See Engine backends for tested sizes. |
 | `engines.nodeCount` | | 1 to 64 | How many nodes the engines run on: the first, by name, of the Ready, schedulable nodes that offer the GPU resource and match `nodeSelector`. Every such node by default. Kubernetes only. |
 | `engines.nodeSelector` | | Map of up to 16; each label value | The labels a node must carry for the engines to run on it. Kubernetes only. |
 | `engines.tolerations` | | List of up to 16 | The tolerations of the engine pods and of the gate Jobs that run on an engine node, so the engines run on nodes with these taints. Kubernetes only. |
