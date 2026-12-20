@@ -167,6 +167,26 @@ def test_slot_lead_leaves_out_the_handoffs_that_handoff_delay_leaves_out(
     assert monitor.handoff_delay("d1") == pytest.approx(0.2)
 
 
+def test_slot_lead_counts_from_the_last_decode_placement(monitor, clock, stream, request_for):
+    stream("r0", [0.1], on="d2")
+    leg = request_for("r1", 100, "decode", prefill_instance="p0")
+    monitor.dispatched("p0", request_for("r1", 100))
+    monitor.dispatched("d1", leg)
+    clock.advance(0.3)
+    monitor.dispatched("d2", leg)
+    clock.advance(0.5)
+    monitor.first_token("p0", "r1")
+    monitor.leg_started("d2", "r1", 2.0)
+    clock.advance(0.2)
+    monitor.output_token("d2", "r1")
+
+    monitor.roll_interval()
+
+    assert monitor.mean_slot_lead(["d2"]) == pytest.approx(0.5)
+    # A sample on d1, even of zero, would pull the mean of both engines below 0.5.
+    assert monitor.mean_slot_lead(["d1", "d2"]) == pytest.approx(0.5)
+
+
 def test_a_quiet_interval_keeps_the_published_gap(monitor, stream):
     stream("r1", [0.5, 0.5])
     monitor.roll_interval()
