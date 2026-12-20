@@ -1,4 +1,4 @@
-"""Preflight gates for KV transfer: HCA counters, handoff production and handoff consumption."""
+"""KV transfer preflight: HCA counters, handoff production, and consumption."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ async def gate_hca(
     rep: Report,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Mapping[str, Any]]:
-    """Check the HCA counters of engines with a same-host KV peer and return the usable readings."""
+    """Check HCA counters for engines with same-host KV peers; return usable values."""
     readings: dict[str, Mapping[str, Any]] = {}
     lines: list[tuple[bool | None, str]] = []
     unchecked: list[str] = []

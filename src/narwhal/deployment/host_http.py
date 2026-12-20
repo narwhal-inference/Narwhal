@@ -43,7 +43,7 @@ DESCRIPTIONS = {
     "false otherwise.",
     "control": "Wait until exactly one router reports controls_fleet in /ready, and print its "
     "base URL. Fail when more than one router reports it.",
-    "overhead": "Measure the time that the router adds before the first token and return "
+    "overhead": "Measure router latency overhead before the first token and return "
     "overhead.json. The result is the median of the rounds, and overhead.json names the problem "
     "when the median exceeds --limit.",
     "witness": "Print the lease in narwhal-witness.",
@@ -125,10 +125,7 @@ def _redirected_status(url: str, address: str, context: ssl.SSLContext) -> int:
 
 
 def wait(url: str, seconds: float, ca: str | None = None, connect: str | None = None) -> int:
-    """Wait for a route to return HTTP 200, over TLS verified with a PEM file when one is given.
-
-    With connect, an https URL is requested at that HOST:PORT and verified against its own host.
-    """
+    """Wait for HTTP 200 on a route, with optional PEM TLS and host override."""
     context = trusting(ca) if ca else None
     deadline = time.monotonic() + seconds
     problem = ""

@@ -118,11 +118,7 @@ def event_choices(obj: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def token_ids(choices: list[dict[str, Any]]) -> tuple[int, ...] | None:
-    """Token IDs carried by the choices, or None when a choice with output lacks valid IDs.
-
-    An empty `token_ids` list adds no token: an engine can send a token's ID one chunk before
-    its text, so the chunk that carries the text has no new ID.
-    """
+    """Token IDs from choices, or None when a choice with output is missing valid IDs."""
     tokens: list[int] = []
     for choice in choices:
         delta = choice.get("delta") or {}

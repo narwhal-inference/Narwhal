@@ -1,4 +1,4 @@
-"""Handoff document of the router state: snapshot, signature, validation, storage and restore."""
+"""Router state handoff: snapshot, signing, validation, storage, and restore."""
 
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def new_nonce() -> str:
 
 
 def answer(router: NarwhalRouter, nonce: str | None) -> dict[str, Any]:
-    """Handoff that answers a request: the current version with its nonce, version 2 without."""
+    """Handoff for a request, using the current version with a nonce or version 2 without."""
     doc = snapshot(router, nonce)
     if nonce is None:
         doc["schema_version"] = NO_NONCE_VERSION
@@ -482,7 +482,7 @@ def _restore_reasons(router: NarwhalRouter, saved: Any) -> None:
 
 
 def _adopt_builds(router: NarwhalRouter, raw: Any) -> None:
-    """Adopt saved engine builds whose origin or current build matches the fleet file's contract."""
+    """Adopt saved builds whose origin or current build matches fleet contract."""
     if raw is None:
         return
     saved = EngineBuilds.restore(raw)

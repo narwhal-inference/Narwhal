@@ -1,4 +1,4 @@
-"""Measurement settings read from the stage environment and the facts that digest each variable."""
+"""Stage-env measurement settings and per-variable digest facts."""
 
 from __future__ import annotations
 

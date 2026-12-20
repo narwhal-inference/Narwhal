@@ -1,4 +1,4 @@
-"""Backend contract for starting an engine binary directly and measuring its nominal figures."""
+"""Contract for direct engine binary startup and nominal measurements."""
 
 from __future__ import annotations
 

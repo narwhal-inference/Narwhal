@@ -61,7 +61,7 @@ async def _refresh(
 
 
 def refresh_consumers(router: NarwhalRouter) -> None:
-    """Refresh one idle stale decode engine, or hold a busy one out of placement for its refresh."""
+    """Refresh an idle stale decode engine, or hold a busy one from placement."""
     state = router.transfer_refresh
     if not router.role_switch.engine_held or state.tasks:
         return
@@ -88,8 +88,7 @@ def refresh_consumers(router: NarwhalRouter) -> None:
     for p in {p for producers in stale.values() for p in producers}:
         other = scheduler.other_builds(p)
         own = [inst for inst in decodes if inst.iid not in other]
-        # Never hold the last decode engine of a build for a producer out of service while
-        # another producer of that build serves.
+        # Keep the last decode engine of a build if this producer is down and another serves.
         if len(own) < 2 and p not in serving and serving - other:
             continue
         if not scheduler.has_fresh_consumer(p, own):

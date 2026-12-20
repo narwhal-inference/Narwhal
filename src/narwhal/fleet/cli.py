@@ -38,7 +38,7 @@ DESCRIPTIONS = {
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
-    "watch": "Redraw the role and the requests in flight of each engine of a fleet on SSH "
+    "watch": "Display each engine's role and in-flight requests on an SSH fleet, "
     "hosts, from the state and metrics of its router. Each frame also shows the time to first "
     "token and the time per output token at the median and the 95th percentile, the throughput "
     "and the role switches. After a takeover, the view reads the router that holds the lease.",
@@ -72,12 +72,8 @@ def add_commands(commands: Any) -> None:
         "fleet",
         help="Report, drain, readmit, reset and watch a deployed fleet at the router that holds "
         "the lease",
-        description="Report, drain, readmit, reset and watch a deployed fleet at the router that "
-        "holds the lease. status compares the fleet with its fleet file. drain takes engines out "
-        "of placement and readmit returns them. reset returns the fleet to its fleet file. watch "
-        "redraws the live view of a fleet on SSH hosts. On SSH hosts, the command connects to "
-        "each router that the fleet file lists through an SSH forward to its host, and calls a "
-        "router from --router directly. On Kubernetes, the fleet controller runs each request.",
+        description="Inspect and manage a deployed fleet through the lease-holding router "
+        "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
         epilog=documentation("reference/cli/fleet.md"),
     )
     verbs = fleet.add_subparsers(dest="action", required=True)
@@ -107,10 +103,8 @@ def add_commands(commands: Any) -> None:
         verb.add_argument(
             "--run",
             type=Path,
-            help="run directory of narwhal deploy run. On SSH hosts, it contains the fleet file "
-            "the routers loaded, which status compares with the fleet and reset returns the "
-            "fleet to. drain, readmit and reset append to its action log (default: the run "
-            "directory that narwhal deploy creates for the fleet, when it exists)",
+            help="run directory of narwhal deploy run containing the loaded fleet file and action "
+            "log (default: the fleet's deploy run directory when it exists)",
         )
         verb.add_argument(
             "--router",
@@ -148,8 +142,7 @@ def add_commands(commands: Any) -> None:
                 "--deadline",
                 type=_deadline,
                 metavar="SECONDS",
-                help=f"seconds that the router allows the engine to drain, at most "
-                f"{MAX_DEADLINE_SECONDS:g} (default: 300)",
+                help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
             verb.add_argument(
                 "--wait",

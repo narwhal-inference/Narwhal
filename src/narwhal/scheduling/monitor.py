@@ -63,7 +63,7 @@ class _Window:
 
 @dataclass
 class _PrefillWindow:
-    """Observed and predicted durations for uncontested prefill legs, with the correction factor."""
+    """Observed vs. predicted uncontested prefill durations and correction factor."""
 
     served_s: float = 0.0
     priced_s: float = 0.0
@@ -314,10 +314,7 @@ class InstanceMonitor:
         w.current = self.running_prefill_seconds(iid)
 
     def seat_legs(self, iid: str, unattested: int = 0) -> tuple[list[Request], list[Request]]:
-        """Decode legs of an engine that hold a sequence seat, and those that wait for one.
-
-        `unattested` is the seat count of an engine with no attested limit, or 0 for no limit.
-        """
+        """Decode legs holding a sequence seat and legs waiting for one."""
         legs = list(self.instances[iid].decode.values())
         limit = self.sequence_limit(iid) or unattested
         if limit <= 0 or len(legs) <= limit:
@@ -642,11 +639,7 @@ class InstanceMonitor:
                 self._calibrated[rid] = now + calibrated_s
 
     def queued(self, iid: str, rid: str) -> bool:
-        """Whether a decode leg without a first token waits behind other requests on its engine.
-
-        Another request on the engine had a token in the last `QUEUED_PROGRESS_S`, and no leg that
-        started there later has had its first token.
-        """
+        """Whether a decode leg without a first token waits behind other requests on its engine."""
         inst = self.instances.get(iid)
         began = self._leg_began.get(rid)
         if inst is None or began is None or began[0] != iid:
@@ -732,7 +725,7 @@ class InstanceMonitor:
             del self._lent[iid]
 
     def _unpriced_gap(self, iid: str, since: float, until: float) -> float:
-        """Token gap without the slowdown priced for borrowed prefill."""
+        """Token gap without the slowdown estimated for borrowed prefill."""
         gap = until - since
         windows = self._lent.get(iid)
         profile = self.profiles.get(iid) if self.profiles is not None else None

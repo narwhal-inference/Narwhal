@@ -1,4 +1,4 @@
-"""Reader of the output of the TensorRT-LLM runtime check."""
+"""Parser for TensorRT-LLM runtime check output."""
 
 from __future__ import annotations
 

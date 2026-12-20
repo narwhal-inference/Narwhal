@@ -1,4 +1,4 @@
-"""Names, images and digests of the fake cluster in the fleet fixtures and reference layouts."""
+"""Fake cluster names, images, and digests for fixtures and layouts."""
 
 NAMESPACE = "fleet"
 NODES = {"engine-1": "gpu-a", "engine-2": "gpu-b"}

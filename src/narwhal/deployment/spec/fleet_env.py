@@ -332,7 +332,7 @@ def _check_host_path(path: str, prefixes: Sequence[str]) -> None:
 
 
 def model_volume(spec: Mapping[str, Any]) -> dict:
-    """Kubernetes volume source of the model of a fleet."""
+    """Kubernetes volume source for a fleet's model."""
     [(kind, settings)] = block(spec, "modelVolume").items()
     settings = dict(settings) if isinstance(settings, Mapping) else {}
     if kind == "hostPath":

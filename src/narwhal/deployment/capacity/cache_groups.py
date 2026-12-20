@@ -233,7 +233,7 @@ def _geometry(
 def captured(
     context: StageContext, backend_name: str | None, engines: Sequence[str]
 ) -> tuple[dict[str, Path], dict[str, Path]]:
-    """Paths of the cache layouts and transfer records that earlier stages wrote for the engines."""
+    """Paths to cache layouts and transfer records written by earlier stages."""
     backend = launcher(backend_name)
     layouts, transfers = {}, {}
     for role in engines:

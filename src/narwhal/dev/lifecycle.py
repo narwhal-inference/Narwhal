@@ -414,7 +414,7 @@ def _remove_earlier_runs(root: Path, previous: dict | None) -> None:
 
 
 def status(root: Path) -> dict:
-    """State of the fleet from its processes, its health endpoints and its verification evidence."""
+    """Fleet state from processes, health endpoints, and verification evidence."""
     config = instance(root)
     if not (root / "lifecycle.json").exists():
         return {"status": "stopped"}

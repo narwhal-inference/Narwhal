@@ -54,9 +54,9 @@ RUN_STAGES = DEPLOY_GRAPH.order()[: DEPLOY_GRAPH.order().index(TRIAL_STAGE) + 1]
 )
 
 ROUTER_PAIR_HELP = (
-    "add a standby router, HAProxy and the lease witness. HAProxy and the witness run on the first "
-    "host in --hosts without GPUs, or on the third host in --hosts when every host has GPUs. The "
-    "standby router runs on another host. Needs three or more hosts"
+    "add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). "
+    "Places HAProxy and the witness on the first host in --hosts without GPUs, or on the third "
+    "host when every host has GPUs"
 )
 
 DESCRIPTIONS = {
@@ -81,10 +81,9 @@ DESCRIPTIONS = {
     "down": "Stop the monitoring stack, load balancer, routers, sidecars and engines that the "
     "run started. On SSH hosts, stop each one only while its recorded identity still "
     "matches, and print each as stopped or not running.",
-    "discover": "Inspect the GPUs, the engine image and the checkpoint of every host of the "
-    "fleet file and write the generated configuration. Log in to each host with its pinned "
-    "host key. The configuration is the host inventory, the launch records, fleet.json and "
-    "deployment.env.",
+    "discover": "Inspect GPUs, the engine image, and the checkpoint on every host in the "
+    "fleet file using each host's pinned host key. Writes the host inventory, launch records, "
+    "fleet.json, and deployment.env.",
     "access": "Log in once to each host of the inventory with its pinned host key and record "
     "its hostname in a private log.",
     "transfer-measure": "Measure the KV handoffs of every engine whose backend sizes its "
@@ -151,15 +150,7 @@ def add_commands(commands: Any) -> None:
     deploy = commands.add_parser(
         "deploy",
         help="Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation",
-        description="Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation, as "
-        "--target selects. init writes the fleet file. plan checks the inputs and prints what "
-        "run would do. run deploys the fleet and resumes at the stage that did not pass. status "
-        "reports the run. down stops what the run started. On SSH hosts, discover inspects the "
-        "hosts and writes the generated configuration. access checks every login. From a run "
-        "directory whose roles stage passed, transfer-measure measures KV handoffs. "
-        "cache-groups groups the engines that share a fabric budget. fabric qualifies every "
-        "directed edge between engine hosts. shell opens a shell on the host of a role. tunnel "
-        "forwards workstation ports to the host of a role.",
+        description="Deploy and manage a fleet on SSH hosts, Kubernetes, or this workstation.",
         epilog=documentation("reference/cli/deploy.md"),
     )
     actions = deploy.add_subparsers(dest="action", required=True)
@@ -302,9 +293,8 @@ def add_commands(commands: Any) -> None:
                     "--trial",
                     type=Path,
                     metavar="TRIAL",
-                    help="narwhal.capacity-trial trial file. The capacity trial of this file "
-                    "runs against its thresholds after the monitoring stack. Applies on SSH "
-                    "hosts",
+                    help="narwhal.capacity-trial file to run after the monitoring stack. "
+                    "Applies on SSH hosts",
                 )
                 action.add_argument(
                     "--concurrency",
@@ -564,19 +554,14 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         "--gpus-per-engine",
         type=_gpus_per_engine,
         metavar="N",
-        help="number of GPUs of each engine. Each host runs as many engines as its GPUs allow, "
-        "and N must divide the GPU count of each host. init lists each engine in "
-        "spec.engines.nodes. Applies with --target ssh (default: discover derives two "
-        "engines on one host, or one engine on each of several hosts)",
+        help="GPUs per engine (must divide each host's GPU count evenly). Written into "
+        "spec.engines.nodes on --target ssh (default: two engines on one host, or one per host)",
     )
     action.add_argument(
         "--interface",
         metavar="NAME",
-        help="network interface that every host serves on, written as "
-        "spec.engines.fabricInterface. The routers, HAProxy, the engines and their sidecars "
-        "use its address on their host. Each host must have one address on it. Over "
-        "ucx_tcp, init writes no fabricInterface for a bridge. Applies with --target ssh "
-        "(default: the interface of the default route)",
+        help="network interface written to spec.engines.fabricInterface (omitted for bridges over "
+        "ucx_tcp). Applies with --target ssh (default: default-route interface)",
     )
     action.add_argument(
         "--run",

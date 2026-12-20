@@ -1,11 +1,6 @@
-"""Atheris fuzzer for the router's parser of completion request bodies.
+"""Atheris fuzzer for the router's completion request body parser."""
 
-`python tools/fuzzing/completion_body.py <corpus> tools/fuzzing/seeds/completion_body` passes each
-input to the parser of `/v1/completions` and `/v1/chat/completions` with the dialect of every
-installed backend, and takes libFuzzer options such as `-max_total_time=600`. It fails on a body
-that the parser neither refuses with a 4xx status nor accepts in a form that the router can encode
-for an engine. Atheris installs only on some interpreters, so the module imports it only in `main`.
-"""
+# Atheris installs only on some interpreters, so `main` imports it lazily.
 
 from __future__ import annotations
 
@@ -84,7 +79,7 @@ async def _check(body: bytes, routers: dict[str, NarwhalRouter]) -> None:
 
 
 def check(body: bytes) -> None:
-    """Raise UnexpectedOutcome unless every parser accepts or refuses the body with a 4xx status."""
+    """Raise UnexpectedOutcome unless parsers accept or return 4xx for the body."""
     asyncio.run(_check(body, _routers()))
 
 

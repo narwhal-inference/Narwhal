@@ -270,7 +270,8 @@ class NarwhalRouter:
         )
         self.tpot = self._histogram(
             "narwhal_tpot_seconds",
-            "Mean seconds per output token after prefill completion",
+            "Time from prefill completion to last output token divided by output tokens minus "
+            "one, including KV handoff and decode seat wait",
             cfg.slo.tpot_s,
         )
         self.controller = ReactiveController(

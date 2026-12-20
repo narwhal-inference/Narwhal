@@ -1,4 +1,4 @@
-"""Measurement stages of an SSH deployment: cache, fabric, attestation, profiling and limits."""
+"""SSH measurement stages: cache, fabric, attestation, profiling, and limits."""
 
 from __future__ import annotations
 

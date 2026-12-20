@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check = sub.add_parser("_check", help=description, description=description)
     check.add_argument("expected", help="JSON object of the package versions the image must have")
-    check.add_argument("arguments", help="JSON list of the server arguments of the launch")
+    check.add_argument("arguments", help="JSON list of launch server arguments")
     return parser
 
 

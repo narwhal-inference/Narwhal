@@ -1,5 +1,5 @@
 ---
-description: Join an engine to a running router, remove one after it drains, and return the membership to the fleet file with narwhal fleet reset.
+description: Add an engine to a running router, remove one after draining it, and reconcile membership back to the fleet file with narwhal fleet reset.
 type: guide
 ---
 
@@ -16,7 +16,7 @@ For the request and response fields, see [Control routes](../reference/http-api/
 - The fleet runs with `recovery.engine_restart_policy` set to `individual` and has a complete engine contract. A router with the `whole_wave` policy refuses every join and leave.
 - No engine is draining, drained, past its drain deadline, validating or blocked. The router refuses a join while any engine is out of service, and a leave while another engine is out of service.
 - The workstation has `curl`, and `NARWHAL_ROUTER_TOKEN` is set to the fleet's control token.
-- You can reach the lease-holding router. On SSH hosts, forward its port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)). On Kubernetes, use the command in [Call a control route on Kubernetes](state.md#call-a-control-route-on-kubernetes). The examples below assume `http://127.0.0.1:18000`.
+- You can reach the lease-holding router. On SSH hosts, forward its port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)). On Kubernetes, use the command in [Call a control route on Kubernetes](state.md#call-a-control-route-on-kubernetes). These examples use `http://127.0.0.1:18000`.
 
 ## Add an engine
 
@@ -27,7 +27,7 @@ Before the request, the new engine must meet these conditions:
 - The engine and its attestation sidecar must be running, and the attestation must match the fleet's engine contract. The entry sets the sidecar in `attestation_url`.
 - The router's profiles file has a profile for the engine. See [Profiling engines](../measure/profiling.md).
 - The engine has its own `iid`, URL and `attestation_url`. The `iid` can contain only letters, digits, `.`, `_` and `-`.
-- The engine belongs to no shared-device group.
+- The engine isn't part of a shared-device group.
 
 ### Send the join request
 
@@ -46,7 +46,7 @@ The router reads the profiles file again and checks the attestation, the profile
 
 If the join fails, the router returns HTTP 409 and leaves the existing membership unchanged. `error` contains the reason and `join.failures` the failed checks. An entry that the router cannot parse returns HTTP 422.
 
-The fleet file does not name the joined engine. `narwhal fleet status` lists it as `not in fleet file`, and `narwhal fleet reset` leaves it in the membership. The router includes membership in its state handoff, allowing the standby to restore it during takeover. A router that restarts with `recovery.resume` restores the membership from the handoff and keeps the engine. A router that starts from the fleet file uses only the engines in the file. To keep the engine, add it to the fleet file and [run the deployment again](../deploy/rerun.md).
+The fleet file doesn't list the joined engine. `narwhal fleet status` marks it `not in fleet file`, and `narwhal fleet reset` leaves it in membership. Because the router includes membership in its state handoff, the standby restores it during takeover, and a restart with `recovery.resume` keeps it. A router starting fresh from the fleet file loads only configured engines. To persist the change, add the engine to the fleet file and [run the deployment again](../deploy/rerun.md).
 
 ## Remove an engine
 
@@ -63,13 +63,13 @@ The router returns one of these statuses:
 
 | Status | Meaning |
 | :---: | --- |
-| 200 | The engine held no request and has left the membership. |
-| 202 | The engine is draining. `leaving` lists it until it leaves. |
-| 404 | The membership has no engine of this name. |
-| 409 | The router refused the leave, with the reason in `error`. |
-| 503 | The router could not read the process identity of the engine, or does not control the fleet. `error` gives the cause. |
+| 200 | The engine had no active requests and left membership. |
+| 202 | The engine is draining. `leaving` lists it until removal completes. |
+| 404 | No member engine has this name. |
+| 409 | Refused. `error` explains why. |
+| 503 | The router couldn't read the engine's process identity or doesn't control the fleet. `error` gives the cause. |
 
-The router refuses to remove the last engine that is eligible for placement, an engine in a shared-device group, and an engine whose removal leaves fewer engines than `min_prefill + min_decode`.
+The router refuses to remove the last eligible engine, an engine in a shared-device group, or any engine whose removal would drop the fleet below `min_prefill + min_decode`.
 
 ### Check the membership
 
@@ -90,18 +90,18 @@ To remove an engine permanently, delete it from the fleet file and [run the depl
 
 ## Return the fleet to its fleet file
 
-`reset` compares the membership with the fleet file that the routers loaded, and makes these changes:
+`reset` compares live membership against the fleet file loaded by the routers and:
 
-- It readmits each engine that is `drained` or `blocked`.
-- It joins each engine that is in the fleet file and missing from the membership.
-- It keeps each member that the fleet file does not name.
+- Readmits every `drained` or `blocked` engine.
+- Joins every engine present in the fleet file but missing from membership.
+- Keeps any member absent from the fleet file.
 
 ```bash
 narwhal fleet reset
 ```
 
-`reset` needs the run directory of `narwhal deploy run`. It locates the default run directory of the fleet file automatically, and `--run RUN` sets another. On Kubernetes, add `--target kubernetes`.
+`reset` needs the `narwhal deploy run` directory. It finds the fleet file's default run directory automatically, and `--run RUN` selects another. On Kubernetes, add `--target kubernetes`.
 
-`reset` prints one line for each change and one line for each engine that still differs from the fleet file. It exits with status 3 while an engine still differs. An engine that is `draining` is readmittable once it is drained, so run `reset` again then. The router's own recovery readmits an engine that is ejected.
+`reset` prints one line per change and per engine still differing from the fleet file, exiting with status 3 if any difference remains. Wait for any `draining` engine to finish draining, then rerun `reset`. Automatic recovery handles ejected engines.
 
 To remove an engine permanently, or to keep a joined engine, change the fleet file and run the deployment again. See [Rerunning a deployment](../deploy/rerun.md).

@@ -119,7 +119,7 @@ def score(path: Path, offered: int, ttft_s: float, tpot_s: float, share: float) 
 
 
 def highest_rates(points: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Highest offered rate of each trace that meets the attainment share, as do all lower rates."""
+    """Highest offered rate per trace where it and all lower rates meet attainment."""
     traces: dict[str, list[Mapping[str, Any]]] = {}
     for point in points:
         traces.setdefault(point["trace"], []).append(point)

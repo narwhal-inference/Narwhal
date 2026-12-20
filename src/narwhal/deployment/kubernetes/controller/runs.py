@@ -65,11 +65,7 @@ def prune_runs(
     source: str | None = None,
     prune_tree: Callable[[str], bool] | None = None,
 ) -> list[str]:
-    """Delete the oldest run directories of earlier fleets and return the UIDs kept.
-
-    prune_tree starts the removal of a run's work tree, which is on the fleet's state volume.
-    A run directory whose work tree it could not start to remove stays for the next pass.
-    """
+    """Delete the oldest run directories of earlier fleets and return the UIDs kept."""
     parent = state / RUNS / namespace
     found = []
     for path in parent.iterdir() if parent.is_dir() else ():

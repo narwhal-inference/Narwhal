@@ -11,6 +11,8 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy a vLLM fleet
 
+Prerequisites: Install Narwhal ([Get started](../get-started/index.md)), then prepare your target: [SSH hosts](../deploy/ssh-hosts.md) with `cosign` v3, [Kubernetes](../deploy/helm-chart.md), or local `vllm` and `nixl`.
+
 ### On SSH hosts
 
 `narwhal deploy init` selects `vllm` and `nixl` by default:
@@ -22,7 +24,7 @@ narwhal deploy init \
   --model /srv/models/served-model
 ```
 
-Pass `--backend vllm` explicitly if you want the command to document the backend choice. By default, SSH vLLM fleets run without an engine API key unless you pass `--engine-key`. See [Deploying to SSH hosts](../deploy/ssh.md).
+Pass `--backend vllm` explicitly to document the backend choice. SSH vLLM fleets run without an engine API key unless you pass `--engine-key`. See [Deploying to SSH hosts](../deploy/ssh.md).
 
 ### On Kubernetes
 
@@ -66,7 +68,7 @@ vLLM pairs with the sequential `nixl` connector over either `ucx_tcp` or `ucx_rd
 - **KV cache lease**: `kv_lease_s` defaults to 30 seconds and sets NIXL's `kv_lease_duration`. The router dispatches the decode leg within five-sixths of that lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound).
 - **8-bit KV cache**: Set `NARWHAL_KV_CACHE_DTYPE` to `auto`, `fp8`, or `fp8_e4m3`.
 - **Memory utilization**: Discovery defaults `NARWHAL_ENGINE_ARGS` to `["--gpu-memory-utilization", "0.9"]`.
-- **Extensible KV cache**: On hosts where vLLM can open an NVIDIA Internode Memory Exchange (IMEX) channel, vLLM 0.34.0 and newer expand KV cache capacity after warm-up. Add `"--no-enable-extensible-kv-cache"` to `NARWHAL_ENGINE_ARGS` to keep the cache size fixed across all hosts.
+- **Extensible KV cache**: When vLLM can open an NVIDIA Internode Memory Exchange (IMEX) channel, vLLM 0.34.0+ expands KV cache capacity after warm-up. Add `"--no-enable-extensible-kv-cache"` to `NARWHAL_ENGINE_ARGS` to keep cache size fixed across all hosts.
 - **Hybrid and state-space models**: For checkpoints with convolution or state-space layers, discovery injects `VLLM_SSM_CONV_STATE_LAYOUT=DS`. You can also pass `--no-disable-hybrid-kv-cache-manager` or `--disable-hybrid-kv-cache-manager` in `NARWHAL_ENGINE_ARGS`.
 
 For UCX transport tuning and RDMA setup, see [KV transfer and fabrics](kv-transfer.md).
@@ -102,7 +104,7 @@ vLLM supports AMD ROCm hosts when the engine image provides `vllm` and `nixl-roc
 
 - On SSH hosts, Docker exposes `/dev/kfd` and `/dev/dri` to the engine container. Ensure the image user belongs to the host's `render` or `video` group ID unless the device nodes are world-accessible. See [Configure GPU access for containers](../deploy/ssh-hosts.md#configure-gpu-access-for-containers).
 - The launcher sets `ROCR_VISIBLE_DEVICES` and uses `rocm` GPU transport over `ucx_tcp` (or `rocm_copy` over `ucx_rdma` and on Kubernetes).
-- Custom environment variables may use `ROCM_`, `HIP_`, `HSA_`, and `AITER_` prefixes in addition to `VLLM_`, `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, and `SAFETENSORS_`.
+- Custom environment variables may use `ROCM_`, `HIP_`, `HSA_`, and `AITER_` prefixes alongside `VLLM_`, `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, and `SAFETENSORS_`.
 
 ## Request limits and reserved fields
 

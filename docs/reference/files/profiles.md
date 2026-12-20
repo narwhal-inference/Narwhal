@@ -1,20 +1,20 @@
 ---
-description: Fields of profiles.json, its .samples.json sidecar, first-token-calibration.json and profiling-limits.json.
+description: Schemas for profiles.json, its .samples.json sidecar, first-token-calibration.json, and profiling-limits.json.
 type: reference
 ---
 
 # Profile and calibration files
 
-Four files store the measurements of a fleet: the fitted profiles that the router loads, the raw samples kept for refitting, the first-token calibration and the profiling limits.
+Four files store fleet measurements: fitted profiles loaded by the router, raw samples kept for refitting, first-token calibration, and profiling limits.
 
 | File | Contents | Written by | Read by |
 | --- | --- | --- | --- |
 | [`profiles.json`](#profilesjson) | Fitted cost model of each engine | `narwhal-profile` | The router, `narwhal-check`, `narwhal-profile` |
-| [`profiles.samples.json`](#profilessamplesjson) | Raw samples used to fit each row | `narwhal-profile` | `narwhal-profile --refit-samples`, `--merge` and `--copy-from`, and `narwhal-check` |
+| [`profiles.samples.json`](#profilessamplesjson) | Raw samples that fitted each row | `narwhal-profile` | `narwhal-profile --refit-samples`, `--merge` and `--copy-from`, and `narwhal-check` |
 | [`first-token-calibration.json`](#first-token-calibrationjson) | First-token times of every directed engine pair | `narwhal-check --calibrate-first-token`, the `calibrate` stage | The router, `narwhal-check` |
 | [`profiling-limits.json`](#profiling-limitsjson) | Sequence limit of each engine | The `roles` stage on SSH hosts, the `discover` stage on Kubernetes | `narwhal-profile --limits` |
 
-The router never reads `profiles.samples.json`. Keep it with `profiles.json`: `--refit-samples` fits new prefill coefficients from its samples without a new sweep, and `--merge` and `--copy-from` refuse a store row that has no matching `profile` in it.
+The router never reads `profiles.samples.json`. Keep it beside `profiles.json`: `--refit-samples` fits new prefill coefficients from its samples without another sweep, and `--merge` and `--copy-from` refuse store rows missing a matching `profile` entry.
 
 For how the router uses them, see [Profiles and cost models](../../concepts/profiles.md).
 
@@ -43,7 +43,7 @@ A reader rejects any other top-level field, a non-finite number, an unknown row 
 | --- | --- | --- |
 | `iid` | string | Engine ID. |
 | `generation_digest` | string or null | `sha256:` digest that binds the profile to the engine process generation that was measured. |
-| `nominal` | boolean | Written only when `true`: the row contains predefined values, not measured ones. A nominal row has no `generation_digest`. |
+| `nominal` | boolean | Written only when `true`: predefined values rather than measured ones. Nominal rows omit `generation_digest`. |
 | `ttft_a`, `ttft_b`, `ttft_c` | float | Coefficients of the cold prefill time, each zero or greater. |
 | `ttft_block_tokens` | integer | Block size in tokens of the split step. Set together with `ttft_split`. |
 | `ttft_split` | float | Seconds added to the prefill time of a prompt that ends inside a block. |
@@ -83,7 +83,7 @@ The cached prediction applies only inside the measured prefix and suffix ranges.
 
 ## `profiles.samples.json`
 
-The sample sidecar has the measurements behind the store: the raw prefill and decode samples of each engine and the row that was fitted from them. Its path is the store path with its suffix replaced by `.samples.json`. It has no `schema` field. `narwhal-profile` refuses to merge or copy a store row that has no matching `profile` in the sidecar.
+The sample sidecar stores raw prefill and decode samples for each engine alongside the fitted row. Its path replaces the store's suffix with `.samples.json`. It omits a `schema` field. `narwhal-profile` refuses to merge or copy a store row missing a matching `profile` in the sidecar.
 
 A live sweep, `--refit-samples` and `--copy-from` write `method_version` 3:
 
@@ -110,14 +110,14 @@ Each entry of `engines` has these fields:
 | `prefill_fit_points`, `prefill_fit_mape`, `prefill_block_tokens` | list, float, integer or null | Points, error and block size of the cold prefill fit. |
 | `decode`, `decode_intervals` | list | Decode samples and the token intervals behind them. |
 | `decode_skipped` | list | Decode points that were skipped. Written when any were. |
-| `prefix_cache_hit_tokens` | integer or null | Prompt tokens served from the prefix cache during the cold sweep. Null when the engine exports no hit counter. |
-| `prefill_share` | object | `samples` with `slowdown` and `max_share`, or with the `reason` the share was left unfitted. |
+| `prefix_cache_hit_tokens` | integer or null | Prompt tokens served from the prefix cache during the cold sweep. Null when the engine does not export a hit counter. |
+| `prefill_share` | object | `samples` with `slowdown` and `max_share`, or the `reason` the share was left unfitted. |
 | `prefill_queue` | object | Burst `samples` (`[count, mean_length, seconds]`), fitted `queue_b`/`queue_c` (or `reason` if unfitted), KV-fitting `lengths`, and reported `kv_capacity_tokens` (null if unknown). The `prefill` timing in `seconds` includes burst measurements. |
-| `cached_prefill` | object | `samples` with the cached fit, or with the `reason` the engine kept a cold fit. |
-| `colocated_load` | object | Neighbour load of a shared-device measurement. |
-| `kept_prefill` | boolean | True when the prefill and cached prefill samples come from the rejected measurement before this one. |
-| `rejected_measurements` | list of strings | Rejection message of each earlier measurement of the engine in this run. Written when a decode fit was rejected. |
-| `seconds` | object | Elapsed seconds for each phase that ran: `warmup`, `prefill`, `decode`, `cached_prefill`, `fits`, `prefill_share` and `role_switch`; `engine` is the whole per-engine measurement. Phase values are per engine and do not add across concurrently measured engines. The `engine` value includes orchestration and role switching. |
+| `cached_prefill` | object | `samples` with the cached fit, or the `reason` the engine kept a cold fit. |
+| `colocated_load` | object | Neighbour load during a shared-device measurement. |
+| `kept_prefill` | boolean | True when prefill and cached prefill samples came from the immediately preceding rejected measurement. |
+| `rejected_measurements` | list of strings | Rejection messages from earlier measurements of this engine in the same run. Written after a decode fit rejection. |
+| `seconds` | object | Elapsed seconds per phase (`warmup`, `prefill`, `decode`, `cached_prefill`, `fits`, `prefill_share`, `role_switch`). `engine` covers the whole per-engine measurement including orchestration and role switching. Phase timings are per engine and do not sum across concurrently measured engines. |
 | `profile` | object | The profile row that the sweep produced. |
 | `error` | string | Error of a failed sweep, in place of `profile`. |
 | `copied_from` | object | Written by `--copy-from`: source `iid`, the source store path `profiles`, its `profiles_sha256` and `kv_capacity_tokens`. |
@@ -141,19 +141,19 @@ Each entry of `engines` has these fields:
 | `calibration_base` | string or null | Earlier calibration whose groups this run reused. |
 | `status` | string | `complete` or `incomplete`. |
 | `model` | string | Served model name. |
-| `contract_fingerprint` | string or null | Fingerprint of the engine contract that the top-level document calibrates. |
+| `contract_fingerprint` | string or null | Fingerprint of the engine contract calibrated by the top-level document. |
 | `engine_urls` | object | URL of each engine, by engine ID. |
 | `generations` | object | Process generation digest of each engine at the start. |
 | `process_starts` | object | Process start time of each engine. |
 | `changed_generations` | list of strings | Engines whose process changed during the run. |
 | `generation_errors` | list of strings | Engines whose generation could not be read at the end. |
 | `input_tokens` | list of integers | Target prompt lengths. |
-| `samples_per_group` | integer | Attempts for each group. |
-| `observation_timeout_s` | float or null | Observation timeout of the run. |
-| `configured_deadline_s` | float | `engine.first_token_timeout_s` at the time of the run. |
-| `candidate_deadline_s` | float or null | Largest candidate deadline of the groups. |
-| `groups` | list | One summary for each producer, consumer and prompt length. |
-| `unmeasured_groups` | list | Groups that were not measured, each a list of producer, consumer and prompt length. |
+| `samples_per_group` | integer | Attempts per group. |
+| `observation_timeout_s` | float or null | Observation timeout for the run. |
+| `configured_deadline_s` | float | `engine.first_token_timeout_s` during the run. |
+| `candidate_deadline_s` | float or null | Largest candidate deadline across all groups. |
+| `groups` | list | One summary per producer, consumer, and prompt length. |
+| `unmeasured_groups` | list | Unmeasured groups, each a list of producer, consumer, and prompt length. |
 | `attempts` | list | Every attempt. |
 | `builds` | object | Optional. Calibration documents for other engine builds, keyed by contract fingerprint. Each entry uses the top-level fields, with `contract_fingerprint` matching its key. |
 
@@ -167,7 +167,14 @@ Each entry of `attempts` has `producer`, `consumer`, `target_input_tokens`, `req
 
 `status` is `complete` when `samples_per_group` is at least 10, no group is unmeasured, every attempt of every group completed, no engine process changed, every generation was read, and the candidate deadline is below `serving.request_timeout_s`.
 
-A reader accepts the file when it is `complete`, its model, contract fingerprint and engine URLs match the fleet, it covers every directed pair at every prompt length, its group values match its attempts, and `engine.first_token_timeout_s` is above `candidate_deadline_s`. The router and `narwhal-check` also require the process generation of each running engine to equal its entry in `generations`.
+A reader accepts the file when all of these hold:
+
+- `status` is `complete`.
+- The model, contract fingerprint, and engine URLs match the fleet.
+- Every directed pair is covered at every prompt length.
+- Group values match the attempts, and `engine.first_token_timeout_s` exceeds `candidate_deadline_s`.
+
+The router and `narwhal-check` also require each running engine's process generation to match its entry in `generations`.
 
 For each build, the router reads the top-level document if `contract_fingerprint` matches, or `builds[<fingerprint>]` otherwise. This lets a promoted build keep its calibration.
 

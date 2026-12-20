@@ -643,7 +643,7 @@ def _fetched(directory: Path, expected: str | None) -> dict[str, Any] | None:
 
 
 def cached(found: Source, cache: Path, expected: str | None) -> Path | None:
-    """Path of the tree of a source when it is local or already in the cache."""
+    """Local or cached directory path for a model source."""
     if found.kind == PATH:
         return Path(found.location)
     directory = cache / found.key()

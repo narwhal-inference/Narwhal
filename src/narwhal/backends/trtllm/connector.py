@@ -17,7 +17,7 @@ def _ints(values: object) -> bool:
 
 
 class TransceiverConnector(KvConnector):
-    """Handoff in which a context-only request exports the KV cache to a generation-only request."""
+    """KV handoff from context-only to generation-only requests."""
 
     param_key = PARAMS
     diagnostics_fields: ClassVar[tuple[str, ...]] = ("ctx_request_id",)

@@ -1,4 +1,4 @@
-"""Rehearsal of the release publishing steps against a loopback registry, with no network access."""
+"""Rehearse release publishing against a loopback registry without network access."""
 
 from __future__ import annotations
 

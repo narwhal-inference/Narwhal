@@ -1,5 +1,5 @@
 ---
-description: Path of the router's request journal and every field of its metadata, request and event rows.
+description: Location and row schemas for the router's request journal, including metadata, request, and event rows.
 type: reference
 ---
 
@@ -17,7 +17,7 @@ For the schema versions that this build writes and reads, see [Command results a
 
 ## Find a request by its ID
 
-Every response to a completion request carries the request ID that the router assigned in the `x-request-id` header, except the HTTP 500 of an unhandled error, whose row has `"reason": "internal"`. The request row records it as `rid`. Search the journal of the router that responded:
+Every completion response includes the router-assigned request ID in `x-request-id`, except HTTP 500 unhandled errors (logged with `"reason": "internal"`). The journal stores it as `rid`. Search the responding router's journal:
 
 ```bash
 grep -hF '"rid": "<request ID>"' journal.jsonl*
@@ -50,7 +50,7 @@ The router writes one metadata row each time it opens the journal. The row has o
 | `meta.package` | string | `narwhal-inference`. |
 | `meta.version` | string | Installed Narwhal version, or `unknown` without distribution metadata. |
 | `meta.git` | string or null | Output of `git describe --always --dirty` when the package runs from a Narwhal checkout. |
-| `meta.source` | string | `sha256:` digest of the Python source of the package. |
+| `meta.source` | string | `sha256:` digest of the package's Python source files. |
 
 ## Fields of every other row
 
@@ -68,42 +68,42 @@ The router writes one request row when a client request ends, whatever its outco
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `rid` | string | Request ID that the router assigned, a UUID. |
-| `client_rid` | string or null | Value of the request's `x-request-id` header. |
+| `rid` | string | Router-assigned request ID (UUID). |
+| `client_rid` | string or null | Request `x-request-id` header value. |
 | `arrived` | float | Arrival time. |
-| `input_len` | integer | Prompt length in tokens, from the source in `input_len_source`. `0` when the request ended before the router estimated its prompt. |
-| `input_sized` | boolean | Whether the router sized the prompt. |
-| `input_len_source` | string | Where `input_len` comes from: `prompt` for a prompt of token IDs, `engine` for the count of an engine's tokenize route, or `estimate` for the router's estimate. |
-| `input_estimate` | integer or null | Prompt length in tokens that the router estimated when the request arrived, from the characters of the text and the size of each image. Null when the request ended before the estimate. |
-| `wanted_len` | integer | Output length that the request asked for, in tokens. |
-| `output_len` | integer or null | Output tokens. The router counts token IDs when the engine streams them and uses the engine's reported count otherwise. |
-| `ttft_s` | float or null | Time from arrival to the end of prefill. The router compares it with `slo.ttft_s`. |
-| `tpot_s` | float or null | Time from the end of prefill to the last token, divided by `output_len - 1`. Null for fewer than two output tokens. |
-| `first_byte_s` | float or null | Time from arrival to the first output token. |
-| `decode_tpot_s` | float or null | Time from the first to the last output token, divided by `output_len - 1`. Null for fewer than two output tokens. |
-| `queue_wait_s` | float | Time waited in all queues. |
-| `queue_waits` | object | Time waited in each of the `admission`, `prefill` and `decode` queues. A stage the request never waited in is null. |
-| `queued_past_limit_s` | float | Total seconds that queued decode legs waited past their [first-token limit](../../concepts/kv-handoff.md#first-token-limit) on a busy engine, across all attempts. `0.0` if none waited. |
-| `admission_price` | object or null | Latest TTFT price that admission computed. See [Admission price](#admission-price). |
-| `duration_s` | float | Time from arrival to the end of the request. |
+| `input_len` | integer | Prompt length in tokens from `input_len_source`. `0` if the request ended before prompt sizing. |
+| `input_sized` | boolean | True when the router sized the prompt. |
+| `input_len_source` | string | Source of `input_len`: `prompt` (token IDs), `engine` (engine tokenize route), or `estimate` (router estimate). |
+| `input_estimate` | integer or null | Estimated prompt tokens on arrival, from text length and image sizes. Null if the request ended before estimation. |
+| `wanted_len` | integer | Requested output length in tokens. |
+| `output_len` | integer or null | Output token count, counted from streamed token IDs when available or taken from the engine's reported count. |
+| `ttft_s` | float or null | Seconds from arrival to prefill completion. Compared against `slo.ttft_s`. |
+| `tpot_s` | float or null | Seconds from prefill completion to the last token, divided by `output_len - 1`. Null for fewer than two output tokens. |
+| `first_byte_s` | float or null | Seconds from arrival to the first output token. |
+| `decode_tpot_s` | float or null | Seconds from first to last output token, divided by `output_len - 1`. Null for fewer than two output tokens. |
+| `queue_wait_s` | float | Total seconds waited across all queues. |
+| `queue_waits` | object | Seconds waited in `admission`, `prefill`, and `decode` queues. Null for stages with no wait. |
+| `queued_past_limit_s` | float | Total seconds queued decode legs waited past their [first-token limit](../../concepts/kv-handoff.md#first-token-limit) on a busy engine, across all attempts. `0.0` if none waited. |
+| `admission_price` | object or null | Latest TTFT price computed by admission. See [Admission price](#admission-price). |
+| `duration_s` | float | Seconds from arrival to request completion. |
 | `attempts` | integer | Dispatch attempts. |
 | `decode_attempts` | integer | Decode attempts. |
-| `attempt_failures` | list | One object for each failed attempt. See [Attempt failures](#attempt-failures). |
-| `decode_tokens_observed` | integer or null | Decode tokens that the router observed. Null when the engine streams no token IDs or the output length is unknown. |
-| `upstream_seconds` | object | Time spent in engine calls, under `prefill` and `decode`. |
-| `prefill_iid` | string or null | Engine that served prefill in the last attempt. |
-| `prefill_role` | string or null | Role of that engine when it served prefill. |
-| `decode_iid` | string or null | Engine that served decode in the last attempt. |
-| `crossed` | boolean | Whether decode ran on another engine than prefill. |
-| `single_leg` | boolean | Whether the router serves the request on the prefill engine alone because the output limit is below the decode minimum. Once dispatched, `prefill_iid` and `decode_iid` both hold that engine's ID. See [Sequential connectors](../../concepts/kv-handoff.md#sequential-connectors). |
-| `cached_tokens` | object | Prompt tokens that each engine held as a resident prefix, by engine ID. |
-| `cache_placement` | object or null | Record of a cache-aware placement. See [Cache placement](#cache-placement). |
-| `token_accounting` | string | Source of `output_len`: `token_ids`, `reported` or `unavailable`. |
+| `attempt_failures` | list | One object per failed attempt. See [Attempt failures](#attempt-failures). |
+| `decode_tokens_observed` | integer or null | Decode tokens observed by the router. Null if the engine omits token IDs or output length is unknown. |
+| `upstream_seconds` | object | Seconds spent in engine calls, keyed by `prefill` and `decode`. |
+| `prefill_iid` | string or null | Engine that ran prefill on the last attempt. |
+| `prefill_role` | string or null | That engine's role during prefill. |
+| `decode_iid` | string or null | Engine that ran decode on the last attempt. |
+| `crossed` | boolean | True when decode ran on a different engine than prefill. |
+| `single_leg` | boolean | True when the router serves the request on the prefill engine alone because the output limit is below the decode minimum. Once dispatched, both `prefill_iid` and `decode_iid` hold that engine's ID. See [Sequential connectors](../../concepts/kv-handoff.md#sequential-connectors). |
+| `cached_tokens` | object | Resident prefix token counts per engine, keyed by engine ID. |
+| `cache_placement` | object or null | Cache-aware placement details. See [Cache placement](#cache-placement). |
+| `token_accounting` | string | Source of `output_len`: `token_ids`, `reported`, or `unavailable`. |
 | `error` | string or null | Error details. Engine errors include the phase, engine URL, and HTTP status. |
-| `status` | integer or null | HTTP status. `200` once output started. Null for a request cancelled before output. |
-| `error_type` | string or null | Error type sent to the client. Null on a completed request. |
+| `status` | integer or null | HTTP status. `200` once output started. Null if cancelled before output. |
+| `error_type` | string or null | Error type sent to the client. Null on completed requests. |
 | `error_code` | string or null | Error code sent to the client. |
-| `reason` | string or null | Reason label that the outcome metrics carry. `unclassified` when an outcome that counts reasons gave none. |
+| `reason` | string or null | Reason label used in outcome metrics. `unclassified` when an outcome expects a reason and omits it. |
 | `terminal` | string | Outcome. See [Terminal outcomes](#terminal-outcomes). |
 
 A request row also has these fields when they apply:
@@ -135,12 +135,12 @@ For the status codes and error types of each outcome, see [Completion routes](..
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `attempt` | integer | Attempt that the price belongs to. |
+| `attempt` | integer | Attempt owning the price. |
 | `own_prefill_s` | float or null | Predicted prefill time for this prompt alone on the cheapest engine, multiplied by `prefill_correction`. |
 | `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) of that engine. `1.0` until the engine serves enough prefill calls alone. |
-| `backlog_s` | float or null | Priced placement minus `own_prefill_s`. |
-| `elapsed_s` | float | Time since arrival when the router priced the request. |
-| `handoff_s` | float | KV handoff time that the scheduler adds. `0.0` when the prefill engine serves the request alone. |
+| `backlog_s` | float or null | Projected placement time minus `own_prefill_s`. |
+| `elapsed_s` | float | Time since arrival when the router estimated the request's TTFT. |
+| `handoff_s` | float | KV handoff time added by the scheduler. `0.0` when the prefill engine serves the request alone. |
 | `decode_wait_s` | float | Projected decode-leg wait behind lent prefill on decode engines. `0.0` when `serving.prefill_on_decode` is `false` or the prefill engine serves the request alone. |
 | `price_s` | float or null | `elapsed_s`, plus the larger of the placement price and `decode_wait_s`, plus `handoff_s`. Null when no engine has a price. |
 | `slot_wait_s` | float | Projected wait for a decode slot. Written when the decode admission check ran. |
@@ -158,12 +158,12 @@ For the status codes and error types of each outcome, see [Completion routes](..
 | `error_type` | string | Class name of the exception. |
 | `error_message` | string | First 240 characters of the error, excluding raw engine error messages. |
 | `status` | integer or null | HTTP status of the engine error. |
-| `transient` | boolean | Whether the error is retryable. |
-| `output_started` | boolean | Whether the client had received output. |
-| `queued_past_limit_s` | float | Seconds that this attempt's queued decode leg waited past its first-token limit. `0.0` if it did not wait. |
-| `retry_scheduled` | boolean | Whether the router scheduled a retry. |
+| `transient` | boolean | True when the error is retryable. |
+| `output_started` | boolean | True when the client had already received output. |
+| `queued_past_limit_s` | float | Seconds this attempt's queued decode leg waited past its first-token limit. `0.0` if it did not wait. |
+| `retry_scheduled` | boolean | True when the router scheduled a retry. |
 | `backoff_s` | float or null | Delay before the retry. |
-| `retry_reason` | string | `allowed`, or why no retry followed: `not_dispatched`, `output_started`, `attempt_limit`, `non_transient`, `original_deadline` or `shared_budget`. |
+| `retry_reason` | string | `allowed`, or why Narwhal did not retry: `not_dispatched`, `output_started`, `attempt_limit`, `non_transient`, `original_deadline`, or `shared_budget`. |
 
 For the retry rules, see [Admission and retries](../../concepts/admission.md).
 
@@ -171,13 +171,13 @@ For the retry rules, see [Admission and retries](../../concepts/admission.md).
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `placed_iid` | string | Engine that the request was placed on. |
+| `placed_iid` | string | Engine selected for placement. |
 | `placed_cached_tokens` | integer | Prompt tokens resident on that engine. |
 | `evidence_sequence` | integer or null | Sequence number of the residency evidence used. |
-| `predicted_prefill_s` | float | Prefill time predicted with the resident prefix, multiplied by `prefill_correction`. |
-| `cold_prefill_s` | float | Prefill time predicted without the resident prefix, multiplied by `prefill_correction`. |
-| `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) of the placed engine. |
-| `cold_choice_iid` | string | Engine that the request would get without residency evidence. |
+| `predicted_prefill_s` | float | Predicted prefill time with the resident prefix, multiplied by `prefill_correction`. |
+| `cold_prefill_s` | float | Predicted prefill time without the resident prefix, multiplied by `prefill_correction`. |
+| `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) for the placed engine. |
+| `cold_choice_iid` | string | Engine the router would have chosen without residency evidence. |
 
 For how placement uses resident prefixes, see [Prefix residency](../../concepts/prefix-residency.md).
 
@@ -192,7 +192,7 @@ Each event row has `event`, the time `at` and the fields of its event. `at` is w
 | `engine_readmitted` | `iid`, `evidence` | An ejected engine returns to placement. |
 | `engine_hold_started` | `iid`, `kind`, `duration_s` | A hold starts. `kind` is `timed`, or `inference` for a hold that lasts until inference verification. `duration_s` is null for an `inference` hold. |
 | `engine_hold_ended` | `iid`, `kind`, `cause`, `held_s` | A hold ends. |
-| `engine_probe` | `iid`, `kind`, `outcome` and the fields below | A verification probe of a suspect engine ends. `kind` is `verify_health` or `verify_inference`. |
+| `engine_probe` | `iid`, `kind`, `outcome` and the `verify_inference` fields | A verification probe of a suspect engine ends. `kind` is `verify_health` or `verify_inference`. |
 | `below_floor` | `live_prefill`, `min_prefill`, `ejected`, `quarantined` | Live prefill engines fall below `min_prefill`. |
 | `below_floor_recovered` | `duration_s`, `live_prefill`, `min_prefill` | Live prefill engines reach `min_prefill` again. |
 | `decode_floor_restored` | `iid`, `live_decode`, `min_decode` | The router moves a prefill engine to decode to restore `min_decode`. |
@@ -203,10 +203,10 @@ Each event row has `event`, the time `at` and the fields of its event. `at` is w
 
 A `verify_health` probe has the `outcome` `passed`, `failed` or `inconclusive`. A `verify_inference` probe has `passed`, `failed`, `inconclusive`, `unavailable`, `producer_failed` or `consumer_failed`, and adds these fields:
 
-- **`producer`, `recorded_producer`**: The prefill engine of the probe and the one recorded for the suspect, when the suspect is probed as a decode engine.
-- **`consumer`**: The decode engine of the probe, when the suspect is probed as a prefill engine.
-- **`reason`**: `no_producer` or `no_consumer` when no live peer was available, or `switching` during a role change or KV transfer refresh.
-- **`prefill_class`, `decode_class`, `producer_class`, `consumer_class`**: The failure class of each failed leg.
+- `producer`, `recorded_producer`: The prefill engine of the probe and the one recorded for the suspect, when the suspect is probed as a decode engine.
+- `consumer`: The decode engine of the probe, when the suspect is probed as a prefill engine.
+- `reason`: `no_producer` or `no_consumer` when no live peer was available, or `switching` during a role change or KV transfer refresh.
+- `prefill_class`, `decode_class`, `producer_class`, `consumer_class`: The failure class of each failed leg.
 
 For ejections, holds and probes, see [Engine health](../../concepts/engine-health.md). For controller decisions, see [Role control](../../concepts/role-control.md).
 

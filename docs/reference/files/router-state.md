@@ -1,11 +1,11 @@
 ---
-description: Fields of the state handoff, lease, witness state, lease fence, and residency state files, plus lifecycle, membership, and engine builds documents.
+description: Schemas for state handoff, lease, witness state, lease fence, and residency state files, plus lifecycle, membership, and engine builds documents.
 type: reference
 ---
 
 # Router state files
 
-The files on this page serve two purposes. The state handoff persists router state for recovery and failover: the membership, roles, ejections, lifecycle state and counters that a restarted or standby router restores. The lease identifies the router of a pair that controls the fleet. The lease is in a lease file on shared storage, in the state file of the lease witness or in a Kubernetes Lease object, and it contains no router state.
+These files cover recovery state and leader election. The state handoff saves router state (membership, roles, ejections, lifecycle state, and counters) for restarts and standby failover. The lease identifies the controlling router in a pair. It lives in a lease file on shared storage, a lease witness state file, or a Kubernetes Lease object, and stores no router state.
 
 | File | Contents | Written by | Read by |
 | --- | --- | --- | --- |
@@ -17,7 +17,7 @@ The files on this page serve two purposes. The state handoff persists router sta
 
 Control routes also return lifecycle, membership, and engine builds documents. For how the lease and the handoff work together, see [Router lease and failover](../../concepts/router-failover.md).
 
-Every document on this page starts with `schema` and `schema_version`. For the versions that this build writes and reads, see [Command results and contract versions](command-results.md).
+Every document in this reference starts with `schema` and `schema_version`. For the versions that this build writes and reads, see [Command results and contract versions](command-results.md).
 
 ## State handoff
 
@@ -33,15 +33,15 @@ The router writes the handoff at these times:
 - After each drain, readmission, join and leave request, and each successful engine build change.
 - When it shuts down while its lease is valid.
 
-The router writes a temporary file in the directory of the state path and atomically renames it to that path. A standby router writes the handoff that it receives from the primary to the same path.
+The router writes a temporary file in the state path's directory and atomically renames it into place. A standby router writes received handoffs to the same path.
 
 `narwhal-serve --resume`, or `recovery.resume` in the router fleet file, restores the membership, roles, ejections, lifecycle state, engine builds and counters from the file.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `at` | float | Time of the snapshot as a Unix timestamp, in seconds. |
-| `nonce` | string or null | Nonce that the standby sent in its handoff request: 32 lowercase hexadecimal digits. Null in a handoff that the router persists locally and in the response to a request without a nonce. |
-| `run` | string | Journal run ID of the router that wrote the handoff. See [Request journal](journal.md). |
+| `nonce` | string or null | Nonce sent by the standby in its handoff request (32 lowercase hex digits). Null in local handoffs and responses to requests without a nonce. |
+| `run` | string | Journal run ID for the router process that wrote the handoff. See [Request journal](journal.md). |
 | `model` | string | Served model name. |
 | `epoch` | integer | Lease epoch of the writer. `0` without a lease. |
 | `holder` | string | Lease holder name of the writer. |
@@ -53,7 +53,7 @@ The router writes a temporary file in the directory of the state path and atomic
 | `inference_sources` | object | For each engine suspected of an inference failure, the peers that reported it. An empty string stands for a report without a peer. |
 | `counters` | object | Request totals: `offered`, `unsized_offered`, `served`, `slo_met`, `expired`, `invalid_requests`, `failed`, `refused`, `rejected`, `cancelled` and `unserved`. |
 | `outcome_reasons` | object | Count of each reason, by outcome. |
-| `lifecycle` | object | Lifecycle state. See the next table. |
+| `lifecycle` | object | Lifecycle state. See the `lifecycle` fields table. |
 | `builds` | object | Accepted engine builds. See [`builds`](#builds). When absent, the router uses its fleet file. |
 | `demand_risk` | object or null | Latest demand risk event: `kind`, its age `age_s` in seconds and the count of each event kind in `events`. Null when none occurred. |
 
@@ -66,7 +66,7 @@ The router writes a temporary file in the directory of the state path and atomic
 | `events` | list | Last 200 lifecycle events. Each has the fields of an `engine_lifecycle` journal row without `schema`, `schema_version` and `run`. |
 | `engine_restart_policy` | string | `individual` or `whole_wave`. A router refuses a handoff whose policy differs from its own. |
 | `process_starts` | object | Process start time of each engine, by engine ID. |
-| `opening_pending` | boolean | Whether the router moves engines to the [opening split](../../concepts/role-control.md#opening-split) when the active restart wave completes. A router reads a missing field as `false`. |
+| `opening_pending` | boolean | True when the router moves engines to the [opening split](../../concepts/role-control.md#opening-split) after the active restart wave finishes. Defaults to `false` when absent. |
 
 ### `builds`
 
@@ -88,17 +88,21 @@ On resume, the router uses `builds` and sets its contract to `current` when the 
 | `state` | string | State of the engine in its drain: `draining`, `drained`, `deadline_exceeded`, `blocked`, `validating` or `active`. |
 | `requested_at` | float | Time of the drain request. |
 | `deadline_at` | float | Drain deadline. |
-| `restart_required` | boolean | Whether the engine must restart before readmission. |
-| `wave_id` | string | Wave that the record belongs to. Empty for a single drain. |
-| `old_process_start` | float or null | Process start of the engine when the drain was bound to it. |
-| `new_process_start` | float or null | Process start of the restarted engine. |
+| `restart_required` | boolean | True when the engine must restart before readmission. |
+| `wave_id` | string | Wave owning the record. Empty for single-engine drains. |
+| `old_process_start` | float or null | Engine process start time recorded when the drain started. |
+| `new_process_start` | float or null | Process start time of the restarted engine. |
 | `error` | string | Latest error. |
-| `checks` | list of strings | Checks that the engine passed in validation. |
+| `checks` | list of strings | Validation checks passed by the engine. |
 | `leaving` | boolean | Present and `true` when the drain removes the engine from the membership. |
 
 ### Signature
 
-The standby reads the handoff from `GET /narwhal/handoff` of the primary. With each request it sends a new random nonce of 16 bytes in the header `X-Narwhal-Handoff-Nonce`, as 32 lowercase hexadecimal digits. The primary responds with a version 3 handoff whose `nonce` is that value, and with the header `X-Narwhal-Handoff-Signature: sha256=<hex>`. `<hex>` is the HMAC-SHA256, under the control token, of the JSON list `["handoff", <epoch>, <holder>, <at>, <nonce>]`, a newline and the response body. The list is serialized as Python's `json.dumps` writes it, with a comma and a space between items.
+The standby reads the handoff from `GET /narwhal/handoff` on the primary:
+
+- Request: the standby sends a fresh 16-byte random nonce in `X-Narwhal-Handoff-Nonce` (32 lowercase hexadecimal digits).
+- Response: the primary returns a version 3 handoff echoing that `nonce` and sets `X-Narwhal-Handoff-Signature: sha256=<hex>`.
+- Signature: `<hex>` is the HMAC-SHA256 (keyed by the control token) of `["handoff", <epoch>, <holder>, <at>, <nonce>]`, a newline, and the response body. The JSON list uses Python's `json.dumps` format (comma and space between items).
 
 To a request without a nonce, which a standby of an earlier release sends, the primary responds with version 2. Its `nonce` is null, and the signed list omits `nonce`.
 
@@ -110,7 +114,7 @@ The standby refuses a handoff in these cases:
 
 The standby accepts a version 2 handoff without a `nonce` field, which a primary of an earlier release serves, and logs a warning that identifies the primary. It checks such a handoff only by its age, its order and the lease record, as in [Standby](../../concepts/router-failover.md#standby). The next major release drops version 2.
 
-The file on disk carries no signature.
+The file on disk is unsigned.
 
 ## Lease file
 
@@ -148,9 +152,9 @@ The witness writes and syncs the file before it responds to each grant of a new 
 | `epoch` | integer | Epoch of the latest grant. |
 | `holder` | string | Holder name of the latest grant, at most 256 characters. |
 | `ttl_s` | float | TTL of the latest grant in seconds. |
-| `released` | boolean | Whether the holder released the lease. |
+| `released` | boolean | True when the holder released the lease. |
 
-The file has no expiry time. A witness that starts with an unreleased lease in the file treats it as held for `ttl_s` from its start. A witness that starts without the file grants no lease for `--max-ttl` seconds.
+The file omits an expiry time. A witness that starts with an unreleased lease in the file treats it as held for `ttl_s` from its start. A witness that starts without the file refuses to grant a lease for `--max-ttl` seconds.
 
 For the witness routes, see [Witness routes](../http-api/witness.md).
 
@@ -198,13 +202,13 @@ The router builds the document on each request and does not write it to disk. Di
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `router.controls_fleet` | boolean | Whether this router controls the fleet. |
-| `router.ready` | boolean | Whether this router is ready. |
-| `router.fleet_sha256` | string | SHA-256 of the fleet file that the router loaded. |
+| `router.controls_fleet` | boolean | True when this router controls the fleet. |
+| `router.ready` | boolean | True when this router is ready. |
+| `router.fleet_sha256` | string | SHA-256 of the loaded fleet file. |
 | `wave.id` | string | ID of the open wave. |
-| `wave.active` | boolean | Whether a wave is open. |
-| `wave.ready_to_stop` | boolean | Whether a wave is open and every engine of it is drained. |
-| `engines` | object | State of each engine, by engine ID. See the next table. |
+| `wave.active` | boolean | True when a wave is open. |
+| `wave.ready_to_stop` | boolean | True when a wave is open and all its engines are drained. |
+| `engines` | object | State of each engine, by engine ID. See the `engines` fields table. |
 | `events` | list | Last 200 lifecycle events. |
 | `engine_restart_policy` | string | `individual` or `whole_wave`. |
 | `process_starts` | object | Process start time of each engine. |
@@ -215,19 +219,19 @@ Each entry of `engines` has these fields:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `state` | string | State of the engine. `active` for an engine with no drain record. |
-| `draining` | boolean | Whether the scheduler treats the engine as draining. |
-| `accepts_new` | boolean | Whether the engine is eligible for placement. |
-| `ready_to_stop` | boolean | Whether the operator can stop the engine process: it is drained, its process start is recorded, its wave is ready and no handoff is pending. |
-| `resident` | object | Requests on the engine, under `prefill` and `decode`. |
-| `pending_handoffs` | integer | KV handoffs that the engine still owes. |
+| `draining` | boolean | True when the scheduler treats the engine as draining. |
+| `accepts_new` | boolean | True when the engine is eligible for placement. |
+| `ready_to_stop` | boolean | True when the engine process can be stopped: it is drained, its process start is recorded, its wave is ready, and no handoff is pending. |
+| `resident` | object | Requests resident on the engine, keyed by `prefill` and `decode`. |
+| `pending_handoffs` | integer | Outstanding KV handoffs owed by the engine. |
 | `deadline_at` | float or null | Drain deadline. |
-| `restart_required` | boolean | Whether the engine must restart before readmission. |
-| `leaving` | boolean | Whether the drain removes the engine from the membership. |
-| `wave_id` | string | Wave of the engine. |
-| `old_process_start`, `new_process_start` | float or null | Process starts before and after the restart. |
-| `checks` | list of strings | Validation checks that the engine passed. |
+| `restart_required` | boolean | True when the engine must restart before readmission. |
+| `leaving` | boolean | True when the drain removes the engine from membership. |
+| `wave_id` | string | Engine's wave ID. |
+| `old_process_start`, `new_process_start` | float or null | Process starts before and after restart. |
+| `checks` | list of strings | Validation checks passed by the engine. |
 | `error` | string | Latest error. |
-| `relaunch` | boolean | Whether validation blocked the engine with fabric failures only and the engine needs no restart, so that a relaunch of the engine can clear them. |
+| `relaunch` | boolean | True when validation blocked the engine only on fabric failures without requiring a restart, allowing a relaunch to clear them. |
 
 ## Membership document
 

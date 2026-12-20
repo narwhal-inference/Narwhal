@@ -1,4 +1,4 @@
-"""Attestation sidecar of an engine: serving its document and verifying it against the engine."""
+"""Engine attestation sidecar: serve and verify the attestation document."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ RESIDENCY_STATE = "residency-state.msgpack"
 
 
 def residency_arguments(plan: dict, checked: dict, state: Path) -> list[str]:
-    """Sidecar arguments for KV events, when the checked engine has prefix caching and KV events."""
+    """Sidecar KV-event args when the engine enables prefix caching and KV events."""
     events = plan.get("kv_events")
     if events is None or not checked.get("prefix_caching") or not checked.get("kv_events"):
         return []

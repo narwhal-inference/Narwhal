@@ -273,7 +273,7 @@ class GlobalScheduler:
         *,
         probation: Collection[str] | None = None,
     ) -> float:
-        """Decode placement price of a request on an engine that holds a given decode load."""
+        """Decode placement cost for a request on an engine at a given decode load."""
         return costs.decode_price(
             request,
             iid,
@@ -301,7 +301,7 @@ class GlobalScheduler:
         )
 
     def meets_slo(self, request: Request, cost: Cost, *, ttft_margin: float = 0.0) -> bool:
-        """Whether the placement price fits the budget of its phase."""
+        """Whether the placement cost fits its phase budget."""
         return costs.meets_slo(request, cost, slo=self.slo, ttft_margin=ttft_margin)
 
     def handoff_s(self) -> float:
@@ -317,7 +317,7 @@ class GlobalScheduler:
         return costs.prefill_load(inst, monitor=self.monitor, profiles=self.profiles, slo=self.slo)
 
     def decode_load(self, inst: Instance) -> float:
-        """Decode load of an engine as a fraction of the TPOT target."""
+        """Observed token interval above the idle floor as a fraction of TPOT headroom."""
         return costs.decode_load(inst, monitor=self.monitor, profiles=self.profiles, slo=self.slo)
 
     @property
@@ -367,7 +367,7 @@ class GlobalScheduler:
     def prefill_admission_price(
         self, request: Request, inst: Instance, borrowed: Collection[str] | None = None
     ) -> float:
-        """Prefill admission price on an engine, infinite on a busy decode engine unable to lend."""
+        """Prefill admission cost on an engine, infinite on a busy decode engine unable to lend."""
         if (
             not self.live_instances(Role.PREFILL)
             and inst.role is Role.DECODE
@@ -637,7 +637,7 @@ class GlobalScheduler:
         borrowed: Collection[str],
         waits: dict[str, float] | None = None,
     ) -> tuple[Instance | None, bool]:
-        """Prefill engine from `tier` for `request`, plus whether any engine's price meets SLO."""
+        """Prefill engine from `tier` for `request`, plus whether any engine's cost meets SLO."""
         waits = self.lent_waits() if waits is None else waits
         served = any(self.meets_slo(request, prices[i.iid]) for i in tier)
         first = {i.iid: self.first_token_s(request, i, prices[i.iid][1], waits) for i in tier}

@@ -62,7 +62,7 @@ async def check_http() -> None:
 
 
 def check_offline_config() -> None:
-    """Check that narwhal config reads a fleet file with no engine running and writes no file."""
+    """Check that narwhal config reads a fleet file offline without writing files."""
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         fleet = root / "fleet.json"
@@ -257,7 +257,7 @@ def check_stage_supervisor() -> None:
 
 
 def check_cli_failures() -> None:
-    """Check that each command reports a bad input on stderr with its exit code and no traceback."""
+    """Verify commands report bad input on stderr with exit code and no traceback."""
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         missing = root / "missing.json"

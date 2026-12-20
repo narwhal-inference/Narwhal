@@ -215,7 +215,7 @@ class OutputCheck:
         return 1
 
     async def prefill_engines(self) -> list[str]:
-        """Engines in service that the router holds in the prefill role."""
+        """Active engines currently assigned the prefill role."""
         url = f"{self.router_url}/narwhal/state"
         response = await self.router.get(url, headers=router_headers())
         response.raise_for_status()

@@ -26,7 +26,7 @@ DECODE_REPEATS_SUMMARY = "1 for SGLang and 3 for the other supported backends"
 
 @dataclass(frozen=True)
 class EngineBackend:
-    """Dialect, connectors, identity reader, metrics, launcher, and capabilities of a backend."""
+    """Dialect, connectors, identity reader, metrics, launcher, and capabilities for a backend."""
 
     name: str
     label: str

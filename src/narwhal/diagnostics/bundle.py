@@ -68,7 +68,7 @@ def _now() -> str:
 
 
 class Redactor(redaction.Redactor):
-    """Redactor for bundle sources that also hides request content unless the bundle includes it."""
+    """Bundle redactor that strips request content unless explicitly included."""
 
     every_env_reference = True
     every_field_type = True

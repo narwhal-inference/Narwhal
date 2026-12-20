@@ -1,11 +1,11 @@
 ---
-description: Files and manifest fields of a narwhal.diagnostic-bundle, the sources it selects and what redaction removes.
+description: Files, manifest schema, source selection rules, and redaction policy for narwhal.diagnostic-bundle.
 type: reference
 ---
 
 # Diagnostic bundle
 
-`narwhal diagnostics collect` saves router responses and run files, redacted, in a new directory. Start with `manifest.json`: its `status` says whether every source was collected, and each row of `sources` lists one source, its outcome and the file with its redacted copy. For the steps, see [Collecting diagnostics](../../operate/diagnostics.md). For the options, see [`narwhal`](../cli/narwhal.md).
+`narwhal diagnostics collect` saves redacted router responses and run files into a new directory. Start with `manifest.json`: `status` indicates whether every source was collected, and each `sources` entry lists the source, outcome, and saved redacted filename. For usage steps, see [Collecting diagnostics](../../operate/diagnostics.md). For flags, see [`narwhal`](../cli/narwhal.md).
 
 ## Files
 
@@ -19,11 +19,11 @@ The command creates the `--out` directory with mode `0700`. The directory must n
 | `<nnnn>-health.json`, `<nnnn>-ready.json`, `<nnnn>-state.json`, `<nnnn>-lifecycle.json` | Redacted responses of `/health`, `/ready`, `/narwhal/state` and `/narwhal/lifecycle`. |
 | `<nnnn>-metrics.txt` | Redacted response of `/metrics`. |
 
-`<nnnn>` is the four-digit index of the source in `sources` of the manifest. Files come first, in selection order, then the five router responses.
+`<nnnn>` is the four-digit index of the source in the manifest's `sources` list. Files come first, in selection order, then the five router responses.
 
-Every saved file is redacted, and so are the `source`, `error` and `content_type` fields of the manifest. Redaction removes credentials always, and request and response content unless `policy.include_request_content` of the manifest is `true`. Credential files are never copied. Before you share a bundle, check that policy field, and read the saved files against the rules in [Redaction](#redaction): the rules match known secrets and credential patterns, and a secret in neither form stays in the file. `collect` does not redact host names, addresses or commands, so check for them too.
+Every saved file is redacted, along with the manifest's `source`, `error`, and `content_type` fields. Redaction always strips credentials, and also strips request and response content unless `policy.include_request_content` is `true`. Credential files are never copied. Before sharing a bundle, check that policy flag and review the saved files against [Redaction](#redaction), since rules only match known secrets and credential patterns. `collect` does not redact host names, addresses, or commands, so inspect for those too.
 
-The command sends each router request with the header `x-narwhal-diagnostic: true`, so a router that does not control the fleet still returns its own documents. It follows no redirect and reads no proxy settings from the environment.
+The command sends each router request with `x-narwhal-diagnostic: true` so standby routers still return their own documents. It does not follow redirects or read proxy environment variables.
 
 ## Manifest
 
@@ -48,19 +48,19 @@ Each row of `sources` has these fields:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `source` | string | Absolute path of the file, or URL of the router route, redacted. |
-| `kind` | string | `artifact` for a file, `http` for a router response, `selection` for a failed read of `lifecycle.json` under `--instance`. |
-| `collected_at` | string | Time of the read, ISO 8601 in UTC. |
-| `status` | string | Outcome. See the next table. |
-| `error` | string | Cause, redacted, when the read recorded one. |
-| `file` | string | Name of the saved file in the bundle. |
-| `bytes` | integer | Size of the saved, redacted file. |
-| `sha256` | string | SHA-256 of the saved, redacted file. |
+| `source` | string | Redacted absolute file path or router route URL. |
+| `kind` | string | `artifact` for a file, `http` for a router response, or `selection` for a failed read of `lifecycle.json` under `--instance`. |
+| `collected_at` | string | Read timestamp, ISO 8601 in UTC. |
+| `status` | string | Outcome. See the `status` values table below. |
+| `error` | string | Redacted failure cause, when recorded. |
+| `file` | string | Saved filename inside the bundle. |
+| `bytes` | integer | Size of the saved redacted file. |
+| `sha256` | string | SHA-256 of the saved redacted file. |
 | `source_bytes` | integer | Bytes read from the source. |
-| `source_mtime_ns` | integer | Modification time of a source file in nanoseconds. |
-| `source_sha256` | string | SHA-256 of a source file before redaction. Absent for a truncated file. |
-| `http_status` | integer | Status code of a router response. |
-| `content_type` | string | Content type of a router response. |
+| `source_mtime_ns` | integer | Source file modification time in nanoseconds. |
+| `source_sha256` | string | Source file SHA-256 before redaction. Omitted for truncated files. |
+| `http_status` | integer | HTTP status code from a router response. |
+| `content_type` | string | Content type from a router response. |
 
 | `status` | Meaning |
 | --- | --- |
@@ -72,14 +72,14 @@ Each row of `sources` has these fields:
 | `error` | The read failed. |
 | `write_error` | The bundle file could not be written. |
 
-The command exits with status 0 for a `success` bundle and 3 for a `partial` one. It exits with status 2, and writes no manifest, when an option is invalid, `--out` exists or its parent is missing, and with status 4 on another file system error.
+The command exits with status 0 for a `success` bundle and 3 for a `partial` one. It exits with status 2 without writing a manifest when an option is invalid, `--out` exists, or its parent is missing. It exits with status 4 on other file system errors.
 
 ## Selected files
 
 | Option | Files |
 | --- | --- |
 | `--fleet` | The fleet file. |
-| `--instance` | `instance.json`, `lifecycle.json` and `fleet.json` of the directory, then the files of the run in the `run` field of `lifecycle.json`. The run must be inside the directory. |
+| `--instance` | `instance.json`, `lifecycle.json`, and `fleet.json` from the directory, plus files from the run named in `lifecycle.json`'s `run` field. That run must sit inside the directory. |
 | `--run` | The files of the run directory in the next list. |
 | `--artifact` | The named file. |
 
@@ -96,9 +96,9 @@ launch/stages/**/*.json  launch/stages/**/*.log  launch/stages/**/*.stdout  laun
 
 Pass `--include-request-content` to also collect `journal.jsonl` and its rotated copy `journal.jsonl.1`.
 
-The command reads only regular files and follows no symbolic link in a path. It reads at most `--max-source-bytes` of each source and keeps the first bytes of a longer one.
+The command reads only regular files and does not follow symbolic links. It reads at most `--max-source-bytes` per source, keeping the leading bytes of larger files.
 
-It excludes a credential file, which is a file with one of these names:
+It skips credential files matching any of these names:
 
 - A name whose stem ends in `-secrets`
 - `.env`, a name that starts with `.env.`, or a name with the suffix `.env`, `.pem`, `.key`, `.p12` or `.pfx`
@@ -108,14 +108,14 @@ By default (without `--include-request-content`), `collect` excludes `journal.js
 
 ## Redaction
 
-Redaction replaces each removed value with `[REDACTED]`. The command redacts every saved file and the `source`, `error` and `content_type` fields of the manifest.
+Redaction replaces each removed value with `[REDACTED]`. It runs on every saved file and on the manifest's `source`, `error`, and `content_type` fields.
 
-It collects known secrets first:
+`collect` gathers known secrets first:
 
-- The value of every environment variable whose name contains `KEY`, `TOKEN`, `PASSWORD`, `PASSWD`, `SECRET`, `CREDENTIAL` or `AUTHORIZATION`
-- In each selected JSON file, the string value of every credential field, and the value of the environment variable in a field ending in `_env`
+- Values of environment variables containing `KEY`, `TOKEN`, `PASSWORD`, `PASSWD`, `SECRET`, `CREDENTIAL`, or `AUTHORIZATION`.
+- In each selected JSON file, string values of credential fields and values of environment variables referenced by fields ending in `_env`.
 
-A credential field is a field whose name is, or ends after `_` or `-` in, one of `password`, `passwords`, `passwd`, `secret`, `token`, `api_key`, `authorization`, `private_key`, `credential`, `credentials`, `access_key` or `engine_key`. A camel case name counts by its last word.
+A credential field is named, or ends after `_` or `-` in, `password`, `passwords`, `passwd`, `secret`, `token`, `api_key`, `authorization`, `private_key`, `credential`, `credentials`, `access_key`, or `engine_key`. Camel-case names match on their last word.
 
 In a JSON source, the command then:
 
@@ -133,7 +133,7 @@ In text, it removes:
 - The value of an assignment whose name ends in `key`, `token`, `password`, `passwd`, `secret`, `credential` or `authorization`, except a decimal number
 - Everything from the first credential word followed by `:` or `=` to the end of the string
 
-A source that is not one JSON document is redacted line by line. Each line that parses as JSON follows the JSON rules. On the first other line with a credential word followed by `:` or `=`, or request content when the bundle excludes it, the command cuts the line there and drops the rest of the source.
+A source that is not one JSON document is redacted line by line. Lines that parse as JSON follow the JSON rules. For any other line, `collect` cuts the line and drops the rest of the source at the first credential word followed by `:` or `=`. `collect` applies the same cutoff to excluded request content.
 
 ### Request content
 

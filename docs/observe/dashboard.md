@@ -1,11 +1,11 @@
 ---
-description: The variables, markers, rows and panels of the Narwhal Orchestrator dashboard in Grafana and the question that each panel answers.
+description: Navigate the variables, markers, rows, and panels of the Narwhal Orchestrator Grafana dashboard.
 type: guide
 ---
 
 # Reading the dashboard
 
-When latency rises, select the affected fleet and time range in Narwhal Orchestrator, compare the latency panels with the traffic, then inspect the engines that served it. [Investigate a latency rise](#investigate-a-latency-rise) walks through those steps, and the sections after it describe each row.
+When latency rises, select the affected fleet and time range in Narwhal Orchestrator, compare latency panels with traffic, then inspect the serving engines. [Investigate a latency rise](#investigate-a-latency-rise) walks through those steps, and the sections that follow describe each row.
 
 For the metrics behind the panels, see [Traffic metrics](../reference/telemetry/traffic-metrics.md), [Role control metrics](../reference/telemetry/control-metrics.md), [Engine and runtime metrics](../reference/telemetry/engine-metrics.md) and [Deployment and process metrics](../reference/telemetry/process-metrics.md).
 
@@ -19,99 +19,99 @@ For the metrics behind the panels, see [Traffic metrics](../reference/telemetry/
 
 | Variable | Selects |
 | --- | --- |
-| **Data source** | The Prometheus data source that the panels query. |
-| **Fleet** | One value of the `fleet` label. Every query matches it. |
-| **Router** | The routers whose series the panels read, all by default. |
-| **Engine detail** | The engines in the **Engines** and **GPUs** rows, all by default. |
+| **Data source** | Prometheus data source queried by the panels. |
+| **Fleet** | Single `fleet` label value matched by every query. |
+| **Router** | Routers whose series appear (all by default). |
+| **Engine detail** | Engines shown in the **Engines** and **GPUs** rows (all by default). |
 
 ### Set the time range
 
-The dashboard opens on the last 15 minutes and refreshes every 5 seconds. The tables of the headline row and the **Engine joins and leaves** table count over the whole displayed range, so a longer range changes their numbers.
+The dashboard opens on the last 15 minutes and refreshes every 5 seconds. The headline tables and **Engine joins and leaves** aggregate across the full displayed range, so widening the range changes their counts.
 
 ### Know which router a panel reads
 
-A router pair exports two sets of series. The panels that show router state, such as the pools, admission, the queues and the retry credits, read the active router: the selected router whose last scrape succeeded and that reports ready. When no router qualifies, they read the scraped router with the highest lease epoch.
+A router pair exports two sets of series. Router-state panels (pools, admission, queues, and retry credits) query the active router: a selected router whose last scrape succeeded and that reports ready. If none qualifies, they fall back to the scraped router with the highest lease epoch.
 
-A router restart resets its latency histograms, so the quantiles start again from the restart.
+A router restart resets its latency histograms, so quantiles rebuild from that point.
 
 ### Read the markers
 
-The panels carry these vertical markers:
+The panels show these vertical event markers:
 
 | Marker | Marks |
 | --- | --- |
-| **Narwhal warnings** | The start of a firing alert with the severity `warn`. |
-| **Narwhal pages** | The start of a firing alert with the severity `page`. |
-| **Membership changes** | A new membership generation on a ready router. |
-| **Router takeovers** | A router that claimed a new lease epoch. |
-| **Engine drains** | An engine that left placement for a drain. |
-| **Engine readmissions** | An engine that returned to placement. |
+| **Narwhal warnings** | Start of a firing `warn` alert. |
+| **Narwhal pages** | Start of a firing `page` alert. |
+| **Membership changes** | New membership generation on a ready router. |
+| **Router takeovers** | Router claiming a new lease epoch. |
+| **Engine drains** | Engine leaving placement for a drain. |
+| **Engine readmissions** | Engine returning to placement. |
 
 ## Investigate a latency rise
 
-1. Set **Fleet** to the affected fleet, and set the time range so that it starts before the rise. The headline tables count over the whole displayed range.
-2. Read **Latency** in the headline row. **TTFT %SLO** and **TPOT %SLO** show which target the 95th percentile approaches or exceeds. In the **Latency and token throughput** row, find the time at which that percentile left the SLO line.
-3. Inspect the traffic at that time. **Request outcomes** shows whether the offered rate rose and whether requests began to end as refused, rejected or expired. **Token throughput** shows whether the prompt or the output tokens per second changed with it.
-4. Find where requests waited. TTFT runs from the arrival of a request to the end of its prefill, so compare a TTFT rise with **Queue depth** and with the admission queue and prefill seat lines of **Request waiting time**. TPOT runs from the end of prefill to the last output token, so it includes the KV handoff and the wait for a decode seat. Compare a TPOT rise with the decode seat line of **Request waiting time**, the decode line of **Queue depth** and the decode pool in **Pool pressure**.
-5. Check the engines. The markers show an engine drain, a membership change or a router takeover at that time, and **Engine role history** shows a role change or an ejected or draining period. In the **Engines** table, read **State**, **Resident**, **Running** and **KV cache** of the engines in the loaded role.
+1. Set **Fleet** to the affected fleet and start the time range before the rise. The headline tables aggregate across the full displayed range.
+2. Read **Latency** in the headline row. **TTFT %SLO** and **TPOT %SLO** show which target p95 approaches or exceeds. In **Latency and token throughput**, find when that percentile crossed the SLO line.
+3. Inspect traffic at that timestamp. Check **Request outcomes** for a rising offered rate or new refused, rejected, or expired requests. Check **Token throughput** for matching prompt or output token shifts.
+4. Find where requests waited. TTFT runs from arrival to end of prefill. Compare a TTFT rise with **Queue depth** and the admission queue and prefill seat lines of **Request waiting time**. TPOT runs from end of prefill to the last output token, including KV handoff and decode seat wait. Compare a TPOT rise with the decode seat line of **Request waiting time**, the decode line of **Queue depth**, and the decode pool in **Pool pressure**.
+5. Check the engines. Markers flag any drain, membership change, or router takeover at that time, and **Engine role history** highlights role switches, ejections, or drains. In the **Engines** table, check **State**, **Resident**, **Running**, and **KV cache** for engines in the loaded role.
 
 ## Read the headline row
 
-- **Requests**: Did the fleet serve what clients offered? The table counts the requests that ended in the displayed range: **Offered**, **Served**, **Cancelled**, and **Refused**, **Rejected**, **Failed** and **Expired**. **Within SLO** is the share of ended requests that met both the TTFT and the TPOT target. **Dropped** is the share that was refused, rejected, failed or expired.
-- **Latency**: How close is the latency to the SLO? **TTFT %SLO** and **TPOT %SLO** give the 95th percentile as a share of the target that the router had, amber from 80% and red from 100%. **TTFT p95** and **TPOT p95** give the same percentiles as times.
-- **Router**: Does each router admit requests, and do alerts fire? The panel shows the readiness of each router scraped in the last 15 seconds and the number of firing Narwhal alerts.
+- **Requests**: Ended requests in the displayed range (**Offered**, **Served**, **Cancelled**, **Refused**, **Rejected**, **Failed**, and **Expired**). **Within SLO** is the share meeting both TTFT and TPOT targets. **Dropped** is the share refused, rejected, failed, or expired.
+- **Latency**: Compares the 95th percentile to each SLO target. **TTFT %SLO** and **TPOT %SLO** report shares of the target (amber from 80%, red from 100%). **TTFT p95** and **TPOT p95** show seconds.
+- **Router**: Shows the readiness of each router scraped in the last 15 seconds and the count of firing Narwhal alerts.
 
 ## Read the Engines row
 
-The table shows what each engine does now. It has one row for each engine, 8 engines to a page:
+The table shows each engine's current state, one row per engine (8 per page):
 
 | Column | Shows |
 | --- | --- |
-| **Engine**, **Backend** | The engine ID and the engine backend. |
-| **Role** | Prefill or Decode, and N/A when the router reports neither. |
-| **State** | The most serious state of the engine. |
-| **Resident** | The router's requests on the engine, as a bar scaled to the busiest engine. |
-| **Running** | The requests that the engine reports as running, as a bar scaled to the busiest engine. |
-| **KV cache** | The engine's KV cache use, on a scale to 100%. |
-| **Prefix hits** | The share of prompt tokens that the engine served from its prefix cache. |
-| **Tokens/s** | Prompt tokens per second on a prefill engine, and output tokens per second on a decode engine. |
-| **GPU busy**, **GPU power** | The mean utilization of the engine's GPUs and their total power draw, from the NVIDIA Data Center GPU Manager (DCGM) exporter. N/A until Prometheus scrapes an exporter for the engine. |
+| **Engine**, **Backend** | Engine ID and backend. |
+| **Role** | Prefill or Decode, or N/A if the router reports neither. |
+| **State** | Most serious active state for the engine. |
+| **Resident** | Router's requests on the engine, scaled to the busiest engine. |
+| **Running** | Requests the engine reports as running, scaled to the busiest engine. |
+| **KV cache** | Engine's KV cache usage as a percentage. |
+| **Prefix hits** | Share of prompt tokens served from the prefix cache. |
+| **Tokens/s** | Prompt tokens/s for prefill engines, output tokens/s for decode engines. |
+| **GPU busy**, **GPU power** | Mean GPU utilization and total power draw from the NVIDIA Data Center GPU Manager (DCGM) exporter. N/A until Prometheus scrapes an exporter. |
 
-**State** ranks the states in this order and shows the first that applies: Restarting, Unreachable, Blocked, Validating, Ejected, Leaving, Draining, Quarantined, Verifying, Probation, Preflight, Profiling, Calibrating, Probing, Backlogged, Switching and Serving. Restarting is an engine that is unreachable during a drain. Leaving is an engine that a removal drains before it leaves the membership. Preflight, Profiling and Calibrating come from a Narwhal tool that reports the engine, as in [Scrape the measurement tools](monitoring.md#scrape-the-measurement-tools). Probing is an engine that serves requests from a client other than a router or a reporting tool. Backlogged is an engine with waiting requests. Switching is an engine that still finishes requests of its previous role. For the health states, see [Engine health](../concepts/engine-health.md).
+**State** ranks states in this order and displays the first that applies: Restarting, Unreachable, Blocked, Validating, Ejected, Leaving, Draining, Quarantined, Verifying, Probation, Preflight, Profiling, Calibrating, Probing, Backlogged, Switching, and Serving. Restarting means unreachable during a drain. Leaving means draining prior to removal. Preflight, Profiling, and Calibrating come from a Narwhal tool reporting the engine (see [Scrape the measurement tools](monitoring.md#scrape-the-measurement-tools)). Probing means the engine is serving requests from a client other than a router or reporting tool. Backlogged means requests are waiting. Switching means the engine is still finishing requests from its previous role. For health states, see [Engine health](../concepts/engine-health.md).
 
-**Engine role history** shows the role of each engine over time, in the rows of the table, followed by the engines that left during the displayed range. Quarantined, Draining, Leaving, Ejected, Validating, Blocked, Unreachable and Restarting periods replace the role for their duration.
+**Engine role history** shows each engine's role over time in the same row order, followed by engines that left during the displayed range. Quarantined, Draining, Leaving, Ejected, Validating, Blocked, Unreachable, and Restarting periods replace the role for their duration.
 
 ## Read the Latency and token throughput row
 
-- **Time to first token**: The p50, p95 and p99 of the time from a request's arrival at the router to the end of its prefill, with the SLO target as a line.
-- **Time per output token**: The p50, p95 and p99 of the mean decode interval of each completed request, with the SLO target as a line.
-- **Token throughput**: The prompt tokens per second that the engines report and the output tokens per second that the router observes.
+- **Time to first token**: p50, p95, and p99 from request arrival at the router to end of prefill, with an SLO target line.
+- **Time per output token**: p50, p95, and p99 mean time per output token after prefill completion (including KV handoff and decode seat wait), with an SLO target line.
+- **Token throughput**: Prompt tokens per second reported by engines and output tokens per second observed by the router.
 
-The SLO line is named `SLO (configured)` or `SLO (derived)` after the origin of the target.
+The SLO line is labeled `SLO (configured)` or `SLO (derived)` based on how the target was set.
 
 ## Read the Request outcomes and fleet events row
 
-- **Request outcomes**: Which outcome takes the requests that are not served? The panel plots the offered rate and the rate of each outcome: completed, failed, refused (predictive), rejected (capacity), rejected (not ready), expired, cancelled and invalid. For the cause of each, see [Requests and latency](../troubleshooting/requests.md).
-- **Fleet events**: Which alerts fired, and for which engine? The timeline has one row for each alert and engine, red while a page alert fires and amber while a warning fires. See [Alert rules](../reference/telemetry/alerts.md).
-- **Engine joins and leaves**: Did the membership change? The table has a Join row and a Leave row for the displayed range. **Completed** counts the engines that joined or left, **Refused** counts the refused requests, and **Cancelled** counts the leaves that a readmission or a whole-wave hold ended.
+- **Request outcomes**: Which outcome explains unserved requests? Plots the offered rate alongside completed, failed, refused (predictive), rejected (capacity), rejected (not ready), expired, cancelled, and invalid rates. See [Requests and latency](../troubleshooting/requests.md) for causes.
+- **Fleet events**: Which alerts fired, and on which engine? One row per alert and engine, red for page alerts and amber for warnings. See [Alert rules](../reference/telemetry/alerts.md).
+- **Engine joins and leaves**: Did membership change? Join and Leave rows cover the displayed range. **Completed** counts engines that joined or left, **Refused** counts refused requests, and **Cancelled** counts leaves ended by readmission or a whole-wave hold.
 
 ## Read the Pool assignments row
 
-**Pool assignments** plots the number of engines in the prefill pool and in the decode pool, and the number of ejected engines. Lines with the same count overlap, and the legend shows the last value of each.
+**Pool assignments** plots the counts of prefill, decode, and ejected engines. Equal counts overlap, and the legend shows the latest value for each.
 
 ## Read the Pool pressure, admission and queue depth row
 
-- **Pool pressure**: How loaded is each pool against its latency target? The panel plots the scheduler's load of the prefill and the decode pool as a fraction of the target.
-- **Admission in-flight**: How close is the router to its in-flight limit? The panel plots the requests with an admission seat against the limit.
-- **Queue depth**: Where do requests wait? The panel plots the requests in the admission queue and those that wait for a prefill or a decode seat.
+- **Pool pressure**: How heavily loaded is each pool relative to its latency target? Plots scheduler load for prefill and decode as a fraction of target.
+- **Admission in-flight**: How close is the router to its in-flight limit? Plots requests holding an admission seat against the limit.
+- **Queue depth**: Where are requests waiting? Plots requests queued for admission, prefill seats, and decode seats.
 
-For the limit and the queue, see [Admission and retries](../concepts/admission.md).
+For the limit and queue, see [Admission and retries](../concepts/admission.md).
 
 ## Read the Request waiting time and retries row
 
-- **Request waiting time**: How long do requests wait at each stage? The panel plots the p95 wait in the admission queue, for a prefill seat and for a decode seat, and the p95 time a request keeps its admission seat.
-- **Retries and early exits**: The rates of retry attempts, of retries that the shared quota denied, of requests completed after a retry and of requests that ended before input sizing.
-- **Retry credits**: The retry credits that the router has for new retries.
+- **Request waiting time**: How long do requests wait at each stage? Plots p95 wait in the admission queue, for a prefill seat, and for a decode seat, plus p95 admission-seat hold time.
+- **Retries and early exits**: Rates of retry attempts, retries denied by the shared quota, requests completed after retry, and requests ending before input sizing.
+- **Retry credits**: Available credits for new retries.
 
 ## Read the Deployment row
 
@@ -121,7 +121,7 @@ The deployment row uses status from whichever router reported most recently.
 - **Stage table**: Lists each stage that did not pass and its state. If all stages passed, the table says `No stage reported as not passed`.
 - **Deployment age**: Shows elapsed time since the last full deployment, the last successful preflight, and the measurements used for the current profiles and calibration. A run that reuses profiles or calibration keeps their original measurement times.
 - **Reused evidence**: Lists stage instances copied from an earlier run and identifies that run. It says `No reused evidence` when the latest run copied none.
-- **Fabric edges**: Compares measured bandwidth on each directed edge with the handoff budget for its source engines. The panel covers edges between hosts; a fleet on one host has no measured edge.
+- **Fabric edges**: Compares measured bandwidth on each directed edge with the handoff budget for its source engines. Covers inter-host edges only. Single-host fleets don't produce measured edges.
 - **Engine attestation**: Shows each engine's attested binding digest. A new digest means the router recorded a different engine binding.
 - **Supervisor restarts**: Counts router and sidecar restarts under Docker's restart policy, plus engine container restarts reported by Kubernetes.
 
@@ -129,21 +129,21 @@ For a stage that did not pass, see [Deployment stages](../troubleshooting/deploy
 
 ## Read the Router event loop row
 
-**Router event loop** plots the share of time that the router's event loop is busy and the lag of its monitoring deadline.
+**Router event loop** plots the fraction of time the router's event loop is busy and its monitoring deadline lag.
 
 ## Read the GPUs row
 
-The row is collapsed when the dashboard opens. Its panels plot each engine's GPUs from the NVIDIA DCGM exporter, and they stay empty until Prometheus scrapes one. See [Scrape the engine GPUs](../integrations/monitoring.md#scrape-the-engine-gpus).
+Collapsed by default. Plots each engine's GPUs from the NVIDIA DCGM exporter, staying empty until Prometheus scrapes an exporter. See [Scrape the engine GPUs](../integrations/monitoring.md#scrape-the-engine-gpus).
 
-- **GPU busy**: How busy are the engine's GPUs? The panel plots their mean utilization.
-- **GPU memory**: How much GPU memory does the engine hold? The panel plots the memory in use on its GPUs.
-- **GPU power**: How much power does the engine draw? The panel plots the total power draw of its GPUs.
+- **GPU busy**: Mean utilization across the engine's GPUs.
+- **GPU memory**: Memory in use on the engine's GPUs.
+- **GPU power**: Total power draw across the engine's GPUs.
 
 ## Read the Router pair row
 
-The row is collapsed when the dashboard opens.
+Collapsed by default.
 
-- **Router roles**: Which router holds the lease? The timeline shows each router as Active, Standby, Fenced or Down, with its lease epoch in a lane below.
-- **Lease witness**: Does the witness of an SSH router pair agree? The timeline shows when the witness counts each router's lease as unexpired and shows the witness as Down while its scrape fails. The lanes below show the lease epoch, the claims the witness refused in the last minute and the seconds left before a witness that started without its state file grants a lease. When Prometheus scrapes no witness, one lane says `No witness is scraped for this fleet`.
+- **Router roles**: Timeline of each router as Active, Standby, Fenced, or Down, with its lease epoch below.
+- **Lease witness**: Shows when the SSH witness counts each router's lease as unexpired, or marks the witness Down during scrape failures. Lower lanes show lease epoch, refused claims in the last minute, and seconds until a stateless witness can grant a lease. If Prometheus isn't scraping a witness, a single lane reads `No witness is scraped for this fleet`.
 
 For the lease and a takeover, see [Router lease and failover](../concepts/router-failover.md).

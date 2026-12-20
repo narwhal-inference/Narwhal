@@ -38,7 +38,7 @@ groups:
           severity: page
         annotations:
           summary: "Engine {{ $labels.iid }} is on Kubernetes node {{ $labels.node }}, which is not Ready"
-          description: "The engine serves nothing until the node returns: Kubernetes makes no other pod for it while the node may still run it. The fleet's EngineNodesReady condition lists the engines left on Ready nodes."
+          description: "The engine cannot serve requests until the node returns. Kubernetes waits before replacing a pod on an unreachable node. EngineNodesReady lists the engines on Ready nodes."
 
       - alert: NarwhalEngineEjected
         expr: narwhal_ejected_instances > 0 and on (fleet, instance) ((narwhal_router_lease_epoch{job="narwhal-router"} and on (fleet, instance) (timestamp(narwhal_router_lease_epoch{job="narwhal-router"}) > time() - 30)) == on (fleet) group_left max by (fleet) ((narwhal_router_lease_epoch{job="narwhal-router"} and on (fleet, instance) (timestamp(narwhal_router_lease_epoch{job="narwhal-router"}) > time() - 30))))
@@ -47,7 +47,7 @@ groups:
           severity: page
         annotations:
           summary: "The breaker is keeping {{ $value }} engine(s) out of scheduling"
-          description: "narwhal_ejected{iid=...} identifies the engines. Inspect /narwhal/lifecycle and breaker evidence. Contracted fleets require inference and identity validation; whole_wave fleets require an operator-managed restart wave."
+          description: "narwhal_ejected{iid=...} identifies the engines. Inspect /narwhal/lifecycle and breaker evidence. Contracted fleets require inference and identity validation. Whole-wave fleets require an operator-managed restart wave."
 
       - alert: NarwhalRouterDown
         expr: (up{job="narwhal-router"} == 0 and on (fleet, instance) (timestamp(up{job="narwhal-router"}) > time() - 30)) unless on (fleet) (timestamp(narwhal_router_role{job="narwhal-router",role="active"}) > time() - 30 and narwhal_router_role{job="narwhal-router",role="active"} == 1)
@@ -65,7 +65,7 @@ groups:
           severity: warn
         annotations:
           summary: "Router {{ $labels.instance }} stopped responding to Prometheus scrapes while another router remains active"
-          description: "The primary continues to serve requests, but no standby is available if it fails. On hosts managed over SSH, restart the failed router with --standby-of pointing to the primary. On Kubernetes, the StatefulSet automatically restarts the router pod, which rejoins the pair as the standby. Check the pod logs if it fails to restart."
+          description: "The primary continues to serve requests, but no standby is available if it fails. On SSH hosts, restart the failed router with --standby-of pointing to the primary. On Kubernetes, the StatefulSet restarts the router pod as the standby. Check the pod logs if it fails to restart."
 
       - alert: NarwhalNoRouterReady
         expr: (max by (fleet) (narwhal_router_ready{job="narwhal-router"} and on (fleet, instance) (timestamp(narwhal_router_ready{job="narwhal-router"}) > time() - 30)) or count by (fleet) (up{job="narwhal-router"}) * 0) < 1 and on (fleet) count by (fleet) (timestamp(up{job="narwhal-router"}) > time() - 30) >= 1 unless on (fleet) ((up{job="narwhal-router"} == 0 and on (fleet, instance) (timestamp(up{job="narwhal-router"}) > time() - 30)) unless on (fleet) (timestamp(narwhal_router_role{job="narwhal-router",role="active"}) > time() - 30 and narwhal_router_role{job="narwhal-router",role="active"} == 1))
@@ -102,7 +102,7 @@ groups:
           severity: warn
         annotations:
           summary: "The router rejected {{ $value | humanizePercentage }} of offered requests over 5m"
-          description: "Rejected requests alone exceed 1% of offered requests, the share at which the dashboard's Dropped headline turns yellow. Split narwhal_rejected_total by reason: inflight_limit means requests filled the router in-flight limit and serving.queue_capacity, saturated means event-loop lag or request sizing delay reached the saturation threshold, and not_ready means the router was not ready to serve."
+          description: "Rejected requests exceed 1% of offered requests, turning the dashboard's Dropped headline yellow. Split narwhal_rejected_total by reason. inflight_limit means requests filled the in-flight limit and serving.queue_capacity. saturated means loop lag or sizing delay hit the threshold. not_ready means the router was not ready."
 
       - alert: NarwhalExpiredRising
         expr: sum without (instance, reason) (rate(narwhal_expired_total[5m])) / sum without (instance) (rate(narwhal_offered_total[5m])) > 0.01
@@ -111,7 +111,7 @@ groups:
           severity: warn
         annotations:
           summary: "Deadlines expired {{ $value | humanizePercentage }} of offered requests over 5m"
-          description: "Expired requests alone exceed 1% of offered requests, the share at which the dashboard's Dropped headline turns yellow. Split narwhal_expired_total by reason: queue_timeout means a queue wait reached serving.queue_timeout_s, deadline means serving.request_timeout_s expired, and handoff means a prefilled request reached its KV handoff bound before decode dispatch. Compare queue depth and wait by stage on the dashboard."
+          description: "Expired requests exceed 1% of offered requests, turning the dashboard's Dropped headline yellow. Split narwhal_expired_total by reason. queue_timeout means queue wait reached serving.queue_timeout_s. deadline means serving.request_timeout_s expired. handoff means a prefilled request reached its KV handoff limit before decode dispatch."
 
       - alert: NarwhalRetryDeniedRising
         expr: sum without (instance) (rate(narwhal_retry_denied_total[5m])) / sum without (instance) (rate(narwhal_offered_total[5m])) > 0.01

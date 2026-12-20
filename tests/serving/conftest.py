@@ -123,12 +123,7 @@ class Engines:
         return httpx.Response(status, content=raw)
 
     async def dial(self, host: str, port: int) -> socket.socket:
-        """Socket connected to a fake engine, a refusal for a refused host, or no answer.
-
-        A dial to an exhausted host fails as a router with no file descriptor left does.
-
-        While `stalls` is above 0, the next connection never completes and takes one from it.
-        """
+        """Socket to a fake engine, or refusal, fd-exhaustion error, or stall."""
         if host in self.refused:
             raise ConnectionRefusedError(f"{host} refused")
         if host in self.exhausted:

@@ -1,4 +1,4 @@
-"""Kubernetes deployment target: the stage runner, its cluster writes and the stop of a fleet."""
+"""Kubernetes target: stage runner, cluster writes, and fleet stop."""
 
 from __future__ import annotations
 
@@ -322,11 +322,7 @@ class KubernetesDeployment:
         )
 
     def place_reused(self, context: StageContext, files: Sequence[reuse.Evidence]) -> None:
-        """Copy the host files of reused evidence to the state volume, through Jobs.
-
-        Each Job writes one part file, so a Job that runs twice changes nothing, and the last
-        one unpacks the parts. Their logs stay out of the attempt directory.
-        """
+        """Copy host files of reused evidence to the state volume through idempotent Jobs."""
         host = [item for item in files if item.path.startswith("host/")]
         if not host:
             return
@@ -488,7 +484,7 @@ class KubernetesDeployment:
         return f"{STATE}/deploy/{context.run_id}/{relative}"
 
     def owner(self) -> Owner:
-        """Owner of the objects of the fleet."""
+        """Owner for the fleet's Kubernetes objects."""
         return Owner(fleet_resource.NAME, self.env[FLEET_UID], self.env[NAMESPACE])
 
     def fleet(self) -> kubernetes_objects.Fleet:

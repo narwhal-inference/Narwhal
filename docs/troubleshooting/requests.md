@@ -1,5 +1,5 @@
 ---
-description: Causes and recovery for completion requests that return HTTP 429, 503, 504 or 502, and for requests that miss the SLO.
+description: Diagnose completion requests returning HTTP 429, 503, 504, 502, or 4xx, and requests missing the SLO.
 type: troubleshooting
 ---
 
@@ -24,7 +24,7 @@ The router reports each outcome in three places:
 
 - **The response**: The HTTP status, with `error.type` and `error.message` in the body. Every response carries the request ID in the `x-request-id` header, except the HTTP 500 of an unhandled error.
 - **The metrics**: One counter for each outcome, with the reason as a label. See [Traffic metrics](../reference/telemetry/traffic-metrics.md).
-- **The journal**: One row for each request, with the reason, the `admission_price` and the `attempt_failures` of the request. See [Request journal](../reference/files/journal.md).
+- **The journal**: One row per request recording the reason, `admission_price`, and `attempt_failures`. See [Request journal](../reference/files/journal.md).
 
 For the serving setting names in a NarwhalFleet and in a router fleet file, see [Serving](../reference/configuration/serving.md).
 
@@ -43,10 +43,10 @@ Predictive admission rejects requests that exceed TTFT or decode limits with HTT
 
 When no prefill engine is live, the `queue` and `prompt` messages end with `Aggregate mode uses the prefill curve only on an engine with no resident decode`.
 
-1. Split `narwhal_refused_total` by `cause` to find the check that refuses most requests.
-2. For `queue`, `slot_wait`, `kv_capacity` and `tpot` refusals that persist, compare the offered load with the capacity of the fleet. The role controller moves engines toward the loaded role, as [Role control](../concepts/role-control.md) explains. Add engines as in [Adding and removing engines](../operate/membership.md) when both roles are loaded.
-3. For `aggregate_unpriced`, or a message with the aggregate mode sentence, run `narwhal fleet status` and find the engines that are out of placement. See [Engines](engines.md).
-4. Read `admission_price` in the journal row of a refused request for the parts of its price.
+1. Split `narwhal_refused_total` by `cause` to identify the top refusal reason.
+2. For persistent `queue`, `slot_wait`, `kv_capacity`, and `tpot` refusals, compare offered load against fleet capacity. The role controller shifts engines toward the loaded role (see [Role control](../concepts/role-control.md)). Add engines as in [Adding and removing engines](../operate/membership.md) when both roles are saturated.
+3. For `aggregate_unpriced`, or messages containing the aggregate-mode sentence, run `narwhal fleet status` to find out-of-placement engines. See [Engines](engines.md).
+4. Inspect `admission_price` in the refused request's journal row for its price breakdown.
 
 ## HTTP 429 with `router in-flight limit reached`
 
@@ -69,7 +69,7 @@ router saturated: loop lag <seconds>s, request sizing <seconds>s
 The router rejects new requests while its event loop lag, or the median request sizing delay of the last 2 seconds, is at least one quarter of `slo.ttft_s`.
 
 1. Read the two values in the message to see which delay reached the threshold.
-2. Check the CPU that the router process has on its host. Another process that takes the CPU of the router raises the loop lag.
+2. Check the router's CPU share on its host. CPU contention from another process increases loop lag.
 3. If clients send media, check whether `narwhal_media_length_estimates_total` is rising or journal rows record `input_len_source: "estimate"` while `engine.tokenize` is enabled. Either signal means engines are missing `engine.tokenize_timeout_s` while decoding large images, which inflates sizing delay.
 4. On engine-counted journal rows, compare `input_estimate` against `input_len`. If the estimate consistently misses the counted length, set `serving.media_min_pixels` and `serving.media_max_pixels` from the model's `preprocessor_config.json`. See [Media prompt sizing](../concepts/architecture.md#media-prompt-sizing).
 5. Lower the request rate at the router.
@@ -78,7 +78,7 @@ The router rejects new requests while its event loop lag, or the median request 
 
 The response is HTTP 503 with the message `Router is not ready`, the error type `not_ready` or `standby`, and a `reason` field. `narwhal_rejected_total{reason="not_ready"}` rises.
 
-- **`standby`**: The router does not hold the lease. The reason `standby: the primary router is serving` means that the client reached the standby of a pair. Send requests to the load balancer of the pair, or to the router `narwhal fleet status` shows as the lease holder. `narwhal_standby_refusals_total` counts the requests that a standby refused while its primary served.
+- **`standby`**: The router doesn't hold the lease. The reason `standby: the primary router is serving` means the client hit the standby of a pair. Route traffic through the load balancer or to the lease holder shown by `narwhal fleet status`. `narwhal_standby_refusals_total` counts requests refused by a standby while its primary served.
 - **`not_ready`**: The router holds the lease and cannot serve. The `reason` field has the `/ready` reason.
 
 For each reason, see [Routers and failover](routers.md).
@@ -106,7 +106,7 @@ The router ran out of file descriptors or memory while opening an engine connect
 1. Find the `open file limit` line in the router log. At startup, the router raises its soft open-file limit as close to the hard limit as the system allows.
 2. Compare the open descriptor count in `/proc/<pid>/fd` for the router process against that limit. Each active or queued request holds a client socket, and each engine leg holds another. The router also keeps each idle client socket open for up to 620 s after its last response.
 3. Raise the hard open-file limit for the router process, or lower `narwhal-serve --max-concurrent` and `serving.queue_capacity`.
-4. If idle client connections hold most of the descriptors, lower the number of connections that each client keeps open.
+4. If idle client connections hold most descriptors, lower the number of connections that each client keeps open.
 
 ## HTTP 504
 
@@ -119,11 +119,11 @@ The router ends a request with HTTP 504 when a time limit passes before the firs
 | `queue_timeout` | `expired` | `Request deadline expired` | The wait limit of a prefill or decode queue |
 | `handoff` | `handoff_expired` | `KV handoff expired before decode dispatch` | The KV handoff bound of a prefilled request |
 
-A request whose engine returned HTTP 504, or did not respond in time, also returns HTTP 504. Its error type is the phase that failed, `prefill` or `decode`, its message is `Upstream request failed`, and it counts in `narwhal_failed_total{reason="engine_timeout"}`. A request that waited until its time limit for a free connection to the engine returns the same response and counts with the reason `local_pool`.
+A request whose engine returned HTTP 504 or timed out also returns HTTP 504, with `error.type` set to the failing phase (`prefill` or `decode`), message `Upstream request failed`, and counter `narwhal_failed_total{reason="engine_timeout"}`. Requests timing out while waiting for a free engine connection return the same response under reason `local_pool`.
 
 1. Split `narwhal_expired_total` by `reason`.
-2. For `queue_timeout` and `deadline`, compare the queue depth and the wait by stage in the Grafana dashboard. See [Reading the dashboard](../observe/dashboard.md). A queue that stays full means more load than the engines complete.
-3. For `handoff`, the decode engines had no free seat before the KV cache of the request expired. Check the decode pool as in [HTTP 429 with a projected TTFT](#http-429-with-a-projected-ttft). For the bound, see [KV handoff](../concepts/kv-handoff.md).
+2. For `queue_timeout` and `deadline`, compare queue depth and stage wait times in Grafana (see [Reading the dashboard](../observe/dashboard.md)). A persistently full queue means load exceeds engine throughput.
+3. For `handoff`, decode engines had no free seat before the request's KV cache expired. Check the decode pool as in [HTTP 429 with a projected TTFT](#http-429-with-a-projected-ttft). For the bound, see [KV handoff](../concepts/kv-handoff.md).
 4. For `engine_timeout`, read `attempt_failures` in the journal row for the engine and the phase, then follow [Engines](engines.md).
 5. For `local_pool`, compare the requests in flight with the connections to the engine. The router opens `serving.max_connections` data connections to each engine.
 
@@ -138,18 +138,18 @@ The response is HTTP 502 with the error type `admission`, `prefill` or `decode`,
 | `engine_overloaded` | `Upstream request failed` | The engine returned HTTP 429. An engine response of HTTP 408 has the same reason and returns HTTP 504. |
 | `engine_rejected` | `Upstream request failed` | The engine returned another 4xx status. |
 | `engine_error` | `Upstream request failed` | The engine returned a 5xx status. |
-| `invalid_response` | `Invalid non-streaming upstream response` | The router could not assemble the reply of the engine. |
-| `response_limit` | `Response exceeds the configured limit` | The reply is larger than `serving.max_response_bytes`. |
+| `invalid_response` | `Invalid non-streaming upstream response` | The router couldn't assemble the engine's reply. |
+| `response_limit` | `Response exceeds the configured limit` | The reply exceeded `serving.max_response_bytes`. |
 
 1. Split `narwhal_failed_total` by `reason`, and `narwhal_attempt_failures_total` by `phase` and `reason`.
-2. Find the journal row by the `x-request-id` of a failed response. Each entry of `attempt_failures` has the `prefill_iid`, the `decode_iid`, the `status` and the `error_message` of one attempt.
-3. For a reason that points at the engine, follow [Engines](engines.md) for the engines in those entries.
-4. For `engine_rejected`, send the same body to the engine directly and read its error. The engine refuses a field or a length that the router passed on.
-5. For `response_limit`, raise `serving.max_response_bytes` or lower the output limit of the request.
+2. Find the journal row by the `x-request-id` of a failed response. Each `attempt_failures` entry records `prefill_iid`, `decode_iid`, `status`, and `error_message` for one attempt.
+3. For a reason pointing at the engine, follow [Engines](engines.md) for the listed engines.
+4. For `engine_rejected`, send the same body directly to the engine to read its error. It is rejecting a forwarded field or length.
+5. For `response_limit`, raise `serving.max_response_bytes` or lower the request's output limit.
 
 ## Failed attempts are not retried
 
-A request fails without a retry, and the last entry of `attempt_failures` in its journal row has a `retry_reason` other than `allowed`. `narwhal_retry_denied_total` counts the retries that the shared budget denied, and the `NarwhalRetryDeniedRising` alert fires when they pass 1% of offered requests over 5 minutes. The router retries a transient failure while the request has attempts left, no output has started, the backoff ends before the deadline and the shared retry budget has a credit.
+A request fails without retry when the last entry in `attempt_failures` sets `retry_reason` to anything other than `allowed`. `narwhal_retry_denied_total` counts retries denied by the shared budget, and `NarwhalRetryDeniedRising` fires above 1% of offered requests over 5 minutes. The router retries transient failures while attempts remain, no output has started, backoff fits before the deadline, and the shared retry budget has credits.
 
 1. Read `retry_reason` in each entry of `attempt_failures` in the journal row:
 
@@ -163,12 +163,12 @@ A request fails without a retry, and the last entry of `attempt_failures` in its
     | `original_deadline` | The backoff would pass the deadline of the request. |
     | `shared_budget` | The retry budget held no credit. |
 
-2. For `shared_budget`, read `narwhal_retry_credits`. The budget has `serving.retry_budget` credits, and each request returns `serving.retry_replenish` of a credit when its output starts, or when it completes without streaming. An empty pool can reflect its initial size, retryable failures, or too few requests replenishing it.
-3. Split `narwhal_attempt_failures_total` by `reason` to find the failures that spend the budget, and repair their cause as in [HTTP 502](#http-502).
+2. For `shared_budget`, check `narwhal_retry_credits`. The budget holds `serving.retry_budget` credits, replenishing `serving.retry_replenish` per request when output starts (or on non-streaming completion). An empty pool reflects its initial size, retryable failures, or too few requests replenishing it.
+3. Split `narwhal_attempt_failures_total` by `reason` to find what spends the budget, then fix it using [HTTP 502](#http-502).
 
 ## HTTP 400, 404 or 413
 
-The router rejects a request body before it places the request, and `narwhal_invalid_requests_total` rises. Change the request as the message says:
+The router rejects a request body before placement and increments `narwhal_invalid_requests_total`. Fix the request per the error message:
 
 | Status | Error type | Message |
 | :---: | --- | --- |
@@ -186,14 +186,14 @@ The router rejects a request body before it places the request, and `narwhal_inv
 | 400 | `invalid_request_error` | `media_io_kwargs is not supported: engines read media with their own settings`. Remove the field |
 | 413 | `request_too_large` | `request body exceeds max_request_bytes` |
 
-For a body larger than the limit that clients need, raise `serving.max_request_bytes`.
+If clients legitimately send larger bodies, raise `serving.max_request_bytes`.
 
 ## Requests complete outside the SLO
 
 `narwhal_slo_met_total` rises more slowly than `narwhal_served_total`, or the `NarwhalUnservedRising` alert fires. A completed request meets the SLO when its TTFT is at most `slo.ttft_s` and its TPOT is at most `slo.tpot_s`. `narwhal_unserved_total` counts the placements for which no engine met the SLO.
 
-1. Read `narwhal_slo_seconds` for the targets that the router uses.
-2. Read `ttft_s`, `tpot_s` and `admission_price` in the journal rows of slow requests. A TTFT far above `price_s` means that the profile underestimates the engine. Profile the engines again as in [Profiling engines](../measure/profiling.md).
-3. Check the admission mode in `narwhal_admission_info`. In `open` mode the router makes no predictive refusal, so load above capacity raises latency for every request.
+1. Read `narwhal_slo_seconds` for the router's active targets.
+2. Read `ttft_s`, `tpot_s`, and `admission_price` in slow requests' journal rows. TTFT far above `price_s` means the profile underestimates the engine, so reprofile as in [Profiling engines](../measure/profiling.md).
+3. Check the admission mode in `narwhal_admission_info`. In `open` mode, the router skips predictive refusals, so overload raises latency for every request.
 4. Read the role controller decisions and the split of engines in [`/narwhal/state`](../reference/http-api/state.md). For the settings that limit a role change, see [SLO and role control](../reference/configuration/role-control.md).
 5. Check for engines on probation or out of placement, which leave fewer engines for the same load. See [Engines](engines.md).

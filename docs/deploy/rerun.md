@@ -1,28 +1,28 @@
 ---
-description: Change an input of a deployed fleet, preview and rerun the stages it affects, stop at a stage and reuse the profiles of an earlier run.
+description: Edit a deployed fleet's inputs, rerun affected stages, stop at a specific stage, and reuse profiles from earlier runs.
 type: guide
 ---
 
 # Rerunning a deployment
 
-Edit the fleet file and run the deployment again. Narwhal checks which stages the change affects and reuses eligible results from the previous run.
+Edit the fleet file and rerun the deployment. Narwhal identifies which stages the change affects and reuses eligible results from the prior run.
 
-For how a stage decides to run again, see [Deployment stages and reuse](../concepts/deployment-stages.md). For the inputs that rerun each stage, see [Deployment stages](../reference/stages.md).
+See [Deployment stages and reuse](../concepts/deployment-stages.md) for reuse rules and [Deployment stages](../reference/stages.md) for each stage's inputs.
 
 ## Prerequisites
 
-- A run directory from an earlier `narwhal deploy run`, as in [Deploying to SSH hosts](ssh.md), [Deploying to Kubernetes](kubernetes.md) or [Running a local fleet](local.md).
-- The fleet file of that run. Pass the same `--target`, `--fleet` and `--run` as the first run to every command on this page. The exception is [Reuse the profiles of an earlier run](#reuse-the-profiles-of-an-earlier-run), where you pass a new `--run`.
+- A run directory from an earlier `narwhal deploy run` (see [Deploying to SSH hosts](ssh.md), [Deploying to Kubernetes](kubernetes.md), or [Running a local fleet](local.md)).
+- That run's fleet file. Pass the same `--target`, `--fleet`, and `--run` flags as the original run, except in [Reuse the profiles of an earlier run](#reuse-the-profiles-of-an-earlier-run), which uses a new `--run`.
 
-`--until` and `--reuse-from` apply on SSH hosts and with `--target kubernetes`. With `--target local`, `narwhal deploy` refuses both.
+`--until` and `--reuse-from` work on SSH hosts and with `--target kubernetes`. `--target local` rejects both.
 
 ## Rerun after a change
 
-The steps below follow one edit to the fleet file of an SSH fleet: a new time-to-first-token target. `spec.slo.ttftS` belongs to the `slo` input, which reruns `fleet-limits`, `preflight`, `router-start` and, with `--trial`, `trial`. The `profile` and `calibrate` stages do not depend on it, so the runner keeps their recorded results and does not measure the engines again.
+The example below changes the time-to-first-token target on an SSH fleet. `spec.slo.ttftS` feeds the `slo` input, which triggers `fleet-limits`, `preflight`, `router-start`, and (with `--trial`) `trial`. Because `profile` and `calibrate` ignore `slo`, the runner keeps their recorded results without re-measuring engines.
 
 ### Change the input
 
-Edit the fleet file, or repair the host, image or checkpoint that a stage reported. The example changes `ttftS` in a fleet file that already sets both targets:
+Edit the fleet file, or fix the host, image, or checkpoint flagged by a stage. This edit updates `ttftS` in a fleet file that already defines both targets:
 
 ```yaml
 spec:
@@ -31,17 +31,17 @@ spec:
     tpotS: "0.05"
 ```
 
-To keep the run record, leave the name of the fleet and `--run` as they are: the default run directory is `.narwhal/runs/NAME`, where `NAME` is `spec.ssh.monitoring.fleetName` on SSH hosts and `metadata.namespace` with `--target kubernetes`.
+To preserve the run record, keep the fleet name and `--run` unchanged. The default run directory is `.narwhal/runs/NAME`, where `NAME` is `spec.ssh.monitoring.fleetName` on SSH hosts and `metadata.namespace` on Kubernetes.
 
 ### Preview the stages
 
-`plan` compares the run record with the current inputs and prints each stage, whether `run` would run it, and why. It starts nothing.
+`plan` compares the run record against current inputs and reports which stages `run` would execute and why, without starting any processes.
 
 ```bash
 narwhal deploy plan
 ```
 
-On SSH hosts, each stage runs, keeps its recorded result or reuses the evidence of an earlier run. A stage that runs carries one or more of these reasons:
+On SSH hosts, each stage runs, keeps its recorded result, or reuses evidence from an earlier run. Stages queued to run list one or more reasons:
 
 | Reason | Cause |
 | --- | --- |
@@ -49,15 +49,15 @@ On SSH hosts, each stage runs, keeps its recorded result or reuses the evidence 
 | `attempt <n> <status>` | The last attempt did not pass. |
 | `the last run did not include this instance` | An engine, host, or network path was removed before the stage finished, then added back. |
 | `resumes interrupted attempt <n>` | An interrupt stopped the last attempt. |
-| `output <path> changed` | An evidence file of the stage changed after the stage finished. |
-| `output of <stage> changed` | An evidence file of an earlier stage changed after that stage finished. |
-| `the stage definition changed` | The definition of the stage differs from the recorded one. |
-| `<fact> changed` | An input, or a value that an earlier stage produced, differs from the recorded one. |
-| `<fact> is gone` | A process or object that the stage started has stopped or been removed. |
+| `output <path> changed` | A stage evidence file changed after completion. |
+| `output of <stage> changed` | An earlier stage's evidence file changed after completion. |
+| `the stage definition changed` | The stage definition differs from the recorded one. |
+| `<fact> changed` | An input or upstream stage output differs from the recorded value. |
+| `<fact> is gone` | A process or object started by the stage has stopped or disappeared. |
 
-For the `ttftS` edit, `plan` in a terminal shows `profile` and `calibrate` as `holds` and `fleet-limits` as `runs: slo changed`.
+For the `ttftS` edit, `plan` displays `profile` and `calibrate` as `holds` and `fleet-limits` as `runs: slo changed`.
 
-With `--target kubernetes`, `plan` compares the fleet file with the NarwhalFleet in the cluster and with the run record that `narwhal deploy status` last copied to the workstation. Run `narwhal deploy status --target kubernetes --fleet narwhal-fleet.yaml` first to refresh that copy.
+With `--target kubernetes`, `plan` compares the fleet file against the live NarwhalFleet and the workstation's cached run record. Run `narwhal deploy status --target kubernetes --fleet narwhal-fleet.yaml` first to refresh that cache.
 
 ### Run again
 
@@ -65,11 +65,11 @@ With `--target kubernetes`, `plan` compares the fleet file with the NarwhalFleet
 narwhal deploy run
 ```
 
-`run` skips each stage whose recorded result holds and stops at the first stage that fails. In the example, it skips `profile` and `calibrate` and starts a new attempt of `fleet-limits`, which writes the fleet file that the routers load with the new target, and of each later stage that `plan` listed.
+`run` skips stages whose recorded results hold and stops at the first failure. In this example, it skips `profile` and `calibrate`, runs a new `fleet-limits` attempt to write the updated router fleet file, then runs the remaining stages `plan` listed.
 
-After a failure, repair the cause and run the same command again. `run` starts a new attempt of the failed stage and keeps the evidence of each attempt in its own `attempt-<n>` directory under `stages` in the run directory.
+After a failure, fix the cause and rerun the same command. `run` creates a new attempt and saves each attempt's evidence under `stages/<stage>/attempt-<n>` in the run directory.
 
-With `--target kubernetes`, `run` applies the edited NarwhalFleet, and the controller reruns the stages on its next pass.
+With `--target kubernetes`, `run` applies the edited NarwhalFleet and the controller reruns affected stages on its next pass.
 
 ### Check the result
 
@@ -77,41 +77,41 @@ With `--target kubernetes`, `run` applies the edited NarwhalFleet, and the contr
 narwhal deploy status
 ```
 
-On a terminal, `status` prints one row for each gate whose stages all passed, as `passed: <n> stages`, with `up to attempt <n>` after a rerun. For a gate with a stopped stage, it lists the stages, and it prints the failure and the evidence directory of each stopped stage. When its output is not a terminal, it prints one line for each stage, as `<stage>: <status>, attempt <n>, <evidence directory>`.
+In a terminal, `status` prints one row per fully passing gate (`passed: <n> stages`, with `up to attempt <n>` after a rerun). For gates with stopped stages, it lists those stages along with each failure reason and evidence directory. When piped, it prints `<stage>: <status>, attempt <n>, <evidence directory>` per stage.
 
-`run.json` in the run directory records why each attempt ran. After the example, the two stages differ in these fields of their entries:
+`run.json` records why each attempt ran. After the example edit, the two stages differ in these fields:
 
 | Field | `profile` | `fleet-limits` |
 | --- | --- | --- |
-| `attempt` | The number of the earlier run | One higher than in the earlier run |
-| `directory` | The attempt directory of the earlier run | A new `stages/fleet-limits/attempt-<n>` |
-| `reasons` | The reasons of the earlier run | `slo changed` |
+| `attempt` | Earlier run's attempt number | One higher than the earlier run |
+| `directory` | Earlier attempt directory | New `stages/fleet-limits/attempt-<n>` |
+| `reasons` | Earlier run's reasons | `slo changed` |
 
-For the fields, see [Run record and deployment status](../reference/files/run-record.md). For a stage that keeps failing, see [Deployment stages](../troubleshooting/deploy.md).
+See [Run record and deployment status](../reference/files/run-record.md) for schema details and [Deployment stages](../troubleshooting/deploy.md) for persistent failures.
 
 ## Stop at a stage
 
-`--until` sets the last stage that `run` runs. Without it, the last stage is `monitoring` on SSH hosts, `trial` with `--trial`, and `router-start` with `--target kubernetes`. For the stage names of each target, see [Deployment stages](../reference/stages.md).
+`--until` sets the final stage to execute. By default, runs end at `monitoring` on SSH hosts, `trial` with `--trial`, and `router-start` on Kubernetes. See [Deployment stages](../reference/stages.md) for stage names.
 
-This command runs an SSH deployment up to the stage that profiles the engines and starts no router:
+This command stops an SSH deployment after `profile` without starting a router:
 
 ```bash
 narwhal deploy run --until profile
 ```
 
-The example stops after `profile` and reports `<fleet name> reached profile`. Run `narwhal deploy run` again to finish the deployment. To stop at `trial`, pass `--trial` with the [trial file](../measure/capacity-trial.md#write-the-trial-file).
+It prints `<fleet name> reached profile`. Run `narwhal deploy run` again to finish the deployment. To stop at `trial`, pass `--trial` with the [trial file](../measure/capacity-trial.md#write-the-trial-file).
 
-With `--target kubernetes`, `--until` writes `spec.until` of the NarwhalFleet that `run` applies, and the controller stops its pass at that stage.
+On Kubernetes, `--until` writes `spec.until` on the applied NarwhalFleet so the controller pauses its pass at that stage.
 
 ## Reuse the profiles of an earlier run
 
-The `profile` and `calibrate` stages can copy their evidence from an earlier run of the same target instead of measuring again. A stage reuses the evidence only while every input that it depends on matches the earlier run, the hosts report the same hardware, drivers and interfaces, and each copied file still matches the digest in the earlier run record.
+`profile` and `calibrate` can copy evidence from an earlier run on the same target instead of re-measuring. Reuse applies only when inputs match and hosts report identical hardware, drivers, and interfaces, and every copied file matches its digest in the earlier run record.
 
 ### Reuse on SSH hosts
 
-`--reuse-from` takes the run directory of the earlier run. It must be a different directory from `--run`, owned by the current user and closed to other users. If you omit it, `plan` and `run` look in the parent directory of `--run` for the newest earlier run on the same engine hosts.
+Pass the earlier run directory to `--reuse-from`. It must differ from `--run`, be owned by the current user, and restrict access from other users. If omitted, `plan` and `run` search `--run`'s parent directory for the newest matching run on the same engine hosts.
 
-Stop the earlier fleet first, since both runs use the same ports:
+Stop the earlier fleet first so ports do not collide:
 
 !!! warning
 
@@ -121,44 +121,44 @@ Stop the earlier fleet first, since both runs use the same ports:
 narwhal deploy down --run .narwhal/runs/first-fleet
 ```
 
-Preview the reuse with `plan`:
+Preview reuse with `plan`:
 
 ```bash
 narwhal deploy plan --run .narwhal/runs/second --reuse-from .narwhal/runs/first-fleet
 ```
 
-`plan` prints one of these phrases for `profile` and `calibrate`:
+`plan` reports one of these statuses for `profile` and `calibrate`:
 
 | Phrase | Meaning |
 | --- | --- |
 | `reuses run <id>'s evidence` | `run` copies the evidence. |
-| `reuses run <id>'s evidence if <facts> match` | The decision waits for a stage that has not run yet. |
-| `reuse of run <id> blocked: <mismatches>` | `run` measures again. The mismatches name each input or host fact that differs. |
+| `reuses run <id>'s evidence if <facts> match` | Waiting on an earlier stage that has not run yet. |
+| `reuse of run <id> blocked: <mismatches>` | `run` re-measures. Mismatches list every differing input or host fact. |
 
-Run with the same options:
+Run with the same flags:
 
 ```bash
 narwhal deploy run --run .narwhal/runs/second --reuse-from .narwhal/runs/first-fleet
 ```
 
-`run` prints the same phrase for each stage after the run. Pass the new `--run` to every later command. `narwhal deploy status --run .narwhal/runs/second` shows the stage as `passed, reused from run <id>`.
+`run` prints the same status for each stage. Pass the new `--run` to all later commands. `narwhal deploy status --run .narwhal/runs/second` displays `passed, reused from run <id>`.
 
 ### Reuse on Kubernetes
 
-The controller keeps the run directory of each fleet on the state volume under the UID of the NarwhalFleet. A NarwhalFleet that is deleted and created again has a new UID and a new run directory. `status.previousRuns` lists the UIDs of the earlier run directories the controller still keeps.
+The controller stores each fleet's run directory on the state volume under the NarwhalFleet UID. Deleting and recreating a NarwhalFleet assigns a new UID and run directory. `status.previousRuns` lists earlier run UIDs still retained on the volume.
 
-Read the UIDs from the live fleet:
+Read those UIDs from the live fleet:
 
 ```bash
 kubectl get narwhalfleets fleet --namespace <namespace> -o jsonpath='{.status.previousRuns}'
 ```
 
-Each run directory on the workstation is tied to one NarwhalFleet. If that fleet was deleted, pass a new run directory with `--run` here and in every later command. Replace `<uid>` with one of the listed UIDs, which `run` writes to `spec.reuseFrom`:
+Each workstation run directory is bound to one NarwhalFleet. If that fleet was deleted, pass a new `--run` path here and in all subsequent commands. Replace `<uid>` with a listed UID, which `run` writes to `spec.reuseFrom`:
 
 ```bash
 narwhal deploy run --target kubernetes --run .narwhal/runs/<new-name> --reuse-from <uid>
 ```
 
-`run` refuses a `--reuse-from` that differs from a `spec.reuseFrom` in the fleet file. After the run, it prints `<stage>: reuses run <id>'s evidence` for each stage that copied.
+`run` rejects a `--reuse-from` value that conflicts with `spec.reuseFrom` in the fleet file. It prints `<stage>: reuses run <id>'s evidence` for each copied stage.
 
-The controller keeps `spec.retainRuns` run directories for a namespace, the current one included, and deletes the oldest beyond that count. It never deletes the `spec.reuseFrom` directory. When that directory is already gone, the controller logs a warning and measures again. For both fields, see [NarwhalFleet](../reference/configuration/narwhalfleet.md).
+The controller retains up to `spec.retainRuns` run directories per namespace (including the current one) and prunes older ones, while never deleting `spec.reuseFrom`. If that directory is already gone, the controller logs a warning and re-measures. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).

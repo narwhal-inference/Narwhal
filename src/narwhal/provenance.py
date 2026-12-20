@@ -31,7 +31,7 @@ def install_commit() -> str:
 
 
 def stamp(extra: dict[str, Any] | None = None, *, contract: str | None = None) -> dict[str, Any]:
-    """Metadata header with the package version, git description and source digest of this build."""
+    """Build metadata header: package version, git description, and source digest."""
     meta = {
         "package": DISTRIBUTION,
         "version": version(),
@@ -50,7 +50,7 @@ def stamp(extra: dict[str, Any] | None = None, *, contract: str | None = None) -
 
 @functools.cache
 def source_digest() -> str:
-    """SHA-256 digest of the Python source of the package."""
+    """SHA-256 digest of the package's Python source files."""
     root = Path(__file__).resolve().parent
     read = hashlib.sha256()
     for path in sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts):

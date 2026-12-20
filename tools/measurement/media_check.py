@@ -1,4 +1,4 @@
-"""Checks of chat requests whose image carries a random code, sent to one engine and the router."""
+"""Check image-code chat requests against one engine and the router."""
 
 from __future__ import annotations
 
@@ -447,11 +447,7 @@ class MediaCheck:
         return failed(f"only {counted} of {requests} requests used two engines without a retry")
 
     async def explain(self, wrong: list[Miss], sent: int) -> int:
-        """Ask the one engine about each image that the router's answer missed, and report.
-
-        A router error fails the check. An image that the engine alone reads is a transfer
-        failure, and one that it misreads again is a misread, which alone makes the run invalid.
-        """
+        """Re-check each image the router missed directly against one engine and report."""
         errors = [miss.problem for miss in wrong if miss.error]
         answered = [miss for miss in wrong if not miss.error]
         again = await self.missing([m.prompt for m in answered], self.ask_engine, CONCURRENCY)

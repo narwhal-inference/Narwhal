@@ -86,7 +86,7 @@ def launches(run: Path) -> dict[str, list[Path]]:
 
 
 def supervisor(run: Path, name: str) -> ProcessGroups:
-    """Process supervisor of a named process, which gives the router the drain time of the fleet."""
+    """Supervisor for a named process, giving the router the fleet drain time."""
     if name != "router":
         return SUPERVISOR
     try:
@@ -155,7 +155,7 @@ def _key_variable(fleet: dict) -> str | None:
 
 
 def _wait(url: str, identity: Mapping[str, Any], seconds: float = HEALTH_SECONDS) -> None:
-    """Wait until a URL answers 200, and fail when the process exits or the deadline passes."""
+    """Wait until a URL returns HTTP 200, or fail if the process exits or the deadline passes."""
     deadline = time.monotonic() + seconds
     with httpx.Client(timeout=2, trust_env=False) as client:
         while time.monotonic() < deadline:

@@ -20,7 +20,7 @@ from .log import log
 
 
 class Leadership(Protocol):
-    """Lease that the controller holds to act as leader."""
+    """Lease held by the leader controller."""
 
     @property
     def owned(self) -> bool:

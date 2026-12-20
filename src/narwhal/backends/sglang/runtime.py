@@ -28,11 +28,7 @@ def server_args(args: list[str], environ: dict[str, str]) -> list[str]:
 
 
 def serve(args: list[str]) -> None:
-    """Run the SGLang server with kept Mooncake registrations and a redacted API key.
-
-    The engine key is also the admin key, which SGLang requires on `/pd_role_switch` and,
-    once an admin key is set, on `/flush_cache`.
-    """
+    """Run the SGLang server with kept Mooncake registrations and a redacted API key."""
     environ = dict(os.environ)
     key = environ.pop(API_KEY_ENV, "")
     arguments = server_args(args, environ)
@@ -42,6 +38,7 @@ def serve(args: list[str]) -> None:
     warm_up_sampling()
     if key:
         redact_output(key)
+    # SGLang requires the admin key on /pd_role_switch and, once set, on /flush_cache.
     keys = ["--api-key", key, "--admin-api-key", key] if key else []
     sys.argv = ["sglang.launch_server", *arguments, *keys]
     runpy.run_module("sglang.launch_server", run_name="__main__", alter_sys=True)
@@ -430,7 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check = sub.add_parser("_check", help=description, description=description)
     check.add_argument("expected", help="JSON object of the package versions the image must have")
-    check.add_argument("arguments", help="JSON list of the server arguments of the launch")
+    check.add_argument("arguments", help="JSON list of launch server arguments")
     return parser
 
 

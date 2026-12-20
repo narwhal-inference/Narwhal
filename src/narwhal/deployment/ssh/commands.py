@@ -556,7 +556,7 @@ def _inspect(args: argparse.Namespace, env: Mapping[str, str], ssh: SSH) -> _Ins
 def _derived_env(
     env: Mapping[str, str], inspected: _Inspected | None, read: topology.Derived | None = None
 ) -> tuple[dict[str, str], str]:
-    """Environment that prices the estimate and the basis of that choice."""
+    """Environment used by the estimate and the basis of that choice."""
     if inspected is not None and read is not None and read.engines:
         priced = topology.overlay(env, read.values)
         return priced, f"{inspected.why}, so " + price_env(priced, "from nvidia-smi")
@@ -605,7 +605,7 @@ def _host_checks(
     action: str,
     inputs: Mapping[str, Any],
 ) -> _Checked:
-    """Check the Docker daemon, ports and clock of each host and estimate the first-token budget."""
+    """Check Docker, ports, and clock per host; estimate first-token budget."""
     missing = "no first-token budget estimate: give --model with the model's config.json"
     estimated: Estimated | None = None
     derives = args.target == "ssh" and not feasibility.named(env)

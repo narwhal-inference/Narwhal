@@ -1,125 +1,129 @@
 ---
-description: The attestation sidecar, the process generation of an engine, the launch digest, the signature over the router's nonce and the engine contract that the router checks.
+description: Verify each engine's running process, launch settings, signed nonce, and fleet contract through its attestation sidecar.
 type: concept
 ---
 
 # Engine attestation
 
-The router uses engine attestation to verify that an engine matches the fleet's build, model and KV transfer configuration and that its process has not changed since admission. For the sidecar routes, see [Attestation sidecar routes](../reference/http-api/sidecar.md). For the fields of the documents, see [Attestation and fabric evidence](../reference/files/evidence.md).
+Engine attestation lets the router confirm that each engine matches the fleet's build, model, and KV transfer configuration and hasn't restarted since admission. For sidecar endpoints, see [Attestation sidecar routes](../reference/http-api/sidecar.md). For document fields, see [Attestation and fabric evidence](../reference/files/evidence.md).
 
 ## Attestation components
 
-Attestation has four parts:
+Attestation uses four components:
 
-- **Attestation document**: A document generated for each engine launch. It records the engine's contract fields, the source of each field and the launch record.
-- **Attestation sidecar**: One `narwhal-attest` process for each engine. It serves the attestation document and the identity of the running engine process, and signs each reply.
-- **Attestation key**: A shared fleet secret used by sidecars to sign attestations and by routers to verify signatures. See [Signed attestations](#signed-attestations).
-- **Engine contract**: The `engine_contract` key of the router fleet file. It contains the contract fields that every engine of the fleet must attest. See [Router fleet file](../reference/configuration/router-fleet-file.md).
+- **Attestation document**: A JSON file (`engine-attestation.json`) generated for each engine launch. It records contract fields, each field's source, and the launch record.
+- **Attestation sidecar**: One `narwhal-attest` process per engine. It serves the attestation document and live process identity, signing every reply.
+- **Attestation key**: A shared fleet secret that sidecars use to sign attestations and routers use to verify them. See [Signed attestations](#signed-attestations).
+- **Engine contract**: The `engine_contract` section of the router fleet file, listing the fields every engine must attest. See [Router fleet file](../reference/configuration/router-fleet-file.md).
 
-Without `engine_contract` in the fleet file, the router does not perform attestation checks and trusts all configured engines. The `whole_wave` restart policy and a lifecycle drain both need a complete contract.
+When `engine_contract` is omitted from the fleet file, the router skips attestation and trusts every configured engine. Both `whole_wave` restarts and lifecycle drains require a complete contract.
 
 ## Process generation
 
-The engine version and process start time identify an engine process. Each new process at the same URL is a new generation.
+Engine version and process start time together identify a running engine process. Each new process served at the same URL creates a new generation.
 
-Suppose engine `n1` stops and restarts. Its URL, image, model, launch arguments, engine ID, contract and launch digest remain unchanged. Its process start time changes, so the router recognizes a new process, ejects `n1` with reason `process_identity` and requires a fresh attestation before readmission.
+Suppose engine `n1` stops and restarts with the same URL, image, model, launch arguments, engine ID, contract, and launch digest. Its new process start time tells the router it's a different process, so the router ejects `n1` with reason `process_identity` and requires fresh attestation before readmission.
 
-A vLLM engine reports its process start over HTTP. SGLang, TensorRT-LLM and llama.cpp engines do not, so their sidecar reads the start time on the engine's host and serves it at `/v1/process`. `narwhal-attest` refuses to start for these backends without one of these options:
+vLLM reports its process start time over HTTP. SGLang, TensorRT-LLM, and llama.cpp don't, so their sidecar reads the start time on the host and serves it at `/v1/process`. For those backends, `narwhal-attest` refuses to start unless you pass one of these options:
 
-- **`--engine-container`**: The start time is the `StartedAt` time of the running Docker container.
-- **`--engine-pid`**: The start time is the host's boot time plus the start ticks of the process. The sidecar records the host boot time once per boot so subsequent system clock adjustments do not affect the calculated process start time.
-- **`--engine-pod-container`**: The start time belongs to the first process of the engine container in a Kubernetes pod. The sidecar finds that process through the pod's shared process namespace.
+- **`--engine-container`**: Reads the Docker container's `StartedAt` timestamp.
+- **`--engine-pid`**: Adds host boot time to the process start ticks. The sidecar records host boot time once per boot, keeping the computed start time stable across system clock adjustments.
+- **`--engine-pod-container`**: Reads the first process in the engine container of a Kubernetes pod via the pod's shared process namespace.
 
-For the complete option reference, see [`narwhal-attest`](../reference/cli/narwhal-attest.md).
+See [`narwhal-attest`](../reference/cli/narwhal-attest.md) for all flags.
 
 ## The attestation document
 
-The `capture` subcommand of `python -m narwhal.deployment.attestation_contract.cli` writes `engine-attestation.json` for a running engine. It derives the contract from the launch plan, the runtime check of the engine and the captures of the attempt: the startup log, the model dimensions and the captures of the engine's backend. Each populated contract field has a corresponding entry in `sources` containing the source file path and its SHA-256 digest.
+`python -m narwhal.deployment.attestation_contract.cli capture` writes `engine-attestation.json` for a running engine. It derives the contract from the launch plan, runtime check, and attempt captures (startup log, model dimensions, and backend captures). Each populated contract field gets a `sources` entry containing its source file path and SHA-256 digest.
 
-The `launch` section records how the engine was started: the launch arguments without the values that differ between launches, the image ID, the pinned packages, the digests of the model configuration and the model files, and the digest of the launcher code.
+The `launch` section captures how the engine started: launch arguments (excluding per-launch variables), image ID, pinned packages, model configuration and file digests, and launcher code digest.
 
-`capture` publishes one attestation for each engine launch and refuses to capture an engine that already has one. For the commands, see [Module commands](../reference/cli/modules.md). To run them manually, see [Running a router with existing engines](../deploy/manual.md).
+`capture` writes one attestation per engine launch and refuses to overwrite an existing one. See [Module commands](../reference/cli/modules.md) for command details and [Running a router with existing engines](../deploy/manual.md) for manual steps.
 
 ### Sequence limit
 
-The router and `narwhal-check` read the sequence limit of an engine from its attested launch arguments: `--max-num-seqs` for vLLM, `--max-running-requests` for SGLang, `--max_batch_size` for TensorRT-LLM and `--parallel` for llama.cpp. For SGLang and TensorRT-LLM, `narwhal-profile --limits` also keeps its sweep within that limit.
+The router and `narwhal-check` read each engine's sequence limit from its attested launch arguments: `--max-num-seqs` for vLLM, `--max-running-requests` for SGLang, `--max_batch_size` for TensorRT-LLM, and `--parallel` for llama.cpp. For SGLang and TensorRT-LLM, `narwhal-profile --limits` caps its sweep at the same limit.
 
-SGLang can lower its running request limit below `--max-running-requests` to fit its KV cache in GPU memory. SGLang derives the limit from free GPU memory and can derive a different one at each launch.
+SGLang may lower its running request limit below `--max-running-requests` to fit its KV cache into free GPU memory, potentially picking a different limit on each launch.
 
-- When `runtime.max_sequences` is unset (the `NARWHAL_MAX_SEQUENCES` entry of `spec.engines.launch`), `capture` reads each `max_running_requests` value in SGLang's startup log and records the lowest in the `launch` section. `capture` fails when SGLang doesn't log a `max_running_requests` value. The router, `narwhal-check` and `narwhal-profile --limits` use the lower of `--max-running-requests` and the recorded limit. When the recorded limit changes, the router ejects the engine until `narwhal deploy run` profiles it again.
-- When you set `NARWHAL_MAX_SEQUENCES` and SGLang logs a lower limit, `capture` fails. Lower `NARWHAL_MAX_SEQUENCES` to the lowest `max_running_requests` value in SGLang's startup log, or give SGLang more GPU memory for its KV cache.
+- When `runtime.max_sequences` (the `NARWHAL_MAX_SEQUENCES` entry in `spec.engines.launch`) is unset, `capture` reads every `max_running_requests` line in SGLang's startup log and stores the lowest in `launch`. If SGLang logs none, `capture` fails. The router, `narwhal-check`, and `narwhal-profile --limits` use the lower of `--max-running-requests` and the logged limit. If the logged limit changes, the router ejects the engine until `narwhal deploy run` profiles it again.
+- When you set `NARWHAL_MAX_SEQUENCES` and SGLang logs a lower limit, `capture` fails. Lower `NARWHAL_MAX_SEQUENCES` to match the lowest logged `max_running_requests` value, or free more GPU memory for the KV cache.
 
 ## The sidecar
 
-At startup the sidecar loads the document and reads the identity of the engine. It exits when the engine's version differs from the `engine_version` of the document. Otherwise it binds to that identity for its lifetime.
+On startup, the sidecar loads the attestation document and reads the engine's identity. If the live engine version differs from `engine_version` in the document, the sidecar exits. Otherwise, it binds to that process identity for its lifetime.
 
-On each request to `/v1/attestation`, the sidecar reads the identity of the engine again. When the version or the process start differs from the bound identity, the sidecar returns HTTP 503 with `engine process changed; restart the attestation sidecar`. `/health`, `/v1/hca` and the residency routes make the same check. A sidecar therefore attests one engine process, and a restarted engine needs a new capture and a new sidecar.
+Every request to `/v1/attestation` re-reads the engine's identity. If either version or process start time differs from the bound identity, the sidecar returns HTTP 503 with `engine process changed; restart the attestation sidecar`. `/health`, `/v1/hca`, and residency routes perform the same check. One sidecar attests one engine process, so a restarted engine requires a fresh capture and a new sidecar.
 
-The reply to `/v1/attestation` contains the contract, the sources, the live identity under `engine`, the launch record and two digests:
+Responses from `/v1/attestation` include the contract, sources, live identity under `engine`, launch record, and two digests:
 
 ```text
 launch_digest      = SHA-256 of the canonical JSON of {contract, launch}
 attestation_digest = SHA-256 of the canonical JSON of the reply without attestation_digest
 ```
 
-The launch digest stays the same across restarts of an engine with the same contract and launch record. The attestation digest covers the process start, so it changes with every process. Neither digest covers the `signature`.
+The launch digest stays identical across restarts that keep the same contract and launch record. The attestation digest covers the process start time, so it changes with every process. Neither digest covers `signature`.
 
-In a Kubernetes engine pod, the sidecar is a container of the pod. It reads its pod from the Kubernetes API, checks the pod UID and the image digest of the engine container, and requires `shareProcessNamespace: true`. It captures the attestation itself once the engine responds on `/health`, and it exits when the engine process ends.
+In Kubernetes engine pods, the sidecar runs alongside the engine container. It reads its pod from the Kubernetes API, verifies the pod UID and engine container image digest, and requires `shareProcessNamespace: true`. It captures the attestation once `/health` responds, and exits when the engine process ends.
 
 ## Signed attestations
 
-The sidecar signs each reply to `/v1/attestation` with the fleet's attestation key. The reply carries the signature as `signature`:
+The sidecar signs every `/v1/attestation` reply with the fleet's attestation key and stores the signature under `signature`:
 
 | Field | Meaning |
 | --- | --- |
-| `nonce` | The `nonce` query parameter of the request, or `null` without one. |
-| `attestation_url` | The sidecar's own attestation URL, from its `--attestation-url`. |
-| `engine_url` | The URL of the sidecar's engine, from `--engine-url` or else `--engine-base`, without a trailing slash. |
-| `hmac_sha256` | Hex HMAC-SHA256 under the attestation key of canonical JSON containing `purpose: "narwhal.attestation"`, the reply's `attestation_digest`, and the signature's `nonce`, `attestation_url` and `engine_url`. The canonical JSON sorts keys and uses no spaces after separators. |
+| `nonce` | The request's `nonce` query parameter, or `null` if omitted. |
+| `attestation_url` | The sidecar's own URL from `--attestation-url`. |
+| `engine_url` | The engine's URL from `--engine-url` or `--engine-base`, without a trailing slash. |
+| `hmac_sha256` | Hex HMAC-SHA256 under the attestation key of canonical JSON holding `purpose: "narwhal.attestation"`, `attestation_digest`, and the signature's `nonce`, `attestation_url`, and `engine_url`. Keys are sorted with no spaces after separators. |
 
-The router sends a new random nonce of 32 bytes with each read. It verifies the HMAC with its own copy of the key, over the nonce it sent and the `attestation_url` of the engine in its fleet file. It accepts each signed URL as the fleet file configures it or in its normalized form, with a lower-case scheme and no empty query string or fragment. Deployment-managed sidecars sign the normalized form.
+The router sends a fresh 32-byte random nonce on each read. It verifies the HMAC with its copy of the key, matching its sent nonce and the engine's configured `attestation_url`. It accepts each signed URL either verbatim from the fleet file or normalized (lowercase scheme, empty query string and fragment stripped). Deployment-managed sidecars sign the normalized form.
 
-The router reads the key from the file in `engine.attestation_key_path` of its fleet file, which must contain at least 32 random bytes as 64 hex digits or 43 base64url characters. A router whose fleet file has `engine_contract` does not start without a valid key. Each target supplies the key:
+The router loads the key from `engine.attestation_key_path` (at least 32 random bytes as 64 hex digits or 43 base64url characters). With `engine_contract` set, the router refuses to start without a valid key. Each target supplies it differently:
 
-- **SSH**: `narwhal deploy` reads the key from `attestationKey` in the secrets file, or derives it from `routerToken` with HMAC-SHA256 when the file has none, and copies it to `runs/deployment/attestation.key` on every engine and router host.
-- **Kubernetes**: The controller generates the Secret `narwhal-attestation-key`, owned by the fleet. Each router and each sidecar mounts it at `/narwhal-attestation`. The engine container does not.
-- **Local**: `narwhal deploy --target local` writes the file `attestation-key` in its run directory.
-- **Manual deployment**: Write a key file for the routers and the sidecars, as in [Running a router with existing engines](../deploy/manual.md).
+- **SSH**: `narwhal deploy` reads `attestationKey` from the secrets file (or derives it from `routerToken` via HMAC-SHA256 if unset) and copies it to `runs/deployment/attestation.key` on every engine and router host.
+- **Kubernetes**: The controller creates the fleet-owned Secret `narwhal-attestation-key`. Routers and sidecars mount it at `/narwhal-attestation`, while engine containers do not.
+- **Local**: `narwhal deploy --target local` writes `attestation-key` inside the run directory.
+- **Manual deployment**: Create a key file shared by routers and sidecars, as described in [Running a router with existing engines](../deploy/manual.md).
 
-The attestation key is a separate secret from the engine key. The engine containers do not mount it. To rotate it, see [Attestation key](security.md#attestation-key).
+The attestation key is separate from the engine key, and engine containers never mount it. See [Attestation key](security.md#attestation-key) for rotation steps.
 
-A reader checks the signature when its fleet file specifies an attestation key file that is present: the routers, and `narwhal-check` and `narwhal-profile` on a host that has the key. `finalize-fleet`, and those two commands on a host without the key, read the attestation without a nonce and check its contract and digests.
+Readers verify the signature whenever their fleet file points to an existing key file. That covers routers, plus `narwhal-check` and `narwhal-profile` on hosts carrying the key. `finalize-fleet`, and those two tools on hosts without the key, read attestations without a nonce and check only contract and digests.
 
 ## Verification by the router
 
-The router verifies a reply against its attestation key, its `engine_contract` and the identity it reads from the live engine. A reply fails when any of these is true:
+The router validates each reply against its attestation key, `engine_contract`, and the live engine's reported identity. Verification fails if any of these happen:
 
-- The reply has no `signature`.
-- `signature.nonce` is not the nonce of the read, `signature.attestation_url` is not the engine's `attestation_url`, or `signature.engine_url` is not the engine's `url`.
-- `signature.hmac_sha256` does not verify with the router's attestation key, or the router cannot read a valid key from `engine.attestation_key_path`.
-- A required field is missing, or the reply has an unknown field.
-- The reply has `launch` without `launch_digest`, or `launch_digest` without `launch`.
-- `launch_digest` does not match the contract and launch record of the reply.
-- `attestation_digest` does not match the reply.
-- A contract field differs from the same field of `engine_contract`.
-- `engine.version` differs from the version that the live engine reports.
-- `engine.process_start_time_seconds` differs from the live process start.
+- `signature` is missing.
+- `signature.nonce` doesn't match the read's nonce, `signature.attestation_url` doesn't match the engine's `attestation_url`, or `signature.engine_url` doesn't match its `url`.
+- `signature.hmac_sha256` fails verification, or the router can't load a valid key from `engine.attestation_key_path`.
+- A required field is missing or an unknown field appears.
+- Only one of `launch` and `launch_digest` is present.
+- `launch_digest` doesn't match the contract and launch record.
+- `attestation_digest` doesn't match the reply.
+- Any contract field differs from `engine_contract`.
+- `engine.version` differs from the live engine's version.
+- `engine.process_start_time_seconds` differs from the live process start time.
 
-For an SGLang or llama.cpp engine that requires an API key, the router first reads the process start from the sidecar and verifies the reply, its signature included, with the attested version. It sends the key to the engine and reads the live version only after that check passes. When the router already trusts a process start for the engine, the sidecar must also report the same one. See [Security model](security.md).
+For SGLang or llama.cpp engines requiring an API key, the router first fetches the process start time from the sidecar and verifies the signed reply using the attested version. Only after that check passes does it send the API key and fetch the live version from the engine. If the router already trusts a process start time for that engine, the sidecar must report the same one. See [Security model](security.md).
 
-The router attests the engines in service at these times:
+The router attests active engines at four points:
 
-- At startup, when it controls the fleet.
-- When a standby takes over the fleet. See [Router lease and failover](router-failover.md).
-- On each liveness sweep, for the engines that responded on `/health`. With `recovery.liveness_every` at 0, the router attests every 10 monitoring passes.
-- Before it readmits an engine. See [Engine lifecycle and membership](engine-lifecycle.md).
+- On startup, when holding fleet control.
+- During standby takeover. See [Router lease and failover](router-failover.md).
+- On every liveness sweep for engines answering `/health`. For `recovery.liveness_every: 0`, see [Liveness sweep](engine-health.md#liveness-sweep).
+- Before readmission. See [Engine lifecycle and membership](engine-lifecycle.md).
 
-When the attestation fails, the sidecar cannot be read, or the process start differs from the one that the router recorded, the router ejects the engine with the reason `process_identity` and records a `process_excluded` lifecycle event with the previous and the observed process start. Under the `whole_wave` restart policy, the router then requires a restart wave. When an engine refuses a connection from the router, the router keeps it out of placement until it attests again. When the router cannot read the attestation because it ran out of file descriptors or memory, it does not eject the engine and retries on the next pass. For the other causes of ejection, see [Engine health](engine-health.md).
+Attestation read failures follow three paths (see [Engine health](engine-health.md) for other ejection causes):
 
-When the attestation of an engine in service passes, the router compares the binding digest of the reply with the generation digest of the engine's profiles. It ejects the engine with the reason `process_identity` when the digests differ, when the engine has no loaded profile, or when its profile is nominal. When the profiles match, the router records that process start as trusted for the engine key and stores the engine's launch record, with its sequence limit and KV lease. The binding digest is the `launch_digest`, or the `attestation_digest` when the reply has no launch record. See [Profiles and cost models](profiles.md).
+- **Verification failure, unreachable sidecar, or changed process start time:** The router ejects the engine with reason `process_identity` and logs `process_excluded` with previous and observed start times. Under `whole_wave` restarts, this triggers a restart wave.
+- **Refused engine connection:** The router keeps the engine out of placement until it re-attests.
+- **Exhausted file descriptors or memory:** The router skips ejection and retries on the next pass.
+
+When an active engine passes attestation, the router compares the reply's binding digest with the engine profile's generation digest. It ejects the engine with `process_identity` if the digests differ, the profile is missing, or the profile is nominal. On a match, the router marks that process start time trusted for the engine key and saves the launch record (including sequence limit and KV lease). The binding digest is `launch_digest`, or `attestation_digest` when no launch record is present. See [Profiles and cost models](profiles.md).
 
 ## The engine contract
 
-The `finalize-fleet` command reads the sidecar of every engine in a router fleet file and verifies each reply against the live engine. It fails when two sidecars report different contracts or different model digests, and names the contract fields that differ or the first model digest that differs. Otherwise it saves a copy of the fleet file beside it and writes the shared contract as `engine_contract`. When the file already has a contract, `finalize-fleet` checks it against the sidecars and writes nothing. For the command, see [Module commands](../reference/cli/modules.md).
+`finalize-fleet` reads every engine's sidecar in the router fleet file and verifies each reply against its live engine. If two sidecars report different contracts or model digests, it fails and names the mismatching fields or first differing digest. Otherwise, it backs up the fleet file beside the original and writes the shared contract as `engine_contract`. If `engine_contract` already exists, `finalize-fleet` verifies it against the sidecars without modifying the file. See [Module commands](../reference/cli/modules.md).
 
-Each backend attests a subset of the contract fields. For the rules that the router applies to the contract of a fleet file, see [Router fleet file](../reference/configuration/router-fleet-file.md).
+Each backend attests a subset of contract fields. See [Router fleet file](../reference/configuration/router-fleet-file.md) for how the router enforces them.

@@ -1,15 +1,15 @@
 ---
-description: The in-flight limit, saturation, the admission queue, predictive refusal, the request deadline and the retry budget.
+description: Enforce in-flight limits, saturation guards, admission queues, predictive SLO refusals, request deadlines, and retry budgets.
 type: concept
 ---
 
 # Admission and retries
 
-The router checks a request in a fixed order before any engine works on it. A check can end the request, or make it wait for a seat. Once the router has sent an attempt to the engines and the attempt fails, a separate decision allows or denies a retry. For the settings, see [Serving](../reference/configuration/serving.md). For the status codes and error bodies, see [Completion routes](../reference/http-api/completions.md).
+Before dispatching a request, the router runs an ordered set of checks that can reject it or queue it for a seat. If a dispatched attempt fails, separate retry rules decide whether to try again. For settings, see [Serving](../reference/configuration/serving.md). For status codes and error bodies, see [Completion routes](../reference/http-api/completions.md).
 
 ## Order of the checks
 
-A request passes these checks in order. Each one can end the request with the response in the table. The last column links to the steps for that response.
+Every request passes through these checks in order. The last column links to recovery steps for each response.
 
 | Check | Response | Journal `terminal` and `reason` | Troubleshooting |
 | --- | --- | --- | --- |
@@ -17,6 +17,7 @@ A request passes these checks in order. Each one can end the request with the re
 | Router saturation | HTTP 429 `server_overloaded_error` | `rejected`, `saturated` | [Saturation](../troubleshooting/requests.md#http-429-with-router-saturated) |
 | Router readiness | HTTP 503 | `rejected`, `not_ready` | [Router not ready](../troubleshooting/requests.md#http-503-with-router-is-not-ready) |
 | Admission seat | HTTP 429 `server_overloaded_error` or HTTP 504 `queue_expired` | `rejected`, `inflight_limit` or `expired`, `queue_timeout` | [In-flight limit](../troubleshooting/requests.md#http-429-with-router-in-flight-limit-reached), [HTTP 504](../troubleshooting/requests.md#http-504) |
+| Prefill seat | HTTP 504 `expired` | `expired`, `queue_timeout` | [HTTP 504](../troubleshooting/requests.md#http-504) |
 | Predictive admission | HTTP 429 `server_overloaded_error` or HTTP 400 `invalid_request_error` | `refused`, the cause | [Projected TTFT](../troubleshooting/requests.md#http-429-with-a-projected-ttft) |
 | Request deadline | HTTP 504 `request_expired` | `expired`, `deadline` | [HTTP 504](../troubleshooting/requests.md#http-504) |
 
@@ -28,30 +29,30 @@ After an engine attempt fails, the router checks the [retry conditions](#retries
 
 ## In-flight limit
 
-The router admits at most a fixed number of requests at once. The limit is the `--max-concurrent` option of `narwhal-serve`, and `serving.max_connections` when the option is absent. Each admitted request holds one admission seat until the request ends.
+The router accepts at most a fixed number of concurrent requests, controlled by `--max-concurrent` on `narwhal-serve` (falling back to `serving.max_connections` when unset). Each admitted request holds one admission seat until completion.
 
-The ingress counts every completion request in the router, admitted or queued. It rejects a new request when that count has reached the limit plus `serving.queue_capacity`.
+Ingress counts every completion request in the router, whether admitted or queued, and rejects new arrivals once that count reaches the limit plus `serving.queue_capacity`.
 
 ## Saturation
 
-The router measures the lag of its event loop every 50 ms. It also keeps the median time that requests took to size over the last 2 s, once it has 8 samples. The router is saturated when either value reaches a quarter of `slo.ttft_s`. A saturated router rejects new requests at ingress.
+Every 50 ms, the router measures event-loop lag. Once it collects 8 samples over the last 2 s, it also tracks the median request-sizing duration. If either metric reaches a quarter of `slo.ttft_s`, the router marks itself saturated and rejects new requests at ingress.
 
-`admission.loop_lag_s`, `admission.sizing_delay_s` and `admission.saturation_threshold_s` in the state report the two values and the threshold.
+In `/narwhal/state`, `admission.loop_lag_s`, `admission.sizing_delay_s`, and `admission.saturation_threshold_s` report both metrics and the threshold.
 
 ## Admission queue
 
-A request that finds no free admission seat waits in the admission queue when `serving.queue_capacity` is above zero. With a capacity of zero, the router rejects it at once.
+When every admission seat is busy, new requests wait in the admission queue if `serving.queue_capacity` is above zero. Otherwise, the router rejects them immediately.
 
-The queue grants seats in arrival order. A request leaves the queue without a seat in these cases:
+The queue grants seats in arrival order. A queued request leaves without a seat in four cases:
 
-- The queue already has `serving.queue_capacity` requests when the request arrives. The router rejects the request.
-- The request waits longer than `serving.queue_timeout_s`. The router returns HTTP 504 with `queue_expired`. That same time limit also applies while waiting for a prefill seat, except the error type is `expired` instead of `queue_expired`.
+- The queue already holds `serving.queue_capacity` requests on arrival, so the router rejects it.
+- Wait time exceeds `serving.queue_timeout_s`, returning HTTP 504 with `queue_expired`. The same limit governs prefill-seat waits, returning error type `expired` and message `Request deadline expired`.
 - The request reaches its deadline.
-- In `predictive` mode, the request fails an admission check while it waits. The router refuses the request.
+- In `predictive` mode, the request fails an admission check while waiting and gets refused.
 
 ## Predictive admission
 
-`serving.admission` selects the mode. In `predictive` mode, the router refuses requests projected to miss the SLO. `open` disables that predictive refusal; queue and capacity limits still apply. The router checks a request while it waits for an admission seat or a prefill seat, and again after the scheduler chooses a prefill engine, before prefill starts.
+`serving.admission` selects the mode. In `predictive` mode, the router refuses requests projected to miss the SLO. `open` disables that predictive refusal. Queue and capacity limits still apply. The router checks a request while it waits for an admission seat or a prefill seat, and again after the scheduler chooses a prefill engine, before prefill starts.
 
 ### TTFT check
 
@@ -61,9 +62,9 @@ The router projects the time to first token of the request on the chosen prefill
 projected TTFT = time since arrival + max(prefill price, decode wait) + mean handoff delay of the decode engines
 ```
 
-When the prefill engine serves a request alone, the router projects TTFT as the time since arrival plus the prefill price. See [Sequential connectors](kv-handoff.md#sequential-connectors).
+When the prefill engine serves a request alone, the router projects TTFT as elapsed wait time plus the engine's estimated prefill cost. See [Sequential connectors](kv-handoff.md#sequential-connectors).
 
-Prefill price and decode wait use the same projection as [Placement](placement.md#projected-first-token). The router measures handoff delay from the end of prefill to the first decoded token, excluding three cases from the mean:
+Prefill cost and decode wait reuse the projection from [Placement](placement.md#projected-first-token). The router measures handoff delay from the end of prefill to the first decoded token, excluding three cases from the mean:
 
 - Handoffs where the decode engine ran lent prefill for other requests. The decode wait already accounts for that prefill, and the engine can transfer KV while it runs.
 - Handoffs on a leg with a projected slot wait whose first token arrives past the calibrated [first-token limit](kv-handoff.md#first-token-limit). The decode checks account for that slot wait separately.
@@ -77,19 +78,19 @@ budget = slo.ttft_s * (1 + serving.admission_margin)
 
 The router records one of three refusal causes:
 
-- **`prompt`**: The prompt is too long for the TTFT budget on every live prefill engine, at each engine's [corrected prefill price](placement.md#prefill-correction).
-- **`queue`**: The prompt fits, and the work ahead of it does not.
-- **`aggregate_unpriced`**: No engine has the prefill role, and every candidate carries decode work. The profile has no prefill price for an engine in that state.
+- **`prompt`**: The prompt exceeds the TTFT budget on every live prefill engine, even using each engine's [corrected prefill estimate](placement.md#prefill-correction).
+- **`queue`**: The prompt fits, but queued work ahead of it pushes projected TTFT over budget.
+- **`aggregate_unpriced`**: No engine holds the prefill role, every candidate carries decode work, and the profile doesn't include a prefill estimate for that mixed state.
 
 ### Decode checks
 
-The router then projects when each resident decode stream ends and when each prefilling request needs a decode slot. On SGLang, if any decode engine has a fresh path from the chosen prefill engine, the router excludes candidates with a [stale handoff path](kv-handoff.md#stale-handoff-paths).
+Next, the router projects when each resident decode stream finishes and when each prefilling request will need a decode slot. On SGLang, if any decode engine has a fresh path from the chosen prefill engine, candidates with a [stale handoff path](kv-handoff.md#stale-handoff-paths) are excluded.
 
-The router also excludes requests that the prefill engine serves alone and skips decode checks for them. It skips decode checks if any projected decode engine lacks a request limit in its profile. Otherwise, the router can refuse a request for three causes:
+The router skips decode checks for single-leg requests served by the prefill engine alone, and whenever any projected decode engine omits a request limit from its profile. Otherwise, it can refuse a request for three causes:
 
-- **`slot_wait`**: Every decode slot is taken when the prefill ends, and the wait for a slot moves the projected TTFT past the budget. The router adds a headroom to the wait. The headroom is the 99th percentile of how late first tokens arrived after such waits in the last 60 s, once 16 samples exist, and at most half of `slo.ttft_s`.
-- **`kv_capacity`**: The KV tokens of the streams that would run at the same time as the request exceed the decode token limits of the engines.
-- **`tpot`**: No decode engine would keep its streams within `slo.tpot_s` with the request when the request starts to decode, although an idle engine would.
+- **`slot_wait`**: Every decode slot will be occupied when prefill finishes, and waiting for one pushes projected TTFT past the budget. The router adds headroom equal to the 99th percentile of recent slot-wait lateness over the last 60 s (once 16 samples exist), capped at half of `slo.ttft_s`.
+- **`kv_capacity`**: Combined KV tokens for overlapping streams exceed the engines' decode token limits.
+- **`tpot`**: No decode engine can keep its streams within `slo.tpot_s` once the request begins decoding, even though an idle engine could.
 
 A `slot_wait` refusal is also a signal for the role controller. See [Role control](role-control.md#decode-slot-wait).
 
@@ -97,7 +98,7 @@ On a sequential connector, when admission expects a request to wait for a decode
 
 ### Refusal response
 
-For temporary refusals, the router returns HTTP 429 (`server_overloaded_error`). The error message of a `queue` or `prompt` refusal gives the projected time and the budget. Other messages say only that the engines are busy with decode work. To see which check failed, read `reason` in the journal row. For `queue` refusals, the router sets `retry-after` to the number of seconds over budget, rounded up to at least 1. For all other 429 refusals, the router sets `retry-after: 1`.
+Temporary refusals return HTTP 429 (`server_overloaded_error`). For a `queue` refusal, the message reports the projected TTFT and budget, and `retry-after` equals the overage minus elapsed wait time, rounded up to at least 1 second. For a `prompt` refusal, the message reports the prompt's shortest solo prefill time (`cheapest_own_prefill`) and the budget. All other 429 messages state only that engines are busy with decode work and set `retry-after: 1`. Check `reason` in the journal row to see which check failed.
 
 If a prompt is too long to fit within the TTFT budget on any engine in the fleet, the router returns HTTP 400 (`invalid_request_error`). Shorten the prompt or raise `slo.ttft_s`.
 
@@ -105,43 +106,43 @@ Each request's journal row records the terms of the projection in `admission_pri
 
 ## Request deadline
 
-Each request has `serving.request_timeout_s` from its arrival. Every wait and every engine call of the request ends at that deadline. A request that reaches it before any output gets HTTP 504 with `request_expired`.
+Each request expires `serving.request_timeout_s` after arrival. That deadline caps every wait and engine call. A request that hits the deadline before producing output returns HTTP 504 with `request_expired`.
 
 ## Retries
 
-An attempt is one prefill leg and one decode leg, or one call when the prefill engine serves the request alone. When an attempt fails, the router runs another one when all of these are true:
+An attempt consists of one prefill leg and one decode leg, or a single call when the prefill engine serves the request alone. After a failed attempt, the router retries only when all of these hold:
 
-- The router dispatched the attempt to an engine.
-- No output of the request has reached the client. A streaming request cannot retry after its first relayed event.
-- The request has made fewer than `serving.max_attempts` attempts.
-- The failure is transient: a network error, a timeout, a protocol error, an engine status of 408, 429, 500, 502, 503 or 504, or an expired KV handoff. A timeout of the router's own connection pool is not transient.
-- The backoff ends before the request deadline.
-- The retry budget has a credit.
+- The router already dispatched the attempt to an engine.
+- No output has reached the client yet. Streaming requests stop retrying after the first relayed event.
+- Total attempts so far are below `serving.max_attempts`.
+- The failure is transient: a network error, timeout, protocol error, HTTP status 408, 429, 500, 502, 503, or 504 from an engine, or an expired KV handoff. Timeouts from the router's own connection pool are not transient.
+- The backoff finishes before the request deadline.
+- At least one retry-budget credit remains.
 
-The backoff before attempt `n + 1` is a random time between zero and this bound:
+Backoff before attempt `n + 1` picks a random delay between zero and this bound:
 
 ```text
 bound = min(serving.retry_cap_s, serving.retry_base_s * 2 ^ (n - 1))
 ```
 
-On a retry, the router places each leg of the attempt again and skips engines involved in earlier failures:
+Retries place each leg fresh and exclude engines implicated in earlier failures:
 
 - **Leg failure:** skip that engine for the same leg.
 - **Unreachable engine or dropped connection:** skip that engine for both legs.
 - **Decode failure after connecting, before any output:** also skip that attempt's prefill engine for prefill.
 
-If no engine is left for a leg, the router returns HTTP 503 `backend_unavailable`.
+If no eligible engine remains for a leg, the router returns HTTP 503 `backend_unavailable`.
 
-In `predictive` mode, the router skips the TTFT check on a retry and runs only the decode checks. When the prefill engine serves the request alone, the router skips the decode checks on a retry as well. Any seat-wait extension on the retry still caps at the request's original TTFT deadline. If the retry starts its decode leg after that deadline, the router enforces only the calibrated limit.
+In `predictive` mode, retries skip the TTFT check and run only decode checks (or skip decode checks too for single-leg requests). Seat-wait extensions still cap at the original TTFT deadline. If the retry starts its decode leg past that deadline, the router enforces only the calibrated limit.
 
 ### Retry budget
 
-All requests draw from a shared retry pool capped at `serving.retry_budget`. Each dispatched retry spends one credit. When output starts streaming or a buffered response completes, the router replenishes the pool once for that request by `serving.retry_replenish` credits, up to the cap. If failures drain the pool, the next retryable request fails with `shared_budget`.
+All requests share a retry pool capped at `serving.retry_budget`. Each dispatched retry spends one credit. Once a request starts streaming output or completes a buffered response, the router restores `serving.retry_replenish` credits once for that request, up to the cap. When failures drain the pool, the next retryable request fails with `shared_budget`.
 
-Each failed attempt adds an entry to `attempt_failures` in the journal row of its request. `retry_reason` in the entry is `allowed` or the condition that stopped the retry: `not_dispatched`, `output_started`, `attempt_limit`, `non_transient`, `original_deadline` or `shared_budget`.
+Each failed attempt appends an entry to `attempt_failures` in the request's journal row. Its `retry_reason` is `allowed` or the blocking condition: `not_dispatched`, `output_started`, `attempt_limit`, `non_transient`, `original_deadline`, or `shared_budget`.
 
 ## What the operator observes
 
-- `admission` in `GET /narwhal/state` reports the seats in use, the limit, the queue length and the counts of rejected and refused requests. `serving` reports the attempts, the retry credits and the denied retries. `outcome_reasons` counts each reason. See [State route](../reference/http-api/state.md).
-- For the metrics of refusals, outcomes and queue waits, see [Traffic metrics](../reference/telemetry/traffic-metrics.md).
-- For the steps that follow a 429 or a 503, see [Requests and latency](../troubleshooting/requests.md). For a failure that ended without a retry, see [Failed attempts are not retried](../troubleshooting/requests.md#failed-attempts-are-not-retried).
+- In `GET /narwhal/state`, `admission` reports seats in use, the seat limit, queue length, and rejected/refused counts. `serving` reports attempts, retry credits, and denied retries, and `outcome_reasons` breaks down counts by reason. See [State route](../reference/http-api/state.md).
+- For refusal, outcome, and queue-wait metrics, see [Traffic metrics](../reference/telemetry/traffic-metrics.md).
+- To troubleshoot HTTP 429 or 503 responses, see [Requests and latency](../troubleshooting/requests.md). For unretried failures, see [Failed attempts are not retried](../troubleshooting/requests.md#failed-attempts-are-not-retried).

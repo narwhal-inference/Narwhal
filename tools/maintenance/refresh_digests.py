@@ -1,13 +1,4 @@
-"""Move each pinned `<image>:<tag>@sha256:<digest>` to the digest its tag points to today.
-
-`python tools/maintenance/refresh_digests.py` finds every image the tracked files pin by tag and
-digest, asks the registry for the tag's digest with `docker buildx imagetools inspect`, and
-replaces each old digest in every tracked file that contains it, so the copies of a pin stay equal.
-It keeps each tag: a new upstream version is a reviewed change. An image pinned by digest alone
-has no tag to follow: it moves only when it has the digest of a tag pin that moves, as a copy
-of that pin does. `--summary FILE` writes the changes as Markdown
-for the pull request that `.github/workflows/digests.yml` opens.
-"""
+"""Update pinned `<image>:<tag>@sha256:<digest>` references to each tag's current digest."""
 
 from __future__ import annotations
 
@@ -36,7 +27,7 @@ SKIPPED = ("CHANGELOG.md", "constraints-dev.txt", "tests/")
 
 @dataclass
 class Refresh:
-    """The tags whose digest moved, the tags with no digest from the registry, and unpinned tags."""
+    """Tags with moved digests, missing registry digests, or no pin."""
 
     moved: dict[str, tuple[str, str]] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)

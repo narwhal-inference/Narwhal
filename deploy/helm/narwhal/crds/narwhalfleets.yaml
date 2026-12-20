@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "e8e5c1d43d21fc20b261c7ca800d5cb9633bd03fa7ea145f3e1a5dc2123e2f26"
+    "narwhal-inference.com/schema-sha256": "5c7e84000937f8e1843a4231e8e07a90347bb5bcfef3da943249a8fb22c8160e"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -43,7 +43,7 @@ spec:
               properties:
                 release:
                   type: "object"
-                  description: "The Narwhal release the fleet deploys: narwhal deploy reads its release manifest, from --release-manifest or the GitHub release, and refuses one whose SHA-256 differs. On Kubernetes the controller reads the narwhal chart's releaseManifest, refuses the fleet unless it matches and lists the chart's images, and runs its images wherever the fleet sets none"
+                  description: "Narwhal release deployed by the fleet. Both `narwhal deploy` and the Kubernetes controller verify the release manifest SHA-256 and use its images wherever the fleet omits one"
                   properties:
                     version:
                       type: "string"
@@ -69,7 +69,7 @@ spec:
                       pattern: "^(sha256:[0-9a-f]{64}|[^\\s@\\x00-\\x1f\\x7f-\\x9f]+@sha256:[0-9a-f]{64})$"
                     host:
                       type: "string"
-                      description: "The narwhal-host image, by registry digest, which the fabric Jobs run iperf3 and ib_write_bw from. The default is the image in the spec.release manifest; without spec.release, the narwhal chart's images.host"
+                      description: "The narwhal-host image by registry digest, used by fabric Jobs to run iperf3 and ib_write_bw. Defaults to the spec.release manifest image, or the narwhal chart's images.host when spec.release is unset"
                       maxLength: 512
                       pattern: "^[^\\s@\\x00-\\x1f\\x7f-\\x9f]+@sha256:[0-9a-f]{64}$"
                   default: {}
@@ -79,7 +79,7 @@ spec:
                   properties:
                     image:
                       type: "string"
-                      description: "The engine image: on SSH hosts its image ID, sha256:<hex>, or a registry digest, and required there; on Kubernetes a registry digest, <repository>@sha256:<hex>, by default the image in the spec.release manifest for the engines' backend, else the narwhal chart's"
+                      description: "The engine image: on SSH hosts its image ID, `sha256:<hex>`, or a registry digest (required there). On Kubernetes, a registry digest, `<repository>@sha256:<hex>`, by default the image in the spec.release manifest for the engines' backend, else the narwhal chart's"
                       maxLength: 512
                       pattern: "^(sha256:[0-9a-f]{64}|[^\\s@\\x00-\\x1f\\x7f-\\x9f]+@sha256:[0-9a-f]{64})$"
                     model:
@@ -116,7 +116,7 @@ spec:
                           properties:
                             source:
                               type: "string"
-                              description: "hf://<owner>/<name> for a Hugging Face Hub model repository, or s3://<bucket>/<prefix> for the objects under a prefix of an S3-compatible bucket. On SSH hosts, an absolute workstation path or host:<path> on every engine host too"
+                              description: "`hf://<owner>/<name>` for a Hugging Face Hub model repository, or `s3://<bucket>/<prefix>` for the objects under a prefix of an S3-compatible bucket. On SSH hosts, an absolute workstation path or `host:<path>` on every engine host too"
                               maxLength: 1024
                               minLength: 1
                               pattern: "^(hf://[A-Za-z0-9][A-Za-z0-9._/-]*|s3://[a-z0-9][a-z0-9.-]*[a-z0-9](/[^\\x00-\\x1f\\x7f-\\x9f]*)?|(host:|file://)?/[^\\x00-\\x1f\\x7f-\\x9f]+)$"
@@ -137,7 +137,7 @@ spec:
                               pattern: "^[a-z0-9-]+$"
                             tokenSecret:
                               type: "object"
-                              description: "The Secret with the access token: a Hub token, or <access key ID>:<secret access key>[:<session token>] for object storage. Only the model Job reads it"
+                              description: "The Secret with the access token: a Hub token, or `<access key ID>:<secret access key>[:<session token>]` for object storage. Only the model Job reads it"
                               properties:
                                 name:
                                   type: "string"
@@ -213,7 +213,7 @@ spec:
                             - "path"
                         nfs:
                           type: "object"
-                          description: "An NFS export. The controller refuses it unless the cluster admin lists nfs in the narwhal chart's modelVolumeSources, its server in modelNfsServers and a directory above its path in modelNfsPathPrefixes, and refuses one that is, contains or lies in the export behind the state volume."
+                          description: "NFS export allowed by `modelVolumeSources`, `modelNfsServers`, and `modelNfsPathPrefixes`. Cannot match, contain, or lie inside the state volume export."
                           properties:
                             server:
                               type: "string"
@@ -240,7 +240,7 @@ spec:
                             - "path"
                         csi:
                           type: "object"
-                          description: "A CSI ephemeral volume. The controller refuses it unless the cluster admin lists csi in the narwhal chart's modelVolumeSources and its driver in modelCsiDrivers. A listed driver must not reach the state volume's storage: the controller can refuse only server and share attributes, as NFS CSI drivers take them, that name the export behind the state volume."
+                          description: "CSI ephemeral volume allowed by `modelVolumeSources` and `modelCsiDrivers`. The controller blocks NFS-style `server` and `share` attributes pointing at the state export, so only allow drivers isolated from the state volume."
                           properties:
                             driver:
                               type: "string"
@@ -276,7 +276,7 @@ spec:
                       properties:
                         gpu:
                           type: "string"
-                          description: "The GPU device plugin's extended resource name, <domain>/<name>. Without it, access uses the one <domain>/gpu resource the engine nodes offer"
+                          description: "The GPU device plugin's extended resource name, `<domain>/<name>`. Without it, access uses the one `<domain>/gpu` resource the engine nodes offer"
                           maxLength: 316
                           pattern: "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
                           x-kubernetes-validations:
@@ -284,7 +284,7 @@ spec:
                               message: "the kubernetes.io and k8s.io domains are reserved"
                         rdma:
                           type: "string"
-                          description: "The extended resource name of the remote direct memory access (RDMA) device plugin, which ucx_rdma engines need. On each engine node it exposes only the host channel adapter (HCA) in the engine's NARWHAL_TRANSFER_NET_DEVICES, shared by the engine pods and the fabric Jobs"
+                          description: "RDMA device-plugin extended resource required by `ucx_rdma`. Exposes the HCA named in `NARWHAL_TRANSFER_NET_DEVICES` to engine pods and fabric Jobs"
                           maxLength: 316
                           pattern: "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
                           x-kubernetes-validations:
@@ -301,12 +301,12 @@ spec:
                           message: "gpu and rdma must name two resources"
                     fabricInterface:
                       type: "string"
-                      description: "The network interface that carries every engine's KV transfers, unless its entry of nodes sets its own. Without either, discover derives each engine's: the chosen HCA's interface for ucx_rdma, else the default route's"
+                      description: "Network interface for KV transfers on every engine unless overridden in `engines.nodes`. Defaults to the chosen HCA's interface for `ucx_rdma`, or the default route's interface otherwise"
                       maxLength: 15
                       pattern: "^[A-Za-z0-9_.@-]{1,15}$"
                     rdma:
                       type: "object"
-                      description: "The RDMA port settings of every ucx_rdma engine, unless its entry of nodes sets its own. Without either, discover derives each engine's from its HCA port"
+                      description: "RDMA port settings for every `ucx_rdma` engine unless overridden in `engines.nodes`. Defaults to each engine's HCA port"
                       properties:
                         gidIndex:
                           type: "integer"
@@ -323,7 +323,7 @@ spec:
                             - "infiniband"
                     ports:
                       type: "object"
-                      description: "The ports every engine serves on, unless its entry of nodes sets its own. Default ports for engine n (starting at 1): HTTP 8000+n, attestation 9000+n, side channel 5600+n, and NCCL 5700+n. Default UCX TCP ports span 100 ports from 20000+100(n-1) so engines on one host never collide"
+                      description: "Ports every engine serves on unless overridden in `engines.nodes`. Default ports for engine n (starting at 1): HTTP 8000+n, attestation 9000+n, side channel 5600+n, and NCCL 5700+n. Default UCX TCP ports span 100 ports from 20000+100(n-1) so engines on one host never collide"
                       properties:
                         engine:
                           type: "integer"
@@ -357,14 +357,14 @@ spec:
                           message: "the engine, attestation, side channel and NCCL ports must lie outside the UCX TCP port range"
                     nodes:
                       type: "array"
-                      description: "The engines, one entry each, in place of the engines discover derives from the hosts or nodes. Without it, every host in ssh.hosts, or on Kubernetes the nodes nodeCount and nodeSelector choose, runs the fewest engines each that give the fleet two, and on Kubernetes keep two through the loss of any one node where their GPUs allow, each engine with an equal share of the GPUs. With gpusPerEngine on Kubernetes, each node runs as many engines as its GPUs allow"
+                      description: "Explicit engine entries, replacing what `discover` derives from hosts or cluster nodes. When omitted, each host or selected node runs the fewest engines needed for at least two engines (splitting GPUs evenly, or packing by `gpusPerEngine` on Kubernetes)"
                       items:
                         type: "object"
                         description: "One engine, in role order, so the first entry is engine-1: the host or node it runs on, and any value it overrides of those discover derives. Two engines may share a host or node, each with its own ports."
                         properties:
                           node:
                             type: "string"
-                            description: "On SSH hosts, the name of the engine's host in spec.ssh.hosts; on Kubernetes, the node its pod runs on"
+                            description: "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster deployments"
                             maxLength: 253
                             pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
                           fabricInterface:
@@ -430,12 +430,12 @@ spec:
                       x-kubernetes-list-type: "atomic"
                     gpusPerEngine:
                       type: "integer"
-                      description: "GPUs per engine (defaults to an even split per host or node). Sets each Kubernetes pod's GPU request (dividing node GPUs evenly without engines.nodes), and requires engines.nodes with enough GPUs per SSH host. See Engine backends for tested sizes"
+                      description: "GPUs per engine (defaults to splitting node/host GPUs evenly). On Kubernetes without `engines.nodes`, must divide evenly into each node's GPU count. On SSH, requires `engines.nodes`. See Engine backends for tested sizes"
                       minimum: 1
                       maximum: 64
                     nodeCount:
                       type: "integer"
-                      description: "How many nodes the engines run on: the first, by name, of the Ready, schedulable nodes that offer the GPU resource and match nodeSelector. Every such node by default"
+                      description: "Number of nodes to run engines on, selecting the first Ready, schedulable nodes (by name) that offer the GPU resource and match nodeSelector. Defaults to every matching node"
                       minimum: 1
                       maximum: 64
                     nodeSelector:
@@ -483,7 +483,7 @@ spec:
                               - "NoExecute"
                           tolerationSeconds:
                             type: "integer"
-                            description: "With effect NoExecute, how long a pod stays on its node once the taint appears. Without it, the pod stays"
+                            description: "With effect NoExecute, seconds a pod remains on its node after the taint appears. Omit to stay indefinitely"
                             minimum: 0
                             maximum: 604800
                         x-kubernetes-validations:
@@ -497,7 +497,7 @@ spec:
                       x-kubernetes-list-type: "atomic"
                     apiKeySecret:
                       type: "object"
-                      description: "The Secret with the engines' API key. The key check refuses a key under 32 random bytes before any engine starts. Name a new Secret to rotate the key. Without it, the controller generates the Secret `narwhal-engine-key`, which the fleet owns, and stores the key under `key`"
+                      description: "Secret holding the engines' API key. Keys shorter than 32 random bytes are refused before engines start. Name a new Secret to rotate it. Defaults to the controller-generated Secret `narwhal-engine-key` (key `key`)"
                       properties:
                         name:
                           type: "string"
@@ -514,7 +514,7 @@ spec:
                         - "key"
                     launch:
                       type: "array"
-                      description: "More launch inputs of the engine backend, as the variables discovery reads, such as NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES. A name that another field of the fleet sets, or that looks like a credential, is refused."
+                      description: "Additional launch inputs for the engine backend, passed as the variables discovery reads (such as NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES). Names set by other fleet fields or resembling credentials are refused."
                       items:
                         type: "object"
                         description: "One launch input"
@@ -543,7 +543,7 @@ spec:
                     - "model"
                   x-kubernetes-validations:
                     - rule: "!has(self.nodes) || !(has(self.nodeCount) || has(self.nodeSelector))"
-                      message: "nodes places every engine itself; leave out nodeCount and nodeSelector"
+                      message: "nodes places every engine explicitly, so omit nodeCount and nodeSelector"
                 slo:
                   type: "object"
                   description: "The fleet's service-level objective, in seconds. Without ttftS and tpotS, fleet-limits derives both from the profiles and calibration and marks them derived"
@@ -872,7 +872,7 @@ spec:
                       pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                 recovery:
                   type: "object"
-                  description: "How the routers take a failing engine out of placement and back. An omitted field keeps the router's default"
+                  description: "Rules for ejecting and readmitting failing engines. Omitted fields keep the router's defaults"
                   properties:
                     ejectAfter:
                       type: "integer"
@@ -994,7 +994,7 @@ spec:
                         - 8192
                     decodeConcurrency:
                       type: "array"
-                      description: "The concurrency levels of the decode sweep; narwhal-profile's own by default"
+                      description: "Concurrency levels for the decode sweep. Defaults to narwhal-profile's built-in levels"
                       items:
                         type: "integer"
                         description: "A token count"
@@ -1017,7 +1017,7 @@ spec:
                   default: {}
                 profiles:
                   type: "object"
-                  description: "The fit errors that the profile stage accepts. An omitted field keeps the router's default"
+                  description: "Maximum fit errors accepted by the profile stage. Omitted fields keep the router's defaults"
                   properties:
                     maxDecodeFitMape:
                       type: "string"
@@ -1066,7 +1066,7 @@ spec:
                   default: {}
                 fabric:
                   type: "object"
-                  description: "Fabric qualification. The default workload sizes each edge for one handoff of 1024 prompt tokens a second; set the workload you serve"
+                  description: "Fabric qualification settings. The default workload sizes each edge for one 1024-token handoff per second. Set the workload matching your traffic"
                   properties:
                     workload:
                       type: "object"
@@ -1162,7 +1162,7 @@ spec:
                       message: "spec.routers.size is required with spec.routers.storageClassName"
                 controlTokenSecret:
                   type: "object"
-                  description: "The Secret with the routers' control token, which the routes that change membership, trust or lifecycle require: at least 32 random bytes, as 64 hex digits or 43 base64url characters. Name a new Secret to rotate the token. Without it, the controller generates the Secret `narwhal-router-token`, which the fleet owns, and stores the token under `token`"
+                  description: "Secret holding the routers' control token (at least 32 random bytes as 64 hex digits or 43 base64url characters). Name a new Secret to rotate it. Defaults to the controller-generated Secret `narwhal-router-token` (key `token`)"
                   properties:
                     name:
                       type: "string"
@@ -1381,11 +1381,11 @@ spec:
                           maximum: 604800
                 ssh:
                   type: "object"
-                  description: "SSH hosts only: the hosts, how the workstation connects to them, the router pair and the monitoring stack. The fleet controller ignores it. Relative paths resolve against the working directory of narwhal deploy"
+                  description: "SSH targets only: host inventory, workstation connection settings, router pair, and monitoring stack. Ignored by the fleet controller. Relative paths resolve against the working directory of narwhal deploy"
                   properties:
                     knownHosts:
                       type: "string"
-                      description: "The known-hosts file that contains the verified key of every host and of the jump host. narwhal deploy checks each key against it and never writes to it"
+                      description: "Known-hosts file containing verified host keys for every host and the jump host. narwhal deploy checks each key against it and never writes to it"
                       maxLength: 4096
                       minLength: 1
                       pattern: "^[^\\x00-\\x1f\\x7f-\\x9f]+$"
@@ -1419,7 +1419,7 @@ spec:
                             pattern: "^[^-\\s\\x00-\\x1f\\x7f-\\x9f][^\\s\\x00-\\x1f\\x7f-\\x9f]*$"
                           engines:
                             type: "boolean"
-                            description: "Whether discover places engines on the host. false for a host without GPUs that runs only a router, HAProxy or the witness"
+                            description: "True when discover may place engines on this host. Set false for GPU-free hosts running only a router, HAProxy, or the witness"
                             default: true
                         required:
                           - "name"
@@ -1503,7 +1503,7 @@ spec:
                         - "url"
                     lease:
                       type: "object"
-                      description: "How the router pair elects its primary: through narwhal-witness, which grants the lease"
+                      description: "Lease election settings for a router pair using narwhal-witness"
                       properties:
                         witnessHost:
                           type: "string"
@@ -1512,7 +1512,7 @@ spec:
                           pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
                     modelDir:
                       type: "string"
-                      description: "The checkpoint directory on each engine host, which the engine mounts read-only. Required unless every engine sets its own in spec.ssh.engines. Model downloads require a subdirectory, such as /data/model"
+                      description: "Checkpoint directory mounted read-only on each engine host. Required unless every engine sets its own in spec.ssh.engines. Model downloads require a subdirectory, such as /data/model"
                       maxLength: 4096
                       minLength: 1
                       pattern: "^[^\\x00-\\x1f\\x7f-\\x9f]+$"
@@ -1605,7 +1605,7 @@ spec:
                           maximum: 65535
                         targetsUrl:
                           type: "string"
-                          description: "Origin written to NARWHAL_TARGETS_URL in the router role files, used only when you run the monitoring stack outside narwhal deploy. During deployment, Prometheus reads engine targets from the load balancer in a router pair, or from the router in a single-router fleet"
+                          description: "Origin written to NARWHAL_TARGETS_URL for standalone monitoring stacks. Ignored during deployment, when Prometheus uses the load balancer or router"
                           maxLength: 256
                           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f]*$"
                       default: {}
@@ -1619,7 +1619,7 @@ spec:
                       message: "a router pair needs spec.ssh.loadBalancer"
                 until:
                   type: "string"
-                  description: "The last stage to run; every stage by default"
+                  description: "Last stage to run (default: every stage)"
                   maxLength: 63
                   enum:
                     - "access"
@@ -2149,7 +2149,7 @@ spec:
                   properties:
                     treeSha256:
                       type: "string"
-                      description: "The tree the first discover that passed found on every engine node, for a fleet that sets no spec.engines.model.treeSha256. Every later discover of this fleet refuses another tree"
+                      description: "Tree digest found on every engine node by the first passing discover run when spec.engines.model.treeSha256 is unset. Later discover runs reject any different tree"
                       maxLength: 64
                       pattern: "^[0-9a-f]{64}$"
                 previousRuns:
@@ -2167,7 +2167,7 @@ spec:
                   description: "The export Jobs the controller made for the latest narwhal-inference.com/export-request values"
                   items:
                     type: "object"
-                    description: "One export request's answer: its Job and, once the Job's pod succeeds, the pod and the SHA-256 and size of the log the controller read from it; or why the export failed"
+                    description: "One export request's answer: its Job, plus the pod name and the log's SHA-256 and byte size once the pod succeeds, or the failure reason"
                     properties:
                       nonce:
                         type: "string"
@@ -2212,7 +2212,7 @@ spec:
                   description: "The controller's responses to the latest narwhal-inference.com/fleet-request values"
                   items:
                     type: "object"
-                    description: "One fleet request's answer: the router-check Job that runs it, then the outcome and the result document; or why the request failed"
+                    description: "One fleet request's answer: the router-check Job running it, followed by the outcome and JSON result document, or the failure reason"
                     properties:
                       nonce:
                         type: "string"

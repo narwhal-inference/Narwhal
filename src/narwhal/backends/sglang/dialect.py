@@ -55,7 +55,7 @@ class SglangDialect(EngineDialect):
         return endpoint != "/v1/chat/completions"
 
     def silent_tools(self, endpoint: str, body: dict[str, Any]) -> bool:
-        """Return whether the engine may generate a tool call without emitting any output."""
+        """Whether the engine may generate a tool call without emitting any output."""
         chat = endpoint == "/v1/chat/completions"
         return chat and bool(body.get("tools")) and body.get("tool_choice") != "none"
 
@@ -64,7 +64,7 @@ class SglangDialect(EngineDialect):
         return not self.streams_token_ids(endpoint)
 
     def stream_output_tokens(self, payload: dict[str, Any]) -> int | None:
-        """Output token count from a usage frame."""
+        """Output token count from a stream frame (read from its usage block)."""
         return self.usage_output_tokens(payload)
 
     def context_limit(self, payload: dict[str, Any], model: str) -> int | None:

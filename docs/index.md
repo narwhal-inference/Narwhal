@@ -1,5 +1,5 @@
 ---
-description: What Narwhal is, the parts of a fleet and where each section of the documentation starts.
+description: Serve LLMs with adaptive disaggregated inference on a role-free fleet, and find the right guide for your setup.
 type: guide
 hide:
   - toc
@@ -12,26 +12,26 @@ hide:
   <img src="assets/social-card-dark.png#only-dark" alt="The dithered Narwhal logo beside the name Narwhal and the line &quot;Adaptive disaggregated inference on a role-free fleet&quot;">
 </div>
 
-Narwhal serves large language model (LLM) requests with separate prefill and decode engines. The router sends each request to a prefill engine, which processes the prompt, and then to a decode engine, which takes the prompt's KV cache from the prefill engine and generates the reply. As traffic changes, an engine can change roles while its model weights stay loaded.
+Narwhal serves large language model (LLM) requests on separate prefill and decode engines. The router sends each request to a prefill engine to process the prompt, then to a decode engine that pulls the prompt's KV cache and generates the reply. When traffic shifts, engines switch roles without reloading model weights.
 
 | Component | Description |
 | --- | --- |
 | Router | One router, or a pair for failover. Serves `/v1/completions` and `/v1/chat/completions`. |
-| Engines | vLLM, SGLang, TensorRT-LLM or llama.cpp servers. |
+| Engines | vLLM, SGLang, TensorRT-LLM, or llama.cpp servers. |
 
 ## Role changes without a reload
 
-A fixed split of prefill and decode engines fits one traffic mix. When prompts get longer or replies get longer, the controller measures the workload and moves an engine to the other role. The engine keeps its weights in memory, so the change takes effect without a restart. In the diagram, one decode engine becomes a prefill engine and the split moves from 2:2 to 3:1.
+A fixed prefill/decode split fits only one traffic mix. When prompts or replies grow longer, the controller measures the workload and reassigns an engine to the other role. Model weights stay in memory, so the switch takes effect with no restart. In the diagram, one decode engine switches to prefill, shifting the split from 2:2 to 3:1.
 
 <div class="narwhal-figure">
   <img src="assets/architectures/hotswap.svg" alt="A controller reads load telemetry and relabels one engine from decode to prefill while its weights stay loaded, which changes the split from 2:2 to 3:1.">
 </div>
 
-[Architecture](concepts/architecture.md) compares this with aggregated serving, a fixed split and a split that changes by restarting engines. [Role control](concepts/role-control.md) explains how the controller decides.
+[Architecture](concepts/architecture.md) compares this design with aggregated serving, fixed splits, and restart-based resizing. [Role control](concepts/role-control.md) explains how the controller decides when to switch.
 
 ## One command to a running fleet
 
-`narwhal deploy run` deploys a fleet to SSH hosts from a management workstation. It inspects the hosts, starts the engines, measures them, starts the router and reports the addresses of the router, Prometheus and Grafana. The recording ends with `narwhal fleet watch` showing engines change roles under load.
+`narwhal deploy run` deploys a fleet to SSH hosts from a management workstation. It inspects hosts, starts and profiles engines, launches the router, and prints the router, Prometheus, and Grafana addresses. The recording ends with `narwhal fleet watch` showing engines switching roles under load.
 
 <div class="narwhal-figure narwhal-figure--banner">
   <img src="assets/demo/narwhal-deploy.gif" alt="A terminal session in fast forward. pip installs Narwhal, then narwhal deploy run takes a fleet of eight engines on one SSH host through every stage from Discover to Serve and measure, and its summary shows the router, Prometheus and Grafana addresses. narwhal fleet watch then shows the controller switching three engines from prefill to decode under load.">
@@ -41,7 +41,7 @@ To run it on your own hosts, see the [SSH quick start](get-started/ssh-quick-sta
 
 ## Try it on one machine
 
-With Narwhal [installed](get-started/index.md) on a Linux, WSL2, or Apple silicon macOS machine, this command starts four llama.cpp engines and a router, then changes the load so that the engines change roles:
+After you [install Narwhal](get-started/index.md) on Linux, WSL2, or Apple silicon macOS, run this command to start four llama.cpp engines and a router, then shift load to trigger role changes:
 
 ```bash
 narwhal dev demo
@@ -57,13 +57,13 @@ It runs on an NVIDIA GPU, an Apple silicon GPU, or the CPU alone. The [local qui
 
     ---
 
-    Install Narwhal and start a first fleet on one workstation, on SSH hosts or on Kubernetes.
+    Install Narwhal and launch your first fleet on a workstation, SSH hosts, or Kubernetes.
 
 -   [Deploy](deploy/index.md)
 
     ---
 
-    Take each target from nothing to a running fleet, rerun a deployment and verify a release.
+    Deploy a fleet on each target, rerun a deployment, and verify a release.
 
 -   [Integrations](integrations/index.md)
 
@@ -81,36 +81,36 @@ It runs on an NVIDIA GPU, an Apple silicon GPU, or the CPU alone. The [local qui
 
     ---
 
-    Set up Prometheus and Grafana, and read the live view and the dashboard.
+    Set up Prometheus and Grafana, and inspect live fleet views and dashboards.
 
 -   [Operate](operate/index.md)
 
     ---
 
-    Check fleet state, drain and restart engines, recover a router and upgrade a fleet.
+    Check fleet state, drain and restart engines, recover a router, and upgrade a fleet.
 
 -   [Troubleshooting](troubleshooting/index.md)
 
     ---
 
-    Find the cause of a failed deployment stage, an ejected engine, a router that is not ready or a refused request.
+    Diagnose a failed deployment stage, an ejected engine, an unready router, or a refused request.
 
 -   [Concepts](concepts/index.md)
 
     ---
 
-    Read how role control, placement, admission, KV handoff and router failover work.
+    Learn how role control, placement, admission, KV handoff, and router failover work.
 
 -   [Reference](reference/index.md)
 
     ---
 
-    Look up a command, a configuration field, an HTTP route, a metric or a written file.
+    Look up commands, configuration fields, HTTP routes, metrics, and generated files.
 
 -   [Contribute](contribute/style-guide.md)
 
     ---
 
-    Write and review a documentation page.
+    Write and review Narwhal documentation.
 
 </div>

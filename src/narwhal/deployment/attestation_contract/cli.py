@@ -1,4 +1,4 @@
-"""Command line of the attestation contract: capture, serve, verify, fetch and finalize-fleet."""
+"""Attestation contract CLI: capture, serve, verify, fetch, and finalize-fleet."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--key-file",
         required=True,
         type=Path,
-        help="file that contains the fleet's attestation key, which the sidecar signs with",
+        help="file containing the fleet's attestation signing key",
     )
     verified.add_argument("--run", required=True, type=Path, help="launch directory of the engine")
     verified.add_argument(

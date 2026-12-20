@@ -606,7 +606,7 @@ class ResidencyIndex:
             return ResidencyChanges(self.sequence, self.block_size, self.reason, changes)
 
     def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
-        """Number of leading blocks of a prefix that the engine holds."""
+        """Leading prefix blocks cached by an engine."""
         with self._lock:
             if not self.known or not self.current:
                 return 0

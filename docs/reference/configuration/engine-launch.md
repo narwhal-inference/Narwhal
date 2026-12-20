@@ -1,11 +1,11 @@
 ---
-description: The launch inputs of spec.engines.launch and every field of the narwhal.engine-launch document, with the rules of each engine backend.
+description: Reference for spec.engines.launch inputs and the generated narwhal.engine-launch document across vLLM, SGLang, and TensorRT-LLM.
 type: reference
 ---
 
 # Engine launch settings
 
-The launch settings of an engine have two forms. The entries of `spec.engines.launch` in a [NarwhalFleet](narwhalfleet.md) are the operator's inputs. The `narwhal.engine-launch` document is the result: one launch entry for each engine, from which `narwhal-engine` builds the engine's command line and environment. For the other fields of `spec.engines`, see [Engines and model](engines.md). For what each backend supports, see [Engine backends](../backends.md).
+Engine launch settings have two forms. Operators declare inputs in `spec.engines.launch` inside a [NarwhalFleet](narwhalfleet.md). Discovery resolves those inputs into a `narwhal.engine-launch` document containing one entry per engine, which `narwhal-engine` turns into each engine's command line and environment. For other `spec.engines` fields, see [Engines and model](engines.md). For backend capabilities, see [Engine backends](../backends.md).
 
 Launch settings apply to the vLLM, SGLang and TensorRT-LLM launchers.
 
@@ -62,11 +62,11 @@ into `runtime.context_length` of every engine as a number:
 | --- | --- | --- | --- |
 | `ENGINE_BACKEND` | `vllm` | All | Engine backend: `vllm`, `sglang` or `trtllm`. Fleet-wide only. |
 | `ENGINE_CONNECTOR` | `nixl` for vLLM, `mooncake` for SGLang, `ucx` for TensorRT-LLM | All | KV connector of the backend. Fleet-wide only. |
-| `GPU_IDS` | The share of its machine's GPUs that discovery assigns the engine | All | Comma-separated GPU indices or UUIDs of the engine. |
-| `TENSOR_PARALLEL_SIZE` | The number of GPUs of the engine | All | Tensor parallel size. |
-| `MODEL_DTYPE` | The dtype of the checkpoint, or `bfloat16` when the checkpoint sets none | All | Model dtype: `bfloat16` or `float16`. |
+| `GPU_IDS` | The share of the host's GPUs assigned by discovery | All | Comma-separated GPU indices or UUIDs for the engine. |
+| `TENSOR_PARALLEL_SIZE` | The engine's GPU count | All | Tensor parallel size. |
+| `MODEL_DTYPE` | The checkpoint's dtype, or `bfloat16` when unset | All | Model dtype: `bfloat16` or `float16`. |
 | `KV_CACHE_DTYPE` | `auto` | All | `auto`, `fp8` or `fp8_e4m3` on vLLM, `auto` or `fp8_e4m3` on SGLang, `auto` or `fp8` on TensorRT-LLM. Fleet-wide only. |
-| `CONTEXT_LENGTH` | `max_position_embeddings` of the checkpoint, at most 16384 | All | Context length in tokens. |
+| `CONTEXT_LENGTH` | Checkpoint `max_position_embeddings`, capped at 16384 | All | Context length in tokens. |
 | `MAX_SEQUENCES` | `64` for vLLM. Unset for SGLang and TensorRT-LLM | All | Value of `runtime.max_sequences`. |
 | `BLOCK_SIZE` | `128` for vLLM. `64` for SGLang 1.0.0 and later on Blackwell GPUs, otherwise unset | vLLM, SGLang | Value of `runtime.block_size`. |
 | `PREFIX_CACHING` | Unset | All | `true` or `false`. Value of `runtime.prefix_caching`. |
@@ -79,11 +79,11 @@ into `runtime.context_length` of every engine as a number:
 | `DECODE_CUDA_GRAPH_MEMORY_GB` | None. Required. `narwhal deploy init` writes `2` for SGLang | SGLang | Value of `runtime.decode_cuda_graph_memory_gb`. |
 | `GGUF_PLUGIN_PYTHON_SHA256`, `GGUF_PLUGIN_EXTENSION_SHA256` | None. Required for a GGUF model | vLLM | SHA-256 digests of the GGUF plugin, as 64 hexadecimal digits. |
 | `TRANSFER_TRANSPORT` | `ucx_rdma` when the engines span machines that each have an active host channel adapter (HCA) port, `ucx_tcp` otherwise | All | KV transfer transport: `ucx_tcp` or `ucx_rdma`. |
-| `TRANSFER_NET_DEVICES` | The fabric interface of the engine for `ucx_tcp`. The HCA and port that discovery finds for `ucx_rdma` | All | Value of `transfer.net_devices`. |
-| `TRANSFER_DEVICES` | `[]`. The verbs device of the HCA for `ucx_rdma`, when discovery finds one | All | JSON array that becomes `transfer.devices`. |
-| `MODEL_CONFIG_SHA256` | Unset | All | SHA-256 that `config.json` of the checkpoint must have. Discovery fails when the digest differs. |
+| `TRANSFER_NET_DEVICES` | The engine's fabric interface for `ucx_tcp`, or the HCA and port discovered for `ucx_rdma` | All | Value of `transfer.net_devices`. |
+| `TRANSFER_DEVICES` | `[]`, or the HCA verbs device discovered for `ucx_rdma` | All | JSON array written to `transfer.devices`. |
+| `MODEL_CONFIG_SHA256` | Unset | All | Expected SHA-256 of the checkpoint's `config.json`. Discovery fails on mismatch. |
 
-The number of IDs in a `GPU_IDS` entry must equal `spec.engines.gpusPerEngine` when the fleet sets that field. The GPUs of one engine must be the same product, and the engines of a host must not share a GPU. `narwhal deploy plan` refuses engines of different GPU counts or tensor-parallel sizes.
+When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list exactly that many IDs. All GPUs assigned to one engine must be the same product, and engines on the same host cannot share a GPU. `narwhal deploy plan` refuses engines with different GPU counts or tensor-parallel sizes.
 
 Discovery adds the flag that trusts remote code when the model or tokenizer configuration uses custom code. For a GGUF model on vLLM it adds `--load-format gguf` and `--hf-config-path /model`. From SGLang 0.5.23, it adds `--decode-attention-backend flashinfer`. From 1.0.0, it sets `--prefill-attention-backend` to `trtllm_mha` on [Blackwell GPUs](../../integrations/sglang.md#attention-backends-and-page-size), or `flashinfer` elsewhere and at `BLOCK_SIZE` 1. For a model with convolution or state-space layers, vLLM gets `VLLM_SSM_CONV_STATE_LAYOUT=DS` in `runtime.environment`. On SGLang before 0.5.23, the same model gets `--mamba-radix-cache-strategy no_buffer` and `--disable-overlap-schedule` unless prefix caching is off.
 
@@ -92,7 +92,7 @@ The fleet refuses an entry in these cases:
 - Another field of the fleet sets the variable, such as `NARWHAL_ENGINE_IMAGE`, `NARWHAL_MODEL_DIR` or `NARWHAL_FABRIC_INTERFACE`. The error reports that field.
 - The name contains a credential word such as `SECRET`, `PASSWORD`, `TOKEN` or `KEY`. The engine API key belongs in `spec.engines.apiKeySecret` or in the secrets file, and the control token in `spec.controlTokenSecret` or in the secrets file.
 
-For the variable that each fleet field sets, see [Environment variables](environment.md).
+For the environment variable each fleet field sets, see [Environment variables](environment.md).
 
 ## The `narwhal.engine-launch` document
 
@@ -108,28 +108,28 @@ On SSH hosts, the `discover` stage writes the document to `engine-launch.local.j
 
 | Field | Required | Values | Meaning |
 | --- | --- | --- | --- |
-| `accelerator` | Yes | Nonempty string | Product name of the GPUs of the engine. It must equal `hardware.accelerator` of the router fleet file. |
+| `accelerator` | Yes | Nonempty string | Product name of the engine's GPUs. It must equal `hardware.accelerator` of the router fleet file. |
 | `gpu_ids` | Yes | Distinct GPU indices or UUIDs, at least one | GPUs of the engine. |
 | `tensor_parallel_size` | Yes | From 1 to the number of `gpu_ids` | Tensor parallel size. |
-| `gpu_visibility_env` | Yes | `CUDA_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` | Variable that selects the GPUs. It also selects the CUDA or the ROCm rules below. |
-| `accelerator_devices` | Yes | Paths under `/dev` | Devices that the engine container opens. A ROCm engine needs `/dev/kfd` and at least one path under `/dev/dri`. |
-| `network_mode` | Yes | `host` | Network mode of the engine container. |
+| `gpu_visibility_env` | Yes | `CUDA_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` | Variable that selects the GPUs. It also selects the CUDA or ROCm rules in [Transfer](#transfer). |
+| `accelerator_devices` | Yes | Paths under `/dev` | Devices opened inside the engine container. A ROCm engine needs `/dev/kfd` and at least one path under `/dev/dri`. |
+| `network_mode` | Yes | `host` | Network mode for the engine container. |
 | `transfer` | Yes | Object | KV transfer settings. See [Transfer](#transfer). |
-| `sources` | Yes | Object | Where the values come from. `allocation`, `devices` and `transfer` are nonempty strings. |
-| `runtime` | Yes | Object | Settings of the engine process. See [Runtime](#runtime). |
-| `nvlink_peers` | No | GPU indices and UUIDs | GPUs that every GPU of the engine reaches over NVLink. Discovery writes it. |
-| `shared_device` | No | Object | Budget of an engine that shares one GPU with other engines. See [Shared device](#shared-device). |
+| `sources` | Yes | Object | Origin of derived values. `allocation`, `devices`, and `transfer` are nonempty strings. |
+| `runtime` | Yes | Object | Engine process settings. See [Runtime](#runtime). |
+| `nvlink_peers` | No | GPU indices and UUIDs | GPUs reachable from every GPU of this engine over NVLink. Written by discovery. |
+| `shared_device` | No | Object | Memory budget for an engine sharing one GPU with other engines. See [Shared device](#shared-device). |
 
-`hardware.accelerators_per_engine` of the router fleet file must equal the number of `gpu_ids`, and `hardware.tensor_parallel` must equal `tensor_parallel_size`.
+In the router fleet file, `hardware.accelerators_per_engine` must equal the length of `gpu_ids`, and `hardware.tensor_parallel` must equal `tensor_parallel_size`.
 
 ### Transfer
 
 | Field | Required | Values | Meaning |
 | --- | --- | --- | --- |
 | `transport` | Yes | `ucx_tcp` or `ucx_rdma` | KV transfer transport. A Kubernetes engine uses one of the same two. |
-| `net_devices` | Yes | `${NARWHAL_FABRIC_INTERFACE}`, or literal UCX device names | Value of `UCX_NET_DEVICES`. `ucx_tcp` takes interface names, which contain no colon. `ucx_rdma` takes an HCA and its port, as `<HCA>:<port>`. |
-| `devices` | Yes | Paths under `/dev` | Transport devices that the engine container opens. `ucx_rdma` needs at least one. |
-| `gpu_tls` | No | See the table below | UCX GPU transport. The default is the first allowed value. |
+| `net_devices` | Yes | `${NARWHAL_FABRIC_INTERFACE}`, or literal UCX device names | Value of `UCX_NET_DEVICES`. `ucx_tcp` takes interface names without colons. `ucx_rdma` takes an HCA and port as `<HCA>:<port>`. |
+| `devices` | Yes | Paths under `/dev` | Transport devices opened inside the engine container. `ucx_rdma` needs at least one. |
+| `gpu_tls` | No | See the following GPU transport table | UCX GPU transport. The default is the first allowed value. |
 
 | Transport | CUDA | ROCm |
 | --- | --- | --- |
@@ -146,8 +146,8 @@ The launcher sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` for `ucx_tcp` and to `rc,
 | --- | --- | --- |
 | `group` | Nonempty string | Name of the group of engines that share the GPU. |
 | `gpu_uuid` | Nonempty string | UUID of the shared GPU. |
-| `device_allowance` | Above 0, at most 1 | Share of the GPU memory that the group may use. |
-| `gpu_memory_utilization` | Above 0, at most `device_allowance` | Share of the GPU memory of this engine. The memory option in `runtime.extra_args` must have the same value. |
+| `device_allowance` | Above 0, at most 1 | Share of GPU memory the group may use. |
+| `gpu_memory_utilization` | Above 0, at most `device_allowance` | Share of GPU memory for this engine. Must match the memory option in `runtime.extra_args`. |
 
 The memory option is `--gpu-memory-utilization` for vLLM, `--mem-fraction-static` for SGLang and `--free_gpu_memory_fraction` for TensorRT-LLM.
 
@@ -173,7 +173,7 @@ These fields are common to the three backends:
 
 `narwhal deploy` refuses a document whose engines differ in `backend`, `model_dtype` or `kv_cache_dtype`.
 
-`extra_args` must not contain a flag that another field in the launch document sets. A name in `environment` consists of upper-case letters, digits and underscores, and each value fits on one line. The name must start with `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, `SAFETENSORS_` or one of the prefixes of the backend, or be `LD_LIBRARY_PATH` or `PYTHONPATH`. It must not be a variable that the launcher owns or contain `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY` or `SSH`.
+`extra_args` cannot repeat a flag already controlled by another launch document field. Each `environment` name uses uppercase letters, digits, and underscores, with single-line values. Names must start with `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, `SAFETENSORS_`, or a backend prefix, or be `LD_LIBRARY_PATH` or `PYTHONPATH`. Names cannot match launcher-owned variables or contain `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, or `SSH`.
 
 The launcher owns these variables for every backend and refuses them in `environment`: `CUDA_VISIBLE_DEVICES`, `UCX_NET_DEVICES`, `UCX_TLS`, `UCX_SHM_DEVICES` and `UCX_TCP_PORT_RANGE`. The vLLM launcher also owns `ROCR_VISIBLE_DEVICES`.
 
@@ -251,10 +251,10 @@ SGLang requires an admin key to change an engine's role. Narwhal supplies the en
 | `block_size` | The engine's own | `8`, `16`, `32`, `64` or `128` | `kv_cache_config.tokens_per_block` of the engine configuration file |
 | `tokenizer` | The engine's own | Path | `--tokenizer` |
 | `prefix_caching` | On | `true` or `false` | `--set kv_cache_config.enable_block_reuse=true` or `=false` |
-| `kv_events` | Off | `false` | None. The server publishes no event stream |
-| `kv_lease_s` | `60` | Integer, at least 6 | `kv_transfer_timeout_ms` of the engine configuration file |
-| `memory_reserve_mib` | `8192` | Integer, at least 1 | Memory reserve in MiB of an engine with `shared_device` or `bound_kv_cache` |
-| `guided_decoding` | `true` | `true` or `false` | `guided_decoding_backend` of the engine configuration file, set to `xgrammar` when `true` |
+| `kv_events` | Off | `false` | None. TensorRT-LLM does not publish an event stream |
+| `kv_lease_s` | `60` | Integer, at least 6 | `kv_transfer_timeout_ms` in the engine configuration file |
+| `memory_reserve_mib` | `8192` | Integer, at least 1 | Memory reserve in MiB when `shared_device` or `bound_kv_cache` is set |
+| `guided_decoding` | `true` | `true` or `false` | `guided_decoding_backend` in the engine configuration file, set to `xgrammar` when `true` |
 | `bound_kv_cache` | `false` | `true` or `false` | `true` needs `--free_gpu_memory_fraction` once in `extra_args`, above 0 and at most 1 |
 
 | `extra_args` | Options |
@@ -282,6 +282,12 @@ A TensorRT-LLM engine takes a model directory. A model file is refused.
 
 On SSH hosts, CUDA engines of one host whose `gpu_tls` is `cuda` each see the GPUs of the others in `CUDA_VISIBLE_DEVICES`, after their own. An engine with `shared_device` is the exception.
 
-When every engine of an SSH fleet runs on one host with `gpu_tls` `cuda`, without `shared_device`, and lists the GPUs of the others in `nvlink_peers`, SGLang engines also get `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK` and `MC_INTRANODE_NVLINK=1` in `environment`. The engines get none of these variables when `runtime.environment` of an engine sets one of them.
+In a single-host SSH fleet, SGLang engines receive three extra `environment` variables. Every engine must set `gpu_tls` to `cuda`, omit `shared_device`, and list all peer GPUs in `nvlink_peers`:
+
+- `MOONCAKE_PROTOCOL=nvlink_intra`
+- `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`
+- `MC_INTRANODE_NVLINK=1`
+
+If any engine already sets one of those variables in `runtime.environment`, Narwhal omits all three.
 
 For the other variables `narwhal-engine` reads, see [Environment variables](environment.md#engine-role-environment).

@@ -128,7 +128,7 @@ class WitnessLease:
         return 0.0
 
     def read(self) -> LeaseRecord | None:
-        """Lease record in the store, or None when the store holds no lease."""
+        """Lease record in the store, or None when no lease exists."""
         with self._lock:
             status, body = self._send("GET", "/lease", None)
             if status != 200:

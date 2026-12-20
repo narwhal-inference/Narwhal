@@ -1,4 +1,4 @@
-"""Workstation session for a Kubernetes fleet: apply, follow, fleet requests and evidence export."""
+"""Kubernetes fleet session: apply, follow, requests, and evidence export."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ class ExportBusy(ExportError):
 
 
 class FleetRequestError(RuntimeError):
-    """Fleet request that the controller did not answer with a result."""
+    """Fleet request that received no result from the controller."""
 
     def __init__(self, message: str, *, timeout: bool = False) -> None:
         super().__init__(message)

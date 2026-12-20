@@ -149,7 +149,7 @@ def release_unrecorded(run: Path, plan: dict) -> None:
 def start(
     run: Path, plan: dict, ready_seconds: int | None = None, *, replace_unrecorded: bool = False
 ) -> None:
-    """Start the serving container of a checked plan and optionally wait for its health endpoint."""
+    """Start a checked plan's serving container and optionally await health."""
     if replace_unrecorded:
         require_checked(run, plan)
         release_unrecorded(run, plan)

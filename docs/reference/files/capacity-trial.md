@@ -1,5 +1,5 @@
 ---
-description: Fields of the narwhal.capacity-trial file and of the workload, request, summary and result files of a capacity trial.
+description: Schema for narwhal.capacity-trial input files and the workload, request, summary, and result outputs of a capacity trial.
 type: reference
 ---
 
@@ -27,25 +27,25 @@ The `trial` stage copies the file to `trial.json` in its attempt directory.
 | --- | --- | --- | :---: | --- |
 | `schema` | yes | string | | `narwhal.capacity-trial`. |
 | `schema_version` | yes | integer | | `1`. |
-| `input_tokens` | yes | integer | | Number of input tokens of each request. Minimum 1. |
-| `output_tokens` | yes | integer | | Number of output tokens of each request. Minimum 1. |
-| `seed` | yes | integer | | Seed of the prompts, zero or greater. |
-| `requests` | yes | integer | | Number of requests offered at each rate. Minimum 1. |
-| `rates_rps` | yes | list of numbers | | Request rates in requests per second, positive and in increasing order. |
-| `ttft_s` | yes | number | | Time to first token limit of a request, in seconds. |
-| `tpot_s` | yes | number | | Time per output token limit of a request, in seconds. |
-| `attainment` | yes | number | | Fraction of the offered requests that must meet both limits, above 0 and at most 1. |
-| `max_inflight` | no | integer | `64` | Maximum number of concurrent in-flight requests. |
-| `max_lag_s` | no | number | `0.05` | Maximum delay between the scheduled and the actual start of a request, in seconds. |
-| `timeout_s` | no | number | `120.0` | Seconds allowed for each request and for each wait for the router to drain. |
+| `input_tokens` | yes | integer | | Input tokens per request. Minimum 1. |
+| `output_tokens` | yes | integer | | Output tokens per request. Minimum 1. |
+| `seed` | yes | integer | | Prompt generation seed, zero or greater. |
+| `requests` | yes | integer | | Requests offered at each rate. Minimum 1. |
+| `rates_rps` | yes | list of numbers | | Request rates in requests per second, positive and strictly increasing. |
+| `ttft_s` | yes | number | | Per-request time to first token limit, in seconds. |
+| `tpot_s` | yes | number | | Per-request time per output token limit, in seconds. |
+| `attainment` | yes | number | | Fraction of offered requests that must meet both limits (above 0, at most 1). |
+| `max_inflight` | no | integer | `64` | Maximum concurrent in-flight requests. |
+| `max_lag_s` | no | number | `0.05` | Maximum delay in seconds between a request's scheduled and actual start. |
+| `timeout_s` | no | number | `120.0` | Timeout in seconds for each request and each router drain wait. |
 
 The reader rejects an unknown field.
 
 The stage rejects a trial before it sends any request in these cases:
 
-- `checked.json` of an engine does not show `prefix_caching` as `false`.
-- `input_tokens` or `output_tokens` is outside the profiled range of an engine, or the two together exceed its `decode_max_kv_tokens`. See [Profile and calibration files](profiles.md#profile-row).
-- The profile store of the `fleet-limits` stage has no profiles.
+- Any engine's `checked.json` does not set `prefix_caching` to `false`.
+- `input_tokens` or `output_tokens` falls outside an engine's profiled range, or their sum exceeds `decode_max_kv_tokens`. See [Profile and calibration files](profiles.md#profile-row).
+- The `fleet-limits` stage produced an empty profile store.
 
 ## Example of one request rate
 
@@ -88,36 +88,36 @@ The stage writes these files to its attempt directory in the [run directory](run
 | --- | --- |
 | `trial.json` | Copy of the trial file. |
 | `trial-result.json` | Verdict of the trial. |
-| `prefix-caching.json` | `prefix_caching` value of each engine role, from its `checked.json`. |
-| `workload/` | Output of `load_trial prepare`: `manifest.json`, `workload.json` and `seed-response.json`. |
-| `workload.log` | Log of `load_trial prepare`. |
-| `rate-<rate>/` | Output of `load_trial run` at one rate, with the three reconciliation files. `<rate>` is the rate in `%g` form. |
-| `rate-<rate>.log` | Log of `load_trial run` at that rate. |
-| `rate-<rate>-samples-before.json` | Router samples, written only for a router pair when no single router controlled the fleet before the rate. |
-| `series.json` | Prometheus query, samples and verdict of each required series. |
-| `host/ring.json` | Result of `narwhal-check --ring --format json` on the primary router host after the load. |
-| `host/output.json` | Result of `narwhal-check --check-output --format json` on the host of the router that controls the fleet. |
+| `prefix-caching.json` | Each engine role's `prefix_caching` value, copied from `checked.json`. |
+| `workload/` | `load_trial prepare` outputs: `manifest.json`, `workload.json`, and `seed-response.json`. |
+| `workload.log` | Log from `load_trial prepare`. |
+| `rate-<rate>/` | `load_trial run` outputs for one rate plus its three reconciliation files. `<rate>` uses `%g` formatting. |
+| `rate-<rate>.log` | Log from `load_trial run` for that rate. |
+| `rate-<rate>-samples-before.json` | Router samples written for a router pair when multiple or zero routers controlled the fleet before the rate. |
+| `series.json` | Prometheus query, samples, and verdict for each required series. |
+| `host/ring.json` | Output of `narwhal-check --ring --format json` on the primary router host after load finishes. |
+| `host/output.json` | Output of `narwhal-check --check-output --format json` on the host running the controlling router. |
 
 ### `trial-result.json`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `passed` | boolean | Whether every rate, the reconciliation, the series, the KV ring and the output check passed. |
-| `rates` | list | One row for each rate that ran. |
-| `series` | list | `series` and `passed` of each Prometheus series check, one row for each check. A series with several checks has several rows. |
-| `ring` | string or null | `passed` after the KV ring check passed. |
-| `output` | string or null | `passed` after the output check passed. |
-| `failure` | string | Error that ended the trial. Written on failure. |
+| `passed` | boolean | True when every rate, reconciliation, series check, KV ring check, and output check passed. |
+| `rates` | list | One row per rate executed. |
+| `series` | list | `series` and `passed` for each Prometheus series check (a series can have multiple checks). |
+| `ring` | string or null | `passed` when the KV ring check passed. |
+| `output` | string or null | `passed` when the output check passed. |
+| `failure` | string | Error that stopped the trial. Present on failure. |
 
-Each row of `rates` has `rate_rps`, the summary fields `offered`, `within_candidate_limits`, `attainment`, `required_attainment`, `client_schedule_valid`, `ttft_s` and `tpot_s`, and these:
+Each `rates` entry includes `rate_rps`, the summary fields `offered`, `within_candidate_limits`, `attainment`, `required_attainment`, `client_schedule_valid`, `ttft_s`, and `tpot_s`, plus:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `passed` | boolean | Whether the load client exited with status 0. |
-| `control.before`, `control.after` | object or null | Router that controlled the fleet before and after the rate: `router`, `epoch` and `holder`. |
-| `reconciled` | boolean | Whether the client records agree with the router journals and counters. |
+| `passed` | boolean | True when the load client exited with status 0. |
+| `control.before`, `control.after` | object or null | Controlling router before and after the rate: `router`, `epoch`, and `holder`. |
+| `reconciled` | boolean | True when client records match router journals and counters. |
 
-A rate fails when its attainment is below `attainment`, when the client missed its schedule, when control of the fleet moved or was not with exactly one router, or when the records do not reconcile. The stage stops at the first failed rate.
+A rate fails if attainment falls below `attainment`, the client misses its schedule, or records do not reconcile. A rate also fails if fleet control moves or is not held by exactly one router. The stage stops at the first failed rate.
 
 ### Reconciliation files
 
@@ -140,8 +140,8 @@ Each entry has `series`, `meaning`, the PromQL `query`, the returned `samples`, 
 | `engine` | Every engine's scrape target was up at every scrape. |
 | `request` | The routers served requests. |
 | `token` | The routers observed decode tokens, and the engines computed prompt tokens and generated output tokens. |
-| `role` | The router that controls the fleet reported every engine in a pool at every scrape. |
-| `pool-load` | The router that controls the fleet reported the prefill and decode pool loads at every scrape. |
+| `role` | The controlling router reported every engine in a pool on every scrape. |
+| `pool-load` | The controlling router reported prefill and decode pool loads on every scrape. |
 
 ## Files of `load_trial`
 
@@ -165,7 +165,13 @@ Both commands write `manifest.json` first.
 
 ### `workload.json`
 
-`prepare` asks the router for its one served model and requests a 32-token completion of a fixed seed prompt. On a `--backend` whose streams carry token IDs (`vllm`, `sglang`), it builds a token pool from the prompt token IDs of the reply, or from its output token IDs when the reply has no prompt token IDs. On `trtllm`, which streams none, the pool is token IDs 1000 to 1999, and the reply must report 32 completion tokens in its usage. The load client refuses `llamacpp`, whose stream chunks may carry more than one token. It writes the reply to `seed-response.json` and the workload to `workload.json`. `run` copies the workload to its own `--out`.
+`prepare` asks the router for its one served model and requests a 32-token completion of a fixed seed prompt. It handles `--backend` as follows:
+
+- `vllm` and `sglang`: streams carry token IDs, so `prepare` builds the pool from the reply's prompt token IDs. If those are omitted, it uses output token IDs.
+- `trtllm`: streams do not carry token IDs, so the pool uses token IDs 1000 to 1999. The reply must report 32 completion tokens in its usage.
+- `llamacpp`: the load client refuses this backend because stream chunks may carry more than one token.
+
+`prepare` writes the reply to `seed-response.json` and the workload to `workload.json`. `run` copies the workload to its own `--out`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -182,7 +188,11 @@ Both commands write `manifest.json` first.
 | `prefix_tokens` | integer | Shared-prefix workload only: tokens of the prefix, at least 1 and below `input_tokens`. |
 | `families` | integer | Shared-prefix workload only: number of distinct prefixes. With `0`, every prompt has its own prefix. |
 
-Each request is a streamed `/v1/completions` call whose prompt is a list of `input_tokens` token IDs, with `max_tokens` and `min_tokens` set to `output_tokens`, `ignore_eos` true, `add_special_tokens` false, usage in the stream and temperature 0. On a backend that streams token IDs, the request also sets `return_token_ids` true and `stream_interval` 1, and `run` counts the token IDs of each event. On `trtllm`, `run` counts each event that carries a choice as one output token. Either count must equal `completion_tokens` in the usage. A `synthetic-token-length` prompt draws each token with `random.Random(seed + sequence).choice(token_pool)`. A `shared-prefix-token-ids` prompt is a prefix of `prefix_tokens` tokens and a suffix, each drawn from the pool with the seeds in `recipe`.
+Each request is a streamed `/v1/completions` call whose prompt is a list of `input_tokens` token IDs:
+
+- Request fields: `max_tokens` and `min_tokens` equal `output_tokens`, `ignore_eos` is true, `add_special_tokens` is false, usage is included in the stream, and temperature is 0.
+- Token counting: backends that stream token IDs also set `return_token_ids` true and `stream_interval` 1. `run` counts each event's token IDs on those backends, or each event carrying a choice on `trtllm`. Either count must equal `completion_tokens` in the usage.
+- Prompt recipes: `synthetic-token-length` draws each token with `random.Random(seed + sequence).choice(token_pool)`. `shared-prefix-token-ids` combines a prefix of `prefix_tokens` tokens with a suffix, each drawn using the seeds in `recipe`.
 
 ### Files of `run`
 
@@ -190,7 +200,7 @@ Each request is a streamed `/v1/completions` call whose prompt is a list of `inp
 
 | File | Content |
 | --- | --- |
-| `manifest.json` | As above. |
+| `manifest.json` | Same as in [`manifest.json`](#manifestjson). |
 | `workload.json` | Copy of the workload. |
 | `state-before.json` | `/narwhal/state` once the router is idle, before the warmup. |
 | `warmup.json` | Request record of one warmup request. |
@@ -212,30 +222,30 @@ Each request is a streamed `/v1/completions` call whose prompt is a list of `inp
 | `scheduled_mono` | float | Scheduled start on the client's monotonic clock. |
 | `scheduled_at`, `started_at` | float | Scheduled and actual start in wall-clock time. |
 | `schedule_lag_s` | float | Seconds between the scheduled and the actual start. |
-| `sent` | boolean | Whether the request was sent. |
+| `sent` | boolean | True when the request was sent. |
 | `status` | integer or null | HTTP status. |
-| `outcome` | string | Outcome. See the next table. |
+| `outcome` | string | Outcome. See the `outcome` table in this section. |
 | `output_tokens` | integer | Output tokens received. |
 | `token_events` | integer | Stream events that carried tokens. |
 | `batched_token_events` | integer | Events that carried more than one token. Written when any did. |
-| `input_tokens` | integer or null | Prompt tokens that the usage of the stream reports. |
-| `ttft_s` | float or null | Seconds from the start of the request to the first token. |
-| `tpot_s` | float or null | Seconds from the first to the last token, divided by `output_tokens - 1`. Null for fewer than two tokens. |
-| `elapsed_s` | float | Duration of the request. |
-| `error` | string | Error text of a failed request, at most 4096 characters. |
-| `error_body` | string | First 4096 characters of an error response or a stream error. |
-| `invalid_token_event` | object | `choice_keys`: the keys of each choice of a stream event that carried no token IDs. |
+| `input_tokens` | integer or null | Prompt token count reported in stream usage. |
+| `ttft_s` | float or null | Seconds from request start to first token. |
+| `tpot_s` | float or null | Seconds from first to last token, divided by `output_tokens - 1`. Null for fewer than two tokens. |
+| `elapsed_s` | float | Total request duration in seconds. |
+| `error` | string | Failure message, truncated to 4096 characters. |
+| `error_body` | string | First 4096 characters of an error response or stream error. |
+| `invalid_token_event` | object | `choice_keys`: keys of each choice in a stream event missing token IDs. |
 
 A `client_schedule_miss` record has only `sequence`, `client_rid`, `scheduled_mono`, `scheduled_at`, `schedule_lag_s`, `sent`, `outcome`, `status`, `output_tokens`, `ttft_s` and `tpot_s`.
 
 | `outcome` | Meaning |
 | --- | --- |
-| `completed` | The stream ended with `[DONE]` and finish reason `length`, with exactly `output_tokens` tokens and a usage that matches the prompt and the output. |
+| `completed` | The stream ended with `[DONE]` and finish reason `length`, with exact `output_tokens` and matching prompt and output usage. |
 | `http_error` | The router returned a status other than 200. |
-| `timeout` | The request passed `--timeout`. |
+| `timeout` | The request exceeded `--timeout`. |
 | `transport_error` | The connection failed. |
-| `invalid_stream` | The stream broke one of the rules of a completed request. `error` identifies the rule. |
-| `client_schedule_miss` | The request was not sent: it was due more than `--max-lag` late, or `--max-inflight` requests were in flight. |
+| `invalid_stream` | The stream violated a completion rule. `error` identifies the rule. |
+| `client_schedule_miss` | The client skipped the request because it lagged past `--max-lag` or `--max-inflight` requests were active. |
 
 ### `summary.json`
 
@@ -249,8 +259,8 @@ A `client_schedule_miss` record has only `sequence`, `client_rid`, `scheduled_mo
 | `within_candidate_limits` | integer | Completed requests with `ttft_s` at most `--ttft` and `tpot_s` at most `--tpot`. A one-token request needs only the TTFT limit. |
 | `attainment` | float | `within_candidate_limits` divided by `offered`. |
 | `required_attainment` | float | Value of `--attainment`. |
-| `client_schedule_valid` | boolean | Whether every offered request was sent within `--max-lag`. |
-| `candidate_pass` | boolean | Whether the schedule is valid and `attainment` is at least `required_attainment`. |
+| `client_schedule_valid` | boolean | True when every offered request was sent within `--max-lag`. |
+| `candidate_pass` | boolean | True when the schedule is valid and `attainment` is at least `required_attainment`. |
 | `offered_rate_rps` | float | Value of `--rate`. |
 | `offer_window_s` | float | `offered` divided by the rate. |
 | `measurement_window_including_drain_s` | float | Seconds from the first offer to the end of the drain. |

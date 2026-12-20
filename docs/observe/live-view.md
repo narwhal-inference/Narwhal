@@ -1,5 +1,5 @@
 ---
-description: Each part of the terminal view that narwhal fleet watch and narwhal dev watch draw, and where its figures come from.
+description: Interpret every section of the live terminal view drawn by narwhal fleet watch and narwhal dev watch.
 type: guide
 ---
 
@@ -11,8 +11,8 @@ For the options, see [`narwhal dev`](../reference/cli/dev.md) and [`narwhal flee
 
 ## Prerequisites
 
-- A running fleet. `narwhal dev watch` needs a launched local fleet, as in [Running a local fleet](../deploy/local.md).
-- For `narwhal fleet watch`, SSH access from the workstation to the router hosts, or a router URL reachable from the workstation, and the control token: the secrets file of the fleet file, or `NARWHAL_ROUTER_TOKEN`. `narwhal dev watch` reads the token of the local fleet itself.
+- A running fleet. `narwhal dev watch` requires a launched local fleet, as in [Running a local fleet](../deploy/local.md).
+- For `narwhal fleet watch`, SSH access to the router hosts (or a directly reachable router URL) and the control token from the fleet's secrets file or `NARWHAL_ROUTER_TOKEN`. `narwhal dev watch` reads the local fleet's token automatically.
 
 ## Open the view
 
@@ -30,9 +30,9 @@ The command reads the fleet in `runs/dev`. Pass `--run` for another run director
 narwhal fleet watch
 ```
 
-The command reads the routers in the fleet file, over SSH. After a takeover it reads the router that holds the lease. To read a router that is directly reachable from the workstation, such as the local end of a tunnel, pass `--router` with its base URL, once for each router of a pair. `--router` stops the command from reading `narwhal-fleet.yaml` by default, so pass `--fleet` with it to read the control token from the secrets file, or set `NARWHAL_ROUTER_TOKEN`.
+It connects to the routers in the fleet file over SSH and follows the new lease holder after a takeover. To query a router reachable directly (such as through a tunnel), pass `--router` with its base URL, repeated for each router in a pair. Because `--router` skips reading `narwhal-fleet.yaml` by default, add `--fleet` to read the control token from the secrets file, or export `NARWHAL_ROUTER_TOKEN`.
 
-`narwhal fleet watch` does not support `--target kubernetes`, because the workstation has no network access to the routers of a cluster. Watch a Kubernetes fleet in Grafana, as in [Reading the dashboard](dashboard.md).
+`narwhal fleet watch` doesn't support `--target kubernetes`, because your workstation can't reach cluster routers directly. Watch Kubernetes fleets in Grafana instead (see [Reading the dashboard](dashboard.md)).
 
 ### Configure the refresh interval
 
@@ -45,35 +45,35 @@ When standard output is not a terminal, the commands print plain-text snapshots 
 A role change shows in three places of the view. To see one on a local fleet, run `narwhal dev demo`, which draws the same view and changes its load halfway through.
 
 1. Find an engine in the engine table and note its `role`.
-2. Watch the row. In the frame in which the controller moves the engine, `role` shows the new role, highlighted.
-3. In the frames that follow, read the `role, last <seconds> s` column of the same row. A vertical mark separates the color of the old role from the color of the new one.
-4. Read the `role switches` line. The counter increments, and the most recent entry identifies the engine and its new role.
+2. Watch that row. When the controller moves the engine, `role` highlights the new role.
+3. In subsequent frames, watch the `role, last <seconds> s` column. A vertical mark separates the old role color from the new one.
+4. Check the `role switches` line: the counter increments and the latest entry names the engine and its new role.
 
-The `controller` line shows the decision behind the change while it is the last decision, as `moved to` and the new split.
+The `controller` line displays the reason behind the change as `moved to` and the new split until the next controller decision.
 
-The sections below describe each part of the view for lookup.
+The remaining sections serve as a lookup for each part of the view.
 
 ## Read the heading
 
-The first line shows the served model, the URL of the router that responded and the run directory or the fleet file. The second line shows the number of prefill and decode engines. `narwhal dev watch` adds the slots of each engine. After the second reading, the line ends with `figures cover the last <seconds> s`: latency and throughput are calculated from the difference between the latest and oldest samples within the displayed window, up to 30 seconds.
+The first line shows the served model, responding router URL, and run directory or fleet file. The second line shows the prefill and decode engine counts (`narwhal dev watch` adds each engine's slots). After the second reading, it ends with `figures cover the last <seconds> s`: latency and throughput come from deltas between the newest and oldest samples in the displayed window, up to 30 seconds.
 
 ## Read the engine table
 
-The table has one row for each engine:
+One row per engine:
 
 | Column | Shows |
 | --- | --- |
-| `engine` | The engine ID. |
-| `role` | `prefill` or `decode`. The view highlights the role in the frame in which it changed. |
-| `requests` | The router's requests on the engine, as a bar and a count. |
-| `state` | `live`, `draining`, `ejected` or `quarantined`. |
-| `role, last <seconds> s` | The role of the engine in each earlier frame, newest on the right, in the color of the role. A vertical mark shows the frame in which the role changed. |
+| `engine` | Engine ID. |
+| `role` | `prefill` or `decode`, highlighted during the frame it changed. |
+| `requests` | Router's requests on the engine, as a bar and count. |
+| `state` | `live`, `draining`, `ejected`, or `quarantined`. |
+| `role, last <seconds> s` | Engine's role in earlier frames (newest on the right), colored by role. A vertical mark shows where the role changed. |
 
 For `ejected` and `quarantined`, see [Engine health](../concepts/engine-health.md). For `draining`, see [Draining and readmitting engines](../operate/drain.md).
 
 ## Read the latency and throughput figures
 
-The second table shows the time to first token and the time per output token at the median and the 95th percentile, and the served requests and the output tokens per second. The view computes each figure from the change of the router's histograms and counters over the window in the heading. The `trend` column draws the value of each earlier frame, scaled between the lowest and the highest value shown.
+The second table shows median and p95 TTFT and TPOT, plus served requests and output tokens per second. Each figure comes from deltas in router histograms and counters over the heading window. The `trend` column plots earlier frames scaled between the lowest and highest displayed values.
 
 The view displays `-` when no request completed during the measurement window.
 
@@ -83,16 +83,16 @@ The line below the figures shows three counts since the router started:
 
 - **`served`**: Completed requests.
 - **`failed`**: Failed requests.
-- **`refused, rejected or expired`**: Requests that the router refused at admission, rejected or let expire. For each outcome, see [Admission and retries](../concepts/admission.md).
+- **`refused, rejected or expired`**: Requests refused at admission, rejected, or expired. For each outcome, see [Admission and retries](../concepts/admission.md).
 
 ## Read the role switches
 
-The `role switches` line shows the number of role switches that the router reports and the last five, newest first, each as the engine and its new role with the time since the view saw it.
+The `role switches` line shows the total switches reported by the router and the five most recent, newest first. Each entry lists the engine, its new role, and the elapsed time since the view observed it.
 
-The `controller` line shows the last decision of the role controller. `moved to 3P:1D` means that the controller applied a split of three prefill and one decode engines. Any other line starts with the result and shows the split the fleet stays at and, when it differs, the split the controller evaluated. The reason for the decision follows the split when the controller reports one. For the decisions, see [Role control](../concepts/role-control.md).
+The `controller` line shows the role controller's last decision. `moved to 3P:1D` means it applied a split of three prefill and one decode engines. Other lines start with the outcome, followed by the current split and (when different) the evaluated split, plus the decision reason if reported. For decisions, see [Role control](../concepts/role-control.md).
 
-During `narwhal dev demo`, a `load` line shows the phase of the demo.
+During `narwhal dev demo`, a `load` line shows the demo's phase.
 
 ## Recognize a lost or restarted router
 
-When a read fails, the view shows `router unreachable:` and the error, and it tries again at the next interval. When the router changed or its counters fell, the view clears its window, the role history and the trends, and starts again from the new router's readings.
+When a read fails, the view prints `router unreachable:` with the error and retries on the next interval. If the router changes or its counters reset, the view clears its window, role history, and trends and starts fresh from the new readings.

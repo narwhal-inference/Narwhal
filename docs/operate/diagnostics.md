@@ -1,5 +1,5 @@
 ---
-description: Collect a redacted diagnostic bundle with narwhal diagnostics collect, copy the evidence of a Kubernetes fleet, and reach a host with deploy shell and deploy tunnel.
+description: Collect a redacted diagnostic bundle with narwhal diagnostics collect, export Kubernetes evidence, and access SSH hosts with deploy shell and deploy tunnel.
 type: guide
 ---
 
@@ -10,7 +10,7 @@ Two tasks use these commands:
 - **Save evidence**: Collect a redacted diagnostic bundle containing router state and deployment artifacts with `narwhal diagnostics collect`. See [Collect a bundle](#collect-a-bundle). For a Kubernetes fleet, also [copy its evidence](#copy-the-evidence-of-a-kubernetes-fleet) from the cluster.
 - **Access an SSH deployment host**: `narwhal deploy shell` opens a shell, and `narwhal deploy tunnel` forwards a router port. See [Access an SSH deployment host](#access-an-ssh-deployment-host).
 
-For the options, see [`narwhal`](../reference/cli/narwhal.md) and [`narwhal deploy`](../reference/cli/deploy.md). For the files of a bundle and what redaction removes, see [Diagnostic bundle](../reference/files/diagnostic-bundle.md).
+For the options, see [`narwhal`](../reference/cli/narwhal.md) and [`narwhal deploy`](../reference/cli/deploy.md). For bundle contents and redaction rules, see [Diagnostic bundle](../reference/files/diagnostic-bundle.md).
 
 ## Prerequisites
 
@@ -23,28 +23,28 @@ To collect a bundle:
 
 ### Run the collection
 
-This command saves the snapshots of the router at `http://127.0.0.1:18000`, the fleet file and the run record of an SSH fleet in the new directory `bundle`:
+This command saves snapshots from the router at `http://127.0.0.1:18000`, the fleet file, and an SSH fleet's run record into a new `bundle` directory:
 
 ```bash
 narwhal diagnostics collect --router http://127.0.0.1:18000 --out bundle \
   --fleet narwhal-fleet.yaml --artifact .narwhal/runs/<name>/run.json
 ```
 
-`collect` creates the `--out` directory and writes the redacted bundle to it. The parent directory must exist, but the output directory must not. `manifest.json` records the collection result for each source.
+`collect` creates `--out` and writes the redacted bundle inside it. The parent directory must exist, while `--out` must not. `manifest.json` records the result for each source.
 
-The bundle contains these sources:
+The bundle includes these sources:
 
 | Source | Option |
 | --- | --- |
-| The `/health`, `/ready`, `/narwhal/state`, `/narwhal/lifecycle` and `/metrics` responses of the router | `--router` |
-| The fleet file | `--fleet` |
-| The logs, stage records and engine files of one run: a `runs/dev/run-<id>` directory of a local fleet, or the run directory of an SSH or Kubernetes fleet | `--run` |
-| The instance, lifecycle and fleet files of a local fleet, and the files of its current run | `--instance`, in place of `--run` |
-| Any other regular file | `--artifact`, once for each file |
+| Router `/health`, `/ready`, `/narwhal/state`, `/narwhal/lifecycle`, and `/metrics` responses | `--router` |
+| Fleet file | `--fleet` |
+| Logs, stage records, and engine files from one run (`runs/dev/run-<id>` locally, or an SSH/Kubernetes run directory) | `--run` |
+| Local fleet instance, lifecycle, fleet, and current-run files | `--instance`, instead of `--run` |
+| Any other regular file | `--artifact`, repeated per file |
 
-From the run directory of an SSH or Kubernetes fleet, `--run` collects `run.json`, `deployment-status.json` and the `.json`, `.log`, `.stdout` and `.stderr` files under `stages/`. Name any other file of the run with `--artifact`.
+From an SSH or Kubernetes run directory, `--run` collects `run.json`, `deployment-status.json`, and `.json`, `.log`, `.stdout`, and `.stderr` files under `stages/`. Pass any other run file with `--artifact`.
 
-`collect` sends its requests as diagnostic requests, so a standby router returns its own document for `/narwhal/state` and `/narwhal/lifecycle`. To compare both routers of a pair, collect one bundle from each.
+`collect` sends diagnostic requests, so a standby returns its own `/narwhal/state` and `/narwhal/lifecycle` documents. To compare both routers in a pair, collect one bundle from each.
 
 ### Read the result
 
@@ -57,7 +57,7 @@ From the run directory of an SSH or Kubernetes fleet, `--run` collects `run.json
 
 A router that is not ready returns HTTP 503 for `/ready`, so its bundle is `partial`.
 
-The default timeout is 5 seconds per source and 30 seconds for the complete collection. Each source is limited to 8 MiB, and `collect` keeps the first 8 MiB of a larger source. `--source-timeout`, `--timeout` and `--max-source-bytes` change these limits.
+Default timeouts are 5 seconds per source and 30 seconds overall. Each source is capped at 8 MiB, keeping the first 8 MiB if larger. Override with `--source-timeout`, `--timeout`, and `--max-source-bytes`.
 
 ### Check the bundle before you share it
 
@@ -67,44 +67,44 @@ The default timeout is 5 seconds per source and 30 seconds for the complete coll
 
 !!! warning
 
-    `--include-request-content` keeps the request journal and the prompt and completion fields in the bundle. Use it only when the recipient may read the requests of the clients.
+    `--include-request-content` keeps the request journal and the prompt and completion fields in the bundle. Use it only when the recipient is authorized to read client request content.
 
-Redaction works on patterns, and it leaves host names, addresses and commands in the files. Read the bundle before it leaves the site.
+Redaction uses pattern matching and leaves host names, addresses, and commands intact. Review the bundle before sharing it externally.
 
 ## Copy the evidence of a Kubernetes fleet
 
-On Kubernetes, the run directory is on the state volume of the cluster. `narwhal deploy status` copies the run record and the finished attempts into the run directory on the workstation:
+On Kubernetes, the run directory lives on the cluster's state volume. `narwhal deploy status` copies the run record and finished attempts into your local run directory:
 
 ```bash
 narwhal deploy status --target kubernetes
 ```
 
-The fleet controller runs an export Job for each copy. An export replaces the run record and no other file. It stops when the run directory has a file of the same name with other content. `narwhal deploy run --target kubernetes` copies the evidence in the same way while it follows the fleet.
+The fleet controller runs an export Job for each copy. Exports replace only the run record and stop if a local file shares the same name with different content. `narwhal deploy run --target kubernetes` copies evidence the same way while following the fleet.
 
-For the layout of the directory, see [Run directory](../reference/files/run-directory.md).
+For the directory layout, see [Run directory](../reference/files/run-directory.md).
 
 ## Access an SSH deployment host
 
 ### Open a shell on a host
 
-`shell` opens an interactive shell on the host of a role of an SSH fleet. `--role` selects the role, such as `router` or `engine-1`:
+`shell` opens an interactive shell on an SSH fleet host by role. `--role` selects the role, such as `router` or `engine-1`:
 
 ```bash
 narwhal deploy shell --role router
 ```
 
-When the fleet's run directory has a run record, the shell opens in the host image, in the deployment directory of the run, with the environment of the role loaded. Otherwise it is a login shell on the host.
+If the run directory contains a run record, the shell opens inside the host image at the deployment directory with the role environment loaded. Otherwise it opens a login shell on the host.
 
 ### Forward a router port
 
-`tunnel` forwards ports on `127.0.0.1` of the workstation to the host of a role until it is interrupted. Each `--forward` accepts a workstation port and a host port. The role is `router` by default, and `--role standby-router` selects the other router of a pair.
+`tunnel` forwards local `127.0.0.1` ports to a role host until interrupted. Each `--forward` takes a local port and a remote port. `--role` defaults to `router`, and `--role standby-router` selects the other router in a pair.
 
-A router listens on the address of its URL. Take the address and the port from the router line of `narwhal fleet status`, and pass the address as `--remote-address`. `--remote-address` takes an IP address, not a host name:
+A router listens on the address in its URL. Copy the address and port from `narwhal fleet status`, passing the IP address (not a hostname) as `--remote-address`:
 
 ```bash
 narwhal deploy tunnel --forward 18000:<router port> --remote-address <router address>
 ```
 
-`tunnel` prints `Keep this terminal open; Ctrl-C closes its forwards. SSH errors appear here.` and keeps the forward open. The router is then reachable at `http://127.0.0.1:18000` on the workstation.
+`tunnel` prints `Keep this terminal open; Ctrl-C closes its forwards. SSH errors appear here.` and holds the forward open, exposing the router at `http://127.0.0.1:18000`.
 
-Every route of the router except the completion routes, `/v1/models`, `/health` and `/ready` needs the control token as a bearer token. For the routes, see [Authentication](../reference/http-api/control.md#authentication).
+Every router route except completion routes, `/v1/models`, `/health`, and `/ready` requires the control token as a bearer token. See [Authentication](../reference/http-api/control.md#authentication).

@@ -254,7 +254,7 @@ def _active(port: Mapping[str, Any]) -> bool:
 
 
 def choose_hca(observed: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
-    """First active HCA port with a verbs device, an addressed one when possible, and the reason."""
+    """First active verbs HCA port (preferring addressed) and selection reason."""
     ports = [port for port in observed.get("hcas", []) if _active(port)]
     if not ports:
         return None, "no ACTIVE HCA port with a verbs device"
@@ -368,11 +368,7 @@ def check_distinct_gpus(
     fix: str,
     env: Mapping[str, str] | None = None,
 ) -> None:
-    """Refuse two hosts that report one GPU, by its UUID, when engines on both would use it.
-
-    Without `engines`, every GPU of each machine counts as used. An engine's GPU_IDS in `env`
-    replaces the GPUs of its placement.
-    """
+    """Refuse two hosts reporting the same GPU UUID when engines on both would use it."""
     seen: dict[str, tuple[str, str]] = {}
     for index, machine in enumerate(machines):
         used = None

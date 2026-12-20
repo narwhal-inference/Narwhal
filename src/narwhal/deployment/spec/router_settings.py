@@ -430,12 +430,7 @@ def sections(spec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def env(spec: Mapping[str, Any]) -> dict[str, str]:
-    """Environment variables that carry the settings of a fleet spec, when any are set.
-
-    The fit limits travel apart from the router settings, and `serving.prefill_on_decode` also has
-    its own variable, because only these settings rerun `profile`. The media domains also have
-    their own variable, because they rerun `discover`.
-    """
+    """Environment variables carrying fleet spec settings, split by stage rerun scope."""
     found = sections(spec)
     limits = found.pop("profiles", None)
     variables = {}

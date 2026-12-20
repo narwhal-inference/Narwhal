@@ -172,11 +172,7 @@ async def profile_instance(
     kept: KeptPrefill | None = None,
     max_num_seqs: int | None = None,
 ) -> tuple[Profile, KeptPrefill]:
-    """Profile measured on one engine by its prefill, decode and warm prefill sweeps.
-
-    With kept samples, only the decode sweep and the prefill share run again. The prefill
-    samples are returned for a later decode re-measurement.
-    """
+    """Profile measured on one engine by prefill, decode, and warm prefill sweeps."""
     seconds: dict[str, float] = {}
     if evidence is not None:
         evidence["seconds"] = seconds

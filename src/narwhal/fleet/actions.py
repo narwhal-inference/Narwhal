@@ -370,7 +370,7 @@ async def _wait_drained(
 
 
 def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
-    """Engines of the whole-wave restart that the router holds, or none."""
+    """Engines included in the whole-wave restart, or None."""
     wave = lifecycle.get("wave") or {}
     if not wave.get("active"):
         return []
@@ -587,7 +587,7 @@ async def _finish(
     changes: list[dict[str, Any]],
     timeout_s: float,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Action document with the state of each engine after the changes, and the view read for it."""
+    """Action result with post-change engine states and the view used."""
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     after = await _try_view(client, read)
     for change in changes:

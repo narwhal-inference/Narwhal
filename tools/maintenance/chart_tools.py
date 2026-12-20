@@ -1,4 +1,4 @@
-"""Pinned helm, kubeconform, cluster and release tool binaries for the chart and release checks."""
+"""Pinned helm, kubeconform, cluster, and release binaries for chart checks."""
 
 from __future__ import annotations
 

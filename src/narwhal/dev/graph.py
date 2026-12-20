@@ -1,4 +1,4 @@
-"""Stage graphs of the local target, for launched engines and for engines that start directly."""
+"""Local-target stage graphs for launched and direct-start engines."""
 
 from __future__ import annotations
 

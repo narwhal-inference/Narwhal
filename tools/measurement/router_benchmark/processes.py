@@ -1,4 +1,4 @@
-"""Child processes of the router benchmark, with their environments, ready lines and shutdown."""
+"""Benchmark child processes: env setup, readiness checks, and shutdown."""
 
 from __future__ import annotations
 

@@ -116,12 +116,12 @@ _SSH_ENGINE = object_field(
 
 
 SSH = object_field(
-    "SSH hosts only: the hosts, how the workstation connects to them, the router pair and "
-    "the monitoring stack. The fleet controller ignores it. Relative paths resolve against the "
+    "SSH targets only: host inventory, workstation connection settings, router pair, and "
+    "monitoring stack. Ignored by the fleet controller. Relative paths resolve against the "
     "working directory of narwhal deploy",
     {
         "knownHosts": _path(
-            "The known-hosts file that contains the verified key of every host and of the jump "
+            "Known-hosts file containing verified host keys for every host and the jump "
             "host. "
             "narwhal deploy checks each key against it and never writes to it"
         ),
@@ -152,8 +152,8 @@ SSH = object_field(
                         pattern=DESTINATION,
                     ),
                     "engines": boolean_field(
-                        "Whether discover places engines on the host. false for a host without "
-                        "GPUs that runs only a router, HAProxy or the witness",
+                        "True when discover may place engines on this host. Set false for "
+                        "GPU-free hosts running only a router, HAProxy, or the witness",
                         default=True,
                     ),
                 },
@@ -181,8 +181,7 @@ SSH = object_field(
             more={"tls": _BALANCER_TLS},
         ),
         "lease": object_field(
-            "How the router pair elects its primary: through narwhal-witness, which grants the "
-            "lease",
+            "Lease election settings for a router pair using narwhal-witness",
             {
                 "witnessHost": string_field(
                     "The host, from spec.ssh.hosts, that runs the witness on port 8470. It "
@@ -194,7 +193,7 @@ SSH = object_field(
             },
         ),
         "modelDir": _path(
-            "The checkpoint directory on each engine host, which the engine mounts read-only. "
+            "Checkpoint directory mounted read-only on each engine host. "
             "Required unless every engine sets its own in spec.ssh.engines. Model downloads "
             "require a subdirectory, such as /data/model"
         ),
@@ -244,10 +243,8 @@ SSH = object_field(
                     65535,
                 ),
                 "targetsUrl": string_field(
-                    "Origin written to NARWHAL_TARGETS_URL in the router role files, used only "
-                    "when you run the monitoring stack outside narwhal deploy. During deployment, "
-                    "Prometheus reads engine targets from the load balancer in a router pair, or "
-                    "from the router in a single-router fleet",
+                    "Origin written to NARWHAL_TARGETS_URL for standalone monitoring stacks. "
+                    "Ignored during deployment, when Prometheus uses the load balancer or router",
                     256,
                     pattern=PRINTABLE,
                 ),
@@ -277,12 +274,12 @@ LOCAL = object_field(
             pattern=PATH,
         ),
         "templateSha256": string_field(
-            "The template file's SHA-256, which init writes; plan and run refuse a template "
-            "that differs",
+            "SHA-256 of the template file, written by init. plan and run refuse a mismatched "
+            "template",
             64,
             pattern=SHA256,
         ),
-        "engineCount": integer_field("Engines; the template's own count by default", 2, 8),
+        "engineCount": integer_field("Engine count. Defaults to the template's value", 2, 8),
         "portBase": integer_field(
             "The router's port. Engine HTTP ports start at +1. When the template launches "
             "engines, attestation starts at +101, KV side-channel at +201, and NCCL at +301 "
@@ -311,9 +308,9 @@ LOCAL = object_field(
             "and config.json. Default: the Hugging Face cache's copy, or one run downloads"
         ),
         "gpus": array_field(
-            "For a template that launches its engines, physical GPU UUIDs. One entry is the GPU "
-            "every engine shares; with several, engine n runs on the nth. Default: the only GPU "
-            "nvidia-smi lists",
+            "Physical GPU UUIDs for a template that launches engines. One entry shares that GPU "
+            "across all engines. Multiple entries assign engine n to the nth GPU. Defaults to "
+            "the single GPU listed by nvidia-smi",
             string_field("A GPU UUID", 128, pattern=r"^GPU-[0-9A-Za-z-]+$"),
             8,
             min_items=1,
@@ -351,7 +348,9 @@ LOCAL_SPEC = object_field(
         },
         "controller": router_settings.schema("controller", "The router's role controller"),
         "serving": router_settings.schema("serving", "The router's admission and queue"),
-        "recovery": router_settings.schema("recovery", "How the router ejects and readmits"),
+        "recovery": router_settings.schema(
+            "recovery", "Rules for ejecting and readmitting engines"
+        ),
         "profiling": PROFILING,
         "profiles": router_settings.schema("profiles", "The fit errors that profiling accepts"),
     },

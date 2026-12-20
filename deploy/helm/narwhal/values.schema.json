@@ -6,13 +6,13 @@
   "properties": {
     "images": {
       "type": "object",
-      "description": "Images by registry digest, <repository>@sha256:<hex>",
+      "description": "Images by registry digest, `<repository>@sha256:<hex>`",
       "additionalProperties": false,
       "properties": {
         "narwhal": {
           "type": "string",
           "pattern": "^[^\\s@]+@sha256:[0-9a-f]{64}$",
-          "description": "Narwhal image by registry digest, which the controller runs"
+          "description": "Narwhal image by registry digest run by the controller"
         },
         "host": {
           "type": "string",
@@ -162,7 +162,7 @@
         "count": {
           "type": "integer",
           "minimum": 2,
-          "description": "Engines in the fleet; a disaggregated fleet needs a prefill and a decode engine"
+          "description": "Engines in the fleet. A disaggregated fleet needs a prefill and a decode engine"
         },
         "image": {
           "type": "string",
@@ -241,7 +241,7 @@
             "requests",
             "limits"
           ],
-          "description": "Each engine's CPU and memory; the command's thread count follows the CPU limit"
+          "description": "Each engine's CPU and memory. The command's thread count follows the CPU limit"
         },
         "modelVolume": {
           "type": "object",
@@ -328,12 +328,12 @@
         "storageClassName": {
           "type": "string",
           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
-          "description": "StorageClass of the state volume; without one, the cluster's default StorageClass"
+          "description": "StorageClass of the state volume. Defaults to the cluster's default StorageClass"
         },
         "size": {
           "type": "string",
           "pattern": "^[0-9]+(\\.[0-9]+)?(k|[MGTPE]|[KMGTPE]i)?$",
-          "description": "Requested size of the state volume, such as 10Gi"
+          "description": "Requested size of the state volume"
         },
         "claimName": {
           "type": "string",
@@ -411,7 +411,7 @@
             },
             "storage": {
               "type": "object",
-              "description": "A claim for the Prometheus data; without it, data lives as long as the pod",
+              "description": "Claim for Prometheus data. Without it, data lasts as long as the pod",
               "additionalProperties": false,
               "properties": {
                 "storageClassName": {
@@ -422,7 +422,7 @@
                 "size": {
                   "type": "string",
                   "pattern": "^[0-9]+(\\.[0-9]+)?(k|[MGTPE]|[KMGTPE]i)?$",
-                  "description": "Requested size of the data claim, such as 20Gi"
+                  "description": "Requested size of the data claim"
                 }
               },
               "required": [
@@ -525,7 +525,7 @@
                   "pattern": "^[-._a-zA-Z0-9]+$"
                 }
               },
-              "description": "The Secret with the Grafana admin login; without one, the controller generates the Secret grafana-admin",
+              "description": "Secret with the Grafana admin login. Defaults to the generated Secret grafana-admin",
               "if": {
                 "minProperties": 1
               },
@@ -539,7 +539,7 @@
             },
             "storage": {
               "type": "object",
-              "description": "A claim for the Grafana data; without it, data lives as long as the pod",
+              "description": "Claim for Grafana data. Without it, data lasts as long as the pod",
               "additionalProperties": false,
               "properties": {
                 "storageClassName": {
@@ -550,7 +550,7 @@
                 "size": {
                   "type": "string",
                   "pattern": "^[0-9]+(\\.[0-9]+)?(k|[MGTPE]|[KMGTPE]i)?$",
-                  "description": "Requested size of the data claim, such as 20Gi"
+                  "description": "Requested size of the data claim"
                 }
               },
               "required": [
@@ -612,12 +612,12 @@
         "fleet": {
           "type": "string",
           "pattern": "^(|[a-z0-9][a-z0-9_.-]{0,62})$",
-          "description": "The fleet label of every series Prometheus scrapes; empty for the release name"
+          "description": "Value of the fleet label on every scraped series. Defaults to the release name"
         },
         "alertmanagerUrl": {
           "type": "string",
           "pattern": "^(|https?://[^\\s/@?#]+:[0-9]+(/[^\\s?#]*)?)$",
-          "description": "Alertmanager that Prometheus sends alerts to; without one, alerts show only on the Prometheus alerts page"
+          "description": "Alertmanager that Prometheus sends alerts to. Without one, alerts show only on the Prometheus alerts page"
         },
         "controlTokenSecret": {
           "type": "object",
@@ -638,7 +638,7 @@
               "pattern": "^[-._a-zA-Z0-9]+$"
             }
           },
-          "description": "The Secret with the fleet's control token, which Prometheus sends to the routers: `spec.controlTokenSecret` of the NarwhalFleet, or the Secret `narwhal-router-token` that the controller generates, with the token under `token`"
+          "description": "Secret holding the fleet's control token sent by Prometheus to the routers (`spec.controlTokenSecret`, or the controller-generated `narwhal-router-token` Secret with key `token`)"
         },
         "serviceMonitors": {
           "type": "object",
@@ -829,7 +829,7 @@
     "modelHostPathPrefixes": {
       "type": "array",
       "maxItems": 16,
-      "description": "Host directories a fleet's hostPath model volume may be or lie in; empty turns hostPath off",
+      "description": "Host directories a fleet's hostPath model volume may be or lie in. Empty turns hostPath off",
       "items": {
         "type": "string",
         "maxLength": 4096,
@@ -839,7 +839,7 @@
     "modelNfsServers": {
       "type": "array",
       "maxItems": 16,
-      "description": "The NFS servers a fleet's nfs model volume may name; empty turns nfs off",
+      "description": "NFS servers a fleet's nfs model volume may name. Empty turns nfs off",
       "items": {
         "type": "string",
         "maxLength": 253,
@@ -849,7 +849,7 @@
     "modelNfsPathPrefixes": {
       "type": "array",
       "maxItems": 16,
-      "description": "Exported directories a fleet's nfs model volume may be or lie in; empty turns nfs off. None may be, contain or lie in the state volume's storage",
+      "description": "Exported directories a fleet's nfs model volume may be or lie in. Empty turns nfs off. None may be, contain, or lie in the state volume's storage",
       "items": {
         "type": "string",
         "maxLength": 4096,
@@ -859,7 +859,7 @@
     "modelCsiDrivers": {
       "type": "array",
       "maxItems": 16,
-      "description": "The CSI drivers a fleet's csi model volume may use; empty turns csi off",
+      "description": "CSI drivers a fleet's csi model volume may use. Empty turns csi off",
       "items": {
         "type": "string",
         "maxLength": 63,
@@ -869,7 +869,7 @@
     "runtimeClassNames": {
       "type": "array",
       "maxItems": 16,
-      "description": "The RuntimeClasses a pod in the namespace may name; empty allows only the default runtime",
+      "description": "RuntimeClasses a pod in the namespace may name. Empty allows only the default runtime",
       "items": {
         "type": "string",
         "maxLength": 253,
@@ -909,7 +909,7 @@
             "httpRoute",
             "inferencePool"
           ],
-          "description": "httpRoute sends the HTTPRoute's requests to the Service haproxy; inferencePool registers the routers as an InferencePool whose endpoint picker sends each request to the Lease holder"
+          "description": "httpRoute sends HTTPRoute requests to the Service haproxy. inferencePool registers the routers as an InferencePool whose endpoint picker sends requests to the Lease holder"
         },
         "parentRefs": {
           "type": "array",
@@ -963,7 +963,7 @@
         },
         "peers": {
           "type": "array",
-          "description": "NetworkPolicy peers that select the Gateway's pods; with inferencePool they alone reach the endpoint picker, and they reach the routers",
+          "description": "NetworkPolicy peers that select the Gateway's pods. With inferencePool, they alone reach the endpoint picker and they reach the routers",
           "items": {
             "type": "object",
             "minProperties": 1
@@ -982,7 +982,7 @@
             "leaseSafetyMargin": {
               "type": "number",
               "minimum": 0,
-              "description": "Seconds before a seen Lease would expire that the picker stops picking its holder, besides half a second for the renewal to reach it; no smaller than the routers' --lease-safety-margin"
+              "description": "Seconds before a seen Lease would expire that the picker stops picking its holder, besides half a second for the renewal to reach it. Must be at least the routers' --lease-safety-margin"
             },
             "holdSeconds": {
               "type": "number",

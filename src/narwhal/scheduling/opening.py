@@ -19,14 +19,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("narwhal.scheduler")
 
-# Request shape for pricing the opening split. The router uses REFERENCE_INPUT_TOKENS only when a
+# Request shape for sizing the opening split. The router uses REFERENCE_INPUT_TOKENS only when a
 # profile lacks a measured prefill range.
 REFERENCE_INPUT_TOKENS = 1024
 REFERENCE_OUTPUT_TOKENS = 256
 
 
 def reference_prompts(profiles: Sequence[Profile]) -> tuple[int, ...] | None:
-    """Prompt lengths for pricing the opening split, or None for disjoint measured ranges."""
+    """Prompt lengths for sizing the opening split, or None for disjoint measured ranges."""
     shortest = [p.prefill_min_tokens for p in profiles]
     longest = [p.prefill_max_tokens for p in profiles]
     if None in shortest or None in longest:
@@ -121,7 +121,7 @@ def _donor(scheduler: GlobalScheduler) -> Instance | None:
 
 
 def open_split(scheduler: GlobalScheduler, prefill: int) -> int:
-    """Move live decode engines to prefill until that many engines prefill, and return the count."""
+    """Switch live decode engines to prefill up to the target count; return count."""
     for _ in scheduler.monitor.instances:
         donor = _donor(scheduler)
         if len(scheduler.monitor.pool(Role.PREFILL)) >= prefill or donor is None:

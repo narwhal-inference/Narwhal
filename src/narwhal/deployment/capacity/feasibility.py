@@ -255,7 +255,7 @@ def _layer_map(
     head_dim: int,
     kv_width: int,
 ) -> _LayerMap | None:
-    """KV bytes by layer kind, or None when the config names a layout the estimate does not read."""
+    """KV bytes per layer kind, or None for unsupported layouts."""
     if isinstance(ratios := text.get("compress_ratios"), list):
         return _compressed(text, ratios, layers, head_dim, width, kv_width)
     kinds = _layer_kinds(text, layers)
@@ -419,7 +419,7 @@ class Measured:
 
 @dataclass(frozen=True)
 class Settings:
-    """Deployment inputs priced by the estimate."""
+    """Deployment inputs used by the estimate."""
 
     ttft_s: float | None
     overhead_s: float
@@ -472,7 +472,7 @@ class Settings:
         return TRANSFER[self.transport]
 
     def kv_path(self) -> str:
-        """How the KV of a prompt reaches the decode engine, as a phrase."""
+        """Short phrase describing how prompt KV reaches the decode engine."""
         if self.transport == "ucx_tcp" and self.path == ONE_HOST:
             if self.measured is not None:
                 return (
@@ -589,7 +589,7 @@ def longest_fit(shape: ModelShape, settings: Settings) -> int | None:
 def estimate(
     shape: ModelShape, settings: Settings, name: Callable[[str], str] = lambda n: n
 ) -> Estimate:
-    """Estimate the first-token budget of the longest calibration length against the TTFT target."""
+    """Estimate first-token budget for the longest calibration length vs. TTFT."""
     found = terms(shape, settings, max(settings.lengths))
     ttft, lengths = name("NARWHAL_TTFT_S"), name("NARWHAL_CALIBRATION_INPUT_TOKENS")
     target = settings.ttft_s

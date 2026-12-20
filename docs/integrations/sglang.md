@@ -11,6 +11,8 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy an SGLang fleet
 
+Prerequisites: Complete [Get started](../get-started/index.md), then prepare [SSH hosts](../deploy/ssh-hosts.md) (`cosign` v3 required), a [Kubernetes cluster](../deploy/helm-chart.md), or a local `sglang` environment with `mooncake-transfer-engine`.
+
 ### On SSH hosts
 
 Pass `--backend sglang` to `narwhal deploy init`:
@@ -61,7 +63,7 @@ See [Local target and dev templates](../reference/configuration/local.md#install
 
 - **Engine API key**: SGLang needs an admin key to switch roles over HTTP. Narwhal supplies the fleet's engine key as both `--api-key` and `--admin-api-key`. On SSH hosts, keep `engineKey` populated in the secrets file. On Kubernetes, let the controller generate `narwhal-engine-key` or provide `spec.engines.apiKeySecret`.
 - **NCCL port**: The launcher passes each engine its own `--nccl-port` for NCCL setup. On SSH hosts and Kubernetes, engine `n` uses `5700 + n` unless `spec.engines.ports.nccl` overrides it. On a local workstation, it uses the port 100 above its KV side-channel port. Without this flag, SGLang picks a free port at startup, so two engines launching together on one host can collide. A `--nccl-port` in the engine arguments overrides the planned port and must differ from the engine's other ports.
-- **Decode CUDA graph reserve**: `NARWHAL_DECODE_CUDA_GRAPH_MEMORY_GB` is required and must be greater than 0. It sets how many gigabytes an engine reserves for CUDA graphs when entering the decode role.
+- **Decode CUDA graph reserve**: `NARWHAL_DECODE_CUDA_GRAPH_MEMORY_GB` is required and must be greater than 0. It sets the gigabytes reserved for CUDA graphs when entering the decode role.
 - **Idle-only role changes**: The role controller changes an SGLang engine's role only when zero requests are active on it.
 - **Stale handoff paths**: Each time an SGLang engine enters prefill, it opens a fresh transfer endpoint. The router tracks prefill generations and uses its `transfer_refresh` pass to cycle idle decode engines whose cached peer endpoint is stale. See [Stale handoff paths](../concepts/kv-handoff.md#stale-handoff-paths).
 - **Sequence cap**: SGLang can enforce a lower `max_running_requests` limit than `NARWHAL_MAX_SEQUENCES` (which accepts 1 to 256). The `attest-capture` stage records the live limit so the router and profiler honor it. See [Sequence limit](../concepts/attestation.md#sequence-limit).
@@ -70,7 +72,7 @@ See [Local target and dev templates](../reference/configuration/local.md#install
 
 SGLang uses the concurrent `mooncake` connector: the router places prefill and decode first, launches prefill in the background, and sends decode immediately with the prefill bootstrap address and a generated room number.
 
-- **Single-host NVLink pooling**: On a single-host SSH fleet over `ucx_tcp` with `cuda` GPU transport, no `shared_device`, and detected NVLink peers between engines, the launcher automatically enables intra-node NVLink transfer (`MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, `MC_INTRANODE_NVLINK=1`) unless `runtime.environment` overrides any of them.
+- **Single-host NVLink pooling**: On single-host SSH fleets using `ucx_tcp`, `cuda` GPU transport, no `shared_device`, and detected NVLink peers, Narwhal enables intra-node NVLink transfer automatically. It sets `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1` unless `runtime.environment` overrides them.
 - **8-bit KV cache**: Set `NARWHAL_KV_CACHE_DTYPE` to `auto` or `fp8_e4m3`.
 - **Transfer measurement**: SGLang measures handoff payload sizes via `transfer-measure` instead of `cache-capture`. Each engine needs at least one peer with matching static launch settings. See [Qualifying the transfer fabric](../deploy/fabric.md).
 - **Profiling and calibration defaults**: First-token calibration subtracts a context shortfall of 6 tokens, and `narwhal-profile` defaults to 1 decode repeat unless `spec.profiling.decodeRepeats` overrides it.
@@ -89,7 +91,7 @@ The launcher sets `--attention-backend triton`. SGLang uses Triton for prefill o
 | 0.5.23 and later, before 1.0.0 | 1 | Triton | `flashinfer` |
 | Before 0.5.23 | 1 | Triton | Triton |
 
-Discovery reads the GPU name from `nvidia-smi`. Here, Blackwell GPUs mean compute capability 10 models where SGLang defaults to `trtllm_mha`: B100, B200, GB200, B300, and GB300. Other Blackwell cards, such as the RTX PRO 6000, use page size 1. Discovery treats a pre-release or development build as the preceding release.
+Discovery reads the GPU name from `nvidia-smi`. Blackwell GPUs here mean compute capability 10 models where SGLang defaults to `trtllm_mha` (B100, B200, GB200, B300, and GB300). Other Blackwell cards, such as the RTX PRO 6000, use page size 1. Pre-release and development builds are treated as the preceding release.
 
 To override these defaults, set `NARWHAL_BLOCK_SIZE` for the page size or `NARWHAL_ENGINE_ARGS` for either backend flag. For a hybrid model with prefix caching enabled whose Mamba cache supports only `no_buffer`, set `NARWHAL_BLOCK_SIZE` to `1`. Discovery then selects `--prefill-attention-backend flashinfer`, because `trtllm_mha` requires a page size of 16, 32, 64, or 128.
 
@@ -113,6 +115,7 @@ SGLang tool parsers such as `qwen3_coder`, `pythonic`, and `deepseekv3` buffer t
 - If the engine stalls while draining, or if `recovery.liveness_every` or `engine.decode_read_timeout_s` is `0`, the router waits until `serving.request_timeout_s`.
 
 ### Request limits
+
 - **Model format**: SGLang requires a checkpoint directory and rejects single-file models.
 - **Media types**: No media types are tested on SGLang. Chat messages containing image, audio, video, or embedding parts return HTTP 400.
 - **Reserved and refused fields**: The router reserves `rid`, `bootstrap_host`, `bootstrap_port`, and `bootstrap_room`, and refuses `return_token_ids`, `return_prompt_token_ids`, and `return_meta_info` on `/v1/chat/completions`.

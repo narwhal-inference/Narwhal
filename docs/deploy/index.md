@@ -1,26 +1,26 @@
 ---
-description: The starting material, the narwhal deploy target and the procedure for each way to bring up a fleet.
+description: Choose a deployment target and bring up a fleet on SSH hosts, Kubernetes, a local machine, or existing engines.
 type: guide
 ---
 
 # Deploy
 
-Choose a procedure by what you start from. `narwhal deploy` brings up the engines and the routers on one of three targets, which `--target` selects. Over engines that already run, you start the router manually. For the complete option reference, see [`narwhal deploy`](../reference/cli/deploy.md).
+Pick a deployment method based on your infrastructure. `narwhal deploy` brings up engines and routers on one of three targets selected with `--target`. For engines you already run, start the router manually. See [`narwhal deploy`](../reference/cli/deploy.md) for the full option reference.
 
 ## Targets
 
-| You start from | `--target` | The fleet runs | Procedure |
+| Starting point | `--target` | Where the fleet runs | Guide |
 | --- | --- | --- | --- |
-| GPU hosts that the workstation reaches over SSH | `ssh` (default) | On those hosts | [SSH host preparation](ssh-hosts.md), then [Deploying to SSH hosts](ssh.md) |
-| A Kubernetes cluster with GPU nodes | `kubernetes` | In the cluster, under the controller that the Helm chart installs | [Helm chart installation](helm-chart.md), then [Deploying to Kubernetes](kubernetes.md) |
-| One Linux, WSL2 or Apple silicon macOS machine | `local` | As processes on the workstation, from a dev template | [Running a local fleet](local.md) |
-| Engines that your own automation already runs | None | On those engines, behind a router that you start manually with `narwhal-serve` | [Running a router with existing engines](manual.md) |
+| GPU hosts reachable over SSH from your workstation | `ssh` (default) | On those hosts | [SSH host preparation](ssh-hosts.md), then [Deploying to SSH hosts](ssh.md) |
+| A Kubernetes cluster with GPU nodes | `kubernetes` | Inside the cluster, managed by the controller installed by the Helm chart | [Helm chart installation](helm-chart.md), then [Deploying to Kubernetes](kubernetes.md) |
+| One Linux, WSL2, or Apple silicon macOS machine | `local` | As local processes from a dev template | [Running a local fleet](local.md) |
+| Engines managed by your own automation | None | On those engines behind a manually started `narwhal-serve` router | [Running a router with existing engines](manual.md) |
 
-Each `narwhal deploy` procedure takes a fleet from nothing to serving and back down.
+Each `narwhal deploy` guide covers the full lifecycle, from provisioning through shutdown.
 
 ## Guides
 
-The other guides cover a deployed fleet and its release:
+Additional guides cover reruns, fabric qualification, gateways, and release verification:
 
 <div class="grid cards" markdown>
 
@@ -28,13 +28,13 @@ The other guides cover a deployed fleet and its release:
 
     ---
 
-    Change an input and run again, with the stages and measurements that the new run reuses.
+    Change an input, rerun affected stages, and reuse eligible results from earlier runs.
 
 -   [Qualifying the transfer fabric](fabric.md)
 
     ---
 
-    Run `transfer-measure`, `cache-groups` and `fabric` alone and read their verdicts.
+    Run `transfer-measure`, `cache-groups`, and `fabric` standalone and read their results.
 
 -   [Gateway API and Istio](../integrations/gateway.md)
 
@@ -46,6 +46,6 @@ The other guides cover a deployed fleet and its release:
 
     ---
 
-    Check the release manifest and its signature, or build the images yourself.
+    Verify release manifests and signatures, or build custom container images.
 
 </div>

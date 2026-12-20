@@ -1,5 +1,5 @@
 ---
-description: Read the routers, the lease, the membership, the deployment stages and the router states of a running fleet.
+description: Inspect router readiness, lease state, engine membership, and deployment stages for a running fleet.
 type: guide
 ---
 
@@ -18,7 +18,7 @@ For the options of each command, see [`narwhal fleet`](../reference/cli/fleet.md
 ## Prerequisites
 
 - Run the commands from the directory that contains the fleet file, `narwhal-fleet.yaml`. For another file, add `--fleet FILE`.
-- On Kubernetes, add `--target kubernetes` to every `narwhal` command on this page.
+- On Kubernetes, add `--target kubernetes` to each `narwhal` command.
 
 ## Check the routers and the engines
 
@@ -32,10 +32,10 @@ narwhal fleet status
 
 | Line | Content |
 | --- | --- |
-| `Router <url>:` | Whether the router holds the lease, and `ready` or `not ready (<reason>)` |
-| `Lease epoch <n>; membership generation <n>` | The lease epoch and the generation of the engine membership |
-| `<engine>: <role>, <state>, in placement` | One line for each member engine, with `out of placement` and the flags `ejected`, `draining`, `quarantined` and `leaving` when they apply |
-| `Differs from the fleet file:` | One line for each engine whose membership or state differs from the fleet file that the routers loaded |
+| `Router <url>:` | Lease ownership and `ready` or `not ready (<reason>)` |
+| `Lease epoch <n>; membership generation <n>` | Lease epoch and current membership generation |
+| `<engine>: <role>, <state>, in placement` | One line per member engine, adding `out of placement` and `ejected`, `draining`, `quarantined`, or `leaving` flags when applicable |
+| `Differs from the fleet file:` | One line per engine whose membership or state differs from the fleet file loaded by the routers |
 
 When no engine differs, the last line is `Every engine matches the fleet file.`
 
@@ -58,7 +58,7 @@ Every engine matches the fleet file.
 
 The standby reports `not ready (shadowing)` while it follows the lease holder.
 
-`status` compares the fleet with the fleet file only when it has the run directory of `narwhal deploy run`. By default, the command locates the run directory associated with the configured fleet file. For another directory, add `--run RUN`.
+`status` compares the fleet against the fleet file only when given a `narwhal deploy run` directory. By default it locates the run directory for the configured fleet file, and `--run RUN` selects another.
 
 An engine differs from the fleet file in one of these ways:
 
@@ -98,13 +98,13 @@ Repeat `--router` for each router of a pair. Without a fleet file, every action 
 
 ## Check the deployment
 
-`narwhal deploy status` reports recorded deployment stages and verifies their associated runtime resources, such as the processes that the run started and the images on each host.
+`narwhal deploy status` reports recorded deployment stages and verifies their runtime resources, such as processes started by the run and images on each host.
 
 ```bash
 narwhal deploy status
 ```
 
-On SSH hosts, `status` prints one line for each stage with its state, its attempt and its evidence directory. A failed stage also shows its failure and a recovery link. One line for each live check follows. An excerpt from a fleet of eight engines whose `profile` evidence came from an earlier run through `--reuse-from`:
+On SSH hosts, `status` prints one line per stage with its state, attempt, and evidence directory (failed stages include the failure and a recovery link). Live checks follow, one per line. Here is an excerpt from an eight-engine fleet reusing `profile` evidence via `--reuse-from`:
 
 ```text
 profile: passed, reused from run 89a2ae60ed67489f927d8b5024b8c431 (<earlier run directory>), attempt 6, <run directory>/stages/profile/attempt-6
@@ -130,11 +130,11 @@ monitoring_identity: holds
 | `not observed` | Another command holds the run directory. Re-run `status` once that command finishes. |
 | `not recorded` | The deployment record was created by an older Narwhal release. Run `narwhal deploy run` to update it. |
 
-`status` also prints the SLO targets of the fleet, and each container on a host that the run never recorded. The next `narwhal deploy run` or `narwhal deploy down` removes such a container.
+`status` also prints the fleet's SLO targets and any host container not recorded by the run. The next `narwhal deploy run` or `narwhal deploy down` removes unrecorded containers.
 
 On SSH hosts, `status` exits with 1 if any stage failed or timed out, and with 3 if any live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. Run `narwhal deploy run` to restart missing or changed processes. See [Rerunning a deployment](../deploy/rerun.md).
 
-On Kubernetes, `status` first prints one line with the conditions of the NarwhalFleet, its current stage, its engine count and whether it serves. A stalled fleet shows a `Stalled:` line with the reason and the message. `status` also copies the run record and the finished attempts from the cluster into the run directory. For the conditions, see [NarwhalFleet status](../reference/configuration/status.md).
+On Kubernetes, `status` starts with a summary line showing NarwhalFleet conditions, current stage, engine count, and serving status. Stalled fleets add a `Stalled:` line with the reason and message. `status` also copies the run record and finished attempts from the cluster into your run directory. For the conditions, see [NarwhalFleet status](../reference/configuration/status.md).
 
 ## Read the state of a router
 
@@ -167,7 +167,7 @@ A load balancer routes traffic to a router while `/ready` returns HTTP 200. When
 
 | `reason` | Meaning |
 | --- | --- |
-| `lease renewal failed`, `no fresh handoff`, `lease unavailable: ...` and other takeover problems | The router lost its lease, or the standby cannot take over. See [Recovering a router](routers.md). |
+| `lease renewal failed`, `a sidecar refused lease epoch ...`, `lease held by another router`, `no fresh handoff`, `lease unavailable: ...`, and other takeover problems | The router lost its lease, cannot hold it, or cannot take over. See [Recovering a router](routers.md) and [`/ready` returns HTTP 503](../troubleshooting/routers.md#ready-returns-http-503). |
 | `shutting down` | The router is shutting down. |
 | `whole-wave drain <id>`, `whole-wave recovery <id>`, `whole-wave restart required: ...` | A full-fleet drain, recovery, or restart is blocking new requests. See [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave). |
 | A monitoring reason | One of the router's monitoring checks is failing. |

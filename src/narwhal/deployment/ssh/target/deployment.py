@@ -441,7 +441,7 @@ class Deployment:
         return sorted(roles, key=node_number)
 
     def primary(self) -> str:
-        """ID of the host of the primary router."""
+        """ID of the primary router's host."""
         return self.owner("router").id
 
     def router_role(self, identifier: str) -> str:

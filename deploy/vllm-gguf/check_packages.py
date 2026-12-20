@@ -1,10 +1,7 @@
-"""Check that the image holds each pinned distribution at its release.
+"""Check that the image has each pinned distribution at its exact release."""
 
-    python3 check_packages.py NAME==VERSION ...
-
-A local version label, such as the `+cu130` of a CUDA build of torch, matches its release. The
-script exits with status 1 when a distribution is missing or holds another release.
-"""
+# Usage: python3 check_packages.py NAME==VERSION ...
+# Local version labels (such as +cu130) match their release; exits 1 on mismatch or missing package.
 
 from __future__ import annotations
 
@@ -13,6 +10,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 
 def main(pins: list[str]) -> int:
+    """Verify every NAME==VERSION pin against installed package metadata."""
     failed = False
     for pin in pins:
         name, _, release = pin.partition("==")

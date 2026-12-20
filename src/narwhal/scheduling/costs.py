@@ -1,4 +1,4 @@
-"""Placement costs, decode prices and phase loads."""
+"""Placement costs, decode estimates, and phase loads."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def decode_price(
     health: DriftTracker | None,
     probation: Collection[str] | None = None,
 ) -> float:
-    """Decode placement price of a request on an engine that holds a given decode load."""
+    """Estimated decode cost of a request on an engine with a given decode load."""
     return _decode_price(
         _profile(profiles, iid),
         request,
@@ -179,7 +179,7 @@ def decode_engine_prefill(
 
 
 def meets_slo(request: Request, cost: Cost, *, slo: SLO, ttft_margin: float = 0.0) -> bool:
-    """Whether the placement price fits the budget of its phase."""
+    """Whether the placement cost fits its phase's budget."""
     if request.phase is Phase.PREFILL:
         return cost[1] <= slo.ttft_s * (1.0 + ttft_margin)
     return cost[1] <= 0.0
@@ -199,7 +199,7 @@ def prefill_load(
 def decode_load(
     inst: Instance, *, monitor: InstanceMonitor, profiles: ProfileStore, slo: SLO
 ) -> float:
-    """Decode load of an engine as a fraction of the TPOT target."""
+    """Observed token interval above the idle floor as a fraction of TPOT headroom."""
     if not inst.decode:
         return 0.0
     observed = monitor.mean_token_interval(inst.iid)

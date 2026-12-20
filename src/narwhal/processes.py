@@ -42,12 +42,7 @@ def _sysctl(name: str) -> str:
 
 
 def darwin_stats(report: str, session: dict[int, int]) -> dict[int, Stat]:
-    """Stat records parsed from `ps -o pid=,state=,ppid=,pgid=,lstart=` output.
-
-    Start times are measured in clock ticks since the Unix epoch because clock adjustments change
-    the boot time macOS reports. A process whose session is unknown is placed in its own
-    process group's session.
-    """
+    """Stat records parsed from `ps -o pid=,state=,ppid=,pgid=,lstart=` output."""
     found = {}
     for line in report.splitlines():
         fields = line.split(None, 4)
@@ -124,14 +119,10 @@ def table(proc: Path = PROC) -> dict[int, Stat]:
 
 
 def signal_started(pid: int, start_ticks: int, sig: signal.Signals) -> None:
-    """Send `sig` to `pid` if it is still the process that started at `start_ticks`.
-
-    Linux holds a pidfd across the check so that a reused PID cannot receive the signal.
-    macOS has no pidfd: the start time is checked just before `os.kill`, which leaves a
-    window as short as the check itself.
-    """
+    """Send `sig` to `pid` if it is still the process that started at `start_ticks`."""
     pidfd_open = getattr(os, "pidfd_open", None)
     if pidfd_open is None:
+        # macOS lacks pidfd, leaving a brief window between start_ticks check and os.kill.
         if stat(pid).start_ticks == start_ticks:
             os.kill(pid, sig)
         return

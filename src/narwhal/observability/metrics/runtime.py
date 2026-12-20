@@ -1,4 +1,4 @@
-"""Metric families for the router lease, monitoring failures, engine lifecycle and membership."""
+"""Metrics for router lease, monitor failures, engine lifecycle, and membership."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ ROUTER_ROLES = ("active", "standby", "fenced")
 
 
 def render_runtime(state: dict) -> Iterator[Metric]:
-    """Metric families for router readiness, the lease, monitoring failures and engine lifecycle."""
+    """Metrics for readiness, lease, monitor failures, and engine lifecycle."""
     ha = state.get("ha") or {}
     yield gauge(
         "narwhal_router_ready",

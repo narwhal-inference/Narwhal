@@ -1,15 +1,15 @@
 ---
-description: Causes and recovery steps for a local fleet that does not download, start, verify or stop.
+description: Diagnose and fix local fleets that fail to download, start, verify, or stop.
 type: troubleshooting
 ---
 
 # Local fleets
 
-Match the message printed by the local deployment command to the sections below. Keep the run directory while you inspect a failure. For the commands themselves, see [Running a local fleet](../deploy/local.md).
+Match the error message from your local deployment command to the right section below. Keep the run directory while inspecting a failure. For the commands themselves, see [Running a local fleet](../deploy/local.md).
 
-`run` reports a failure in one of two forms. A failure before the first stage prints `narwhal: deploy run: <message>`. A failure inside a stage prints `narwhal: deploy run: <stage> failed: <message>`, followed by `Recovery: repair the cause and run again; run resumes at that stage`. For the stages, see [Deployment stages](../reference/stages.md).
+`run` reports failures in two forms. Pre-stage failures print `narwhal: deploy run: <message>`. Stage failures print `narwhal: deploy run: <stage> failed: <message>`, followed by `Recovery: repair the cause and run again; run resumes at that stage`. See [Deployment stages](../reference/stages.md).
 
-Each stage writes its logs to `launch/stages/<stage>/attempt-<n>/` in the run directory of the fleet, such as `runs/dev/run-<id>`. `narwhal deploy status --target local` prints the attempt directory of each stage.
+Each stage writes its logs to `launch/stages/<stage>/attempt-<n>/` inside the fleet's run directory (such as `runs/dev/run-<id>`). `narwhal deploy status --target local` prints each stage's attempt directory.
 
 | Message contains | Section |
 | --- | --- |
@@ -37,11 +37,11 @@ Each stage writes its logs to `launch/stages/<stage>/attempt-<n>/` in the run di
 - `<archive> cannot be unpacked: <error>`
 - An HTTP or connection error of `github.com` or `huggingface.co`
 
-`init` and `run` keep every file that already matches its pinned SHA-256 and delete a file that does not.
+`init` and `run` keep every file matching its pinned SHA-256 and delete any mismatched file.
 
 1. Check that the machine reaches `github.com` and `huggingface.co` over HTTPS.
-2. Run the command again. It downloads only the files that are missing.
-3. When the SHA-256 message repeats, compare the template with the installed one. A template file that you edited must pin the digest of the file that its URL serves. See [Local target and dev templates](../reference/configuration/local.md).
+2. Run the command again. It downloads only missing files.
+3. If the SHA-256 error repeats, compare your template against the installed one. Any edited template must pin the digest of the file served at its URL. See [Local target and dev templates](../reference/configuration/local.md).
 
 ## The template pins no engine build for the host
 
@@ -54,24 +54,24 @@ Each stage writes its logs to `launch/stages/<stage>/attempt-<n>/` in the run di
 - `the local target requires Python 3.11.4 or later`
 
 1. Check the host against the prerequisites of [Running a local fleet](../deploy/local.md).
-2. Set `spec.local.accelerator` in `fleet.yaml` to `auto` or to one of the builds that the message lists.
+2. Set `spec.local.accelerator` in `fleet.yaml` to `auto` or one of the listed builds.
 3. Run `narwhal deploy run --target local` again.
 
 ## The engine build cannot load a library
 
-`run` or `narwhal dev demo` prints `<binary> cannot load the shared library <library>: install the library or check the library search path`. The dynamic loader did not find a shared library that the engine binary requires, or could not read it.
+`run` or `narwhal dev demo` prints `<binary> cannot load the shared library <library>: install the library or check the library search path`. The dynamic loader couldn't find or read a required shared library.
 
-1. When the library is `libgomp.so.1`, `libssl.so.3` or `libcrypto.so.3`, it is a system dependency. Install its package. On Debian and Ubuntu, `libgomp1` provides the first, and `libssl3` or `libssl3t64` provides the other two.
-2. When the library name starts with `libllama`, `libggml` or `libmtmd`, the file belongs to the engine build. Check that the binary in `spec.local.engineBinary` has the files of its archive beside it, or remove that field so that `run` uses the build in `runs/dev/assets`.
-3. Run `narwhal deploy run --target local` again. The message names one library for each run.
+1. If the library is `libgomp.so.1`, `libssl.so.3`, or `libcrypto.so.3`, install its system package. On Debian and Ubuntu, `libgomp1` provides the first and `libssl3` or `libssl3t64` provides the other two.
+2. If the library starts with `libllama`, `libggml`, or `libmtmd`, it belongs to the engine build. Make sure `spec.local.engineBinary` sits beside its archive's sibling libraries, or remove that field to use the build in `runs/dev/assets`.
+3. Run `narwhal deploy run --target local` again. Each run reports one missing library at a time.
 
 <a id="the-run-directory-already-holds-a-different-fleet"></a>
 
 ## The run directory already has a different fleet
 
-`init` prints `<fleet file> already holds a fleet whose spec.local differs in <fields>; edit it, or name another --run`. `init` does not overwrite a fleet file, and the run directory needs no cleanup.
+`init` prints `<fleet file> already holds a fleet whose spec.local differs in <fields>; edit it, or name another --run`. `init` never overwrites a fleet file, so no cleanup is needed.
 
-1. Read the fields listed in the message under `spec.local` of the fleet file, and compare them with the options of the `init` command.
+1. Compare the listed `spec.local` fields against your `init` flags.
 2. Run `narwhal deploy status --target local --run <run directory>` to see whether the existing fleet is up.
 3. To change the existing fleet, edit the named fields under `spec.local` in the fleet file.
 4. To keep the existing fleet and write a second one, pass another directory with `--run`.
@@ -90,7 +90,7 @@ Each stage writes its logs to `launch/stages/<stage>/attempt-<n>/` in the run di
 
 ## A port is unavailable
 
-`run` prints `port <port> is unavailable on 127.0.0.1`, either before the first stage or as the failure of `engine-start` or `router-start`. Another process listens on the port.
+`run` prints `port <port> is unavailable on 127.0.0.1`, either before the first stage or during `engine-start` or `router-start`. Another process is already using it.
 
 1. Find the process that listens on the port.
 2. Stop that process, or set `spec.local.portBase` in `fleet.yaml` to a port whose following ports are free.
@@ -99,7 +99,7 @@ Each stage writes its logs to `launch/stages/<stage>/attempt-<n>/` in the run di
 
 ## The host memory check fails
 
-`run` prints `host memory check failed: <available> MiB available, <required> MiB required`. `run` makes this check when the engines run on the CPU. The required value is the engine count multiplied by the memory that the template sets for one engine.
+`run` prints `host memory check failed: <available> MiB available, <required> MiB required` for CPU engines. The required amount equals the engine count times the template's per-engine memory requirement.
 
 1. Free memory on the host, or lower `spec.local.engineCount` in `fleet.yaml`. A fleet needs at least two engines.
 2. Run `narwhal deploy run --target local` again.
@@ -141,7 +141,7 @@ With a template that launches its engines, an engine can exit before becoming re
 2. Repair the cause in the configuration or environment.
 3. Run `narwhal deploy run --target local` again.
 
-`engine-start` fails with `the <backend> engines of this template take no API key: unset <variable> to run them without one` when the environment sets an engine API key that the template's engines cannot use. Unset the variable and run again.
+`engine-start` fails with `the <backend> engines of this template take no API key: unset <variable> to run them without one` if the environment sets an unsupported engine API key. Unset it and rerun.
 
 ## `router-start` fails
 
@@ -151,7 +151,7 @@ With a template that launches its engines, an engine can exit before becoming re
 2. When the URL ends in `/ready`, read the `reason` field of the response while the router runs. For the reasons, see [Routers and failover](routers.md).
 3. Repair the cause and run `narwhal deploy run --target local` again.
 
-`run` prints a message that starts with `NARWHAL_ROUTER_TOKEN must hold at least 32 random bytes` before the first stage when the variable is set to a shorter token. When the `router-token` file of the run directory has the short token, the message starts with the path of that file. Unset the variable, or delete the file, and run again. With the variable unset and no file, `run` writes a new token to the file.
+`run` prints a message starting with `NARWHAL_ROUTER_TOKEN must hold at least 32 random bytes` before the first stage if the variable holds a shorter token (or starting with the path of `router-token` if the file does). Unset the variable or delete the file, then rerun. If both are absent, `run` generates a new token file.
 
 ## `verify` fails
 
@@ -168,7 +168,7 @@ With a template that launches its engines, an engine can exit before becoming re
 | Problem | Meaning |
 | --- | --- |
 | `<name> process identity expired` | The named engine, sidecar or router has stopped. |
-| `owned process count differs from the configured engines` | The number of running processes differs from the engines and the router of the fleet. |
+| `owned process count differs from the configured engines` | Running process count doesn't match the fleet's engines and router. |
 | `<name> health: <error>` | The process runs and its `/health` does not return HTTP 200. |
 | `router readiness: <error>` | The router's `/ready` does not return HTTP 200. |
 | `<name>: surviving group PIDs <pids> require operator inspection` | The process exited and left child processes. |
@@ -183,7 +183,7 @@ With a template that launches its engines, an engine can exit before becoming re
 
 `run` or `down` prints `another lifecycle command owns this instance` while another `run` or `down` works on the same run directory. Wait for that command to end.
 
-`run` prints `interrupted; run narwhal deploy run --target local to resume, or narwhal deploy down --target local to stop the fleet` and exits with status 130 after Ctrl+C. The processes of the stages that passed keep running until one of the two commands runs.
+`run` prints `interrupted; run narwhal deploy run --target local to resume, or narwhal deploy down --target local to stop the fleet` and exits with status 130 after Ctrl+C. Processes from completed stages stay up until you run either command.
 
 `run` prints `the fleet is <phase>; stop it with narwhal deploy down --target local --run <run directory>` when an earlier `down` could not stop every process and left the fleet in the `degraded` phase. Run the `down` command in the message, then run again.
 
@@ -194,4 +194,4 @@ With a template that launches its engines, an engine can exit before becoming re
 1. Inspect each listed PID and stop it.
 2. Run `narwhal deploy down --target local` again.
 
-`down --delete` refuses with `<run directory> holds <names>, which narwhal deploy init --target local did not write; <run directory> was not deleted` when the directory contains files of another origin. Move those files away, then run the command again.
+`down --delete` refuses with `<run directory> holds <names>, which narwhal deploy init --target local did not write; <run directory> was not deleted` when the directory contains unexpected files. Move those files away and rerun.

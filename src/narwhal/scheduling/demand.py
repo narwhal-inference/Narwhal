@@ -264,7 +264,7 @@ class DemandModel:
         prefill_iids: Collection[str] | None = None,
         resident_s: float | None = None,
     ) -> Demand:
-        """Demand over a window, priced with a given set of engine profiles."""
+        """Demand over a window, evaluated with a given set of engine profiles."""
         window = horizon_s if horizon_s is not None else window_s
         span = min(window, max(step_s, now - self.started_at))
         h0 = now - window

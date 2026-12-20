@@ -40,7 +40,7 @@ def _fields(ours: Any, theirs: Any) -> str:
 
 
 class Reuse:
-    """Reuse of the evidence of the source run by the stages of a run."""
+    """Reuses source-run evidence across stages of the current run."""
 
     def __init__(self, run: Run) -> None:
         self.run = run

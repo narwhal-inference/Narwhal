@@ -160,19 +160,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         action="append",
         default=[],
-        help="measured profile store that has a sample sidecar. Repeat the option to combine "
-        "more stores. A later store takes precedence over an earlier one for the same engine "
-        "variant. The command drops the rows of engines outside the fleet and writes the result "
-        "to --out. The stores together cover every engine of the fleet. Cannot be combined with "
-        "--refit-samples, --copy-from, --only or --overwrite",
+        help="measured profile store with a sample sidecar. Repeat to merge stores, "
+        "with later stores taking precedence for the same engine variant. Writes rows "
+        "for fleet engines only to --out",
     )
     ap.add_argument(
         "--copy-from",
         metavar="IID",
-        help="ID of an engine with a measured profile at profiles.path. The command copies that "
-        "profile to the one engine that --only selects and writes the copy to --out. The two "
-        "engines attest the same generation and report the same KV capacity. Cannot be combined "
-        "with --merge, --refit-samples or --overwrite",
+        help="engine ID with a measured profile in profiles.path to copy to --only and "
+        "write to --out. Both engines must attest the same generation and KV capacity",
     )
     ap.add_argument(
         "--out",
@@ -184,18 +180,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--limits",
         type=Path,
-        help="profiling limits file with the max_num_seqs of every engine of the fleet. A live "
+        help="profiling limits file listing max_num_seqs for every fleet engine. A live "
         "sweep drops the decode concurrency points above the limit of an engine and adds that "
         "limit as a point (default: no limit)",
     )
     router = ap.add_mutually_exclusive_group()
     router.add_argument(
         "--router-url",
-        help="URL of the router managing the fleet. The sweep queries /narwhal/engines and "
-        "/narwhal/lifecycle using the control token from NARWHAL_ROUTER_TOKEN. It fails "
-        "unless the responses confirm that each engine being profiled has been drained "
-        "or is outside the fleet. If a sweep with --only requires engines to switch "
-        "roles, you must specify either --router-url or --no-router",
+        help="router URL. Queries /narwhal/engines and /narwhal/lifecycle with "
+        "NARWHAL_ROUTER_TOKEN and fails unless profiled engines are drained or outside the fleet",
     )
     router.add_argument(
         "--no-router",
@@ -280,7 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--colocated",
         action="store_true",
-        help="send load to the other engines of the shared_device group of each profiled "
+        help="send load to peer engines in each profiled engine's shared_device group "
         "engine during the live sweep. Requires the five --neighbour-* options",
     )
     ap.add_argument(

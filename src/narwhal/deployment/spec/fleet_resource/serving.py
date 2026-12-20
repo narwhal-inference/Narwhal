@@ -41,9 +41,9 @@ IMAGES = object_field(
             pattern=ENGINE_IMAGE,
         ),
         "host": string_field(
-            "The narwhal-host image, by registry digest, which the fabric Jobs run iperf3 and "
-            "ib_write_bw from. The default is the image in the spec.release manifest; without "
-            "spec.release, the narwhal chart's images.host",
+            "The narwhal-host image by registry digest, used by fabric Jobs to run iperf3 and "
+            "ib_write_bw. Defaults to the spec.release manifest image, or the narwhal chart's "
+            "images.host when spec.release is unset",
             512,
             pattern=DIGEST,
         ),
@@ -53,11 +53,8 @@ IMAGES = object_field(
 
 
 RELEASE = object_field(
-    "The Narwhal release the fleet deploys: narwhal deploy reads its release manifest, from "
-    "--release-manifest or the GitHub release, and refuses one whose SHA-256 differs. On "
-    "Kubernetes the controller reads the narwhal chart's releaseManifest, refuses the fleet "
-    "unless it matches and lists the chart's images, and runs its images wherever the fleet sets "
-    "none",
+    "Narwhal release deployed by the fleet. Both `narwhal deploy` and the Kubernetes controller "
+    "verify the release manifest SHA-256 and use its images wherever the fleet omits one",
     {
         "version": string_field(
             "The release, MAJOR.MINOR.PATCH",
@@ -104,7 +101,7 @@ PROFILING = object_field(
             "The input lengths of the decode sweep", default=(512, 4096, 8192)
         ),
         "decodeConcurrency": lengths_field(
-            "The concurrency levels of the decode sweep; narwhal-profile's own by default"
+            "Concurrency levels for the decode sweep. Defaults to narwhal-profile's built-in levels"
         ),
         "warmupRequests": integer_field("Requests sent before measuring", 0, 100_000, default=2),
         "decodeRepeats": integer_field(
@@ -141,8 +138,8 @@ CALIBRATION = object_field(
 
 
 FABRIC = object_field(
-    "Fabric qualification. The default workload sizes each edge for one handoff of 1024 prompt "
-    "tokens a second; set the workload you serve",
+    "Fabric qualification settings. The default workload sizes each edge for one 1024-token "
+    "handoff per second. Set the workload matching your traffic",
     {
         "workload": object_field(
             "The workload the fabric budget sizes each edge for",

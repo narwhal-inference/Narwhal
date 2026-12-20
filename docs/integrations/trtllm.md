@@ -11,6 +11,8 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy a TensorRT-LLM fleet
 
+Prerequisites: Complete [Get started](../get-started/index.md), then prepare [SSH hosts](../deploy/ssh-hosts.md) (`cosign` v3 required), a [Kubernetes cluster](../deploy/helm-chart.md), or a local `tensorrt_llm` environment.
+
 ### On SSH hosts
 
 Pass `--backend trtllm` to `narwhal deploy init`:
@@ -62,18 +64,18 @@ See [Local target and dev templates](../reference/configuration/local.md#install
 ## Connectors, cache settings, and memory
 
 - **Connector choice**: Set `NARWHAL_ENGINE_CONNECTOR` to `ucx` (default) or `nixl`. Both run sequentially: prefill executes a context-only call and returns handoff parameters plus prompt token IDs that the decode engine uses for generation.
-- **KV cache lease**: `kv_lease_s` defaults to 60 seconds and configures `kv_transfer_timeout_ms` in the engine configuration file. The router enforces a handoff bound of five-sixths of that lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound).
+- **KV cache lease**: `kv_lease_s` defaults to 60 seconds and sets `kv_transfer_timeout_ms` in the engine configuration. The router enforces a handoff bound of five-sixths of that lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound).
 - **8-bit KV cache**: Set `NARWHAL_KV_CACHE_DTYPE` to `auto` or `fp8`.
 - **Context and batch limits**: `context_length` (`--max_seq_len`) is required. `max_sequences` (`--max_batch_size`) defaults to 64, and the launcher passes `--max_num_tokens 8192` unless `NARWHAL_ENGINE_ARGS` sets `--max_num_tokens`.
 - **Block sizes**: `block_size` (`kv_cache_config.tokens_per_block`) accepts `8`, `16`, `32`, `64`, or `128`.
 - **Memory fraction and reserve**: Control KV cache memory with `--free_gpu_memory_fraction` in `NARWHAL_ENGINE_ARGS`. With `shared_device` or `bound_kv_cache`, `memory_reserve_mib` defaults to 8,192 MiB.
-- **No KV cache events**: TensorRT-LLM does not publish a KV cache event stream, so `NARWHAL_KV_EVENTS` must remain unset or `false`. Prefix-residency routing is therefore inactive on TensorRT-LLM fleets.
+- **No KV cache events**: TensorRT-LLM does not publish KV cache events, so leave `NARWHAL_KV_EVENTS` unset or `false`. Prefix-residency routing is inactive on TensorRT-LLM fleets.
 
 ## Guided decoding with xgrammar
 
 Narwhal enables `xgrammar` (`guided_decoding: true`) by default so structured output requests (`response_format`) work out of the box.
 
-If a checkpoint lacks a tokenizer file or uses a tokenizer that `xgrammar` does not support, the engine fails during startup. Disable guided decoding for those models:
+If a checkpoint is missing a tokenizer file or uses a tokenizer that `xgrammar` does not support, the engine fails during startup. Disable guided decoding for those models:
 
 ```yaml
 spec:
@@ -87,10 +89,10 @@ When disabled, TensorRT-LLM starts normally and ignores `response_format` fields
 
 ## Serving behavior and request limits
 
-- **One-token requests**: Because TensorRT-LLM's disaggregated decode leg produces at least two tokens, Narwhal routes any request with `max_completion_tokens: 1` (or `max_tokens: 1`) directly to a prefill engine as a single streamed call without KV handoff (`single_leg: true` in the journal). See [Sequential connectors](../concepts/kv-handoff.md#sequential-connectors).
+- **One-token requests**: TensorRT-LLM's disaggregated decode leg always produces at least two tokens. Narwhal therefore routes `max_completion_tokens: 1` (or `max_tokens: 1`) directly to a prefill engine without KV handoff (`single_leg: true` in the journal). See [Sequential connectors](../concepts/kv-handoff.md#sequential-connectors).
 - **Empty stream chunks**: TensorRT-LLM emits a chunk on every decoding step, including steps whose text is empty while holding multi-byte characters or buffered tokens. Narwhal counts each chunk toward token progress and first-token detection.
 - **Tool choice limit**: Chat requests where `tool_choice` names a specific function return HTTP 400.
-- **Model format and media**: TensorRT-LLM requires a checkpoint directory (single-file models are rejected) and has no tested media types.
+- **Model format and media**: TensorRT-LLM requires a checkpoint directory (single-file models are rejected), and no media types are tested with it.
 - **Reserved fields**: The router reserves `disaggregated_params` and `prompt_token_ids` and rejects client bodies that include them.
 
 For all completion body checks, see [Completion routes](../reference/http-api/completions.md).

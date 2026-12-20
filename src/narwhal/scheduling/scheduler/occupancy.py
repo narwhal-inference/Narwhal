@@ -208,7 +208,7 @@ def decode_occupancy(
     build: str | None = None,
     exclude: Collection[str] = (),
 ) -> DecodeOccupancy | None:
-    """Projected occupancy of live decode engines (or one build), or None without request limits."""
+    """Projected decode occupancy (all or one build), or None without limits."""
     builds = scheduler.builds if build is not None else None
     engines = tuple(scheduler.live_instances(Role.DECODE, exclude=frozenset(exclude)))
     if builds is not None:

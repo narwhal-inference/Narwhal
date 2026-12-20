@@ -22,11 +22,11 @@ To trigger CI manually on another branch, run:
 gh workflow run ci.yml --ref <branch>
 ```
 
-To check a pull request description before CI does, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script reads the pull request from GitHub, and skips one that a bot opened or that has the `guide-exempt` label.
+To check a pull request description before CI does, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script reads the pull request from GitHub and skips bot-opened PRs or any PR labeled `guide-exempt`.
 
 ## Updating dependencies
 
-To change a development dependency, edit its `name==version` pin in `constraints-dev.txt`, and its pin in `pyproject.toml` if it has one. To add one, add it to the `dev` or `docs` extra in `pyproject.toml`, and add a `name==version` line without hashes to `constraints-dev.txt` for it and for each new package it needs. Then run:
+To change a development dependency, edit its `name==version` pin in `constraints-dev.txt` (and in `pyproject.toml`, if present). To add a dependency, list it under the `dev` or `docs` extra in `pyproject.toml` and add hash-free `name==version` lines to `constraints-dev.txt` for it and any new transitive dependencies. Then run:
 
 ```bash
 .venv/bin/python tools/maintenance/hash_constraints.py
@@ -48,7 +48,7 @@ make docs-setup
 
 `tools/fuzzing/completion_body.py` sends arbitrary request bodies to the router's completion body parser. Every input must parse into a JSON-encodable engine request or return a 4xx status. Any other outcome fails the fuzzer. The `fuzz.yml` workflow runs it for 10 minutes each night and uploads any failing input as the `fuzz-failures` artifact.
 
-The fuzzer needs Atheris, which `make setup` doesn't install. Atheris 3.1.0 has wheels only for Python 3.12 to 3.14 on x86-64 Linux. If `.venv` runs one of these, install the pinned Atheris and run the fuzzer for 10 minutes:
+The fuzzer needs Atheris, which `make setup` doesn't install. Atheris 3.1.0 has wheels only for Python 3.12 to 3.14 on x86-64 Linux. If `.venv` matches one of those platforms, install the pinned Atheris and run a 10-minute session:
 
 ```bash
 .venv/bin/python tools/maintenance/install_pinned.py atheris
@@ -57,7 +57,7 @@ mkdir -p runs/fuzz/corpus
   -max_total_time=600 -artifact_prefix=runs/fuzz/
 ```
 
-The fuzzer adds new inputs to `runs/fuzz/corpus`, and on a failure it prints the traceback and writes the input to `runs/fuzz/crash-<hash>`. To run one input again, such as a file from the `fuzz-failures` artifact, pass its path instead of the two directories:
+The fuzzer adds new inputs to `runs/fuzz/corpus`, and on a failure it prints the traceback and writes the input to `runs/fuzz/crash-<hash>`. To replay a single input (such as a file from `fuzz-failures`), pass its path instead of the two directories:
 
 ```bash
 .venv/bin/python tools/fuzzing/completion_body.py runs/fuzz/crash-<hash>
@@ -78,7 +78,7 @@ Live tests run on GPUs. Each `test:` label defines the minimum setup and pass cr
 | `test: deploy and split requests` | `deploy/`, `Dockerfile`, and other paths in `src/` | Two engines per backend, on SSH hosts or Kubernetes | A fresh deployment passes its checks and returns valid output for split requests |
 | `test: benchmark before and after` | Any, set by a maintainer | Fleet and load from the issue | Results on the pull request's head meet the issue's target, listed beside the last recorded results for the same fleet and load |
 
-For `test: benchmark before and after`, run the benchmark once on the pull request's head without measuring the base branch again. Take the before results from `Live test results` on the last merged pull request for the same fleet and load. Two fleets match when they share the same GPU model, GPU count, host count, backend, and engine image. They must also match on model, KV cache type, KV transfer connector, tensor-parallel size, and engine count. For the first benchmark of a fleet and load, list the head results alone.
+For `test: benchmark before and after`, run the benchmark once on the pull request's head without re-running the base branch. Take the baseline from `Live test results` on the most recent merged PR for the same fleet and load. Two fleets match when they share the same GPU model, GPU count, host count, backend, and engine image. They must also match on model, KV cache type, KV transfer connector, tensor-parallel size, and engine count. For the first benchmark of a fleet and load, list the head results alone.
 
 Additional requirements apply for these areas:
 
@@ -87,7 +87,7 @@ Additional requirements apply for these areas:
 
 ### Engine labels
 
-Engine labels specify which backends to test. If an issue has no engine label, test any one backend you choose.
+Engine labels specify which backends to test. If an issue doesn't have an engine label, pick any one backend to test.
 
 | Label | Changed paths | Backends to test |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ If an issue's "GPU fleet time" section doesn't start with "None", `issue-labels.
 
 ## Docstrings and comments
 
-Add a concise one-line docstring to every module, public class, function, and method. Keep public docstrings to one line rather than expanding them into multi-paragraph blocks, and do not add docstrings to test functions.
+Add a concise one-line docstring to every module, public class, function, and method. Keep public docstrings to one line rather than expanding them into multi-paragraph blocks, and don't add docstrings to test functions.
 
 | Type | Style | Example |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ Add a concise one-line docstring to every module, public class, function, and me
 | Test module | Starts with "Tests for" plus the behavior | `"""Tests for decode drift windows and health verdicts."""` |
 | Fixture | Describes what it provides | `"""Fake clock at t=1000 s."""` |
 
-Save inline comments for context that the code itself cannot express, such as a limit imposed by another system or a non-obvious math invariant. Delete comments that restate adjacent code, constant names, test setup, or error messages.
+Save inline comments for context the code can't express on its own, like an external system limit or a non-obvious math invariant. Delete comments that restate adjacent code, constant names, test setup, or error messages.
 
 ## CLI help text
 
@@ -175,19 +175,19 @@ If you edit any of the sources below, run `make generate` and commit the updated
 | `src/narwhal/deployment/spec/fleet_resource/` | The Helm chart's CRD and templates |
 | `src/narwhal/observability/stack/grafana-narwhal.json` | The Helm chart's Grafana dashboard |
 | `tools/maintenance/reference_layouts.py` and `src/narwhal/deployment/spec/deploy_init.py` | The example fleet layouts in `deploy/layouts` |
-| Command help, command results, configuration fields, HTTP routes, metrics, alert rules, backends, deployment stages and `deploy/helm/narwhal/values.yaml` | The pages under `docs/reference/` whose front matter has a `# Generated by` comment |
+| Command help, command results, configuration fields, HTTP routes, metrics, alert rules, backends, deployment stages, and `deploy/helm/narwhal/values.yaml` | The pages under `docs/reference/` whose front matter has a `# Generated by` comment |
 
 `make check` fails if a generated file differs from its source.
 
 ## Local and private files
 
-Git ignores the following paths so local output and sensitive files don't end up in version control:
+Git ignores these paths so local output and sensitive files don't enter version control:
 
 | Contents | Path |
 | --- | --- |
 | Profiles, journals, and test results | `runs/` |
 | Deployment runs | `.narwhal/runs/` |
-| Fleet config files | `narwhal-fleet.yaml`, `config/fleet.json`, and `config/fleet.*.yaml` |
+| Fleet config files | `narwhal-fleet.yaml`, `config/fleet.json`, `config/fleet.yaml`, `config/fleet.*.json`, `config/fleet.*.yaml`, `config/fleet-*.yaml`, and `config/fleet-control.*.json` |
 | Secrets | `narwhal-fleet-secrets.yaml` and `config/*-secrets.*` |
 | Local Helm values | `config/helm/` |
 
@@ -235,7 +235,7 @@ Compare router performance against `main` on an idle machine:
   --cpus <list> --rates <rates> --min-ratio <threshold> --out runs/router-benchmark/<name>
 ```
 
-Replace `<main>` with the path to a local checkout of `main`. To choose `<threshold>`, compare one commit with itself five times on the same host, with `--base-src src --branch-src src`, the same other options, a new `--out` for each run and no `--min-ratio`. Then set the threshold to `lowest - (highest - lowest)` of the five ratios. The command exits with status 3 when the ratio is below the threshold or missing, or when a run has failed requests, ejects an engine or fails to drain. For the other options, run `.venv/bin/python -m tools.measurement.router_benchmark.cli compare --help`.
+Replace `<main>` with a local checkout of `main`. To pick `<threshold>`, run five self-comparisons on the same host (`--base-src src --branch-src src`, keeping all other flags identical, using a fresh `--out` directory each time, and omitting `--min-ratio`). Take the five resulting ratios and set the threshold to `lowest - (highest - lowest)`. The command exits with status `3` if the ratio is missing or below threshold, or if any run fails requests, ejects an engine, or fails to drain. Run `.venv/bin/python -m tools.measurement.router_benchmark.cli compare --help` for the full option list.
 
 Run fleet qualification tests for each engine backend:
 
@@ -243,4 +243,4 @@ Run fleet qualification tests for each engine backend:
 make fleet-qualify FLEET=path/to/narwhal-fleet.yaml TRIAL=path/to/trial.json
 ```
 
-The `monitoring` check of `make fleet-qualify` fails when a dashboard query returns an empty result, except for queries that stay empty on a healthy fleet, such as **Fleet events**. Unless you set `spec.ssh.monitoring.gpuExporterPort`, `make fleet-qualify` accepts empty results from the **GPUs** row and the **GPU busy** and **GPU power** columns of the **Engines** table.
+The `make fleet-qualify` `monitoring` check fails on empty dashboard queries, except for ones expected to be empty on a healthy fleet (such as **Fleet events**). Unless `spec.ssh.monitoring.gpuExporterPort` is set, it also ignores empty results in the **GPUs** row and the **Engines** table's **GPU busy** and **GPU power** columns.

@@ -69,10 +69,8 @@ _MODEL_VOLUME = object_field(
             required=["path"],
         ),
         "nfs": object_field(
-            "An NFS export. The controller refuses it unless the cluster admin lists nfs in the "
-            "narwhal chart's modelVolumeSources, its server in modelNfsServers and a directory "
-            "above its path in modelNfsPathPrefixes, and refuses one that is, contains or lies "
-            "in the export behind the state volume.",
+            "NFS export allowed by `modelVolumeSources`, `modelNfsServers`, and "
+            "`modelNfsPathPrefixes`. Cannot match, contain, or lie inside the state volume export.",
             {
                 "server": string_field(
                     "The NFS server's host name or address", 253, pattern=r"^[A-Za-z0-9.:\[\]-]+$"
@@ -83,11 +81,9 @@ _MODEL_VOLUME = object_field(
             required=["server", "path"],
         ),
         "csi": object_field(
-            "A CSI ephemeral volume. The controller refuses it unless the cluster admin lists "
-            "csi in the narwhal chart's modelVolumeSources and its driver in modelCsiDrivers. "
-            "A listed driver must not reach the state volume's storage: the controller can "
-            "refuse only server and share attributes, as NFS CSI drivers take them, that name "
-            "the export behind the state volume.",
+            "CSI ephemeral volume allowed by `modelVolumeSources` and `modelCsiDrivers`. "
+            "The controller blocks NFS-style `server` and `share` attributes pointing at the "
+            "state export, so only allow drivers isolated from the state volume.",
             {
                 "driver": string_field("The CSI driver's name", 63, pattern=DNS_SUBDOMAIN),
                 "readOnly": read_only_field(),
@@ -122,9 +118,9 @@ _MODEL_VOLUME = object_field(
 
 
 _LAUNCH = array_field(
-    "More launch inputs of the engine backend, as the variables discovery reads, such as "
-    "NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES. A name that another field of the "
-    "fleet sets, or that looks like a credential, is refused.",
+    "Additional launch inputs for the engine backend, passed as the variables discovery reads "
+    "(such as NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES). Names set by other fleet "
+    "fields or resembling credentials are refused.",
     object_field(
         "One launch input",
         {
@@ -237,9 +233,9 @@ _FETCH = object_field(
     "Omit it to stage the checkpoint manually.",
     {
         "source": string_field(
-            "hf://<owner>/<name> for a Hugging Face Hub model repository, or "
-            "s3://<bucket>/<prefix> for the objects under a prefix of an S3-compatible bucket. "
-            "On SSH hosts, an absolute workstation path or host:<path> on every engine host "
+            "`hf://<owner>/<name>` for a Hugging Face Hub model repository, or "
+            "`s3://<bucket>/<prefix>` for the objects under a prefix of an S3-compatible bucket. "
+            "On SSH hosts, an absolute workstation path or `host:<path>` on every engine host "
             "too",
             1024,
             min_length=1,
@@ -266,8 +262,8 @@ _FETCH = object_field(
             pattern=r"^[a-z0-9-]+$",
         ),
         "tokenSecret": object_field(
-            "The Secret with the access token: a Hub token, or <access key ID>:<secret access "
-            "key>[:<session token>] for object storage. Only the model Job reads it",
+            "The Secret with the access token: a Hub token, or `<access key ID>:<secret access "
+            "key>[:<session token>]` for object storage. Only the model Job reads it",
             {
                 "name": string_field("The Secret's name", 253, pattern=DNS_SUBDOMAIN),
                 "key": string_field("The key in the Secret", 253, pattern=_SECRET_KEY),
@@ -315,8 +311,8 @@ _NODE = object_field(
     "node, each with its own ports.",
     {
         "node": string_field(
-            "On SSH hosts, the name of the engine's host in spec.ssh.hosts; on Kubernetes, the "
-            "node its pod runs on",
+            "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster "
+            "deployments",
             253,
             pattern=DNS_SUBDOMAIN,
         ),
@@ -365,8 +361,8 @@ _TOLERATION = object_field(
             enum=["NoSchedule", "PreferNoSchedule", "NoExecute"],
         ),
         "tolerationSeconds": integer_field(
-            "With effect NoExecute, how long a pod stays on its node once the taint appears. "
-            "Without it, the pod stays",
+            "With effect NoExecute, seconds a pod remains on its node after the taint appears. "
+            "Omit to stay indefinitely",
             0,
             WEEK_SECONDS,
         ),
@@ -393,8 +389,8 @@ ENGINES = object_field(
     "The engines: their image, model, nodes, ports, fabric and launch inputs",
     {
         "image": string_field(
-            "The engine image: on SSH hosts its image ID, sha256:<hex>, or a registry digest, "
-            "and required there; on Kubernetes a registry digest, <repository>@sha256:<hex>, by "
+            "The engine image: on SSH hosts its image ID, `sha256:<hex>`, or a registry digest "
+            "(required there). On Kubernetes, a registry digest, `<repository>@sha256:<hex>`, by "
             "default the image in the spec.release manifest for the engines' backend, else the "
             "narwhal chart's",
             512,
@@ -440,17 +436,15 @@ ENGINES = object_field(
             "The device plugins' extended resources, and the engine pods' RuntimeClass",
             {
                 "gpu": string_field(
-                    "The GPU device plugin's extended resource name, <domain>/<name>. Without "
-                    "it, access uses the one <domain>/gpu resource the engine nodes offer",
+                    "The GPU device plugin's extended resource name, `<domain>/<name>`. Without "
+                    "it, access uses the one `<domain>/gpu` resource the engine nodes offer",
                     316,
                     pattern=RESOURCE,
                     rules=[UNRESERVED],
                 ),
                 "rdma": string_field(
-                    "The extended resource name of the remote direct memory access (RDMA) "
-                    "device plugin, which ucx_rdma engines need. On each engine node it exposes "
-                    "only the host channel adapter (HCA) in the engine's "
-                    "NARWHAL_TRANSFER_NET_DEVICES, shared by the engine pods and the fabric Jobs",
+                    "RDMA device-plugin extended resource required by `ucx_rdma`. Exposes the "
+                    "HCA named in `NARWHAL_TRANSFER_NET_DEVICES` to engine pods and fabric Jobs",
                     316,
                     pattern=RESOURCE,
                     rules=[UNRESERVED],
@@ -470,42 +464,39 @@ ENGINES = object_field(
             ],
         ),
         "fabricInterface": string_field(
-            "The network interface that carries every engine's KV transfers, unless its entry "
-            "of nodes sets its own. Without either, discover derives each engine's: the chosen "
-            "HCA's interface for ucx_rdma, else the default route's",
+            "Network interface for KV transfers on every engine unless overridden in "
+            "`engines.nodes`. Defaults to the chosen HCA's interface for `ucx_rdma`, or the "
+            "default route's interface otherwise",
             15,
             pattern=FABRIC_INTERFACE,
         ),
         "rdma": _rdma(
-            "The RDMA port settings of every ucx_rdma engine, unless its entry of nodes sets its "
-            "own. Without either, discover derives each engine's from its HCA port"
+            "RDMA port settings for every `ucx_rdma` engine unless overridden in `engines.nodes`. "
+            "Defaults to each engine's HCA port"
         ),
         "ports": _ports(
-            "The ports every engine serves on, unless its entry of nodes sets its own. "
-            + _PORT_DEFAULTS
+            "Ports every engine serves on unless overridden in `engines.nodes`. " + _PORT_DEFAULTS
         ),
         "nodes": array_field(
-            "The engines, one entry each, in place of the engines discover derives from the "
-            "hosts or nodes. Without it, every host in ssh.hosts, or on Kubernetes the nodes "
-            "nodeCount and nodeSelector choose, runs the fewest engines each that give the fleet "
-            "two, and on Kubernetes keep two through the loss of any one node where their GPUs "
-            "allow, each engine with an equal share of the GPUs. With gpusPerEngine on "
-            "Kubernetes, each node runs as many engines as its GPUs allow",
+            "Explicit engine entries, replacing what `discover` derives from hosts or cluster "
+            "nodes. When omitted, each host or selected node runs the fewest engines needed for "
+            "at least two engines (splitting GPUs evenly, or packing by `gpusPerEngine` on "
+            "Kubernetes)",
             _NODE,
             MAX_ENGINES,
             min_items=2,
         ),
         "gpusPerEngine": integer_field(
-            "GPUs per engine (defaults to an even split per host or node). Sets each Kubernetes "
-            "pod's GPU request (dividing node GPUs evenly without engines.nodes), and requires "
-            "engines.nodes with enough GPUs per SSH host. See Engine backends for tested sizes",
+            "GPUs per engine (defaults to splitting node/host GPUs evenly). On Kubernetes "
+            "without `engines.nodes`, must divide evenly into each node's GPU count. On SSH, "
+            "requires `engines.nodes`. See Engine backends for tested sizes",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
         "nodeCount": integer_field(
-            "How many nodes the engines run on: the first, by name, of the Ready, schedulable "
-            "nodes that offer the GPU resource and match nodeSelector. Every such node by "
-            "default",
+            "Number of nodes to run engines on, selecting the first Ready, schedulable nodes "
+            "(by name) that offer the GPU resource and match nodeSelector. Defaults to every "
+            "matching node",
             1,
             MAX_ENGINES,
         ),
@@ -532,10 +523,10 @@ ENGINES = object_field(
             MAX_TOLERATIONS,
         ),
         "apiKeySecret": object_field(
-            "The Secret with the engines' API key. The key check refuses a key under 32 "
-            "random bytes before any engine starts. Name a new Secret to rotate the key. "
-            f"Without it, the controller generates the Secret `{ENGINE_KEY_SECRET['name']}`, "
-            f"which the fleet owns, and stores the key under `{ENGINE_KEY_SECRET['key']}`",
+            "Secret holding the engines' API key. Keys shorter than 32 random bytes are refused "
+            "before engines start. Name a new Secret to rotate it. Defaults to the "
+            f"controller-generated Secret `{ENGINE_KEY_SECRET['name']}` "
+            f"(key `{ENGINE_KEY_SECRET['key']}`)",
             {
                 "name": string_field("The Secret's name", 253, pattern=DNS_SUBDOMAIN),
                 "key": string_field("The key in the Secret", 253, pattern=r"^[-._A-Za-z0-9]+$"),
@@ -548,7 +539,7 @@ ENGINES = object_field(
     rules=[
         cel_rule(
             "!has(self.nodes) || !(has(self.nodeCount) || has(self.nodeSelector))",
-            "nodes places every engine itself; leave out nodeCount and nodeSelector",
+            "nodes places every engine explicitly, so omit nodeCount and nodeSelector",
         )
     ],
 )

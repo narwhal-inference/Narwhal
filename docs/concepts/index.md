@@ -1,11 +1,11 @@
 ---
-description: The mechanisms of the router, the engines and the deployment commands, with the page that explains each.
+description: Explore how Narwhal's router, engines, and deployment commands work, organized by request path and fleet lifecycle.
 type: concept
 ---
 
 # Concepts
 
-Follow one completion request through the router, then one engine through its time in a fleet. Each step links to the page that explains its mechanism. For exact settings, routes, fields and metrics, see [Reference](../reference/index.md).
+Follow a completion request through the router, then follow an engine through its lifecycle. Each step links to its explanation below, and [Reference](../reference/index.md) lists exact settings, routes, fields, and metrics.
 
 ## One request and one engine
 
@@ -13,18 +13,18 @@ A completion request meets the mechanisms in this order:
 
 | Step | Mechanism |
 | --- | --- |
-| The ingress counts the request against the in-flight limit and rejects it while the router is saturated. | Admission |
-| The router records the prompt length and the requested output as demand, then admits the request or queues it. | Role control, admission |
-| The router tokenizes the prompt and counts the leading prefix blocks that each engine caches. | Prefix residency |
-| The scheduler prices the prefill engines and picks one. In `predictive` mode, the router refuses a request that would miss its time to first token or find no decode slot. | Placement, admission |
-| The prefill engine fills the KV cache, the scheduler picks a decode engine, and the decode engine takes the cache through the KV connector. | Placement, KV handoff |
-| A failed leg counts against its engine, and the router can run a new attempt on other engines. | Engine health, admission |
+| Ingress counts the request against the in-flight limit and rejects it if the router is saturated. | Admission |
+| The router records prompt length and requested output as demand, then admits or queues the request. | Role control, admission |
+| The router tokenizes the prompt and counts cached leading prefix blocks on each engine. | Prefix residency |
+| The scheduler estimates prefill latency on each engine and picks one. In `predictive` mode, the router refuses requests projected to miss TTFT or wait without a decode slot. | Placement, admission |
+| The prefill engine builds the KV cache, the scheduler picks a decode engine, and the decode engine pulls the cache over the KV connector. | Placement, KV handoff |
+| Failed legs count against their engine, and the router can retry on other engines. | Engine health, admission |
 
-An engine attests through its sidecar before the router places work on it, when the fleet has an engine contract. The role controller then moves it between prefill and decode while its model weights stay loaded. Failed legs, missed liveness sweeps and decode drift put the engine on hold, on probation or out of placement, and a readmission check returns it. A drain, a join or a leave changes the engines in service. One router at a time holds the lease and runs these mechanisms. The prices that they use come from the profiles that the deployment measures before the fleet serves.
+On fleets with an engine contract, each engine attests through its sidecar before receiving work. The role controller then shifts engines between prefill and decode while model weights stay loaded. Failed legs, missed liveness sweeps, and decode drift can hold, place on probation, or eject an engine until a readmission check returns it. Drains, joins, and leaves update fleet membership. One lease-holding router coordinates these mechanisms using latency estimates from deployment profiles.
 
 ## Serving
 
-These pages cover the mechanisms that act on a request.
+These pages explain the mechanisms that handle each request.
 
 <div class="grid cards" markdown>
 
@@ -32,49 +32,49 @@ These pages cover the mechanisms that act on a request.
 
     ---
 
-    The processes of a fleet and the path of one request through the router.
+    See which processes make up a fleet and trace a single request through the router.
 
 -   [Role control](role-control.md)
 
     ---
 
-    How the role controller scores engine splits and moves engines between prefill and decode.
+    The role controller scores prefill/decode splits and switches engine roles to match demand.
 
 -   [Placement](placement.md)
 
     ---
 
-    How the scheduler prices the engines and picks one for prefill and one for decode.
+    The scheduler estimates per-engine latency and picks the best prefill and decode engines for each request.
 
 -   [Prefix residency](prefix-residency.md)
 
     ---
 
-    How the router learns which prompt prefixes each engine caches and uses them in placement.
+    Prefix caches let the router route repeated prompts to engines that already hold their leading blocks.
 
 -   [Admission and retries](admission.md)
 
     ---
 
-    How the router limits requests in flight, refuses requests that would miss the SLO and retries failed attempts.
+    Admission checks cap in-flight work, refuse requests projected to miss the SLO, and govern retries after failures.
 
 -   [KV handoff](kv-handoff.md)
 
     ---
 
-    How a prefill engine passes the KV cache of a request to a decode engine with each connector.
+    Prefill engines transfer each request's KV cache to decode engines using the fleet's KV connector.
 
 -   [Engine health](engine-health.md)
 
     ---
 
-    How the router ejects, holds, verifies and readmits engines that fail or slow down.
+    The router ejects, holds, verifies, and readmits failing or slow engines.
 
 </div>
 
 ## Fleet and deployment
 
-These pages cover the engines in service, the router pair and the checks a deployment runs before a fleet serves.
+These pages cover fleet membership, router failover, and pre-serving deployment checks.
 
 <div class="grid cards" markdown>
 
@@ -82,48 +82,48 @@ These pages cover the engines in service, the router pair and the checks a deplo
 
     ---
 
-    How engines drain, pass readmission checks, join and leave a running fleet.
+    Engines drain, pass readmission checks, join, and leave a running fleet without stopping healthy peers.
 
 -   [Router lease and failover](router-failover.md)
 
     ---
 
-    How a lease keeps one router in control and how the standby takes over.
+    A shared lease keeps one router in control and lets the standby take over after a failure.
 
 -   [Engine attestation](attestation.md)
 
     ---
 
-    How the sidecar of each engine proves the engine's process, launch settings and contract.
+    Each engine's sidecar proves its running process, launch settings, and fleet contract.
 
 -   [Profiles and cost models](profiles.md)
 
     ---
 
-    How measured prefill and decode curves become the prices that the router uses.
+    Narwhal turns measured prefill and decode curves into latency estimates for routing and role decisions.
 
 -   [Fabric qualification](fabric-qualification.md)
 
     ---
 
-    How a deployment checks that the KV transfer network carries the planned handoffs.
+    Deployment checks verify that the KV transfer network can sustain the planned handoff rate.
 
 -   [Deployment stages and reuse](deployment-stages.md)
 
     ---
 
-    How the stage graph orders a deployment and decides which stages run again.
+    The stage graph orders each deployment and skips stages whose inputs and outputs haven't changed.
 
 -   [Kubernetes controller](kubernetes-controller.md)
 
     ---
 
-    How the controller reconciles a NarwhalFleet resource into a running fleet.
+    The controller reconciles a NarwhalFleet resource into a running fleet using gate Jobs.
 
 -   [Security model](security.md)
 
     ---
 
-    How the control token, the engine key and the trusted endpoints protect a fleet.
+    Control tokens, engine keys, media URL validation, and cluster policies protect a fleet.
 
 </div>

@@ -1,32 +1,32 @@
 ---
-description: Every environment variable that a Narwhal command or process reads, with its reader, its default and the fleet field that sets it.
+description: Environment variables read by Narwhal commands and processes, including defaults and corresponding fleet fields.
 type: reference
 ---
 
 # Environment variables
 
-The Narwhal commands and processes read the environment variables listed here. `narwhal deploy` sets most `NARWHAL_` variables from the fleet file, and the operator sets only the few in the first section. For the fleet fields, see [NarwhalFleet](narwhalfleet.md). For the launch inputs of `spec.engines.launch`, which have the same form, see [Engine launch settings](engine-launch.md).
+Narwhal commands and processes read the environment variables listed on this page. `narwhal deploy` derives most `NARWHAL_` variables from the fleet file, so operators only set the variables in the first section. For fleet fields, see [NarwhalFleet](narwhalfleet.md). For launch inputs in `spec.engines.launch`, see [Engine launch settings](engine-launch.md).
 
 ## Variables that the operator sets
 
 | Variable | Read by | Default | Meaning |
 | --- | --- | --- | --- |
 | `NARWHAL_ROUTER_TOKEN` | `narwhal-serve`, `narwhal-witness` | None. Required | Router control token: at least 64 hexadecimal digits or 43 base64url characters. |
-| `NARWHAL_ROUTER_TOKEN` | `narwhal fleet` on SSH hosts | None | Control token for the request, when no fleet file sets one. Every action requires one. |
-| `NARWHAL_ROUTER_TOKEN` | `narwhal diagnostics collect`, the monitoring stack command, and `narwhal-check` and `narwhal-profile` with `--router-url` | None. Required | Control token that the command sends to the router's read routes. The monitoring stack command stages it for Prometheus. |
-| `NARWHAL_ROUTER_TOKEN` | `narwhal deploy --target local` | A token the command writes to `router-token` in the run directory | Control token of the local router. |
-| `NARWHAL_ENGINE_API_KEY` | `narwhal deploy --target local` | Unset | Engine API key of a local fleet whose fleet file sets no key variable. |
-| `NARWHAL_TOOL_METRICS_URL` | `narwhal-check`, `narwhal-profile` | Unset: no listener | Default of `--metrics-url`, as `http://host:port`. The monitoring stack command reads the same variable for its scrape target. |
-| `NARWHAL_KUBECTL` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | `kubectl` | Path of the `kubectl` program. |
-| `NARWHAL_KUBERNETES_CONTEXT` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | Unset: the current context | Context in which `kubectl` runs. |
-| `NARWHAL_KUBERNETES_STATE_CLAIM` | `narwhal deploy` with `--target kubernetes` | `narwhal-state` | Name of the claim of the state volume, used when the workstation validates a fleet file. |
-| `NARWHAL_STAGE_CLEANUP_GRACE_SECONDS` | `narwhal deploy`, `narwhal-engine` | `10` | Seconds between SIGTERM and SIGKILL when a stage command is stopped. |
-| `NARWHAL_STAGE_KILL_GRACE_SECONDS` | `narwhal deploy`, `narwhal-engine` | `5` | Time to wait after SIGKILL, in seconds. |
-| `NARWHAL_STAGE_TIMEOUT_SECONDS` | `narwhal-engine` | `300` | Default timeout of each command that `narwhal-engine` runs, in seconds. `narwhal deploy` sets it from `spec.timeouts.defaultSeconds`. |
-| `NARWHAL_STAGE_<STAGE>_TIMEOUT_SECONDS` | `narwhal-engine` | `NARWHAL_STAGE_TIMEOUT_SECONDS` | Timeout of one stage, in seconds. `<STAGE>` is the stage name in upper case with each other character replaced by `_`. `narwhal deploy` sets it from `spec.timeouts.stages`. |
-| `NARWHAL_DOCKER_RECONCILE_SECONDS` | `narwhal-engine` | `30` | Time budget in seconds for reporting and removing the containers of a launch directory. |
-| `NARWHAL_SUPERVISOR_CONTAINER` | `narwhal-serve`, `narwhal-attest` | Unset: no restart count | Name of the Docker container that runs the process. The process reads the restart count of that container. `narwhal deploy` sets it in the containers that it starts. |
-| `NARWHAL_FLEET` | The router application, when it is created without a configuration | None. Required in that case | Path of the router fleet file. `narwhal-serve` reads `--fleet` instead. |
+| `NARWHAL_ROUTER_TOKEN` | `narwhal fleet` on SSH hosts | None | Control token sent when no fleet file sets one. Every action requires a token. |
+| `NARWHAL_ROUTER_TOKEN` | `narwhal diagnostics collect`, the monitoring stack command, and `narwhal-check` and `narwhal-profile` with `--router-url` | None. Required | Control token sent to the router's read routes. The monitoring stack command stages it for Prometheus. |
+| `NARWHAL_ROUTER_TOKEN` | `narwhal deploy --target local` | A token written to `router-token` in the run directory | Control token for the local router. |
+| `NARWHAL_ENGINE_API_KEY` | `narwhal deploy --target local` | Unset | Engine API key for a local fleet when the fleet file omits a key variable. |
+| `NARWHAL_TOOL_METRICS_URL` | `narwhal-check`, `narwhal-profile` | Unset (disabled) | Default for `--metrics-url`, formatted as `http://host:port`. Also used as the scrape target by the monitoring stack command. |
+| `NARWHAL_KUBECTL` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | `kubectl` | Path to the `kubectl` binary. |
+| `NARWHAL_KUBERNETES_CONTEXT` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | Unset (current context) | Kubernetes context passed to `kubectl`. |
+| `NARWHAL_KUBERNETES_STATE_CLAIM` | `narwhal deploy` with `--target kubernetes` | `narwhal-state` | State volume claim name used when validating a fleet file on the workstation. |
+| `NARWHAL_STAGE_CLEANUP_GRACE_SECONDS` | `narwhal deploy`, `narwhal-engine` | `10` | Seconds between SIGTERM and SIGKILL when stopping a stage command. |
+| `NARWHAL_STAGE_KILL_GRACE_SECONDS` | `narwhal deploy`, `narwhal-engine` | `5` | Seconds to wait after SIGKILL. |
+| `NARWHAL_STAGE_TIMEOUT_SECONDS` | `narwhal-engine` | `300` | Default timeout in seconds for each command `narwhal-engine` runs. Set from `spec.timeouts.defaultSeconds` by `narwhal deploy`. |
+| `NARWHAL_STAGE_<STAGE>_TIMEOUT_SECONDS` | `narwhal-engine` | `NARWHAL_STAGE_TIMEOUT_SECONDS` | Timeout in seconds for one stage. `<STAGE>` is the upper-case stage name with non-alphanumeric characters replaced by `_`. Set from `spec.timeouts.stages` by `narwhal deploy`. |
+| `NARWHAL_DOCKER_RECONCILE_SECONDS` | `narwhal-engine` | `30` | Time budget in seconds for reporting and removing containers in a launch directory. |
+| `NARWHAL_SUPERVISOR_CONTAINER` | `narwhal-serve`, `narwhal-attest` | Unset (restart count disabled) | Docker container name running the process, read to obtain its restart count. Set by `narwhal deploy` on containers it starts. |
+| `NARWHAL_FLEET` | Router app created without explicit configuration | None. Required in that case | Path to the router fleet file. `narwhal-serve` uses `--fleet` instead. |
 
 Each duration must be a finite number above zero.
 
@@ -40,9 +40,9 @@ Some settings accept the name of an environment variable, and the command reads 
 
 | Setting | Read by | Meaning |
 | --- | --- | --- |
-| `engine.engine_api_key_env` of the [router fleet file](router-fleet-file.md) | `narwhal-serve` | Engine API key that the router sends to the engines. The router fails to start when the variable is unset, or when the key equals the control token. |
-| `${VARIABLE}` in `engines[].url` or `engines[].attestation_url` of the router fleet file | Every command that loads the file | Endpoint of the engine. The reference must be the whole value. The load fails when the variable is unset or empty, or contains another reference. |
-| `--engine-key-env` | `narwhal-attest` | Engine API key that the sidecar sends to its engine. |
+| `engine.engine_api_key_env` in the [router fleet file](router-fleet-file.md) | `narwhal-serve` | Engine API key sent to engines. Startup fails when the variable is unset or matches the control token. |
+| `${VARIABLE}` in `engines[].url` or `engines[].attestation_url` | Commands loading the router fleet file | Engine endpoint URL. The reference must be the entire value. Loading fails if unset, empty, or nested. |
+| `--engine-key-env` | `narwhal-attest` | Engine API key the sidecar sends to its engine. |
 | `--model-token-env` | `narwhal deploy init` and `narwhal deploy run` | Token of a private `hf://` or `s3://` checkpoint source. |
 | `--api-key-env` | `python -m narwhal.deployment.load_trial` | Bearer token of the trial requests. |
 | `--router-token-env` | `python -m narwhal.deployment.load_trial` | Router control token for the requests to `/narwhal/state`. |
@@ -62,17 +62,17 @@ Some settings accept the name of an environment variable, and the command reads 
 | `NARWHAL_PROMETHEUS_LISTEN_ADDRESS` | `127.0.0.1:9090` | Listen address of Prometheus. |
 | `NARWHAL_GRAFANA_BIND_ADDRESS` | `127.0.0.1` | Bind address of Grafana, without a port. |
 | `NARWHAL_TOOL_METRICS_URL` | Unset | Metrics listener of a Narwhal tool, added as a scrape target. |
-| `NARWHAL_ENGINE_GPUS` | Unset | Default of `--engine-gpu`: engine GPUs that Prometheus scrapes from the NVIDIA Data Center GPU Manager (DCGM) exporter on their hosts, as `IID=UUID@ORIGIN` with commas between them. IID is the engine ID, such as `n1`, UUID the GPU UUID that `nvidia-smi -L` prints, and ORIGIN the exporter's `http://HOST:PORT`. |
+| `NARWHAL_ENGINE_GPUS` | Unset | Default for `--engine-gpu`. Comma-separated `IID=UUID@ORIGIN` entries Prometheus scrapes from NVIDIA Data Center GPU Manager (DCGM) exporters: engine ID (such as `n1`), `nvidia-smi -L` UUID, and `http://HOST:PORT`. |
 
 The command sets `NARWHAL_PROMETHEUS_URL`, `NARWHAL_GRAFANA_URL`, `NARWHAL_GRAFANA_ANONYMOUS`, `NARWHAL_RENDERER_ADDRESS`, `NARWHAL_RENDERER_TOKEN` and `NARWHAL_PROMETHEUS_CONFIG_DIGEST` for the Compose file of the stack.
 
 ## Engine role environment
 
-`narwhal-engine inspect-host` and `narwhal-engine prepare` read the settings of one engine from the environment. `narwhal deploy` writes these variables for each engine from the fleet file. To change one that a fleet field sets, edit the field listed in [Variables that the fleet file sets](#variables-that-the-fleet-file-sets). An operator who runs `narwhal-engine` manually sets them, as in [Running a router with existing engines](../../deploy/manual.md). `<n>` is the number of the engine role `engine-<n>`.
+`narwhal-engine inspect-host` and `narwhal-engine prepare` read per-engine settings from the environment. `narwhal deploy` populates these variables from the fleet file. To change a fleet-derived value, edit its field in [Variables that the fleet file sets](#variables-that-the-fleet-file-sets). Operators running `narwhal-engine` manually set them directly, as shown in [Running a router with existing engines](../../deploy/manual.md). `<n>` is the engine number in `engine-<n>`.
 
 | Variable | Required | Meaning |
 | --- | --- | --- |
-| `NARWHAL_ENGINE_LAUNCH_CONFIG` | Yes | Path of the [launch record](engine-launch.md#launch-record-of-one-engine) of the engine. |
+| `NARWHAL_ENGINE_LAUNCH_CONFIG` | Yes | Path to the engine's [launch record](engine-launch.md#launch-record-of-one-engine). |
 | `NARWHAL_ENGINE_IMAGE` | Container and Kubernetes plans | Engine image. A container plan accepts an image ID or a registry digest. A Kubernetes plan accepts a registry digest. |
 | `NARWHAL_ENGINE_MODEL_NAME` | Yes | Served model name. |
 | `NARWHAL_ENGINE_PORT` | Yes | TCP port of the engine. |
@@ -82,7 +82,7 @@ The command sets `NARWHAL_PROMETHEUS_URL`, `NARWHAL_GRAFANA_URL`, `NARWHAL_GRAFA
 | `NARWHAL_UCX_TCP_PORT_RANGE` | Yes | Value of `UCX_TCP_PORT_RANGE` of the engine. |
 | `NARWHAL_NODE_<n>_URL` | Yes | Engine URL. It is an `http` URL whose port is `NARWHAL_ENGINE_PORT`. |
 | `NARWHAL_NODE_<n>_IP` | `inspect-host`, container and native plans | Address of the engine on the transfer fabric. `inspect-host` requires an IP address. |
-| `NARWHAL_NODE_<n>_ATTESTATION_URL` | `inspect-host` and Kubernetes plans | URL of the attestation route of the sidecar. A Kubernetes plan requires the path `/v1/attestation` and the port `NARWHAL_ATTEST_PORT`. |
+| `NARWHAL_NODE_<n>_ATTESTATION_URL` | `inspect-host` and Kubernetes plans | URL of the sidecar's attestation route. A Kubernetes plan requires the path `/v1/attestation` and the port `NARWHAL_ATTEST_PORT`. |
 | `NARWHAL_MODEL_DIR` | Yes | Model directory. |
 | `NARWHAL_MODEL_CONFIG_SHA256` | Yes | SHA-256 of `config.json` in the model directory. |
 | `NARWHAL_MODEL_TREE_SHA256` | No | Digest that the files of the model directory must have. |
@@ -92,11 +92,11 @@ The command sets `NARWHAL_PROMETHEUS_URL`, `NARWHAL_GRAFANA_URL`, `NARWHAL_GRAFA
 | `NARWHAL_DEPLOYMENT_REVISION` | Yes | Revision recorded in the plan. |
 | `NARWHAL_ENGINE_API_KEY` | No | Engine API key. A Kubernetes plan refuses it and reads the key from the Secret in `NARWHAL_KUBERNETES_API_KEY_SECRET`. |
 | `NARWHAL_CACHE_CAPTURE_HOOK`, `NARWHAL_CACHE_CAPTURE_HOOK_SHA256` | vLLM and TensorRT-LLM | Path and SHA-256 of the cache capture hook. |
-| `NARWHAL_FABRIC_INTERFACE`, `NARWHAL_RUN_DIR` | `inspect-host` | Fabric interface and run directory that the inspection checks. |
+| `NARWHAL_FABRIC_INTERFACE`, `NARWHAL_RUN_DIR` | `inspect-host` | Fabric interface and run directory checked by inspection. |
 
 For an SGLang engine, `narwhal deploy` also sets `NARWHAL_TRANSFER_MEASURE_TOOL` and `NARWHAL_TRANSFER_MEASURE_SHA256`, the path and SHA-256 of the transfer measurement tool. The `transfer-measure` stage checks the digest before it runs the tool, and the tool reads the engine API key from `NARWHAL_ENGINE_API_KEY`.
 
-`narwhal-engine prepare --backend kubernetes` also reads these variables. For the fleet fields behind the GPU resource, the remote direct memory access (RDMA) resource, the model volume, the API key Secret and the RuntimeClass, see [Kubernetes target](#kubernetes-target). The other variables have no fleet field.
+`narwhal-engine prepare --backend kubernetes` also reads the variables below. For the fleet fields controlling the GPU resource, remote direct memory access (RDMA) resource, model volume, API key Secret, and RuntimeClass, see [Kubernetes target](#kubernetes-target). The remaining variables are set outside the fleet file.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ For an SGLang engine, `narwhal deploy` also sets `NARWHAL_TRANSFER_MEASURE_TOOL`
 
 ## Variables that the fleet file sets
 
-`narwhal deploy` builds the environment of its stages from the fleet file. To change one of these variables, edit the field in this table. An error message that mentions a variable refers to the same field. The `discover` stage writes the values that it derives to `deployment.env` in the `--config` directory. `<n>` is the engine number, counted from 1.
+`narwhal deploy` builds stage environments from the fleet file. To change one of these variables, edit its corresponding fleet field below. Error messages referencing these variables refer to the same fields. The `discover` stage writes derived values to `deployment.env` in the `--config` directory. `<n>` is the engine number, counted from 1.
 
 | Variable | Fleet field |
 | --- | --- |
@@ -234,7 +234,7 @@ On Kubernetes, `NARWHAL_NODE_<n>_URL` and `NARWHAL_NODE_<n>_ATTESTATION_URL` nam
 
 ## Variables that Narwhal sets in its own processes
 
-Narwhal sets these variables in the containers, pods and engine processes that it starts. The operator does not set them.
+Narwhal sets these variables inside the containers, pods, and engine processes it starts. Do not set them directly.
 
 | Variable | Set in | Meaning |
 | --- | --- | --- |
@@ -243,10 +243,10 @@ Narwhal sets these variables in the containers, pods and engine processes that i
 | `NARWHAL_POD_UID`, `NARWHAL_NODE_NAME` | Engine and sidecar pods | Pod UID and node name, from `metadata.uid` and `spec.nodeName`. |
 | `NARWHAL_ROUTERS_DOMAIN` | Router pods | DNS domain under which a router finds its peer. |
 | `NARWHAL_ROLE` | Engine pod containers | Engine role, from `metadata.name`. The container launcher checks its launch file against the SHA-256 pinned for this role. |
-| `NARWHAL_EXPORT_ATTEMPTS`, `NARWHAL_EXPORT_AFTER`, `NARWHAL_EXPORT_CAPPED`, `NARWHAL_EXPORT_BYTES` | The Job that exports run files from the state volume | Attempts to export, the cursor to continue after, whether the export is capped (`1`) and the byte budget of the export log. |
-| `NARWHAL_ENGINE_KEY` | Sidecar pods | Engine API key, from a file of the Secret in `spec.engines.apiKeySecret` that the container loads before the sidecar starts. |
-| `NARWHAL_MODEL_TOKEN` | The Job that stages the checkpoint in the model volume | Token of the checkpoint source, from a file of its Secret. |
-| `NARWHAL_GATE_KEEP` | Gate Jobs | Directory in which the gate keeps the files that it returns. |
+| `NARWHAL_EXPORT_ATTEMPTS`, `NARWHAL_EXPORT_AFTER`, `NARWHAL_EXPORT_CAPPED`, `NARWHAL_EXPORT_BYTES` | Job exporting run files from the state volume | Export attempt count, cursor to resume after, cap flag (`1`), and export log byte budget. |
+| `NARWHAL_ENGINE_KEY` | Sidecar pods | Engine API key loaded from the Secret named by `spec.engines.apiKeySecret` before the sidecar starts. |
+| `NARWHAL_MODEL_TOKEN` | Job staging the checkpoint in the model volume | Access token for the checkpoint source, loaded from its Secret. |
+| `NARWHAL_GATE_KEEP` | Gate Jobs | Directory where the gate retains files it returns. |
 | `NARWHAL_HOST_DEV` | The host container on an SSH host | Device number of `/dev` on the host. |
 | `NARWHAL_CAPTURE_CACHE`, `NARWHAL_CACHE_PLAN`, `NARWHAL_CACHE_OUTPUT` | vLLM and TensorRT-LLM engine processes | Switch, plan path and output path of the cache capture hook. The hook runs when `NARWHAL_CAPTURE_CACHE` is `1`. |
 | `NARWHAL_SGLANG_BOOTSTRAP_HOST`, `NARWHAL_SGLANG_BOOTSTRAP_PORT`, `NARWHAL_SGLANG_API_KEY` | SGLang engine processes | Bootstrap address and API key that the SGLang launcher reads. |
@@ -257,6 +257,6 @@ Narwhal sets these variables in the containers, pods and engine processes that i
 | Variable | Read by | Meaning |
 | --- | --- | --- |
 | `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT` | Narwhal processes in a pod | Address of the Kubernetes API server. |
-| `LD_LIBRARY_PATH` | `narwhal deploy --target local` with a llama.cpp template | Library search path. The command puts the directory of the server binary in front of it. |
-| `PATH`, `HOME`, `TERM`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR` | `narwhal deploy` on SSH hosts | The only variables of the shell that the SSH client receives. |
-| Every variable whose name contains `KEY`, `TOKEN`, `PASSWORD`, `PASSWD`, `SECRET`, `CREDENTIAL` or `AUTHORIZATION`, in any case | `narwhal diagnostics collect` and every command with `--format json` | Value that the command redacts from the diagnostic bundle or the command result. |
+| `LD_LIBRARY_PATH` | `narwhal deploy --target local` with a llama.cpp template | Library search path. Narwhal prepends the server binary's directory. |
+| `PATH`, `HOME`, `TERM`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR` | `narwhal deploy` on SSH hosts | Shell variables passed through to the SSH client. |
+| Any variable whose name contains `KEY`, `TOKEN`, `PASSWORD`, `PASSWD`, `SECRET`, `CREDENTIAL`, or `AUTHORIZATION` (case-insensitive) | `narwhal diagnostics collect` and commands with `--format json` | Values redacted from diagnostic bundles and JSON command results. |

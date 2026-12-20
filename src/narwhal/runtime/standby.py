@@ -247,7 +247,7 @@ def _fresh(doc: dict[str, Any] | None, max_age_s: float) -> bool:
 
 
 def _cold(lease: RouterLease, max_age_s: float) -> bool:
-    """Whether the lease store allows a cold start and holds no recent lease."""
+    """Whether the lease store allows a cold start without a recent lease."""
     if not getattr(lease, "cold_start", False):
         return False
     record = lease.read()

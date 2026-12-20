@@ -210,7 +210,7 @@ def sha256(path: Path) -> str:
 
 
 def fetch_model(model: dict) -> Path:
-    """Path of the template's model file in the cache, downloaded from Hugging Face when missing."""
+    """Cached path of template model file, fetched from Hugging Face if missing."""
     MODEL_CACHE.mkdir(parents=True, exist_ok=True)
     path = MODEL_CACHE / model["filename"]
     if path.is_file() and sha256(path) == model["sha256"]:
@@ -534,7 +534,7 @@ def values(narwhal_image: str, model: dict, runtime: dict) -> dict:
 
 
 def install(cluster: Cluster, document: dict, summary: Summary) -> None:
-    """Install the Prometheus Operator CRDs and the chart, and check the controller and monitors."""
+    """Install Prometheus Operator CRDs and chart; verify controller and monitors."""
     bundle = cluster.work / operator_schemas.BUNDLE
     bundle.write_bytes(operator_schemas.bundle(SCHEMAS))
     run(
@@ -792,7 +792,7 @@ def discovery_held(
 
 
 def gitops(cluster: Cluster, fleet: Fleet, summary: Summary) -> None:
-    """Check that an applied fleet becomes Ready with no drift and refuses a shared token Secret."""
+    """Verify applied fleet becomes Ready without drift and rejects shared Secrets."""
     generation = fleet.apply()
     cluster.kubectl(
         "wait",
@@ -970,7 +970,7 @@ def restart(cluster: Cluster, fleet: Fleet, jobs: dict[str, dict], summary: Summ
 
 
 def stop(cluster: Cluster, fleet: Fleet, summary: Summary) -> None:
-    """Check that spec.stopped deletes the fleet's objects and that clearing it resumes discover."""
+    """Verify spec.stopped deletes fleet objects and clearing it resumes discover."""
     access = fleet.access_mark()
     attempt = fleet.stage("discover").get("attempt")
     if not isinstance(attempt, int):
@@ -1348,7 +1348,7 @@ def redeploy_reusing(cluster: Cluster, fleet: Fleet, summary: Summary) -> None:
 
 
 def layout_document(layout: reference_layouts.Layout, image: str, cluster: Cluster) -> dict:
-    """NarwhalFleet of a reference layout with the images, model and devices of the test cluster."""
+    """NarwhalFleet reference layout using test cluster images, model, and devices."""
     template = json.loads(TEMPLATE.read_text())
     settings = {
         "metadata.namespace": NAMESPACE,
@@ -2241,10 +2241,8 @@ def gateway_values(document: dict, mode: str) -> dict:
 def probe_gateway(
     cluster: Cluster, image: str, model: dict, name: str, picker: str, *, tls: bool = False
 ) -> dict:
-    """HTTP status of each router route through the Gateway, probed from the fleet's namespace.
-
-    With tls, the probe uses the HTTPS listener and trusts only the Gateway's certificate.
-    """
+    """HTTP status of each router route through the Gateway, probed from the fleet's namespace."""
+    # With tls, the probe uses the HTTPS listener and trusts only the Gateway's certificate.
     trusted = ""
     if tls:
         secret = json.loads(
@@ -2596,7 +2594,7 @@ def routes_to(cluster: Cluster, node: str, address: str) -> bool:
 
 
 def ready_endpoints(cluster: Cluster) -> set[str]:
-    """HAProxy pods that the Service lists as ready endpoints."""
+    """Ready HAProxy pod endpoints listed by the Service."""
     slices = cluster.get("endpointslices", "-l", f"kubernetes.io/service-name={objects.HAPROXY}")
     return {
         endpoint["targetRef"]["name"]

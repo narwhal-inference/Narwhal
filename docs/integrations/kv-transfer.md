@@ -37,13 +37,13 @@ spec:
 For vLLM, SGLang, and TensorRT-LLM fleets, `discover` selects the UCX transport automatically:
 
 - **`ucx_rdma`**: Selected automatically when engines span multiple machines and every engine machine has an active remote direct memory access (RDMA) host channel adapter (HCA) port.
-- **`ucx_tcp`**: Selected automatically on single-host fleets or when any engine machine lacks an active HCA port.
+- **`ucx_tcp`**: Selected automatically on single-host fleets or when any engine host doesn't have an active HCA port.
 
 Override the automatic selection with `--transport ucx_tcp` or `--transport ucx_rdma` during `narwhal deploy init`, or set `NARWHAL_TRANSFER_TRANSPORT` in `spec.engines.launch`.
 
 ## Configure UCX over TCP (`ucx_tcp`)
 
-`ucx_tcp` sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` and carries KV blocks over standard Ethernet interfaces.
+`ucx_tcp` sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` to transfer KV blocks over standard Ethernet interfaces.
 
 ### Select the fabric interface
 
@@ -94,7 +94,7 @@ When prefill and decode engines share a host, transfers stay inside the machine:
 
 - **UCX GPU transport (`gpu_tls`)**: For CUDA engines, `ucx_tcp` allows `cuda` (default) or `cuda_copy`, while `ucx_rdma` and all Kubernetes engine pods use `cuda_copy`. For AMD ROCm engines, `ucx_tcp` uses `rocm`, while `ucx_rdma` and Kubernetes pods use `rocm_copy`.
 - **Single-host NVLink peer visibility**: On SSH hosts with `gpu_tls: cuda` and no `shared_device`, each CUDA engine receives peer GPU IDs in `CUDA_VISIBLE_DEVICES` after its own GPUs.
-- **SGLang intra-node NVLink pooling**: When all SGLang engines on an SSH fleet run on one host over `ucx_tcp` with `cuda` transport, no `shared_device`, and detected NVLink peers, Narwhal automatically enables `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1`.
+- **SGLang intra-node NVLink pooling**: On single-host SSH fleets using `ucx_tcp` with `cuda` transport, no `shared_device`, and detected NVLink peers, Narwhal enables intra-node NVLink pooling automatically. It sets `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1`.
 - **vLLM and NVIDIA IMEX**: When an NVIDIA Internode Memory Exchange (IMEX) channel is available to vLLM 0.34.0+, vLLM uses an extensible KV cache unless you add `--no-enable-extensible-kv-cache` to `NARWHAL_ENGINE_ARGS`.
 
 For all launch-document transfer fields, see [Transfer settings](../reference/configuration/engine-launch.md#transfer).

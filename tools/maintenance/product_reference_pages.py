@@ -18,11 +18,11 @@ class Page:
 STAGES = Page(
     "reference/stages.md",
     "Deployment stages",
-    "Every stage of the SSH, Kubernetes and local targets: scope, order, products, reuse, time "
-    "limits and the changes that rerun each stage.",
-    "Each deployment target has its own stage graph. Find the target in the table below. Its "
-    "section lists every stage in run order with what the stage produces and what reruns it. For "
-    "how the runner walks a graph, records facts and reuses an earlier run, see "
+    "Stages for SSH, Kubernetes, and local targets: scope, order, products, reuse, timeouts, "
+    "and rerun triggers.",
+    "Each deployment target defines its own stage graph. Pick a target to view execution order, "
+    "stage products, and rerun triggers. For how the runner walks a graph, records facts, and "
+    "reuses earlier runs, see "
     "[Deployment stages and reuse](../concepts/deployment-stages.md).",
 )
 
@@ -39,7 +39,7 @@ LOCAL_LAUNCHED_TARGET = "Any other local fleet"
 
 STAGE_COLUMNS = (
     "In each stage table, After lists the stages a stage runs after directly, and Produces lists "
-    "the facts it records. The rerun table below each stage table shows what reruns a stage. A "
+    "the facts it records. The rerun table after each stage table shows what reruns a stage. A "
     "reusable stage copies its result from the `--reuse-from` or `spec.reuseFrom` run while "
     "every fact it depends on matches. In each rerun table, a change of the fact in the first "
     "column reruns the stages in the last column. An input comes from the fleet file, the "
@@ -48,15 +48,15 @@ STAGE_COLUMNS = (
 )
 
 SSH_TARGET = (
-    "`narwhal deploy run --target ssh` runs every stage below, in this order. The instances of a "
+    "`narwhal deploy run --target ssh` runs these stages in order. The instances of a "
     "concurrent stage run at once, up to `--concurrency`. `trial` runs only with `--trial`."
 )
 
 SSH_LIMITS = (
-    "The default limit applies to each command a stage runs, on a host or on the workstation. A "
-    "stage with no default limit runs no command under one. `spec.timeouts.stages.<stage>` sets "
-    "the limit of one stage, and `spec.timeouts.defaultSeconds` the limit of every stage without "
-    "its own."
+    "The default limit applies to each command a stage runs on a host or the workstation. "
+    "Stages without a default limit do not enforce a per-command timeout. "
+    "`spec.timeouts.stages.<stage>` overrides one stage's limit, and "
+    "`spec.timeouts.defaultSeconds` sets the default for all remaining stages."
 )
 
 KUBERNETES_TARGET = (
@@ -78,9 +78,9 @@ BACKENDS = Page(
     "reference/backends.md",
     "Engine backends",
     "Connectors, role changes, launchers, cache capture, transfer measurement, tested media "
-    "types, tested images and tested tensor-parallel sizes of each engine backend.",
-    "Narwhal ships {count} engine backends: {names}. Compare what each supports in "
-    "[Capabilities](#capabilities) before you choose one. For how each connector moves the KV "
+    "types, tested images, and tested tensor-parallel sizes for each engine backend.",
+    "Narwhal ships {count} engine backends: {names}. Compare support in "
+    "[Capabilities](#capabilities) before choosing one. For how each connector moves the KV "
     "cache, see [KV handoff](../concepts/kv-handoff.md).",
 )
 
@@ -168,10 +168,10 @@ BACKEND_RELEASE = (
     "differ in GPU count or tensor-parallel size. "
     "`deploy init` writes each launch default into "
     "`spec.engines.launch`. For first-token calibration, the maximum input length is the model "
-    "context length minus the reserved output tokens and the backend's **Context shortfall**. "
-    "If `spec.profiling.decodeRepeats` is unset, `profile` uses the **Decode repeats** value "
+    "context length minus the reserved output tokens and the backend's Context shortfall. "
+    "If `spec.profiling.decodeRepeats` is unset, `profile` uses the Decode repeats value "
     "for the backend. A blank cell uses the `narwhal-profile` default of 3. "
-    "When **Needs an engine key** is `Yes`, SSH deployments require `engineKey` in the secrets "
+    "When Needs an engine key is `Yes`, SSH deployments require `engineKey` in the secrets "
     "file, which `deploy init` creates for you. On Kubernetes, the controller creates a Secret "
     "if you omit `spec.engines.apiKeySecret`."
 )
@@ -179,15 +179,14 @@ BACKEND_RELEASE = (
 COMMAND_RESULTS = Page(
     "reference/files/command-results.md",
     "Command results and contract versions",
-    "The narwhal.command-result document of --format json, its statuses and exit codes, the "
-    "narwhal fleet action log, and the schema versions this build writes and reads.",
-    "A command run with `--format json` prints one `narwhal.command-result` document on stdout "
-    "and all other output on stderr. The sections below list its fields, the status and exit "
-    "code of each outcome, the action log of `narwhal fleet` and the schema version of every "
-    "registered contract. The calibration, profiling limits and fabric files have their own "
-    "versions: see [Profile and calibration files](profiles.md) and [Attestation and fabric "
-    "evidence](evidence.md). For the commands that accept `--format`, see the "
-    "[CLI reference](../index.md).",
+    "The narwhal.command-result JSON format, statuses and exit codes, the narwhal fleet action "
+    "log, and schema versions written and read by this build.",
+    "Commands run with `--format json` print one `narwhal.command-result` document on stdout "
+    "and all other output on stderr. Below are its fields, outcome statuses and exit codes, the "
+    "`narwhal fleet` action log, and registered contract versions. Calibration, profiling limits, "
+    "and fabric files maintain their own versions: see [Profile and calibration "
+    "files](profiles.md) and [Attestation and fabric evidence](evidence.md). For commands "
+    "supporting `--format`, see the [CLI reference](../index.md).",
 )
 
 # Arguments of the narwhal-check run whose result the page shows, with a fleet file that is absent.
@@ -215,7 +214,7 @@ RESULT_FIELDS = {
     "status": "Outcome of the command. See [Statuses](#statuses).",
     "exit_code": "Process exit code that corresponds to the status.",
     "data": "Fields that the operation reports. Each command sets its own.",
-    "artifacts": "Files that the command registered, one object each.",
+    "artifacts": "Registered command output files, one object each.",
     "artifacts[].kind": "Artifact type, assigned by the command.",
     "artifacts[].path": "Absolute path of the file.",
     "artifacts[].state": (
@@ -273,11 +272,10 @@ A command records its own error codes. An exception that ends a command records 
 
 ACTION_LOG = (
     "Each `narwhal fleet` action other than `status` and `watch` appends one line to "
-    "`fleet/actions.jsonl` of the run directory. Without `--run`, it uses the default run "
-    "directory if that exists. The line is the document "
-    "that the command reports in `data`: the action document of the router or the fleet "
-    "controller, with `target`, `run`, `at` and `finished_at` added, and `nonce` and `namespace` "
-    "on Kubernetes. The file has mode 0600 in a directory that the user owns. For the action "
+    "`fleet/actions.jsonl` in the run directory. Without `--run`, it uses the default run "
+    "directory if present. Each line matches the command's `data` object (the router or "
+    "controller action document) plus `target`, `run`, `at`, `finished_at`, and, on Kubernetes, "
+    "`nonce` and `namespace`. The file uses mode 0600 inside a user-owned directory. For action "
     "fields, see [Control routes](../http-api/control.md)."
 )
 

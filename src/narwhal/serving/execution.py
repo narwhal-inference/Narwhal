@@ -1,4 +1,4 @@
-"""Execution of a request: admission pricing, prefill, handoff, decode and retries."""
+"""Execution of a request: admission costing, prefill, handoff, decode, and retries."""
 
 from __future__ import annotations
 
@@ -245,7 +245,7 @@ async def _place(
 
 
 def _stranded(state: RequestLifecycle) -> set[str]:
-    """Engines of each build whose decode engines are all out of service or failed for a request."""
+    """Engines whose build has no live, non-failed decode engines for a request."""
     router = state.router
     scheduler = router.scheduler
     builds = scheduler.builds
@@ -298,7 +298,7 @@ def _seated_decode_engines(router: NarwhalRouter, request: Request, exclude: set
 
 
 def _price_admission(state: RequestLifecycle, prefill: Instance) -> float:
-    """Projected TTFT of a request on a prefill engine, saved as its admission price."""
+    """Projected TTFT of a request on a prefill engine, saved as its admission cost."""
     router, req = state.router, state.request
     scheduler = router.scheduler
     placement = scheduler.prefill_admission_price(req, prefill)

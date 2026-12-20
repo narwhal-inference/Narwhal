@@ -1,5 +1,5 @@
 ---
-description: Failures of narwhal deploy run on SSH hosts, by the message each stage reports, with the recovery for each.
+description: Diagnose and recover from SSH deployment failures reported by narwhal deploy run, indexed by stage message.
 type: troubleshooting
 ---
 
@@ -7,10 +7,10 @@ type: troubleshooting
 
 When `narwhal deploy run` stops on SSH hosts, first check whether a stage started. The evidence is in a different place in each case:
 
-- **No stage started**: `run` printed lines of the form `narwhal: deploy run: <host>: <problem>` and exited with status 1. These lines are the report. See [`run` stops before the first stage](#run-stops-before-the-first-stage).
-- **A stage stopped the run**: `run` printed `<stage>[<instance>] <status>`. The log and the `Evidence` directory of that stage have the command and its error. See [A stage stops the run](#a-stage-stops-the-run), then the section for the stage or the kind of failure.
+- **No stage started**: `run` printed lines matching `narwhal: deploy run: <host>: <problem>` and exited with status 1. These lines are the full report. See [`run` stops before the first stage](#run-stops-before-the-first-stage).
+- **A stage stopped the run**: `run` printed `<stage>[<instance>] <status>`. Check that stage's log and `Evidence` directory for the failing command and error. See [A stage stops the run](#a-stage-stops-the-run), then jump to the matching stage section.
 
-For the order of the stages on each target, see the [Deployment stages reference](../reference/stages.md). For a fleet on a cluster, see [Kubernetes fleets](kubernetes.md).
+For stage order per target, see the [Deployment stages reference](../reference/stages.md). For cluster fleets, see [Kubernetes fleets](kubernetes.md).
 
 ## `run` stops before the first stage
 
@@ -27,10 +27,10 @@ For a `discover would refuse` problem, `run` omits `<host>`. `run` does not reco
 | `port <number>, where <process> will listen, is held by` | Stop the process that uses the port, or move the listener as the message says. |
 | `port <number>: <first> and <second> would both listen on it on this host` | Give one of the two another port. |
 | `the model directory <path>` | Stage the checkpoint in that directory, or name a checkpoint source in the fleet file. |
-| `the engine image <image>, which <roles> run, is not on this host` | Pull or load the image on the host, or set an image the host has. |
+| `the engine image <image>, which <roles> run, is not on this host` | Pull or load the image on the host, or specify an available image. |
 | `this host's clock runs at least <seconds>s` | Synchronize the clocks of the router hosts and the witness host. |
 | `discover would refuse` | Change the fleet file or the checkpoint as the message says. |
-| `<role>'s UCX TCP port range` | Set the range in the message to one that overlaps no other engine's range on the host and lies outside the host's `net.ipv4.ip_local_port_range`. |
+| `<role>'s UCX TCP port range` | Pick a range that doesn't overlap other engines on the host and stays outside `net.ipv4.ip_local_port_range`. |
 
 For what each host needs, see [SSH host preparation](../deploy/ssh-hosts.md).
 
@@ -48,14 +48,14 @@ The exit status shows the kind of failure:
 
 | Exit status | Meaning |
 | :---: | --- |
-| 1 | A check of the stage failed, a command of the stage exited with status 1, or the measured bandwidth of a fabric edge was below its budget. |
+| 1 | A stage check failed, a stage command exited with status 1, or a fabric edge measured below its bandwidth budget. |
 | 4 | The stage stopped for another reason: a command could not run or exited with a status other than 1, or the stage exceeded its time limit. |
 | 130 | The run was interrupted. |
 
-1. Read the file in the `Log` row, which the message gives after `inspect`. It has each script the stage ran on the host, its exit status and its output.
-2. Read the files in the `Evidence` directory. For the files of each stage, see [Run directory](../reference/files/run-directory.md).
-3. Repair the cause.
-4. Run the command in the `Resume` row. `run` skips every stage whose recorded result still holds and starts at the stage that stopped.
+1. Open the file in the `Log` row (also named after `inspect` in the message) to see each script run on the host, its exit status, and its output.
+2. Read the files in the `Evidence` directory. See [Run directory](../reference/files/run-directory.md).
+3. Fix the cause.
+4. Run the command in the `Resume` row. `run` skips stages whose recorded results still hold and resumes at the failed stage.
 
 To print the recorded state of every stage again, run `status`:
 
@@ -69,7 +69,7 @@ narwhal deploy status
 
 An operation that runs over SSH, such as `management access` or `pull the release images`, reports `<host>: blocked at <operation>: <cause>; inspect <log>`. An operation that runs in the host image, such as `check the image and plan`, `start the engine and wait for its health endpoint` or `run preflight`, reports `<host>: <operation> exited <status>: <cause>; inspect <log>`.
 
-1. Read the cause. After `blocked at`, it is the last line the script printed for the operator, and it is absent when the script printed none. After `exited`, it is the last line of the command's error output, or of its output when the error output is empty.
+1. Read the cause. After `blocked at`, it is the last operator-facing line printed by the script (omitted if none). After `exited`, it is the last line of stderr, or stdout if stderr is empty.
 2. Open the log and find the heading `[<stage>: <operation>]`. The lines below it show the script, `exit=<status>` and the command's output.
 3. Repair the cause and run `narwhal deploy run` again.
 
@@ -83,7 +83,7 @@ Two causes come from SSH itself:
 The stage has the status `timeout` and reports `<host>: <operation> exceeded the <limit>s <stage> time limit; inspect <log>`. The log has `timeout=<limit>s; the host did not answer` when the host never replied, and `timeout=<limit>s; the host stopped the command` when the command ran out of time.
 
 1. When the host did not reply, check that the workstation still reaches it.
-2. When the command ran out of time and the work is slow for a known reason, such as a large checkpoint in `model` or a long sweep in `profile`, raise the limit of that stage in `spec.timeouts.stages`, or the limit of every stage in `spec.timeouts.defaultSeconds`. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).
+2. If the command ran out of time for a known slow step (such as a large checkpoint in `model` or a long sweep in `profile`), raise its limit in `spec.timeouts.stages`. You can also raise `spec.timeouts.defaultSeconds`. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).
 3. Run `narwhal deploy run` again.
 
 `engine-start` also fails with `the engine-start stage limit leaves no time for readiness; raise it above <seconds> seconds` when its limit is too low for the engine to become ready.
@@ -92,7 +92,7 @@ The stage has the status `timeout` and reports `<host>: <operation> exceeded the
 
 ## Another runner is using the run
 
-`run` reports `<run directory>: another runner holds this run: pid <pid> of <user> on <hostname> (<command>)`. One `run` at a time uses a run directory.
+`run` reports `<run directory>: another runner holds this run: pid <pid> of <user> on <hostname> (<command>)`. Only one `run` can use a run directory at a time.
 
 1. Wait for the process in the message, or stop it.
 2. Run `narwhal deploy run` again.
@@ -103,19 +103,19 @@ When an earlier `run` died without releasing the directory, the next `run` conti
 
 ## The run was interrupted
 
-`run` exits with status 130, and the stage it was in has the status `interrupted` or `cancelled`. Run the same command again. `run` reports `resumes interrupted attempt <number>` as the reason for a stage whose attempt it continues.
+`run` exits with status 130 and marks the active stage `interrupted` or `cancelled`. Run the same command again to continue. `run` logs `resumes interrupted attempt <number>` for any resumed attempt.
 
 ## `images` refuses a host
 
 | Message | Action |
 | --- | --- |
 | `the images stage needs the release manifest spec.release pins; run with --release-manifest FILE for a pre-release or air-gapped deploy` | Pass the manifest file. See [Verifying a release](../deploy/release.md). |
-| `<host>: <name> <reference> has image ID <id> on <platform>, which the release manifest does not record` | Remove that image from the host and run again, or pin the manifest of the release that the image belongs to. |
+| `<host>: <name> <reference> has image ID <id> on <platform>, which the release manifest does not record` | Remove that image from the host and rerun, or pin the release manifest matching that image. |
 | `<host>: <name> <reference>: the host reported no image ID` | Read the log of the `pull the release images` operation for the pull error. |
 
 ## `fabric-edge` measures below the budget
 
-The stage fails with `measured <rate> Gbit/s, below the <budget> Gbit/s budget of <role>; see <link>`, and `run` exits with status 1. The edge between two engine hosts carries KV data more slowly than the role needs to meet the first-token target.
+The stage fails with `measured <rate> Gbit/s, below the <budget> Gbit/s budget of <role>; see <link>`, and `run` exits with status 1. The edge between two engine hosts transfers KV data too slowly for the role's first-token target.
 
 1. Read the sample files in the `Evidence` directory for the measured edge.
 2. Repair the network path between the two hosts.
@@ -149,7 +149,7 @@ The operation `start HAProxy` fails with one of these causes:
 
 ## `status` reports a degraded fleet
 
-`narwhal deploy status` exits with code 3 when no stage is `failed` or `timeout`, but at least one live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. See [Check the deployment](../operate/state.md#check-the-deployment) for details on each state.
+`narwhal deploy status` exits with status 3 when no stage is `failed` or `timeout`, but at least one live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. See [Check the deployment](../operate/state.md#check-the-deployment) for details on each state.
 
 - If you see `restarted, not checked` or `not observed`, wait for the other `narwhal deploy` command to finish and run `status` again.
 - For any other state, run `narwhal deploy run` to re-run stages whose recorded state is out of date. See [Rerunning a deployment](../deploy/rerun.md).

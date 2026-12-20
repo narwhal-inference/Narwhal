@@ -137,7 +137,7 @@ class StageGraph:
         )
 
     def definition(self, stage: str) -> str:
-        """Digest of the definition of a stage and of the facts that rerun it."""
+        """Digest of a stage's definition and the facts that rerun it."""
         spec = self.stages[stage]
         return canonical_digest(
             {

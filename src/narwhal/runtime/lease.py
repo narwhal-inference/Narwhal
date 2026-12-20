@@ -72,7 +72,7 @@ class RouterLease(Protocol):
         ...
 
     def read(self) -> LeaseRecord | None:
-        """Lease record in the store, or None when the store holds no lease."""
+        """Lease record in the store, or None when no lease exists."""
         ...
 
     def claim(self) -> bool:
@@ -174,7 +174,7 @@ class FileLease:
                 probe.unlink()
 
     def read(self) -> LeaseRecord | None:
-        """Lease record in the store, or None when the store holds no lease."""
+        """Lease record in the store, or None when no lease exists."""
         try:
             with self._locked():
                 return self._read_unlocked()

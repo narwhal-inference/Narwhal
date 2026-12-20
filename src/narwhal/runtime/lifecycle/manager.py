@@ -36,7 +36,7 @@ class RecoveryRetry:
 
 
 class LifecycleManager:
-    """Drain records, restart waves and process identities of the engines of a fleet."""
+    """Drain records, restart waves, and process identities for a fleet's engines."""
 
     def __init__(self, router: NarwhalRouter) -> None:
         self.router = router

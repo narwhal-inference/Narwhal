@@ -421,7 +421,7 @@ ROCM_GPU = {"amd.com/gpu": "1"}
 
 
 def _unconfined(limits: Mapping[str, str]) -> Callable[[dict], object]:
-    """Change that makes an engine pod seccomp-unconfined with a root container holding IPC_LOCK."""
+    """Mutate an engine pod to seccomp-unconfined root with IPC_LOCK."""
     container = _container(
         securityContext={**ROOT, "capabilities": {"add": ["IPC_LOCK"]}},
         resources={"limits": dict(limits)},
@@ -432,7 +432,7 @@ def _unconfined(limits: Mapping[str, str]) -> Callable[[dict], object]:
 
 
 def hardened(pod: Mapping[str, Any], sidecar_user: int = 10002, group: int = 10001) -> dict:
-    """Engine pod with the security context that the admission policy requires of each container."""
+    """Engine pod with admission-policy security contexts on every container."""
     found = copy.deepcopy(dict(pod))
     spec = found["spec"]
     for container in [*spec["initContainers"], *spec["containers"]]:
@@ -1014,7 +1014,7 @@ def _runner(kubectl: Sequence[str]) -> Run:
 
 
 def _create(run: Run, namespace: str, case: Case, dry_run: bool = True) -> tuple[bool, str]:
-    """Create the object of a case as its user, and return whether it was admitted and the error."""
+    """Create a case's object as its user; return (admitted, error)."""
     user = ["--as", case.user] if case.user else []
     result = run(
         ["create", *(["--dry-run=server"] if dry_run else []), "-o", "name", *user, "-f", "-"],

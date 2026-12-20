@@ -180,12 +180,7 @@ def hidden_directories(root: str, run_id: str) -> tuple[str, ...]:
 
 
 def mount_layout() -> str:
-    """Digest of the mounts that supervised_argv gives a container, apart from their paths.
-
-    It covers the -v, --volume, --tmpfs and --mount options of a container with read-only and
-    writable host paths and the events directory, and the prefix of the events directory. A
-    supervised stage records it, and starts its container again when it changes.
-    """
+    """Digest of the mount layout that supervised_argv gives a container, apart from paths."""
     root = "/home/user/remote"
     container = Container(
         "sha256:" + "0" * 64,
@@ -247,17 +242,7 @@ def supervised_argv(
     credentials: Collection[str],
     exposed: Sequence[str] = (),
 ) -> tuple[str, ...]:
-    """Command that starts a restarting container labeled with the run.
-
-    The container reads its environment from the environment file and loads the files of the
-    credential directory, mounted read-only, into the environment of its command. The command
-    exits with status 1 when a required credential file is missing or empty. An empty read-only
-    file system covers each hidden directory, such as the one that holds the credential
-    directories of the host's other processes, and each exposed directory inside one is mounted
-    back read-write. Docker refuses to start the container when an exposed directory is missing.
-    Raises ValueError for a mounted path that holds ',' or ':', which Docker's mount syntax
-    cannot express.
-    """
+    """Command that starts a restarting container labeled with the run."""
     from .pipeline.supervision import RUN_LABEL
 
     for path in (*hidden, *exposed, credential_directory):
@@ -288,10 +273,7 @@ def supervised_argv(
 
 
 def source_env(role: str) -> str:
-    """Shell command that loads a role's environment file from the run directory.
-
-    The command exits with status 4 and a host cause line when the file is missing.
-    """
+    """Shell command that loads a role's environment file from the run directory."""
     path = shlex.quote(env_file(role))
     cause = shlex.quote(f"{HOST_CAUSE}{env_file(role)} is missing; run the roles stage again")
     return f"{{ test -f {path} || {{ echo {cause} >&2; exit 4; }}; . ./{path}; }}"
@@ -521,7 +503,7 @@ class ImageShell:
         self.containers = containers
 
     def log(self, host: Host) -> Path:
-        """Path of the log of a host."""
+        """Log file path for a host."""
         return self.ssh.log(host)
 
     def cancel(self) -> None:

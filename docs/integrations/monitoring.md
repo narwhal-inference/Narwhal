@@ -17,11 +17,11 @@ For Narwhal's bundled Prometheus and Grafana stack, see [Setting up monitoring](
 
 ## Use the cluster's Prometheus and Grafana
 
-On a cluster that runs the Prometheus Operator and Grafana, the chart can leave both to them. With `monitoring.serviceMonitors.enabled`, the chart runs no Prometheus and renders `ServiceMonitor`, `PodMonitor`, `ScrapeConfig` and `PrometheusRule` objects. With `monitoring.dashboardConfigMap.enabled`, it runs no Grafana and renders the dashboard as a ConfigMap for the Grafana dashboard sidecar. `monitoring.serviceMonitors` needs `monitoring.dashboardConfigMap`, because the chart's Grafana reads only the chart's Prometheus.
+If your cluster already runs Prometheus Operator and Grafana, the chart can hand monitoring off to them. Setting `monitoring.serviceMonitors.enabled` omits Prometheus and renders `ServiceMonitor`, `PodMonitor`, `ScrapeConfig`, and `PrometheusRule` objects. Setting `monitoring.dashboardConfigMap.enabled` omits Grafana and renders the dashboard as a ConfigMap for the Grafana sidecar. `monitoring.serviceMonitors` requires `monitoring.dashboardConfigMap`, because the chart's Grafana only queries the chart's Prometheus.
 
-The tested setup is kube-prometheus-stack 94.2.2 with Prometheus v3.16.0 and Grafana 13.3.2. Its Prometheus selects monitors by the label `release: <helm release name>` in every namespace, and its dashboard sidecar searches every namespace.
+The tested setup uses kube-prometheus-stack 94.2.2 with Prometheus v3.16.0 and Grafana 13.3.2. Its Prometheus discovers monitors labeled `release: <helm release name>` across all namespaces, and its dashboard sidecar scans every namespace.
 
-This command upgrades a narwhal release for a kube-prometheus-stack release named `kps` in the namespace `monitoring`:
+Upgrade release `narwhal` for a kube-prometheus-stack release named `kps` in namespace `monitoring`:
 
 ```bash
 helm upgrade --install narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <version> \
@@ -32,21 +32,21 @@ helm upgrade --install narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --
   --set-json 'networkPolicy.monitoring=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]'
 ```
 
-`networkPolicy.monitoring` admits the cluster's Prometheus to the routers. The `ServiceMonitor` and the `ScrapeConfig` send the control token from the Secret in `monitoring.controlTokenSecret`, which the Prometheus Operator reads in the fleet's namespace. In Grafana, choose the cluster's Prometheus in the **Data source** variable of the dashboard.
+`networkPolicy.monitoring` allows the cluster's Prometheus to scrape the routers. The `ServiceMonitor` and `ScrapeConfig` read the control token from `monitoring.controlTokenSecret` inside the fleet namespace. In Grafana, pick the cluster's Prometheus from the dashboard's **Data source** dropdown.
 
-While no router is serving, the cluster's Prometheus reports the warning `PrometheusSDRefreshFailure` with `no such host` for the engines' `ScrapeConfig`. The warning clears about 10 minutes after HAProxy responds.
+Until a router serves traffic, Prometheus raises `PrometheusSDRefreshFailure` with `no such host` for the engines' `ScrapeConfig`. The warning clears about 10 minutes after HAProxy responds.
 
-The fleet's Prometheus scrapes only the fleet and, with `monitoring.gpuMetrics.enabled`, its [engine GPUs](#scrape-the-engine-gpus). Node GPU health, volume usage and Job outcomes come from the cluster's own monitoring, such as a GPU exporter, the kubelet volume statistics and kube-state-metrics.
+The chart's Prometheus scrapes only the fleet and (with `monitoring.gpuMetrics.enabled`) its [engine GPUs](#scrape-the-engine-gpus). Node GPU health, volume usage, and Job outcomes come from your cluster's own monitoring stack (such as a GPU exporter, kubelet volume metrics, and kube-state-metrics).
 
-For the complete monitoring value reference and the objects that each value renders, see [Helm chart values](../reference/configuration/helm-values.md).
+See [Helm chart values](../reference/configuration/helm-values.md) for all monitoring options and rendered objects.
 
 ## Send alerts to Alertmanager
 
-Without an Alertmanager, firing alerts show only on the `/alerts` page of Prometheus and in the dashboard. Narwhal does not deploy Alertmanager or configure alert notifications.
+Without Alertmanager, firing alerts appear only on Prometheus's `/alerts` page and in Grafana. Narwhal does not deploy Alertmanager or configure alert routes.
 
 ### On SSH hosts
 
-Set `spec.ssh.monitoring.alertmanagerUrl` to the URL of your Alertmanager, as `http(s)://HOST:PORT` with an optional path:
+Set `spec.ssh.monitoring.alertmanagerUrl` to your Alertmanager URL (`http(s)://HOST:PORT` with an optional path):
 
 ```yaml
 spec:
@@ -55,25 +55,25 @@ spec:
       alertmanagerUrl: http://alertmanager.example.com:9093
 ```
 
-Run `narwhal deploy run` again. The changed setting reruns the stages that depend on it, and Prometheus restarts with the new configuration.
+Rerun `narwhal deploy run` to restart Prometheus with the updated configuration.
 
 ### On Kubernetes
 
-Set the chart value `monitoring.alertmanagerUrl`. The chart refuses the value together with `monitoring.serviceMonitors.enabled`, because the cluster's Prometheus then sends the alerts to the Alertmanager of its own configuration.
+Set `monitoring.alertmanagerUrl` in the chart values. The chart rejects this setting alongside `monitoring.serviceMonitors.enabled`, because the cluster's Prometheus already routes alerts to its own Alertmanager.
 
 ### Configure the watchdog route
 
-In your Alertmanager, route `NarwhalWatchdog` to a dead man's switch. The rule always fires, so the switch notifies you when the alert stops arriving, for example because Prometheus or its host is down. See [Alert rules](../reference/telemetry/alerts.md).
+In Alertmanager, route `NarwhalWatchdog` to a dead man's switch. The rule always fires, so the switch alerts you if Prometheus or its host goes down. See [Alert rules](../reference/telemetry/alerts.md).
 
 ## Scrape the engine GPUs
 
-Prometheus can scrape the utilization, memory and power of each engine's GPUs from the NVIDIA Data Center GPU Manager (DCGM) exporter. The dashboard shows all three in the **GPUs** row, and utilization and power in the **Engines** row, under the current or earlier exporter metric names.
+Prometheus can scrape per-engine GPU utilization, memory, and power from the NVIDIA Data Center GPU Manager (DCGM) exporter. The dashboard plots all three in the **GPUs** row, and utilization and power in the **Engines** row, supporting both current and older exporter metric names.
 
-The exporter collects every 30 seconds by default. Set its collect interval to 1 second, with `-c 1000` or the `DCGM_EXPORTER_INTERVAL` variable, so the panels follow changes in load.
+By default, the exporter collects every 30 seconds. Drop the interval to 1 second with `-c 1000` or `DCGM_EXPORTER_INTERVAL` so panels track load spikes accurately.
 
 ### On SSH hosts
 
-Start the exporter on each engine host. Pin its image by digest, and publish its port only on the host address in each engine's URL, which the primary router host reaches:
+Start the exporter on every engine host, pinning its image digest and binding only the engine host address reachable from the primary router host:
 
 ```bash
 docker run -d --name dcgm-exporter --restart unless-stopped --gpus all \
@@ -81,7 +81,7 @@ docker run -d --name dcgm-exporter --restart unless-stopped --gpus all \
   nvcr.io/nvidia/k8s/dcgm-exporter@sha256:<digest> -c 1000
 ```
 
-Set the port in the fleet file and run `narwhal deploy run` again:
+Set the port in the fleet file and rerun `narwhal deploy run`:
 
 ```yaml
 spec:
@@ -90,19 +90,19 @@ spec:
       gpuExporterPort: 9400
 ```
 
-The `monitoring` stage gives the `gpus` scrape job one target for each GPU of each engine, from the GPU UUIDs that `discover` recorded, and Prometheus keeps only the series of each target's GPU. The stage fails for an engine without an NVIDIA GPU UUID, and prints a warning for a GPU whose target is down or whose exporter omits its utilization.
+The `monitoring` stage adds one `gpus` scrape target per engine GPU using UUIDs from `discover`, keeping only that GPU's series. The stage fails if an engine doesn't report an NVIDIA GPU UUID, and warns if a target is down or omits utilization.
 
 ### On Kubernetes
 
-With the chart's Prometheus, on a cluster where the NVIDIA GPU Operator runs the DCGM exporter, the Helm user needs to read pods and create a Role and RoleBinding in the exporter's namespace.
+When using the chart's Prometheus with the NVIDIA GPU Operator's DCGM exporter, the Helm user needs permission to read pods and create a Role and RoleBinding in the exporter namespace.
 
 !!! warning
 
-    With `monitoring.gpuMetrics.enabled` and the chart's Prometheus, anyone who can create a pod or a workload such as a Deployment in the fleet's namespace, or open a shell in the Prometheus pod, can read the pods in the exporter's namespace.
+    With `monitoring.gpuMetrics.enabled` and the chart's Prometheus, users who can create pods in the fleet namespace can read pods in the exporter namespace. Shell access to the Prometheus pod grants the same access.
 
-Set `monitoring.gpuMetrics.enabled` to `true`. Prometheus then keeps the exporter's series for the fleet's engine pods. The defaults match the GPU Operator: namespace `gpu-operator`, pod label `app: nvidia-dcgm-exporter`, and port name `metrics`. To select exporter pods by other labels, set `monitoring.gpuMetrics.podLabels`. To set the collect interval, add `DCGM_EXPORTER_INTERVAL` set to `1000` under `spec.dcgmExporter.env` in the GPU Operator's ClusterPolicy.
+Set `monitoring.gpuMetrics.enabled` to `true` so Prometheus keeps exporter series for the fleet's engine pods. Defaults match the GPU Operator: namespace `gpu-operator`, pod label `app: nvidia-dcgm-exporter`, and port name `metrics`. Override pod selection with `monitoring.gpuMetrics.podLabels`. To set the collect interval, add `DCGM_EXPORTER_INTERVAL=1000` under `spec.dcgmExporter.env` in the GPU Operator's ClusterPolicy.
 
-With `monitoring.serviceMonitors.enabled`, the chart renders a `PodMonitor` for the exporter pods in place of the scrape job and Role, and the cluster's Prometheus needs to read those pods.
+With `monitoring.serviceMonitors.enabled`, the chart creates a `PodMonitor` instead of a scrape job and Role, and the cluster's Prometheus needs read access to those exporter pods.
 
 ### On a manually started fleet
 

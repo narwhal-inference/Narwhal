@@ -1,42 +1,42 @@
 ---
-description: Cache-equivalence groups, the KV budget of each group and the directed edge samples that qualify the transfer fabric.
+description: Qualify transfer fabric bandwidth between engine hosts using cache-equivalence groups, KV budgets, and directed edge samples.
 type: concept
 ---
 
 # Fabric qualification
 
-Take two engine hosts, `h1` and `h2`. A handoff from a prefill engine on `h1` to a decode engine on `h2` crosses the fabric in one direction, and a handoff from `h2` to `h1` crosses it in the other. A deployment measures and qualifies the two directions separately, as two edges. For the steps and the verdicts, see [Qualifying the transfer fabric](../deploy/fabric.md). For the workload fields, see [Profiling, calibration and fabric](../reference/configuration/measurement.md).
+Consider two engine hosts, `h1` and `h2`. Traffic from a prefill engine on `h1` to a decode engine on `h2` traverses the fabric in one direction, while `h2` to `h1` traverses the other. Deployments measure and qualify each direction separately as its own directed edge. See [Qualifying the transfer fabric](../deploy/fabric.md) for commands and verdicts, and [Profiling, calibration and fabric](../reference/configuration/measurement.md) for workload fields.
 
-A prefill engine hands the KV cache of a prompt to a decode engine. When the two engines run on different hosts, the cache crosses the fabric between them, and a fabric that is too slow delays the first token of every such request. See [KV handoff](kv-handoff.md). Fabric qualification checks, for each ordered pair of engine hosts, whether the measured bitrate from the first host to the second reaches the bitrate the workload needs.
+Whenever prefill and decode run on different hosts, the prompt's KV cache crosses the fabric between them. A slow fabric delays the first token of every cross-host request (see [KV handoff](kv-handoff.md)). Fabric qualification checks whether measured bitrate on each ordered host pair meets the workload's required bitrate.
 
-Four stages check it in order:
+Four stages run in order:
 
-1. `cache-capture` or `transfer-measure` finds the size of one handoff for each engine.
-2. `cache-groups` groups the engines that have the same static inputs and cache geometry.
-3. `fabric-budget` computes the bitrate that each group needs.
-4. `fabric-edge` measures each directed edge and compares the rate with the budgets.
+1. `cache-capture` or `transfer-measure` determines one handoff's payload size per engine.
+2. `cache-groups` groups engines sharing static inputs and cache geometry.
+3. `fabric-budget` computes each group's required bitrate.
+4. `fabric-edge` measures each directed edge and compares measured rate against required budgets.
 
 ## Example verdict for one edge
 
-The verdict for one direction follows from three values: the size of one handoff, the bitrate that the workload needs and the bitrate that the sample measured. This example uses a handoff of 1 GB from the engines on `h1` and the starting workload from `narwhal deploy init`, with `handoffsPerS` 1, `burst` 1, `transferBudgetS` 1 and `headroom` 1.25:
+Each direction's verdict depends on three values: handoff payload size, required workload bitrate, and measured sample bitrate. With a 1 GB handoff from engines on `h1` and default `narwhal deploy init` settings (`handoffsPerS: 1`, `burst: 1`, `transferBudgetS: 1`, `headroom: 1.25`):
 
 ```text
 rate          = max(1, 1 / 1) = 1 handoff per second
 required_gbps = 8 * 1e9 * 1 * 1.25 / 1e9 = 10 Gbit/s
 ```
 
-The edge `h1-to-h2` passes when its sample measures at least 10 Gbit/s. A sample of 9 Gbit/s fails `fabric-edge` for that edge, regardless of the sample of `h2-to-h1`. The edge `h2-to-h1` has its own sample and is compared with the budget of the engines on `h2`, which differs when those engines belong to another cache-equivalence group.
+Edge `h1-to-h2` passes if its sample measures at least 10 Gbit/s. A 9 Gbit/s sample fails `fabric-edge` on that edge regardless of `h2-to-h1`. Edge `h2-to-h1` has its own sample and compares against `h2`'s budget, which differs if `h2`'s engines belong to a different cache-equivalence group.
 
-The sections below explain each value: [Handoff size](#handoff-size), [KV budget](#kv-budget), [Directed edges and samples](#directed-edges-and-samples) and [Verdict](#verdict).
+The sections below cover each piece: [Handoff size](#handoff-size), [KV budget](#kv-budget), [Directed edges and samples](#directed-edges-and-samples), and [Verdict](#verdict).
 
 ## Handoff size
 
-The budget starts from the payload of one handoff, in bytes. A backend supplies it in one of two ways. A backend that supplies neither, such as `llamacpp`, fails fabric qualification. For the way that each backend uses, see [Engine backends](../reference/backends.md).
+Budgeting starts from one handoff's payload in bytes. Backends supply this payload in one of two ways (backends supporting neither, such as `llamacpp`, fail fabric qualification). See [Engine backends](../reference/backends.md).
 
-- **Cache layout**: `cache-capture` records the KV cache layout of the running engine: for each tensor-parallel rank and each layer, the page size in bytes, the tokens in a block and the extra blocks. The payload is an upper bound that counts every padded page of every rank.
-- **Transfer record**: `transfer-measure` sends handoffs of `spec.fabric.workload.promptTokens` tokens from the engine to an idle peer and reads the payload of one handoff from the engine's metrics. The peer is another engine with the same image, model configuration, accelerator, tensor-parallel size, GPU visibility, runtime and transport. The stage fails for an engine that has no such peer.
+- **Cache layout**: `cache-capture` records each running engine's KV layout: per tensor-parallel rank and layer, the page size in bytes, tokens per block, and extra blocks. Payload is an upper bound counting every padded page across all ranks.
+- **Transfer record**: `transfer-measure` sends `spec.fabric.workload.promptTokens`-token handoffs to an idle peer and reads one handoff's payload from engine metrics. The peer must share image, model configuration, accelerator, tensor-parallel size, GPU visibility, runtime, and transport. Without such a peer, the stage fails.
 
-With a cache layout, the payload of a handoff is the sum over every rank and layer:
+From a cache layout, payload sums over every rank and layer:
 
 ```text
 payload = sum((ceil(prompt_tokens / block_tokens) + extra_blocks) * page_bytes)
@@ -44,56 +44,65 @@ payload = sum((ceil(prompt_tokens / block_tokens) + extra_blocks) * page_bytes)
 
 ## Cache-equivalence groups
 
-Two engines belong to one cache-equivalence group when they have the same static inputs and the same cache geometry. The static inputs are the image ID, the digest of the model configuration, the accelerator, the tensor-parallel size, the GPU visibility setting, the runtime settings and the transfer transport. The geometry is the captured layout of every rank, or the series, prompt length and payload of the transfer record.
+Engines join the same cache-equivalence group when they share identical static inputs and cache geometry. Static inputs cover image ID, model config digest, accelerator, tensor-parallel size, GPU visibility, runtime settings, and transfer transport. Geometry covers either the captured layout across all ranks, or the transfer record's series, prompt length, and payload.
 
-Engines of one group move handoffs of the same size, so they share one budget. `cache-groups` writes the groups to `cache-groups.json` and makes the first engine of each group its representative. For the file, see [Attestation and fabric evidence](../reference/files/evidence.md).
+Because grouped engines produce identical handoff sizes, they share one budget. `cache-groups` writes groups to `cache-groups.json`, naming the first engine in each group as its representative. See [Attestation and fabric evidence](../reference/files/evidence.md).
 
 ## KV budget
 
-`fabric-budget` computes one required bitrate for each group from the payload and from `spec.fabric.workload`:
+`fabric-budget` computes one required bitrate per group from payload and `spec.fabric.workload`:
 
 ```text
 rate          = max(handoffsPerS, burst / transferBudgetS)
 required_gbps = 8 * payload * rate * headroom / 1e9
 ```
 
-`handoffsPerS` is the peak rate of remote handoffs on one directed edge for one source group. `burst / transferBudgetS` is the rate that moves a burst of handoffs within the transfer budget. The larger of the two sets the budget, and `headroom` multiplies it.
+`handoffsPerS` sets peak remote handoff rate per directed edge per source group. `burst / transferBudgetS` sets the rate needed to clear a burst within the transfer budget. The larger value sets the baseline, multiplied by `headroom`.
 
-The budget applies to one directed host edge and covers every tensor-parallel rank of the source engine. It applies to the declared workload only. Set the workload to the prompt length and the handoff rate that the fleet serves.
+Each budget covers one directed host edge across every tensor-parallel rank of the source engine, and applies only to the declared workload. Match those settings to your production prompt length and handoff rate.
 
 ## Directed edges and samples
 
-An edge is an ordered pair of engine hosts. The two directions of a link are separate edges, because each direction is measured and qualified on its own. Edges join two different hosts, so `fabric-edge` measures nothing when every engine runs on one host.
+An edge is an ordered pair of different engine hosts, measuring each direction independently. Single-host fleets have no cross-host edges, so `fabric-edge` skips measurement.
 
-Preflight checks the transfers between engines of one host, and `narwhal-check --calibrate-first-token` measures the first-token latency of requests split between them. With `ucx_tcp` on one SSH host, `narwhal deploy plan` and `narwhal deploy run` can price these transfers from that calibration in their [first-token budget estimate](profiles.md#first-token-budget-estimate). See [Running preflight and calibration](../measure/preflight.md).
+Preflight validates same-host transfers, and `narwhal-check --calibrate-first-token` measures first-token latency across split requests. For single-host SSH fleets using `ucx_tcp`, `narwhal deploy plan` and `narwhal deploy run` can estimate those transfers from calibration in their [first-token budget estimate](profiles.md#first-token-budget-estimate). See [Running preflight and calibration](../measure/preflight.md).
 
-Each edge has one sample for every pair of a source endpoint and a destination endpoint. An endpoint is the fabric address, the interface and the transport of an engine. For `ucx_rdma`, which uses remote direct memory access (RDMA), an endpoint also has the RDMA device, port, global identifier (GID) index and RDMA over Converged Ethernet (RoCE) mode. Engines of one host that share an endpoint share its samples. Both endpoints of a sample must use the same transport, and the TCP engines behind one endpoint must have one tensor-parallel size.
+Each edge samples every pair of source and destination endpoints. An endpoint combines fabric address, interface, and transport. For `ucx_rdma` (remote direct memory access, RDMA), it also includes the RDMA device, port, global identifier (GID) index, and RDMA over Converged Ethernet (RoCE) mode. Engines on the same host sharing an endpoint share its samples. Paired endpoints must use the same transport, and TCP engines behind one endpoint must share the same tensor-parallel size.
 
-The sample tool depends on the transport:
+The measurement tool depends on transport:
 
 | Transport | Tool | Sample |
 | --- | --- | --- |
-| `ucx_tcp` | `iperf3` | 10 s of TCP after 3 s that the tool omits, with one stream for each tensor-parallel rank of the source |
+| `ucx_tcp` | `iperf3` | 10 s of TCP (after a 3 s warmup omitted by `iperf3`), with one stream per source tensor-parallel rank |
 | `ucx_rdma` | `ib_write_bw` from perftest | 10 s of 1 MiB messages over a reliable connection |
 
 The destination listens on `spec.fabric.testPort`.
 
-Before it samples, `fabric-edge` probes both hosts and writes a link record: the two hosts, their addresses, interfaces and routes, the transport, the tool version and the test parameters. The probe fails the stage when the route to the peer leaves through another interface than the fabric interface or uses another source address, or when the fabric address is not on that interface. For `ucx_rdma`, it also fails the stage when the port is not active, when the link layer or the GID type does not match the RoCE mode, or when the GID is unset. In RoCE modes `v1` and `v2`, the GID must also belong to the fabric interface and address.
+Before sampling, `fabric-edge` probes both hosts and writes a link record with:
 
-After the sample, the stage checks that the tool ran what the link record states. For `ucx_tcp`, the streams must run from the source address to the destination address and port with the expected stream count. For `ucx_rdma`, the report must name the configured device, the link type of the RoCE mode and the connection type `RC`. It must name the configured GID index on an Ethernet link, and on any link where it reports one. A sample that fails this check fails the stage, whatever rate it measured.
+- Hosts, addresses, interfaces, and routes
+- Transport, tool version, and test parameters
+
+The probe fails under any of these conditions:
+
+- The peer route exits via a different interface or source address, or the fabric address isn't bound to that interface.
+- For `ucx_rdma`, the port is inactive, the link layer or GID type mismatches the RoCE mode, or the GID is unset.
+- Under RoCE `v1` and `v2`, the GID does not belong to the fabric interface and address.
+
+After sampling, `fabric-edge` checks that the tool matched the link record. On `ucx_tcp`, streams must run from source address to destination address and port with the expected stream count. On `ucx_rdma`, the report must name the configured device, RoCE link type, and connection type `RC`, plus the configured GID index on Ethernet links (and any link reporting one). Mismatched samples fail the stage regardless of measured bitrate.
 
 ## Verdict
 
-The stage compares the measured rate of a sample with the budget of each source engine behind it:
+`fabric-edge` compares each sample's measured rate against every source engine's budget:
 
 ```text
 passed = measured_gbps >= required_gbps
 ```
 
-When a sample is below the budget of any source role, `fabric-edge` fails and reports the edge, the sample, the measured rate, the required rate and the role. The stage writes one evidence file for each measured sample and source role, and `edge-results.json` with the result of each sample of the edge. `narwhal deploy fabric` writes the summary `fabric.json` with the budget of each group and the result of each sample. For the files, see [Attestation and fabric evidence](../reference/files/evidence.md).
+If a sample falls below any source engine's budget, `fabric-edge` fails and reports the edge, sample, measured rate, required rate, and engine. It writes one evidence file per measured sample and source engine, plus `edge-results.json` with all edge sample results. `narwhal deploy fabric` writes the summary `fabric.json` containing group budgets and sample results. See [Attestation and fabric evidence](../reference/files/evidence.md).
 
 ## Retained samples
 
-The digest of a link record is its fingerprint. A later run reuses the sample of an earlier run when the earlier sample passed and the link record has the same fingerprint. The fingerprint changes with a host, an address, an interface, a route, the transport, the tool version or a test parameter. The stage then compares the retained rate with the current budget and writes a comparison file. When the retained rate is below the current budget, the stage discards it and measures the sample again.
+Each link record's digest serves as its fingerprint. Later runs reuse a passing sample whenever the link-record fingerprint matches (changing hosts, addresses, interfaces, routes, transport, tool version, or test parameters invalidates it). The stage compares the retained rate against the new budget and writes a comparison file, discarding and re-measuring if the retained rate falls short.
 
-A change of the workload therefore recomputes the budgets and the comparisons without a new measurement on an unchanged link, and a change of a route or an interface forces a new sample. For when each stage reruns, see [Deployment stages and reuse](deployment-stages.md).
+Workload changes therefore recompute budgets and verdicts without re-measuring unchanged links, while route or interface changes force fresh samples. See [Deployment stages and reuse](deployment-stages.md) for rerun rules.

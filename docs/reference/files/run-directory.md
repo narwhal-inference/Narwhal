@@ -1,11 +1,11 @@
 ---
-description: Layout of a run directory on SSH hosts, Kubernetes and the local target, and the evidence files of each stage.
+description: Run directory layout and per-stage evidence files for SSH hosts, Kubernetes, and the local target.
 type: reference
 ---
 
 # Run directory
 
-A run directory contains one fleet's run record and each deployment stage's evidence. Find the directory of your target under [Location](#location), then follow the record to the files of a stage as in [Locate the files of a failed stage](#locate-the-files-of-a-failed-stage). The rest of the page lists the layout on each target and the files of each stage. For the fields of the record, see [Run record and deployment status](run-record.md). For the stages, see [Deployment stages](../stages.md).
+A run directory holds one fleet's run record and evidence from every deployment stage. Find your target's path under [Location](#location), then trace stage records to files as shown in [Locate the files of a failed stage](#locate-the-files-of-a-failed-stage). Subsequent sections list each target's layout and stage outputs. For record fields, see [Run record and deployment status](run-record.md). For stage definitions, see [Deployment stages](../stages.md).
 
 ## Location
 
@@ -17,7 +17,7 @@ A run directory contains one fleet's run record and each deployment stage's evid
 | Kubernetes | `.narwhal/runs/<namespace>`, where `<namespace>` is `metadata.namespace` |
 | Local | `runs/dev` |
 
-When the fleet file sets no valid fleet name or namespace, the default on SSH hosts and Kubernetes is `.narwhal/runs/first-fleet`.
+If the fleet file omits a valid fleet name or namespace, SSH hosts and Kubernetes default to `.narwhal/runs/first-fleet`.
 
 A run directory serves one target. The runner rejects a directory that contains files but no run record, and a directory whose record is of another target.
 
@@ -31,7 +31,7 @@ preflight[node-1]: failed, attempt 8, <run directory>/stages/preflight/node-1/at
   Recovery: https://docs.narwhal-inference.com/measure/preflight/#run-preflight
 ```
 
-The line comes from this entry of `stages` in `run.json`, shown here with only the fields that the line uses:
+The line comes from this `stages` entry in `run.json`, trimmed to the fields used for display:
 
 ```json
 "preflight[node-1]": {
@@ -50,7 +50,11 @@ The line comes from this entry of `stages` in `run.json`, shown here with only t
 }
 ```
 
-When a step in the host image failed, `context` contains `host`, `exit_status` and `log`, the path of the log. A failed SSH command has `host`, `operation` and `log`, and one that timed out also has its time limit in `budget_seconds`. `directory` is relative to the run directory. Open it and look for the `preflight` files listed in your target's stage table: `host/preflight-evidence.json`, and on SSH hosts `logs/<host>.log` with the output of every command of the attempt. The `outputs` list of a failed entry is empty, so list the directory to see what the attempt wrote. The evidence file is there when `narwhal-check` ran to the end and reported failed gates, with `status` `failed`. Attempt 7 keeps its files in `stages/preflight/node-1/attempt-7`.
+To locate failure output in `run.json`:
+
+- Check `failure.context`: host-image failures record `host`, `exit_status`, and `log`. Failed SSH commands record `host`, `operation`, `log`, and `budget_seconds` on timeout.
+- List the attempt directory (`directory`, relative to the run directory). Failed entries have an empty `outputs` list, and earlier attempts keep their files (for example, `stages/preflight/node-1/attempt-7`).
+- Open the stage files listed in your target's table. For `preflight`, SSH hosts write command output to `logs/<host>.log`. `host/preflight-evidence.json` appears when `narwhal-check` finishes, with `status` set to `failed` for failed gates.
 
 ## Common layout
 
@@ -97,11 +101,11 @@ Each host keeps the files of the run under `Narwhal-deploy/<run id>/` in the hom
 | `runs/deployment/profiling-limits.json` | Profiling limits, on a router host. See [Profile and calibration files](profiles.md). |
 | `runs/deployment/deployment-status.json` | Deployment status, on a router host. |
 | `runs/deployment-tools/` | Helper scripts of the engine backend, on an engine host. |
-| `config/engine-launch.<role>.json` | Launch settings of each engine role of the host. |
+| `config/engine-launch.<role>.json` | Launch settings for each engine role on this host. |
 | `runs/deploy/<run id>/stages/...` | Attempt directories of the stages that run on the host, at the same relative paths as on the workstation. |
 | `witness/lease.json` | State file of the lease witness, on the witness host. See [Router state files](router-state.md#witness-state-file). |
 
-The launch directory of an engine is `runs/deploy/<run id>/stages/engine-prepare/<role>/attempt-<n>/launch` on its host. Its `credentials/` directory contains the engine API key, which the engine container mounts read-only. Router and witness containers cannot access engine launch directories through their mounts. Each sidecar mounts the launch directory for its own engine. The engine commands of later stages write their records there, and each stage copies the files in the table below back to its attempt directory on the workstation.
+The launch directory of an engine is `runs/deploy/<run id>/stages/engine-prepare/<role>/attempt-<n>/launch` on its host. Its `credentials/` directory contains the engine API key, which the engine container mounts read-only. Router and witness containers cannot access engine launch directories through their mounts. Each sidecar mounts the launch directory for its own engine. The engine commands of later stages write their records there, and each stage copies the files in [Files of each stage](#files-of-each-stage) back to its attempt directory on the workstation.
 
 ### Files of each stage
 
@@ -113,7 +117,7 @@ The launch directory of an engine is `runs/deploy/<run id>/stages/engine-prepare
 | `images` | Host | `images.json`: the release, the platform, and the reference and ID of each pulled image |
 | `model` | | `staged.json`: the checkpoint tree digest and the status digest of each model directory on each host |
 | `discover` | | `config/hosts.local.json`, `config/fleet.json`, `config/engine-launch.local.json`, `config/engine-launch.sources.json`, `config/deployment.env`; `discovery/topology.json`, `discovery/manifest.json`, `discovery/hosts.json`, `discovery/engine-launch.json`, and for each role `discovery/<role>.json`, `discovery/<role>-checkpoint.json` and `discovery/<role>-inputs.json` |
-| `roles` | Host | `roles/<host>/` for every host, with the files that the host receives: `.env.<role>`, `engine-launch.<role>.json`, the helper scripts, `fleet.local.json` and `profiling-limits.json` |
+| `roles` | Host | `roles/<host>/` for each host, containing `.env.<role>`, `engine-launch.<role>.json`, helper scripts, `fleet.local.json`, and `profiling-limits.json` |
 | `engine-inspect` | Engine | `inspection/`, with `host-inspection.json` and `inspection.log` |
 | `engine-prepare` | Engine | `launch.json`, the launch plan |
 | `engine-check` | Engine | `checked.json`, `image-check.log` |
@@ -148,7 +152,7 @@ The run directory on the workstation follows one fleet. The `narwhal deploy` com
 
 | Entry on the workstation | Content |
 | --- | --- |
-| `kubernetes-fleet.json` | Fleet that the directory follows: `namespace`, `name`, `uid` and `context`. A fleet with another UID needs a new run directory. |
+| `kubernetes-fleet.json` | Fleet tracked by this directory: `namespace`, `name`, `uid`, and `context`. A fleet with another UID needs a new run directory. |
 | `kubernetes-export.json` | Attempt numbers already copied, by stage directory. |
 | `fleet/actions.jsonl` | Log of the `drain`, `readmit` and `reset` actions of `narwhal fleet` that used this run directory. See [Fleet action log](command-results.md#fleet-action-log). |
 | `kubectl/<time>-<pid>/` | Logs of the `kubectl` calls of one command. |
@@ -164,7 +168,7 @@ The run directory on the state volume also contains `deployment-status.json`, `m
 | Stage | Files in the attempt directory |
 | --- | --- |
 | `access` | `access.json` |
-| `discover` | `inspection/` with `topology.json`, and for each role `<role>.json`, `<role>-checkpoint.json` and `<role>/` with the files of its inspection Job; `config/` with `fleet.json`, `engine-launch.json`, `engine-launch.sources.json`, `deployment.env` and `topology.env`; `package/` with `fleet.json`, `profiling-limits.json` and, for each node, `<node>/` with `.env.<role>`, `engine-launch.<role>.json` and the helper scripts |
+| `discover` | `inspection/` (`topology.json`, per-role `<role>.json`, `<role>-checkpoint.json`, `<role>/` Job files). `config/` (`fleet.json`, `engine-launch.json`, `engine-launch.sources.json`, `deployment.env`, `topology.env`). `package/` (`fleet.json`, `profiling-limits.json`, per-node `<node>/` with `.env.<role>`, `engine-launch.<role>.json`, helper scripts). |
 | `engine-prepare` | `launch/` with `launch.json` and `kubernetes.json` |
 | `install` | `objects.json`, the applied objects with their credentials redacted; `statefulset.json` |
 | `engine-start` | `pod.json` |
@@ -193,7 +197,7 @@ A stage that runs a gate Job keeps the Job's log in `logs/<job>.log`.
 | `fleet.yaml` | `deploy init` | The NarwhalFleet of the local fleet. |
 | `assets/` | `deploy init`, `deploy run` | Downloaded engine build and model. |
 | `lifecycle.lock` | | Lock of the fleet's lifecycle commands. |
-| `instance.json`, `template.json`, `fleet.json`, `engine-launch.json` | `deploy run` | Resolved settings of the instance, the dev template, the router fleet file and the engine launch file. |
+| `instance.json`, `template.json`, `fleet.json`, `engine-launch.json` | `deploy run` | Resolved instance settings, dev template, router fleet file, and engine launch file. |
 | `lifecycle.json` | `deploy run`, `deploy down` | State of the fleet: `schema_version`, the current `run` directory, `phase` and the started `processes`. |
 | `router-token` | `deploy run` | Router control token, written when `NARWHAL_ROUTER_TOKEN` is unset. |
 | `attestation-key` | `deploy run` | Attestation key that the sidecars sign with and the router verifies with. |
@@ -204,7 +208,7 @@ A `run-<id>` directory contains these entries:
 | Entry | Content |
 | --- | --- |
 | `launch/` | Run record and attempt directories, in the common layout. |
-| `fleet.json` | Fleet file that the router loads. |
+| `fleet.json` | Fleet file loaded by the router. |
 | `journal.jsonl`, `journal.jsonl.1` | Router request journal and rotated archive. |
 | `router-state.json` | State handoff of the router. |
 | `teardown.json` | Written by `deploy down`: the time, the processes stopped and the errors. |
@@ -218,7 +222,7 @@ A fleet of llama.cpp engines deletes its earlier `run-<id>` directories when it 
 | `engine-prepare` | `<engine>/`, the launch directory with `launch.json` |
 | `engine-check` | `<engine>.log`, `<engine>.command.json` |
 | `engine-start` | `native-start.log` or `native-start-shared.log`, with its `.command.json`. For llama.cpp engines, `<engine>.log` and `<engine>.command.json` of each engine and `slot-files/` |
-| `attest-capture` | `attest-<number>.log` and `attest-<number>.command.json` when the stage captured the attestation. The attestation is in the launch directory of the engine |
+| `attest-capture` | `attest-<number>.log` and `attest-<number>.command.json` when this stage captured attestation. The attestation document sits in the engine's launch directory |
 | `sidecar-start` | `sidecar-<number>.log`, `sidecar-<number>.command.json` |
 | `finalize-fleet` | `fleet.json` |
 | `profile` | `fleet.json`, `profiles.json`. For launched engines, also `profile-<p>p<d>d.fleet.json` and `profiles-<p>p<d>d.json` for each measured split of prefill and decode engines, with the log and command record of each run |

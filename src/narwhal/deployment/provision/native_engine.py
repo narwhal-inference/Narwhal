@@ -297,7 +297,7 @@ def _memory_fraction(plan: dict) -> Decimal:
 
 
 def validate_native_runs(runs: list[Path]) -> list[tuple[Path, dict]]:
-    """Launch directories and plans of native engines that each own a GPU, validated for a start."""
+    """Validated launch dirs and plans for native single-GPU engines."""
     if not 1 <= len(runs) <= 8 or len(set(runs)) != len(runs):
         raise ValueError("native start requires one to eight distinct launch directories")
     selected = [(run, load(run)) for run in runs]

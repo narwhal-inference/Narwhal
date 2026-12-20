@@ -1,5 +1,5 @@
 ---
-description: Restart one engine under the individual policy, or every engine as one wave under the whole_wave policy, and return the engines to placement.
+description: Restart a single engine under the individual policy, or the entire fleet as a wave under whole_wave, and return engines to placement.
 type: guide
 ---
 
@@ -18,8 +18,8 @@ See [Engine recovery](../reference/configuration/recovery.md) for the setting, a
 
 ## Prerequisites
 
-- Know the engine IDs and the router that holds the lease from `narwhal fleet status`. See [Checking fleet state](state.md).
-- Run the commands where `narwhal fleet` finds the fleet file. See [Commands and routes](index.md#commands-and-routes).
+- Get engine IDs and the lease-holding router from `narwhal fleet status`. See [Checking fleet state](state.md).
+- Run `narwhal fleet` from the fleet file's directory (see [Commands and routes](index.md#commands-and-routes)).
 - On SSH hosts, install `curl` and set `NARWHAL_ROUTER_TOKEN` to the `routerToken` value in the secrets file. For a manually started router, use its control token.
 - On Kubernetes, add `--target kubernetes` to each `narwhal fleet` command and omit `--wait`.
 
@@ -66,7 +66,7 @@ For the deadline and the result of the wait, see [Draining and readmitting engin
     narwhal deploy run
     ```
 
-`run` finds that the recorded engine has stopped. It starts the engine, runs the stages that depend on the engine process again, and then runs `router-start`. If the router is still running, the deployment requests readmission of the restarted engine instead of restarting the router. `run` prints `router-start: readmitting <engines>` and waits until the router places requests on the new process.
+`run` detects that the recorded engine stopped, restarts it, reruns stages dependent on its process, and then runs `router-start`. If the router is still up, the deployment requests readmission instead of restarting the router, printing `router-start: readmitting <engines>` and waiting until the router places requests on the new process.
 
 !!! note
 
@@ -74,7 +74,7 @@ For the deadline and the result of the wait, see [Draining and readmitting engin
 
 ### Restart the engine on Kubernetes
 
-Delete the pod of the engine. The next pass of the fleet controller starts the engine again and readmits it.
+Delete the engine's pod. The fleet controller restarts and readmits it on the next pass.
 
 ```bash
 kubectl delete pod --namespace <namespace> <engine pod>
@@ -94,9 +94,9 @@ Under the `individual` policy, the router ejects an engine whose health or proce
 
 When the checks fail, the router leaves the engine `blocked`. Failed readmission checks are retried after 5, 10, 20 and 40 seconds, then every 60 seconds. `narwhal fleet status` shows the engine with the failed check.
 
-When the engine process is gone, start it again as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
+If the engine process exited, restart it as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
 
-When `status` reports that the engine needs a relaunch, the KV transfers of its peers to its process fail, as after a long freeze. The engine passes its health check, so stop its container or delete its pod, and restart it as above.
+If `status` reports the engine needs a relaunch, peers' KV transfers to it are failing (as after a long freeze). Because its health check still passes, stop its container or delete its pod and restart it as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
 
 ## Restart the entire fleet under `whole_wave`
 
@@ -113,9 +113,9 @@ During an active wave, `/health` reports `maintenance`, `/ready` returns HTTP 50
 
 ### Request the wave drain
 
-`narwhal fleet drain` sends one engine in each request and cannot start a wave. Send the request to the router that holds the lease, with the control token as a bearer token. On SSH hosts, forward the router port first, as [Collecting diagnostics](diagnostics.md#forward-a-router-port) shows.
+`narwhal fleet drain` targets one engine per request and can't start a wave. Send the request to the lease-holding router with the control token as a bearer token. On SSH hosts, forward the router port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)).
 
-With `"wave": true` and no `engines` list, the router drains every member engine. This request drains them with a deadline of 300 seconds:
+Passing `"wave": true` without an `engines` list drains every member engine. This request uses a 300-second deadline:
 
 !!! warning
 
@@ -128,7 +128,7 @@ curl -s -X POST http://127.0.0.1:18000/narwhal/lifecycle/drain \
   -d '{"wave": true, "deadline_s": 300}'
 ```
 
-Send the same request when the router started the wave itself. The router records the process of each engine with it, and it refuses a readmission without that record.
+Send the same request even if the router triggered the wave automatically. It records each engine's process identity, and the router refuses readmission without it.
 
 For the request fields and the lifecycle document, see [Control routes](../reference/http-api/control.md).
 
@@ -155,6 +155,6 @@ For engines under a site supervisor, stop every engine process tree through the 
 narwhal fleet readmit n1 n2 n3 n4
 ```
 
-`readmit` sends the wave as one request. The router checks every engine, and each engine must run a process that started after the drain. When every check passes, the wave ends and the router is ready again. When one engine fails, every engine stays `blocked`. Repair the cause and run `readmit` again.
+`readmit` sends the wave as a single request, verifying every engine runs a process started after the drain. If all checks pass, the wave ends and the router becomes ready again. If any engine fails, all engines stay `blocked`. Fix the cause and rerun `readmit`.
 
 Restore the ingress after `/ready` returns HTTP 200.

@@ -383,12 +383,7 @@ async def attest_identity(
     nonce: str | None = None,
     alternate: EngineContract | None = None,
 ) -> AttestedIdentity:
-    """Verify an attestation payload against the fleet contract and the live engine.
-
-    With a nonce, the payload must also carry a signature over that nonce and the engine's
-    attestation URL under the fleet's attestation key. An engine that guards its version
-    receives the engine key only after every check of the payload passes.
-    """
+    """Verify an attestation payload against the fleet contract and the live engine."""
     contract = cfg.engine_contract
     if contract is None:
         raise ValueError("attestation requires an engine contract")
@@ -434,12 +429,7 @@ async def attest_spec(
     signed: bool = False,
     alternate: EngineContract | None = None,
 ) -> AttestedIdentity:
-    """Read and verify the attestation of a configured engine.
-
-    A reader whose fleet names an attestation key that is present reads over a fresh nonce
-    and verifies the signature. Without the key, the signature is not checked, unless the
-    caller requires a signed read, which then fails.
-    """
+    """Read and verify the attestation of a configured engine."""
     timeout = cfg.health_timeout_s if timeout_s is None else timeout_s
     path = cfg.attestation_key_path
     keyed = path is not None and path.exists()
@@ -668,7 +658,7 @@ def _signed_message(digest: str, nonce: str | None, attestation_url: str, engine
 def sign_attestation(
     payload: dict[str, Any], key: bytes, nonce: str | None, attestation_url: str, engine_url: str
 ) -> dict[str, Any]:
-    """Attestation payload with its signature over the nonce, the sidecar's URL and the engine's."""
+    """Signed attestation payload covering nonce, sidecar URL, and engine URL."""
     engine_url = engine_url.rstrip("/")
     message = _signed_message(payload["attestation_digest"], nonce, attestation_url, engine_url)
     mac = hmac.new(key, message, hashlib.sha256).hexdigest()
@@ -748,7 +738,7 @@ def verify_attestation(
     *,
     alternate: EngineContract | None = None,
 ) -> list[str]:
-    """Failures of an attestation against the declared or alternate contract and the live engine."""
+    """Attestation failures vs. declared or alternate contract and live engine."""
     if not isinstance(payload, dict):
         return ["response is not an object"]
     failures: list[str] = []
@@ -813,7 +803,7 @@ def verify_attestation(
 def _contract_failures(
     observed: EngineContract, declared: EngineContract, alternate: EngineContract | None
 ) -> list[str]:
-    """Fields that differ from the declared contract, or from the alternate when it differs less."""
+    """Contract field mismatches against declared, or closer alternate, contract."""
 
     def against(expected: EngineContract) -> list[str]:
         seen = observed.fields()

@@ -1,125 +1,125 @@
 ---
-description: The prefill and decode legs of a request, the KV connector of each backend, the handoff time bound and the transfer transport.
+description: Transfer prompt KV caches from prefill to decode engines using each backend's connector, time bounds, and transport.
 type: concept
 ---
 
 # KV handoff
 
-The prefill leg of a request produces the KV cache of the prompt on the prefill engine. The decode leg needs that cache on the decode engine before it can generate the first token. The KV connector of the fleet decides how the cache moves between the two engines and how long the handoff may take. For the connectors that each backend supports, see [Engine backends](../reference/backends.md).
+During prefill, an engine builds the prompt's KV cache. The decode engine needs that cache before generating the first token. The fleet's KV connector determines how the cache moves between engines and how long the handoff may take. See [Engine backends](../reference/backends.md) for connector support per backend.
 
 ## Two legs
 
-The router serves a request with two engine calls:
+Each request runs as two engine calls:
 
-- **Prefill leg**: The router sends the request body to the prefill engine with `max_tokens` set to 1 and `stream` set to false. The engine processes the prompt, which fills its KV cache. The router discards the token that the engine returns.
-- **Decode leg**: The router sends the original prompt to the decode engine with `stream` set to true. The decode engine takes the KV cache from the prefill engine and generates the whole output.
+- **Prefill leg**: The router sends the body to the prefill engine with `max_tokens: 1` and `stream: false`. The engine builds the prompt's KV cache, and the router discards the returned token.
+- **Decode leg**: The router sends the original prompt to the decode engine with `stream: true`. The decode engine pulls the KV cache from prefill and generates the full reply.
 
-On TensorRT-LLM, the router serves a request with an output limit of 1 in one call to the prefill engine instead. See [Sequential connectors](#sequential-connectors).
+On TensorRT-LLM, requests capped at 1 output token run as a single call to the prefill engine instead (see [Sequential connectors](#sequential-connectors)).
 
-The KV connector adds the request fields that coordinate the KV transfer between the two engines. `engine.connector` in the router fleet file sets it, and every engine of a fleet uses the same one. The KV cache moves between the engines and never passes through the router.
+`engine.connector` in the router fleet file selects the KV connector shared by every engine in the fleet. The connector injects request fields to coordinate the transfer directly between engines, keeping KV cache bytes off the router.
 
-With a sequential connector, the decode leg can run on the engine that ran the prefill. The decode leg then carries no handoff fields, and no transfer takes place. The scheduler avoids this when another decode engine is available.
+With sequential connectors, decode can occasionally land on the same engine that ran prefill. That leg omits handoff fields and skips KV transfer. The scheduler avoids same-engine placement whenever another decode engine is available.
 
 ## Connectors
 
 | Backend | Connector | Leg order | Handoff |
 | --- | --- | --- | --- |
-| vLLM | `nixl` | Sequential | The prefill response identifies the prefill engine and the KV blocks. The decode request carries those parameters, and the decode engine pulls the blocks. |
-| TensorRT-LLM | `ucx` or `nixl` | Sequential | The prefill leg is a context-only request. The decode leg is a generation-only request with the parameters and the prompt token IDs that the prefill leg returned. |
-| SGLang | `mooncake` | Concurrent | Both legs carry the bootstrap address of the prefill engine and a room number that the router generates for the request. |
-| llama.cpp | `slot-file` | Sequential, staged | The router saves the slot of the prefill engine to a file and restores the file into a slot of the decode engine. |
+| vLLM | `nixl` | Sequential | The prefill reply identifies the prefill engine and KV blocks. Decode pulls those blocks using those parameters. |
+| TensorRT-LLM | `ucx` or `nixl` | Sequential | Prefill runs context-only. Decode runs generation-only with the returned parameters and prompt token IDs. |
+| SGLang | `mooncake` | Concurrent | Both legs include the prefill engine's bootstrap address and a router-generated room number. |
+| llama.cpp | `slot-file` | Sequential, staged | The router saves the prefill engine's slot to a shared file and restores it into a decode engine slot. |
 
 ### Sequential connectors
 
-The prefill leg finishes before the router places the decode leg. The prefill response must include the connector's handoff parameters. A response without them fails the attempt with the failure class `kv_handoff`. See [Engine health](engine-health.md).
+Prefill completes before decode placement starts. The prefill reply must carry the connector's handoff parameters. Omitting them fails the attempt under class `kv_handoff`. See [Engine health](engine-health.md).
 
-With the TensorRT-LLM connectors, the decode leg returns at least 2 tokens. For a request with an output limit of 1 (`max_completion_tokens`, or `max_tokens` if that is absent), the router sends the whole request to the prefill engine as one streamed call without handoff fields. The router prices the request on that engine alone and skips the [decode checks](admission.md#decode-checks). If the first token misses `serving.prefill_timeout_s`, the router counts a `timeout` failure against that engine. The router sets `single_leg` to true in the request's journal row.
+TensorRT-LLM decode legs always return at least 2 tokens. When a request sets an output limit of 1 (`max_completion_tokens`, or `max_tokens` if unset), the router sends one streamed call straight to the prefill engine without handoff fields. It estimates cost on that engine alone and skips [decode checks](admission.md#decode-checks). Missing `serving.prefill_timeout_s` counts as a `timeout` failure against that engine. The journal row marks `single_leg: true`.
 
 ### Concurrent connector
 
-The router selects both engines up front, starts prefill in the background, and dispatches the decode request immediately. While prefill runs, the request occupies a decode slot and has 30 s to return its first token. Because the slot is held during prefill, the role controller includes that mean wait time in [slot time](profiles.md#decode-plane). If prefill fails, the router cancels the decode request and reports the prefill failure.
+The router picks both engines up front, starts prefill in the background, and dispatches decode immediately. While prefill runs, the request holds a decode slot for up to 30 s (`decode_wait_s`). Once prefill finishes, the timer resets to `min(first_token_limit, 30 s)` (see [First token limit](#first-token-limit)). Because the slot is occupied during prefill, role control counts that mean wait in [slot time](profiles.md#decode-plane). If prefill fails, the router cancels decode and reports the prefill error.
 
 ### Staged connector
 
-A llama.cpp server keeps each prompt in a numbered slot. The router runs the handoff in steps:
+llama.cpp stores each prompt in a numbered slot, so the router stages handoffs in four steps:
 
-1. It claims a free slot on the prefill engine and runs the prefill leg in that slot.
-2. It asks the prefill engine to save the slot to a file.
-3. It claims a free slot on the decode engine and asks that engine to restore the file.
-4. It runs the decode leg in the restored slot.
+1. Claim a free prefill slot and run prefill there.
+2. Ask the prefill engine to save that slot to a file.
+3. Claim a free decode slot and ask the decode engine to restore the file.
+4. Run decode in the restored slot.
 
-A request waits for a slot when an engine has none free. Both engines must read the same directory for slot files.
+If an engine has no free slot, the request waits for one. Both engines must share the same slot-file directory.
 
 ## Handoff bound
 
-Two time limits apply between the end of prefill and the first token. They measure different spans:
+Two separate deadlines govern the interval between prefill completion and the first decoded token:
 
 | Limit | Span | Set by | When it is missed |
 | --- | --- | --- | --- |
-| Handoff bound | From the end of the prefill leg to the dispatch of the decode leg | The KV lease of the prefill engine | The attempt fails as an expired handoff. A request with no attempt left gets HTTP 504 with `handoff_expired`. |
-| [First token limit](#first-token-limit) | From the decode call to the first token, including the KV transfer | `engine.first_token_timeout_s`, lent prefill, and projected seat wait | The decode leg fails, and the failure counts against the decode engine. |
+| Handoff bound | Prefill completion to decode dispatch | The prefill engine's KV lease | The attempt fails as an expired handoff. |
+| [First token limit](#first-token-limit) | Decode call to first token, including KV transfer | `engine.first_token_timeout_s`, lent prefill, and projected seat wait | The decode leg fails against the decode engine. |
 
-The handoff bound covers router-side seat waits before dispatch. The first-token limit covers seat waits after dispatch, either on the engine or in the router's slot claim with `slot-file`.
+The handoff bound covers router-side seat waits before dispatch. The first-token limit covers waits after dispatch, either inside the engine or during `slot-file` slot claims.
 
-With a sequential connector, the prefill engine keeps the KV cache of a request for a limited time. The router reads that time, the KV lease, from the attested launch settings of each engine:
+With sequential connectors, the prefill engine retains a request's KV cache for a finite lease time. The router reads that KV lease from each engine's attested launch settings:
 
 | Backend | KV lease | Bound |
 | --- | --- | --- |
-| vLLM | `kv_lease_duration` of the NIXL connector configuration | The lease less one sixth |
-| TensorRT-LLM | The KV transfer timeout of the engine configuration | The lease less one sixth |
+| vLLM | `kv_lease_duration` from NIXL connector config | Five-sixths of the lease |
+| TensorRT-LLM | Engine KV transfer timeout | Five-sixths of the lease |
 | SGLang, llama.cpp | None | None |
 
-The router must dispatch the decode leg within the bound after the prefill leg ends. A request that waits longer for a decode seat fails the attempt as an expired handoff. An expired handoff is transient, so the router can run a new attempt. A request with no attempt left gets HTTP 504 with `handoff_expired`.
+Decode must dispatch within the bound after prefill finishes. Waiting longer for a decode seat fails the attempt as an expired handoff. Expired handoffs are transient and retryable. Exhausting retries returns HTTP 504 with `handoff_expired`.
 
-`handoff` in `GET /narwhal/state` reports `kv_lease_s`, `renewal_s` and `bound_s` for each engine.
+In `GET /narwhal/state`, `handoff` reports `kv_lease_s`, `renewal_s`, and `bound_s` per engine.
 
 ## First token limit
 
-Once the router dispatches a decode leg, the decode engine has a fixed time limit to return its first token, including KV transfer time. With the concurrent connector, that clock starts when the prefill leg ends and is capped at 30 s.
+Once decode dispatches, the decode engine has a fixed limit to return its first token (including KV transfer time). With the concurrent connector, that timer starts when prefill completes and caps at 30 s.
 
-The first token is the first stream chunk that carries an output token. TensorRT-LLM sends a chunk at each decoding step, and the text of a chunk is empty when its tokens hold only part of a multi-byte character or text that TensorRT-LLM holds back. The router counts each of these chunks as a token, even when its text is empty.
+The first token is the first stream chunk carrying an output token. TensorRT-LLM emits one chunk per decoding step, sometimes with empty text (for partial multi-byte characters or held-back text). The router counts each of those chunks as a token regardless.
 
-The router computes the limit when the decode leg starts by summing up to three parts:
+At decode dispatch, the router sums up to three parts to set the limit:
 
 - `engine.first_token_timeout_s`.
-- The remaining cold-priced duration of any resident lent prefill on the decode engine at dispatch time. See [Prefill on decode engines](placement.md#prefill-on-decode-engines).
-- Under `serving.admission: predictive` with a sequential connector, when admission expects all decode slots to be busy, it computes when a slot should open (plus slot headroom), capped at the request's TTFT deadline. At dispatch, the router adds whatever wait remains before that timestamp. See [Decode checks](admission.md#decode-checks). With the concurrent connector, the seat wait finishes before prefill ends, so the router adds nothing.
+- Remaining cold-estimated duration of any lent prefill running on that decode engine at dispatch time (see [Prefill on decode engines](placement.md#prefill-on-decode-engines)).
+- With `serving.admission: predictive` and a sequential connector, any remaining wait before admission's projected decode-slot opening (plus headroom, capped at the request's TTFT deadline; see [Decode checks](admission.md#decode-checks)). Concurrent connectors finish waiting before prefill ends, so nothing is added there.
 
-The first two parts form the calibrated limit. Once a decode leg starts, its limit stays fixed, and the scheduler caps any new lent prefill at 80% of each waiting leg's remaining slack before its calibrated limit.
+The first two parts define the calibrated limit. Once a decode leg starts, its limit is fixed, and the scheduler caps new lent prefill at 80% of every waiting leg's remaining slack before its calibrated limit.
 
-When a decode leg's first token arrives past its calibrated limit during a seat-wait extension, the router still accepts it, records a risk event for the role controller, and excludes the handoff from admission's mean handoff delay. See [TTFT check](admission.md#ttft-check).
+If a first token arrives past the calibrated limit during a seat-wait extension, the router still accepts it. It also records a role-controller risk event and excludes the handoff from admission's mean handoff delay (see [TTFT check](admission.md#ttft-check)).
 
-Both extensions delay stall detection on a decode engine. Lent prefill can add up to about `slo.ttft_s`, because engines only lend within the TTFT budget. A seat-wait extension can also approach the TTFT budget if prefill finishes faster than projected, because the decode leg starts earlier while the projected seat timestamp stays fixed.
+Both extensions delay stall detection on a decode engine. Lent prefill can add up to about `slo.ttft_s` (since lending stays within the TTFT budget). Seat-wait extensions can also approach `slo.ttft_s` if prefill finishes faster than projected, starting decode earlier while the projected seat timestamp remains fixed.
 
-A decode leg that misses its first-token limit fails unless the engine queues it. The router treats a leg as queued when both conditions hold:
+A decode leg missing its first-token limit fails unless the engine is actively queueing it. Both conditions must hold for the leg to count as queued:
 
-- Another request on that engine produced a token within the last second.
-- No leg that started later on that engine produced a first token yet.
+- Another request on that engine emitted a token within the last second.
+- No leg started later on that engine has emitted its first token yet.
 
-A queued leg waits up to three times its limit. It fails immediately if a later leg produces a first token or the router loses the engine. The router writes the total seconds a request's decode legs waited past the limit to `queued_past_limit_s` in the [journal row](../reference/files/journal.md#request-row). It also records each failed attempt as a risk for the role controller, which restarts demand evidence before moving a decode engine to prefill. See [Role control](role-control.md#demand-evidence).
+Queued legs wait up to three times their limit, failing immediately if a newer leg produces a first token or the engine is lost. Total seconds waited past the limit are written to `queued_past_limit_s` in the [journal row](../reference/files/journal.md#request-row). Failed attempts also record a risk event that resets demand evidence before moving a decode engine to prefill (see [Role control](role-control.md#demand-evidence)).
 
-A deployment calibrates `engine.first_token_timeout_s` from measured handoffs. See [Running preflight and calibration](../measure/preflight.md).
+Deployments calibrate `engine.first_token_timeout_s` from measured handoffs (see [Running preflight and calibration](../measure/preflight.md)).
 
-After the first token, or the first chat chunk on SGLang, the decode leg fails when the engine sends nothing for `engine.decode_read_timeout_s`. SGLang chat requests with `tools` are an exception. See [SGLang](../reference/configuration/engine-launch.md#sglang).
+After the first token (or first chat chunk on SGLang), silence for `engine.decode_read_timeout_s` fails the decode leg. SGLang chat requests with `tools` are an exception (see [SGLang](../reference/configuration/engine-launch.md#sglang)).
 
 ## Stale handoff paths
 
-An SGLang engine stores its own role, and a decode engine keeps a transfer endpoint for each prefill engine it has received from. A prefill engine opens a new endpoint each time it enters the prefill role. A decode engine that still has the old endpoint cannot receive from it, and a handoff through the old endpoint times out after 30 s.
+SGLang engines track their own roles, and decode engines cache transfer endpoints for each prefill engine they've pulled from. Every time an engine re-enters prefill, it opens a fresh endpoint. A decode engine holding the old endpoint can't pull from it and times out after 30 s.
 
-The router tracks this with a generation for each prefill engine, which it advances at each entry into prefill. A handoff path is stale when the decode engine last received from an earlier generation of the prefill engine.
+The router assigns each prefill engine a generation incremented on every entry into prefill. A path is stale if the decode engine last pulled from an earlier generation:
 
-- The scheduler avoids a stale pair while a decode engine with a fresh path is available, even one at its seat limit.
-- The `transfer_refresh` stage of the monitoring loop refreshes one idle decode engine with a stale path at a time. A refresh switches the engine to prefill and back to decode.
-- When a prefill engine has no decode engine with a fresh path, the router keeps the least loaded stale decode engine out of placement until it is idle, then refreshes it.
-- SGLang rejects role switches while a decode engine still holds KV memory from aborted transfers. The router keeps the engine out of placement and retries for up to 45 s. If the switch still fails, the router tries again on a later pass.
+- The scheduler avoids stale pairs whenever a decode engine with a fresh path is available, even at its seat limit.
+- The monitoring loop's `transfer_refresh` stage refreshes one idle stale decode engine at a time by toggling it to prefill and back to decode.
+- If a prefill engine has no fresh decode engine, the router holds the least-loaded stale decode engine out of placement until idle, then refreshes it.
+- SGLang rejects role switches while a decode engine holds KV memory from aborted transfers. The router keeps it out of placement and retries for up to 45 s, falling back to later passes if switching still fails.
 
-Backends with router-assigned roles have no stale paths.
+Backends with router-assigned roles never develop stale paths.
 
 ## Transport
 
-A deployment launches the engines with one of two KV transports:
+Deployments configure engines with one of two KV transports:
 
 - **`ucx_tcp`**: UCX over TCP.
-- **`ucx_rdma`**: UCX over remote direct memory access (RDMA), through the host channel adapter (HCA) of each engine machine.
+- **`ucx_rdma`**: UCX over remote direct memory access (RDMA), via each engine host's host channel adapter (HCA).
 
-The `discover` stage of a deployment chooses `ucx_rdma` when the engines span machines and every one of those machines has an active HCA port. It chooses `ucx_tcp` otherwise. A fleet can set the transport itself. For the fields, see [Engine launch settings](../reference/configuration/engine-launch.md). For the checks that a transport must pass before a fleet serves, see [Fabric qualification](fabric-qualification.md).
+During deployment, `discover` picks `ucx_rdma` when engines span multiple hosts and every host has an active HCA port. Otherwise it picks `ucx_tcp`. Fleets can override this explicitly. See [Engine launch settings](../reference/configuration/engine-launch.md) for options and [Fabric qualification](fabric-qualification.md) for verification checks.

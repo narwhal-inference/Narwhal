@@ -45,11 +45,7 @@ async def attest_member(
     nonce: str | None = None,
     identify: IdentityRead | None = None,
 ) -> AttestedIdentity:
-    """Attested identity of an engine, with its trust revoked when attestation fails.
-
-    A given payload comes with the nonce it was read with; without one, the router reads the
-    attestation over a new nonce.
-    """
+    """Attested identity of an engine, with its trust revoked when attestation fails."""
     transport = router.lifecycle_transport if transport is None else transport
     router.attested_specs[endpoint(spec.url)] = spec
     if payload is None:
@@ -115,7 +111,7 @@ def exclude_refused(router: NarwhalRouter, url: str) -> None:
 async def check_process_identities(
     router: NarwhalRouter, engines: list[str] | None = None
 ) -> list[str]:
-    """Attest the engines in service and eject those whose process changed or cannot be verified."""
+    """Attest serving engines; eject any whose process changed or fails verification."""
     from ..standby import controls_fleet
 
     cfg: FleetConfig = router.cfg

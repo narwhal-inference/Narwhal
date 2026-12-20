@@ -52,7 +52,7 @@ class ScaleAllocation:
 def allocate_scale(
     cpus: list[int], siblings: dict[int, list[int]], routers: int, clients: int, engines: int
 ) -> ScaleAllocation:
-    """Assign the first CPUs to the routers, leave their sibling threads idle and share the rest."""
+    """Pin routers to first CPUs, idle their siblings, and split remaining CPUs."""
     chosen = cpus[:routers]
     router_siblings = sorted(
         {cpu for router in chosen for cpu in siblings.get(router, []) if cpu not in chosen}

@@ -59,11 +59,7 @@ def client(server):
 
 
 def put_node(server, api, node):
-    """Create or replace a node with its spec and status, as a kubelet and node controller would.
-
-    A create gets the `node.kubernetes.io/not-ready` taint from admission, which the node
-    lifecycle controller removes once the node reports Ready.
-    """
+    """Create or replace a node with its spec, status, and simulated not-ready taint."""
     name = node["metadata"]["name"]
     found = api.get(NODE, name) or api.create(NODE, {"metadata": {"name": name}})
     found = api.replace(NODE, {**found, "spec": node.get("spec", {})})

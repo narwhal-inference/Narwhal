@@ -1143,7 +1143,7 @@
       "type": "gauge"
     },
     "narwhal_tpot_seconds": {
-      "help": "Mean seconds per output token after prefill completion",
+      "help": "Time from prefill completion to last output token divided by output tokens minus one, including KV handoff and decode seat wait",
       "series": {
         "narwhal_tpot_seconds_bucket": [
           "le",

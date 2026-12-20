@@ -10,11 +10,9 @@ from narwhal.deployment.spec.fleet_resource import patterns
 
 @dataclass(frozen=True)
 class Section:
-    """One section of a page: a heading, the table that the generator builds, and text around it.
+    """One section of a page: a heading, its generated table, and surrounding text."""
 
-    `table` names the table as kind:argument; the generator's BUILDERS map each kind. `lead`
-    keeps the paragraph that the table brings, the description of the object it documents.
-    """
+    # `table` uses kind:argument (mapped by BUILDERS); `lead` keeps the object's description.
 
     heading: str = ""
     table: str = ""
@@ -37,10 +35,9 @@ class Page:
 
 @dataclass(frozen=True)
 class Key:
-    """Allowed values and meaning of a fleet file key that has no NarwhalFleet field.
+    """Allowed values and meaning of a fleet file key without a NarwhalFleet field."""
 
-    `default` replaces the default that the generator reads from the code.
-    """
+    # `default` overrides the default read from code.
 
     values: str
     meaning: str
@@ -83,7 +80,7 @@ PATTERNS: dict[str, str] = {
     patterns.DIGEST: "`<repository>@sha256:<hex>`",
     patterns.ENGINE_IMAGE: "`sha256:<hex>` or `<repository>@sha256:<hex>`",
     patterns.RESOURCE: "Extended resource name, `<domain>/<name>`",
-    patterns.QUANTITY: "Kubernetes quantity, such as `200Gi`",
+    patterns.QUANTITY: "Kubernetes quantity",
     patterns.CPU_QUANTITY: "Kubernetes CPU quantity, such as `500m`",
     patterns.FABRIC_INTERFACE: "Network interface name, 1 to 15 characters",
     patterns.DESTINATION: "SSH destination",
@@ -178,7 +175,7 @@ SETTING_VALUES: dict[str, str] = {
     "serving.admission_margin": "0 or greater",
     "serving.max_connections": "1 or greater",
     "serving.queue_capacity": "0 or greater",
-    "serving.queue_timeout_s": "0 or greater; greater than 0 with a queue",
+    "serving.queue_timeout_s": "0 or greater, and greater than 0 when using a queue",
     "serving.max_attempts": "1 to 3",
     "serving.retry_base_s": "Greater than 0",
     "serving.retry_cap_s": "At least `retry_base_s`",
@@ -220,8 +217,8 @@ SECTION_LINKS = {
 FILE_KEYS: dict[str, Key] = {
     "schema": Key("", "Document schema. Required."),
     "schema_version": Key("", "Version of the document schema. Required."),
-    "model": Key("Text", "Model name that the engines serve. Required."),
-    "engines": Key("List of objects", "The engines, one entry each. Required."),
+    "model": Key("Text", "Model name served by the engines. Required."),
+    "engines": Key("List of objects", "Engine entries, one per engine. Required."),
     "slo": Key("Object", f"Latency targets: {SECTION_LINKS['slo']}. Required."),
     "controller": Key("Object", f"Role controller: {SECTION_LINKS['controller']}."),
     "serving": Key("Object", f"Admission, queue, retries and limits: {SECTION_LINKS['serving']}."),
@@ -322,8 +319,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engine.attestation_key_path": Key(
         "Path",
-        "File with the fleet's attestation key, which the router verifies each attestation's "
-        "signature with. Required with `engine_contract`.",
+        "File containing the fleet's attestation key used to verify each attestation "
+        "signature. Required with `engine_contract`.",
     ),
     "profiles.path": Key("Path", "Profile store of the fleet."),
     "profiles.max_decode_fit_mape": Key(
@@ -353,10 +350,10 @@ FILE_KEYS: dict[str, Key] = {
     "engine_contract.attention_backend": Key("Text", "Attention backend of the engine."),
     "engine_contract.kv_cache_dtype": Key("Text", "KV cache data type."),
     "engine_contract.cross_layers_blocks": Key(
-        "`true`, `false` or `null`", "Whether the KV cache keeps blocks across layers."
+        "`true`, `false` or `null`", "True when the KV cache keeps blocks across layers."
     ),
     "engine_contract.hybrid_kv_cache_manager": Key(
-        "`true`, `false` or `null`", "Whether the engine runs the hybrid KV cache manager."
+        "`true`, `false` or `null`", "True when the engine runs the hybrid KV cache manager."
     ),
     "engine_contract.connector": Key(
         "Text",
@@ -407,10 +404,9 @@ SECRETS: tuple[tuple[str, str, str], ...] = (
     (
         "attestationKey",
         "At least 32 random bytes: 64 hex digits or 43 base64url characters",
-        "Key that the attestation sidecars sign with and the routers verify with. Only the "
-        "engine hosts and the router hosts receive it. It must differ from `routerToken` and "
-        "`engineKey`. Without it, the key derives from `routerToken`, so every holder of the "
-        "control token can sign an attestation.",
+        "Signing key sent only to engine and router hosts (must differ from `routerToken` "
+        "and `engineKey`). If omitted, derives from `routerToken`, letting any control-token "
+        "holder sign attestations.",
     ),
     (
         "engineKey",
@@ -448,7 +444,7 @@ TEMPLATE_FIELDS: dict[str, str] = {
     "init --target local` downloads it beside `model.filename`, where the vLLM GGUF plugin looks "
     "for it.",
     "model.mm_proj_sha256": "SHA-256 of `model.mm_proj_filename`.",
-    "model.files_sha256.<name>": "SHA-256 of each file of a checkpoint directory.",
+    "model.files_sha256.<name>": "SHA-256 digest of each file in a checkpoint directory.",
     "model.served_name": "Model name that the router and the engines serve.",
     "model.quantization": "Quantization of the GGUF file.",
     "model.tokenizer_repository": "Hugging Face repository of the tokenizer files and "
@@ -538,9 +534,9 @@ REASONS: tuple[tuple[str, str, str], ...] = (
     ),
     ("Ready", "EngineNodeNotReady", "A node with engines is not Ready."),
     ("Ready", "EnginesStopped", "A stage failed and left the engines stopped."),
-    ("Ready", "Stalled", "The pass stalled; `Stalled` has the reason."),
+    ("Ready", "Stalled", "The pass stalled. Check the `Stalled` condition for details."),
     ("Ready", "Running", "A pass runs the stage in the message."),
-    ("Ready", "Retrying", "The pass retries; the message has the cause."),
+    ("Ready", "Retrying", "The pass is retrying. Check the message for the cause."),
     ("Ready", "Stopping", "The fleet stops."),
     ("Ready", "Stopped", "`spec.stopped` is true."),
     ("Reconciling", "Running", "A pass runs."),
@@ -647,13 +643,13 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/narwhalfleet.md",
         "NarwhalFleet",
-        "Top-level fields of a NarwhalFleet, the page of each spec section, the cross-field "
-        "rules, and the release, image, router, timeout and run control fields.",
-        "A NarwhalFleet defines one fleet: its engines, its routers and the stages "
-        "that deploy them. `narwhal deploy` reads it from a file for SSH hosts and the local "
-        "target, and the Kubernetes controller reads it from the cluster. The tables below list "
-        "the top-level fields, the page of each `spec` section and the sections too small for "
-        f"a page of their own. For a deployment, see {KUBERNETES} or {SSH}.",
+        "Top-level NarwhalFleet fields, spec section index, cross-field rules, and release, "
+        "image, router, timeout, and run control fields.",
+        "A NarwhalFleet defines one fleet: its engines, routers, and deployment stages. "
+        "`narwhal deploy` reads it from a file for SSH hosts and the local target, and the "
+        "Kubernetes controller reads it from the cluster. These tables list the top-level fields, "
+        "link to each `spec` section page, and document smaller sections directly. For a "
+        f"deployment, see {KUBERNETES} or {SSH}.",
         (
             Section(
                 "Resource",
@@ -691,34 +687,33 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/engines.md",
         "Engines and model",
-        "Every field of spec.engines: the engine image, the model and its volume, devices, "
-        "ports, placement, tolerations, the API key and launch inputs.",
-        "`spec.engines` sets the engine image and the checkpoint the engines serve, and "
-        "how discover places and connects them. For a deployment, see "
-        f"{KUBERNETES} or {SSH}.",
+        "Fields under spec.engines: engine image, model, volume, devices, ports, placement, "
+        "tolerations, API key, and launch inputs.",
+        "`spec.engines` defines the engine image, the served checkpoint, and how `discover` "
+        f"places and connects engines. For a deployment, see {KUBERNETES} or {SSH}.",
         (
             Section("`spec.engines`"),
             Section(
                 "Image and checkpoint",
                 "spec:engines/image,model,modelVolume",
-                before="What the engines run and serve, and on Kubernetes the volume with the "
-                "checkpoint.",
+                before="Engine container image, served model checkpoint, and, on Kubernetes, "
+                "the volume mounting that checkpoint.",
                 level=3,
             ),
             Section(
                 "Placement and connection",
                 "spec:engines/resources,fabricInterface,rdma,ports,nodes,gpusPerEngine,"
                 "nodeCount,nodeSelector,tolerations,apiKeySecret",
-                before="What discover reads to place the engines on nodes and GPUs, and the "
-                "interface, ports and API key through which the engines and routers connect. "
-                "Omit `engines.nodes` for discover to derive the engines.",
+                before="Node and GPU placement inputs for `discover`, plus the interface, ports, "
+                "and API key used by engines and routers to connect. Omit `engines.nodes` to let "
+                "`discover` derive the engine layout automatically.",
                 level=3,
             ),
             Section(
                 "Launch inputs",
                 "spec:engines/launch",
-                before="For the inputs that an entry may name and the launch document that "
-                "discover writes from them, see [Engine launch settings](engine-launch.md).",
+                before="For allowed input names and the launch document `discover` generates from "
+                "them, see [Engine launch settings](engine-launch.md).",
                 level=3,
             ),
         ),
@@ -726,41 +721,38 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/ssh.md",
         "SSH target",
-        "Every field of spec.ssh and of the secrets file that it specifies.",
-        "`spec.ssh` configures a fleet on SSH hosts: the hosts, SSH access from the "
-        "workstation, the placement of the routers, the load balancer and the witness, and the "
-        "monitoring stack. "
+        "Fields under spec.ssh and the referenced secrets file.",
+        "`spec.ssh` configures SSH fleets: target hosts, SSH access from the management "
+        "workstation, router, load balancer, and witness placement, and the monitoring stack. "
         f"For the task, see {SSH}.",
         (
             Section("`spec.ssh`", "spec-lead:ssh"),
             Section(
                 "Hosts",
                 "spec:ssh/hosts,modelDir,runDir,engines",
-                before="The host inventory, the directories on each engine host and the "
-                "settings of single engines.",
+                before="Host inventory, per-host directories, and per-engine overrides.",
                 level=3,
             ),
             Section(
                 "Workstation access",
                 "spec:ssh/knownHosts,jump,secretsFile,modelCache",
-                before="How the workstation that runs `narwhal deploy` reaches the hosts, and "
-                "the files it reads and keeps.",
+                before="SSH connection settings for the management workstation running "
+                "`narwhal deploy`, plus the files it reads and caches.",
                 level=3,
             ),
             Section(
                 "Secrets file",
                 "secrets:",
-                before="`spec.ssh.secretsFile` is the path of a YAML mapping of secrets. "
-                "`narwhal deploy` refuses the file unless it is a regular file that the "
-                "user owns and no other user can read or write, and refuses any key "
-                "besides these:",
-                after="A host in `sshPasswords` must be a name in `spec.ssh.hosts`.",
+                before="`spec.ssh.secretsFile` points to a YAML mapping of secrets. "
+                "`narwhal deploy` requires a regular file owned by the current user with no "
+                "group or world access, and rejects keys outside this list:",
+                after="Every host in `sshPasswords` must match a name in `spec.ssh.hosts`.",
                 level=3,
             ),
             Section(
                 "Routers, load balancer, witness and monitoring",
                 "spec:ssh/router,standby,loadBalancer,lease,monitoring",
-                before="The hosts in `spec.ssh.hosts` that run the shared services of the fleet.",
+                before="Hosts from `spec.ssh.hosts` assigned to shared fleet services.",
                 level=3,
             ),
         ),
@@ -768,12 +760,12 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/local.md",
         "Local target and dev templates",
-        "Every field of spec.local, the other sections of a local fleet file, every field of a "
-        "narwhal.dev-template file and the installed templates.",
-        "A local fleet file is a NarwhalFleet whose `spec.local` selects a dev template, which "
-        "pins the model, the engine runtime, the memory budget and the ports. Each field of "
-        "`spec.local` except `template` overrides the template. For the task, see [Running a "
-        "local fleet](../../deploy/local.md).",
+        "Fields under spec.local, other accepted sections in local fleet files, "
+        "narwhal.dev-template fields, and installed templates.",
+        "A local fleet file is a NarwhalFleet whose `spec.local` selects a dev template pinning "
+        "the model, engine runtime, memory budget, and ports. Every `spec.local` field except "
+        "`template` overrides the template. For the task, see [Running a local "
+        "fleet](../../deploy/local.md).",
         (
             Section(
                 "`spec.local`",
@@ -812,11 +804,11 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/role-control.md",
         "SLO and role control",
-        "Fields of spec.slo and spec.controller, with their router fleet file keys, "
-        "defaults and allowed values.",
-        "`spec.slo` sets the latency targets of a fleet and `spec.controller` the role "
-        "controller of its routers. " + SPELLINGS.format(file=FLEET_FILE) + " For how the "
-        "controller uses them, see [Role control](../../concepts/role-control.md).",
+        "Fields under spec.slo and spec.controller with router fleet file keys, defaults, and "
+        "allowed values.",
+        "`spec.slo` sets fleet latency targets and `spec.controller` configures router role "
+        "control. " + SPELLINGS.format(file=FLEET_FILE) + " For how the controller uses them, "
+        "see [Role control](../../concepts/role-control.md).",
         (
             Section(
                 "SLO",
@@ -846,9 +838,9 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/serving.md",
         "Serving",
-        "Fields of spec.serving: admission, limits, queue, retries, timeouts, and media, with "
-        "their router fleet file keys, defaults, and allowed values.",
-        "`spec.serving` sets how the routers admit, queue, retry and bound requests. "
+        "Fields under spec.serving for admission, limits, queuing, retries, timeouts, and media, "
+        "with router fleet file keys, defaults, and allowed values.",
+        "`spec.serving` controls how routers admit, queue, retry, and bound requests. "
         + SPELLINGS.format(file=FLEET_FILE)
         + " For how admission and retries work, see "
         "[Admission and retries](../../concepts/admission.md).",
@@ -894,10 +886,10 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/recovery.md",
         "Engine recovery",
-        "Fields of spec.recovery and spec.recovery.health, with their router fleet file "
-        "keys, defaults and allowed values.",
-        "`spec.recovery` sets how the routers take a failing engine out of placement and back, "
-        "and `spec.recovery.health` the latency drift checks. "
+        "Fields under spec.recovery and spec.recovery.health with router fleet file keys, "
+        "defaults, and allowed values.",
+        "`spec.recovery` configures engine ejection and readmission, and `spec.recovery.health` "
+        "configures latency drift checks. "
         + SPELLINGS.format(file=FLEET_FILE)
         + " For how the checks work, see [Engine health](../../concepts/engine-health.md).",
         (
@@ -928,10 +920,10 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/measurement.md",
         "Profiling, calibration and fabric",
-        "Every field of spec.profiling, spec.profiles, spec.calibration, spec.fabric and "
+        "Fields under spec.profiling, spec.profiles, spec.calibration, spec.fabric, and "
         "spec.firstTokenMarginS.",
-        "These sections set the workloads of the `profile`, `calibrate` and fabric stages, and "
-        "the margin of the first-token deadline. For the tasks, see "
+        "These sections configure workloads for the `profile`, `calibrate`, and fabric stages, "
+        "plus the first-token deadline margin. For the tasks, see "
         "[Profiling engines](../../measure/profiling.md), "
         "[Running preflight and calibration](../../measure/preflight.md) and "
         "[Qualifying the transfer fabric](../../deploy/fabric.md).",
@@ -977,11 +969,11 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/status.md",
         "NarwhalFleet status",
-        "Every status field, condition type, condition reason and printer column of a "
+        "Status fields, condition types, condition reasons, and printer columns for a "
         "NarwhalFleet.",
-        "The Kubernetes controller writes the status of a NarwhalFleet after each pass, and "
-        "`kubectl get narwhalfleets` prints its printer columns. For how to read it during "
-        "operation, see [Checking fleet state](../../operate/state.md).",
+        "The Kubernetes controller updates NarwhalFleet status after each pass, and "
+        "`kubectl get narwhalfleets` displays its printer columns. For operational usage, see "
+        "[Checking fleet state](../../operate/state.md).",
         (
             Section(
                 "Printer columns",
@@ -1002,13 +994,11 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/router-fleet-file.md",
         "Router fleet file",
-        "The narwhal.fleet document that a router reads: its sections, the keys without a "
-        "NarwhalFleet field and the effective configuration that narwhal config inspect "
-        "prints.",
-        "A router loads its configuration from a fleet file, a `narwhal.fleet` JSON document. "
-        "`narwhal deploy` writes it from the NarwhalFleet; for a manually started router, the "
-        "operator writes it. For that path, see [Running a router with existing "
-        "engines](../../deploy/manual.md).",
+        "Schema for the narwhal.fleet router configuration file, keys absent from NarwhalFleet, "
+        "and the effective configuration printed by narwhal config inspect.",
+        "A router loads its configuration from a `narwhal.fleet` JSON file. `narwhal deploy` "
+        "generates it from the NarwhalFleet. For manually started routers, operators write it "
+        "directly. See [Running a router with existing engines](../../deploy/manual.md).",
         (
             Section(
                 "From a NarwhalFleet",
@@ -1060,22 +1050,23 @@ PAGES: tuple[Page, ...] = (
     Page(
         "reference/configuration/helm-values.md",
         "Helm chart values",
-        "Every value of the narwhal chart, with its default, allowed values and the objects "
-        "that it renders.",
+        "Values for the narwhal Helm chart, including defaults, allowed values, and rendered "
+        "Kubernetes objects.",
         "The narwhal chart installs the NarwhalFleet custom resource definition (CRD), the "
-        "controller and the objects that a fleet's namespace needs. Helm validates every value "
-        "against `values.schema.json`. For the task, see [Helm chart "
+        "controller, and the supporting objects for a fleet namespace. Helm validates every "
+        "value against `values.schema.json`. For installation steps, see [Helm chart "
         "installation](../../deploy/helm-chart.md).",
         (
             Section(
                 "Objects",
-                before="Every install renders the controller Deployment with its ServiceAccount, "
-                "Roles, ClusterRoles, bindings and ConfigMap; the engine and router "
-                "ServiceAccounts, Roles and bindings, a fleet editor Role and the router "
-                "Lease; the admission policies of the namespace and of its Secrets, with "
-                "their bindings; and the PersistentVolumeClaim of the [state "
-                "volume](#state-volume). Each section below lists the objects its values "
-                "add.",
+                before="Every install renders:\n\n"
+                "- the controller Deployment with its ServiceAccount, Roles, ClusterRoles, "
+                "bindings, and ConfigMap\n"
+                "- the engine and router ServiceAccounts, Roles, and bindings, plus a fleet "
+                "editor Role and the router Lease\n"
+                "- the namespace and Secrets admission policies with their bindings\n"
+                "- the PersistentVolumeClaim for the [state volume](#state-volume)\n\n"
+                "Each following section lists the objects its values add.",
             ),
             Section("Images", "helm:images,releaseManifest"),
             Section(
@@ -1154,7 +1145,7 @@ PAGES: tuple[Page, ...] = (
                 "helm:directEngines",
                 before="A non-empty `directEngines` renders the engines' StatefulSet, "
                 "headless Service and shared PersistentVolumeClaim.",
-                after="A non-empty `directEngines` requires every field below it.",
+                after="A non-empty `directEngines` requires every field in this section.",
             ),
         ),
     ),

@@ -59,7 +59,7 @@ LOG_LEVELS = {
 
 
 def _first_start(lease: RouterLease, args: argparse.Namespace) -> bool:
-    """Whether the lease is absent, free or stale enough for this router to start as the primary."""
+    """Whether the lease is absent, free, or stale enough to start as primary."""
     try:
         record = lease.read()
     except (LeaseError, ValueError):
@@ -149,7 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--journal",
         default="",
-        help="request journal file; the router rotates it to a .1 file at half of "
+        help="request journal file. The router rotates it to a .1 file at half of "
         "serving.max_journal_bytes (default: journal.jsonl beside the profiles file)",
     )
     ap.add_argument(
@@ -162,7 +162,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--graceful-timeout",
         type=int,
         default=None,
-        help="whole seconds that the router waits at shutdown for in-flight requests to finish. "
+        help="whole seconds to wait at shutdown for in-flight requests to finish. "
         "Zero or greater "
         "(default: the fleet file's graceful_timeout_s)",
     )

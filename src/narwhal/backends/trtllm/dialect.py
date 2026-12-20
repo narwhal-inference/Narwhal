@@ -41,7 +41,7 @@ class TrtllmDialect(EngineDialect):
         return {"model": model, "prompt": body.get("prompt", "")}
 
     def stream_output_tokens(self, payload: dict[str, Any]) -> int | None:
-        """Output token count from a usage frame."""
+        """Output token count from a stream frame (read from its usage block)."""
         return self.usage_output_tokens(payload)
 
     def counts_by_usage(self, endpoint: str) -> bool:

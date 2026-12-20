@@ -54,7 +54,7 @@ def project_name(fleet: str) -> str:
 
 
 class Stack(Protocol):
-    """Operations that the startup needs from the monitoring stack."""
+    """Monitoring stack operations required during startup."""
 
     def retire_others(self) -> None:
         """Remove the containers of other projects that ran this stack."""

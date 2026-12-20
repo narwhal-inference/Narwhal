@@ -174,7 +174,7 @@ class KubernetesLease:
         return max(0.0, self._not_before - self._monotonic_clock())
 
     def read(self) -> LeaseRecord | None:
-        """Lease record in the store, or None when the store holds no lease."""
+        """Lease record in the store, or None when no lease exists."""
         with self._lock:
             found = self._get()
             if found is None:
