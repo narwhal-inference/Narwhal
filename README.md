@@ -14,7 +14,11 @@
 
 ## What is Narwhal?
 
-Narwhal is a disaggregated inference framework. It hot-swaps prefill and decode roles as demand changes, without reloading model weights. It runs on a [single GPU](https://docs.narwhal-inference.com/deploy/local/) or across [multi-node deployments](https://docs.narwhal-inference.com/deploy/).
+Narwhal is a disaggregated inference framework for large language models. It works with vLLM, SGLang, TensorRT-LLM, and llama.cpp. Long prompts need more prefill capacity. Long replies need more decode capacity. As traffic shifts, Narwhal switches engines between prefill and decode without reloading model weights.
+
+[Run the CPU demo](#try-it-out) · [Open in GitHub Codespaces](https://codespaces.new/narwhal-inference/Narwhal?quickstart=1) · [Compare Narwhal v0.1.0 with Dynamo Planner and Ray Serve LLM](#how-it-compares)
+
+You can run Narwhal on a [single GPU](https://docs.narwhal-inference.com/deploy/local/) or [across multiple hosts](https://docs.narwhal-inference.com/deploy/).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/narwhal-inference/Narwhal/main/docs/assets/demo/narwhal-dev-roles.gif" alt="The live view of narwhal dev demo on four llama.cpp engines, two prefill and two decode. Under long replies one engine moves from prefill to decode. When long prompts arrive, two engines move to prefill, which leaves three prefill engines and one decode engine after five role switches" width="100%">
