@@ -171,7 +171,7 @@ A load balancer routes traffic to a router while `/ready` returns HTTP 200. When
 | `shutting down` | The router is shutting down. |
 | `whole-wave drain <id>`, `whole-wave recovery <id>`, `whole-wave restart required: ...` | A full-fleet drain, recovery, or restart is blocking new requests. See [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave). |
 | A monitoring reason | One of the router's monitoring checks is failing. |
-| `taking over` | The router is taking over as primary and loading saved state before serving traffic. |
+| `taking over` | The router is acquiring the lease and loading saved state. |
 | `shadowing` | The router is running as standby and following the active primary. |
 | `lease expired` | The router's lease has expired. |
 | `engine identity validation pending` | The router is still verifying engine processes. |

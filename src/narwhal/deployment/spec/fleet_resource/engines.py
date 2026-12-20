@@ -496,11 +496,10 @@ ENGINES = object_field(
             min_items=2,
         ),
         "gpusPerEngine": integer_field(
-            "Number of GPUs each engine uses, which sets each engine pod's GPU request on "
-            "Kubernetes. Without it, each engine takes an equal share of its host's or node's "
-            "GPUs. On Kubernetes without nodes, it must divide each node's GPUs, and each node "
-            "runs as many engines as its GPUs allow. On SSH hosts it needs nodes, and each host "
-            "needs that many GPUs for each engine nodes places there",
+            "GPUs per engine, setting each pod's GPU request on Kubernetes (defaults to "
+            "splitting host or node GPUs evenly). On Kubernetes without engines.nodes, it must "
+            "divide evenly into each node's GPU count. On SSH hosts, engines.nodes is required "
+            "and each host must have enough GPUs",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
