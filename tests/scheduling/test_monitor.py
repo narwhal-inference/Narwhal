@@ -48,7 +48,7 @@ def stream(monitor, clock, request_for):
 
 @pytest.fixture
 def hand_off(monitor, clock, request_for):
-    """Helper that places a decode leg on d1 `lead` s before its prefill on p0 ends, or after it."""
+    """Dispatch a decode leg on d1 lead seconds before prefill ends on p0, or right after."""
 
     def run(rid: str, lead: float | None, *, calibrated_s: float | None = None) -> None:
         leg = request_for(rid, 100, "decode", prefill_instance="p0")

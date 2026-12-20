@@ -163,21 +163,21 @@ Enclose IPv6 addresses in brackets.
 
 ### `/ready`
 
-A load balancer sends traffic to a router while `/ready` returns HTTP 200. Any other router returns HTTP 503 with `status: not_ready` and the cause in `reason`. The earliest matching row sets the reason:
+A load balancer routes traffic to a router while `/ready` returns HTTP 200. When the router isn't ready, `/ready` returns HTTP 503 with `status: not_ready` and sets `reason` to the first matching condition:
 
 | `reason` | Meaning |
 | --- | --- |
-| `lease renewal failed`, `no fresh handoff`, `lease unavailable: ...` and other takeover problems | The router is fenced, or the standby cannot take over. See [Recovering a router](routers.md). |
-| `shutting down` | The router is stopping. |
-| `whole-wave drain <id>`, `whole-wave recovery <id>`, `whole-wave restart required: ...` | A whole-wave operation prevents request placement. See [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave). |
-| A monitoring reason | The monitoring loop of the router is degraded. |
-| `taking over` | The router claims the lease and applies the handoff before it serves. |
-| `shadowing` | The router is the standby and follows the lease holder. |
-| `lease expired` | The router does not have a valid lease. |
-| `engine identity validation pending` | The router has not yet verified the process of each engine. |
-| `no available engines` | No engine is eligible for placement. |
+| `lease renewal failed`, `no fresh handoff`, `lease unavailable: ...` and other takeover problems | The router lost its lease, or the standby cannot take over. See [Recovering a router](routers.md). |
+| `shutting down` | The router is shutting down. |
+| `whole-wave drain <id>`, `whole-wave recovery <id>`, `whole-wave restart required: ...` | A full-fleet drain, recovery, or restart is blocking new requests. See [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave). |
+| A monitoring reason | One of the router's monitoring checks is failing. |
+| `taking over` | The router is acquiring the lease and loading saved state. |
+| `shadowing` | The router is running as standby and following the active primary. |
+| `lease expired` | The router's lease has expired. |
+| `engine identity validation pending` | The router is still verifying engine processes. |
+| `no available engines` | No healthy engines are available to take requests. |
 
-`control_ready` is true while the router controls the fleet and its monitoring loop is healthy, also when no engine is available. `epoch` and `holder` name the lease that the router last held.
+`control_ready` is true whenever the router controls the fleet and its monitoring loop is healthy, even if no engines are available. `epoch` and `holder` report the current lease known to the router.
 
 While a router is not ready, it returns HTTP 503 for completion requests. For the error codes, see [Completion routes](../reference/http-api/completions.md).
 

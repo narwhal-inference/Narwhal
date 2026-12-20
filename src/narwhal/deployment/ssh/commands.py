@@ -559,14 +559,14 @@ def _derived_env(
     """Environment that prices the estimate and the basis of that choice."""
     if inspected is not None and read is not None and read.engines:
         priced = topology.overlay(env, read.values)
-        return priced, f"{inspected.why}, so " + price_env(priced, "that nvidia-smi gives")
+        return priced, f"{inspected.why}, so " + price_env(priced, "from nvidia-smi")
     if inspected is None or inspected.derived is None:
-        why = inspected.why if inspected else "an engine host's Docker daemon gave no answer"
+        why = inspected.why if inspected else "an engine host's Docker daemon did not respond"
         priced = dict(env)
         if read is not None:
-            # Without the engines' GPUs, the read still prices an unset transport between hosts.
+            # Default any unset transport to ucx_tcp even if GPU detection fails.
             priced = topology.overlay(env, read.values)
-            why += ", and nvidia-smi gave no GPUs for the engines"
+            why += ", and nvidia-smi did not return engine GPUs"
         return priced, (
             f"the estimate prices the fleet's own variables, not the topology discover derives: "
             f"{why}; {UNDERIVED}"
@@ -678,9 +678,6 @@ def _host_checks(
         nvlink = derived is not None and derived.nvlink
         compared = config is not None and bool(env.get("NARWHAL_TTFT_S"))
         if compared and inspected is not None and inspected.unchecked:
-            # Plan cannot inspect the hosts before they hold the release's host image, as until
-            # the images stage of a release upgrade pulls it. nvidia-smi on the engine hosts then
-            # gives the GPU product, NVLink and each engine's GPUs.
             read = stage_run.nvidia_smi_topology(env, ssh, hosts)
             gpu, nvlink = read.gpu_product, read.nvlink
         tcp = _tcp_engines(values, hosts)

@@ -426,8 +426,8 @@ async def _shadow(
                         )
                         claimed = False
                     else:
-                        # Requests reach the lease holder as soon as the claim is written, so the
-                        # router answers as taking over before the claim returns.
+                        # Traffic can arrive as soon as the lease write lands, so mark the router
+                        # as taking over before lease.claim() returns.
                         if router.failover_blocked == transient:
                             router.failover_blocked = transient = ""
                         router.taking_over = True

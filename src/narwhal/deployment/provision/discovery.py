@@ -130,7 +130,7 @@ def _joined(items: Sequence[str], conjunction: str = " and ") -> str:
 
 
 def size_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
-    """Problems of engines set to different GPU counts or tensor-parallel sizes."""
+    """Validation errors when engines have mismatched GPU counts or tensor-parallel sizes."""
     try:
         shared = topology.gpus_per_engine(env)
     except ValueError as error:
@@ -595,7 +595,7 @@ def derive_topology(env: Mapping[str, str], hosts: Sequence[Host], ssh: Shell) -
 
 
 def one_product(found: topology.Derived, observed: Mapping[str, Mapping[str, Any]]) -> None:
-    """Check that every engine's GPUs, and the fleet's, are of one product, and record it."""
+    """Ensure all engine GPUs use the same GPU model and record it."""
     products: dict[str, tuple[str, str]] = {}
     for engine in found.engines:
         role, host = engine["role"], engine["machine"]

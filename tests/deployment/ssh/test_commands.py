@@ -31,7 +31,6 @@ CONFIG = json.dumps({"architectures": ["TestForCausalLM"]})
 PLATFORM = "narwhal-platform linux/amd64\n"
 # The script that reads the images a host holds, and not the one that pulls them.
 HELD = "(?s)(?!.*docker pull).*narwhal-platform.*"
-# The script that reads the GPUs of a host that holds no host image.
 GPU_READ = "(?s).*nvidia-smi --query-gpu=.*"
 # More reads of the host image than one test makes.
 READS = 100
@@ -409,7 +408,7 @@ def test_plan_and_run_estimate_with_the_gpu_product_and_nvlink_that_inspection_f
     assert (status, given) == (1, [("NVIDIA B200", True)])
 
 
-UNINSPECTED = "node-1 does not hold the release's host image yet"
+UNINSPECTED = "node-1 does not have the release image yet"
 
 
 def targeted(fleet_file, ttft, longest=16384):
@@ -420,7 +419,7 @@ def targeted(fleet_file, ttft, longest=16384):
 
 
 def one_host(fleet_file):
-    """Leave node-2 out of the fleet file, so that both engines run on node-1."""
+    """Remove node-2 from the fleet file so both engines run on node-1."""
     node = "      - name: node-2\n        destination: deploy@host-b\n"
     fleet_file.write_text(fleet_file.read_text().replace(node, ""))
 
@@ -439,12 +438,11 @@ def test_plan_and_run_price_prefill_from_nvidia_smi_without_the_host_image(
     assert status == 0, result["errors"]
     estimate = result["data"]["estimate"]
     assert (estimate["verdict"], estimate["prefill_source"]) == ("fits", "gpu_model")
-    # Discover gives each of the two engines half of the host's eight GPUs.
     assert estimate["gpus"] == 4
     assert any(UNINSPECTED in note for note in result["data"]["notes"])
 
 
-PULLED = f"{UNINSPECTED}, which init and the images stage pull"
+PULLED = f"{UNINSPECTED} (pulled by init or the images stage)"
 
 
 @pytest.mark.parametrize(
@@ -453,11 +451,11 @@ PULLED = f"{UNINSPECTED}, which init and the images stage pull"
         (
             False,
             "the estimate prices the fleet's own variables, not the topology discover derives: "
-            f"{PULLED}, and nvidia-smi gave no GPUs for the engines; {UNDERIVED}",
+            f"{PULLED}, and nvidia-smi did not return engine GPUs; {UNDERIVED}",
         ),
         (
             True,
-            f"{PULLED}, so in the estimate, narwhal prices the topology that nvidia-smi gives: "
+            f"{PULLED}, so in the estimate, narwhal prices the topology from nvidia-smi: "
             "8 GPUs on the engine with the fewest, and KV over ucx_tcp",
         ),
     ],

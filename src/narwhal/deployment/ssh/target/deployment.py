@@ -101,8 +101,8 @@ def planned_topology(
         platform, found = images.found_images(output)
         if release_manifest.HOST not in found:
             raise Uninspected(
-                f"{host.id} does not hold the release's host image yet, which init and the "
-                "images stage pull"
+                f"{host.id} does not have the release image yet (pulled by init or the "
+                "images stage)"
             )
         images.check(host, platform, found, wanted)
         return found[release_manifest.HOST]
@@ -112,8 +112,6 @@ def planned_topology(
     return discovery.derive_topology(env, hosts, shell)
 
 
-# The two nvidia-smi outputs that discovery reads in the host image. Like discovery, the script
-# accepts a matrix that nvidia-smi cannot print.
 GPU_TOPOLOGY = (
     "nvidia-smi --query-gpu=index,name,uuid,pci.bus_id --format=csv,noheader && printf '\\0' "
     "&& { nvidia-smi topo -p2p n 2> /dev/null || true; }"
@@ -124,18 +122,16 @@ TRANSPORT = re.compile(r"NARWHAL_(NODE_[0-9]+_)?TRANSFER_TRANSPORT")
 def nvidia_smi_topology(
     env: Mapping[str, str], ssh: SSH, hosts: Sequence[Host]
 ) -> topology.Derived:
-    """Engine topology that plan derives without the host image, from nvidia-smi on the hosts."""
+    """Detect engine GPU topology via nvidia-smi when hosts don't have the release image yet."""
     found = topology.Derived()
     if not any(TRANSPORT.fullmatch(name) for name in env):
-        # Discover picks ucx_rdma only when every engine host has an active HCA port, which
-        # nvidia-smi does not show.
         found.values["NARWHAL_TRANSFER_TRANSPORT"] = topology.TCP
-        found.sources["NARWHAL_TRANSFER_TRANSPORT"] = "plan: nvidia-smi shows no HCA port"
+        found.sources["NARWHAL_TRANSFER_TRANSPORT"] = "nvidia-smi does not report RDMA ports"
     engine_hosts = [host for host in hosts if any(r.startswith("engine-") for r in host.roles)]
 
     def read(host: Host) -> str | None:
         try:
-            return ssh.run(host, "access", "read the GPUs with nvidia-smi", GPU_TOPOLOGY)
+            return ssh.run(host, "access", "query GPUs with nvidia-smi", GPU_TOPOLOGY)
         except (RemoteError, RemoteTimeout):
             return None
 

@@ -52,7 +52,7 @@ If your fleet file overrides `spec.calibration.samples`, `narwhal deploy` keeps 
 narwhal deploy plan
 ```
 
-`plan` and `run` inspect the engine hosts in the release's host image, which the `images` stage pulls. Until then, for a fleet that sets `spec.slo.ttftS`, both commands read the GPUs and NVLink with `nvidia-smi` on each engine host. Their [first-token budget estimate](../concepts/profiles.md#first-token-budget-estimate) uses both, as it does after the `images` stage, but prices an unset transport between hosts as `ucx_tcp`. You can recognize this case by a note that a host does not hold the release's host image yet.
+`narwhal deploy plan` and `narwhal deploy run` normally inspect engine hosts inside a container using the release's host image. Before the `images` stage pulls that image, if `spec.slo.ttftS` is set, both commands run `nvidia-smi` directly on each host to check GPUs and NVLink. They use those results for the [first-token budget estimate](../concepts/profiles.md#first-token-budget-estimate) and default any unset multi-host transport to `ucx_tcp`. Both commands also print a note when a host doesn't have the release image yet.
 
 ### Run the deployment
 
