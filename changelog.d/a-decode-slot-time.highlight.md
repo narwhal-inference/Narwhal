@@ -1,0 +1,1 @@
+**Decode slot time in role control:** The role controller includes KV transfer time and SGLang concurrent prefill waits in decode slot estimates, raising BurstGPT SLO attainment (363.64 requests/s) from 81.8% to 98.92% on an 8-GPU B200 TensorRT-LLM fleet.
