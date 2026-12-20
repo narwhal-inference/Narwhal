@@ -6,6 +6,21 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.62.1] - 2026-12-20
+
+### Highlights
+
+- **Decode slot time in role control:** The role controller includes KV transfer time and SGLang concurrent prefill waits in decode slot estimates, raising BurstGPT SLO attainment (363.64 requests/s) from 81.8% to 98.92% on an 8-GPU B200 TensorRT-LLM fleet.
+- **Router readiness during failover:** Routers taking over as primary return HTTP 503 `not_ready` instead of `standby` on completion requests while loading saved state.
+- **SSH GPU detection before image pull:** For TTFT-targeted fleets, `narwhal deploy` uses `nvidia-smi` on SSH hosts without the release image instead of falling back to 100 TFLOPS.
+
+### Fixed
+
+- When `spec.slo.ttftS` is set, `narwhal deploy plan` and `narwhal deploy run` use `nvidia-smi` to detect GPUs and NVLink on SSH hosts without the release image. Both commands use the detected GPU model instead of the 100 TFLOPS default in the [first-token budget estimate](https://docs.narwhal-inference.com/concepts/profiles/#first-token-budget-estimate).
+- The role controller includes KV transfer time in decode slot time when estimating [decode work](https://docs.narwhal-inference.com/concepts/role-control/#demand). On short-output workloads where KV transfer takes most of the slot time, the controller keeps more decode engines.
+- With SGLang's concurrent connector, requests occupy a decode slot while prefill is still running. The role controller includes that wait time when estimating [decode work](https://docs.narwhal-inference.com/concepts/role-control/#demand).
+- While taking over as primary, a router returns HTTP 503 `not_ready` (`"reason": "taking over"`) on completion requests and [`GET /ready`](https://docs.narwhal-inference.com/reference/http-api/inspection/#get-ready).
+
 ## [0.62.0] - 2026-12-20
 
 ### Highlights
@@ -765,7 +780,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.0...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.1...HEAD
+[0.62.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.0...v0.62.1
 [0.62.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.60.1...v0.61.0
 [0.60.1]: https://github.com/athrael-soju/Narwhal/compare/v0.60.0...v0.60.1
