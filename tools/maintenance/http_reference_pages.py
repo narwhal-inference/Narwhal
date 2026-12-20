@@ -393,10 +393,16 @@ INSPECTION = Page(
                     "Reason the router is not accepting traffic. Empty when the router is ready.",
                 ),
             )
-            + "\n\n`reason` is the first of these that applies: a lease or takeover problem "
-            "such as `lease renewal failed`, `shutting down`, a whole-wave drain, recovery or "
-            "restart, `monitoring degraded: <stage> <class>`, `taking over`, `shadowing`, "
-            "`lease expired`, `engine identity validation pending` and `no available engines`.",
+            + "\n\nThe router sets `reason` to the first matching condition:\n\n"
+            "1. A lease or takeover error (such as `lease renewal failed`).\n"
+            "2. `shutting down`.\n"
+            "3. A full-fleet drain, recovery, or restart (`whole-wave ...`).\n"
+            "4. `monitoring degraded: <stage> <class>`.\n"
+            "5. `taking over`.\n"
+            "6. `shadowing`.\n"
+            "7. `lease expired`.\n"
+            "8. `engine identity validation pending`.\n"
+            "9. `no available engines`.",
         ),
         Route(
             "GET",

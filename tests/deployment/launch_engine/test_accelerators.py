@@ -47,7 +47,7 @@ def test_gpu_inventory_refuses_gpus_it_cannot_map_to_device_nodes(rows, cause):
 
 
 def defined(probe):
-    """Functions that a probe source defines, without the script that calls them."""
+    """Load only the function definitions from a probe script."""
     tree = ast.parse(probe)
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
     namespace: dict = {}
@@ -55,7 +55,6 @@ def defined(probe):
     return namespace
 
 
-# gpu_inventory reads /dev/kfd and /proc/driver/nvidia, so this test needs the module's skip.
 @pytest.mark.parametrize(
     "probe", [PROBE, discovery.PROBE, jobs.POD_PROBE], ids=["topology", "discovery", "pod"]
 )
