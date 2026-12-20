@@ -18,11 +18,11 @@ class Page:
 STAGES = Page(
     "reference/stages.md",
     "Deployment stages",
-    "Every stage of the SSH, Kubernetes and local targets: scope, order, products, reuse, time "
-    "limits and the changes that rerun each stage.",
-    "Each deployment target has its own stage graph. Pick a target to view its stages in run "
-    "order, what each stage produces, and what reruns it. For "
-    "how the runner walks a graph, records facts and reuses an earlier run, see "
+    "Stages for SSH, Kubernetes, and local targets: scope, order, products, reuse, timeouts, "
+    "and rerun triggers.",
+    "Each deployment target defines its own stage graph. Pick a target to view execution order, "
+    "stage products, and rerun triggers. For how the runner walks a graph, records facts, and "
+    "reuses earlier runs, see "
     "[Deployment stages and reuse](../concepts/deployment-stages.md).",
 )
 
@@ -53,10 +53,10 @@ SSH_TARGET = (
 )
 
 SSH_LIMITS = (
-    "The default limit applies to each command a stage runs, on a host or on the workstation. A "
-    "stage with no default limit runs no command under one. `spec.timeouts.stages.<stage>` sets "
-    "the limit of one stage, and `spec.timeouts.defaultSeconds` the limit of every stage without "
-    "its own."
+    "The default limit applies to each command a stage runs on a host or the workstation. "
+    "Stages without a default limit do not enforce a per-command timeout. "
+    "`spec.timeouts.stages.<stage>` overrides one stage's limit, and "
+    "`spec.timeouts.defaultSeconds` sets the default for all remaining stages."
 )
 
 KUBERNETES_TARGET = (
@@ -78,9 +78,9 @@ BACKENDS = Page(
     "reference/backends.md",
     "Engine backends",
     "Connectors, role changes, launchers, cache capture, transfer measurement, tested media "
-    "types and tested images of each engine backend.",
-    "Narwhal ships {count} engine backends: {names}. Compare what each supports in "
-    "[Capabilities](#capabilities) before you choose one. For how each connector moves the KV "
+    "types, and tested images for each engine backend.",
+    "Narwhal ships {count} engine backends: {names}. Compare support in "
+    "[Capabilities](#capabilities) before choosing one. For how each connector moves the KV "
     "cache, see [KV handoff](../concepts/kv-handoff.md).",
 )
 
@@ -176,15 +176,14 @@ BACKEND_RELEASE = (
 COMMAND_RESULTS = Page(
     "reference/files/command-results.md",
     "Command results and contract versions",
-    "The narwhal.command-result document of --format json, its statuses and exit codes, the "
-    "narwhal fleet action log, and the schema versions this build writes and reads.",
-    "A command run with `--format json` prints one `narwhal.command-result` document on stdout "
-    "and all other output on stderr. The following sections list its fields, the status and exit "
-    "code of each outcome, the action log of `narwhal fleet` and the schema version of every "
-    "registered contract. The calibration, profiling limits and fabric files have their own "
-    "versions: see [Profile and calibration files](profiles.md) and [Attestation and fabric "
-    "evidence](evidence.md). For the commands that accept `--format`, see the "
-    "[CLI reference](../index.md).",
+    "The narwhal.command-result JSON format, statuses and exit codes, the narwhal fleet action "
+    "log, and schema versions written and read by this build.",
+    "Commands run with `--format json` print one `narwhal.command-result` document on stdout "
+    "and all other output on stderr. Below are its fields, outcome statuses and exit codes, the "
+    "`narwhal fleet` action log, and registered contract versions. Calibration, profiling limits, "
+    "and fabric files maintain their own versions: see [Profile and calibration "
+    "files](profiles.md) and [Attestation and fabric evidence](evidence.md). For commands "
+    "supporting `--format`, see the [CLI reference](../index.md).",
 )
 
 # Arguments of the narwhal-check run whose result the page shows, with a fleet file that is absent.
@@ -270,11 +269,10 @@ A command records its own error codes. An exception that ends a command records 
 
 ACTION_LOG = (
     "Each `narwhal fleet` action other than `status` and `watch` appends one line to "
-    "`fleet/actions.jsonl` of the run directory. Without `--run`, it uses the default run "
-    "directory if that exists. The line is the document "
-    "that the command reports in `data`: the action document of the router or the fleet "
-    "controller, with `target`, `run`, `at` and `finished_at` added, and `nonce` and `namespace` "
-    "on Kubernetes. The file has mode 0600 in a directory that the user owns. For the action "
+    "`fleet/actions.jsonl` in the run directory. Without `--run`, it uses the default run "
+    "directory if present. Each line matches the command's `data` object (the router or "
+    "controller action document) plus `target`, `run`, `at`, `finished_at`, and, on Kubernetes, "
+    "`nonce` and `namespace`. The file uses mode 0600 inside a user-owned directory. For action "
     "fields, see [Control routes](../http-api/control.md)."
 )
 

@@ -36,7 +36,7 @@ def add_commands(commands: Any) -> None:
         "ask": "Send one prompt through the router of a launched fleet and report the reply and "
         "the engines that served it. The report holds the time to first token and the tokens per "
         "second. With --repeat, send that many requests at --concurrency and report the spread.",
-        "watch": "Redraw the role and the requests in flight of each engine of a launched fleet, "
+        "watch": "Display each engine's role and in-flight requests for a launched fleet, "
         "from the state and metrics of the router. Each frame also shows the time to first token "
         "and the time per output token at the median and the 95th percentile, the throughput and "
         "the role switches.",

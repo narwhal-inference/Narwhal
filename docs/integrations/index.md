@@ -1,5 +1,5 @@
 ---
-description: Inference engines, KV transfer transports, OpenAI clients, gateways, monitoring stacks, and model storage supported by Narwhal.
+description: Connect Narwhal to inference engines, KV transfer fabrics, OpenAI clients, gateways, monitoring stacks, and model storage.
 type: guide
 hide:
   - toc
@@ -26,25 +26,25 @@ Narwhal routes prefill and decode traffic across four model servers. Every engin
 
     ---
 
-    Default GPU backend with NIXL transfers, prefix residency events, image inputs, GGUF support, and CUDA or ROCm hosts.
+    Run the default GPU backend with NIXL transfers, prefix residency events, image inputs, GGUF support, and CUDA or ROCm hosts.
 
 -   [SGLang](sglang.md)
 
     ---
 
-    Mooncake concurrent KV transfers, prefix residency events, intra-node NVLink pooling, and admin-key role switches.
+    Use Mooncake concurrent KV transfers, prefix residency events, intra-node NVLink pooling, and admin-key role switches.
 
 -   [TensorRT-LLM](trtllm.md)
 
     ---
 
-    UCX or NIXL transfers, `xgrammar` guided decoding, and single-leg handling for one-token replies.
+    Run with UCX or NIXL transfers, `xgrammar` guided decoding, and single-leg handling for one-token replies.
 
 -   [llama.cpp](llamacpp.md)
 
     ---
 
-    File-backed KV handoffs for CPU, Apple silicon Metal, and local CUDA fleets, plus Kubernetes `directEngines`.
+    Use file-backed KV handoffs on CPU, Apple silicon Metal, and local CUDA fleets, plus Kubernetes `directEngines`.
 
 </div>
 

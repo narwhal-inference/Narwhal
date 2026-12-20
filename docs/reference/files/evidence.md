@@ -1,5 +1,5 @@
 ---
-description: Fields of the engine attestation document, the directed KV evidence, cache-groups.json, the fabric budget and edge records and the KV transfer measurement.
+description: Schemas for engine attestation, directed KV evidence, cache-groups.json, fabric budgets, edge records, and KV transfer measurements.
 type: reference
 ---
 
@@ -34,10 +34,10 @@ The capture command generates the document from the launch plan `launch.json`, t
 | --- | --- | --- |
 | `schema`, `schema_version` | string, integer | Contract of the file. |
 | `contract` | object | Engine contract: the values that every engine of a fleet must share. |
-| `sources` | object | For each populated contract field, the absolute path of the file that the value came from, a space and the `sha256:` digest of that file. |
-| `launch` | object | Launch record of the engine. Optional. |
+| `sources` | object | For each populated contract field, the absolute source file path, a space, and its `sha256:` digest. |
+| `launch` | object | Engine launch record. Optional. |
 
-A reader rejects any other top-level field, an unknown contract field, a `sources` key without a corresponding contract field and a populated contract field without a source.
+Readers reject unexpected top-level or contract fields, `sources` keys without a matching contract field, and populated contract fields missing a source.
 
 The file and the sidecar's response share the schema. The response adds the running engine's identity, the digests and the `signature` that a router requires. See [Signed attestations](../../concepts/attestation.md#signed-attestations).
 
@@ -47,24 +47,24 @@ The same fields form `engine_contract` in the [router fleet file](../configurati
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `engine_version` | string | Version that the engine reports over HTTP. Required. |
-| `image_digest` | string | `sha256:` digest of the engine image. Empty for a native engine. |
-| `transfer_version` | string | Pinned version of the KV transfer package in the image. |
-| `connector_version` | integer | Version of the KV connector. |
+| `engine_version` | string | Engine version reported over HTTP. Required. |
+| `image_digest` | string | `sha256:` digest of the engine image. Empty for native engines. |
+| `transfer_version` | string | Pinned KV transfer package version in the image. |
+| `connector_version` | integer | KV connector version. |
 | `model_architecture` | string | Model architecture. |
 | `model_dtype` | string | Data type of the model weights. |
 | `kv_heads` | integer | Number of KV heads. |
 | `head_size` | integer | Size of one head. |
 | `hidden_layers` | integer | Number of hidden layers. |
-| `attention_backend` | string | Attention backend of the engine. |
-| `kv_cache_dtype` | string | Data type of the KV cache. |
-| `cross_layers_blocks` | boolean or null | Cache layout flag: whether blocks span layers. |
-| `hybrid_kv_cache_manager` | boolean or null | Cache layout flag: whether the engine uses the hybrid KV cache manager. |
+| `attention_backend` | string | Engine attention backend. |
+| `kv_cache_dtype` | string | KV cache data type. |
+| `cross_layers_blocks` | boolean or null | True when cache blocks span layers. |
+| `hybrid_kv_cache_manager` | boolean or null | True when the engine enables the hybrid KV cache manager. |
 | `connector` | string | KV connector name. Required. |
-| `kv_role` | string | KV role that the engine was launched with. |
-| `transfer_mode` | string | Transfer mode that the connector resolved. |
+| `kv_role` | string | KV role passed at engine launch. |
+| `transfer_mode` | string | Transfer mode resolved by the connector. |
 | `speculative_config` | string | Speculative decoding setting. |
-| `enforce_handshake_compat` | boolean or null | Whether the engine enforces the handshake compatibility hash. `false` is rejected. |
+| `enforce_handshake_compat` | boolean or null | True when the engine enforces the handshake compatibility hash. `false` is rejected. |
 
 Integer fields are zero or greater, and `0`, an empty string and `null` mean unset. Each backend attests a subset of the fields. See [Engine backends](../backends.md).
 
@@ -74,7 +74,7 @@ The contract fingerprint that other files record is the first 16 hexadecimal dig
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `args` | list of strings | Launch arguments, without the values of the flags that differ between launches. |
+| `args` | list of strings | Launch arguments, omitting flags whose values vary across launches. |
 | `image_id` | string | ID of the engine image. |
 | `expected_packages` | object | Pinned package versions of the plan. |
 | `model_config_sha256` | string | SHA-256 of the model configuration file. |
@@ -109,7 +109,7 @@ See [Running preflight and calibration](../../measure/preflight.md).
 | `repeats` | integer | Transfers of each pair, at least 1. |
 | `pairs` | list | One record for each transfer. |
 | `failed`, `skipped` | list of strings | Failed and skipped gates of the preflight. |
-| `hca_unchecked` | list of strings | Engines with a same-host peer whose host channel adapter (HCA) has no counter files. Their same-host KV traffic was not checked. |
+| `hca_unchecked` | list of strings | Engines with a same-host peer whose host channel adapter (HCA) lacks counter files, leaving same-host KV traffic unchecked. |
 | `status` | string | `passed` when `failed` and `skipped` are empty, `failed` otherwise. |
 
 Each record of `pairs` has these fields:
@@ -120,13 +120,13 @@ Each record of `pairs` has these fields:
 | `producer_before`, `consumer_before`, `producer_after`, `consumer_after` | object | Process snapshot of each engine before and after the transfer. |
 | `status` | string | `passed` or `failed`. |
 | `connector` | string | KV connector of the handoff. |
-| `transfer_metric` | string | Engine metric series that counted the transfer. |
+| `transfer_metric` | string | Engine metric series counting the transfer. |
 | `descriptor_sha256` | string | SHA-256 of the handoff descriptor. |
-| `prefill_seconds`, `decode_seconds`, `first_token_seconds` | float | Durations of the prefill leg, the decode leg and the wait for the first token. |
-| `transfer_count_delta` | float | Increase of the consumer's transfer count, at least 1. |
-| `transfer_seconds` | float | Increase of the consumer's transfer time, above zero. |
-| `output_tokens` | integer | Tokens that the consumer produced. |
-| `hca_transmitted_bytes` | integer | Bytes that left the producer's HCA port during a same-host transfer. |
+| `prefill_seconds`, `decode_seconds`, `first_token_seconds` | float | Durations of prefill, decode, and wait for the first token. |
+| `transfer_count_delta` | float | Increase in the consumer's transfer count, at least 1. |
+| `transfer_seconds` | float | Increase in the consumer's transfer time, above zero. |
+| `output_tokens` | integer | Tokens produced by the consumer. |
+| `hca_transmitted_bytes` | integer | Bytes sent from the producer's HCA port during a same-host transfer. |
 | `failure_kind`, `error` | string | Kind and text of a failure: `deadline_exceeded`, `request_deadline_exceeded` or `transfer_failed`. A failure outside the transfer has only `error`. |
 
 A passed record also has the handoff parameters the connector reports for diagnostics.
@@ -186,8 +186,8 @@ Engines with equal static inputs and equal cache geometry form one cache group a
 | `inputs` | object | Static inputs: `image_id`, `model_config_sha256`, `accelerator`, `tensor_parallel_size`, `gpu_visibility_env`, `runtime` and `transport`. |
 | `runtime_source`, `runtime_source_sha256` | string | Path and SHA-256 of the engine's runtime observation. |
 | `launch`, `launch_sha256` | string | Path and SHA-256 of the role's launch file. |
-| `geometry_source`, `geometry_source_sha256` | string | Path and SHA-256 of the cache layout or the transfer record. Written when the engine has a geometry. |
-| `geometry` | object or null | `kind` is `cache_layout` with the `ranks` of the layout, or `transfer_record` with `series`, `prompt_tokens` and `payload_bytes_per_handoff`. |
+| `geometry_source`, `geometry_source_sha256` | string | Path and SHA-256 of the cache layout or transfer record, when present. |
+| `geometry` | object or null | `kind` is `cache_layout` (with `ranks`) or `transfer_record` (with `series`, `prompt_tokens`, and `payload_bytes_per_handoff`). |
 | `group` | string | ID of the engine's group. |
 
 ## KV transfer measurement
@@ -285,20 +285,20 @@ The link fingerprint is the SHA-256 of the link record in canonical JSON.
 | `budget_sha256` | string | SHA-256 of `budget.json`. |
 | `measured_gbps` | float | Measured bitrate. |
 | `required_gbps` | float | Budget of the role. |
-| `passed` | boolean | Whether `measured_gbps` is at least `required_gbps`. |
+| `passed` | boolean | True when `measured_gbps` is at least `required_gbps`. |
 
-`edge-results.json` is a list with one entry for each sample:
+`edge-results.json` is a list with one entry per sample:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `edge`, `sample` | string | Names of the edge and the sample. |
+| `edge`, `sample` | string | Names of the edge and sample. |
 | `source_roles`, `destination_roles` | list of strings | Engine roles behind each endpoint. |
-| `transport` | string | Transport of the sample. |
-| `reused` | boolean | Whether the verdict uses a retained sample. |
+| `transport` | string | Sample transport. |
+| `reused` | boolean | True when the verdict uses a retained sample. |
 | `link_sha256` | string | Link fingerprint. |
 | `measured_gbps` | float | Measured bitrate. |
 | `roles` | object | `required_gbps` and `passed` for each source role. |
 
 The [deployment status](run-record.md#deployment-status) reads its `fabric` rows from this file.
 
-`narwhal deploy fabric` writes the same budget and edge files under `fabric-budget/<representative>/`, named after the representative role of each cache group, and `fabric-edge/<edge>/` of its output directory, and a summary `fabric.json` with schema `narwhal.fabric-qualification`, version 1: the digests of the workload and test inputs in `inputs`, the `roles` and `required_gbps` of each group in `budgets`, and the sample entries in `edges`. See [Qualifying the transfer fabric](../../deploy/fabric.md).
+`narwhal deploy fabric` writes the same budget and edge files under `fabric-budget/<representative>/` (named after each cache group's representative role) and `fabric-edge/<edge>/`, plus a summary `fabric.json` with schema `narwhal.fabric-qualification`, version 1. That summary contains input digests under `inputs`, each group's `roles` and `required_gbps` under `budgets`, and sample entries under `edges`. See [Qualifying the transfer fabric](../../deploy/fabric.md).

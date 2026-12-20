@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "a69f71ffbdbc7ad2c1af69a035c46f24f0e013bad8df88980fe1f9f70401a6ab"
+    "narwhal-inference.com/schema-sha256": "729155adb238d3e903c82a89ad00b37053144b97013e6a2a2fd5bbf18168435c"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -69,7 +69,7 @@ spec:
                       pattern: "^(sha256:[0-9a-f]{64}|[^\\s@\\x00-\\x1f\\x7f-\\x9f]+@sha256:[0-9a-f]{64})$"
                     host:
                       type: "string"
-                      description: "The narwhal-host image, by registry digest, which the fabric Jobs run iperf3 and ib_write_bw from. The default is the image in the spec.release manifest; without spec.release, the narwhal chart's images.host"
+                      description: "The narwhal-host image by registry digest, used by fabric Jobs to run iperf3 and ib_write_bw. Defaults to the spec.release manifest image, or the narwhal chart's images.host when spec.release is unset"
                       maxLength: 512
                       pattern: "^[^\\s@\\x00-\\x1f\\x7f-\\x9f]+@sha256:[0-9a-f]{64}$"
                   default: {}
@@ -364,7 +364,7 @@ spec:
                         properties:
                           node:
                             type: "string"
-                            description: "On SSH hosts, the name of the engine's host in spec.ssh.hosts; on Kubernetes, the node its pod runs on"
+                            description: "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster deployments"
                             maxLength: 253
                             pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
                           fabricInterface:
@@ -435,7 +435,7 @@ spec:
                       maximum: 64
                     nodeCount:
                       type: "integer"
-                      description: "How many nodes the engines run on: the first, by name, of the Ready, schedulable nodes that offer the GPU resource and match nodeSelector. Every such node by default"
+                      description: "Number of nodes to run engines on, selecting the first Ready, schedulable nodes (by name) that offer the GPU resource and match nodeSelector. Defaults to every matching node"
                       minimum: 1
                       maximum: 64
                     nodeSelector:
@@ -483,7 +483,7 @@ spec:
                               - "NoExecute"
                           tolerationSeconds:
                             type: "integer"
-                            description: "With effect NoExecute, how long a pod stays on its node once the taint appears. Without it, the pod stays"
+                            description: "With effect NoExecute, seconds a pod remains on its node after the taint appears. Omit to stay indefinitely"
                             minimum: 0
                             maximum: 604800
                         x-kubernetes-validations:
@@ -514,7 +514,7 @@ spec:
                         - "key"
                     launch:
                       type: "array"
-                      description: "More launch inputs of the engine backend, as the variables discovery reads, such as NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES. A name that another field of the fleet sets, or that looks like a credential, is refused."
+                      description: "Additional launch inputs for the engine backend, passed as the variables discovery reads (such as NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES). Names set by other fleet fields or resembling credentials are refused."
                       items:
                         type: "object"
                         description: "One launch input"
@@ -872,7 +872,7 @@ spec:
                       pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                 recovery:
                   type: "object"
-                  description: "How the routers take a failing engine out of placement and back. An omitted field keeps the router's default"
+                  description: "Rules for ejecting and readmitting failing engines. Omitted fields keep the router's defaults"
                   properties:
                     ejectAfter:
                       type: "integer"
@@ -994,7 +994,7 @@ spec:
                         - 8192
                     decodeConcurrency:
                       type: "array"
-                      description: "The concurrency levels of the decode sweep; narwhal-profile's own by default"
+                      description: "Concurrency levels for the decode sweep. Defaults to narwhal-profile's built-in levels"
                       items:
                         type: "integer"
                         description: "A token count"
@@ -1017,7 +1017,7 @@ spec:
                   default: {}
                 profiles:
                   type: "object"
-                  description: "The fit errors that the profile stage accepts. An omitted field keeps the router's default"
+                  description: "Maximum fit errors accepted by the profile stage. Omitted fields keep the router's defaults"
                   properties:
                     maxDecodeFitMape:
                       type: "string"
@@ -1066,7 +1066,7 @@ spec:
                   default: {}
                 fabric:
                   type: "object"
-                  description: "Fabric qualification. The default workload sizes each edge for one handoff of 1024 prompt tokens a second; set the workload you serve"
+                  description: "Fabric qualification settings. The default workload sizes each edge for one 1024-token handoff per second. Set the workload matching your traffic"
                   properties:
                     workload:
                       type: "object"
@@ -1381,11 +1381,11 @@ spec:
                           maximum: 604800
                 ssh:
                   type: "object"
-                  description: "SSH hosts only: the hosts, how the workstation connects to them, the router pair and the monitoring stack. The fleet controller ignores it. Relative paths resolve against the working directory of narwhal deploy"
+                  description: "SSH targets only: host inventory, workstation connection settings, router pair, and monitoring stack. Ignored by the fleet controller. Relative paths resolve against the working directory of narwhal deploy"
                   properties:
                     knownHosts:
                       type: "string"
-                      description: "The known-hosts file that contains the verified key of every host and of the jump host. narwhal deploy checks each key against it and never writes to it"
+                      description: "Known-hosts file containing verified host keys for every host and the jump host. narwhal deploy checks each key against it and never writes to it"
                       maxLength: 4096
                       minLength: 1
                       pattern: "^[^\\x00-\\x1f\\x7f-\\x9f]+$"
@@ -1419,7 +1419,7 @@ spec:
                             pattern: "^[^-\\s\\x00-\\x1f\\x7f-\\x9f][^\\s\\x00-\\x1f\\x7f-\\x9f]*$"
                           engines:
                             type: "boolean"
-                            description: "Whether discover places engines on the host. false for a host without GPUs that runs only a router, HAProxy or the witness"
+                            description: "True when discover may place engines on this host. Set false for GPU-free hosts running only a router, HAProxy, or the witness"
                             default: true
                         required:
                           - "name"
@@ -1503,7 +1503,7 @@ spec:
                         - "url"
                     lease:
                       type: "object"
-                      description: "How the router pair elects its primary: through narwhal-witness, which grants the lease"
+                      description: "Lease election settings for a router pair using narwhal-witness"
                       properties:
                         witnessHost:
                           type: "string"
@@ -2149,7 +2149,7 @@ spec:
                   properties:
                     treeSha256:
                       type: "string"
-                      description: "The tree the first discover that passed found on every engine node, for a fleet that sets no spec.engines.model.treeSha256. Every later discover of this fleet refuses another tree"
+                      description: "Tree digest found on every engine node by the first passing discover run when spec.engines.model.treeSha256 is unset. Later discover runs reject any different tree"
                       maxLength: 64
                       pattern: "^[0-9a-f]{64}$"
                 previousRuns:
@@ -2167,7 +2167,7 @@ spec:
                   description: "The export Jobs the controller made for the latest narwhal-inference.com/export-request values"
                   items:
                     type: "object"
-                    description: "One export request's answer: its Job and, once the Job's pod succeeds, the pod and the SHA-256 and size of the log the controller read from it; or why the export failed"
+                    description: "One export request's answer: its Job, plus the pod name and the log's SHA-256 and byte size once the pod succeeds, or the failure reason"
                     properties:
                       nonce:
                         type: "string"
@@ -2212,7 +2212,7 @@ spec:
                   description: "The controller's responses to the latest narwhal-inference.com/fleet-request values"
                   items:
                     type: "object"
-                    description: "One fleet request's answer: the router-check Job that runs it, then the outcome and the result document; or why the request failed"
+                    description: "One fleet request's answer: the router-check Job running it, followed by the outcome and JSON result document, or the failure reason"
                     properties:
                       nonce:
                         type: "string"

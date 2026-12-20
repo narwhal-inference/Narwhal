@@ -37,13 +37,13 @@ spec:
 For vLLM, SGLang, and TensorRT-LLM fleets, `discover` selects the UCX transport automatically:
 
 - **`ucx_rdma`**: Selected automatically when engines span multiple machines and every engine machine has an active remote direct memory access (RDMA) host channel adapter (HCA) port.
-- **`ucx_tcp`**: Selected automatically on single-host fleets or when any engine machine does not have an active HCA port.
+- **`ucx_tcp`**: Selected automatically on single-host fleets or when any engine host doesn't have an active HCA port.
 
 Override the automatic selection with `--transport ucx_tcp` or `--transport ucx_rdma` during `narwhal deploy init`, or set `NARWHAL_TRANSFER_TRANSPORT` in `spec.engines.launch`.
 
 ## Configure UCX over TCP (`ucx_tcp`)
 
-`ucx_tcp` sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` and carries KV blocks over standard Ethernet interfaces.
+`ucx_tcp` sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` to transfer KV blocks over standard Ethernet interfaces.
 
 ### Select the fabric interface
 

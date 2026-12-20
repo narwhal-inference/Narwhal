@@ -1,5 +1,5 @@
 ---
-description: Connect OpenAI SDKs and HTTP clients to a Narwhal router, handle streaming errors and retries, send images on vLLM, and follow backend request rules.
+description: Connect OpenAI SDKs and HTTP clients to Narwhal, handle streaming errors and retries, send images on vLLM, and stay within backend request limits.
 type: guide
 ---
 
@@ -24,8 +24,8 @@ Clients use these public routes (HAProxy and the Gateway `HTTPRoute` return HTTP
 Point your client's base URL at `/v1` on the fleet's entry point:
 
 - **Local fleet**: `http://127.0.0.1:18000/v1` (default port base)
-- **SSH single router or tunnel**: `http://127.0.0.1:18000/v1` (via `narwhal deploy tunnel`) or the router host URL
-- **SSH router pair**: HAProxy HTTP or TLS URL (`spec.ssh.loadBalancer.tls.url`)
+- **SSH single router or tunnel**: `http://127.0.0.1:18000/v1` (via `narwhal deploy tunnel`), or the router host URL
+- **SSH router pair**: HAProxy HTTP URL, or TLS URL (`spec.ssh.loadBalancer.tls.url`)
 - **Kubernetes**: Port-forwarded `svc/haproxy` or your [Gateway API](gateway.md) listener URL
 
 !!! warning
@@ -52,14 +52,14 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-Send an `x-request-id` header when you want to correlate client logs with Narwhal's request journal. The router forwards your header to the engines, records it as `client_rid`, and returns its own assigned ID in the response's `x-request-id` header.
+Send an `x-request-id` header to correlate client logs with Narwhal's request journal. The router forwards it to engines as `client_rid` and returns its own generated ID in the response's `x-request-id` header.
 
 ## Use HTTP/1.1 through HAProxy
 
 Narwhal's HAProxy listeners on both SSH router pairs and Kubernetes accept HTTP/1.0 and HTTP/1.1 only. Over TLS, HAProxy advertises only `http/1.1` via Application-Layer Protocol Negotiation (ALPN).
 
 - Clients that offer both `h2` and `http/1.1` negotiate HTTP/1.1 automatically.
-- Clients configured for HTTP/2-only fail ALPN negotiation or receive `HTTP/1.1 405 Method Not Allowed` if they send an HTTP/2 connection preface.
+- Clients configured for HTTP/2-only fail ALPN negotiation, or receive `HTTP/1.1 405 Method Not Allowed` if they send an HTTP/2 connection preface.
 - If you need HTTP/2 client connections on Kubernetes, terminate them at a [Gateway API Gateway](gateway.md).
 
 ## Handle streaming errors and retries
@@ -101,7 +101,7 @@ Because Narwhal runs prefill with `max_tokens=1` separately from decode, a few O
 - **All backends**: `n` and `best_of` must be at most 1. Without streaming, omit `audio` and keep `modalities` unset or `["text"]`.
 - **vLLM**: Rejects `include_reasoning: false` and `vllm_xargs.*` handoff fields.
 - **SGLang**: Rejects `return_token_ids`, `return_prompt_token_ids`, `return_meta_info`, `rid`, and `bootstrap_*` fields.
-- **TensorRT-LLM**: Rejects `tool_choice` naming a specific function, `disaggregated_params`, and `prompt_token_ids`. Serves `max_tokens: 1` or `max_completion_tokens: 1` in a single prefill leg.
+- **TensorRT-LLM**: Rejects `tool_choice` naming a specific function, `disaggregated_params`, and `prompt_token_ids`. Runs `max_tokens: 1` or `max_completion_tokens: 1` in a single prefill leg.
 - **llama.cpp**: Rejects `id_slot`, `cache_prompt`, and `n_predict`.
 
 For the full table of reserved fields and media checks, see [Backend fields](../reference/http-api/completions.md#backend-fields) and [Engine backends](../reference/backends.md).

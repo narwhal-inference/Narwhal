@@ -370,7 +370,7 @@ async def _wait_drained(
 
 
 def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
-    """Engines of the whole-wave restart that the router holds, or none."""
+    """Engines included in the whole-wave restart, or None."""
     wave = lifecycle.get("wave") or {}
     if not wave.get("active"):
         return []

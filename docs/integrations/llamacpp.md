@@ -1,5 +1,5 @@
 ---
-description: Run Narwhal with llama.cpp using file-backed slot handoffs locally on CPU, Metal, or CUDA, on Kubernetes with directEngines, or behind a manual router.
+description: Run llama.cpp fleets with file-backed slot handoffs locally on CPU, Metal, or CUDA, on Kubernetes via directEngines, or behind a manual router.
 type: guide
 ---
 
@@ -46,7 +46,7 @@ To run a pre-installed binary of the pinned llama.cpp build instead of downloadi
 
 ## Run on Kubernetes with `directEngines`
 
-Because llama.cpp does not use a `narwhal-engine` launcher, the `NarwhalFleet` controller does not launch llama.cpp pods directly. Instead, the Helm chart supports `directEngines`, which renders:
+Because llama.cpp doesn't use a `narwhal-engine` launcher, the `NarwhalFleet` controller doesn't launch llama.cpp pods directly. Instead, set `directEngines` in the Helm chart to render:
 
 - A StatefulSet of llama.cpp engine pods started directly from their image command
 - A headless Service for engine discovery

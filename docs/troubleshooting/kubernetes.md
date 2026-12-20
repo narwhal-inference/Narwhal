@@ -1,11 +1,11 @@
 ---
-description: A NarwhalFleet that does not reach Ready, by the condition, reason and message that the controller reports.
+description: Diagnose a NarwhalFleet that fails to reach Ready using controller conditions, reasons, and messages.
 type: troubleshooting
 ---
 
 # Kubernetes fleets
 
-When a fleet does not become ready, read its conditions first, then follow the section for what they show. For every condition type and reason, see [NarwhalFleet status](../reference/configuration/status.md). For how the controller runs a pass, see [Kubernetes controller](../concepts/kubernetes-controller.md).
+When a fleet doesn't become ready, read its conditions first, then jump to the matching section below. For every condition type and reason, see [NarwhalFleet status](../reference/configuration/status.md). For how the controller runs a pass, see [Kubernetes controller](../concepts/kubernetes-controller.md).
 
 ## Read the fleet's conditions
 
@@ -23,9 +23,9 @@ Read the full message of each condition with `kubectl`:
 kubectl get narwhalfleet fleet --namespace <namespace> -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
 ```
 
-Each stage has its own condition of type `stage.narwhal-inference.com/<stage>`. Its message has the failure of the stage and the reasons why the stage ran.
+Each stage has its own condition of type `stage.narwhal-inference.com/<stage>` reporting the stage failure and why it ran.
 
-Follow the section for what the conditions show:
+Jump to the section matching the conditions:
 
 | Observation | Section |
 | --- | --- |
@@ -40,13 +40,13 @@ Follow the section for what the conditions show:
 
 ## The API server refuses the fleet
 
-`run` prints `narwhal: deploy run: the API server refused the fleet: <message>` and exits with status 2. The message identifies the field the custom resource definition (CRD) schema or an admission policy rejects. Correct the field and run again. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).
+`run` prints `narwhal: deploy run: the API server refused the fleet: <message>` and exits with status 2. The message identifies the field rejected by the custom resource definition (CRD) schema or an admission policy. Fix the field and rerun. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).
 
-`run` exits with status 4 and prints `other field managers own fields this apply sets: <field> (<manager>), ...` when another client set a field of the fleet's spec. Change those fields through that client, or remove them from the fleet there.
+`run` exits with status 4 and prints `other field managers own fields this apply sets: <field> (<manager>), ...` when another client owns fields in the fleet spec. Update or remove those fields through that client.
 
 ## The fleet has no status
 
-`status` prints `no status yet` in place of the conditions, and `kubectl` shows no `status` on the fleet. The controller has not published a status for the fleet.
+`status` prints `no status yet` instead of conditions, and `kubectl` shows no `status` field. The controller hasn't published status yet.
 
 1. Check that the controller pod runs:
 
@@ -60,22 +60,22 @@ Follow the section for what the conditions show:
     kubectl logs --namespace <namespace> deployment/<release>-controller
     ```
 
-    A controller that reconciles logs `holding the controller Lease`. A line that starts with `controller Lease:` reports why it cannot take the Lease.
+    An active controller logs `holding the controller Lease`. Lines starting with `controller Lease:` explain why it can't acquire the Lease.
 
 3. When the Deployment does not exist, install the chart as in [Helm chart installation](../deploy/helm-chart.md).
 
 ## `Stalled` is `True` with an input reason
 
-The controller creates nothing and waits for an edit. `run` prints `the fleet is stalled: <reason>: <message>`.
+The controller won't create resources until you edit the fleet. `run` prints `the fleet is stalled: <reason>: <message>`.
 
 | Reason | Message starts with | Action |
 | --- | --- | --- |
 | `NameRefused` | `a namespace holds one NarwhalFleet, and it is named fleet` | Name the resource `fleet`. |
 | `SchemaStale` | `the installed CRD narwhalfleets.narwhal-inference.com does not hold this controller's schema` | Apply the CRD of the installed chart release with `kubectl apply --server-side`. |
-| `AdmissionPolicyMissing` | `the admission policy <name> or its binding is missing or does not deny` | Install or upgrade the chart so that it creates the policy and its binding. |
-| `InputRefused` | The field that the controller refuses | Correct the field in the fleet. |
-| `RouterStorageImmutable` | The `spec.routers` storage field that changed | Put the earlier `spec.routers` block back, or delete the StatefulSet `router`. |
-| `SecretNotOwned` | `the Secret <name> exists and the fleet does not own it` or `the Secret <name> is not Opaque or holds no key <key>` | Delete the Secret so that the controller generates it, or set your own Secret in the spec field shown in the message. |
+| `AdmissionPolicyMissing` | `the admission policy <name> or its binding is missing or does not deny` | Install or upgrade the chart so it creates the policy and binding. |
+| `InputRefused` | Refused field | Fix the field in the fleet spec. |
+| `RouterStorageImmutable` | Changed `spec.routers` storage field | Restore the previous `spec.routers` block, or delete the StatefulSet `router`. |
+| `SecretNotOwned` | `the Secret <name> exists and the fleet does not own it` or `the Secret <name> is not Opaque or holds no key <key>` | Delete the Secret so the controller generates it, or reference your own Secret in the spec field named in the message. |
 
 If `InputRefused` reports `engines.resources.runtimeClassName: the cluster admin allows only <names> in runtimeClassNames`, add the fleet's RuntimeClass to the chart value `runtimeClassNames`. See [Helm chart values](../reference/configuration/helm-values.md).
 
@@ -83,7 +83,7 @@ If `InputRefused` reports `engines.resources.runtimeClassName: the cluster admin
 
 ## `Stalled` is `True` with `StageFailed`
 
-A stage failed or exceeded its time limit, and the controller stopped the pass. The message is `<stage>[<instance>] <status>: <failure>`, and the stage's own condition has the reason `Failed` or `Timeout`. `run` prints the failed stage with a `Recovery` link and the `Evidence` directory, which contains the files `run` copied from the state volume.
+A stage failed or timed out, so the controller stopped the pass. The message reads `<stage>[<instance>] <status>: <failure>`, and the stage condition reports `Failed` or `Timeout`. `run` prints the failed stage with a `Recovery` link and the `Evidence` directory containing files copied from the state volume.
 
 1. Read the failure and the files in the `Evidence` directory.
 2. Repair the cause. The next sections cover the failures of gate Jobs and engine pods.
@@ -97,15 +97,15 @@ The stage failure message has the form `<node>: Job <name> exited <status>: <cau
 
 | Cause | Action |
 | --- | --- |
-| `the kubelet on <node> refused the pod: <reason>: <message>` | Repair what the kubelet reports, such as a missing device or volume on the node. |
-| `container <name>: CreateContainerConfigError: <message>` or `container <name>: InvalidImageName: <message>` | Correct the Secret, ConfigMap or image reference in the message. |
-| `did not finish within its time limit` | Raise the limit of the stage in `spec.timeouts.stages`. |
+| `the kubelet on <node> refused the pod: <reason>: <message>` | Fix the kubelet issue, such as a missing device or volume on the node. |
+| `container <name>: CreateContainerConfigError: <message>` or `container <name>: InvalidImageName: <message>` | Correct the Secret, ConfigMap, or image reference in the message. |
+| `did not finish within its time limit` | Raise the stage limit in `spec.timeouts.stages`. |
 | `the Job is gone before it finished` | Run again. |
-| The last line that the check printed | Read the Job's log in the `Evidence` directory for the lines before it. |
+| Last line printed by the check | Inspect the Job log in the `Evidence` directory for earlier lines. |
 
-The controller reports `Job <name> exists and another owner controls it; this fleet's gate cannot run under its name, so remove it` when a Job of the same name does not belong to the fleet. Delete that Job.
+The controller reports `Job <name> exists and another owner controls it; this fleet's gate cannot run under its name, so remove it` when an unowned Job already uses that name. Delete that Job.
 
-A message of the form `Job <name>: the cluster ended pod <pod> on <node>: <reason>: <message>; the next pass runs the gate again` reports an eviction, a preemption or a node shutdown. The controller runs the gate again without an edit.
+Messages matching `Job <name>: the cluster ended pod <pod> on <node>: <reason>: <message>; the next pass runs the gate again` indicate an eviction, preemption, or node shutdown. The controller retries the gate automatically.
 
 ## An engine pod does not start
 
@@ -124,11 +124,11 @@ Read the log of an engine that did not become ready:
 kubectl logs --namespace <namespace> engine-1 --container engine
 ```
 
-The stage fails with `<node>: <role> placement exited 1: the scheduler placed <role> on <node>, and discovery inspected <other node>` when the pod landed on a node other than the one that `discover` inspected for it. Free the inspected node for the engine, or set the engine's entry in `spec.engines.nodes` to the node that the scheduler chose, then run again.
+The stage fails with `<node>: <role> placement exited 1: the scheduler placed <role> on <node>, and discovery inspected <other node>` when the pod lands on a different node than `discover` inspected. Free the inspected node or update that engine's entry in `spec.engines.nodes`, then rerun.
 
 ## `Reconciling` has the reason `Retrying`
 
-The pass ended on an error that the controller tries again without an edit. The message has the error, such as `<error type>: <text>` for a failed API call or `<run directory>: another runner holds this run: ...` while an earlier pass still owns the run directory.
+The pass hit a transient error that the controller retries automatically, such as `<error type>: <text>` for a failed API call or `<run directory>: another runner holds this run: ...` while an earlier pass still owns the run directory.
 
 1. Wait for the next pass.
 2. When the message stays the same, read the controller log for the full error:
@@ -137,7 +137,7 @@ The pass ended on an error that the controller tries again without an edit. The 
     kubectl logs --namespace <namespace> deployment/<release>-controller
     ```
 
-The controller logs `the pass has shown no progress for 600s; the controller stops renewing its Lease and ends once the Lease lapses, and the next holder adopts its Jobs` when a pass hangs. The controller that takes the Lease next adopts the Jobs of the pass.
+The controller logs `the pass has shown no progress for 600s; the controller stops renewing its Lease and ends once the Lease lapses, and the next holder adopts its Jobs` when a pass hangs. The next Lease holder adopts the pass's Jobs.
 
 ## An engine node is not Ready
 
@@ -160,7 +160,7 @@ A stage that needs the lost node reports `Job <name> cannot run: node <node> <re
 
 Every stage passed, and `Ready` is `False` with the reason `EnginesHeld`. The message is `the routers hold <engines> out of placement: <engine> <reason>; ...`. The `engines` column of the fleet counts only the engines in placement.
 
-Follow [Engines](engines.md) for the reason the message gives for each engine.
+Follow [Engines](engines.md) for each engine's reported reason.
 
 ## `run` stops following the fleet
 

@@ -130,13 +130,13 @@ PAGES = (
         path="reference/telemetry/traffic-metrics.md",
         title="Traffic metrics",
         description=(
-            "Every request, admission, refusal, outcome, latency histogram and SLO budget metric "
-            "of the router, with its type, labels and description."
+            "Router request, admission, refusal, outcome, latency histogram, and SLO budget "
+            "metrics with types, labels, and descriptions."
         ),
         intro=(
-            "These metrics count completion requests: each request that the router receives, "
-            "how it ended, the engine attempts that it took, the queues that it waited in and "
-            f"its latency against the SLO. {ROUTER} For the Grafana panels, see {DASHBOARD}."
+            "These metrics track completion requests: received counts, outcomes, engine "
+            "attempts, queue waits, and SLO latency compliance. "
+            f"{ROUTER} For Grafana panels, see {DASHBOARD}."
         ),
         sections=(
             Section(
@@ -181,8 +181,8 @@ PAGES = (
         path="reference/telemetry/control-metrics.md",
         title="Role control metrics",
         description=(
-            "Every role change, controller decision, demand evidence and decode floor metric of "
-            "the router, with its type, labels and description."
+            "Router role change, controller decision, demand evidence, and decode floor metrics "
+            "with types, labels, and descriptions."
         ),
         intro=(
             "A controller decision is a split of the engines between prefill and decode that "
@@ -232,8 +232,8 @@ PAGES = (
         path="reference/telemetry/engine-metrics.md",
         title="Engine and runtime metrics",
         description=(
-            "Every engine role, pool, health, availability, lifecycle, membership and router "
-            "lease metric of the router, with its type, labels and description."
+            "Router engine role, pool, health, availability, lifecycle, membership, and lease "
+            "metrics with types, labels, and descriptions."
         ),
         intro=(
             f"{ROUTER} Start from the component under investigation:\n\n"
@@ -281,8 +281,8 @@ PAGES = (
         path="reference/telemetry/process-metrics.md",
         title="Deployment and process metrics",
         description=(
-            "The deployment status, restart count, witness, endpoint picker and tool progress "
-            "metrics, with the process that serves each."
+            "Deployment status, restart count, witness, endpoint picker, and tool progress "
+            "metrics grouped by serving process."
         ),
         intro=(
             table(
@@ -355,7 +355,9 @@ PAGES = (
 ALERTS = AlertPage(
     path="reference/telemetry/alerts.md",
     title="Alert rules",
-    description="Every shipped Prometheus alert rule: expression, duration, severity and meaning.",
+    description=(
+        "Shipped Prometheus alert rules with expressions, durations, severities, and descriptions."
+    ),
     intro=(
         "`NarwhalWatchdog` fires all the time by design. Route it to a dead man's switch: when "
         "the receiver stops getting it, Prometheus or its host is down, and no other Narwhal "

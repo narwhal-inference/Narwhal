@@ -11,7 +11,7 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy a TensorRT-LLM fleet
 
-Prerequisites: Finish [Get started](../get-started/index.md), and ready [SSH hosts](../deploy/ssh-hosts.md) (needs `cosign` v3), a [Kubernetes cluster](../deploy/helm-chart.md), or a local `tensorrt_llm` environment.
+Prerequisites: Complete [Get started](../get-started/index.md), then prepare [SSH hosts](../deploy/ssh-hosts.md) (`cosign` v3 required), a [Kubernetes cluster](../deploy/helm-chart.md), or a local `tensorrt_llm` environment.
 
 ### On SSH hosts
 
@@ -64,12 +64,12 @@ See [Local target and dev templates](../reference/configuration/local.md#install
 ## Connectors, cache settings, and memory
 
 - **Connector choice**: Set `NARWHAL_ENGINE_CONNECTOR` to `ucx` (default) or `nixl`. Both run sequentially: prefill executes a context-only call and returns handoff parameters plus prompt token IDs that the decode engine uses for generation.
-- **KV cache lease**: `kv_lease_s` defaults to 60 seconds and configures `kv_transfer_timeout_ms` in the engine configuration file. The router enforces a handoff bound of five-sixths of that lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound).
+- **KV cache lease**: `kv_lease_s` defaults to 60 seconds and sets `kv_transfer_timeout_ms` in the engine configuration. The router enforces a handoff bound of five-sixths of that lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound).
 - **8-bit KV cache**: Set `NARWHAL_KV_CACHE_DTYPE` to `auto` or `fp8`.
 - **Context and batch limits**: `context_length` (`--max_seq_len`) is required. `max_sequences` (`--max_batch_size`) defaults to 64, and the launcher passes `--max_num_tokens 8192` unless `NARWHAL_ENGINE_ARGS` sets `--max_num_tokens`.
 - **Block sizes**: `block_size` (`kv_cache_config.tokens_per_block`) accepts `8`, `16`, `32`, `64`, or `128`.
 - **Memory fraction and reserve**: Control KV cache memory with `--free_gpu_memory_fraction` in `NARWHAL_ENGINE_ARGS`. With `shared_device` or `bound_kv_cache`, `memory_reserve_mib` defaults to 8,192 MiB.
-- **No KV cache events**: TensorRT-LLM does not publish a KV cache event stream, so `NARWHAL_KV_EVENTS` must remain unset or `false`. Prefix-residency routing is therefore inactive on TensorRT-LLM fleets.
+- **No KV cache events**: TensorRT-LLM does not publish KV cache events, so leave `NARWHAL_KV_EVENTS` unset or `false`. Prefix-residency routing is inactive on TensorRT-LLM fleets.
 
 ## Guided decoding with xgrammar
 

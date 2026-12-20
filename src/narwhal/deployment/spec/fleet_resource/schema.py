@@ -99,14 +99,14 @@ _SPEC = object_field(
         ),
         "recovery": router_settings.schema(
             "recovery",
-            "How the routers take a failing engine out of placement and back. An omitted field "
-            "keeps the router's default",
+            "Rules for ejecting and readmitting failing engines. Omitted fields keep the "
+            "router's defaults",
         ),
         "profiling": PROFILING,
         "profiles": router_settings.schema(
             "profiles",
-            "The fit errors that the profile stage accepts. An omitted field keeps the router's "
-            "default",
+            "Maximum fit errors accepted by the profile stage. Omitted fields keep the "
+            "router's defaults",
         ),
         "calibration": CALIBRATION,
         "fabric": FABRIC,
@@ -226,9 +226,9 @@ _STATUS = object_field(
             "The checkpoint discover pinned",
             {
                 "treeSha256": string_field(
-                    "The tree the first discover that passed found on every engine node, for a "
-                    "fleet that sets no spec.engines.model.treeSha256. Every later discover of "
-                    "this fleet refuses another tree",
+                    "Tree digest found on every engine node by the first passing discover run "
+                    "when spec.engines.model.treeSha256 is unset. Later discover runs reject any "
+                    "different tree",
                     64,
                     pattern=SHA256,
                 )
@@ -242,9 +242,8 @@ _STATUS = object_field(
         "exports": array_field(
             f"The export Jobs the controller made for the latest {EXPORT_REQUEST} values",
             object_field(
-                "One export request's answer: its Job and, once the Job's pod succeeds, the "
-                "pod and the SHA-256 and size of the log the controller read from it; or why "
-                "the export failed",
+                "One export request's answer: its Job, plus the pod name and the log's SHA-256 "
+                "and byte size once the pod succeeds, or the failure reason",
                 {
                     "nonce": string_field("The request's nonce", 32, pattern=r"^[0-9a-f]{32}$"),
                     "job": string_field("The export Job's name", 63),
@@ -264,8 +263,8 @@ _STATUS = object_field(
         "fleetRequests": array_field(
             f"The controller's responses to the latest {FLEET_REQUEST} values",
             object_field(
-                "One fleet request's answer: the router-check Job that runs it, then the "
-                "outcome and the result document; or why the request failed",
+                "One fleet request's answer: the router-check Job running it, followed by the "
+                "outcome and JSON result document, or the failure reason",
                 {
                     "nonce": string_field("The request's nonce", 32, pattern=r"^[0-9a-f]{32}$"),
                     "verb": string_field(

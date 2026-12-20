@@ -409,7 +409,7 @@ def digest(value: Any) -> str:
 
 
 def subject(run: Path, record: dict[str, Any]) -> dict[str, Any]:
-    """What a run qualified. Two results compare only when their subjects are equal."""
+    """Qualification scope used to compare two run results."""
     discover = run / record["stages"]["discover"]["directory"]
     fleet = read_json(discover / "config" / "fleet.json")
     engines = [

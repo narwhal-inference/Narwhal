@@ -472,7 +472,7 @@ class Settings:
         return TRANSFER[self.transport]
 
     def kv_path(self) -> str:
-        """How the KV of a prompt reaches the decode engine, as a phrase."""
+        """Short phrase describing how prompt KV reaches the decode engine."""
         if self.transport == "ucx_tcp" and self.path == ONE_HOST:
             if self.measured is not None:
                 return (

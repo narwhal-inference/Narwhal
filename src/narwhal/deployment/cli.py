@@ -81,10 +81,9 @@ DESCRIPTIONS = {
     "down": "Stop the monitoring stack, load balancer, routers, sidecars and engines that the "
     "run started. On SSH hosts, stop each one only while its recorded identity still "
     "matches, and print each as stopped or not running.",
-    "discover": "Inspect the GPUs, the engine image and the checkpoint of every host of the "
-    "fleet file and write the generated configuration. Log in to each host with its pinned "
-    "host key. The configuration is the host inventory, the launch records, fleet.json and "
-    "deployment.env.",
+    "discover": "Inspect GPUs, the engine image, and the checkpoint on every host in the "
+    "fleet file using each host's pinned host key. Writes the host inventory, launch records, "
+    "fleet.json, and deployment.env.",
     "access": "Log in once to each host of the inventory with its pinned host key and record "
     "its hostname in a private log.",
     "transfer-measure": "Measure the KV handoffs of every engine whose backend sizes its "

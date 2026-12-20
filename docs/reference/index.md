@@ -1,5 +1,5 @@
 ---
-description: The installed commands, the configuration files and every reference page for the CLI, the configuration, the HTTP API, the telemetry and the files.
+description: Installed commands, configuration files, and links to every CLI, configuration, HTTP API, telemetry, and file reference page.
 type: reference
 ---
 
@@ -9,9 +9,9 @@ Look up an exact name, default or error here. For tasks, see [Deploy](../deploy/
 
 | To look up | Go to |
 | --- | --- |
-| A command option | The page of the command under [Installed commands](#installed-commands). Each page lists the type, the default and the rules of every option. |
+| A command option | The command's page under [Installed commands](#installed-commands). Each page lists every option's type, default, and validation rules. |
 | A fleet setting | [NarwhalFleet](configuration/narwhalfleet.md) for the file `narwhal deploy` reads, or [Router fleet file](configuration/router-fleet-file.md) for the file `narwhal-serve --fleet` reads. |
-| An HTTP response | [Completion routes](http-api/completions.md) for the status codes and error types of a client request, or [Control routes](http-api/control.md) for the lifecycle, engine, target and handoff routes. |
+| An HTTP response | [Completion routes](http-api/completions.md) for client request status codes and error types, or [Control routes](http-api/control.md) for lifecycle, engine, target, and handoff routes. |
 
 Metrics, alert rules and written files are under [Telemetry](#telemetry) and [Files](#files).
 
@@ -26,26 +26,26 @@ The `narwhal-inference` package installs seven commands:
 | [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch checked engine processes. | Yes |
 | [`narwhal-check`](cli/narwhal-check.md) | Run the deployment preflight gates. | Yes |
 | [`narwhal-profile`](cli/narwhal-profile.md) | Measure engine service curves and write router profiles. | Yes |
-| [`narwhal-attest`](cli/narwhal-attest.md) | Serve the identity and attestation of one engine. | No |
-| [`narwhal-witness`](cli/narwhal-witness.md) | Hold the lease through which a router pair on SSH hosts elects its primary. | No |
+| [`narwhal-attest`](cli/narwhal-attest.md) | Serve one engine's identity and attestation. | No |
+| [`narwhal-witness`](cli/narwhal-witness.md) | Hold the lease that lets a router pair on SSH hosts elect its primary. | No |
 
-Every command accepts `--version`, which prints `narwhal-inference` and the version of the installed distribution.
+Every command accepts `--version`, which prints `narwhal-inference` and the installed distribution version.
 
-`--format` accepts `text` or `json`, and the default is `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document, see [Command results and contract versions](files/command-results.md).
+`--format` accepts `text` or `json`, and defaults to `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document schema, see [Command results and contract versions](files/command-results.md).
 
-The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md) and [`dev`](cli/dev.md). The commands that run as `python -m` are in [Module commands](cli/modules.md).
+The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), and [`dev`](cli/dev.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
 
 ## Configuration files
 
 | File | Sets | Reference |
 | --- | --- | --- |
-| NarwhalFleet | The whole fleet for `narwhal deploy`: the engines and the model, the target, the SLO, role control, serving, recovery and the measurements. `narwhal deploy init` writes it as `narwhal-fleet.yaml`. | [NarwhalFleet](configuration/narwhalfleet.md) |
-| Secrets file | The control token, the engine API key, the SSH passwords and the model token of a fleet on SSH hosts. `spec.ssh.secretsFile` sets its path. | [SSH target](configuration/ssh.md) |
-| Dev template | The model, the engine build, the ports and the role control settings of a local fleet. `spec.local.template` selects it. | [Local target and dev templates](configuration/local.md) |
-| Router fleet file | The engines and the settings of one router. `narwhal-serve --fleet` reads it. | [Router fleet file](configuration/router-fleet-file.md) |
-| Engine launch document | The GPUs, the transfer devices and the runtime settings of each engine. | [Engine launch settings](configuration/engine-launch.md) |
-| Environment | The control token and the few other settings a command reads from its environment. | [Environment variables](configuration/environment.md) |
-| Helm values | The values of the Narwhal Helm chart. | [Helm chart values](configuration/helm-values.md) |
+| NarwhalFleet | The fleet configuration for `narwhal deploy`: engines, model, target, SLO, role control, serving, recovery, and measurements. `narwhal deploy init` writes it as `narwhal-fleet.yaml`. | [NarwhalFleet](configuration/narwhalfleet.md) |
+| Secrets file | The control token, engine API key, SSH passwords, and model token for a fleet on SSH hosts. `spec.ssh.secretsFile` sets its path. | [SSH target](configuration/ssh.md) |
+| Dev template | The model, engine build, ports, and role control settings for a local fleet. `spec.local.template` selects it. | [Local target and dev templates](configuration/local.md) |
+| Router fleet file | The engines and settings for one router. `narwhal-serve --fleet` reads it. | [Router fleet file](configuration/router-fleet-file.md) |
+| Engine launch document | The GPUs, transfer devices, and runtime settings for each engine. | [Engine launch settings](configuration/engine-launch.md) |
+| Environment | The control token and other settings a command reads from its environment. | [Environment variables](configuration/environment.md) |
+| Helm values | Configuration values for the Narwhal Helm chart. | [Helm chart values](configuration/helm-values.md) |
 
 ## CLI
 
@@ -55,13 +55,13 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    The root options, `narwhal config validate` and `inspect`, and `narwhal diagnostics collect`.
+    Root options, `narwhal config validate` and `inspect`, and `narwhal diagnostics collect`.
 
 -   [`narwhal deploy`](cli/deploy.md)
 
     ---
 
-    Every subcommand and option of `narwhal deploy`, by target.
+    Subcommands and options for `narwhal deploy`, grouped by target.
 
 -   [`narwhal fleet`](cli/fleet.md)
 
@@ -79,43 +79,43 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    Every router option: the listener, the journal, the standby, the lease and the resume.
+    Router options for listener binding, journaling, standby mode, leases, and state resume.
 
 -   [`narwhal-engine`](cli/narwhal-engine.md)
 
     ---
 
-    Every subcommand and option of the engine launcher.
+    Subcommands and options for the engine launcher.
 
 -   [`narwhal-check`](cli/narwhal-check.md)
 
     ---
 
-    Every preflight option and every gate name.
+    Preflight check options and gate names.
 
 -   [`narwhal-profile`](cli/narwhal-profile.md)
 
     ---
 
-    Every profiling option and the options that exclude each other.
+    Profiling options and mutually exclusive flag rules.
 
 -   [`narwhal-attest`](cli/narwhal-attest.md)
 
     ---
 
-    Every option of the attestation sidecar.
+    Options for the attestation sidecar.
 
 -   [`narwhal-witness`](cli/narwhal-witness.md)
 
     ---
 
-    Every option of the lease witness.
+    Options for the lease witness.
 
 -   [Module commands](cli/modules.md)
 
     ---
 
-    The commands that run as `python -m`, such as the capacity trial and the monitoring stack.
+    Commands run via `python -m`, including the capacity trial and monitoring stack.
 
 </div>
 
@@ -127,7 +127,7 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    The top-level fields, the map of `spec` sections, the cross-field rules and the small sections.
+    Top-level fields, `spec` section links, cross-field rules, and small sections.
 
 -   [Engines and model](configuration/engines.md)
 
@@ -139,25 +139,25 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    Every field of `spec.ssh` and of the secrets file.
+    Fields under `spec.ssh` and the secrets file.
 
 -   [Local target and dev templates](configuration/local.md)
 
     ---
 
-    `spec.local`, every field of a dev template and the installed templates.
+    `spec.local`, dev template fields, and installed templates.
 
 -   [SLO and role control](configuration/role-control.md)
 
     ---
 
-    `spec.slo` and `spec.controller`, with the NarwhalFleet field names and the router fleet file key names.
+    `spec.slo` and `spec.controller`, mapping NarwhalFleet fields to router fleet file keys.
 
 -   [Serving](configuration/serving.md)
 
     ---
 
-    `spec.serving`: admission, limits, the queue, retries and timeouts.
+    `spec.serving` settings for admission, limits, queuing, retries, and timeouts.
 
 -   [Engine recovery](configuration/recovery.md)
 
@@ -175,31 +175,31 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    Every `status` field, condition type, reason and printer column.
+    `status` fields, condition types, reasons, and printer columns.
 
 -   [Router fleet file](configuration/router-fleet-file.md)
 
     ---
 
-    The `narwhal.fleet` document and the effective configuration that `narwhal config inspect` prints.
+    The `narwhal.fleet` document and the effective configuration printed by `narwhal config inspect`.
 
 -   [Engine launch settings](configuration/engine-launch.md)
 
     ---
 
-    The `spec.engines.launch` inputs and the `narwhal.engine-launch` document, by backend.
+    `spec.engines.launch` inputs and the `narwhal.engine-launch` document, by backend.
 
 -   [Environment variables](configuration/environment.md)
 
     ---
 
-    Every environment variable that a command or process reads.
+    Environment variables read by Narwhal commands and processes.
 
 -   [Helm chart values](configuration/helm-values.md)
 
     ---
 
-    Every chart value and the objects that each renders.
+    Helm chart values and the Kubernetes objects each renders.
 
 </div>
 
@@ -235,13 +235,13 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    The routes of `narwhal-attest`.
+    `narwhal-attest` HTTP routes.
 
 -   [Witness routes](http-api/witness.md)
 
     ---
 
-    The lease routes of `narwhal-witness` and their signed headers.
+    `narwhal-witness` lease routes and signed headers.
 
 </div>
 
@@ -277,7 +277,7 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    Every shipped alert with its expression, duration, severity and meaning.
+    Shipped alert rules with expressions, durations, severities, and descriptions.
 
 </div>
 
@@ -289,7 +289,7 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    The layout of a run directory on each target and the evidence each stage writes.
+    Run directory layout on each target and the evidence each stage writes.
 
 -   [Run record and deployment status](files/run-record.md)
 
@@ -307,13 +307,13 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    The profile store, its samples file, the first-token calibration and the profiling limits.
+    Profile store, sample sidecar, first-token calibration, and profiling limits.
 
 -   [Router state files](files/router-state.md)
 
     ---
 
-    The state handoff, the lease file, the witness state file and the lifecycle and membership documents.
+    State handoff, lease file, witness state file, and lifecycle and membership documents.
 
 -   [Command results and contract versions](files/command-results.md)
 
@@ -325,25 +325,25 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    The files and the manifest of a diagnostic bundle, and what redaction removes.
+    Bundle files, manifest schema, and redaction rules.
 
 -   [Attestation and fabric evidence](files/evidence.md)
 
     ---
 
-    The attestation document, the engine contract and the fabric evidence files.
+    Attestation document, engine contract, and fabric evidence files.
 
 -   [Release manifest](files/release-manifest.md)
 
     ---
 
-    Every field of the release manifest and how its signature is checked.
+    Release manifest fields and signature verification rules.
 
 -   [Capacity trial files](files/capacity-trial.md)
 
     ---
 
-    The workload file of a capacity trial, its thresholds and the result files.
+    Capacity trial workload file, thresholds, and result files.
 
 </div>
 
@@ -355,12 +355,12 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
 
     ---
 
-    Every stage of each target, with its scope, order and timeout key.
+    Stages for each target with scope, execution order, and timeout key.
 
 -   [Engine backends](backends.md)
 
     ---
 
-    What each of `vllm`, `sglang`, `trtllm` and `llamacpp` supports.
+    Capabilities, defaults, and request limits for `vllm`, `sglang`, `trtllm`, and `llamacpp`.
 
 </div>

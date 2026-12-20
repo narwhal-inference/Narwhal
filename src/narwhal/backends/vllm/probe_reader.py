@@ -1,4 +1,4 @@
-"""Reader of the output of the vLLM runtime check."""
+"""Parser for vLLM runtime check output."""
 
 from __future__ import annotations
 

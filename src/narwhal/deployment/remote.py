@@ -503,7 +503,7 @@ class ImageShell:
         self.containers = containers
 
     def log(self, host: Host) -> Path:
-        """Path of the log of a host."""
+        """Log file path for a host."""
         return self.ssh.log(host)
 
     def cancel(self) -> None:

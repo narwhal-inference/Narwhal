@@ -62,7 +62,7 @@ async def check_http() -> None:
 
 
 def check_offline_config() -> None:
-    """Check that narwhal config reads a fleet file with no engine running and writes no file."""
+    """Check that narwhal config reads a fleet file offline without writing files."""
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         fleet = root / "fleet.json"

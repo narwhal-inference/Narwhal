@@ -120,9 +120,9 @@ _MODEL_VOLUME = object_field(
 
 
 _LAUNCH = array_field(
-    "More launch inputs of the engine backend, as the variables discovery reads, such as "
-    "NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES. A name that another field of the "
-    "fleet sets, or that looks like a credential, is refused.",
+    "Additional launch inputs for the engine backend, passed as the variables discovery reads "
+    "(such as NARWHAL_ENGINE_BACKEND or NARWHAL_TRANSFER_NET_DEVICES). Names set by other fleet "
+    "fields or resembling credentials are refused.",
     object_field(
         "One launch input",
         {
@@ -313,8 +313,8 @@ _NODE = object_field(
     "node, each with its own ports.",
     {
         "node": string_field(
-            "On SSH hosts, the name of the engine's host in spec.ssh.hosts; on Kubernetes, the "
-            "node its pod runs on",
+            "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster "
+            "deployments",
             253,
             pattern=DNS_SUBDOMAIN,
         ),
@@ -363,8 +363,8 @@ _TOLERATION = object_field(
             enum=["NoSchedule", "PreferNoSchedule", "NoExecute"],
         ),
         "tolerationSeconds": integer_field(
-            "With effect NoExecute, how long a pod stays on its node once the taint appears. "
-            "Without it, the pod stays",
+            "With effect NoExecute, seconds a pod remains on its node after the taint appears. "
+            "Omit to stay indefinitely",
             0,
             WEEK_SECONDS,
         ),
@@ -499,9 +499,9 @@ ENGINES = object_field(
             MAX_GPUS_PER_ENGINE,
         ),
         "nodeCount": integer_field(
-            "How many nodes the engines run on: the first, by name, of the Ready, schedulable "
-            "nodes that offer the GPU resource and match nodeSelector. Every such node by "
-            "default",
+            "Number of nodes to run engines on, selecting the first Ready, schedulable nodes "
+            "(by name) that offer the GPU resource and match nodeSelector. Defaults to every "
+            "matching node",
             1,
             MAX_ENGINES,
         ),

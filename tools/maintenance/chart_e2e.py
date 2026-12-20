@@ -2594,7 +2594,7 @@ def routes_to(cluster: Cluster, node: str, address: str) -> bool:
 
 
 def ready_endpoints(cluster: Cluster) -> set[str]:
-    """HAProxy pods that the Service lists as ready endpoints."""
+    """Ready HAProxy pod endpoints listed by the Service."""
     slices = cluster.get("endpointslices", "-l", f"kubernetes.io/service-name={objects.HAPROXY}")
     return {
         endpoint["targetRef"]["name"]

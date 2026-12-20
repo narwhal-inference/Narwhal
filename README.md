@@ -17,40 +17,40 @@
 Narwhal is a disaggregated inference framework. It hot-swaps prefill and decode roles as demand changes, without reloading model weights. It runs on a [single GPU](https://docs.narwhal-inference.com/deploy/local/) or across [multi-node deployments](https://docs.narwhal-inference.com/deploy/).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/narwhal-inference/Narwhal/main/docs/assets/demo/narwhal-dev-roles.gif" alt="The live view of narwhal dev demo on four llama.cpp engines, two prefill and two decode. Under long replies one engine moves from prefill to decode. When long prompts arrive, two engines move to prefill, which leaves three prefill engines and one decode engine after five role switches" width="100%">
+  <img src="https://raw.githubusercontent.com/narwhal-inference/Narwhal/main/docs/assets/demo/narwhal-dev-roles.gif" alt="Live view of narwhal dev demo running four llama.cpp engines (two prefill, two decode). Long replies shift one engine from prefill to decode. Long prompts then shift two engines to prefill, leaving three prefill and one decode engine after five role switches." width="100%">
 </p>
 
 ## Try it out
 
-On Linux, WSL2 or an Apple silicon Mac, with Python 3.11 or newer, no GPU needed:
+Run it on Linux, WSL2, or an Apple silicon Mac with Python 3.11 or newer. You don't need a GPU:
 
 ```bash
 python -m pip install narwhal-inference
 narwhal dev demo
 ```
 
-`demo` downloads the engine and a model under one billion parameters (0.3 GB on the CPU, 1.0 GB with CUDA 12) and starts four llama.cpp engines and a router. It sends long replies for 30 seconds, then long prompts for 30 seconds, and its live view shows engines changing roles as the workload shifts.
+`demo` downloads the engine and a model under 1 billion parameters (0.3 GB on the CPU, 1.0 GB with CUDA 12). It starts four llama.cpp engines and a router, sends long replies for 30 seconds, then sends long prompts for 30 seconds. The live view shows engines switching roles as the workload shifts.
 
 <p align="center">
   <a href="https://codespaces.new/narwhal-inference/Narwhal?quickstart=1"><img src="https://github.com/codespaces/badge.svg" alt="Open in GitHub Codespaces"></a>
 </p>
 
-Or skip the install: the button opens a codespace with Narwhal installed, where the same command runs on the CPU.
+To skip the install, open a codespace with Narwhal already installed and run the same command on the CPU.
 
-Then ask the fleet something, and shut it down when you're done. `--delete` removes `runs/dev`, including its logs:
+Send a prompt, then shut the fleet down when you're done. `--delete` also removes `runs/dev` and its logs:
 
 ```bash
 narwhal dev ask "What is the capital of France?"
 narwhal deploy down --target local --delete
 ```
 
-To run vLLM, SGLang or TensorRT-LLM engines on one NVIDIA GPU instead, see [Installed templates](https://docs.narwhal-inference.com/reference/configuration/local/#installed-templates).
+To run vLLM, SGLang, or TensorRT-LLM engines on one NVIDIA GPU instead, see [Installed templates](https://docs.narwhal-inference.com/reference/configuration/local/#installed-templates).
 
 If you found Narwhal useful, [drop a star](https://github.com/narwhal-inference/Narwhal)!
 
 ## How it compares
 
-The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1.0, Dynamo Planner and Ray Serve LLM on identical six-engine hardware, under rapidly changing workloads.
+The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1.0, Dynamo Planner, and Ray Serve LLM on identical six-engine hardware under rapidly changing workloads.
 
 <table width="100%">
   <thead>
@@ -105,12 +105,12 @@ The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1
     </tr>
     <tr>
       <td>Fault tolerance</td>
-      <td>Fails over to a warm-standby router, readmits engines against their live process generation, and joins or removes engines without a restart</td>
+      <td>Fails over to a warm-standby router, readmits engines using their live process generation, and adds or removes engines without a restart</td>
       <td><a href="https://docs.narwhal-inference.com/operate/"><img src="https://img.shields.io/badge/docs-Operating%20Narwhal-0f766e" alt="Operating Narwhal documentation"></a></td>
     </tr>
     <tr>
       <td>Measurement</td>
-      <td>Profiles engines, runs ordered benchmark points, and keeps the evidence from each point</td>
+      <td>Profiles engines, runs ordered benchmark points, and saves evidence from each point</td>
       <td><a href="https://docs.narwhal-inference.com/measure/"><img src="https://img.shields.io/badge/docs-Measuring%20a%20fleet-0f766e" alt="Measuring a fleet documentation"></a></td>
     </tr>
     <tr>
@@ -125,7 +125,7 @@ The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1
     </tr>
     <tr>
       <td>Development mode</td>
-      <td>Runs two to eight engines on one workstation under Linux, WSL2 or Apple silicon macOS, on a GPU or the CPU</td>
+      <td>Runs two to eight engines on one workstation under Linux, WSL2, or Apple silicon macOS, on a GPU or the CPU</td>
       <td><a href="https://docs.narwhal-inference.com/get-started/local-quick-start/"><img src="https://img.shields.io/badge/docs-Narwhal%20dev-0f766e" alt="Narwhal dev documentation"></a></td>
     </tr>
   </tbody>
@@ -133,7 +133,7 @@ The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1
 
 ## How engines change roles
 
-The role controller scores the current role split and each split that differs from it by one engine. It uses measured engine profiles, offered demand, and resident work. It moves one engine only when the worst projected SLO ratio improves and every role, lifecycle, and resident-work guard passes. New requests follow the revised split. Resident requests finish on their assigned engines.
+The role controller scores the current role split alongside each neighboring split that differs by one engine, using measured engine profiles, offered demand, and resident work. It switches an engine only when the worst projected SLO ratio improves and every role, lifecycle, and resident-work guard passes. New requests use the updated split. Resident requests finish on their assigned engines.
 
 <p align="center">
   <a href="https://docs.narwhal-inference.com/concepts/role-control/"><img src="https://img.shields.io/badge/docs-Role%20control%20and%20capacity%20floors-0f766e" alt="Role control and capacity floors documentation"></a>
@@ -157,7 +157,7 @@ The wheel installs `narwhal`, `narwhal-engine`, `narwhal-serve`, `narwhal-attest
 
 ## Bringing up a fleet
 
-On SSH hosts, `narwhal deploy init` writes a NarwhalFleet file from the hosts and the model. From a management workstation, `narwhal deploy run` deploys a fleet to those hosts. On Kubernetes, the narwhal chart's controller runs the stages that apply to a cluster from one NarwhalFleet resource. [Get started](https://docs.narwhal-inference.com/get-started/) walks through both, and the [documentation site](https://docs.narwhal-inference.com/) has the rest.
+On SSH hosts, `narwhal deploy init` generates a NarwhalFleet file for your hosts and model. Run `narwhal deploy run` from a management workstation to deploy to those hosts. On Kubernetes, the chart's controller reconciles a single NarwhalFleet resource across the cluster stages. [Get started](https://docs.narwhal-inference.com/get-started/) walks through both paths, and the [documentation site](https://docs.narwhal-inference.com/) covers everything else.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/narwhal-inference/Narwhal/main/docs/assets/demo/narwhal-deploy.gif" alt="A fast-forward terminal recording. pip installs Narwhal, then narwhal deploy run deploys eight engines on one SSH host and prints the router, Prometheus, and Grafana addresses. narwhal fleet watch shows three engines switch from prefill to decode under load." width="100%">

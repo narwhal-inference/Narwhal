@@ -1,4 +1,4 @@
-"""Check that the git index holds no private file, ignored path or private key."""
+"""Check that the Git index contains no private, ignored, or key files."""
 
 from __future__ import annotations
 

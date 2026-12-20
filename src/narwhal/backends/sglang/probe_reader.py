@@ -1,4 +1,4 @@
-"""Reader of the output of the SGLang runtime check."""
+"""Parser for SGLang runtime check output."""
 
 from __future__ import annotations
 

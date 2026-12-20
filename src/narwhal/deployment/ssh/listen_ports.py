@@ -637,7 +637,7 @@ class Checked:
 
 
 def clock_offset(text: str, sent: float, answered: float) -> tuple[float, float] | None:
-    """Bounds of the offset of a host clock from the workstation clock."""
+    """Min and max clock offset between a host and the workstation."""
     whole, _, fraction = text.strip().partition(".")
     if not whole.isdecimal():
         return None

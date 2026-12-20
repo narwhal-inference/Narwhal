@@ -180,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--limits",
         type=Path,
-        help="profiling limits file with the max_num_seqs of every engine of the fleet. A live "
+        help="profiling limits file listing max_num_seqs for every fleet engine. A live "
         "sweep drops the decode concurrency points above the limit of an engine and adds that "
         "limit as a point (default: no limit)",
     )
@@ -273,7 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--colocated",
         action="store_true",
-        help="send load to the other engines of the shared_device group of each profiled "
+        help="send load to peer engines in each profiled engine's shared_device group "
         "engine during the live sweep. Requires the five --neighbour-* options",
     )
     ap.add_argument(

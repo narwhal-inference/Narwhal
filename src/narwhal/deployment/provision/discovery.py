@@ -329,7 +329,7 @@ def nvlink_peers(gpus: list[dict], selected: list[dict]) -> dict[str, list[str]]
 
 
 def check_fleet_settings(env: Mapping[str, str], engine: EngineLauncher) -> None:
-    """Refuse a per-engine entry of a launch input that the backend reads once for the fleet."""
+    """Refuse per-engine launch overrides for settings read once for the fleet."""
     for key in env:
         match = re.fullmatch(r"NARWHAL_NODE_[0-9]+_(.+)", key)
         if match and match[1] in engine.fleet_settings:

@@ -38,7 +38,7 @@ DESCRIPTIONS = {
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
-    "watch": "Redraw the role and the requests in flight of each engine of a fleet on SSH "
+    "watch": "Display each engine's role and in-flight requests on an SSH fleet, "
     "hosts, from the state and metrics of its router. Each frame also shows the time to first "
     "token and the time per output token at the median and the 95th percentile, the throughput "
     "and the role switches. After a takeover, the view reads the router that holds the lease.",

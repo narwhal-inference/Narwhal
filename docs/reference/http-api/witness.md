@@ -1,5 +1,5 @@
 ---
-description: The lease, health and metrics routes of narwhal-witness, with the signed headers, request fields, response fields and status codes.
+description: Lease, health, and metrics routes for narwhal-witness, including signed headers, request and response fields, and status codes.
 type: reference
 ---
 
@@ -7,11 +7,11 @@ type: reference
 
 `narwhal-witness` serves six routes: `GET /lease`, `POST /lease/acquire`, `POST /lease/renew`, `POST /lease/release`, `GET /health` and `GET /metrics`. The routers of a pair call the four lease routes to elect the primary. For how the routers use the lease, see [Router lease and failover](../../concepts/router-failover.md). For the options of the command, see [`narwhal-witness`](../cli/narwhal-witness.md).
 
-The witness listens on `127.0.0.1` and port `8470` unless `--host` and `--port` say otherwise. It serves plain HTTP/1.1 and closes a connection that stays idle for 5 seconds. Every response to a `GET` or `POST` request carries `Cache-Control: no-store`. A `GET` or `POST` request for any other path returns HTTP 404 with `{"error": "no such route"}`. The witness returns HTTP 501 for any other method.
+The witness listens on `127.0.0.1:8470` unless `--host` and `--port` override it. It serves plain HTTP/1.1 and closes connections idle for 5 seconds. Every `GET` or `POST` response sets `Cache-Control: no-store`. Other paths return HTTP 404 with `{"error": "no such route"}`. Other HTTP methods return HTTP 501.
 
 ## Request signature
 
-The four lease routes accept only requests that are signed with the router control token. The witness reads the token from `NARWHAL_ROUTER_TOKEN` when it starts, and both routers must use the same value. `/health` and `/metrics` need no signature.
+The four lease routes accept only requests signed with the router control token. The witness reads the token from `NARWHAL_ROUTER_TOKEN` at startup, and both routers must share the same value. `/health` and `/metrics` do not require signatures.
 
 A signed request carries three headers:
 
@@ -70,7 +70,7 @@ The lease routes return these fields with HTTP 200 and HTTP 409. An HTTP 409 res
 | --- | --- | --- |
 | `epoch` | integer | Epoch of the lease, its fencing token. `0` before the first grant. |
 | `holder` | string | Holder name of the latest grant. Empty before the first grant. |
-| `router` | string | Router ID in the holder name: the text before its last colon, or the whole name when it omits a colon. |
+| `router` | string | Router ID extracted from `holder`: text before the last colon, or the entire string without one. |
 | `ttl_s` | number | Time to live (TTL) of the lease in seconds. |
 | `remaining_s` | number | Seconds until the lease expires. Zero or negative for an expired or released lease, and `0.0` before the first grant. |
 | `hold_s` | number | Seconds for which the witness still refuses to grant a lease after a start without its state file. |
@@ -114,7 +114,7 @@ Grants the lease to a holder when the lease is free, released or expired, or whe
 | --- | --- | --- | --- |
 | `holder` | string | Yes | Holder name, from 1 to 256 characters. |
 | `ttl_s` | number | Yes | TTL in seconds, above zero and at most `--max-ttl`. |
-| `after_epoch` | integer | No | Highest epoch that the caller has seen, zero or greater. The default is `0`. |
+| `after_epoch` | integer | No | Highest epoch seen by the caller, zero or greater. Defaults to `0`. |
 
 ```json
 {
@@ -124,7 +124,7 @@ Grants the lease to a holder when the lease is free, released or expired, or whe
 }
 ```
 
-The epoch of a new grant is one above the larger of the stored epoch and `after_epoch`. A holder whose lease is unexpired keeps its epoch, and the lease expires `ttl_s` seconds after the request. The witness writes the grant to its state file before it responds, except when the holder of an unexpired lease acquires it again with the same `ttl_s`.
+The epoch for a new grant is one above the larger of the stored epoch and `after_epoch`. A holder with an unexpired lease keeps its epoch, and expiry resets to `ttl_s` seconds from the request. The witness persists the grant before responding, except when an unexpired holder re-acquires with the same `ttl_s`.
 
 | Outcome | Status | `error` |
 | --- | :---: | --- |
@@ -159,7 +159,7 @@ Extends the unexpired lease of its holder to `ttl_s` seconds after the request. 
 | --- | --- | --- | --- |
 | `holder` | string | Yes | Holder name of the grant. |
 | `epoch` | integer | Yes | Epoch of the grant, 1 or greater. |
-| `ttl_s` | number | Yes | TTL that the lease was acquired with. |
+| `ttl_s` | number | Yes | TTL used when acquiring the lease. |
 
 ```json
 {

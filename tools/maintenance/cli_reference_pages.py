@@ -164,8 +164,8 @@ GATE_ROWS = (
 )
 GATES = "\n\n".join(
     (
-        "`narwhal-check` accepts no gate name as an argument. It runs the gates in this order and "
-        "restores the engine roles afterwards:",
+        "`narwhal-check` takes no positional gate names. It runs the gates below in order and "
+        "restores engine roles afterward:",
         "\n".join(
             ["| Gate | Checks |", "| --- | --- |"]
             + [f"| `{name}` | {checks} |" for name, checks in GATE_ROWS]
@@ -195,8 +195,8 @@ PAGES: tuple[Page, ...] = (
             ),
         ),
         description=(
-            "Root options of narwhal and every option of narwhal config and narwhal "
-            "diagnostics, with types and defaults."
+            "Root options for narwhal plus narwhal config and narwhal diagnostics options, types, "
+            "and defaults."
         ),
         intro="\n\n".join(
             (
@@ -370,8 +370,8 @@ PAGES: tuple[Page, ...] = (
             ),
         ),
         description=(
-            "Every subcommand and option of narwhal deploy, with types, defaults and the targets "
-            "each option applies to."
+            "Subcommands and options for narwhal deploy, with types, defaults, and supported "
+            "targets."
         ),
         intro="\n\n".join(
             (
@@ -405,7 +405,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         _links("narwhal deploy", "discover"),
-                        "Inspect the GPUs, the engine image and the checkpoint of every host.",
+                        "Inspect GPUs, engine image, and checkpoint across all hosts.",
                     ),
                     (
                         _links("narwhal deploy", "fabric"),
@@ -480,7 +480,7 @@ PAGES: tuple[Page, ...] = (
                 ),
             ),
         ),
-        description="Every command and option of narwhal fleet, with types and defaults.",
+        description="Commands and options for narwhal fleet, with types and defaults.",
         intro="\n\n".join(
             (
                 "`narwhal fleet` reports the state of a deployed fleet and changes which engines "
@@ -522,7 +522,7 @@ PAGES: tuple[Page, ...] = (
                 ),
             ),
         ),
-        description="Every command and option of narwhal dev, with types and defaults.",
+        description="Commands and options for narwhal dev, with types and defaults.",
         intro="\n\n".join(
             (
                 "`narwhal dev` works on the local fleet of one run directory, `runs/dev` unless "
@@ -591,8 +591,8 @@ PAGES: tuple[Page, ...] = (
             ),
         ),
         description=(
-            "Every option of narwhal-serve, with types and defaults: listener, journal, standby, "
-            "lease and resume."
+            "Options for narwhal-serve (listener, journal, standby, lease, and resume), with "
+            "types and defaults."
         ),
         intro="\n\n".join(
             (
@@ -648,15 +648,13 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "start-native",
-                    "`--run` lists one to eight distinct launch directories of native plans with "
-                    "no `shared_device`, each on a different GPU. `--ready-seconds` is at least "
-                    "1.",
+                    "`--run` lists one to eight distinct launch directories for native plans "
+                    "without `shared_device`, each on a separate GPU. `--ready-seconds` is at "
+                    "least 1.",
                 ),
             ),
         ),
-        description=(
-            "The 12 subcommands of narwhal-engine and every option, with types and defaults."
-        ),
+        description=("The 12 narwhal-engine subcommands and their options, types, and defaults."),
         intro="\n\n".join(
             (
                 "`narwhal-engine` prepares, checks and starts the engines of one host, with 12 "
@@ -724,9 +722,7 @@ PAGES: tuple[Page, ...] = (
                 ),
             ),
         ),
-        description=(
-            "Every option of narwhal-check, with types and defaults, and every preflight gate."
-        ),
+        description=("Options, types, defaults, and preflight gate definitions for narwhal-check."),
         intro="\n\n".join(
             (
                 "`narwhal-check` runs in one of three modes on the running engines of a fleet. "
@@ -811,7 +807,7 @@ PAGES: tuple[Page, ...] = (
                 ),
             ),
         ),
-        description="Every option of narwhal-profile, with types, defaults and exclusions.",
+        description="Options, types, defaults, and exclusions for narwhal-profile.",
         intro="\n\n".join(
             (
                 "`narwhal-profile` measures the prefill and decode curves of running engines. "
@@ -877,7 +873,7 @@ PAGES: tuple[Page, ...] = (
                 ),
             ),
         ),
-        description="Every option of the narwhal-attest sidecar, with types and defaults.",
+        description="Options, types, and defaults for the narwhal-attest sidecar.",
         intro="\n\n".join(
             (
                 "`narwhal-attest` is the sidecar of one engine process. It serves the "
@@ -912,7 +908,7 @@ PAGES: tuple[Page, ...] = (
                 ),
             ),
         ),
-        description="Every option of narwhal-witness, with types and defaults.",
+        description="Options, types, and defaults for narwhal-witness.",
         intro="\n\n".join(
             (
                 "`narwhal-witness` stores the lease through which a pair of routers elects its "
@@ -930,9 +926,7 @@ PAGES: tuple[Page, ...] = (
     Page(
         path="reference/cli/modules.md",
         title="Module commands",
-        description=(
-            "Every command and option of the python -m entry points, with types and defaults."
-        ),
+        description=("Commands, options, types, and defaults for python -m entry points."),
         intro="\n\n".join(
             (
                 "Eleven commands run as `python -m <module>` without an installed executable. An "
@@ -953,7 +947,7 @@ PAGES: tuple[Page, ...] = (
                     "`narwhal.gateway.cli` is the endpoint picker that the Helm chart runs.",
                     "`narwhal.deployment.kubernetes_controller` is the fleet controller that "
                     "the Helm chart runs, and `narwhal.deployment.kubernetes_gate` wraps the "
-                    "command of each gate Job of the controller that returns files.",
+                    "command for each controller gate Job that returns files.",
                     "`narwhal.deployment.host_http` has the HTTP checks that `narwhal deploy "
                     "run` runs from the host image.",
                     "`narwhal.backends.vllm.runtime`, `narwhal.backends.sglang.runtime` and "

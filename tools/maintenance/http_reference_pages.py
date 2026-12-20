@@ -80,8 +80,8 @@ COMPLETIONS = Page(
     path="reference/http-api/completions.md",
     title="Completion routes",
     description=(
-        "The two completion routes of the router: body checks, streaming, reserved fields, "
-        "status codes and error types."
+        "Router completion routes: body checks, streaming behavior, reserved fields, status "
+        "codes, and error types."
     ),
     intro=(
         "The router serves the OpenAI completion routes `POST /v1/completions` and `POST "
@@ -128,7 +128,7 @@ COMPLETIONS = Page(
                     "`max_tokens` and `max_completion_tokens` are 64-bit integers.",
                     "`prompt` contains one prompt: a string, an array of token IDs, or a "
                     "single-element array wrapping one of those.",
-                    "`prompt_embeds` contains one prompt; when set, `prompt` must be absent or "
+                    "`prompt_embeds` contains one prompt. When set, `prompt` must be absent or "
                     "empty.",
                     "`messages` is an array of objects.",
                     "Every media part in `messages` uses a media type tested on the backend, "
@@ -148,7 +148,7 @@ COMPLETIONS = Page(
                     "`max_tokens=1`, and the two legs would sample differently.",
                     "Without `stream`, `audio` is absent, `modalities` is absent or "
                     '`["text"]`, and `tools` is an array of objects of type `function`.',
-                    "The body sets no field that the backend reserves.",
+                    "The body omits fields reserved by the backend.",
                     "The backend supports the request. See "
                     "[Request limits](../backends.md#request-limits).",
                 )
@@ -205,7 +205,7 @@ COMPLETIONS = Page(
             "router was ready when it accepted the request, then had no available engine for "
             "placement.\n\n"
             "When an engine rejects an invalid request, `message` includes up to 500 characters "
-            "of the engine error, with engine addresses replaced by `<engine>`.\n\n"
+            "of the engine error with engine addresses replaced by `<engine>`.\n\n"
             "The `Retry-After` header specifies how many seconds to wait before retrying. For "
             "a [predictive admission](../../concepts/admission.md#predictive-admission) `queue` "
             "refusal, the router estimates this delay from the queued work ahead of the request. "
@@ -312,7 +312,7 @@ COMPLETIONS = Page(
 INSPECTION = Page(
     path="reference/http-api/inspection.md",
     title="Inspection routes",
-    description="The model, health, readiness and metrics routes of the router.",
+    description="Router model, health, readiness, and metrics routes.",
     intro=(
         "The router exposes four inspection routes: `/health`, `/ready`, `/v1/models` and "
         "`/metrics`. `/metrics` requires the control token, and the other three require none: see "
@@ -369,13 +369,13 @@ INSPECTION = Page(
                 (
                     "`control_ready`",
                     "boolean",
-                    "Whether the router controls the fleet, its monitoring loop is healthy and "
+                    "True when the router controls the fleet, its monitoring loop is healthy, and "
                     "it is not shutting down.",
                 ),
                 (
                     "`controls_fleet`",
                     "boolean",
-                    "Whether the router controls the fleet and is not shutting down, regardless "
+                    "True when the router controls the fleet and is not shutting down, regardless "
                     "of monitoring health or engine availability.",
                 ),
                 ("`epoch`", "integer", "Lease epoch known to the router."),
@@ -427,7 +427,7 @@ INSPECTION = Page(
 STATE = Page(
     path="reference/http-api/state.md",
     title="State route",
-    description="Every field of the narwhal.state document that GET /narwhal/state returns.",
+    description="Field schema for the narwhal.state document returned by GET /narwhal/state.",
     intro=(
         "`GET /narwhal/state` returns the current state of the router and its scheduler as the "
         "`narwhal.state` document. For how to read the state "
@@ -488,8 +488,8 @@ CONTROL = Page(
     path="reference/http-api/control.md",
     title="Control routes",
     description=(
-        "The lifecycle, membership, engine build, scrape target and handoff routes of the "
-        "router, with their authentication, request fields, response fields and status codes."
+        "Router lifecycle, membership, engine build, scrape target, and handoff routes, "
+        "including authentication, request and response fields, and status codes."
     ),
     intro=(
         "The control routes drain, readmit, add and remove engines, and accept the next engine "
@@ -508,15 +508,14 @@ CONTROL = Page(
             "A request to the router needs the router control token, the value of "
             "`NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it "
             "the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of "
-            "type `unauthenticated` and code `router_token_required`. A request with a method "
-            "other than `GET`, `HEAD` and `OPTIONS` has a maximum body size of 64 KiB. A larger "
-            "body returns HTTP 413. For the token, see [Security "
-            "model](../../concepts/security.md).\n\n"
-            "`POST /v1/completions` and `POST /v1/chat/completions` require no token: clients "
-            "of the serving endpoint send them. These routes require no token for `GET`, `HEAD` "
-            "and `OPTIONS` requests:\n\n"
+            "type `unauthenticated` and code `router_token_required`. Non-read requests "
+            "(`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB, returning "
+            "HTTP 413 for larger payloads. For token setup, see "
+            "[Security model](../../concepts/security.md).\n\n"
+            "`POST /v1/completions` and `POST /v1/chat/completions` accept requests without a "
+            "token. These routes accept `GET`, `HEAD`, and `OPTIONS` without a token:\n\n"
             + table(
-                ("Route", "Reason it needs no token"),
+                ("Route", "Reason it is open"),
                 *((f"`GET {path}`", reason) for path, reason in OPEN_READS.items()),
             )
             + "\n\nThis request drains the engine `e0`:\n\n"
@@ -559,7 +558,7 @@ CONTROL = Page(
                 ("The drain started", "200"),
                 ("No control token", "401"),
                 (
-                    "The fleet has no complete `engine_contract`, or a preceding rule failed",
+                    "The fleet lacks a complete `engine_contract`, or a preceding rule failed",
                     "409",
                 ),
                 ("The body does not match the request fields", "422"),
@@ -596,9 +595,8 @@ CONTROL = Page(
         Route(
             "GET",
             "/narwhal/engines",
-            "Returns the membership document: the engines of the fleet and the generation of "
-            "the membership. For the document, see [Membership "
-            "document](../files/router-state.md#membership-document).",
+            "Returns the membership document listing fleet engines and membership generation. "
+            "See [Membership document](../files/router-state.md#membership-document).",
             table(
                 CONTROL_STATUS,
                 ("The router controls the fleet", "200", ""),
@@ -823,8 +821,8 @@ SIDECAR = Page(
     path="reference/http-api/sidecar.md",
     title="Attestation sidecar routes",
     description=(
-        "The attestation, process, residency, host channel adapter (HCA), evidence, metrics, "
-        "health and lease fence routes of narwhal-attest, with their fields and status codes."
+        "Attestation, process, residency, host channel adapter (HCA), evidence, metrics, health, "
+        "and lease fence routes for narwhal-attest."
     ),
     intro=(
         "`narwhal-attest` exposes attestation and monitoring routes for one engine process. It "
@@ -934,7 +932,7 @@ SIDECAR = Page(
             "residency](../../concepts/prefix-residency.md).",
             table(
                 ("Field", "Type", "Description"),
-                ("`known`", "boolean", "Whether the sidecar has the full cache state."),
+                ("`known`", "boolean", "True when the sidecar has the full cache state."),
                 ("`reason`", "string", "Reason the cache state is not known."),
                 ("`sequence`", "integer or null", "Sequence number of the latest cache event."),
                 ("`block_size`", "integer or null", "Tokens in one cache block."),
@@ -1025,7 +1023,7 @@ SIDECAR = Page(
         Route(
             "GET",
             "/metrics",
-            "Returns the restart counts of the sidecar container and, with `--pod`, of each "
+            "Returns restart counts for the sidecar container and, with `--pod`, each "
             "container of the engine pod, in the formats of the router's "
             "[`GET /metrics`](inspection.md#get-metrics). For the metrics, see "
             "[Deployment and process metrics](../telemetry/process-metrics.md).",

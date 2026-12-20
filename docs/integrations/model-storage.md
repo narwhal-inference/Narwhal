@@ -15,7 +15,7 @@ For every schema field and validation rule, see [Engines and model](../reference
 | --- | --- | --- |
 | `hf://<owner>/<name>` | SSH, Kubernetes | Downloads a pinned 40-character Git commit from Hugging Face Hub or a Hub mirror |
 | `s3://<bucket>/<prefix>` | SSH, Kubernetes | Downloads every object under a bucket prefix from AWS S3 or an S3-compatible endpoint |
-| Pre-staged directory | SSH, Kubernetes (`modelVolume`) | Uses files already present on the engine hosts or mounted volume |
+| Pre-staged directory | SSH, Kubernetes (`modelVolume`) | Reads files already present on engine hosts or mounted volumes |
 | Workstation path or `host:<path>` (`spec.engines.model.fetch.source`) | SSH | Copies a local directory from the workstation or stages from a host path |
 | Single `.gguf` file | vLLM (SSH, Kubernetes), llama.cpp (local) | Sets `spec.engines.model.file` and `fileSha256` alongside a tokenizer directory |
 
@@ -114,8 +114,8 @@ To allow other volume types, the cluster administrator enables them in the chart
 | `nfs` | `modelVolumeSources`, `modelNfsServers`, `modelNfsPathPrefixes` | Must not overlap or contain the NFS export backing `narwhal-state` |
 | `csi` | `modelVolumeSources`, `modelCsiDrivers` | Ephemeral Container Storage Interface (CSI) volume with optional `volumeAttributes`. The driver must not reach `narwhal-state` |
 
-Do not allow an NFS directory or CSI driver that can reach `narwhal-state` storage, which stores every run's salt. For that warning, the blocked `hostPath` system directories, and the Helm install flags, see [Allow the model volume source](../deploy/helm-chart.md#allow-the-model-volume-source).
+Do not allow an NFS directory or CSI driver that can reach `narwhal-state` storage, since that volume stores every run's salt. For blocked `hostPath` system directories and Helm install flags, see [Allow the model volume source](../deploy/helm-chart.md#allow-the-model-volume-source).
 
 ## Pre-staged directories on SSH hosts
 
-Over slow links from your management workstation, stage the checkpoint directly on every engine host or mount shared storage at the same absolute path. Keep `config.json` at the root and omit `:` and `,` from the path, then pass it to `narwhal deploy init --model <path>`. See [Configure the checkpoint source](../deploy/ssh.md#configure-the-checkpoint-source).
+When links from your management workstation are slow, stage the checkpoint directly on every engine host or mount shared storage at the same absolute path. Keep `config.json` at the root and avoid `:` and `,` in the path, then pass it to `narwhal deploy init --model <path>`. See [Configure the checkpoint source](../deploy/ssh.md#configure-the-checkpoint-source).

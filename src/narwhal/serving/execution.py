@@ -298,7 +298,7 @@ def _seated_decode_engines(router: NarwhalRouter, request: Request, exclude: set
 
 
 def _price_admission(state: RequestLifecycle, prefill: Instance) -> float:
-    """Projected TTFT of a request on a prefill engine, saved as its admission price."""
+    """Projected TTFT of a request on a prefill engine, saved as its admission cost."""
     router, req = state.router, state.request
     scheduler = router.scheduler
     placement = scheduler.prefill_admission_price(req, prefill)

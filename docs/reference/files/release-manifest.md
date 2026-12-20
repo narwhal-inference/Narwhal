@@ -1,5 +1,5 @@
 ---
-description: Every field of the narwhal.release-manifest file, its validation rules and the check of its signature.
+description: Fields, validation checks, and Sigstore signature verification for narwhal.release-manifest.
 type: reference
 ---
 
@@ -15,7 +15,7 @@ A release manifest pins the container images and the Helm chart of one Narwhal r
 | Published at | `https://github.com/narwhal-inference/Narwhal/releases/download/v<version>/` |
 | Size limit | 1 MiB for the manifest and for the bundle |
 
-`narwhal deploy plan` and `narwhal deploy run` read the manifest from the GitHub release of `spec.release.version` over HTTPS, or from the `--release-manifest` file. The download refuses a redirect to a URL that is not HTTPS. On Kubernetes, the controller reads the manifest from the chart value `releaseManifest`.
+`narwhal deploy plan` and `narwhal deploy run` fetch the manifest over HTTPS from the GitHub release for `spec.release.version`, or read the local file passed to `--release-manifest`. Downloads refuse redirects to non-HTTPS URLs. On Kubernetes, the controller reads the manifest from the `releaseManifest` chart value.
 
 ## From a digest to its checks
 
@@ -38,10 +38,10 @@ Trust in an image starts at the manifest file and ends at the image on a host. T
 | --- | --- | --- |
 | SHA-256 of the manifest file | `spec.release.manifestSha256` of the fleet | `plan`, `run` and the controller. See [Checks](#checks). |
 | The manifest file | Its Sigstore bundle | `cosign verify-blob`. See [Signature](#signature). |
-| `reference` | The signature of the image in the registry | `cosign verify`, run manually. See [Verify the images and the chart](../../deploy/release.md#verify-the-images-and-the-chart). |
-| `digest`, or `image_id` of the host's platform | ID of the pulled image on each host, from `docker image inspect` | The `images` stage on SSH hosts. |
+| `reference` | Image signature in the registry | `cosign verify`, run manually. See [Verify the images and the chart](../../deploy/release.md#verify-the-images-and-the-chart). |
+| `digest`, or platform `image_id` | Local pulled image ID from `docker image inspect` | The `images` stage on SSH hosts. |
 
-The first two rows establish that the manifest is the one the release published. The last two tie one image to that manifest.
+The first two rows verify that the release published this manifest. The last two bind a local image to that manifest.
 
 ## Fields
 
@@ -77,7 +77,7 @@ Each entry of `images` and `engines` has these fields and no other:
 | `platforms.<platform>.manifest` | string | `sha256:` digest of the image manifest of that platform. |
 | `platforms.<platform>.image_id` | string | `sha256:` image ID of that platform. |
 
-A host has a pinned image when the ID of its local image equals `digest` or the `image_id` of the host's platform.
+A host has a pinned image when its local image ID equals `digest` or the platform's `image_id`.
 
 A key of `engines` is a backend name: a lower case letter followed by up to 62 lower case letters, digits or hyphens.
 
@@ -100,9 +100,9 @@ A NarwhalFleet pins a manifest in `spec.release`. See [NarwhalFleet](../configur
 
 When `spec.release` is unset and the command line passes a manifest, the command stops and prints the `version` and `manifestSha256` to set.
 
-`narwhal deploy init` for the SSH target reads the manifest of `--release`, or of the installed Narwhal version, and stops when the `version` of the manifest differs from the installed version. It checks the signature and writes `spec.release` to the fleet file.
+`narwhal deploy init` for SSH reads the manifest for `--release` (or the installed Narwhal version), stops on version mismatch with the installed package, verifies the signature, and writes `spec.release` to the fleet file.
 
-The controller applies checks 2 to 4 to the `releaseManifest` value. For the image checks of the controller, see [Verifying a release](../../deploy/release.md).
+The controller runs checks 2 through 4 against `releaseManifest`. For controller image checks, see [Verifying a release](../../deploy/release.md).
 
 ## Signature
 
