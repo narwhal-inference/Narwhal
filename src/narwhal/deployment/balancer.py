@@ -42,11 +42,7 @@ def route_rules() -> str:
 
 
 def render(text: str, bind: str, routers: tuple[str, str], tls_bind: str = "") -> str:
-    """HAProxy configuration with the bind addresses, router addresses and route rules filled in.
-
-    Every listener accepts HTTP/1 only. A TLS bind address adds a listener that serves the
-    certificate at CONTAINER_CERTIFICATE and denies the routes that a Gateway does not forward.
-    """
+    """HAProxy configuration with bind addresses, router addresses, and HTTP/1 route rules."""
     for name, address in zip(("A", "B"), routers, strict=True):
         placeholder = f"ROUTER_{name}_ADDRESS:8000"
         if text.count(placeholder) != 1:

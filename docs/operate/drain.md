@@ -13,7 +13,7 @@ For the complete option reference, see [`narwhal fleet`](../reference/cli/fleet.
 
 - The fleet runs with `recovery.engine_restart_policy` set to `individual`, which is the default. A router with the `whole_wave` policy refuses to drain a single engine. See [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave).
 - The fleet has an engine contract. `narwhal deploy` writes one. A router without a complete `engine_contract` refuses a drain.
-- Run the commands where `narwhal fleet` finds the fleet file. See [Commands and routes](index.md#commands-and-routes). On Kubernetes, add `--target kubernetes`.
+- Run commands in the directory with the fleet file. See [Commands and routes](index.md#commands-and-routes). On Kubernetes, add `--target kubernetes`.
 - Take the engine IDs from `narwhal fleet status`. See [Checking fleet state](state.md).
 
 ## Drain an engine
@@ -66,7 +66,14 @@ Without `--wait`, `drain` returns as soon as the router accepts the request. Wit
 narwhal fleet readmit n1
 ```
 
-The router moves the engine to `validating` and runs its readmission checks: the health of the engine, its attestation against the engine contract, its profile generation, its model, its process identity, a one-token completion and a KV handoff with a peer engine in each direction that the engine serves. When every check passes, the engine is `active` and takes new requests.
+The router moves the engine to `validating` and runs its readmission checks:
+
+- Engine health and process identity.
+- Attestation against the engine contract, profile generation, and model.
+- A one-token completion.
+- A KV handoff with a peer engine in each direction that the engine serves.
+
+When every check passes, the engine becomes `active` and accepts new requests.
 
 An engine drained with `narwhal fleet drain` passes the process identity check with the process that it ran before the drain or with a new one.
 

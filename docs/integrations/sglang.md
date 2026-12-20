@@ -11,6 +11,8 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy an SGLang fleet
 
+Prerequisites: First complete [Get started](../get-started/index.md). Prepare [SSH hosts](../deploy/ssh-hosts.md) (`cosign` v3 required), a [Kubernetes cluster](../deploy/helm-chart.md), or local `sglang` with `mooncake-transfer-engine`.
+
 ### On SSH hosts
 
 Pass `--backend sglang` to `narwhal deploy init`:
@@ -70,7 +72,7 @@ See [Local target and dev templates](../reference/configuration/local.md#install
 
 SGLang uses the concurrent `mooncake` connector: the router places prefill and decode first, launches prefill in the background, and sends decode immediately with the prefill bootstrap address and a generated room number.
 
-- **Single-host NVLink pooling**: On a single-host SSH fleet over `ucx_tcp` with `cuda` GPU transport, no `shared_device`, and detected NVLink peers between engines, the launcher automatically enables intra-node NVLink transfer (`MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, `MC_INTRANODE_NVLINK=1`) unless `runtime.environment` overrides any of them.
+- **Single-host NVLink pooling**: On single-host SSH fleets using `ucx_tcp`, `cuda` GPU transport, no `shared_device`, and detected NVLink peers, Narwhal enables intra-node NVLink transfer automatically. It sets `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1` unless `runtime.environment` overrides them.
 - **8-bit KV cache**: Set `NARWHAL_KV_CACHE_DTYPE` to `auto` or `fp8_e4m3`.
 - **Transfer measurement**: SGLang measures handoff payload sizes via `transfer-measure` instead of `cache-capture`. Each engine needs at least one peer with matching static launch settings. See [Qualifying the transfer fabric](../deploy/fabric.md).
 - **Profiling and calibration defaults**: First-token calibration subtracts a context shortfall of 6 tokens, and `narwhal-profile` defaults to 1 decode repeat unless `spec.profiling.decodeRepeats` overrides it.
@@ -111,6 +113,7 @@ SGLang tool parsers such as `qwen3_coder`, `pythonic`, and `deepseekv3` buffer t
 - If the engine stalls while draining, or if `recovery.liveness_every` or `engine.decode_read_timeout_s` is `0`, the router waits until `serving.request_timeout_s`.
 
 ### Request limits
+
 - **Model format**: SGLang requires a checkpoint directory and rejects single-file models.
 - **Media types**: No media types are tested on SGLang. Chat messages containing image, audio, video, or embedding parts return HTTP 400.
 - **Reserved and refused fields**: The router reserves `rid`, `bootstrap_host`, `bootstrap_port`, and `bootstrap_room`, and refuses `return_token_ids`, `return_prompt_token_ids`, and `return_meta_info` on `/v1/chat/completions`.

@@ -70,26 +70,26 @@ The lease routes return these fields with HTTP 200 and HTTP 409. An HTTP 409 res
 | --- | --- | --- |
 | `epoch` | integer | Epoch of the lease, its fencing token. `0` before the first grant. |
 | `holder` | string | Holder name of the latest grant. Empty before the first grant. |
-| `router` | string | Router ID in the holder name: the text before its last colon, or the whole name when it has no colon. |
+| `router` | string | Router ID in the holder name: the text before its last colon, or the whole name when it omits a colon. |
 | `ttl_s` | number | Time to live (TTL) of the lease in seconds. |
 | `remaining_s` | number | Seconds until the lease expires. Zero or negative for an expired or released lease, and `0.0` before the first grant. |
-| `hold_s` | number | Seconds for which the witness still grants no lease after a start without its state file. |
+| `hold_s` | number | Seconds for which the witness still refuses to grant a lease after a start without its state file. |
 
-A witness that starts without its state file grants no lease for `--max-ttl` seconds. During that time `POST /lease/acquire` returns HTTP 409 with `the witness started without its state`.
+A witness that starts without its state file refuses to grant a lease for `--max-ttl` seconds. During that time `POST /lease/acquire` returns HTTP 409 with `the witness started without its state`.
 
 ## Status codes
 
-Each lease route below lists its own outcomes: HTTP 200 with the lease fields, HTTP 409 with the lease fields and `error`, and HTTP 400 or HTTP 503 with only `error`. Every lease route also refuses a request in these cases, before it runs the operation:
+Each lease route section lists its own outcomes: HTTP 200 with the lease fields, HTTP 409 with the lease fields and `error`, and HTTP 400 or HTTP 503 with only `error`. Every lease route also refuses a request in these cases, before it runs the operation:
 
 | Case | Status | Response |
 | --- | :---: | --- |
 | The request failed authentication | 401 | `error`, as in [Request signature](#request-signature). |
-| The `Content-Length` is not a number from 0 to 4096 | 413 | `{"error": "body too long"}`. The response carries no signature, and the witness closes the connection. |
+| The `Content-Length` is not a number from 0 to 4096 | 413 | `{"error": "body too long"}`. The response is unsigned, and the witness closes the connection. |
 | The body of a `POST` request is not a JSON object | 400 | `{"error": "send a JSON object"}` |
 
 ## `GET /lease`
 
-Returns the current lease. The request is signed and has no body.
+Returns the current lease. The request is signed and sends an empty body.
 
 | Outcome | Status | Response |
 | --- | :---: | --- |
@@ -215,8 +215,8 @@ The response to a release keeps the epoch and the holder, with `remaining_s` at 
 
 ## `GET /health`
 
-Returns HTTP 200 with `{"status": "ok"}` while the witness process serves. The route needs no signature.
+Returns HTTP 200 with `{"status": "ok"}` while the witness process serves. The route does not require a signature.
 
 ## `GET /metrics`
 
-Returns the witness metrics in Prometheus exposition format, with the content type `text/plain; version=0.0.4; charset=utf-8`. The route needs no signature. For each metric, see [Deployment and process metrics](../telemetry/process-metrics.md).
+Returns the witness metrics in Prometheus exposition format, with the content type `text/plain; version=0.0.4; charset=utf-8`. The route does not require a signature. For each metric, see [Deployment and process metrics](../telemetry/process-metrics.md).

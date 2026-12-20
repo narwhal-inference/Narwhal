@@ -73,6 +73,7 @@ For the complete option reference, see [`narwhal-serve`](../reference/cli/narwha
     | `shutting down` | The router received a stop signal and released its lease. | [Recovering a router](../operate/routers.md) |
     | `whole-wave drain <wave>`, `whole-wave recovery <wave>` or `whole-wave restart required: <reason>` | A whole-wave operation prevents request placement. `/health` reports `maintenance`. | [Restarting engines](../operate/restart-engines.md) |
     | `monitoring degraded: <stage> <class>` | The monitoring loop of the router failed in the named stage. | [Engines](engines.md) |
+    | `taking over` | The standby holds the lease and is applying the handoff and validating engines. | None. Wait for takeover checks to finish. |
     | `shadowing` | The router is the standby and follows a primary that responds. | None. This is the state of a healthy standby. |
     | `lease expired` | The lease of the primary passed its safety margin before a renewal. | [The router is fenced](#the-router-is-fenced) |
     | `engine identity validation pending` | The router has not finished the check of each engine's process identity. | [Engines](engines.md) |
@@ -80,7 +81,7 @@ For the complete option reference, see [`narwhal-serve`](../reference/cli/narwha
 
 ## The router is fenced
 
-A fenced router returns `"status": "fenced"` on `/health`. Use this section when `/health` returns HTTP 503 or `/ready` reports `lease expired`; for other causes, see [`/ready` returns HTTP 503](#ready-returns-http-503).
+A fenced router returns `"status": "fenced"` on `/health`. Use this section when `/health` returns HTTP 503 or `/ready` reports `lease expired`. For other causes, see [`/ready` returns HTTP 503](#ready-returns-http-503).
 
 `narwhal_router_role{role="fenced"}` is set to 1, and the router logs:
 
@@ -90,7 +91,7 @@ router fenced: lease renewal failed for epoch <epoch>
 
 A fenced router admits no request. It then waits until the lease store responds again, and logs `router fenced: waiting for the lease store to answer: <error>` on the first failed read. Two outcomes follow:
 
-- **No other router claimed the lease**: The router claims its own lease again and logs `router fenced at epoch <epoch> serves again at epoch <epoch>: the lease store answers again, and no other router claimed the lease meanwhile`.
+- **No other router acquired the lease**: The router acquires its own lease again and logs `router fenced at epoch <epoch> serves again at epoch <epoch>: the lease store answers again, and no other router claimed the lease meanwhile`.
 - **Another router holds the lease**: The router logs `router fenced at epoch <epoch>: the router no longer holds the lease; exiting with status 3 so that its supervisor starts it again as the standby`, and exits with status 3.
 
 A router whose role change an engine sidecar refused logs `router fenced at epoch <epoch>: a sidecar refused lease epoch <epoch>: it has seen epoch <fence>; exiting with status 3 so that its supervisor starts it again as the standby`, and exits with status 3. See [Engine-side fence](../concepts/router-failover.md#engine-side-fence).
@@ -150,7 +151,7 @@ The standby attempts a takeover after `--standby-takeover-after` consecutive fai
     | `handoff names <engines>, this fleet is <engines>` | The two routers load different engine sets. | Give both routers the same router fleet file. |
     | `handoff engine restart policy mismatch` | The two routers load different values of `engine_restart_policy`. | Give both routers the same router fleet file. |
     | `handoff lacks an available engine's process identity` | The handoff has no process start for an engine that is eligible for placement. | Restart the engines as in [Restarting engines](../operate/restart-engines.md). |
-    | A reason that starts with `no profile for <engines>:` | The profile file of the standby lacks an engine that the primary served. | Give the standby the profile file of the primary. |
+    | A reason that starts with `no profile for <engines>:` | The standby's profile file is missing an engine that the primary served. | Give the standby the profile file of the primary. |
     | `lease expired while applying handoff` or `lease expired during identity validation` | Lease renewal failed during takeover. | Wait for the supervisor to restart the router. If it keeps failing, check the lease store under [The lease store refuses or fails](#the-lease-store-refuses-or-fails). |
     | `standby polling stopped: <error>` | The standby loop stopped on an error. The log has the traceback after `standby polling stopped on an error`. | Restart the standby. |
     | `the sidecar of <engine> refused lease epoch <epoch>: it has seen epoch <fence>` | The engine's sidecar admitted a later epoch than the claim. Another router claimed that epoch, or the lease store counts epochs from 1 again. | Run `narwhal fleet status`. When no other router holds the lease, [clear the lease fences](#clear-the-lease-fences). |
@@ -168,7 +169,7 @@ A completed takeover logs `TAKEOVER: claimed epoch <epoch> after <count> failed 
 
 ### Clear the lease fences
 
-A lease store that counts epochs from 1 again, such as a removed lease file, a recreated Kubernetes Lease or a witness that started without its state file, is below the fence of every engine sidecar. Clear the fences, then start the routers again:
+A lease store that restarts epochs from 1 (such as a removed lease file, recreated Kubernetes Lease, or stateless witness) sits below every engine sidecar's fence. Clear the fences, then start the routers again:
 
 1. Stop both routers.
 2. Clear the fence of each engine:

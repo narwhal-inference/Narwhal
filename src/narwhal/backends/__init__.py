@@ -26,11 +26,7 @@ DECODE_REPEATS_SUMMARY = "1 for SGLang and 3 for the other supported backends"
 
 @dataclass(frozen=True)
 class EngineBackend:
-    """Dialect, connectors, identity reader, metrics and launcher of one engine backend.
-
-    `api_key_reason` says why a fleet of the backend needs an engine API key, when it does.
-    `media_domains` says whether Narwhal supports `serving.media_domains` for the engines.
-    """
+    """Dialect, connectors, identity reader, metrics, and launcher for one engine backend."""
 
     name: str
     label: str

@@ -11,6 +11,8 @@ For capability flags and connector details, see [Engine backends](../reference/b
 
 ## Run locally with `narwhal deploy --target local`
 
+Prerequisites: Complete [Get started](../get-started/index.md) and check the [local fleet requirements](../deploy/local.md) before running commands.
+
 Local llama.cpp fleets download a verified engine build and GGUF model directly to your workstation and run on Linux (x86-64), WSL2, or Apple silicon macOS.
 
 ### Try the built-in demo
@@ -44,7 +46,7 @@ To run a pre-installed binary of the pinned llama.cpp build instead of downloadi
 
 ## Run on Kubernetes with `directEngines`
 
-Because llama.cpp has no `narwhal-engine` launcher, the `NarwhalFleet` controller does not launch llama.cpp pods directly. Instead, the Helm chart supports `directEngines`, which renders:
+Because llama.cpp does not use a `narwhal-engine` launcher, the `NarwhalFleet` controller does not launch llama.cpp pods directly. Instead, the Helm chart supports `directEngines`, which renders:
 
 - A StatefulSet of llama.cpp engine pods started directly from their image command
 - A headless Service for engine discovery

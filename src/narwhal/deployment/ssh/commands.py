@@ -556,7 +556,7 @@ def _inspect(args: argparse.Namespace, env: Mapping[str, str], ssh: SSH) -> _Ins
 def _derived_env(
     env: Mapping[str, str], inspected: _Inspected | None, read: topology.Derived | None = None
 ) -> tuple[dict[str, str], str]:
-    """Environment that prices the estimate and the basis of that choice."""
+    """Environment used by the estimate and the basis of that choice."""
     if inspected is not None and read is not None and read.engines:
         priced = topology.overlay(env, read.values)
         return priced, f"{inspected.why}, so " + price_env(priced, "from nvidia-smi")

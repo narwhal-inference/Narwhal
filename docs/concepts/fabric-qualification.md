@@ -65,7 +65,7 @@ The budget applies to one directed host edge and covers every tensor-parallel ra
 
 An edge is an ordered pair of engine hosts. The two directions of a link are separate edges, because each direction is measured and qualified on its own. Edges join two different hosts, so `fabric-edge` measures nothing when every engine runs on one host.
 
-Preflight checks the transfers between engines of one host, and `narwhal-check --calibrate-first-token` measures the first-token latency of requests split between them. With `ucx_tcp` on one SSH host, `narwhal deploy plan` and `narwhal deploy run` can price these transfers from that calibration in their [first-token budget estimate](profiles.md#first-token-budget-estimate). See [Running preflight and calibration](../measure/preflight.md).
+Preflight checks the transfers between engines of one host, and `narwhal-check --calibrate-first-token` measures the first-token latency of requests split between them. With `ucx_tcp` on one SSH host, `narwhal deploy plan` and `narwhal deploy run` can estimate these transfers from that calibration in their [first-token budget estimate](profiles.md#first-token-budget-estimate). See [Running preflight and calibration](../measure/preflight.md).
 
 Each edge has one sample for every pair of a source endpoint and a destination endpoint. An endpoint is the fabric address, the interface and the transport of an engine. For `ucx_rdma`, which uses remote direct memory access (RDMA), an endpoint also has the RDMA device, port, global identifier (GID) index and RDMA over Converged Ethernet (RoCE) mode. Engines of one host that share an endpoint share its samples. Both endpoints of a sample must use the same transport, and the TCP engines behind one endpoint must have one tensor-parallel size.
 
@@ -78,7 +78,7 @@ The sample tool depends on the transport:
 
 The destination listens on `spec.fabric.testPort`.
 
-Before it samples, `fabric-edge` probes both hosts and writes a link record: the two hosts, their addresses, interfaces and routes, the transport, the tool version and the test parameters. The probe fails the stage when the route to the peer leaves through another interface than the fabric interface or uses another source address, or when the fabric address is not on that interface. For `ucx_rdma`, it also fails the stage when the port is not active, when the link layer or the GID type does not match the RoCE mode, or when the GID is unset. In RoCE modes `v1` and `v2`, the GID must also belong to the fabric interface and address.
+Before it samples, `fabric-edge` probes both hosts and writes a link record: the two hosts, their addresses, interfaces and routes, the transport, the tool version and the test parameters. The probe fails the stage when the route to the peer leaves through an interface other than the fabric interface or uses another source address, or when the fabric address is not on that interface. For `ucx_rdma`, it also fails the stage when the port is not active, when the link layer or the GID type does not match the RoCE mode, or when the GID is unset. In RoCE modes `v1` and `v2`, the GID must also belong to the fabric interface and address.
 
 After the sample, the stage checks that the tool ran what the link record states. For `ucx_tcp`, the streams must run from the source address to the destination address and port with the expected stream count. For `ucx_rdma`, the report must name the configured device, the link type of the RoCE mode and the connection type `RC`. It must name the configured GID index on an Ethernet link, and on any link where it reports one. A sample that fails this check fails the stage, whatever rate it measured.
 
@@ -90,7 +90,7 @@ The stage compares the measured rate of a sample with the budget of each source 
 passed = measured_gbps >= required_gbps
 ```
 
-When a sample is below the budget of any source role, `fabric-edge` fails and reports the edge, the sample, the measured rate, the required rate and the role. The stage writes one evidence file for each measured sample and source role, and `edge-results.json` with the result of each sample of the edge. `narwhal deploy fabric` writes the summary `fabric.json` with the budget of each group and the result of each sample. For the files, see [Attestation and fabric evidence](../reference/files/evidence.md).
+When a sample is below the budget of any source engine, `fabric-edge` fails and reports the edge, the sample, the measured rate, the required rate and the engine. The stage writes one evidence file for each measured sample and source engine, and `edge-results.json` with the result of each sample of the edge. `narwhal deploy fabric` writes the summary `fabric.json` with the budget of each group and the result of each sample. For the files, see [Attestation and fabric evidence](../reference/files/evidence.md).
 
 ## Retained samples
 

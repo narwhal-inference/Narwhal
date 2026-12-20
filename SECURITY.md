@@ -8,7 +8,7 @@ Report suspected vulnerabilities privately through [GitHub security advisories](
 
 This policy covers the `narwhal-inference` package and its commands, the `narwhal` and `narwhal-host` container images and the `narwhal` Helm chart. Operators manage fleet nodes, engine images, site automation and infrastructure credentials. Report defects in third-party components such as vLLM, SGLang, NIXL and Mooncake to their upstream projects.
 
-Store infrastructure credentials in the site's secret backend. `.gitignore` rules exclude `config/fleet.json`, working fleet configs under `config/fleet.*.json` and the repository `.env`. Before a change is released, `make publication` scans the Git index for private files and key material.
+Store infrastructure credentials in the site's secret backend. `.gitignore` excludes `narwhal-fleet.yaml`, `config/fleet.json`, `config/fleet.yaml`, `config/fleet.*.json`, `config/fleet.*.yaml`, `config/fleet-*.yaml`, `config/fleet-control.*.json`, and `.env`. Before a change is released, `make publication` scans the Git index for private files and key material.
 
 ## Supported versions
 

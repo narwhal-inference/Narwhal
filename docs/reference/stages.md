@@ -5,7 +5,7 @@ description: "Every stage of the SSH, Kubernetes and local targets: scope, order
 
 # Deployment stages
 
-Each deployment target has its own stage graph. Find the target in the table below. Its section lists every stage in run order with what the stage produces and what reruns it. For how the runner walks a graph, records facts and reuses an earlier run, see [Deployment stages and reuse](../concepts/deployment-stages.md).
+Each deployment target has its own stage graph. Pick a target to view its stages in run order, what each stage produces, and what reruns it. For how the runner walks a graph, records facts and reuses an earlier run, see [Deployment stages and reuse](../concepts/deployment-stages.md).
 
 | Target | Stages run by | Section |
 | --- | --- | --- |
@@ -14,11 +14,11 @@ Each deployment target has its own stage graph. Find the target in the table bel
 | Local fleet whose template sets `"start": "direct"` | `narwhal deploy run --target local` | [Engines that start directly](#engines-that-start-directly) |
 | Any other local fleet | `narwhal deploy run --target local` | [Engines that the launcher starts](#engines-that-the-launcher-starts) |
 
-In each stage table, After lists the stages a stage runs after directly, and Produces lists the facts it records. The rerun table below each stage table shows what reruns a stage. A reusable stage copies its result from the `--reuse-from` or `spec.reuseFrom` run while every fact it depends on matches. In each rerun table, a change of the fact in the first column reruns the stages in the last column. An input comes from the fleet file, the secrets file or the command line, a product from a stage, and a live fact is a product that the runner checks again on every run.
+In each stage table, After lists the stages a stage runs after directly, and Produces lists the facts it records. The rerun table after each stage table shows what reruns a stage. A reusable stage copies its result from the `--reuse-from` or `spec.reuseFrom` run while every fact it depends on matches. In each rerun table, a change of the fact in the first column reruns the stages in the last column. An input comes from the fleet file, the secrets file or the command line, a product from a stage, and a live fact is a product that the runner checks again on every run.
 
 ## SSH hosts
 
-`narwhal deploy run --target ssh` runs every stage below, in this order. The instances of a concurrent stage run at once, up to `--concurrency`. `trial` runs only with `--trial`.
+`narwhal deploy run --target ssh` runs these stages in order. The instances of a concurrent stage run at once, up to `--concurrency`. `trial` runs only with `--trial`.
 
 | Stage | Runs | After | Produces | Reusable | Concurrent | Default limit (s) |
 | --- | --- | --- | --- | --- | --- | :---: |

@@ -419,7 +419,7 @@ class Measured:
 
 @dataclass(frozen=True)
 class Settings:
-    """Deployment inputs priced by the estimate."""
+    """Deployment inputs used by the estimate."""
 
     ttft_s: float | None
     overhead_s: float

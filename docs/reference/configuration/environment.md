@@ -19,7 +19,7 @@ The Narwhal commands and processes read the environment variables listed here. `
 | `NARWHAL_TOOL_METRICS_URL` | `narwhal-check`, `narwhal-profile` | Unset: no listener | Default of `--metrics-url`, as `http://host:port`. The monitoring stack command reads the same variable for its scrape target. |
 | `NARWHAL_KUBECTL` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | `kubectl` | Path of the `kubectl` program. |
 | `NARWHAL_KUBERNETES_CONTEXT` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | Unset: the current context | Context in which `kubectl` runs. |
-| `NARWHAL_KUBERNETES_STATE_CLAIM` | `narwhal deploy` with `--target kubernetes` | `narwhal-state` | Name of the claim of the state volume, used when the workstation validates a fleet file. |
+| `NARWHAL_KUBERNETES_STATE_CLAIM` | `narwhal deploy` with `--target kubernetes` | `narwhal-state` | Name of the state volume claim, used when the workstation validates a fleet file. |
 | `NARWHAL_STAGE_CLEANUP_GRACE_SECONDS` | `narwhal deploy`, `narwhal-engine` | `10` | Seconds between SIGTERM and SIGKILL when a stage command is stopped. |
 | `NARWHAL_STAGE_KILL_GRACE_SECONDS` | `narwhal deploy`, `narwhal-engine` | `5` | Time to wait after SIGKILL, in seconds. |
 | `NARWHAL_STAGE_TIMEOUT_SECONDS` | `narwhal-engine` | `300` | Default timeout of each command that `narwhal-engine` runs, in seconds. `narwhal deploy` sets it from `spec.timeouts.defaultSeconds`. |
@@ -82,7 +82,7 @@ The command sets `NARWHAL_PROMETHEUS_URL`, `NARWHAL_GRAFANA_URL`, `NARWHAL_GRAFA
 | `NARWHAL_UCX_TCP_PORT_RANGE` | Yes | Value of `UCX_TCP_PORT_RANGE` of the engine. |
 | `NARWHAL_NODE_<n>_URL` | Yes | Engine URL. It is an `http` URL whose port is `NARWHAL_ENGINE_PORT`. |
 | `NARWHAL_NODE_<n>_IP` | `inspect-host`, container and native plans | Address of the engine on the transfer fabric. `inspect-host` requires an IP address. |
-| `NARWHAL_NODE_<n>_ATTESTATION_URL` | `inspect-host` and Kubernetes plans | URL of the attestation route of the sidecar. A Kubernetes plan requires the path `/v1/attestation` and the port `NARWHAL_ATTEST_PORT`. |
+| `NARWHAL_NODE_<n>_ATTESTATION_URL` | `inspect-host` and Kubernetes plans | URL of the sidecar's attestation route. A Kubernetes plan requires the path `/v1/attestation` and the port `NARWHAL_ATTEST_PORT`. |
 | `NARWHAL_MODEL_DIR` | Yes | Model directory. |
 | `NARWHAL_MODEL_CONFIG_SHA256` | Yes | SHA-256 of `config.json` in the model directory. |
 | `NARWHAL_MODEL_TREE_SHA256` | No | Digest that the files of the model directory must have. |

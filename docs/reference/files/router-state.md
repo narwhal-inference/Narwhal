@@ -5,7 +5,7 @@ type: reference
 
 # Router state files
 
-The files on this page serve two purposes. The state handoff persists router state for recovery and failover: the membership, roles, ejections, lifecycle state and counters that a restarted or standby router restores. The lease identifies the router of a pair that controls the fleet. The lease is in a lease file on shared storage, in the state file of the lease witness or in a Kubernetes Lease object, and it contains no router state.
+The files described here serve two purposes. The state handoff persists router state for recovery and failover: the membership, roles, ejections, lifecycle state and counters that a restarted or standby router restores. The lease identifies the router of a pair that controls the fleet. The lease is in a lease file on shared storage, in the state file of the lease witness or in a Kubernetes Lease object, and it contains no router state.
 
 | File | Contents | Written by | Read by |
 | --- | --- | --- | --- |
@@ -17,7 +17,7 @@ The files on this page serve two purposes. The state handoff persists router sta
 
 Control routes also return lifecycle, membership, and engine builds documents. For how the lease and the handoff work together, see [Router lease and failover](../../concepts/router-failover.md).
 
-Every document on this page starts with `schema` and `schema_version`. For the versions that this build writes and reads, see [Command results and contract versions](command-results.md).
+Every document in this reference starts with `schema` and `schema_version`. For the versions that this build writes and reads, see [Command results and contract versions](command-results.md).
 
 ## State handoff
 
@@ -53,7 +53,7 @@ The router writes a temporary file in the directory of the state path and atomic
 | `inference_sources` | object | For each engine suspected of an inference failure, the peers that reported it. An empty string stands for a report without a peer. |
 | `counters` | object | Request totals: `offered`, `unsized_offered`, `served`, `slo_met`, `expired`, `invalid_requests`, `failed`, `refused`, `rejected`, `cancelled` and `unserved`. |
 | `outcome_reasons` | object | Count of each reason, by outcome. |
-| `lifecycle` | object | Lifecycle state. See the next table. |
+| `lifecycle` | object | Lifecycle state. See the `lifecycle` fields table. |
 | `builds` | object | Accepted engine builds. See [`builds`](#builds). When absent, the router uses its fleet file. |
 | `demand_risk` | object or null | Latest demand risk event: `kind`, its age `age_s` in seconds and the count of each event kind in `events`. Null when none occurred. |
 
@@ -110,7 +110,7 @@ The standby refuses a handoff in these cases:
 
 The standby accepts a version 2 handoff without a `nonce` field, which a primary of an earlier release serves, and logs a warning that identifies the primary. It checks such a handoff only by its age, its order and the lease record, as in [Standby](../../concepts/router-failover.md#standby). The next major release drops version 2.
 
-The file on disk carries no signature.
+The file on disk is unsigned.
 
 ## Lease file
 
@@ -150,7 +150,7 @@ The witness writes and syncs the file before it responds to each grant of a new 
 | `ttl_s` | float | TTL of the latest grant in seconds. |
 | `released` | boolean | Whether the holder released the lease. |
 
-The file has no expiry time. A witness that starts with an unreleased lease in the file treats it as held for `ttl_s` from its start. A witness that starts without the file grants no lease for `--max-ttl` seconds.
+The file omits an expiry time. A witness that starts with an unreleased lease in the file treats it as held for `ttl_s` from its start. A witness that starts without the file refuses to grant a lease for `--max-ttl` seconds.
 
 For the witness routes, see [Witness routes](../http-api/witness.md).
 
@@ -204,7 +204,7 @@ The router builds the document on each request and does not write it to disk. Di
 | `wave.id` | string | ID of the open wave. |
 | `wave.active` | boolean | Whether a wave is open. |
 | `wave.ready_to_stop` | boolean | Whether a wave is open and every engine of it is drained. |
-| `engines` | object | State of each engine, by engine ID. See the next table. |
+| `engines` | object | State of each engine, by engine ID. See the `engines` fields table. |
 | `events` | list | Last 200 lifecycle events. |
 | `engine_restart_policy` | string | `individual` or `whole_wave`. |
 | `process_starts` | object | Process start time of each engine. |

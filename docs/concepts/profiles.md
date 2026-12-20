@@ -7,7 +7,7 @@ type: concept
 
 An engine profile contains fitted latency models for prefill and decode. The router uses these models to estimate request latency before placement. Predictions are valid only within the ranges measured during profiling. For the steps, see [Profiling engines](../measure/profiling.md) and [Running preflight and calibration](../measure/preflight.md). For the file fields, see [Profile and calibration files](../reference/files/profiles.md).
 
-Profile estimates guide request placement and role changes. The scheduler uses them to choose engines and evaluate admission against the SLO. The role controller uses them to estimate capacity for each proposed role split. TTFT includes prefill time; TPOT is decode time per output token. See [Placement](placement.md) and [Role control](role-control.md).
+Profile estimates guide request placement and role changes. The scheduler uses them to choose engines and evaluate admission against the SLO. The role controller uses them to estimate capacity for each proposed role split. TTFT includes prefill time. TPOT is decode time per output token. See [Placement](placement.md) and [Role control](role-control.md).
 
 ## Prefill curve
 
@@ -62,7 +62,7 @@ queue time = ttft_queue_c + ttft_queue_b * length
 
 With two lengths, the fit draws a line through both medians with non-negative coefficients. With one length, `ttft_queue_c` is zero and `ttft_queue_b` carries the full queue time. A queue time equal to `ttft_c` means the engine prefills a queue at single-prompt speed, while zero means a queue pays the constant once.
 
-Both fields are omitted if a burst fails, exceeds KV capacity, or hits the prefix cache. When omitted, the scheduler prices queues with one shared constant. See [Placement](placement.md#queue-time).
+Both fields are omitted if a burst fails, exceeds KV capacity, or hits the prefix cache. When omitted, the scheduler estimates queues with one shared constant. See [Placement](placement.md#queue-time).
 
 ## Decode plane
 
@@ -82,7 +82,7 @@ With `serving.prefill_on_decode` set, the sweep also measures decode under concu
 
 A fit is valid only where it was measured, so the profile records the bounds of each sweep: `prefill_min_tokens` and `prefill_max_tokens`, `decode_min_requests` and `decode_max_requests`, `decode_min_kv_tokens` and `decode_max_kv_tokens`, and `decode_min_output_tokens` and `decode_max_output_tokens`. `decode_max_requests` is the concurrency of the measured point with the most KV tokens, which can be below the largest concurrency in the sweep. The profile caps a decode batch at the smaller of `kv_capacity_tokens` and `decode_max_kv_tokens`, and at `decode_max_requests`.
 
-For example, a ninth concurrent request falls outside the measured domain when `decode_max_requests` is 8. The profile reports no headroom for that batch, so no decode price on the engine meets the budget, and the role controller scores a split that would put nine streams on the engine with an infinite TPOT ratio. See [Role control](role-control.md#split-score). To serve that workload, profile the engines again with a sweep that covers it. See [Profiling engines](../measure/profiling.md).
+For example, a ninth concurrent request falls outside the measured domain when `decode_max_requests` is 8. The profile has no headroom for that batch, so no decode estimate on the engine meets the budget, and the role controller scores a split that would put nine streams on the engine with an infinite TPOT ratio. See [Role control](role-control.md#split-score). To serve that workload, profile the engines again with a sweep that covers it. See [Profiling engines](../measure/profiling.md).
 
 An engine that shares a GPU with other engines has one profile for each role mix of the group and each role of the engine. The store selects the profile by the live split of the group.
 
@@ -132,7 +132,7 @@ The router labels each engine `measured` when its process is the one that was ca
 
 ## First-token budget estimate
 
-For the SSH target, `narwhal deploy plan` and `narwhal deploy run` estimate the first-token budget from the model's `config.json` before any stage runs. For the Kubernetes target, `narwhal deploy plan --model` does. Without a `config.json`, or with one that lacks a dimension of the model, the command prints a note and makes no estimate. The estimate is for the longest length in `spec.calibration.inputTokens`:
+For the SSH target, `narwhal deploy plan` and `narwhal deploy run` estimate the first-token budget from the model's `config.json` before any stage runs. For the Kubernetes target, `narwhal deploy plan --model` does. Without a `config.json`, or with one missing a dimension of the model, the command prints a note and makes no estimate. The estimate is for the longest length in `spec.calibration.inputTokens`:
 
 ```text
 first_token  = fixed_delay + (tokens * kv_bytes_per_token + window_bytes + kv_fixed_bytes) / byte_rate
@@ -152,7 +152,7 @@ The estimate splits the KV of a prompt into three parts:
 - `kv_cache_quant_algo` is `FP8`.
 - `kv_cache_scheme` is `static`, or `num_bits` is `8`.
 
-For these checkpoints, both commands note that the estimate may overestimate TTFT.
+For these checkpoints, both commands warn that the estimate may be high.
 
 The estimate reads the layer layout from these `config.json` fields:
 
@@ -167,7 +167,7 @@ The final `num_kv_shared_layers` layers reuse KV from earlier layers and add no 
 
 The estimator treats a model as LongCat if its architecture or `model_type` starts with `Longcat` or `longcat`. Each decoder layer contains two attention layers, two dense MLPs of width `ffn_hidden_size` and `moe_topk` experts of width `expert_ffn_hidden_size`. The estimator uses these sizes to count active parameters. `num_layers` counts decoder layers. If present, `num_hidden_layers` counts attention layers.
 
-If `config.json` omits the layout fields listed above, the estimator assumes full attention. Any of the following settings makes the layout unrecognized instead.
+If `config.json` omits the layout fields from the layout table, the estimator assumes full attention. Any of the following settings makes the layout unrecognized instead.
 
 - It sets `sliding_window`, and `use_sliding_window` is not `false`.
 - `attn_type_list` holds a value other than 1.

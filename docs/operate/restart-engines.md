@@ -19,7 +19,7 @@ See [Engine recovery](../reference/configuration/recovery.md) for the setting, a
 ## Prerequisites
 
 - Know the engine IDs and the router that holds the lease from `narwhal fleet status`. See [Checking fleet state](state.md).
-- Run the commands where `narwhal fleet` finds the fleet file. See [Commands and routes](index.md#commands-and-routes).
+- Run `narwhal fleet` where the fleet file lives (see [Commands and routes](index.md#commands-and-routes)).
 - On SSH hosts, install `curl` and set `NARWHAL_ROUTER_TOKEN` to the `routerToken` value in the secrets file. For a manually started router, use its control token.
 - On Kubernetes, add `--target kubernetes` to each `narwhal fleet` command and omit `--wait`.
 
@@ -96,7 +96,7 @@ When the checks fail, the router leaves the engine `blocked`. Failed readmission
 
 When the engine process is gone, start it again as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
 
-When `status` reports that the engine needs a relaunch, the KV transfers of its peers to its process fail, as after a long freeze. The engine passes its health check, so stop its container or delete its pod, and restart it as above.
+When `status` reports that the engine needs a relaunch, the KV transfers of its peers to its process fail, as after a long freeze. The engine passes its health check, so stop its container or delete its pod, and restart it as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
 
 ## Restart the entire fleet under `whole_wave`
 

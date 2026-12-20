@@ -18,14 +18,14 @@ For the lease and the takeover mechanism, see [Router lease and failover](../con
 
 ## Prerequisites
 
-- Run the commands where `narwhal fleet` finds the fleet file. See [Commands and routes](index.md#commands-and-routes).
+- Run commands where `narwhal fleet` finds the fleet file (see [Commands and routes](index.md#commands-and-routes)).
 - Know the state of both routers from `narwhal fleet status`. See [Checking fleet state](state.md).
 
 ## Verify router failover
 
 In a router pair, the standby initiates takeover automatically. No operator command is required.
 
-The standby polls the lease holder's `/ready` route and fetches its state handoff every 0.25 seconds. It reports `shadowing` on its own `/ready` route. Four failed probes in a row trigger a takeover attempt. The standby accepts handoffs up to 30 seconds old and can claim the lease after the former holder releases it or the lease expires. Set `--standby-probe-interval`, `--standby-takeover-after` and `--standby-max-handoff-age` to change these values. After claiming the lease, the standby restores roles, ejections, lifecycle state and counters from the handoff, then checks each engine's process identity before serving. Its log entry begins `TAKEOVER: claimed epoch`.
+The standby polls the lease holder's `/ready` route and fetches its state handoff every 0.25 seconds. It reports `shadowing` on its own `/ready` route. Four failed probes in a row trigger a takeover attempt. The standby accepts handoffs up to 30 seconds old and can acquire the lease after the former holder releases it or the lease expires. Set `--standby-probe-interval`, `--standby-takeover-after` and `--standby-max-handoff-age` to change these values. After acquiring the lease, the standby restores roles, ejections, lifecycle state and counters from the handoff, then checks each engine's process identity before serving. Its log entry begins `TAKEOVER: claimed epoch`.
 
 ### Confirm the new lease holder
 
@@ -37,7 +37,7 @@ After takeover, `narwhal fleet status` shows the new primary as `holds the lease
 
 ### Recover the former lease holder
 
-A router that cannot renew its lease fences itself: it stops serving requests and reports `lease renewal failed`. When another router has claimed the lease, the fenced router exits with status 3. On SSH hosts, Docker starts its container again, and the router starts as the standby of the new holder.
+A router that cannot renew its lease fences itself: it stops serving requests and reports `lease renewal failed`. When another router has acquired the lease, the fenced router exits with status 3. On SSH hosts, Docker starts its container again, and the router starts as the standby of the new holder.
 
 Rerun the deployment if the router container has stopped:
 
@@ -73,7 +73,7 @@ To restart a router on SSH hosts:
     narwhal deploy run
     ```
 
-If Docker restarts a router after a crash, `narwhal deploy status` shows `restarted and checked`. For a router pair, run `narwhal fleet status` to verify the recovered router is shadowing the primary; it exits with 0 when all engines match the fleet file.
+If Docker restarts a router after a crash, `narwhal deploy status` shows `restarted and checked`. For a router pair, run `narwhal fleet status` to verify the recovered router is shadowing the primary. It exits with 0 when all engines match the fleet file.
 
 Before starting the primary, `router-start` checks the standby. If the standby uses different lease options, the stage removes its container. If it uses the same lease options but serves a different fleet file or different engines, the stage stops the container and keeps it. After a successful primary start, the stage removes the retained container.
 
@@ -116,7 +116,7 @@ The router log has a line that starts with `handoff applied:`. It reports the ga
 
     When the router refuses its saved handoff and the fleet has an engine contract, the router keeps every engine out of placement and reports `whole-wave restart required: handoff rejected: ...` on `/ready`. Restart the engines as [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave) describes.
 
-The router refuses a handoff that lists other engines than the fleet, that was written under another `recovery.engine_restart_policy`, or that lacks the process identity of an available engine.
+The router refuses a handoff that lists different engines from the fleet, was written under a different `recovery.engine_restart_policy`, or is missing the process identity of an available engine.
 
 ## Recover a fenced router
 
@@ -124,9 +124,9 @@ A fenced router reports `fenced` on `/health` and returns HTTP 503 on `/ready`. 
 
 | `reason` | Action |
 | --- | --- |
-| `lease renewal failed` | The router lost contact with the lease store. When the store responds again and no other router claimed the lease, the router resumes serving automatically. Otherwise it exits, and its supervisor starts it as the standby. Restore the lease store: the witness on SSH hosts, the Lease on Kubernetes. |
+| `lease renewal failed` | The router lost contact with the lease store. If no other router acquires the lease before the store recovers, serving resumes automatically. Otherwise the router exits and its supervisor restarts it as standby. Restore the witness (SSH) or Lease (Kubernetes). |
 | `lease unavailable: ...` | The router cannot reach the lease store to claim the lease. Restore the lease store. |
-| `no fresh handoff` | The last handoff is older than `--standby-max-handoff-age`. With a lease file, restart the lease holder. With a witness or Kubernetes Lease, wait for a cold start. |
+| `no fresh handoff` | The last handoff is older than `--standby-max-handoff-age`. See [The standby does not take over](../troubleshooting/routers.md#the-standby-does-not-take-over). |
 | `no fresh handoff: incompatible handoff version ...` | The two routers run releases that share no handoff version. Stop both and start both on the same release. See [Upgrading a fleet](upgrade.md#upgrade-manually-started-routers). |
 | `lease held by another router` | A router without a peer started while another router holds its lease. Stop the other router, or start this one with `--standby-of`. |
 

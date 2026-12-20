@@ -560,11 +560,7 @@ def _used_engines(
 
 
 class ProfileRejected(RuntimeError):
-    """A measured profile that fails validation, and whether another measurement may pass.
-
-    `kept` holds the engine generation and the prefill samples that the next measurement keeps
-    while the engine runs the same generation.
-    """
+    """Measured profile that failed validation, with retry eligibility and kept samples."""
 
     def __init__(
         self, message: str, *, remeasure: bool, kept: tuple[str, KeptPrefill] | None = None

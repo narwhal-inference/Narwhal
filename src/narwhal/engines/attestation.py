@@ -383,12 +383,7 @@ async def attest_identity(
     nonce: str | None = None,
     alternate: EngineContract | None = None,
 ) -> AttestedIdentity:
-    """Verify an attestation payload against the fleet contract and the live engine.
-
-    With a nonce, the payload must also carry a signature over that nonce and the engine's
-    attestation URL under the fleet's attestation key. An engine that guards its version
-    receives the engine key only after every check of the payload passes.
-    """
+    """Verify an attestation payload against the fleet contract and the live engine."""
     contract = cfg.engine_contract
     if contract is None:
         raise ValueError("attestation requires an engine contract")
@@ -434,12 +429,7 @@ async def attest_spec(
     signed: bool = False,
     alternate: EngineContract | None = None,
 ) -> AttestedIdentity:
-    """Read and verify the attestation of a configured engine.
-
-    A reader whose fleet names an attestation key that is present reads over a fresh nonce
-    and verifies the signature. Without the key, the signature is not checked, unless the
-    caller requires a signed read, which then fails.
-    """
+    """Read and verify the attestation of a configured engine."""
     timeout = cfg.health_timeout_s if timeout_s is None else timeout_s
     path = cfg.attestation_key_path
     keyed = path is not None and path.exists()

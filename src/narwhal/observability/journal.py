@@ -40,10 +40,7 @@ def _trim(path: Path, size: int) -> None:
 
 @dataclass
 class RunJournal:
-    """Journal file with the journal schema and the run ID on each row.
-
-    A thread writes the rows, so a slow disk never blocks the event loop of the writer.
-    """
+    """Background-written journal file with the journal schema and run ID on each row."""
 
     path: Path
     _fh: Any = None

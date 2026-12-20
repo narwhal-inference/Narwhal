@@ -16,11 +16,11 @@ A completion request meets the mechanisms in this order:
 | The ingress counts the request against the in-flight limit and rejects it while the router is saturated. | Admission |
 | The router records the prompt length and the requested output as demand, then admits the request or queues it. | Role control, admission |
 | The router tokenizes the prompt and counts the leading prefix blocks that each engine caches. | Prefix residency |
-| The scheduler prices the prefill engines and picks one. In `predictive` mode, the router refuses a request that would miss its time to first token or find no decode slot. | Placement, admission |
+| The scheduler estimates prefill latency on each engine and picks one. In `predictive` mode, the router refuses a request that would miss its time to first token or find no decode slot. | Placement, admission |
 | The prefill engine fills the KV cache, the scheduler picks a decode engine, and the decode engine takes the cache through the KV connector. | Placement, KV handoff |
 | A failed leg counts against its engine, and the router can run a new attempt on other engines. | Engine health, admission |
 
-An engine attests through its sidecar before the router places work on it, when the fleet has an engine contract. The role controller then moves it between prefill and decode while its model weights stay loaded. Failed legs, missed liveness sweeps and decode drift put the engine on hold, on probation or out of placement, and a readmission check returns it. A drain, a join or a leave changes the engines in service. One router at a time holds the lease and runs these mechanisms. The prices that they use come from the profiles that the deployment measures before the fleet serves.
+An engine attests through its sidecar before the router places work on it, when the fleet has an engine contract. The role controller then moves it between prefill and decode while its model weights stay loaded. Failed legs, missed liveness sweeps and decode drift put the engine on hold, on probation or out of placement, and a readmission check returns it. A drain, a join or a leave changes the engines in service. One router at a time holds the lease and runs these mechanisms. The cost estimates come from the profiles that the deployment measures before the fleet serves.
 
 ## Serving
 
@@ -44,7 +44,7 @@ These pages cover the mechanisms that act on a request.
 
     ---
 
-    How the scheduler prices the engines and picks one for prefill and one for decode.
+    How the scheduler estimates engine latency and picks one for prefill and one for decode.
 
 -   [Prefix residency](prefix-residency.md)
 
@@ -100,7 +100,7 @@ These pages cover the engines in service, the router pair and the checks a deplo
 
     ---
 
-    How measured prefill and decode curves become the prices that the router uses.
+    How measured prefill and decode curves become the latency estimates that the router uses.
 
 -   [Fabric qualification](fabric-qualification.md)
 
@@ -124,6 +124,6 @@ These pages cover the engines in service, the router pair and the checks a deplo
 
     ---
 
-    How the control token, the engine key and the trusted endpoints protect a fleet.
+    How the control token, engine key, media URL checks, and cluster policies protect a fleet.
 
 </div>

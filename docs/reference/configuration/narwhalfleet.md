@@ -61,28 +61,28 @@ A local fleet file has `local` in place of `engines`, and of the other sections 
 
 | Section | Page | Meaning |
 | --- | --- | --- |
-| `release` | This page | The Narwhal release the fleet deploys: narwhal deploy reads its release manifest, from `--release-manifest` or the GitHub release, and refuses one whose SHA-256 differs. On Kubernetes the controller reads the narwhal chart's `releaseManifest`, refuses the fleet unless it matches and lists the chart's images, and runs its images wherever the fleet sets none. |
-| `images` | This page | The images the fleet runs besides the engine's, each in place of the release's. The routers, gate Jobs and attestation sidecars run the controller's own image on Kubernetes, which the narwhal chart's `images.narwhal` pins. |
+| `release` | This page | Narwhal release deployed by the fleet. |
+| `images` | This page | The images the fleet runs besides the engine's, each in place of the release's. |
 | `engines` | [Engines and model](engines.md) | The engines: their image, model, nodes, ports, fabric and launch inputs. |
-| `slo` | [SLO and role control](role-control.md) | The fleet's service-level objective, in seconds. Without `ttftS` and `tpotS`, fleet-limits derives both from the profiles and calibration and marks them derived. |
+| `slo` | [SLO and role control](role-control.md) | The fleet's service-level objective, in seconds. |
 | `firstTokenMarginS` | [Profiling, calibration and fabric](measurement.md) | Seconds the first-token deadline adds to the calibrated candidate. |
-| `controller` | [SLO and role control](role-control.md) | The role controller of the routers. An omitted field keeps the router's default. |
-| `serving` | [Serving](serving.md) | Admission, the queue, retries and request limits of the routers. An omitted field keeps the router's default. |
-| `recovery` | [Engine recovery](recovery.md) | How the routers take a failing engine out of placement and back. An omitted field keeps the router's default. |
-| `profiling` | [Profiling, calibration and fabric](measurement.md) | The profiling sweep. The sweep drops the lengths that do not fit an engine's live context. |
-| `profiles` | [Profiling, calibration and fabric](measurement.md) | The fit errors that the profile stage accepts. An omitted field keeps the router's default. |
+| `controller` | [SLO and role control](role-control.md) | The role controller of the routers. |
+| `serving` | [Serving](serving.md) | Admission, the queue, retries and request limits of the routers. |
+| `recovery` | [Engine recovery](recovery.md) | How the routers take a failing engine out of placement and back. |
+| `profiling` | [Profiling, calibration and fabric](measurement.md) | The profiling sweep. |
+| `profiles` | [Profiling, calibration and fabric](measurement.md) | The fit errors that the profile stage accepts. |
 | `calibration` | [Profiling, calibration and fabric](measurement.md) | The first-token calibration. |
-| `fabric` | [Profiling, calibration and fabric](measurement.md) | Fabric qualification. The default workload sizes each edge for one handoff of 1024 prompt tokens a second; set the workload you serve. |
+| `fabric` | [Profiling, calibration and fabric](measurement.md) | Fabric qualification. |
 | `routers` | This page | The router pair on Kubernetes. |
-| `controlTokenSecret` | This page | The Secret with the routers' control token, which the routes that change membership, trust or lifecycle require: at least 32 random bytes, as 64 hex digits or 43 base64url characters. Name a new Secret to rotate the token. Without it, the controller generates the Secret `narwhal-router-token`, which the fleet owns, and stores the token under `token`. |
+| `controlTokenSecret` | This page | Secret holding the routers' control token (at least 32 random bytes as 64 hex digits or 43 base64url characters). |
 | `haproxy` | This page | The HAProxy load balancer in front of the routers on Kubernetes. |
-| `timeouts` | This page | Seconds a stage may run. On Kubernetes the limit covers a whole stage attempt, with its Jobs and waits. On SSH hosts it covers each command a stage runs, on a host or on the workstation. |
-| `ssh` | [SSH target](ssh.md) | SSH hosts only: the hosts, how the workstation connects to them, the router pair and the monitoring stack. The fleet controller ignores it. Relative paths resolve against the working directory of narwhal deploy. |
-| `until` | This page | The last stage to run; every stage by default. |
+| `timeouts` | This page | Seconds a stage may run. |
+| `ssh` | [SSH target](ssh.md) | SSH hosts only: the hosts, how the workstation connects to them, the router pair and the monitoring stack. |
+| `until` | This page | Last stage to run (default: every stage). |
 | `stopped` | This page | Stop the routers, HAProxy, engines and Jobs, keeping the volumes. |
 | `retainRuns` | This page | Run directories kept, the current one included. |
-| `reuseFrom` | This page | The fleet UID of an earlier run directory of the namespace, from `status.previousRuns`, whose profiles and calibration a pass copies while every input they depend on matches. Pruning keeps that directory. |
-| `local` | [Local target and dev templates](local.md) | A fleet on one workstation, from a dev template that pins the model, the runtime, the memory budget and the ports. Each field but template overrides the template. |
+| `reuseFrom` | This page | The fleet UID of an earlier run directory of the namespace, from `status.previousRuns`, whose profiles and calibration a pass copies while every input they depend on matches. |
+| `local` | [Local target and dev templates](local.md) | A fleet on one workstation, from a dev template that pins the model, the runtime, the memory budget and the ports. |
 
 ## Cross-field rules
 
@@ -96,7 +96,7 @@ The NarwhalFleet custom resource definition (CRD) enforces these rules, so the A
 
 ## `spec.release`
 
-The Narwhal release the fleet deploys: narwhal deploy reads its release manifest, from `--release-manifest` or the GitHub release, and refuses one whose SHA-256 differs. On Kubernetes the controller reads the narwhal chart's `releaseManifest`, refuses the fleet unless it matches and lists the chart's images, and runs its images wherever the fleet sets none.
+Narwhal release deployed by the fleet. Both `narwhal deploy` and the Kubernetes controller verify the release manifest SHA-256 and use its images wherever the fleet omits one.
 
 | Field | Default | Values | Meaning |
 | --- | --- | --- | --- |
@@ -119,17 +119,17 @@ The router pair on Kubernetes.
 | Field | Default | Values | Meaning |
 | --- | --- | --- | --- |
 | `routers.storageClassName` | | DNS subdomain name, at most 253 characters | The storage class of a PersistentVolumeClaim for each router's journal and handoff state. Without it, each router keeps them in an `emptyDir` on its node. |
-| `routers.size` | | Kubernetes quantity, such as `200Gi`, at most 32 characters | The size of each router's volume: the claim's request, or the `emptyDir`'s size limit, by default 1Gi. |
+| `routers.size` | | Kubernetes quantity, at most 32 characters | The size of each router's volume: the claim's request, or the `emptyDir`'s size limit, by default 1Gi. |
 | `routers.args` | | List of up to 32; each printable text, at most 256 characters | More narwhal-serve options, such as `--lease-ttl` 6. |
 | `routers.requests` | | Object | CPU and memory requests for each router container. |
 | `routers.requests.cpu` | | Kubernetes CPU quantity, such as `500m`, at most 32 characters | CPU request (default 500m). |
-| `routers.requests.memory` | | Kubernetes quantity, such as `200Gi`, at most 32 characters | Memory request (default 512Mi). |
+| `routers.requests.memory` | | Kubernetes quantity, at most 32 characters | Memory request (default 512Mi). |
 
 - `routers`: `spec.routers.size` is required with `spec.routers.storageClassName`.
 
 ## `spec.controlTokenSecret`
 
-The Secret with the routers' control token, which the routes that change membership, trust or lifecycle require: at least 32 random bytes, as 64 hex digits or 43 base64url characters. Name a new Secret to rotate the token. Without it, the controller generates the Secret `narwhal-router-token`, which the fleet owns, and stores the token under `token`.
+Secret holding the routers' control token (at least 32 random bytes as 64 hex digits or 43 base64url characters). Name a new Secret to rotate it. Defaults to the controller-generated Secret `narwhal-router-token` (key `token`).
 
 | Field | Default | Values | Meaning |
 | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ The HAProxy load balancer in front of the routers on Kubernetes.
 | `haproxy.clusterDomain` | `"cluster.local"` | DNS subdomain name, at most 253 characters | The cluster's DNS domain. |
 | `haproxy.requests` | | Object | CPU and memory requests for each HAProxy container. |
 | `haproxy.requests.cpu` | | Kubernetes CPU quantity, such as `500m`, at most 32 characters | CPU request (default 100m). |
-| `haproxy.requests.memory` | | Kubernetes quantity, such as `200Gi`, at most 32 characters | Memory request (default 256Mi). |
+| `haproxy.requests.memory` | | Kubernetes quantity, at most 32 characters | Memory request (default 256Mi). |
 
 ## `spec.timeouts`
 
@@ -166,7 +166,7 @@ A stage takes its limit from `timeouts.stages`, then from `timeouts.defaultSecon
 
 | Field | Default | Values | Meaning |
 | --- | --- | --- | --- |
-| `until` | | One of the values below | The last stage to run; every stage by default. Kubernetes only. |
+| `until` | | One of the listed values | Last stage to run (default: every stage). Kubernetes only. |
 | `stopped` | `false` | `true` or `false` | Stop the routers, HAProxy, engines and Jobs, keeping the volumes. Kubernetes only. |
 | `retainRuns` | `3` | 1 to 16 | Run directories kept, the current one included. Kubernetes only. |
 | `reuseFrom` | | Kubernetes UID | The fleet UID of an earlier run directory of the namespace, from `status.previousRuns`, whose profiles and calibration a pass copies while every input they depend on matches. Pruning keeps that directory. Kubernetes only. |

@@ -112,11 +112,10 @@ _SPEC = object_field(
         "fabric": FABRIC,
         "routers": ROUTERS,
         "controlTokenSecret": object_field(
-            "The Secret with the routers' control token, which the routes that change "
-            "membership, trust or lifecycle require: at least 32 random bytes, as 64 hex digits "
-            "or 43 base64url characters. Name a new Secret to rotate the token. Without it, "
-            f"the controller generates the Secret `{ROUTER_TOKEN_SECRET['name']}`, which the "
-            f"fleet owns, and stores the token under `{ROUTER_TOKEN_SECRET['key']}`",
+            "Secret holding the routers' control token (at least 32 random bytes as 64 hex digits "
+            "or 43 base64url characters). Name a new Secret to rotate it. Defaults to the "
+            f"controller-generated Secret `{ROUTER_TOKEN_SECRET['name']}` "
+            f"(key `{ROUTER_TOKEN_SECRET['key']}`)",
             {
                 "name": string_field("The Secret's name", 253, pattern=DNS_SUBDOMAIN),
                 "key": string_field("The key in the Secret", 253, pattern=r"^[-._A-Za-z0-9]+$"),
@@ -126,7 +125,7 @@ _SPEC = object_field(
         "haproxy": HAPROXY,
         "timeouts": TIMEOUTS,
         "ssh": SSH,
-        "until": string_field("The last stage to run; every stage by default", 63, enum=STAGES),
+        "until": string_field("Last stage to run (default: every stage)", 63, enum=STAGES),
         "stopped": boolean_field(
             "Stop the routers, HAProxy, engines and Jobs, keeping the volumes", default=False
         ),

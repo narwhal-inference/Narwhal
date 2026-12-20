@@ -12,7 +12,7 @@ After a network change, qualify the KV transfers between the engine hosts of an 
 ## Prerequisites
 
 - A run directory of an SSH fleet whose `roles` stage passed on every host, as in [Deploying to SSH hosts](ssh.md), with its engines still running.
-- The fleet file and the secrets file of that run. Run the commands on this page from the directory that contains them, or pass `--fleet`. `narwhal deploy cache-groups` doesn't use these files or accept `--fleet`.
+- The fleet file and the secrets file of that run. Run these commands from the directory that contains them, or pass `--fleet`. `narwhal deploy cache-groups` doesn't use these files or accept `--fleet`.
 - The fabric test port, `spec.fabric.testPort`, open between the fabric addresses of the engine hosts. See [SSH host preparation](ssh-hosts.md).
 
 Run the three commands in this order. Each writes only to the `--out` directory and leaves the run record as it is:
@@ -83,7 +83,7 @@ narwhal deploy fabric --groups runs/groups/cache-groups.json --out runs/fabric
 | `fabric-budget <representative> (<roles>): <rate> Gbit/s per directed host edge` | The rate that each edge must carry for the engines of the group whose representative `cache-groups` printed. |
 | `fabric-edge <edge> <sample>: measured <rate> Gbit/s; <role> needs <rate>; passed` | A sample met the budget of every source engine. |
 | `Qualified <n> directed samples; evidence in <out>` | Every edge passed. |
-| `No directed host edges: every engine runs on one host. Preflight checks transfers between engines of one host.` | The fleet has one engine host, so `fabric` measures nothing. |
+| `No directed host edges: every engine runs on one host. Preflight checks transfers between engines of one host.` | The fleet has one engine host, so `fabric` does not run edge measurements. |
 
 When a sample is below a budget, `fabric` stops at that edge, prints `measured <rate> Gbit/s, below the <rate> Gbit/s budget of <role>` and exits with status 1. In both cases it writes the summary to `fabric.json` in `--out`, with the budget of each group in `fabric-budget/<representative>/budget.json` and the samples of each edge under `fabric-edge/<edge>`. For the files, see [Attestation and fabric evidence](../reference/files/evidence.md). For the causes of a slow edge, see [Deployment stages](../troubleshooting/deploy.md).
 

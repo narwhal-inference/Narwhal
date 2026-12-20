@@ -18,7 +18,7 @@ For the options of each command, see [`narwhal fleet`](../reference/cli/fleet.md
 ## Prerequisites
 
 - Run the commands from the directory that contains the fleet file, `narwhal-fleet.yaml`. For another file, add `--fleet FILE`.
-- On Kubernetes, add `--target kubernetes` to every `narwhal` command on this page.
+- On Kubernetes, add `--target kubernetes` to each `narwhal` command.
 
 ## Check the routers and the engines
 
@@ -167,7 +167,7 @@ A load balancer routes traffic to a router while `/ready` returns HTTP 200. When
 
 | `reason` | Meaning |
 | --- | --- |
-| `lease renewal failed`, `no fresh handoff`, `lease unavailable: ...` and other takeover problems | The router lost its lease, or the standby cannot take over. See [Recovering a router](routers.md). |
+| `lease renewal failed`, `a sidecar refused lease epoch ...`, `lease held by another router`, `no fresh handoff`, `lease unavailable: ...`, and other takeover problems | The router lost its lease, cannot hold it, or cannot take over. See [Recovering a router](routers.md) and [`/ready` returns HTTP 503](../troubleshooting/routers.md#ready-returns-http-503). |
 | `shutting down` | The router is shutting down. |
 | `whole-wave drain <id>`, `whole-wave recovery <id>`, `whole-wave restart required: ...` | A full-fleet drain, recovery, or restart is blocking new requests. See [Restarting engines](restart-engines.md#restart-the-entire-fleet-under-whole_wave). |
 | A monitoring reason | One of the router's monitoring checks is failing. |

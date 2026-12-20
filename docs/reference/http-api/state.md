@@ -127,7 +127,7 @@ One role controller decision with the measurements behind it.
 | `decode_tokens_per_engine` | number or null | Resident decode tokens divided by the larger of the decode engines of the proposed split and the engines with resident decode legs, or the current decode engines when no engine has any. Null when the decision scored no split. |
 | `decode_slo_capacity_tokens` | number or null | Decode tokens per engine that the profiles of the available engines keep within `slo.tpot_s` at the split, averaged over the profiles. Null without a scored split, or when an available engine has no profile. |
 | `decode_kv_capacity_tokens` | number or null | Smallest KV capacity among the profiles of the available engines at the split, in tokens. Null without a scored split, when an available engine has no profile, or when a profile has no KV capacity. |
-| `decode_request_limit` | integer or null | Smallest, over the profiles of the available engines at the split, of the most concurrent decode requests that each profile covers at the mean resident tokens per decode request. Null without a scored split or resident decode requests, or when an available engine has no profile. |
+| `decode_request_limit` | integer or null | Lowest concurrent decode request limit across available engine profiles at the mean resident tokens per decode request. Null without a scored split, resident decode requests, or a profile. |
 | `decode_requests_per_engine` | number or null | Resident decode requests divided by the larger of the decode engines of the proposed split and the engines with resident decode legs, or the current decode engines when no engine has any. Null when the decision scored no split. |
 | `pending_decode_requests` | integer or null | Requests in prefill or waiting for admission or placement, which decode has yet to serve. Null when the decision scored no split. |
 | `pending_decode_tokens` | number or null | Prompt tokens plus half the expected output tokens of the pending decode requests. Null when the decision scored no split. |
@@ -158,7 +158,7 @@ One role controller decision with the measurements behind it.
 | `ttft_slo_s` | number or null | TTFT target in seconds, `slo.ttft_s`. Null outside an urgent evaluation on projected TTFT. |
 | `trigger_projected_ttft_ratio` | number or null | `projected_ttft_s` divided by `ttft_slo_s`. Null outside an urgent evaluation on projected TTFT. |
 | `resident_prefill_s` | number or null | Predicted time in seconds to prefill the prompts already on the prefill engines. For each engine, the estimate includes the largest fixed prefill cost among its resident prompts once. Null outside an urgent evaluation based on projected TTFT. |
-| `queued_prefill_s` | number or null | Estimated prefill time for queued requests, in seconds. The estimate assumes that each request runs on the prefill engine that can complete it earliest. For each engine, the estimate includes only the largest curve constant among the requests assigned to it. The value is null if the decision includes neither scored demand nor a TTFT projection. |
+| `queued_prefill_s` | number or null | Estimated queued prefill time in seconds, placing each request on the earliest-finishing prefill engine and counting each engine's largest curve constant once. Null without scored demand or a TTFT projection. |
 | `waiting_prefill` | integer or null | Requests waiting for prefill. Null outside an urgent evaluation on projected TTFT. |
 | `initial_projected_ttft_s` | number or null | Highest projected TTFT, in seconds, among the signals that armed the urgent evaluation. Null outside an urgent evaluation on projected TTFT. |
 | `urgent_signals` | integer or null | Signals that armed the urgent evaluation: arrivals projected to miss `slo.ttft_s`, or `slot_wait` refusals. Null outside an urgent evaluation. |
@@ -317,7 +317,7 @@ Admission seats, queue depths, saturation and refusal counts.
 | `sizing_delay_s` | number | Median prompt sizing time over the last 2 seconds, in seconds. 0 with fewer than 8 samples. |
 | `saturation_threshold_s` | number | Loop lag or sizing delay in seconds at which ingress rejects new requests as saturated, a quarter of `slo.ttft_s`. |
 | `media_length_estimates` | integer | Media requests whose prompt length the router estimated after engine tokenization timed out (`engine.tokenize_timeout_s`) or failed with transient errors. |
-| `rejected` | integer | Requests rejected with HTTP 429 at the in-flight limit or on saturation, or with HTTP 503 while the router was not ready. A response of 400 or above that ends a request before dispatch without an outcome, other than 400, 404, 413 and 422, counts under the reason `unclassified`. `standby_refusals` are not counted. |
+| `rejected` | integer | Requests rejected with HTTP 429 (limit or saturation) or HTTP 503 (not ready), excluding `standby_refusals`. Other pre-dispatch 4xx/5xx responses outside 400, 404, 413, and 422 count as `unclassified`. |
 | `refused` | integer | Number of requests refused by a projected TTFT or decode check of predictive admission. |
 | `standby_refusals` | map of integers | Requests this router rejected as a standby while its primary was live, by reason. The client retries them at the primary. |
 | `engine_auth` | string | How the router authenticates to the engines: `engine-credential` when `engine.engine_api_key_env` is set, else `boundary`. |
@@ -410,7 +410,7 @@ Load of the prefill pool and of the decode pool.
 | Field | Type | Description |
 | --- | --- | --- |
 | `prefill` | number | Mean prefill load of the available engines that do prefill work, as a fraction of `slo.ttft_s`. |
-| `decode` | number | Mean decode load of the available decode engines. An engine's load is its observed token interval minus its idle interval, over `slo.tpot_s` minus the idle interval. The idle interval is that of the profile at no load times the engine's decode correction. Without a profile, or when the idle interval reaches `slo.tpot_s`, the load is the observed interval over `slo.tpot_s`. |
+| `decode` | number | Mean decode load across available decode engines: `(observed - idle) / (slo.tpot_s - idle)`, where `idle` is the profile's zero-load interval times the decode correction. Uses `observed / slo.tpot_s` when unprofiled or `idle >= slo.tpot_s`. |
 
 #### `thresholds`
 

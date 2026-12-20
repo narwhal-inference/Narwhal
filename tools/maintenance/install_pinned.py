@@ -1,18 +1,7 @@
-"""Install the checkout, a wheel or a tool with only the hashed pins of `constraints-dev.txt`.
+"""Install the checkout, a wheel, or a tool using only hashed pins in `constraints-dev.txt`."""
 
-`python tools/maintenance/install_pinned.py --project . --extras dev --editable` resolves the
-project's build and runtime requirements and the extras against the pins, installs exactly the
-resolved packages in pip's hash-checking mode, then installs the project with `--no-deps
---no-build-isolation` and runs `pip check`. A positional wheel, with optional `[extras]`, is
-installed the same way, and a positional name such as `build` installs that pin. The script
-fails when the resolution needs a package that the constraints do not pin, and accepts only wheels
-from the index, since building a source archive would fetch unhashed build dependencies. An
-interpreter without pip, such as one in a `uv venv`, gets the same steps through `uv pip`.
-
-pip turns hash-checking mode on for an install whose constraints carry a hash, and that mode
-refuses the unpinned project itself, so one `pip install -c` cannot install against hashed pins.
-The script imports only the standard library: it runs before anything is installed.
-"""
+# Uses only the standard library because it runs before any dependencies are installed.
+# pip's hash-checking mode rejects the unpinned project itself, so a single `pip install -c` fails.
 
 from __future__ import annotations
 

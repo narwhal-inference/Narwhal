@@ -93,7 +93,7 @@ For the layout of the directory, see [Run directory](../reference/files/run-dire
 narwhal deploy shell --role router
 ```
 
-When the fleet's run directory has a run record, the shell opens in the host image, in the deployment directory of the run, with the environment of the role loaded. Otherwise it is a login shell on the host.
+When the fleet's run directory contains a run record, the shell opens in the host image at the run's deployment directory with the role environment loaded. Otherwise it opens a login shell on the host.
 
 ### Forward a router port
 

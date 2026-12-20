@@ -11,6 +11,8 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy a TensorRT-LLM fleet
 
+Prerequisites: Finish [Get started](../get-started/index.md), and ready [SSH hosts](../deploy/ssh-hosts.md) (needs `cosign` v3), a [Kubernetes cluster](../deploy/helm-chart.md), or a local `tensorrt_llm` environment.
+
 ### On SSH hosts
 
 Pass `--backend trtllm` to `narwhal deploy init`:
@@ -73,7 +75,7 @@ See [Local target and dev templates](../reference/configuration/local.md#install
 
 Narwhal enables `xgrammar` (`guided_decoding: true`) by default so structured output requests (`response_format`) work out of the box.
 
-If a checkpoint lacks a tokenizer file or uses a tokenizer that `xgrammar` does not support, the engine fails during startup. Disable guided decoding for those models:
+If a checkpoint is missing a tokenizer file or uses a tokenizer that `xgrammar` does not support, the engine fails during startup. Disable guided decoding for those models:
 
 ```yaml
 spec:
@@ -87,10 +89,10 @@ When disabled, TensorRT-LLM starts normally and ignores `response_format` fields
 
 ## Serving behavior and request limits
 
-- **One-token requests**: Because TensorRT-LLM's disaggregated decode leg produces at least two tokens, Narwhal routes any request with `max_completion_tokens: 1` (or `max_tokens: 1`) directly to a prefill engine as a single streamed call without KV handoff (`single_leg: true` in the journal). See [Sequential connectors](../concepts/kv-handoff.md#sequential-connectors).
+- **One-token requests**: TensorRT-LLM's disaggregated decode leg always produces at least two tokens. Narwhal therefore routes `max_completion_tokens: 1` (or `max_tokens: 1`) directly to a prefill engine without KV handoff (`single_leg: true` in the journal). See [Sequential connectors](../concepts/kv-handoff.md#sequential-connectors).
 - **Empty stream chunks**: TensorRT-LLM emits a chunk on every decoding step, including steps whose text is empty while holding multi-byte characters or buffered tokens. Narwhal counts each chunk toward token progress and first-token detection.
 - **Tool choice limit**: Chat requests where `tool_choice` names a specific function return HTTP 400.
-- **Model format and media**: TensorRT-LLM requires a checkpoint directory (single-file models are rejected) and has no tested media types.
+- **Model format and media**: TensorRT-LLM requires a checkpoint directory (single-file models are rejected), and no media types are tested with it.
 - **Reserved fields**: The router reserves `disaggregated_params` and `prompt_token_ids` and rejects client bodies that include them.
 
 For all completion body checks, see [Completion routes](../reference/http-api/completions.md).

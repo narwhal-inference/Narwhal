@@ -16,10 +16,10 @@ The scheduler places requests only on available engines. An engine is unavailabl
 | Ejected | The router removed the engine from placement until a readmission check passes. | `ejected` |
 | On hold | The router keeps the engine out of placement for a set time or until an inference probe passes. | `holds`, `quarantined` |
 | Draining | An operator or a restart drains the engine. | `draining` |
-| Changing role | An engine-side role change or transfer refresh is in progress. | |
-| Unattested | With `engine_contract`, the router couldn't connect to the engine or verify its process. The engine must attest again. | |
+| Changing role | An engine-side role change or transfer refresh is in progress. | None |
+| Unattested | With `engine_contract`, the router couldn't connect to the engine or verify its process. The engine must attest again. | None |
 
-Engines on probation remain eligible for placement but have a higher placement price. For draining and readmission checks, see [Engine lifecycle and membership](engine-lifecycle.md). For attestation, see [Engine attestation](attestation.md).
+Engines on probation remain eligible for placement but have a higher placement cost. For draining and readmission checks, see [Engine lifecycle and membership](engine-lifecycle.md). For attestation, see [Engine attestation](attestation.md).
 
 When an engine becomes unavailable, existing requests continue running, but the scheduler stops assigning new requests to it.
 
@@ -32,7 +32,7 @@ Each failed leg of a request counts against its engine in one failure class. The
 | `connection` | The leg could not connect: the connection was refused or timed out, or the host did not resolve or was unreachable. | Eject | Stop until a readmission check passes. |
 | `timeout` | A leg timed out, or failed with an error of no other class, such as a read or protocol error. | [Health verification](#health-verification) | Continue when the engine responds on its health route. Stop when it does not, because the router ejects it. |
 | `overload` | The engine returned 408 or 429, or a decode leg returned no first token in time. | [Health verification](#health-verification) | The same as `timeout`. |
-| `inference_status` | The engine returned 401 or a 5xx status. | [Inference verification](#inference-verification) | Stop at once, on a hold, until the inference probe passes. A failed probe ejects the engine. |
+| `inference_status` | The engine returned 401 or a 5xx status. Statuses 401 and 5xx other than 500, 502, 503, and 504 are not [retried](admission.md#retries). | [Inference verification](#inference-verification) | Stop at once, on a hold, until the inference probe passes. A failed probe ejects the engine. |
 | `kv_handoff` | The prefill response did not contain KV handoff parameters. | [Inference verification](#inference-verification) | The same as `inference_status`. |
 | `stream` | The decode stream stopped producing data or ended without its expected terminator. | [Inference verification](#inference-verification) | The same as `inference_status`. |
 
@@ -79,7 +79,7 @@ The router writes an `engine_probe` event with the probe's outcome to the journa
 A hold keeps an engine out of placement without an ejection. It has two kinds:
 
 - **`inference`**: The hold of an inference suspect. It lasts until the inference probe passes.
-- **`timed`**: A hold of `recovery.failure_quarantine_s` after a failed leg that points at the engine. The default of zero turns timed holds off.
+- **`timed`**: A hold of `recovery.failure_quarantine_s` after a failed leg attributed to the engine. The default of zero turns timed holds off.
 
 A timed hold ends when its time passes or when the engine responds to a liveness sweep. A hold also ends when the engine is ejected or drained.
 
@@ -109,11 +109,11 @@ Each engine has a baseline, which is a moving average of its scores while it is 
 limit = recovery.health.drift_band * max(baseline, 1.0)
 ```
 
-A slowdown that affects the whole fleet is no reason to remove one engine. When at least three engines have a score and half or more of the other engines are also over their band, the window does not count against the engine. The window counts again when the score of the engine exceeds `recovery.health.relative_band` times the median score of the others. A `relative_band` of zero turns this exception for fleet-wide slowdowns off.
+A fleet-wide slowdown does not justify removing one engine. When at least three engines have a score and half or more of the other engines are also over their band, the window does not count against the engine. The window counts again when the score of the engine exceeds `recovery.health.relative_band` times the median score of the others. A `relative_band` of zero turns this exception for fleet-wide slowdowns off.
 
 Consecutive windows over the drift limit trigger probation and ejection:
 
-- After `recovery.health.probation_windows` windows over the limit, the engine enters probation. The scheduler adds `recovery.health.probation_penalty_s` to the engine's placement price so other engines receive traffic first.
+- After `recovery.health.probation_windows` windows over the limit, the engine enters probation. The scheduler adds `recovery.health.probation_penalty_s` to the engine's placement cost so other engines receive traffic first.
 - After `recovery.health.evict_windows` windows over the limit, the router ejects the engine with cause `drift`.
 - An engine exits probation after `recovery.health.recovery_windows` consecutive windows within the limit, or as soon as its last decode stream finishes after switching to prefill.
 
@@ -123,7 +123,7 @@ Consecutive windows over the drift limit trigger probation and ejection:
 
 The router does not put an engine on hold, eject it after a failed probe or eject it for drift when no other available engine can serve its role. It logs that the engine stays in service. When an ejection or a drain leaves a held engine as the only one for its role, the router ends that hold with the cause `uncovered`.
 
-This protection doesn't cover connection failures, liveness, process identity, profile generation or failed role changes. The router ejects the engine in those cases even if it is the last one in its role. It also stops placing requests on the last engine if that engine is unattested.
+This protection does not cover connection failures, liveness, process identity, profile generation or failed role changes. The router ejects the engine in those cases even if it is the last one in its role. It also stops placing requests on the last engine if that engine is unattested.
 
 Requests already running on an ejected engine finish or time out. Because SGLang engines must be idle before switching roles, the router cancels requests waiting for their first token on an ejected engine if they block an urgent role change, and retries them under the normal [retry rules](admission.md#retries).
 

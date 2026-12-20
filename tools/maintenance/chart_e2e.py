@@ -2241,10 +2241,8 @@ def gateway_values(document: dict, mode: str) -> dict:
 def probe_gateway(
     cluster: Cluster, image: str, model: dict, name: str, picker: str, *, tls: bool = False
 ) -> dict:
-    """HTTP status of each router route through the Gateway, probed from the fleet's namespace.
-
-    With tls, the probe uses the HTTPS listener and trusts only the Gateway's certificate.
-    """
+    """HTTP status of each router route through the Gateway, probed from the fleet's namespace."""
+    # With tls, the probe uses the HTTPS listener and trusts only the Gateway's certificate.
     trusted = ""
     if tls:
         secret = json.loads(

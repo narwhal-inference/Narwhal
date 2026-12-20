@@ -7,7 +7,7 @@ description: "The lifecycle, membership, engine build, scrape target and handoff
 
 The control routes drain, readmit, add and remove engines, and accept the next engine build. They also publish the scrape targets and the state handoff of the router. For the tasks, see [Draining and readmitting engines](../../operate/drain.md) and [Adding and removing engines](../../operate/membership.md).
 
-Every route on this page requires the control token: see [Authentication](#authentication). The `GET` routes return HTTP 503 with an `error` object of type and code `standby`, a `reason` and `Retry-After: 1` when the router does not control the fleet or is stopping.
+Every route on this page requires the control token. See [Authentication](#authentication). When the router does not control the fleet or is stopping, `GET` routes return HTTP 503 with `Retry-After: 1`, a `reason`, and an `error` object whose `type` and `code` are both `standby`.
 
 | Group | Route | Summary |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ A drain of one engine lists exactly one engine. A whole-wave drain sets `wave` a
 | --- | :---: |
 | The drain started | 200 |
 | No control token | 401 |
-| The fleet has no complete `engine_contract`, or a rule above failed | 409 |
+| The fleet has no complete `engine_contract`, or a preceding rule failed | 409 |
 | The body does not match the request fields | 422 |
 | The router does not control the fleet, lost control during the drain, or could not read the process identity of an engine | 503 |
 

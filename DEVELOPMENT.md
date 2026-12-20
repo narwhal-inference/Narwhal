@@ -187,7 +187,7 @@ Git ignores the following paths so local output and sensitive files don't end up
 | --- | --- |
 | Profiles, journals, and test results | `runs/` |
 | Deployment runs | `.narwhal/runs/` |
-| Fleet config files | `narwhal-fleet.yaml`, `config/fleet.json`, and `config/fleet.*.yaml` |
+| Fleet config files | `narwhal-fleet.yaml`, `config/fleet.json`, `config/fleet.yaml`, `config/fleet.*.json`, `config/fleet.*.yaml`, `config/fleet-*.yaml`, and `config/fleet-control.*.json` |
 | Secrets | `narwhal-fleet-secrets.yaml` and `config/*-secrets.*` |
 | Local Helm values | `config/helm/` |
 

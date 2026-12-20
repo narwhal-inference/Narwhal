@@ -23,7 +23,7 @@ Check that `python3` meets the Python requirement:
 python3 --version
 ```
 
-On macOS, the `python3` of the Command Line Tools is Python 3.9, and pip finds no `narwhal-inference` release for it. Install a newer Python, for example from python.org or Homebrew, and create the environment with it. On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package.
+On macOS, the `python3` from Command Line Tools is Python 3.9, so pip cannot find a `narwhal-inference` release for it. Install a newer Python, for example from python.org or Homebrew, and create the environment with it. On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package.
 
 Create a virtual environment and install `narwhal-inference` in it:
 

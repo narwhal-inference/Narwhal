@@ -55,7 +55,7 @@ spec:
         claimName: models
 ```
 
-The controller derives every other input. It places the engines on every Ready, schedulable node that offers the GPU resource, pins the tree digest of the checkpoint, derives the SLO targets and generates Secrets for the router token and the engine key. For every field, see [NarwhalFleet](../reference/configuration/narwhalfleet.md).
+The controller derives every other input. It places engines on every Ready, schedulable node that offers the GPU resource and pins the checkpoint's tree digest. It also derives the SLO targets and generates Secrets for the router token and engine key. For every field, see [NarwhalFleet](../reference/configuration/narwhalfleet.md).
 
 ## Deploy the fleet
 
@@ -73,7 +73,7 @@ When you interrupt `run`, the controller keeps running the fleet. Run the comman
 narwhal deploy status --target kubernetes --run .narwhal/runs/narwhal
 ```
 
-`status` prints the state and evidence of each stage from the run record and checks whether each process that the run started still runs.
+`status` refreshes the copied evidence, prints the fleet conditions and each stage's state from the run record, and checks whether each recorded pod is still running.
 
 ## Send a request
 

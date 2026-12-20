@@ -150,7 +150,7 @@ def limits_fleet(
     if not isinstance(candidate, (int, float)) or not math.isfinite(candidate):
         raise ValueError("the first-token calibration names no candidate deadline")
     fleet = _json(calibrated / "fleet.json")
-    # The calibrate copy carries the settings of the profile stage, which a later profile run
+    # The calibrate copy keeps the profile stage's settings, which a later profile run
     # may have changed without rerunning calibrate.
     for path in PROFILE_SETTINGS:
         _drop(fleet, path)

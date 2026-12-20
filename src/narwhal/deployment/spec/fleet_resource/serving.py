@@ -53,11 +53,8 @@ IMAGES = object_field(
 
 
 RELEASE = object_field(
-    "The Narwhal release the fleet deploys: narwhal deploy reads its release manifest, from "
-    "--release-manifest or the GitHub release, and refuses one whose SHA-256 differs. On "
-    "Kubernetes the controller reads the narwhal chart's releaseManifest, refuses the fleet "
-    "unless it matches and lists the chart's images, and runs its images wherever the fleet sets "
-    "none",
+    "Narwhal release deployed by the fleet. Both `narwhal deploy` and the Kubernetes controller "
+    "verify the release manifest SHA-256 and use its images wherever the fleet omits one",
     {
         "version": string_field(
             "The release, MAJOR.MINOR.PATCH",

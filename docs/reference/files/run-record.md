@@ -14,7 +14,7 @@ type: reference
 
 ## One stage in both documents
 
-The values below come from a router pair on SSH hosts, with the times rounded to milliseconds. The two `preflight` entries of `run.json` passed, on the fourth and third attempts of their stage instances, with the fields that the status document uses:
+These values come from a router pair on SSH hosts, with the times rounded to milliseconds. The two `preflight` entries of `run.json` passed, on the fourth and third attempts of their stage instances, with the fields that the status document uses:
 
 ```json
 "preflight[node-1]": {
@@ -72,7 +72,7 @@ A record has exactly these fields beside `schema` and `schema_version`:
 | `run_id` | string | ID of the run, 32 hexadecimal digits, set when the record is created. |
 | `target` | string | `dev`, `ssh` or `kubernetes`. A run directory serves one target. |
 | `narwhal_version` | string | Narwhal version of the latest runner. |
-| `revision` | string | `sha256:` digest of the Narwhal source of the latest runner. |
+| `revision` | string | `sha256:` digest of the latest runner's Narwhal source. |
 | `graph_sha256` | string | `sha256:` digest of the stage graph. |
 | `created_at`, `updated_at` | float | Creation time and the time of the latest update, in seconds since the epoch. A runner sets `updated_at` when it opens and when it releases the run. A status read sets it when it records the new identity of a restarted process. |
 | `lock` | object or null | Runner that owns the run: `owner` and `acquired_at`. Null once the runner releases the run. |
@@ -178,7 +178,7 @@ For a reused stage, `qualified_at`, `profiled_at` and `calibrated_at` are set to
 | Field of `fabric[]` | Type | Meaning |
 | --- | --- | --- |
 | `edge` | string | Edge name. |
-| `measured_gbps` | float | Lowest measured bitrate of the samples of the edge. |
+| `measured_gbps` | float | Lowest measured bitrate across the edge's samples. |
 | `budget_gbps` | float | Highest required bitrate among the roles of those samples. |
 
 | Field of `engines[]` | Type | Meaning |

@@ -149,7 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--journal",
         default="",
-        help="request journal file; the router rotates it to a .1 file at half of "
+        help="request journal file. The router rotates it to a .1 file at half of "
         "serving.max_journal_bytes (default: journal.jsonl beside the profiles file)",
     )
     ap.add_argument(

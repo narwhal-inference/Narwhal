@@ -157,11 +157,7 @@ class FenceGate:
 
 
 class FencedWrites(httpx.AsyncBaseTransport):
-    """Transport that sends an engine's fenced writes through its sidecar, signed with an epoch.
-
-    A sidecar without the write route answers 404 without the fence header; the write then goes
-    to the engine as it is. A stale-epoch refusal raises StaleLeaseEpoch.
-    """
+    """Transport sending an engine's fenced writes through its sidecar, signed with an epoch."""
 
     def __init__(
         self,

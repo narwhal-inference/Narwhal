@@ -19,7 +19,7 @@ The command creates the `--out` directory with mode `0700`. The directory must n
 | `<nnnn>-health.json`, `<nnnn>-ready.json`, `<nnnn>-state.json`, `<nnnn>-lifecycle.json` | Redacted responses of `/health`, `/ready`, `/narwhal/state` and `/narwhal/lifecycle`. |
 | `<nnnn>-metrics.txt` | Redacted response of `/metrics`. |
 
-`<nnnn>` is the four-digit index of the source in `sources` of the manifest. Files come first, in selection order, then the five router responses.
+`<nnnn>` is the four-digit index of the source in the manifest's `sources` list. Files come first, in selection order, then the five router responses.
 
 Every saved file is redacted, and so are the `source`, `error` and `content_type` fields of the manifest. Redaction removes credentials always, and request and response content unless `policy.include_request_content` of the manifest is `true`. Credential files are never copied. Before you share a bundle, check that policy field, and read the saved files against the rules in [Redaction](#redaction): the rules match known secrets and credential patterns, and a secret in neither form stays in the file. `collect` does not redact host names, addresses or commands, so check for them too.
 
@@ -51,7 +51,7 @@ Each row of `sources` has these fields:
 | `source` | string | Absolute path of the file, or URL of the router route, redacted. |
 | `kind` | string | `artifact` for a file, `http` for a router response, `selection` for a failed read of `lifecycle.json` under `--instance`. |
 | `collected_at` | string | Time of the read, ISO 8601 in UTC. |
-| `status` | string | Outcome. See the next table. |
+| `status` | string | Outcome. See the `status` values table in this section. |
 | `error` | string | Cause, redacted, when the read recorded one. |
 | `file` | string | Name of the saved file in the bundle. |
 | `bytes` | integer | Size of the saved, redacted file. |

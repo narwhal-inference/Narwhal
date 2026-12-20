@@ -14,7 +14,7 @@ type: guide
 | [First-token calibration](#calibrate-the-first-token-deadline) | `--calibrate-first-token`, `--input-tokens`, `--observation-timeout-s` and `--calibration-out` with a new path | The calibration file with `candidate_deadline_s` | An engine process restarts or an engine joins. `--calibration-base` measures only the groups of those engines |
 | [Output check](#check-the-output-of-split-requests) | `--check-output`, `--router-url` and `--journal` | One line for each step and the exit status | The engine image, the model or the KV transport changed |
 
-The `calibrate`, `preflight` and `trial` stages of `narwhal deploy run` run the same command. Use these commands to repeat checks, recalibrate after an engine restart or validate a manually deployed fleet.
+The `calibrate` and `preflight` stages of `narwhal deploy run` run `narwhal-check`. The `trial` stage runs `narwhal.deployment.load_trial`, then calls `narwhal-check --ring` and `narwhal-check --check-output` at the end. Use these commands to repeat checks, recalibrate after an engine restart, or validate a manually deployed fleet.
 
 For the complete option and gate reference, see [`narwhal-check`](../reference/cli/narwhal-check.md). For the files the command writes, see [Profile and calibration files](../reference/files/profiles.md) and [Attestation and fabric evidence](../reference/files/evidence.md).
 
@@ -78,17 +78,17 @@ narwhal-check --fleet fleet.json --no-kv
 narwhal-check --fleet fleet.json --evidence-out preflight-evidence.json
 ```
 
-The file records each probe with the attested identity of both engine processes before and after it, and the SHA-256 of the fleet file and of the profile store. Its `status` is `passed` only when no gate failed and none was skipped. The command exits with status 1 when a gate is skipped, when an eligible pair has no passing probe, or when the fleet file, the profile store or an engine process changed during the run.
+The file records each probe with both engine processes' attested identities before and after it, plus SHA-256 digests of the fleet file and profile store. Its `status` is `passed` only when zero gates fail or are skipped. The command exits with status 1 if any gate is skipped, an eligible pair has no passing probe, or the fleet file, profile store, or an engine process changed during the run.
 
 ### Verify saved evidence
 
-`--verify-evidence` checks a saved evidence file against the fleet as it is now. It sends no completion requests.
+`--verify-evidence` checks a saved evidence file against the fleet as it is now. It does not send completion requests.
 
 ```bash
 narwhal-check --fleet fleet.json --verify-evidence preflight-evidence.json
 ```
 
-The command reports a problem when the fleet file, the profile store, the engine contract or the set of eligible pairs changed since the evidence was written, and when an engine process or its attestation changed. It prints each problem on a `FAIL` line and exits with status 1. When the evidence is still valid, it prints `directed KV evidence matches the current fleet, profiles, and processes`.
+The command reports a problem if the fleet file, profile store, engine contract, or eligible pairs changed after the evidence was written. It also reports if an engine process or its attestation changed. It prints each problem on a `FAIL` line and exits with status 1. When the evidence still matches, it prints `directed KV evidence matches the current fleet, profiles, and processes`.
 
 ## Calibrate the first-token deadline
 
@@ -158,7 +158,7 @@ narwhal-check --fleet fleet.json --check-output \
 ```
 
 1. `narwhal-check` sends 300 prompts to a single prefill engine. If any response omits its code, it reports an invalid run because the model or engine failed even without a KV transfer. On SGLang, this step can take several minutes because a prefill engine returns one token per request.
-2. Next, it sends 300 prompts through the router and reads the journal to check which engines served each request. Only unretried requests split across two engines count; it replaces any others with new prompts for up to three more rounds.
+2. Next, it sends 300 prompts through the router and reads the journal to check which engines served each request. Only unretried requests split across two engines count. It replaces any others with new prompts for up to three more rounds.
 
 Prompts use four lengths: one token below a KV block boundary, on the boundary, one token above it, and the longest length that leaves room for the response within the calibrated length. `narwhal-check` retries on HTTP 429 or HTTP 503, and exits with status 1 if any response omits its code or fewer than 300 split requests count.
 

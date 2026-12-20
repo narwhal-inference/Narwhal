@@ -315,10 +315,7 @@ def update_pr_body(number: int, body: str) -> None:
 
 
 def sync_release_pr(root: Path, branch: str, number: int, date: str) -> bool:
-    """Compile pending fragments onto branch and sync the release PR body with CHANGELOG.md.
-
-    Returns True when the release notes are finalized and synced, or False when no fragments exist.
-    """
+    """Compile pending fragments onto branch and sync the release PR body with CHANGELOG.md."""
     value = version(root)
     try:
         body = notes(root, value)

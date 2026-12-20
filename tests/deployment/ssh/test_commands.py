@@ -41,7 +41,7 @@ def checked(fp, answer, round_trip):
     """Function that registers the host check answers of both hosts."""
 
     def register(a=None, b=None, config=CONFIG, image=PLATFORM, gpus=""):
-        # Host A's read of the host image fails when A holds no image, which cancels the read
+        # Host A's image read fails when A has no image, which cancels the read
         # on host B. Whether B's read ran by then depends on thread timing, so its answer must
         # not be the next one in the order of host B.
         fp.register(["ssh", fp.any(), B, fp.regex(HELD)], stdout=PLATFORM, occurrences=READS)

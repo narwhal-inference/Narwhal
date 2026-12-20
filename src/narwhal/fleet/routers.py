@@ -21,7 +21,7 @@ class NoController(httpx.HTTPError):
 
 
 class RouterClient:
-    """Client of the routers of a fleet, which sends each request to the router in control."""
+    """Client for a fleet's routers, sending each request to the controlling router."""
 
     def __init__(
         self,

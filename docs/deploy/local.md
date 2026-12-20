@@ -5,13 +5,13 @@ type: guide
 
 # Running a local fleet
 
-Start two to eight engines and a router on one Linux, WSL2 or Apple silicon macOS machine with `narwhal deploy --target local`, send load through the router, then stop the fleet and delete its files.
+Start two to eight engines and a router on one Linux, WSL2, or Apple silicon macOS machine with `narwhal deploy --target local`. Then send load through the router, stop the fleet, and delete its files.
 
 For the complete option reference with defaults, see [`narwhal deploy`](../reference/cli/deploy.md) and [`narwhal dev`](../reference/cli/dev.md).
 
 ## Prerequisites
 
-- Complete [Get started](../get-started/index.md) on the machine, and run every command on this page from that Python environment.
+- Complete [Get started](../get-started/index.md) on the machine, and run every command in this guide from that Python environment.
 - Check the machine against this table. The values are for the default template with four engines.
 
 | Requirement | Value |
@@ -24,7 +24,7 @@ For the complete option reference with defaults, see [`narwhal deploy`](../refer
 | Memory | 1,800 MiB of available host memory on the CPU (450 MiB per engine), or 4.4 GB of GPU memory with the CUDA 12 build |
 | Ports | 18000 and 18101 to 18104 free on `127.0.0.1` |
 | GPU | Optional. The `cuda12` build needs an NVIDIA driver with CUDA 12 support |
-| System dependencies | On Linux, the CPU build requires GNU OpenMP and OpenSSL 3. On Debian and Ubuntu, install `libgomp1` and `libssl3`. On Debian 13 and Ubuntu 24.04, install `libssl3t64` instead of `libssl3`. A minimal container image such as `python:3.12-slim` has no `libgomp1` |
+| System dependencies | On Linux, the CPU build requires GNU OpenMP and OpenSSL 3. On Debian and Ubuntu, install `libgomp1` and `libssl3`. On Debian 13 and Ubuntu 24.04, install `libssl3t64` instead of `libssl3`. A minimal container image such as `python:3.12-slim` does not include `libgomp1` |
 
 ## Start the fleet
 
@@ -78,7 +78,7 @@ narwhal deploy init --target local --template direct-qwen35-08b-v1.json --engine
 
 ### Preview the run
 
-`plan` reads the fleet file and prints each stage, whether `run` would run it, and why. It starts nothing.
+`plan` reads the fleet file and prints each stage, whether `run` would run it, and why. It does not start any processes.
 
 ```bash
 narwhal deploy plan --target local
@@ -92,7 +92,7 @@ Before the first run, `plan` lists the five stages of a llama.cpp fleet: `packag
 narwhal deploy run --target local
 ```
 
-`run` downloads any pinned file that the run directory lacks, starts the engines and the router, and sends one completion through the router to verify the fleet. Its last line prints the router URL, `http://127.0.0.1:18000` with the default ports.
+`run` downloads any missing pinned file, starts the engines and the router, and sends one completion through the router to verify the fleet. Its last line prints the router URL, `http://127.0.0.1:18000` with the default ports.
 
 With the default template and four engines, the first `run` after `init` takes about 2 s on the CPU and about 24 s on an NVIDIA GPU.
 
@@ -112,7 +112,7 @@ narwhal deploy status --target local
 narwhal dev ask "What is the capital of France?"
 ```
 
-`ask` sends the prompt through the router and prints a JSON object with the reply, its time to first token, its output tokens per second and the engines that served its prefill and decode.
+`ask` sends the prompt through the router and prints a JSON object. It reports the reply, TTFT, output tokens per second, and the prefill and decode engines.
 
 ## Send load
 
@@ -124,7 +124,7 @@ With `--repeat` and no prompt, `ask` cycles through 12 built-in prompts. This co
 narwhal dev ask --repeat 200 --concurrency 8
 ```
 
-`ask` prints the request and failure counts, the wall time, the time to first token and the time per output token at the median and the 95th percentile, and the request and output token throughput. It exits with status 1 when a request fails.
+`ask` prints the request and failure counts, wall time, and request and output token throughput. It also reports median and 95th-percentile TTFT and TPOT. It exits with status 1 when a request fails.
 
 To watch each engine's role and requests in flight during the batch, run `narwhal dev watch` in a second terminal. See [Reading the live view](../observe/live-view.md).
 

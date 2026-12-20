@@ -49,7 +49,7 @@ A request to `POST /v1/completions` or `POST /v1/chat/completions` passes throug
 2. **Validation.** The router returns HTTP 503 while it is not ready. It rejects a body that is too large, is not valid JSON or specifies another model. It also rejects `n` or `best_of` above 1, because the prefill leg generates one token and the two legs would disagree on the sampling width.
 3. **Arrival.** The router records the estimated prompt length and the requested output length as demand for the role controller, which uses it to move engines between prefill and decode. The estimate divides the characters of the text and tools by `engine.chars_per_token`, and adds the tokens of each image that the router estimates from its size, as in [Media prompt sizing](#media-prompt-sizing). The request then takes an admission seat or waits for one.
 4. **Sizing.** The sizer asks the least busy live engine to tokenize the prompt, unless the prompt is already a list of token IDs. It hashes the token IDs into prefix blocks and looks up how many leading blocks each engine caches. See [Prefix residency](prefix-residency.md). When no engine counts a request with media within `engine.tokenize_timeout_s`, the sizer keeps the estimate.
-5. **Prefill placement.** The scheduler prices the prefill engines for the request and picks one. In `predictive` admission mode, the router refuses the request when the projected time to first token exceeds the budget or no decode engine can take the request in time. See [Placement](placement.md) and [Admission and retries](admission.md).
+5. **Prefill placement.** The scheduler estimates prefill latency on each engine and picks one. In `predictive` admission mode, the router refuses the request when the projected time to first token exceeds the budget or no decode engine can take the request in time. See [Placement](placement.md) and [Admission and retries](admission.md).
 6. **Prefill leg.** The engine client sends the body to the prefill engine with `max_tokens` set to 1, `stream` set to false and the fields of the KV connector. The router discards the token that the prefill engine returns.
 7. **Decode placement.** The scheduler picks the decode engine. It avoids the engine that ran the prefill when another decode engine is available.
 8. **Decode leg.** The engine client sends the original prompt to the decode engine with the handoff parameters and `stream` set to true. The decode engine takes the KV cache from the prefill engine and generates the output. See [KV handoff](kv-handoff.md).
@@ -100,13 +100,13 @@ The router is one process with one event loop. The first four parts below serve 
 
 - **Ingress**: The middleware that counts each completion request, enforces the in-flight limit and authenticates control requests.
 - **Sizer**: The part that counts the prompt tokens of a request and matches the prompt against the prefix caches of the engines.
-- **Scheduler**: The part that prices the engines for a request and picks one for each phase. It also keeps the list of engines that are excluded from placement.
+- **Scheduler**: The part that estimates engine latency for a request and picks one for each phase. It also keeps the list of engines that are excluded from placement.
 - **Engine client**: The HTTP client that runs the prefill leg and the decode leg and probes engine health.
 - **Role controller**: The part that estimates demand and moves engines between prefill and decode.
 - **Monitoring loop**: The loop that runs role control, health checks, readmission and liveness sweeps. See [Monitoring loop](#monitoring-loop).
 - **Journal**: The JSON Lines file that receives one row for each request and one row for each control event.
 
-Every price comes from the engine profiles, which the deployment measures before the router starts. See [Profiles and cost models](profiles.md).
+Every estimate comes from the engine profiles, which the deployment measures before the router starts. See [Profiles and cost models](profiles.md).
 
 The router's HTTP server duplicates each listening socket across 16 file descriptors and runs a listener on each, because uvloop accepts only one new connection per listener on each event loop turn.
 
@@ -134,6 +134,6 @@ A stage that raises an error counts as a failed pass. After `controller.monitor_
 
 ## What the operator observes
 
-- `GET /narwhal/state` returns the live state of every part on this page: the pools, the loads, the last controller decision, the excluded engines and the monitoring stages. See [State route](../reference/http-api/state.md).
+- `GET /narwhal/state` returns the live state of each router component: the pools, the loads, the last controller decision, the excluded engines and the monitoring stages. See [State route](../reference/http-api/state.md).
 - `GET /metrics` exposes the same state as Prometheus metrics. See [Traffic metrics](../reference/telemetry/traffic-metrics.md).
 - The journal has one row for each request with its prefill engine, its decode engine and its outcome. See [Request journal](../reference/files/journal.md).

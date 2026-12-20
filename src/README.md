@@ -30,7 +30,7 @@
 | The `narwhal` root command, command results, and shared command options and failure messages | `command.py`, `command_results.py`, `cli_support.py` |
 | Credential redaction for command results, diagnostic bundles and deploy messages  | `redaction.py`                                        |
 | Process identity from `/proc`, owner-only file writes and file digests            | `processes.py`, `files.py`                            |
-| Serving entry point, versioned document contracts, the Kubernetes API group, the installed version and build identity, and shared types | `cli.py`, `contracts.py`, `provenance.py`, `types.py` |
+| Serving entry point, versioned document contracts, Kubernetes API group, installed version and build identity, logo, example fleet file, and shared types | `cli.py`, `contracts.py`, `provenance.py`, `logo.py`, `fleet.example.json`, `types.py` |
 
 Paths are relative to `src/narwhal/`.
 

@@ -1,4 +1,4 @@
-"""Execution of a request: admission pricing, prefill, handoff, decode and retries."""
+"""Execution of a request: admission costing, prefill, handoff, decode, and retries."""
 
 from __future__ import annotations
 

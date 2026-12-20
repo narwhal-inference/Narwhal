@@ -13,13 +13,9 @@ NUMBER = re.compile(r"`?-?\d+(\.\d+)?`?")
 
 @dataclass(frozen=True)
 class Route:
-    """Hand-written parts of one route.
+    """Hand-written parts of one HTTP route."""
 
-    `text` follows the heading of the route and `after` follows its generated tables. `group`
-    labels the route in the route table of the page. `before` pairs a heading with the Markdown
-    of a section that precedes the route. `summary` is the summary of a route that the OpenAPI
-    document of the application does not list.
-    """
+    # `summary` covers routes absent from OpenAPI; `before`/`after` hold surrounding Markdown.
 
     method: str
     path: str
@@ -32,12 +28,9 @@ class Route:
 
 @dataclass(frozen=True)
 class Page:
-    """Hand-written parts of one HTTP reference page and the routes on it.
+    """Hand-written parts of one HTTP reference page and its routes."""
 
-    `application` names the FastAPI application of the routes, `router` or `sidecar`. `lead`
-    pairs a heading with the Markdown of a section before the routes, and `sections` with one
-    after them.
-    """
+    # `application` is `router` or `sidecar`; `lead`/`sections` hold Markdown before/after routes.
 
     path: str
     title: str
@@ -504,9 +497,9 @@ CONTROL = Page(
         "the tasks, see [Draining and readmitting "
         "engines](../../operate/drain.md) and [Adding and removing "
         "engines](../../operate/membership.md).\n\nEvery route on this page requires the control "
-        "token: see [Authentication](#authentication). The `GET` routes return HTTP 503 with an "
-        "`error` object of type and code `standby`, a `reason` and `Retry-After: 1` when the "
-        "router does not control the fleet or is stopping."
+        "token. See [Authentication](#authentication). When the router does not control the fleet "
+        "or is stopping, `GET` routes return HTTP 503 with `Retry-After: 1`, a `reason`, and an "
+        "`error` object whose `type` and `code` are both `standby`."
     ),
     application="router",
     lead=(
@@ -566,7 +559,7 @@ CONTROL = Page(
                 ("The drain started", "200"),
                 ("No control token", "401"),
                 (
-                    "The fleet has no complete `engine_contract`, or a rule above failed",
+                    "The fleet has no complete `engine_contract`, or a preceding rule failed",
                     "409",
                 ),
                 ("The body does not match the request fields", "422"),

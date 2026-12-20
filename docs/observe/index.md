@@ -68,4 +68,9 @@ The monitoring stack is Prometheus and Grafana with the scrape configuration, th
 
 ## Dashboard
 
-The Narwhal Orchestrator dashboard in Grafana reads the history in Prometheus over a time range that you choose. Beyond the figures of the live view, it shows the share of requests within the SLO, the rate of each request outcome, the running requests, KV cache use and prefix cache hits that each engine reports, the role history of each engine, the alerts that fired, the deployment status and the lease of a router pair.
+The Narwhal Orchestrator dashboard in Grafana queries Prometheus history over your selected time range. In addition to the live view figures, it displays:
+
+- Request outcomes by rate and the share within the SLO.
+- Engine-reported running requests, KV cache use, and prefix cache hits.
+- Engine role history and firing alerts.
+- Deployment status and router pair lease state.

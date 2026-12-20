@@ -29,7 +29,7 @@ The engine pods run on the host network and add the `IPC_LOCK` capability, which
 
 ### Verify the release
 
-Each release publishes the chart to `oci://ghcr.io/narwhal-inference/charts/narwhal` at the version of the release. The image defaults of the published chart are the images of the release manifest, so the chart installs with no images in the values. To check the signatures of the chart and the images first, see [Verifying a release](release.md).
+Each release publishes the chart to `oci://ghcr.io/narwhal-inference/charts/narwhal` at that release version. The chart's default images match the release manifest, so you do not need to set image values. To check the signatures of the chart and the images first, see [Verifying a release](release.md).
 
 ### Label the namespace
 
@@ -68,7 +68,13 @@ Each other source of `spec.engines.modelVolume` needs its name in `modelVolumeSo
 | `nfs` | The server in `modelNfsServers` and a directory under a path in `modelNfsPathPrefixes` |
 | `csi` | The driver in `modelCsiDrivers` |
 
-The controller rejects a `hostPath` in a system, kubelet or container runtime directory of the node, regardless of the configured prefixes: `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/etc`, `/boot`, `/root`, `/home`, `/host`, `/var/log`, `/var/snap`, `/opt/cni`, the `kubelet`, `etcd`, `containerd`, `docker`, `containers`, `cri-o`, `crio`, `rancher`, `k0s` and `cni` directories of `/var/lib`, and `/var`, `/var/lib` and `/opt` themselves. Keep the checkpoint in a directory such as `/srv/models`.
+Regardless of the configured prefixes, the controller rejects any `hostPath` inside these node system, kubelet, or container runtime directories:
+
+- `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/etc`, `/boot`, `/root`, `/home`, `/host`, `/var/log`, `/var/snap`, `/opt/cni`
+- `/var`, `/var/lib`, and `/opt`
+- `/var/lib/{kubelet,etcd,containerd,docker,containers,cri-o,crio,rancher,k0s,cni}`
+
+Keep the checkpoint in a directory such as `/srv/models`.
 
 !!! warning
 
@@ -123,7 +129,7 @@ For what the controller does with these objects, see [Kubernetes controller](../
 
 Writing the NarwhalFleet chooses the engine image, and that image receives the engine API key. Write access therefore amounts to read access to every Secret in the namespace. The Kubernetes `edit` and `admin` roles do not include the NarwhalFleet resource.
 
-Bind the Role `<release>-fleet-editor` to each identity that deploys the fleet:
+Bind the Role `<release>-fleet-editor` to each identity that deploys the fleet. Replace `narwhal` with your release name or namespace if different:
 
 ```bash
 kubectl create rolebinding fleet-editors --namespace narwhal \
@@ -177,7 +183,7 @@ Until the CustomResourceDefinition matches the schema of the controller, the fle
 
     If the volume's reclaim policy is `Retain`, as it is by default for volumes you create by hand, also delete the PersistentVolume and the files in its directory.
 
-4. Once the fleet's pods are gone, delete the admission policy and its binding. If you kept the state claim, keep the policy too, because it stops other pods from mounting the claim:
+4. Once the fleet's pods are gone, delete the admission policy and its binding. If you kept the state claim, keep the policy too, because it stops other pods from mounting the claim. Replace the first `narwhal` with your namespace name if different:
 
     ```bash
     kubectl delete validatingadmissionpolicybinding narwhal-narwhal

@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--calibration-base",
         type=Path,
-        help="calibration file from an earlier run; narwhal-check reuses complete groups for "
+        help="calibration file from an earlier run. narwhal-check reuses complete groups for "
         "unchanged engines and measures the rest",
     )
     ap.add_argument(
@@ -97,10 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--router-url",
-        help="URL of the router managing the fleet. Calibration requires the router to confirm "
-        "that each engine being measured has been drained or is outside the fleet. If you "
-        "specify --check-output, the command also sends the test prompts to this router. "
-        "Requests to the router use the control token from NARWHAL_ROUTER_TOKEN",
+        help="router URL, authenticated with NARWHAL_ROUTER_TOKEN. Calibration checks that "
+        "measured engines are drained or outside the fleet, and --check-output sends test "
+        "prompts to this router",
     )
     ap.add_argument(
         "--check-output",

@@ -20,8 +20,8 @@ STAGES = Page(
     "Deployment stages",
     "Every stage of the SSH, Kubernetes and local targets: scope, order, products, reuse, time "
     "limits and the changes that rerun each stage.",
-    "Each deployment target has its own stage graph. Find the target in the table below. Its "
-    "section lists every stage in run order with what the stage produces and what reruns it. For "
+    "Each deployment target has its own stage graph. Pick a target to view its stages in run "
+    "order, what each stage produces, and what reruns it. For "
     "how the runner walks a graph, records facts and reuses an earlier run, see "
     "[Deployment stages and reuse](../concepts/deployment-stages.md).",
 )
@@ -39,7 +39,7 @@ LOCAL_LAUNCHED_TARGET = "Any other local fleet"
 
 STAGE_COLUMNS = (
     "In each stage table, After lists the stages a stage runs after directly, and Produces lists "
-    "the facts it records. The rerun table below each stage table shows what reruns a stage. A "
+    "the facts it records. The rerun table after each stage table shows what reruns a stage. A "
     "reusable stage copies its result from the `--reuse-from` or `spec.reuseFrom` run while "
     "every fact it depends on matches. In each rerun table, a change of the fact in the first "
     "column reruns the stages in the last column. An input comes from the fleet file, the "
@@ -48,7 +48,7 @@ STAGE_COLUMNS = (
 )
 
 SSH_TARGET = (
-    "`narwhal deploy run --target ssh` runs every stage below, in this order. The instances of a "
+    "`narwhal deploy run --target ssh` runs these stages in order. The instances of a "
     "concurrent stage run at once, up to `--concurrency`. `trial` runs only with `--trial`."
 )
 
@@ -165,10 +165,10 @@ BACKEND_RELEASE = (
     "The release manifest lists the tested image of each backend. On Kubernetes it is the "
     "default of `spec.engines.image`. `deploy init` writes each launch default into "
     "`spec.engines.launch`. For first-token calibration, the maximum input length is the model "
-    "context length minus the reserved output tokens and the backend's **Context shortfall**. "
-    "If `spec.profiling.decodeRepeats` is unset, `profile` uses the **Decode repeats** value "
+    "context length minus the reserved output tokens and the backend's Context shortfall. "
+    "If `spec.profiling.decodeRepeats` is unset, `profile` uses the Decode repeats value "
     "for the backend. A blank cell uses the `narwhal-profile` default of 3. "
-    "When **Needs an engine key** is `Yes`, SSH deployments require `engineKey` in the secrets "
+    "When Needs an engine key is `Yes`, SSH deployments require `engineKey` in the secrets "
     "file, which `deploy init` creates for you. On Kubernetes, the controller creates a Secret "
     "if you omit `spec.engines.apiKeySecret`."
 )
@@ -179,7 +179,7 @@ COMMAND_RESULTS = Page(
     "The narwhal.command-result document of --format json, its statuses and exit codes, the "
     "narwhal fleet action log, and the schema versions this build writes and reads.",
     "A command run with `--format json` prints one `narwhal.command-result` document on stdout "
-    "and all other output on stderr. The sections below list its fields, the status and exit "
+    "and all other output on stderr. The following sections list its fields, the status and exit "
     "code of each outcome, the action log of `narwhal fleet` and the schema version of every "
     "registered contract. The calibration, profiling limits and fabric files have their own "
     "versions: see [Profile and calibration files](profiles.md) and [Attestation and fabric "

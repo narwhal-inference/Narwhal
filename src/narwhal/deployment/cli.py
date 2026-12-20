@@ -54,9 +54,9 @@ RUN_STAGES = DEPLOY_GRAPH.order()[: DEPLOY_GRAPH.order().index(TRIAL_STAGE) + 1]
 )
 
 ROUTER_PAIR_HELP = (
-    "add a standby router, HAProxy and the lease witness. HAProxy and the witness run on the first "
-    "host in --hosts without GPUs, or on the third host in --hosts when every host has GPUs. The "
-    "standby router runs on another host. Needs three or more hosts"
+    "add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). "
+    "Places HAProxy and the witness on the first host in --hosts without GPUs, or on the third "
+    "host when every host has GPUs"
 )
 
 DESCRIPTIONS = {
@@ -302,9 +302,8 @@ def add_commands(commands: Any) -> None:
                     "--trial",
                     type=Path,
                     metavar="TRIAL",
-                    help="narwhal.capacity-trial trial file. The capacity trial of this file "
-                    "runs against its thresholds after the monitoring stack. Applies on SSH "
-                    "hosts",
+                    help="narwhal.capacity-trial file to run after the monitoring stack. "
+                    "Applies on SSH hosts",
                 )
                 action.add_argument(
                     "--concurrency",

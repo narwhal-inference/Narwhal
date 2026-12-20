@@ -1,4 +1,4 @@
-"""Configuration reference pages rendered from the fleet schemas, readers and chart values."""
+"""Configuration reference pages rendered from the fleet schemas, readers, and chart values."""
 
 from __future__ import annotations
 
@@ -85,11 +85,7 @@ NUMBER = re.compile(r"-?\d+(\.\d+)?")
 
 @dataclass(frozen=True)
 class Table:
-    """Rows of one generated table, the text around it and the fields it covers.
-
-    `lead` precedes the table, then `block`, a fenced example. `notes` follow the table as a
-    list. `covered` names each field the table documents, as namespace:path.
-    """
+    """Rows of one generated table, the text around it, and the fields it covers."""
 
     header: tuple[str, ...]
     rows: tuple[tuple[str, ...], ...]
@@ -186,7 +182,7 @@ def _fence(language: str, text: str) -> str:
 
 
 def _subset(argument: str) -> tuple[str, frozenset[str]]:
-    """Section name and the children that `section/child,child` selects; none selects all."""
+    """Section name and selected children from `section/child,child` (empty selects all)."""
     name, _, children = argument.partition("/")
     return name, frozenset(filter(None, children.split(",")))
 
@@ -374,7 +370,7 @@ def _values(node: Mapping[str, Any]) -> str:
         return _literal(node["const"])
     if "enum" in node:
         values = node["enum"]
-        return _choices(values) if len(values) <= INLINE_CHOICES else "One of the values below"
+        return _choices(values) if len(values) <= INLINE_CHOICES else "One of the listed values"
     if "anyOf" in node:
         return " or ".join(_lower(_values(option)) for option in node["anyOf"])
     kind = node.get("type")
@@ -574,7 +570,7 @@ def _spec_map(argument: str) -> Table:
         (
             _code(name),
             ", ".join(_link(page, argument) for page in found.get(name, ())),
-            _sentence(node.get("description") or ""),
+            re.split(r"(?<=[.!?])\s+", _sentence(node.get("description") or ""), maxsplit=1)[0],
         )
         for name, node in spec_fields().items()
     )

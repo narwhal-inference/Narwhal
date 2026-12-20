@@ -898,7 +898,7 @@ class _Choice:
         ]
 
     def surge_move(self, row: Evaluation) -> bool:
-        """Whether a move to prefill answers a prefill surge that decode can afford."""
+        """Whether a move to prefill handles a prefill surge that decode can afford."""
         return self.prefill_surge and row[0].prefill > self.current_p and row[1] <= self.th.expand
 
     def decode_surge_move(self, row: Evaluation) -> bool:

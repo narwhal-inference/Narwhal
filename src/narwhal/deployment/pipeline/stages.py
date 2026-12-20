@@ -46,10 +46,7 @@ class StageCancelled(KeyboardInterrupt):
 
 
 def seconds(name: str, default: float, environ: Mapping[str, str] | None = None) -> float:
-    """Positive duration in seconds from an environment variable, or the default.
-
-    The variable is read from `environ`, and from the process environment without one.
-    """
+    """Positive duration in seconds from an environment variable, or the default."""
     value = float((os.environ if environ is None else environ).get(name, default))
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be finite and positive")
@@ -272,12 +269,7 @@ def run(
     retain_descendants: bool = False,
     environ: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a stage command under a supervisor with a time budget and return its result.
-
-    The budget is `timeout`, or else the stage time limit variables of `environ`. `environ`
-    also holds the grace periods of the stop, and defaults to the process environment. `env`
-    is the environment of the command.
-    """
+    """Run a stage command under a supervisor with a time budget and return its result."""
     if timeout is not None:
         budget = timeout
     else:

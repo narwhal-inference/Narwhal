@@ -115,7 +115,7 @@ Use the chart version that the release already runs. To limit the route to some 
 
 ### Route to the router pool
 
-With `networkPolicy.enabled`, which is the default, the `inferencePool` mode also needs `gateway.peers`. The NetworkPolicies of the routers and of the endpoint picker admit the Gateway's pods only from those peers, and the chart refuses to render without them.
+With `networkPolicy.enabled`, which is the default, the `inferencePool` mode also needs `gateway.peers`. The router and endpoint picker NetworkPolicies admit Gateway pods only from those peers, and the chart refuses to render without them.
 
 This command upgrades the release with the `inferencePool` mode and admits the pods of the Gateway `inference`:
 
@@ -135,7 +135,7 @@ The picker watches the Lease `narwhal-router` and the pods `router-0` and `route
 
 While no ready router holds the Lease, the picker waits with the request for up to `gateway.endpointPicker.holdSeconds`, 10 by default, and then returns HTTP 503. The pool's `failureMode` is `FailClose`, so the Gateway refuses requests while the picker is unreachable.
 
-The picker stops picking a holder once it has seen no renewal of the Lease for the Lease's duration less `gateway.endpointPicker.leaseSafetyMargin` and half a second. The controller refuses a fleet whose routers run with a larger `--lease-safety-margin` than that value. Both default to 1 second, so change `gateway.endpointPicker.leaseSafetyMargin` together with a `--lease-safety-margin` in `spec.routers.args`.
+The picker drops a lease holder if it does not observe a renewal within the Lease duration minus `gateway.endpointPicker.leaseSafetyMargin` and 0.5 seconds. The controller refuses a fleet whose routers run with a larger `--lease-safety-margin` than that value. Both default to 1 second, so change `gateway.endpointPicker.leaseSafetyMargin` together with a `--lease-safety-margin` in `spec.routers.args`.
 
 For the lease, see [Router lease and failover](../concepts/router-failover.md). For the picker's metrics, see [Deployment and process metrics](../reference/telemetry/process-metrics.md).
 

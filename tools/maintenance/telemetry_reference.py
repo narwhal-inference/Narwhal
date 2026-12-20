@@ -79,12 +79,7 @@ class Family:
 
 @dataclass(frozen=True)
 class Section:
-    """Hand-written heading and text of one metric table, and the source it lists.
-
-    `source` names an entry of the sources that the fixture renders. A section with a
-    `pattern` lists the families of the source whose whole name matches it. A section without
-    one lists the families that no pattern of the page claims.
-    """
+    """Hand-written heading, intro text, and metric source for one table."""
 
     heading: str
     text: str
@@ -117,10 +112,7 @@ class Alert:
 
 @dataclass(frozen=True)
 class AlertPage:
-    """Hand-written parts of the alert page.
-
-    `groups` pairs what failed with the names of the alerts that report it, for the rule table.
-    """
+    """Hand-written intro and failure-to-alert group mappings for the alert page."""
 
     path: str
     title: str

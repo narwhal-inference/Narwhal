@@ -114,7 +114,7 @@ def new_nonce() -> str:
 
 
 def answer(router: NarwhalRouter, nonce: str | None) -> dict[str, Any]:
-    """Handoff that answers a request: the current version with its nonce, version 2 without."""
+    """Handoff for a request, using the current version with a nonce or version 2 without."""
     doc = snapshot(router, nonce)
     if nonce is None:
         doc["schema_version"] = NO_NONCE_VERSION

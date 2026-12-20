@@ -130,7 +130,7 @@ def stage_table(graph: StageGraph, limits: Mapping[str, float] | None = None) ->
 
 
 def rerun_table(graph: StageGraph) -> str:
-    """Table of the facts of a graph and the stages that a change of each reruns."""
+    """Table of graph facts and the stages invalidated when each changes."""
     rows = []
     for fact in graph.facts.values():
         recorded = fact.digest

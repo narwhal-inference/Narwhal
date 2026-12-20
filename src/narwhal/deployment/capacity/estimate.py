@@ -261,7 +261,7 @@ UNDERIVED = (
 
 
 def priced(env: Mapping[str, str], source: str) -> str:
-    """Note that names the GPU count and transport priced by the estimate."""
+    """Note naming the GPU count and transport used by the estimate."""
     found = feasibility.settings(env)
     gpus = f"{found.gpus} {'GPU' if found.gpus == 1 else 'GPUs'}"
     one_host = found.transport == "ucx_tcp" and found.path == feasibility.ONE_HOST

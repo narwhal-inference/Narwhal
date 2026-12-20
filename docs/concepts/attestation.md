@@ -11,12 +11,12 @@ The router uses engine attestation to verify that an engine matches the fleet's 
 
 Attestation has four parts:
 
-- **Attestation document**: A document generated for each engine launch. It records the engine's contract fields, the source of each field and the launch record.
+- **Attestation document**: A JSON record (`engine-attestation.json`) generated for each engine launch. It records the engine's contract fields, the source of each field and the launch record.
 - **Attestation sidecar**: One `narwhal-attest` process for each engine. It serves the attestation document and the identity of the running engine process, and signs each reply.
 - **Attestation key**: A shared fleet secret used by sidecars to sign attestations and by routers to verify signatures. See [Signed attestations](#signed-attestations).
 - **Engine contract**: The `engine_contract` key of the router fleet file. It contains the contract fields that every engine of the fleet must attest. See [Router fleet file](../reference/configuration/router-fleet-file.md).
 
-Without `engine_contract` in the fleet file, the router does not perform attestation checks and trusts all configured engines. The `whole_wave` restart policy and a lifecycle drain both need a complete contract.
+Without `engine_contract` in the fleet file, the router does not attest engines and trusts all configured engines. The `whole_wave` restart policy and a lifecycle drain both need a complete contract.
 
 ## Process generation
 
@@ -34,9 +34,9 @@ For the complete option reference, see [`narwhal-attest`](../reference/cli/narwh
 
 ## The attestation document
 
-The `capture` subcommand of `python -m narwhal.deployment.attestation_contract.cli` writes `engine-attestation.json` for a running engine. It derives the contract from the launch plan, the runtime check of the engine and the captures of the attempt: the startup log, the model dimensions and the captures of the engine's backend. Each populated contract field has a corresponding entry in `sources` containing the source file path and its SHA-256 digest.
+The `capture` subcommand of `python -m narwhal.deployment.attestation_contract.cli` writes `engine-attestation.json` for a running engine. It derives the contract from the launch plan, the engine's runtime check, and the attempt captures: the startup log, model dimensions, and backend captures. Each populated contract field has a corresponding entry in `sources` containing the source file path and its SHA-256 digest.
 
-The `launch` section records how the engine was started: the launch arguments without the values that differ between launches, the image ID, the pinned packages, the digests of the model configuration and the model files, and the digest of the launcher code.
+The `launch` section records how the engine started. It lists the launch arguments (excluding values that vary between launches), image ID, pinned packages, model configuration and file digests, and launcher code digest.
 
 `capture` publishes one attestation for each engine launch and refuses to capture an engine that already has one. For the commands, see [Module commands](../reference/cli/modules.md). To run them manually, see [Running a router with existing engines](../deploy/manual.md).
 
@@ -111,10 +111,10 @@ The router attests the engines in service at these times:
 
 - At startup, when it controls the fleet.
 - When a standby takes over the fleet. See [Router lease and failover](router-failover.md).
-- On each liveness sweep, for the engines that responded on `/health`. With `recovery.liveness_every` at 0, the router attests every 10 monitoring passes.
+- On each liveness sweep, for the engines that responded on `/health`. For `recovery.liveness_every: 0`, see [Liveness sweep](engine-health.md#liveness-sweep).
 - Before it readmits an engine. See [Engine lifecycle and membership](engine-lifecycle.md).
 
-When the attestation fails, the sidecar cannot be read, or the process start differs from the one that the router recorded, the router ejects the engine with the reason `process_identity` and records a `process_excluded` lifecycle event with the previous and the observed process start. Under the `whole_wave` restart policy, the router then requires a restart wave. When an engine refuses a connection from the router, the router keeps it out of placement until it attests again. When the router cannot read the attestation because it ran out of file descriptors or memory, it does not eject the engine and retries on the next pass. For the other causes of ejection, see [Engine health](engine-health.md).
+The router ejects an engine with reason `process_identity` when attestation fails, the sidecar cannot be read, or the process start differs from the recorded start. It records a `process_excluded` lifecycle event with the previous and observed process start times. Under the `whole_wave` restart policy, the router then requires a restart wave. When an engine refuses a connection from the router, the router keeps it out of placement until it attests again. When the router cannot read the attestation because it ran out of file descriptors or memory, it does not eject the engine and retries on the next pass. For the other causes of ejection, see [Engine health](engine-health.md).
 
 When the attestation of an engine in service passes, the router compares the binding digest of the reply with the generation digest of the engine's profiles. It ejects the engine with the reason `process_identity` when the digests differ, when the engine has no loaded profile, or when its profile is nominal. When the profiles match, the router records that process start as trusted for the engine key and stores the engine's launch record, with its sequence limit and KV lease. The binding digest is the `launch_digest`, or the `attestation_digest` when the reply has no launch record. See [Profiles and cost models](profiles.md).
 

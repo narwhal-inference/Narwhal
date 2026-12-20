@@ -105,7 +105,7 @@ def _evidence(session: kubernetes_cli.Session, action: str) -> dict[str, Any]:
 
 
 def _recorded_env(directory: Path, env: Mapping[str, str]) -> tuple[dict[str, str], str]:
-    """Environment that the estimate prices, and a note on its basis."""
+    """Environment used by the estimate, and a note on its basis."""
     if feasibility.named(env):
         return dict(env), ""
     recorded = placement.recorded_topology(directory) if directory.is_dir() else {}

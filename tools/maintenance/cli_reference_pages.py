@@ -7,13 +7,9 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Command:
-    """Hand-written parts of one command and the parser that fills the rest.
+    """Hand-written parts of one command and the parser that fills the rest."""
 
-    `parser` names a function that returns the parser, as module:function. `subcommand` is the
-    path from that parser to the command. `only` limits the command to those subcommands. `intro`
-    follows the heading of the command on a page of several commands. `rules` pairs a subcommand,
-    or "" for the command itself, with the rules that its parser cannot show.
-    """
+    # `parser` is module:function; `rules` maps a subcommand (or "") to unparsed rules.
 
     name: str
     parser: str
@@ -25,11 +21,9 @@ class Command:
 
 @dataclass(frozen=True)
 class Page:
-    """Hand-written parts of one reference page and the commands on it.
+    """Hand-written parts of one reference page and the commands on it."""
 
-    `sections` pairs a heading with the Markdown of a hand-written section that follows the
-    generated ones.
-    """
+    # `sections` pairs a heading with trailing hand-written Markdown.
 
     path: str
     title: str
@@ -741,7 +735,7 @@ PAGES: tuple[Page, ...] = (
                     ("Mode", "Select with", "Result"),
                     (
                         "Preflight",
-                        "`--fleet` and none of the options below. `--ring`, `--no-kv` and "
+                        "`--fleet` without the other mode flags. `--ring`, `--no-kv`, and "
                         "`--repeats` narrow or repeat the KV probes.",
                         "Runs the [gates](#gates) and prints each check. With `--evidence-out`, "
                         "also writes the directed KV evidence file.",

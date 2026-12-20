@@ -10,11 +10,9 @@ from narwhal.deployment.spec.fleet_resource import patterns
 
 @dataclass(frozen=True)
 class Section:
-    """One section of a page: a heading, the table that the generator builds, and text around it.
+    """One section of a page: a heading, its generated table, and surrounding text."""
 
-    `table` names the table as kind:argument; the generator's BUILDERS map each kind. `lead`
-    keeps the paragraph that the table brings, the description of the object it documents.
-    """
+    # `table` uses kind:argument (mapped by BUILDERS); `lead` keeps the object's description.
 
     heading: str = ""
     table: str = ""
@@ -37,10 +35,9 @@ class Page:
 
 @dataclass(frozen=True)
 class Key:
-    """Allowed values and meaning of a fleet file key that has no NarwhalFleet field.
+    """Allowed values and meaning of a fleet file key without a NarwhalFleet field."""
 
-    `default` replaces the default that the generator reads from the code.
-    """
+    # `default` overrides the default read from code.
 
     values: str
     meaning: str
@@ -83,7 +80,7 @@ PATTERNS: dict[str, str] = {
     patterns.DIGEST: "`<repository>@sha256:<hex>`",
     patterns.ENGINE_IMAGE: "`sha256:<hex>` or `<repository>@sha256:<hex>`",
     patterns.RESOURCE: "Extended resource name, `<domain>/<name>`",
-    patterns.QUANTITY: "Kubernetes quantity, such as `200Gi`",
+    patterns.QUANTITY: "Kubernetes quantity",
     patterns.CPU_QUANTITY: "Kubernetes CPU quantity, such as `500m`",
     patterns.FABRIC_INTERFACE: "Network interface name, 1 to 15 characters",
     patterns.DESTINATION: "SSH destination",
@@ -1069,13 +1066,14 @@ PAGES: tuple[Page, ...] = (
         (
             Section(
                 "Objects",
-                before="Every install renders the controller Deployment with its ServiceAccount, "
-                "Roles, ClusterRoles, bindings and ConfigMap; the engine and router "
-                "ServiceAccounts, Roles and bindings, a fleet editor Role and the router "
-                "Lease; the admission policies of the namespace and of its Secrets, with "
-                "their bindings; and the PersistentVolumeClaim of the [state "
-                "volume](#state-volume). Each section below lists the objects its values "
-                "add.",
+                before="Every install renders:\n\n"
+                "- the controller Deployment with its ServiceAccount, Roles, ClusterRoles, "
+                "bindings, and ConfigMap\n"
+                "- the engine and router ServiceAccounts, Roles, and bindings, plus a fleet "
+                "editor Role and the router Lease\n"
+                "- the namespace and Secrets admission policies with their bindings\n"
+                "- the PersistentVolumeClaim for the [state volume](#state-volume)\n\n"
+                "Each following section lists the objects its values add.",
             ),
             Section("Images", "helm:images,releaseManifest"),
             Section(
@@ -1154,7 +1152,7 @@ PAGES: tuple[Page, ...] = (
                 "helm:directEngines",
                 before="A non-empty `directEngines` renders the engines' StatefulSet, "
                 "headless Service and shared PersistentVolumeClaim.",
-                after="A non-empty `directEngines` requires every field below it.",
+                after="A non-empty `directEngines` requires every field in this section.",
             ),
         ),
     ),

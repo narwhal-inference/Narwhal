@@ -26,6 +26,7 @@ PACKAGE = "vllm_gguf_plugin"
 
 
 def gguf_plugin_digests(package: Path) -> dict[str, str]:
+    """SHA-256 digests of the plugin's Python sources and CUDA extension."""
     sources = hashlib.sha256()
     for source in sorted(package.rglob("*.py")):
         sources.update(source.relative_to(package).as_posix().encode() + b"\0")
@@ -60,6 +61,7 @@ def apply_sources(archive: bytes, package: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
+    """Overlay plugin sources at a commit SHA and verify both digests."""
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2

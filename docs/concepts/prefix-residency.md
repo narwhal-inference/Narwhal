@@ -5,7 +5,7 @@ type: concept
 
 # Prefix residency
 
-Take two prefill engines, A and B, and two requests that start with the same system prompt. Engine A prefills the first request and keeps the KV cache of its prompt. For the second request, A computes only the tokens after the shared prefix, and B computes the whole prompt. The router prices the second prefill lower on A, so the scheduler tends to send it there. For the sidecar routes, see [Attestation sidecar routes](../reference/http-api/sidecar.md).
+Take two prefill engines, A and B, and two requests that start with the same system prompt. Engine A prefills the first request and keeps the KV cache of its prompt. For the second request, A computes only the tokens after the shared prefix, and B computes the whole prompt. The router estimates a lower prefill time on A, so the scheduler tends to send it there. For the sidecar routes, see [Attestation sidecar routes](../reference/http-api/sidecar.md).
 
 ## Purpose
 
@@ -14,9 +14,9 @@ The router needs to know the cache contents of each engine without asking the en
 1. The engine publishes an event each time it stores or removes cache blocks.
 2. The engine's attestation sidecar applies the events to its residency index, the set of prefixes the engine has cached.
 3. The router copies each index into a cache view and refreshes the view every `controller.monitor_interval_s`.
-4. For each request, the router counts the prompt tokens in each view, and the scheduler lowers the prefill price on those engines.
+4. For each request, the router counts the prompt tokens in each view, and the scheduler lowers the prefill estimate on those engines.
 
-vLLM and SGLang engines publish cache events. TensorRT-LLM and llama.cpp engines do not, and the router prices every prefill on them as cold.
+vLLM and SGLang engines publish cache events. TensorRT-LLM and llama.cpp engines do not, and the router treats every prefill on them as cold.
 
 ## Block identities
 
@@ -51,7 +51,7 @@ The index is `known` only while the sidecar has applied every batch since the ca
 
 The index stays unknown until the engine clears its cache. Narwhal never clears a serving engine's cache, and vLLM exposes `POST /reset_prefix_cache` only with `VLLM_SERVER_DEV_MODE=1`. To restore an unknown index, restart the engine. See [Restarting engines](../operate/restart-engines.md).
 
-While the sidecar replays missed batches, it reports the index as unknown with the reason `replaying buffered history`. Its snapshot lists no cached blocks until replay finishes, so the router prices prefill on that engine as cold.
+While the sidecar replays missed batches, it reports the index as unknown with the reason `replaying buffered history`. Its snapshot lists no cached blocks until replay finishes, so the router treats prefill on that engine as cold.
 
 SGLang publishes one event per page. For pages of 64 tokens or more, the sidecar tracks each page as one block. For smaller pages, the sidecar merges consecutive pages into blocks of at least 64 tokens.
 
@@ -66,10 +66,10 @@ When a sidecar restarts on a running engine, such as after a crash or container 
 
 On startup, the sidecar checks that the saved file matches the running engine process, served model, and contract. If anything differs, it ignores the file and replays from sequence 0, because a new engine process resets batch numbers to 0. Otherwise, it loads the saved index and requests all batches after the saved sequence:
 
-- If the engine's replay buffer still holds those batches, the sidecar applies them and marks the index `known` (`restored at sequence <n>`). Both vLLM and SGLang keep 1,000 batches.
+- If the engine's replay buffer still holds those batches, the sidecar applies them and marks the index `known` (`restored at sequence <n>`).
 - If the engine dropped any batches, the sidecar marks the index unknown (`sequence gap after <n>`).
 
-The engine keeps serving while the sidecar recovers. Until the router reads a known snapshot under the sidecar's new `epoch`, it prices prefill on that engine as cold. If a liveness sweep runs while the sidecar is down, the router still ejects the engine. See [Verification by the router](attestation.md#verification-by-the-router).
+The engine keeps serving while the sidecar recovers. Until the router reads a known snapshot under the sidecar's new `epoch`, it treats prefill on that engine as cold. If a liveness sweep runs while the sidecar is down, the router still ejects the engine. See [Verification by the router](attestation.md#verification-by-the-router).
 
 ## Cache views of the router
 
@@ -93,9 +93,9 @@ The router skips the lookup and treats the request as cold in these cases:
 
 A request can set `cache_salt`. The salt is part of the identity, so the request matches only blocks that were stored with the same salt.
 
-The scheduler uses the cached tokens in the prefill price of each engine. See [Placement](placement.md). The role controller uses them in the prefill work of the arrival. See [Role control](role-control.md).
+The scheduler uses the cached tokens in the prefill estimate of each engine. See [Placement](placement.md). The role controller uses them in the prefill work of the arrival. See [Role control](role-control.md).
 
-A cache can change while a request waits. The router matches the request against the views again when it places the request, and it drops an engine whose view lacks the prefix.
+A cache can change while a request waits. The router matches the request against the cache views again at placement time and clears cached-prefix credit for any engine whose view does not hold the prefix.
 
 ## What the operator observes
 

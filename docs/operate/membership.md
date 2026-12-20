@@ -16,7 +16,7 @@ For the request and response fields, see [Control routes](../reference/http-api/
 - The fleet runs with `recovery.engine_restart_policy` set to `individual` and has a complete engine contract. A router with the `whole_wave` policy refuses every join and leave.
 - No engine is draining, drained, past its drain deadline, validating or blocked. The router refuses a join while any engine is out of service, and a leave while another engine is out of service.
 - The workstation has `curl`, and `NARWHAL_ROUTER_TOKEN` is set to the fleet's control token.
-- You can reach the lease-holding router. On SSH hosts, forward its port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)). On Kubernetes, use the command in [Call a control route on Kubernetes](state.md#call-a-control-route-on-kubernetes). The examples below assume `http://127.0.0.1:18000`.
+- You can reach the lease-holding router. On SSH hosts, forward its port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)). On Kubernetes, use the command in [Call a control route on Kubernetes](state.md#call-a-control-route-on-kubernetes). These examples use `http://127.0.0.1:18000`.
 
 ## Add an engine
 
@@ -63,7 +63,7 @@ The router returns one of these statuses:
 
 | Status | Meaning |
 | :---: | --- |
-| 200 | The engine held no request and has left the membership. |
+| 200 | The engine had no active requests and has left the membership. |
 | 202 | The engine is draining. `leaving` lists it until it leaves. |
 | 404 | The membership has no engine of this name. |
 | 409 | The router refused the leave, with the reason in `error`. |

@@ -49,9 +49,9 @@ The router reads its control token from `NARWHAL_ROUTER_TOKEN` and does not star
 export NARWHAL_ROUTER_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 ```
 
-When the engines require an API key, set `engine.engine_api_key_env` in the fleet file to the name of an environment variable, and export the key under that name in every shell that runs a command of this page. For how Narwhal uses both credentials, see [Security model](../concepts/security.md).
+When the engines require an API key, set `engine.engine_api_key_env` in the fleet file to an environment variable name. Export the key under that name in every shell running these commands. For how Narwhal uses both credentials, see [Security model](../concepts/security.md).
 
-The sidecars sign each attestation with an attestation key, and the router refuses an attestation that it cannot verify. Generate the key, store it in a file with restricted permissions, copy the file to every engine host and the router host, and set `engine.attestation_key_path` in the fleet file to its path on the router host:
+The sidecars sign each attestation with an attestation key, and the router refuses an attestation that it cannot verify. Generate the key in a file with restricted permissions and copy it to every engine host and the router host. Then set `engine.attestation_key_path` in the fleet file to its path on the router host:
 
 ```bash
 (umask 077 && python -c 'import secrets; print(secrets.token_hex(32))' > attestation.key)
@@ -98,7 +98,7 @@ For an engine in a container, pass `--engine-container` with the container in pl
 python -m narwhal.deployment.attestation_contract.cli finalize-fleet --fleet fleet.json
 ```
 
-When every sidecar reports the same contract, `finalize-fleet` writes it to the fleet file as `engine_contract` and keeps the earlier file beside it as `fleet.before-attestation-<id>.json`. Its last line is `Router fleet contract verified across live sidecars: <fingerprint>`. When the file already has a contract, `finalize-fleet` checks that contract against the sidecars and changes nothing.
+When every sidecar reports the same contract, `finalize-fleet` writes it to the fleet file as `engine_contract` and keeps the earlier file beside it as `fleet.before-attestation-<id>.json`. Its last line is `Router fleet contract verified across live sidecars: <fingerprint>`. When the file already has a contract, `finalize-fleet` checks that contract against the sidecars without modifying the file.
 
 The fleet file must be a regular file. `finalize-fleet` refuses a symbolic link.
 
@@ -112,7 +112,7 @@ The fleet file must be a regular file. `finalize-fleet` refuses a symbolic link.
 narwhal-profile --fleet fleet.json
 ```
 
-The router refuses to start when the profile store lacks an engine of the fleet file. For the sweep options, see [Profiling engines](../measure/profiling.md).
+The router refuses to start when the profile store is missing an engine from the fleet file. For the sweep options, see [Profiling engines](../measure/profiling.md).
 
 ### Run preflight
 

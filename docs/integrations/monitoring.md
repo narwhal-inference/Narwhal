@@ -17,7 +17,7 @@ For Narwhal's bundled Prometheus and Grafana stack, see [Setting up monitoring](
 
 ## Use the cluster's Prometheus and Grafana
 
-On a cluster that runs the Prometheus Operator and Grafana, the chart can leave both to them. With `monitoring.serviceMonitors.enabled`, the chart runs no Prometheus and renders `ServiceMonitor`, `PodMonitor`, `ScrapeConfig` and `PrometheusRule` objects. With `monitoring.dashboardConfigMap.enabled`, it runs no Grafana and renders the dashboard as a ConfigMap for the Grafana dashboard sidecar. `monitoring.serviceMonitors` needs `monitoring.dashboardConfigMap`, because the chart's Grafana reads only the chart's Prometheus.
+On a cluster that runs the Prometheus Operator and Grafana, the chart can leave both to them. With `monitoring.serviceMonitors.enabled`, the chart omits Prometheus and renders `ServiceMonitor`, `PodMonitor`, `ScrapeConfig`, and `PrometheusRule` objects. With `monitoring.dashboardConfigMap.enabled`, it omits Grafana and renders the dashboard as a ConfigMap for the Grafana dashboard sidecar. `monitoring.serviceMonitors` needs `monitoring.dashboardConfigMap`, because the chart's Grafana reads only the chart's Prometheus.
 
 The tested setup is kube-prometheus-stack 94.2.2 with Prometheus v3.16.0 and Grafana 13.3.2. Its Prometheus selects monitors by the label `release: <helm release name>` in every namespace, and its dashboard sidecar searches every namespace.
 
@@ -98,7 +98,7 @@ With the chart's Prometheus, on a cluster where the NVIDIA GPU Operator runs the
 
 !!! warning
 
-    With `monitoring.gpuMetrics.enabled` and the chart's Prometheus, anyone who can create a pod or a workload such as a Deployment in the fleet's namespace, or open a shell in the Prometheus pod, can read the pods in the exporter's namespace.
+    With `monitoring.gpuMetrics.enabled` and the chart's Prometheus, users with pod-creation access in the fleet namespace can read pods in the exporter's namespace. Shell access to the Prometheus pod grants the same access.
 
 Set `monitoring.gpuMetrics.enabled` to `true`. Prometheus then keeps the exporter's series for the fleet's engine pods. The defaults match the GPU Operator: namespace `gpu-operator`, pod label `app: nvidia-dcgm-exporter`, and port name `metrics`. To select exporter pods by other labels, set `monitoring.gpuMetrics.podLabels`. To set the collect interval, add `DCGM_EXPORTER_INTERVAL` set to `1000` under `spec.dcgmExporter.env` in the GPU Operator's ClusterPolicy.
 

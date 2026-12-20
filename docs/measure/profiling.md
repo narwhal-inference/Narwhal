@@ -42,7 +42,7 @@ The command profiles engines on dedicated devices concurrently, each in a separa
 
 By default, profiles are written to the configured `profiles.path`, or to `runs/profiles.json` if no path is configured. The command writes the raw samples to a sample sidecar at the same path with the suffix `.samples.json`. It stops with an error when either file exists. Pass `--out` with a new path to write elsewhere, or `--overwrite` to replace both files.
 
-The command prints the fitted TTFT and TPOT coefficients, the decode fit error and the duration of each measurement phase for each engine, and `wrote <count> profile(s) to <path>` at the end. It exits with status 1 when an engine fails its health check or when a fit is rejected. The sample sidecar records the phase durations in each engine's `seconds` field. See [Profile and calibration files](../reference/files/profiles.md).
+For each engine, the command prints the fitted TTFT and TPOT coefficients, decode fit error, and measurement phase durations. It finishes with `wrote <count> profile(s) to <path>`. It exits with status 1 when an engine fails its health check or when a fit is rejected. The sample sidecar records the phase durations in each engine's `seconds` field. See [Profile and calibration files](../reference/files/profiles.md).
 
 The command rejects a decode fit when its training-sample MAPE exceeds `profiles.max_decode_fit_mape` or its cross-validation MAPE exceeds `profiles.max_decode_cv_mape` in the fleet file. Both limits are fractions: `0.05` means 5%. A NarwhalFleet file sets them in [`spec.profiles`](../reference/configuration/measurement.md#specprofiles).
 
@@ -75,7 +75,7 @@ Each decode point needs twice as many token intervals as it has streams, timed w
 
 The sweep also drops an input length left with fewer than two points, and stops when fewer than two input lengths remain.
 
-For any other point from `--decode-concurrency` or `--limits` with too few intervals, the sweep stops with `insufficient complete-cohort intervals`. This covers a point whose streams still don't overlap after the last measurement, a point whose join and leave times the sweep can't read, and a point whose streams would overlap only past the context of an engine without a known sequence limit. When no interval had all the streams of the point decoding, the sweep adds a hint to pass `--limits`.
+For any other point from `--decode-concurrency` or `--limits` with too few intervals, the sweep stops with `insufficient complete-cohort intervals`. This covers points whose streams never overlap, points with unreadable join and leave times, or points overlapping past context without a known sequence limit. If zero intervals had all streams decoding together, the sweep hints to pass `--limits`.
 
 `--limits` specifies a profiling limits file with the `max_num_seqs` of every engine. The sweep then drops the decode concurrency points above the limit of an engine and adds the limit itself as a point. Without it, a point above the `max_num_seqs` of an engine never has that many streams decoding together. The sweep stops with the `--limits` hint at such a point, unless the overlap fits the context but not the KV cache. For the file, see [Profile and calibration files](../reference/files/profiles.md).
 
@@ -91,7 +91,7 @@ Using `--only` with `--overwrite` creates a partial store containing profiles fo
 
 With a connector that runs the prefill and decode legs at the same time, as the SGLang backend does, the sweep pairs each engine with a peer engine and switches the roles of both. It restores the roles when it ends. A sweep with `--only` on such a fleet needs one of these options:
 
-- **`--router-url URL`**: The command reads `/narwhal/engines` and `/narwhal/lifecycle` from the router that controls the fleet, with the control token from `NARWHAL_ROUTER_TOKEN`, and fails unless the router shows the selected engines and their peers as drained or outside the fleet. Drain them first, as in [Draining and readmitting engines](../operate/drain.md).
+- **`--router-url URL`**: Reads `/narwhal/engines` and `/narwhal/lifecycle` from the lease-holding router using `NARWHAL_ROUTER_TOKEN`. Fails unless the selected engines and their peers are drained or outside the fleet. Drain them first (see [Draining and readmitting engines](../operate/drain.md)).
 - **`--no-router`**: Declares that no router serves the engines of the fleet.
 
 This command profiles one drained engine of a running fleet:
@@ -102,7 +102,7 @@ narwhal-profile --fleet fleet.json --only n3 --out profiles-n3.json --router-url
 
 ## Work with saved profiles and samples
 
-These modes run no sweep. Merge and refit read only files, and copy reads the attestation and the KV capacity of the new engine.
+These modes do not run a sweep. Merge and refit read only files, and copy reads the attestation and the KV capacity of the new engine.
 
 ### Merge profile stores
 
@@ -118,7 +118,7 @@ The command fails when the stores together miss an engine of the fleet file. Set
 
 ### Refit the prefill curves
 
-`--refit-samples` refits the prefill curves from a saved sample sidecar while keeping the decode fits. It refits `ttft_queue_b` and `ttft_queue_c` from saved bursts, or omits them if the sidecar lacks bursts and the cold curve changed. It runs offline without contacting any engines. The sidecar must cover every engine of the fleet file, and `--out` must be a new store:
+`--refit-samples` refits the prefill curves from a saved sample sidecar while keeping the decode fits. It refits `ttft_queue_b` and `ttft_queue_c` from saved bursts, or omits them if the sidecar has no burst samples and the cold curve changed. It runs offline without contacting any engines. The sidecar must cover every engine of the fleet file, and `--out` must be a new store:
 
 ```bash
 narwhal-profile --fleet fleet.json --refit-samples profiles.samples.json --out profiles-refit.json
@@ -142,7 +142,7 @@ The command reads the attestation and the KV capacity of the new engine and refu
 - Both engines attest the same engine contract, launch and model files.
 - The new engine reports the KV capacity that the source profile records.
 
-Merge the copy into the full store as above.
+Merge the copy into the full store as in [Merge profile stores](#merge-profile-stores).
 
 A copied profile predicts performance from the source engine's measurements. Deployment profiles each engine individually. In eight-engine tests with matching hardware, images and launch settings, predicted decode intervals varied by up to 15% at one active request and 5% at the largest tested cohort. Predicted first-token times for a 512-token prompt varied by up to 23%.
 

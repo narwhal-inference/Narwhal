@@ -45,7 +45,7 @@ The stage rejects a trial before it sends any request in these cases:
 
 - `checked.json` of an engine does not show `prefix_caching` as `false`.
 - `input_tokens` or `output_tokens` is outside the profiled range of an engine, or the two together exceed its `decode_max_kv_tokens`. See [Profile and calibration files](profiles.md#profile-row).
-- The profile store of the `fleet-limits` stage has no profiles.
+- The profile store of the `fleet-limits` stage is empty.
 
 ## Example of one request rate
 
@@ -165,7 +165,7 @@ Both commands write `manifest.json` first.
 
 ### `workload.json`
 
-`prepare` asks the router for its one served model and requests a 32-token completion of a fixed seed prompt. On a `--backend` whose streams carry token IDs (`vllm`, `sglang`), it builds a token pool from the prompt token IDs of the reply, or from its output token IDs when the reply has no prompt token IDs. On `trtllm`, which streams none, the pool is token IDs 1000 to 1999, and the reply must report 32 completion tokens in its usage. The load client refuses `llamacpp`, whose stream chunks may carry more than one token. It writes the reply to `seed-response.json` and the workload to `workload.json`. `run` copies the workload to its own `--out`.
+`prepare` asks the router for its one served model and requests a 32-token completion of a fixed seed prompt. On a `--backend` whose streams carry token IDs (`vllm`, `sglang`), it builds a token pool from the prompt token IDs of the reply, or from its output token IDs when the reply omits prompt token IDs. On `trtllm`, which does not stream token IDs, the pool is token IDs 1000 to 1999, and the reply must report 32 completion tokens in its usage. The load client refuses `llamacpp`, whose stream chunks may carry more than one token. It writes the reply to `seed-response.json` and the workload to `workload.json`. `run` copies the workload to its own `--out`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -190,7 +190,7 @@ Each request is a streamed `/v1/completions` call whose prompt is a list of `inp
 
 | File | Content |
 | --- | --- |
-| `manifest.json` | As above. |
+| `manifest.json` | Same as in [`manifest.json`](#manifestjson). |
 | `workload.json` | Copy of the workload. |
 | `state-before.json` | `/narwhal/state` once the router is idle, before the warmup. |
 | `warmup.json` | Request record of one warmup request. |
@@ -214,7 +214,7 @@ Each request is a streamed `/v1/completions` call whose prompt is a list of `inp
 | `schedule_lag_s` | float | Seconds between the scheduled and the actual start. |
 | `sent` | boolean | Whether the request was sent. |
 | `status` | integer or null | HTTP status. |
-| `outcome` | string | Outcome. See the next table. |
+| `outcome` | string | Outcome. See the `outcome` table in this section. |
 | `output_tokens` | integer | Output tokens received. |
 | `token_events` | integer | Stream events that carried tokens. |
 | `batched_token_events` | integer | Events that carried more than one token. Written when any did. |

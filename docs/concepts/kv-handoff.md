@@ -33,11 +33,11 @@ With a sequential connector, the decode leg can run on the engine that ran the p
 
 The prefill leg finishes before the router places the decode leg. The prefill response must include the connector's handoff parameters. A response without them fails the attempt with the failure class `kv_handoff`. See [Engine health](engine-health.md).
 
-With the TensorRT-LLM connectors, the decode leg returns at least 2 tokens. For a request with an output limit of 1 (`max_completion_tokens`, or `max_tokens` if that is absent), the router sends the whole request to the prefill engine as one streamed call without handoff fields. The router prices the request on that engine alone and skips the [decode checks](admission.md#decode-checks). If the first token misses `serving.prefill_timeout_s`, the router counts a `timeout` failure against that engine. The router sets `single_leg` to true in the request's journal row.
+With the TensorRT-LLM connectors, the decode leg returns at least 2 tokens. For a request with an output limit of 1 (`max_completion_tokens`, or `max_tokens` if that is absent), the router sends the whole request to the prefill engine as one streamed call without handoff fields. The router estimates the request on that engine alone and skips the [decode checks](admission.md#decode-checks). If the first token misses `serving.prefill_timeout_s`, the router counts a `timeout` failure against that engine. The router sets `single_leg` to true in the request's journal row.
 
 ### Concurrent connector
 
-The router selects both engines up front, starts prefill in the background, and dispatches the decode request immediately. While prefill runs, the request occupies a decode slot and has 30 s to return its first token. Because the slot is held during prefill, the role controller includes that mean wait time in [slot time](profiles.md#decode-plane). If prefill fails, the router cancels the decode request and reports the prefill failure.
+The router selects both engines up front, starts prefill in the background, and dispatches the decode request immediately. While prefill runs, the request occupies a decode slot and waits up to 30 s (`decode_wait_s`). Once prefill finishes, the timer resets to `min(first_token_limit, 30 s)`. See [First token limit](#first-token-limit). Because the slot is held during prefill, the role controller includes that mean wait time in [slot time](profiles.md#decode-plane). If prefill fails, the router cancels the decode request and reports the prefill failure.
 
 ### Staged connector
 
@@ -56,7 +56,7 @@ Two time limits apply between the end of prefill and the first token. They measu
 
 | Limit | Span | Set by | When it is missed |
 | --- | --- | --- | --- |
-| Handoff bound | From the end of the prefill leg to the dispatch of the decode leg | The KV lease of the prefill engine | The attempt fails as an expired handoff. A request with no attempt left gets HTTP 504 with `handoff_expired`. |
+| Handoff bound | From prefill completion to decode dispatch | The prefill engine's KV lease | The attempt fails as an expired handoff. |
 | [First token limit](#first-token-limit) | From the decode call to the first token, including the KV transfer | `engine.first_token_timeout_s`, lent prefill, and projected seat wait | The decode leg fails, and the failure counts against the decode engine. |
 
 The handoff bound covers router-side seat waits before dispatch. The first-token limit covers seat waits after dispatch, either on the engine or in the router's slot claim with `slot-file`.
@@ -69,7 +69,7 @@ With a sequential connector, the prefill engine keeps the KV cache of a request 
 | TensorRT-LLM | The KV transfer timeout of the engine configuration | The lease less one sixth |
 | SGLang, llama.cpp | None | None |
 
-The router must dispatch the decode leg within the bound after the prefill leg ends. A request that waits longer for a decode seat fails the attempt as an expired handoff. An expired handoff is transient, so the router can run a new attempt. A request with no attempt left gets HTTP 504 with `handoff_expired`.
+The router must dispatch the decode leg within the bound after the prefill leg ends. A request that waits longer for a decode seat fails the attempt as an expired handoff. An expired handoff is transient, so the router can run a new attempt. A request with no attempt left receives HTTP 504 with `handoff_expired`.
 
 `handoff` in `GET /narwhal/state` reports `kv_lease_s`, `renewal_s` and `bound_s` for each engine.
 
@@ -82,8 +82,8 @@ The first token is the first stream chunk that carries an output token. TensorRT
 The router computes the limit when the decode leg starts by summing up to three parts:
 
 - `engine.first_token_timeout_s`.
-- The remaining cold-priced duration of any resident lent prefill on the decode engine at dispatch time. See [Prefill on decode engines](placement.md#prefill-on-decode-engines).
-- Under `serving.admission: predictive` with a sequential connector, when admission expects all decode slots to be busy, it computes when a slot should open (plus slot headroom), capped at the request's TTFT deadline. At dispatch, the router adds whatever wait remains before that timestamp. See [Decode checks](admission.md#decode-checks). With the concurrent connector, the seat wait finishes before prefill ends, so the router adds nothing.
+- The remaining cold-estimated duration of any resident lent prefill on the decode engine at dispatch time. See [Prefill on decode engines](placement.md#prefill-on-decode-engines).
+- With `serving.admission: predictive` and a sequential connector, admission may expect all decode slots to be busy. It computes when a slot should open, adds slot headroom, and caps the timestamp at the request's TTFT deadline. At dispatch, the router adds any wait remaining before that timestamp. See [Decode checks](admission.md#decode-checks). With the concurrent connector, the seat wait finishes before prefill ends, so the router adds nothing.
 
 The first two parts form the calibrated limit. Once a decode leg starts, its limit stays fixed, and the scheduler caps any new lent prefill at 80% of each waiting leg's remaining slack before its calibrated limit.
 

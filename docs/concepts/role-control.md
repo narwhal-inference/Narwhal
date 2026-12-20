@@ -16,7 +16,7 @@ Narwhal splits its engines between two roles. Prefill engines process incoming p
 An evaluation ends in one of three ways:
 
 - It moves one engine to an adjacent split with a better [score](#split-score).
-- It keeps the current split, because the demand is too low to act on, every adjacent split fails the [rules that admit a move](#rules-that-admit-a-move), or a proposed move lacks [confirmations](#confirmations). The controller records `held` with the reason.
+- It keeps the current split, because the demand is too low to act on, every adjacent split fails the [rules that admit a move](#rules-that-admit-a-move), or a proposed move does not have enough [confirmations](#confirmations). The controller records `held` with the reason.
 - It admits a move that a [guard](#guards-on-the-move) blocks, such as the cooldown, the dwell time or a pin. The controller records `blocked`.
 
 The backend decides how a role changes:
@@ -31,7 +31,7 @@ An engine with `pin` set in the fleet file keeps its role.
 A router that starts or takes over without a [state handoff](../reference/files/router-state.md#state-handoff) moves decode engines to prefill once, toward an opening split:
 
 - `controller.opening_prefill`, when above 0, is the prefill count.
-- Otherwise the router prices 256-token outputs at the shortest, geometric mean, and longest prompts inside every profile's range (or 1,024 tokens without measured ranges). Using the profiles and TPOT target, it opens at the split with the highest worst-case throughput share against each prompt's best split.
+- Otherwise the router evaluates 256-token outputs at the shortest, geometric mean, and longest prompts inside every profile's range (or 1,024 tokens without measured ranges). Using the profiles and TPOT target, it opens at the split with the highest worst-case throughput share against each prompt's best split.
 
 The router counts unavailable engines in the split, stays within `min_prefill` and `min_decode`, and waits for verified engines and any restart wave. The router takes engines first from the URL host with the fewest prefill engines, or in fleet-file order on Kubernetes, where every engine URL has its own host. The role controller later adjusts a split left short by unavailable engines or a [guard](#guards-on-the-move). In advisory mode, the router records only the first move.
 
@@ -39,7 +39,7 @@ The router keeps the fleet file's roles when:
 
 - The fleet file has at least as many prefill engines as the opening split.
 - Engines share a device, or every available decode engine is pinned.
-- `opening_prefill` is `0` and an engine lacks a profile, measured ranges don't overlap, a reference request falls outside a profile, or the engines can't meet the TPOT target.
+- `opening_prefill` is `0` and an engine has no profile, measured ranges don't overlap, a reference request falls outside a profile, or the engines can't meet the TPOT target.
 
 ## Evaluation timing
 
@@ -58,11 +58,11 @@ The expected output length of a request is its requested length, scaled by the s
 
 When the window also has arrivals the router could not size, the controller scales both estimates by the ratio of all arrivals to sized arrivals.
 
-The demand is complete when at least one engine has a profile, the window has a sized arrival or no unsized one, and every arrival has an expected output that the decode profiles can price. With incomplete demand, the controller acts only on observed load. It needs a profile for every available engine, and a move needs an observed load of at least `controller.thresholds.expand` in the role that gains the engine. While requests wait for prefill, the observed prefill load is at least the resident and queued prefill seconds divided by `prefill_engines * slo.ttft_s`.
+The demand is complete when at least one engine has a profile, the window has a sized arrival or no unsized one, and every arrival has an expected output that the decode profiles can estimate. With incomplete demand, the controller acts only on observed load. It needs a profile for every available engine, and a move needs an observed load of at least `controller.thresholds.expand` in the role that gains the engine. While requests wait for prefill, the observed prefill load is at least the resident and queued prefill seconds divided by `prefill_engines * slo.ttft_s`.
 
 The controller records `held` in these cases, checked in this order:
 
-- A role has engines but none of them is available for placement. The reason is `fleet health is changing`.
+- A role has engines but none are available for placement. The reason is `fleet health is changing`.
 - The window has fewer than `controller.reactive.min_arrivals` arrivals.
 - With complete demand, prefill work and decode work together are below `controller.reactive.demand_floor` engines.
 - With incomplete demand, neither role has an observed load of at least `controller.thresholds.expand`, or an available engine has no profile.
@@ -114,7 +114,7 @@ The controller records in `eligibility_rule` the first rule whose condition is m
 | --- | --- |
 | `projected_ttft_recovery` | An urgent evaluation responds to a request projected to miss `slo.ttft_s`. |
 | `early_decode_recovery` | An urgent evaluation responds to a request refused for decode slot wait. |
-| `mixed_pressure` | For a move to prefill, the observed prefill load is at or above `controller.thresholds.expand` and the decode ratio after the move is above `controller.thresholds.shrink`. For a move to decode outside a leading departure, the decode ratio is at or above `expand` and the TTFT ratio after the move is above `shrink`. |
+| `mixed_pressure` | To prefill: observed prefill load at or above `controller.thresholds.expand` and resulting decode ratio above `controller.thresholds.shrink`. To decode outside a leading departure: decode ratio at or above `expand` and resulting TTFT ratio above `shrink`. |
 | `settled_departure` | The move is the first move of a [departure](#recent-demand). Later moves of the same departure record `source_shrink`. |
 | `steady_demand` | Demand evidence is closed, and recent demand has matched window demand for `controller.reactive.evidence_span_s`. The losing role's projected ratio is above `shrink` and at most `expand`. |
 | `source_shrink` | No other rule applies. |
@@ -127,7 +127,12 @@ The losing role's pressure limit is a projected ratio of at most `shrink`, or `e
 
 Every `mixed_pressure` move needs profiles for all available engines and a positive objective improvement.
 
-A prefill surge occurs when the TTFT ratio exceeds `controller.thresholds.expand` on recent demand (or window demand outside a departure). When a decode leg misses its calibrated first-token limit, the controller blocks prefill surges under the `risk` gate. During a departure, two recent arrivals suffice if the window TTFT ratio exceeds `shrink`. A decode surge occurs when window or recent decode ratio exceeds `expand`. In either surge, the controller can expand the pressured role while the losing role stays at or below `expand`. On `settled_departure`, the controller waits one confirmation period before lifting that limit, unless the move leaves decode load above `expand`.
+A surge lets the controller expand the pressured role while the losing role stays at or below `expand`:
+
+- **Prefill surge**: The TTFT ratio exceeds `controller.thresholds.expand` on recent demand (or window demand outside a departure). During a departure, two recent arrivals suffice if the window TTFT ratio exceeds `shrink`. When a decode leg misses its calibrated first-token limit, the `risk` gate blocks prefill surges.
+- **Decode surge**: The window or recent decode ratio exceeds `expand`.
+
+On `settled_departure`, the controller waits one confirmation period before lifting the losing role's pressure limit, unless the move leaves decode load above `expand`.
 
 ### Recent demand
 
@@ -161,7 +166,7 @@ Until then, the decision is `held` with the reason `waiting for sustained demand
 - The rule is `projected_ttft_recovery` or `early_decode_recovery`.
 - The rule is `settled_departure`, and the move keeps the losing role at or below `shrink` or leaves decode load above `expand`.
 - The rule is `source_shrink` with complete demand, the losing role is at most `controller.thresholds.shrink`, and the gaining role is at or above `controller.thresholds.expand`.
-- The move is a later departure move at least one confirmation period plus `controller.reactive.step_s` into the departure. On recent demand alone, the controller must score the split past the target at least `controller.reactive.movement_margin` lower, with the losing role there at most `expand`.
+- The move is a later departure move at least one confirmation period plus `controller.reactive.step_s` into the departure. On recent demand alone, the split one step past the target split must score at least `controller.reactive.movement_margin` lower, with its losing role at most `expand`.
 
 ## Demand evidence
 
@@ -217,7 +222,7 @@ The `below_floor` and `decode_floor` state objects report each floor. The router
 
 ## Urgent recovery
 
-In both urgent evaluations, the controller records `held` when an available engine lacks a profile.
+In both urgent evaluations, the controller records `held` when an available engine has no profile.
 
 ### Projected TTFT
 

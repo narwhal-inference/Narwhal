@@ -23,10 +23,7 @@ UNLIMITED = resource.RLIM_INFINITY
 
 @pytest.fixture(autouse=True)
 def limits(monkeypatch, tmp_path):
-    """Fake open file limits, as a [soft, hard] list that setrlimit raises up to fs.nr_open.
-
-    Without the fs.nr_open file, as on macOS, setrlimit refuses a soft limit above OPEN_MAX.
-    """
+    """Fake open file limits as a [soft, hard] list capped by fs.nr_open or OPEN_MAX."""
     current = [1024, 524288]
     nr_open = tmp_path / "nr_open"
     nr_open.write_text("1048576\n")

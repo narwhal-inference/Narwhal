@@ -86,4 +86,4 @@ One request can take more than one prefill attempt. These metrics count the HTTP
 | `narwhal_attainment_evidence_pruned_total` | counter | `kind` | Attainment evidence dropped after aging beyond the retained span. |
 | `narwhal_slo_seconds` | gauge | `metric`, `slo`, `origin` | Service-level latency budget in seconds, configured or derived as origin says. |
 | `narwhal_ttft_seconds` | histogram | `slo` | Router arrival to prefill completion. |
-| `narwhal_tpot_seconds` | histogram | `slo` | Mean seconds per output token after prefill completion. |
+| `narwhal_tpot_seconds` | histogram | `slo` | Time from prefill completion to last output token divided by output tokens minus one, including KV handoff and decode seat wait. |

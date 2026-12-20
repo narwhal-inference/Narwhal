@@ -602,13 +602,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--state-socket",
         type=Path,
-        help="Unix socket used to read the router's /narwhal/state. Applies when "
+        help="Unix socket for reading the router's /narwhal/state. Applies when "
         "--unix-socket reaches a load balancer that forwards only the serving routes (default: "
         "the connection used for the requests)",
     )
     parser.add_argument(
         "--state-base",
-        help="HTTP origin used to read the router's /narwhal/state. Applies when --base is a load "
+        help="HTTP origin for reading the router's /narwhal/state. Applies when --base is a load "
         "balancer that forwards only the serving routes (default: --base)",
     )
     parser.add_argument(

@@ -108,10 +108,10 @@ On SSH hosts, the `discover` stage writes the document to `engine-launch.local.j
 
 | Field | Required | Values | Meaning |
 | --- | --- | --- | --- |
-| `accelerator` | Yes | Nonempty string | Product name of the GPUs of the engine. It must equal `hardware.accelerator` of the router fleet file. |
+| `accelerator` | Yes | Nonempty string | Product name of the engine's GPUs. It must equal `hardware.accelerator` of the router fleet file. |
 | `gpu_ids` | Yes | Distinct GPU indices or UUIDs, at least one | GPUs of the engine. |
 | `tensor_parallel_size` | Yes | From 1 to the number of `gpu_ids` | Tensor parallel size. |
-| `gpu_visibility_env` | Yes | `CUDA_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` | Variable that selects the GPUs. It also selects the CUDA or the ROCm rules below. |
+| `gpu_visibility_env` | Yes | `CUDA_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` | Variable that selects the GPUs. It also selects the CUDA or ROCm rules in [Transfer](#transfer). |
 | `accelerator_devices` | Yes | Paths under `/dev` | Devices that the engine container opens. A ROCm engine needs `/dev/kfd` and at least one path under `/dev/dri`. |
 | `network_mode` | Yes | `host` | Network mode of the engine container. |
 | `transfer` | Yes | Object | KV transfer settings. See [Transfer](#transfer). |
@@ -129,7 +129,7 @@ On SSH hosts, the `discover` stage writes the document to `engine-launch.local.j
 | `transport` | Yes | `ucx_tcp` or `ucx_rdma` | KV transfer transport. A Kubernetes engine uses one of the same two. |
 | `net_devices` | Yes | `${NARWHAL_FABRIC_INTERFACE}`, or literal UCX device names | Value of `UCX_NET_DEVICES`. `ucx_tcp` takes interface names, which contain no colon. `ucx_rdma` takes an HCA and its port, as `<HCA>:<port>`. |
 | `devices` | Yes | Paths under `/dev` | Transport devices that the engine container opens. `ucx_rdma` needs at least one. |
-| `gpu_tls` | No | See the table below | UCX GPU transport. The default is the first allowed value. |
+| `gpu_tls` | No | See the following GPU transport table | UCX GPU transport. The default is the first allowed value. |
 
 | Transport | CUDA | ROCm |
 | --- | --- | --- |

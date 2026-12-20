@@ -317,7 +317,7 @@ class GlobalScheduler:
         return costs.prefill_load(inst, monitor=self.monitor, profiles=self.profiles, slo=self.slo)
 
     def decode_load(self, inst: Instance) -> float:
-        """Decode load of an engine as a fraction of the TPOT target."""
+        """Observed token interval above the idle floor as a fraction of TPOT headroom."""
         return costs.decode_load(inst, monitor=self.monitor, profiles=self.profiles, slo=self.slo)
 
     @property

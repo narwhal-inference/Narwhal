@@ -68,7 +68,7 @@ The same fields form `engine_contract` in the [router fleet file](../configurati
 
 Integer fields are zero or greater, and `0`, an empty string and `null` mean unset. Each backend attests a subset of the fields. See [Engine backends](../backends.md).
 
-The contract fingerprint that other files record is the first 16 hexadecimal digits of the SHA-256 of the contract in canonical JSON.
+The contract fingerprint that other files record is the first 16 hexadecimal digits of the contract's canonical JSON SHA-256.
 
 ### Launch record
 
@@ -81,7 +81,7 @@ The contract fingerprint that other files record is the first 16 hexadecimal dig
 | `model_sha256` | string | SHA-256 of the model file, when the plan has one. |
 | `model_tree_sha256` | string | SHA-256 of the checkpoint tree. |
 | `model_revision` | string | Checkpoint revision. |
-| `launch_sha256` | string | SHA-256 of the launch settings of the engine. |
+| `launch_sha256` | string | SHA-256 of the engine's launch settings. |
 | `launcher_code_sha256` | string | SHA-256 of the launcher code. |
 | `config_files` | object | Configuration files of the plan, when it has any. |
 | `cache_capture_code_sha256` | string | SHA-256 of the cache capture code, for a backend that captures the cache layout. |
@@ -133,7 +133,7 @@ A passed record also has the handoff parameters the connector reports for diagno
 
 Each process snapshot has `iid`, `engine_version`, `process_start_time_seconds`, `attestation_digest`, `launch_digest` when the sidecar serves one, `contract_fingerprint`, `cache_layout_sources`, `connector_source`, `transfer_mode_source`, `transfer_count` and `transfer_seconds_sum`. Two snapshots describe the same process generation when `engine_version`, `process_start_time_seconds` and `attestation_digest` are equal.
 
-`--verify-evidence` reports a problem when the fleet file, the profile store, the contract fingerprint or the eligible pairs changed, when a pair lacks `repeats` passing records, or when an engine's current snapshot is another generation than the saved one.
+`--verify-evidence` reports a problem when the fleet file, the profile store, the contract fingerprint or the eligible pairs changed, when a pair has fewer than `repeats` passing records, or when an engine's current snapshot differs in generation from the saved one.
 
 ## Cache layout
 
@@ -147,9 +147,9 @@ Each process snapshot has `iid`, `engine_version`, `process_start_time_seconds`,
 | `expected_packages` | object | Pinned package versions of the launch plan. |
 | `revision` | string | Deployment revision of the launch plan. |
 | `model_config_sha256` | string | SHA-256 of the model configuration. |
-| `launch_config_sha256` | string | SHA-256 of the launch settings of the engine. |
+| `launch_config_sha256` | string | SHA-256 of the engine's launch settings. |
 | `plan_sha256` | string | SHA-256 of the launch plan. |
-| `launcher_sha256` | string | SHA-256 of the launcher of the plan. |
+| `launcher_sha256` | string | SHA-256 of the plan's launcher. |
 | `cache_capture_sha256` | string | SHA-256 of the cache capture hook. Written by a capture from a serving engine. |
 | `ranks` | list | One entry for each tensor-parallel rank: `rank`, `layers` and, when the engine reports one, `kv_cache_layout`. |
 | `ranks[].layers` | list | One entry for each cache layer: `layer`, `block_tokens`, `page_bytes` and `extra_blocks`. |
@@ -174,7 +174,7 @@ Engines with equal static inputs and equal cache geometry form one cache group a
 
 | Field of `groups[]` | Type | Meaning |
 | --- | --- | --- |
-| `id` | string | First 16 hexadecimal digits of the SHA-256 of the inputs and geometry. |
+| `id` | string | First 16 hexadecimal digits of the group's inputs and geometry SHA-256. |
 | `signature` | string | Signature of the static inputs. |
 | `representative` | string | First role of the group. Stages with the cache group scope use it as the instance name. |
 | `roles` | list of strings | Engine roles of the group. |
@@ -184,7 +184,7 @@ Engines with equal static inputs and equal cache geometry form one cache group a
 | --- | --- | --- |
 | `signature` | string | First 16 hexadecimal digits of the SHA-256 of `inputs`. |
 | `inputs` | object | Static inputs: `image_id`, `model_config_sha256`, `accelerator`, `tensor_parallel_size`, `gpu_visibility_env`, `runtime` and `transport`. |
-| `runtime_source`, `runtime_source_sha256` | string | Path and SHA-256 of the runtime observation of the engine. |
+| `runtime_source`, `runtime_source_sha256` | string | Path and SHA-256 of the engine's runtime observation. |
 | `launch`, `launch_sha256` | string | Path and SHA-256 of the role's launch file. |
 | `geometry_source`, `geometry_source_sha256` | string | Path and SHA-256 of the cache layout or the transfer record. Written when the engine has a geometry. |
 | `geometry` | object or null | `kind` is `cache_layout` with the `ranks` of the layout, or `transfer_record` with `series`, `prompt_tokens` and `payload_bytes_per_handoff`. |
@@ -202,7 +202,7 @@ For a backend whose KV handoffs are measured, the `transfer-measure` stage runs 
 | Field of `transfer.json` | Type | Meaning |
 | --- | --- | --- |
 | `series` | string | Metric series that was measured. |
-| `launch_config_sha256` | string | SHA-256 of the launch settings of the engine. |
+| `launch_config_sha256` | string | SHA-256 of the engine's launch settings. |
 | `prompt_tokens` | integer | Prompt length of the handoffs. |
 | `payload_bytes_per_handoff` | integer | Measured payload of one handoff in bytes. |
 | `handoffs` | integer | Handoffs measured. |

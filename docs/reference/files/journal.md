@@ -138,8 +138,8 @@ For the status codes and error types of each outcome, see [Completion routes](..
 | `attempt` | integer | Attempt that the price belongs to. |
 | `own_prefill_s` | float or null | Predicted prefill time for this prompt alone on the cheapest engine, multiplied by `prefill_correction`. |
 | `prefill_correction` | float | [Prefill correction](../../concepts/placement.md#prefill-correction) of that engine. `1.0` until the engine serves enough prefill calls alone. |
-| `backlog_s` | float or null | Priced placement minus `own_prefill_s`. |
-| `elapsed_s` | float | Time since arrival when the router priced the request. |
+| `backlog_s` | float or null | Projected placement time minus `own_prefill_s`. |
+| `elapsed_s` | float | Time since arrival when the router estimated the request's TTFT. |
 | `handoff_s` | float | KV handoff time that the scheduler adds. `0.0` when the prefill engine serves the request alone. |
 | `decode_wait_s` | float | Projected decode-leg wait behind lent prefill on decode engines. `0.0` when `serving.prefill_on_decode` is `false` or the prefill engine serves the request alone. |
 | `price_s` | float or null | `elapsed_s`, plus the larger of the placement price and `decode_wait_s`, plus `handoff_s`. Null when no engine has a price. |
@@ -192,7 +192,7 @@ Each event row has `event`, the time `at` and the fields of its event. `at` is w
 | `engine_readmitted` | `iid`, `evidence` | An ejected engine returns to placement. |
 | `engine_hold_started` | `iid`, `kind`, `duration_s` | A hold starts. `kind` is `timed`, or `inference` for a hold that lasts until inference verification. `duration_s` is null for an `inference` hold. |
 | `engine_hold_ended` | `iid`, `kind`, `cause`, `held_s` | A hold ends. |
-| `engine_probe` | `iid`, `kind`, `outcome` and the fields below | A verification probe of a suspect engine ends. `kind` is `verify_health` or `verify_inference`. |
+| `engine_probe` | `iid`, `kind`, `outcome` and the `verify_inference` fields | A verification probe of a suspect engine ends. `kind` is `verify_health` or `verify_inference`. |
 | `below_floor` | `live_prefill`, `min_prefill`, `ejected`, `quarantined` | Live prefill engines fall below `min_prefill`. |
 | `below_floor_recovered` | `duration_s`, `live_prefill`, `min_prefill` | Live prefill engines reach `min_prefill` again. |
 | `decode_floor_restored` | `iid`, `live_decode`, `min_decode` | The router moves a prefill engine to decode to restore `min_decode`. |
@@ -203,10 +203,10 @@ Each event row has `event`, the time `at` and the fields of its event. `at` is w
 
 A `verify_health` probe has the `outcome` `passed`, `failed` or `inconclusive`. A `verify_inference` probe has `passed`, `failed`, `inconclusive`, `unavailable`, `producer_failed` or `consumer_failed`, and adds these fields:
 
-- **`producer`, `recorded_producer`**: The prefill engine of the probe and the one recorded for the suspect, when the suspect is probed as a decode engine.
-- **`consumer`**: The decode engine of the probe, when the suspect is probed as a prefill engine.
-- **`reason`**: `no_producer` or `no_consumer` when no live peer was available, or `switching` during a role change or KV transfer refresh.
-- **`prefill_class`, `decode_class`, `producer_class`, `consumer_class`**: The failure class of each failed leg.
+- `producer`, `recorded_producer`: The prefill engine of the probe and the one recorded for the suspect, when the suspect is probed as a decode engine.
+- `consumer`: The decode engine of the probe, when the suspect is probed as a prefill engine.
+- `reason`: `no_producer` or `no_consumer` when no live peer was available, or `switching` during a role change or KV transfer refresh.
+- `prefill_class`, `decode_class`, `producer_class`, `consumer_class`: The failure class of each failed leg.
 
 For ejections, holds and probes, see [Engine health](../../concepts/engine-health.md). For controller decisions, see [Role control](../../concepts/role-control.md).
 

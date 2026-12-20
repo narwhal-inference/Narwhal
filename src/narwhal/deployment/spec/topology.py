@@ -368,11 +368,7 @@ def check_distinct_gpus(
     fix: str,
     env: Mapping[str, str] | None = None,
 ) -> None:
-    """Refuse two hosts that report one GPU, by its UUID, when engines on both would use it.
-
-    Without `engines`, every GPU of each machine counts as used. An engine's GPU_IDS in `env`
-    replaces the GPUs of its placement.
-    """
+    """Refuse two hosts reporting the same GPU UUID when engines on both would use it."""
     seen: dict[str, tuple[str, str]] = {}
     for index, machine in enumerate(machines):
         used = None

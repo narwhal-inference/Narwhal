@@ -55,7 +55,7 @@ A router pair needs three hosts or more. The standby router runs on a second hos
 
 ### Install Docker Engine
 
-Every step of the deployment on a host runs in a container of the release's host image, through the Docker socket at `/var/run/docker.sock`. Install Docker Engine on each host as root and run its daemon as root. The deployment refuses rootless Docker and a daemon that remaps user namespaces.
+Every host deployment step runs in a container using the release's host image through `/var/run/docker.sock`. Install Docker Engine on each host as root and run its daemon as root. The deployment refuses rootless Docker and a daemon that remaps user namespaces.
 
 ### Configure Docker access
 
@@ -71,7 +71,13 @@ GPU device nodes must grant the engine user access through their owner, group or
 
 ## Provide the images
 
-`init` pulls the release's host image on each host, and the `images` stage pulls the other release images that the roles of the host need: the engine image that the release tested, HAProxy on the load balancer host, and Prometheus, Grafana and the Grafana image renderer on the primary router host. Both pull only an image that the host lacks, and both refuse an image whose ID the release manifest does not record.
+`init` pulls the release's host image on each host. The `images` stage pulls the remaining release images for each host's role:
+
+- Tested engine image on engine hosts
+- HAProxy on the load balancer host
+- Prometheus, Grafana, and the Grafana image renderer on the primary router host
+
+Both commands pull only missing images and refuse any image whose ID does not match the release manifest.
 
 Give each host access to the registry, or load the images on it first. An engine image other than the one the release tested is never pulled. Load it on every engine host before `plan`.
 
@@ -81,7 +87,7 @@ For the images of a release and how to build them, see [Verifying a release](rel
 
 Choose one of two ways to provide the checkpoint:
 
-- **A directory on the hosts**: Every engine host has the checkpoint at the same absolute path, with `config.json` at its top. The path contains no `:` or `,`. `init` hashes the directory on every host and stops when two hosts differ.
+- **A directory on the hosts**: Every engine host has the checkpoint at the same absolute path, with `config.json` at its top. Do not include `:` or `,` in the path. `init` hashes the directory on every host and stops when two hosts differ.
 - **A source to fetch**: The workstation fetches an `hf://` or `s3://` source once, and the `model` stage copies it to each engine host. This path uses the link from the workstation to each host. Over a slow link, stage the checkpoint manually or serve it from storage that the hosts share.
 
 To stage a Hugging Face checkpoint manually, download one revision into the model directory on every engine host, at the same path:
@@ -114,7 +120,11 @@ To move a port, see [Engines and model](../reference/configuration/engines.md) a
 
 ### Keep the UCX ports out of the ephemeral range
 
-`plan` refuses a UCX TCP port range that shares ports with `net.ipv4.ip_local_port_range` of its host. Outgoing connections take their source ports from that range and keep them in TIME-WAIT for about one minute after an engine stops. If the UCX ports fall inside that range on an engine host, reserve them there as root. The command replaces the whole list, so include any ports already shown by `sysctl net.ipv4.ip_local_reserved_ports`:
+`plan` refuses a UCX TCP port range that shares ports with `net.ipv4.ip_local_port_range` of its host. Outgoing connections take their source ports from that range and keep them in TIME-WAIT for about one minute after an engine stops. If the UCX ports fall inside that range on an engine host, reserve them there as root:
+
+!!! warning
+
+    This command replaces the entire reserved port list. Include any ports already shown by `sysctl net.ipv4.ip_local_reserved_ports` so you do not drop existing reservations.
 
 ```bash
 sudo sysctl -w net.ipv4.ip_local_reserved_ports=20000-20199
@@ -139,7 +149,7 @@ You do not need a firewall rule for an SGLang engine's NCCL port, because only t
 
 ## Check the network interface
 
-The routers, HAProxy, the engines and their sidecars listen on the address of one interface on their host. The default is the interface of the default route, so each host needs a default route unless `--interface` sets another interface. The interface must have one global address, or exactly one of the IP version of the default route.
+The routers, HAProxy, the engines and their sidecars listen on the address of one interface on their host. By default, Narwhal picks the default-route interface, so each host needs a default route unless `--interface` overrides it. That interface must have one global address, or one matching the default route's IP version.
 
 List the interfaces and their addresses on a host:
 
@@ -158,7 +168,7 @@ For a router pair, run NTP or chrony on both router hosts and on the witness hos
 
 ## Verify the host
 
-Print the platform of the Docker daemon as the SSH user of the host:
+As the host's SSH user, print the Docker daemon platform:
 
 ```bash
 docker version --format '{{.Server.Os}}/{{.Server.Arch}}'
@@ -184,7 +194,7 @@ Every engine host must report the same GPU name.
 
 ## Record the host keys
 
-Run this step on the management workstation, in the directory that you deploy from. The deployment accepts only the host keys in the `--known-hosts` file, and reads no other known-hosts file.
+Run this step on the management workstation, in the directory that you deploy from. The deployment reads only `--known-hosts` and ignores all other known-hosts files.
 
 Collect the key of each host into the file:
 

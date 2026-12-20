@@ -40,7 +40,7 @@ On the next run, the runner computes the same digests from the current fleet fil
 - The fleet file has a new sweep. The digest of `profiling` differs, and `profile` runs again with the reason `profiling changed`.
 - Engine `n1` was launched again with other settings. Its binding digest differs, and `profile` runs again with the reason `binding[n1] changed`.
 
-The rest of this page covers the general rules.
+The following sections cover the general rules.
 
 ## The stage graph
 
@@ -49,7 +49,7 @@ Each target has a stage graph: one for SSH hosts, one for Kubernetes and two for
 - **Scope**: The kind of instance a stage runs once for, such as the workstation, a host, an engine, a cache-equivalence group, a directed edge between engine hosts or a router host.
 - **Stage**: One step of a run. A stage declares its scope, the stages it runs after and the facts it produces.
 - **Fact**: A value whose change reruns stages. See [Facts](#facts) for the three kinds.
-- **Relation**: A link from the instances of one scope to the instances of another. A fact of one engine uses a relation to rerun a stage for that engine's cache group only.
+- **Relation**: A link from instances in one scope to instances in another. A fact on one engine uses a relation to rerun a stage for that engine's cache group only.
 
 A stage with a capability runs only for the instances that have it. The `model` stage, for example, runs only when the fleet file specifies a model source.
 
@@ -81,7 +81,7 @@ A stage instance keeps its recorded result only when its last attempt passed and
 
 - The record has no attempt for it.
 - The last attempt ended as `failed`, `timeout`, `cancelled` or `interrupted`.
-- A later stage or a changed output file invalidated the result. The reason is the recorded invalidation.
+- A later stage or a changed output file invalidated the result, with the reason recorded.
 - An output file of the last attempt is missing or differs from its recorded size, mode or digest. The runner then also invalidates the passed results of the later stages that depend on it.
 - The definition of the stage in the graph changed, for example after an upgrade of Narwhal.
 - A live fact that the stage produced is gone.
@@ -107,7 +107,7 @@ On Kubernetes, the controller accepts the recorded fabric route of an edge for 1
 
 ### Stages that rerun an earlier stage
 
-Sometimes a stage cannot use a fact produced earlier in the run. The runner invalidates the stage that produced it and evaluates the stages again from the beginning. A fact can trigger one restart per run. If that fact triggers a second restart, the run fails.
+Sometimes a stage cannot use a fact produced earlier in the run. The runner invalidates the stage that produced it and re-evaluates the stage graph from the beginning. A fact can trigger one graph re-evaluation per run. A second trigger from the same fact fails the run.
 
 ## Interrupted and timed-out attempts
 
@@ -128,6 +128,6 @@ The runner reuses a stage instance when all of these are true:
 - The host fingerprints of both runs match: the hardware, driver and interface facts that the earlier outputs were measured on.
 - Every earlier output file still matches the size, mode and digest in the earlier record.
 
-When a check fails, the stage runs, and its reasons include `reuse of run <id> blocked:` with each mismatch. A reused stage's entry has `reused`, with the source run, its attempt and the time of the original measurement. A stage that reuses a result which the source run itself reused keeps the time of the first measurement.
+When a check fails, the stage runs, and its reasons include `reuse of run <id> blocked:` with each mismatch. A reused stage's entry has `reused`, with the source run, its attempt and the time of the original measurement. Chained reuse preserves the original measurement timestamp.
 
 Reuse applies only to a stage that is due to run. A stage whose own recorded result holds is left as it is.

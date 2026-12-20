@@ -45,8 +45,8 @@ python -m narwhal.deployment.load_trial [-h] --base BASE [--unix-socket UNIX_SOC
 | `command` | `prepare` or `run` | | Action to take: `prepare` writes a workload file, `run` offers a workload to the router. |
 | `--base` | string | | HTTP origin of the router, with an optional path prefix. Required. |
 | `--unix-socket` | path | | Unix socket used for every request, such as an SSH forwarding socket. `--base` then sets the scheme, the Host header and the path. |
-| `--state-socket` | path | the connection used for the requests | Unix socket used to read the router's /narwhal/state. Applies when `--unix-socket` reaches a load balancer that forwards only the serving routes. |
-| `--state-base` | string | `--base` | HTTP origin used to read the router's /narwhal/state. Applies when `--base` is a load balancer that forwards only the serving routes. |
+| `--state-socket` | path | the connection used for the requests | Unix socket for reading the router's /narwhal/state. Applies when `--unix-socket` reaches a load balancer that forwards only the serving routes. |
+| `--state-base` | string | `--base` | HTTP origin for reading the router's /narwhal/state. Applies when `--base` is a load balancer that forwards only the serving routes. |
 | `--out` | path | | Directory to create for the output files. It must not exist. Required. |
 | `--api-key-env` | string | | Name of the environment variable that contains the bearer token of the requests. |
 | `--router-token-env` | string | | Name of the environment variable that contains the control token for the requests to /narwhal/state. Applies to run. |

@@ -1,10 +1,4 @@
-"""Write the SHA-256 of every PyPI file of each pin in `constraints-dev.txt`.
-
-`python tools/maintenance/hash_constraints.py` reads each `name==version` pin, asks PyPI's JSON
-API for that release's files and rewrites the pin with one `--hash` per wheel and source archive.
-Add a pin as a bare `name==version` line, with an optional `; marker`, then run it.
-`--check` rewrites nothing and fails when a pin's hashes differ from PyPI's.
-"""
+"""Write SHA-256 hashes for every PyPI file of each pin in `constraints-dev.txt`."""
 
 from __future__ import annotations
 

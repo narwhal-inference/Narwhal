@@ -362,12 +362,7 @@ class Containers(Supervisor[DockerContainer]):
     def start(
         self, spec: ProcessSpec, *, environment_file: str = "", credential_directory: str = ""
     ) -> DockerContainer:
-        """Start a container and return its identity.
-
-        The environment file contains the environment and is removed after the start. The
-        credential directory contains one private file for each credential and stays for the
-        container's restarts.
-        """
+        """Start a container and return its identity."""
         name = self.name(spec.name)
         if credential_directory:
             self._run(

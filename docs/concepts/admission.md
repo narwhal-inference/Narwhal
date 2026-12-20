@@ -17,6 +17,7 @@ A request passes these checks in order. Each one can end the request with the re
 | Router saturation | HTTP 429 `server_overloaded_error` | `rejected`, `saturated` | [Saturation](../troubleshooting/requests.md#http-429-with-router-saturated) |
 | Router readiness | HTTP 503 | `rejected`, `not_ready` | [Router not ready](../troubleshooting/requests.md#http-503-with-router-is-not-ready) |
 | Admission seat | HTTP 429 `server_overloaded_error` or HTTP 504 `queue_expired` | `rejected`, `inflight_limit` or `expired`, `queue_timeout` | [In-flight limit](../troubleshooting/requests.md#http-429-with-router-in-flight-limit-reached), [HTTP 504](../troubleshooting/requests.md#http-504) |
+| Prefill seat | HTTP 504 `expired` | `expired`, `queue_timeout` | [HTTP 504](../troubleshooting/requests.md#http-504) |
 | Predictive admission | HTTP 429 `server_overloaded_error` or HTTP 400 `invalid_request_error` | `refused`, the cause | [Projected TTFT](../troubleshooting/requests.md#http-429-with-a-projected-ttft) |
 | Request deadline | HTTP 504 `request_expired` | `expired`, `deadline` | [HTTP 504](../troubleshooting/requests.md#http-504) |
 
@@ -45,13 +46,13 @@ A request that finds no free admission seat waits in the admission queue when `s
 The queue grants seats in arrival order. A request leaves the queue without a seat in these cases:
 
 - The queue already has `serving.queue_capacity` requests when the request arrives. The router rejects the request.
-- The request waits longer than `serving.queue_timeout_s`. The router returns HTTP 504 with `queue_expired`. That same time limit also applies while waiting for a prefill seat, except the error type is `expired` instead of `queue_expired`.
+- The request waits longer than `serving.queue_timeout_s`. The router returns HTTP 504 with `queue_expired`. That same time limit also applies while waiting for a prefill seat, with error type `expired` and message `Request deadline expired`.
 - The request reaches its deadline.
 - In `predictive` mode, the request fails an admission check while it waits. The router refuses the request.
 
 ## Predictive admission
 
-`serving.admission` selects the mode. In `predictive` mode, the router refuses requests projected to miss the SLO. `open` disables that predictive refusal; queue and capacity limits still apply. The router checks a request while it waits for an admission seat or a prefill seat, and again after the scheduler chooses a prefill engine, before prefill starts.
+`serving.admission` selects the mode. In `predictive` mode, the router refuses requests projected to miss the SLO. `open` disables that predictive refusal. Queue and capacity limits still apply. The router checks a request while it waits for an admission seat or a prefill seat, and again after the scheduler chooses a prefill engine, before prefill starts.
 
 ### TTFT check
 
@@ -79,13 +80,13 @@ The router records one of three refusal causes:
 
 - **`prompt`**: The prompt is too long for the TTFT budget on every live prefill engine, at each engine's [corrected prefill price](placement.md#prefill-correction).
 - **`queue`**: The prompt fits, and the work ahead of it does not.
-- **`aggregate_unpriced`**: No engine has the prefill role, and every candidate carries decode work. The profile has no prefill price for an engine in that state.
+- **`aggregate_unpriced`**: No engine has the prefill role, and every candidate carries decode work. The profile has no prefill estimate for an engine in that state.
 
 ### Decode checks
 
 The router then projects when each resident decode stream ends and when each prefilling request needs a decode slot. On SGLang, if any decode engine has a fresh path from the chosen prefill engine, the router excludes candidates with a [stale handoff path](kv-handoff.md#stale-handoff-paths).
 
-The router also excludes requests that the prefill engine serves alone and skips decode checks for them. It skips decode checks if any projected decode engine lacks a request limit in its profile. Otherwise, the router can refuse a request for three causes:
+The router also excludes requests that the prefill engine serves alone and skips decode checks for them. It skips decode checks if any projected decode engine has no request limit in its profile. Otherwise, the router can refuse a request for three causes:
 
 - **`slot_wait`**: Every decode slot is taken when the prefill ends, and the wait for a slot moves the projected TTFT past the budget. The router adds a headroom to the wait. The headroom is the 99th percentile of how late first tokens arrived after such waits in the last 60 s, once 16 samples exist, and at most half of `slo.ttft_s`.
 - **`kv_capacity`**: The KV tokens of the streams that would run at the same time as the request exceed the decode token limits of the engines.
@@ -97,7 +98,7 @@ On a sequential connector, when admission expects a request to wait for a decode
 
 ### Refusal response
 
-For temporary refusals, the router returns HTTP 429 (`server_overloaded_error`). The error message of a `queue` or `prompt` refusal gives the projected time and the budget. Other messages say only that the engines are busy with decode work. To see which check failed, read `reason` in the journal row. For `queue` refusals, the router sets `retry-after` to the number of seconds over budget, rounded up to at least 1. For all other 429 refusals, the router sets `retry-after: 1`.
+For temporary refusals, the router returns HTTP 429 (`server_overloaded_error`). For a `queue` refusal, the error message gives the projected TTFT and the budget. The router sets `retry-after` to the remaining seconds over budget after subtracting elapsed wait time, rounded up to at least 1. For a `prompt` refusal, the error message gives the prompt's cheapest solo prefill time (`cheapest_own_prefill`) and the budget. Other messages say only that the engines are busy with decode work. To see which check failed, read `reason` in the journal row. For all 429 refusals other than `queue`, the router sets `retry-after: 1`.
 
 If a prompt is too long to fit within the TTFT budget on any engine in the fleet, the router returns HTTP 400 (`invalid_request_error`). Shorten the prompt or raise `slo.ttft_s`.
 
@@ -105,7 +106,7 @@ Each request's journal row records the terms of the projection in `admission_pri
 
 ## Request deadline
 
-Each request has `serving.request_timeout_s` from its arrival. Every wait and every engine call of the request ends at that deadline. A request that reaches it before any output gets HTTP 504 with `request_expired`.
+Each request has `serving.request_timeout_s` from its arrival. Every wait and every engine call of the request ends at that deadline. A request that reaches it before any output receives HTTP 504 with `request_expired`.
 
 ## Retries
 

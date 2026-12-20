@@ -47,7 +47,7 @@ INLINE_CHOICES = 4
 ENVIRONMENT_PREFIX = "NARWHAL_"
 BACKENDS_GROUP = "narwhal.backends"
 STATED_DEFAULT = re.compile(r"\s*\(default: (.*)\)\s*$")
-OPTION_NAME = re.compile(r"(?<![\w`-])(--[a-z][\w-]*)(?: (\w[\w-]*))?")
+OPTION_NAME = re.compile(r"(?<![\w`-])(--[a-z][\w-]*\*?)(?: (\w[\w-]*))?")
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 VARIABLE = re.compile(r"(?<![\w`$])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?![\w`])")
 IDENTIFIER = re.compile(r"[_.\d:/]")

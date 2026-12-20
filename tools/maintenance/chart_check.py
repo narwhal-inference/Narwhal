@@ -1,13 +1,4 @@
-"""Lint, render and validate the Helm chart for each release `make chart-check` covers.
-
-`python tools/maintenance/chart_check.py --chart <chart> --schemas <directory> --out <directory>`
-writes the values of each release in `RELEASES` to `<out>/<release>.json`. For each one it runs
-`helm lint --strict`, renders the chart to `<out>/<release>.manifests.yaml`, and validates the
-manifests with kubeconform against the Kubernetes API schemas of one pinned commit and the CRD
-schemas that `operator_schemas.py` and `gateway_crds.py` write. It exits 1 at the first command
-that fails, and when a rendered container reads the control token or the engine key into its
-environment.
-"""
+"""Lint, render, and validate the Helm chart for each release in `make chart-check`."""
 
 from __future__ import annotations
 

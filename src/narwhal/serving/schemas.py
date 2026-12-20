@@ -83,10 +83,9 @@ class AdmissionOut(BaseModel):
         "tokenization timed out (`engine.tokenize_timeout_s`) or failed with transient errors",
     )
     rejected: int = Field(
-        description="Requests rejected with HTTP 429 at the in-flight limit or on saturation, "
-        "or with HTTP 503 while the router was not ready. A response of 400 or above that ends a "
-        "request before dispatch without an outcome, other than 400, 404, 413 and 422, counts "
-        "under the reason `unclassified`. `standby_refusals` are not counted"
+        description="Requests rejected with HTTP 429 (limit or saturation) or HTTP 503 (not "
+        "ready), excluding `standby_refusals`. Other pre-dispatch 4xx/5xx responses outside "
+        "400, 404, 413, and 422 count as `unclassified`"
     )
     refused: int = Field(
         description="Number of requests refused by a projected TTFT or decode check of predictive "
@@ -261,11 +260,10 @@ class LoadOut(BaseModel):
         "fraction of `slo.ttft_s`"
     )
     decode: float = Field(
-        description="Mean decode load of the available decode engines. An "
-        "engine's load is its observed token interval minus its idle interval, over "
-        "`slo.tpot_s` minus the idle interval. The idle interval is that of the profile at no "
-        "load times the engine's decode correction. Without a profile, or when the idle "
-        "interval reaches `slo.tpot_s`, the load is the observed interval over `slo.tpot_s`"
+        description="Mean decode load across available decode engines: "
+        "`(observed - idle) / (slo.tpot_s - idle)`, where `idle` is the profile's zero-load "
+        "interval times the decode correction. Uses `observed / slo.tpot_s` when unprofiled or "
+        "`idle >= slo.tpot_s`"
     )
 
 
@@ -603,10 +601,9 @@ class ControllerDecisionOut(BaseModel):
     )
     decode_request_limit: int | None = Field(
         default=None,
-        description="Smallest, over the profiles of the available engines at the split, of the"
-        " most concurrent decode requests that each profile covers at the mean resident tokens "
-        "per decode request. Null without a scored split or resident decode requests, or when "
-        "an available engine has no profile",
+        description="Lowest concurrent decode request limit across available engine profiles at "
+        "the mean resident tokens per decode request. Null without a scored split, resident "
+        "decode requests, or a profile",
     )
     decode_requests_per_engine: float | None = Field(
         default=None,
@@ -776,11 +773,9 @@ class ControllerDecisionOut(BaseModel):
     queued_prefill_s: float | None = Field(
         default=None,
         description=(
-            "Estimated prefill time for queued requests, in seconds. The estimate assumes "
-            "that each request runs on the prefill engine that can complete it earliest. "
-            "For each engine, the estimate includes only the largest curve constant among "
-            "the requests assigned to it. The value is null if the decision includes "
-            "neither scored demand nor a TTFT projection"
+            "Estimated queued prefill time in seconds, placing each request on the "
+            "earliest-finishing prefill engine and counting each engine's largest curve "
+            "constant once. Null without scored demand or a TTFT projection"
         ),
     )
     waiting_prefill: int | None = Field(

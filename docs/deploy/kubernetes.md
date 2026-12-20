@@ -60,7 +60,7 @@ Configure the following fields in `spec.engines` to control engine placement:
 | --- | --- |
 | `nodeSelector` | Restricts engine placement to nodes with matching labels. |
 | `nodeCount` | Selects the specified number of eligible nodes, in name order. |
-| `tolerations` | Allows the engine pods and gate Jobs to be scheduled on nodes with matching taints; other scheduling constraints still apply. |
+| `tolerations` | Allows engine pods and gate Jobs to be scheduled on nodes with matching taints. Other scheduling constraints still apply. |
 | `gpusPerEngine` | Sets the GPU request of each engine pod. Each node runs as many engines as its GPUs allow. |
 | `nodes` | Specifies the node of each engine, in place of the engines that `discover` derives. |
 | `resources.gpu` | Specifies the extended resource of the GPU device plugin when the nodes offer more than one `<domain>/gpu` resource. |
@@ -94,7 +94,7 @@ With `spec.engines.model.fetch`, the `model` stage fetches the checkpoint into t
 | `hf://<owner>/<name>` | A Hugging Face Hub model repository at the `revision` commit |
 | `s3://<bucket>/<prefix>` | Every object under the prefix of an S3-compatible bucket |
 
-To use `fetch`, set `spec.engines.model.treeSha256`; the `model` stage verifies the downloaded files against it. Set `revision` to the full 40-character commit hash. If the volume already contains the expected model, the stage skips the download.
+To use `fetch`, set `spec.engines.model.treeSha256`. The `model` stage verifies the downloaded files against it. Set `revision` to the full 40-character commit hash. If the volume already contains the expected model, the stage skips the download.
 
 This example fetches a Hub repository:
 
@@ -166,7 +166,7 @@ The controller runs two routers, `router-0` and `router-1`, and HAProxy in front
 | Field | Default | Effect |
 | --- | --- | --- |
 | `spec.routers.storageClassName` | None | Gives each router a PersistentVolumeClaim of this class for its journal and handoff state. Without it, each router keeps them in an emptyDir on its node. Needs `spec.routers.size`. |
-| `spec.routers.size` | `1Gi` | Sets the request of the claim, or the size limit of the emptyDir. |
+| `spec.routers.size` | `1Gi` | Sets the claim's storage request, or the `emptyDir` size limit. |
 | `spec.routers.args` | None | Adds `narwhal-serve` options, such as `--lease-ttl 6`. |
 | `spec.routers.requests` | `cpu: 500m`, `memory: 512Mi` | Sets the CPU and memory requests for each router container. |
 | `spec.haproxy.replicas` | One for each engine node, at most 2 | Sets the number of HAProxy pods. |
@@ -179,7 +179,7 @@ For how the pair elects the primary, see [Router lease and failover](../concepts
 
 ### Preview the run
 
-`plan` checks the fleet file, sends the resource to the API server as a dry run, and prints each stage, whether `run` would run it, and why. It changes nothing in the cluster.
+`plan` checks the fleet file, sends the resource to the API server as a dry run, and prints each stage, whether `run` would run it, and why. It does not modify the cluster.
 
 ```bash
 narwhal deploy plan --target kubernetes
@@ -197,7 +197,7 @@ narwhal deploy run --target kubernetes
 
 `run` creates the run directory `.narwhal/runs/<namespace>` and copies the run record and the evidence of each finished attempt into it. Pass `--run` to specify another directory.
 
-The stages run in this order: `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight` and `router-start`. The controller skips `model` without `spec.engines.model.fetch`, and `cache-capture` or `transfer-measure` when the engine backend lacks the capability. For each stage, see [Deployment stages](../reference/stages.md).
+The stages run in this order: `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight` and `router-start`. The controller skips `model` without `spec.engines.model.fetch`, and `cache-capture` or `transfer-measure` when the engine backend does not support them. For each stage, see [Deployment stages](../reference/stages.md).
 
 `run` follows the fleet for 86400 seconds unless `--timeout` sets another limit. Interrupting `run` stops the following only, and the controller keeps running the fleet.
 

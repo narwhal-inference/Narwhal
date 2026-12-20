@@ -48,7 +48,7 @@ The exit status shows the kind of failure:
 
 | Exit status | Meaning |
 | :---: | --- |
-| 1 | A check of the stage failed, a command of the stage exited with status 1, or the measured bandwidth of a fabric edge was below its budget. |
+| 1 | A stage check failed, a stage command exited with status 1, or a fabric edge measured below its bandwidth budget. |
 | 4 | The stage stopped for another reason: a command could not run or exited with a status other than 1, or the stage exceeded its time limit. |
 | 130 | The run was interrupted. |
 
@@ -83,7 +83,7 @@ Two causes come from SSH itself:
 The stage has the status `timeout` and reports `<host>: <operation> exceeded the <limit>s <stage> time limit; inspect <log>`. The log has `timeout=<limit>s; the host did not answer` when the host never replied, and `timeout=<limit>s; the host stopped the command` when the command ran out of time.
 
 1. When the host did not reply, check that the workstation still reaches it.
-2. When the command ran out of time and the work is slow for a known reason, such as a large checkpoint in `model` or a long sweep in `profile`, raise the limit of that stage in `spec.timeouts.stages`, or the limit of every stage in `spec.timeouts.defaultSeconds`. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).
+2. If the command ran out of time for a known slow step (such as a large checkpoint in `model` or a long sweep in `profile`), raise its limit in `spec.timeouts.stages`. You can also raise `spec.timeouts.defaultSeconds`. See [NarwhalFleet](../reference/configuration/narwhalfleet.md).
 3. Run `narwhal deploy run` again.
 
 `engine-start` also fails with `the engine-start stage limit leaves no time for readiness; raise it above <seconds> seconds` when its limit is too low for the engine to become ready.
@@ -149,7 +149,7 @@ The operation `start HAProxy` fails with one of these causes:
 
 ## `status` reports a degraded fleet
 
-`narwhal deploy status` exits with code 3 when no stage is `failed` or `timeout`, but at least one live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. See [Check the deployment](../operate/state.md#check-the-deployment) for details on each state.
+`narwhal deploy status` exits with status 3 when no stage is `failed` or `timeout`, but at least one live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. See [Check the deployment](../operate/state.md#check-the-deployment) for details on each state.
 
 - If you see `restarted, not checked` or `not observed`, wait for the other `narwhal deploy` command to finish and run `status` again.
 - For any other state, run `narwhal deploy run` to re-run stages whose recorded state is out of date. See [Rerunning a deployment](../deploy/rerun.md).

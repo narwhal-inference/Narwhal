@@ -10,7 +10,7 @@ Four files store the measurements of a fleet: the fitted profiles that the route
 | File | Contents | Written by | Read by |
 | --- | --- | --- | --- |
 | [`profiles.json`](#profilesjson) | Fitted cost model of each engine | `narwhal-profile` | The router, `narwhal-check`, `narwhal-profile` |
-| [`profiles.samples.json`](#profilessamplesjson) | Raw samples used to fit each row | `narwhal-profile` | `narwhal-profile --refit-samples`, `--merge` and `--copy-from`, and `narwhal-check` |
+| [`profiles.samples.json`](#profilessamplesjson) | Raw samples that fitted each row | `narwhal-profile` | `narwhal-profile --refit-samples`, `--merge` and `--copy-from`, and `narwhal-check` |
 | [`first-token-calibration.json`](#first-token-calibrationjson) | First-token times of every directed engine pair | `narwhal-check --calibrate-first-token`, the `calibrate` stage | The router, `narwhal-check` |
 | [`profiling-limits.json`](#profiling-limitsjson) | Sequence limit of each engine | The `roles` stage on SSH hosts, the `discover` stage on Kubernetes | `narwhal-profile --limits` |
 

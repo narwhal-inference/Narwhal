@@ -12,7 +12,7 @@ For how a stage decides to run again, see [Deployment stages and reuse](../conce
 ## Prerequisites
 
 - A run directory from an earlier `narwhal deploy run`, as in [Deploying to SSH hosts](ssh.md), [Deploying to Kubernetes](kubernetes.md) or [Running a local fleet](local.md).
-- The fleet file of that run. Pass the same `--target`, `--fleet` and `--run` as the first run to every command on this page. The exception is [Reuse the profiles of an earlier run](#reuse-the-profiles-of-an-earlier-run), where you pass a new `--run`.
+- The fleet file of that run. Pass the same `--target`, `--fleet`, and `--run` as the first run to every command in this guide. The exception is [Reuse the profiles of an earlier run](#reuse-the-profiles-of-an-earlier-run), where you pass a new `--run`.
 
 `--until` and `--reuse-from` apply on SSH hosts and with `--target kubernetes`. With `--target local`, `narwhal deploy` refuses both.
 
@@ -35,7 +35,7 @@ To keep the run record, leave the name of the fleet and `--run` as they are: the
 
 ### Preview the stages
 
-`plan` compares the run record with the current inputs and prints each stage, whether `run` would run it, and why. It starts nothing.
+`plan` compares the run record with the current inputs and prints each stage, whether `run` would run it, and why. It does not start any processes.
 
 ```bash
 narwhal deploy plan
@@ -65,7 +65,7 @@ With `--target kubernetes`, `plan` compares the fleet file with the NarwhalFleet
 narwhal deploy run
 ```
 
-`run` skips each stage whose recorded result holds and stops at the first stage that fails. In the example, it skips `profile` and `calibrate` and starts a new attempt of `fleet-limits`, which writes the fleet file that the routers load with the new target, and of each later stage that `plan` listed.
+`run` skips each stage whose recorded result holds and stops at the first stage that fails. In the example, it skips `profile` and `calibrate` and starts a new `fleet-limits` attempt. That stage writes the router fleet file with the new target, and `run` then executes each later stage that `plan` listed.
 
 After a failure, repair the cause and run the same command again. `run` starts a new attempt of the failed stage and keeps the evidence of each attempt in its own `attempt-<n>` directory under `stages` in the run directory.
 
@@ -105,7 +105,7 @@ With `--target kubernetes`, `--until` writes `spec.until` of the NarwhalFleet th
 
 ## Reuse the profiles of an earlier run
 
-The `profile` and `calibrate` stages can copy their evidence from an earlier run of the same target instead of measuring again. A stage reuses the evidence only while every input that it depends on matches the earlier run, the hosts report the same hardware, drivers and interfaces, and each copied file still matches the digest in the earlier run record.
+The `profile` and `calibrate` stages can copy their evidence from an earlier run of the same target instead of measuring again. A stage reuses evidence only when its inputs match the earlier run and the hosts report the same hardware, drivers, and interfaces. Each copied file must also match its digest in the earlier run record.
 
 ### Reuse on SSH hosts
 

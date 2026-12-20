@@ -56,7 +56,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,local}] [--out OU
 | `--release-manifest` | path | | Local copy of the release manifest, a narwhal-release-manifest.json. cosign checks its signature with the bundle FILE.sigstore.json beside it. Applies with `--target ssh`. |
 | `--skip-signature-check` | flag | | Write the fleet file from the `--release-manifest` file without a check of its signature and print a note. Applies with `--target ssh`. |
 | `--name` | string | first-fleet | Name of the fleet, written as spec.ssh.monitoring.fleetName. It is the fleet label of the metric series and the name of the run directory. Applies with `--target ssh`. |
-| `--router-pair` | flag | | Add a standby router, HAProxy and the lease witness. HAProxy and the witness run on the first host in `--hosts` without GPUs, or on the third host in `--hosts` when every host has GPUs. The standby router runs on another host. Needs three or more hosts. Applies with `--target ssh`. |
+| `--router-pair` | flag | | Add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). Places HAProxy and the witness on the first host in `--hosts` without GPUs, or on the third host when every host has GPUs. Applies with `--target ssh`. |
 | `--model-token-env` | string | | Environment variable on this workstation that contains the token of a private hf:// or s3:// source. init fetches with the token and writes it to the secrets file as modelToken. Applies with `--target ssh`. |
 | `--gpus-per-engine` | integer | discover derives two engines on one host, or one engine on each of several hosts | Number of GPUs of each engine. Each host runs as many engines as its GPUs allow, and N must divide the GPU count of each host. init lists each engine in spec.engines.nodes. Applies with `--target ssh`. |
 | `--interface` | string | the interface of the default route | Network interface that every host serves on, written as spec.engines.fabricInterface. The routers, HAProxy, the engines and their sidecars use its address on their host. Each host must have one address on it. Over ucx_tcp, init writes no fabricInterface for a bridge. Applies with `--target ssh`. |
@@ -112,7 +112,7 @@ narwhal deploy plan [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--release-manifest` | path | | Local copy of the release manifest, a narwhal-release-manifest.json. Its SHA-256 must equal spec.release.manifestSha256. On SSH hosts, cosign checks its signature with the bundle FILE.sigstore.json beside it. |
 | `--skip-signature-check` | flag | | Deploy the `--release-manifest` file without a check of its signature and print a note. Applies on SSH hosts. |
 | `--until` | string | `monitoring`, `trial` with `--trial`, or `router-start` with `--target kubernetes` | Last stage to run. |
-| `--trial` | path | | narwhal.capacity-trial trial file. The capacity trial of this file runs against its thresholds after the monitoring stack. Applies on SSH hosts. |
+| `--trial` | path | | narwhal.capacity-trial file to run after the monitoring stack. Applies on SSH hosts. |
 | `--concurrency` | integer | 8 | Number of instances of a concurrent stage, and of their live checks, that run at once. Applies on SSH hosts. |
 | `--reuse-from` | string | | Earlier run whose profiles and calibration to copy while every input that they depend on matches: its run directory on SSH hosts, or the UID of an earlier fleet from status.previousRuns with `--target kubernetes`. The UID sets spec.reuseFrom of the NarwhalFleet. |
 
@@ -157,7 +157,7 @@ narwhal deploy run [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--backend` | string | the backend of the launch policy | Engine backend. |
 | `--transport` | `ucx_tcp` or `ucx_rdma` | discover derives it from the hosts | Transport of the KV handoff. |
 | `--name` | string | first-fleet | Name of the fleet and of its run directory. |
-| `--router-pair` | flag | | Add a standby router, HAProxy and the lease witness. HAProxy and the witness run on the first host in `--hosts` without GPUs, or on the third host in `--hosts` when every host has GPUs. The standby router runs on another host. Needs three or more hosts. |
+| `--router-pair` | flag | | Add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). Places HAProxy and the witness on the first host in `--hosts` without GPUs, or on the third host when every host has GPUs. |
 | `--model-token-env` | string | | Environment variable on this workstation that contains the token of a private hf:// or s3:// source. |
 | `--gpus-per-engine` | integer | discover derives two engines on one host, or one engine on each of several hosts | Number of GPUs of each engine. Each host runs as many engines as its GPUs allow, and N must divide the GPU count of each host. |
 | `--interface` | string | the interface of the default route | Network interface that every host serves on. The routers, HAProxy, the engines and their sidecars use its address on their host. Each host must have one address on it. |
@@ -166,7 +166,7 @@ narwhal deploy run [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--release-manifest` | path | | Local copy of the release manifest, a narwhal-release-manifest.json. Its SHA-256 must equal spec.release.manifestSha256. On SSH hosts, cosign checks its signature with the bundle FILE.sigstore.json beside it. |
 | `--skip-signature-check` | flag | | Deploy the `--release-manifest` file without a check of its signature and print a note. Applies on SSH hosts. |
 | `--until` | string | `monitoring`, `trial` with `--trial`, or `router-start` with `--target kubernetes` | Last stage to run. |
-| `--trial` | path | | narwhal.capacity-trial trial file. The capacity trial of this file runs against its thresholds after the monitoring stack. Applies on SSH hosts. |
+| `--trial` | path | | narwhal.capacity-trial file to run after the monitoring stack. Applies on SSH hosts. |
 | `--concurrency` | integer | 8 | Number of instances of a concurrent stage, and of their live checks, that run at once. Applies on SSH hosts. |
 | `--reuse-from` | string | | Earlier run whose profiles and calibration to copy while every input that they depend on matches: its run directory on SSH hosts, or the UID of an earlier fleet from status.previousRuns with `--target kubernetes`. The UID sets spec.reuseFrom of the NarwhalFleet. |
 

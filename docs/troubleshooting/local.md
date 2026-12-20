@@ -5,7 +5,7 @@ type: troubleshooting
 
 # Local fleets
 
-Match the message printed by the local deployment command to the sections below. Keep the run directory while you inspect a failure. For the commands themselves, see [Running a local fleet](../deploy/local.md).
+Match the message printed by the local deployment command to the matching troubleshooting section. Keep the run directory while you inspect a failure. For the commands themselves, see [Running a local fleet](../deploy/local.md).
 
 `run` reports a failure in one of two forms. A failure before the first stage prints `narwhal: deploy run: <message>`. A failure inside a stage prints `narwhal: deploy run: <stage> failed: <message>`, followed by `Recovery: repair the cause and run again; run resumes at that stage`. For the stages, see [Deployment stages](../reference/stages.md).
 

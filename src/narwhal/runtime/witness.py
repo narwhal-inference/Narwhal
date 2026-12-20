@@ -313,12 +313,12 @@ class Witness:
             return self._count("release", Answer(HTTPStatus.OK, self._view(now)), "granted")
 
     def read(self) -> Answer:
-        """Answer with the current lease."""
+        """Return the current lease."""
         with self._lock:
             return self._count("read", Answer(HTTPStatus.OK, self._view(self._clock())), "granted")
 
     def unauthenticated(self, operation: str, why: str) -> Answer:
-        """Answer a request that failed authentication, and count it."""
+        """Return HTTP 401 for an unauthenticated request and count it."""
         answer = Answer(HTTPStatus.UNAUTHORIZED, {"error": why})
         return self._count(operation, answer, "unauthenticated")
 

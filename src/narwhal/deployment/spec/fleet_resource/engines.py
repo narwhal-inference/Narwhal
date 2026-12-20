@@ -83,11 +83,9 @@ _MODEL_VOLUME = object_field(
             required=["server", "path"],
         ),
         "csi": object_field(
-            "A CSI ephemeral volume. The controller refuses it unless the cluster admin lists "
-            "csi in the narwhal chart's modelVolumeSources and its driver in modelCsiDrivers. "
-            "A listed driver must not reach the state volume's storage: the controller can "
-            "refuse only server and share attributes, as NFS CSI drivers take them, that name "
-            "the export behind the state volume.",
+            "CSI ephemeral volume allowed by `modelVolumeSources` and `modelCsiDrivers`. "
+            "The controller blocks NFS-style `server` and `share` attributes pointing at the "
+            "state export, so only allow drivers isolated from the state volume.",
             {
                 "driver": string_field("The CSI driver's name", 63, pattern=DNS_SUBDOMAIN),
                 "readOnly": read_only_field(),
@@ -237,9 +235,9 @@ _FETCH = object_field(
     "Omit it to stage the checkpoint manually.",
     {
         "source": string_field(
-            "hf://<owner>/<name> for a Hugging Face Hub model repository, or "
-            "s3://<bucket>/<prefix> for the objects under a prefix of an S3-compatible bucket. "
-            "On SSH hosts, an absolute workstation path or host:<path> on every engine host "
+            "`hf://<owner>/<name>` for a Hugging Face Hub model repository, or "
+            "`s3://<bucket>/<prefix>` for the objects under a prefix of an S3-compatible bucket. "
+            "On SSH hosts, an absolute workstation path or `host:<path>` on every engine host "
             "too",
             1024,
             min_length=1,
@@ -266,8 +264,8 @@ _FETCH = object_field(
             pattern=r"^[a-z0-9-]+$",
         ),
         "tokenSecret": object_field(
-            "The Secret with the access token: a Hub token, or <access key ID>:<secret access "
-            "key>[:<session token>] for object storage. Only the model Job reads it",
+            "The Secret with the access token: a Hub token, or `<access key ID>:<secret access "
+            "key>[:<session token>]` for object storage. Only the model Job reads it",
             {
                 "name": string_field("The Secret's name", 253, pattern=DNS_SUBDOMAIN),
                 "key": string_field("The key in the Secret", 253, pattern=_SECRET_KEY),
@@ -393,8 +391,8 @@ ENGINES = object_field(
     "The engines: their image, model, nodes, ports, fabric and launch inputs",
     {
         "image": string_field(
-            "The engine image: on SSH hosts its image ID, sha256:<hex>, or a registry digest, "
-            "and required there; on Kubernetes a registry digest, <repository>@sha256:<hex>, by "
+            "The engine image: on SSH hosts its image ID, `sha256:<hex>`, or a registry digest "
+            "(required there). On Kubernetes, a registry digest, `<repository>@sha256:<hex>`, by "
             "default the image in the spec.release manifest for the engines' backend, else the "
             "narwhal chart's",
             512,
@@ -440,8 +438,8 @@ ENGINES = object_field(
             "The device plugins' extended resources, and the engine pods' RuntimeClass",
             {
                 "gpu": string_field(
-                    "The GPU device plugin's extended resource name, <domain>/<name>. Without "
-                    "it, access uses the one <domain>/gpu resource the engine nodes offer",
+                    "The GPU device plugin's extended resource name, `<domain>/<name>`. Without "
+                    "it, access uses the one `<domain>/gpu` resource the engine nodes offer",
                     316,
                     pattern=RESOURCE,
                     rules=[UNRESERVED],
@@ -470,27 +468,24 @@ ENGINES = object_field(
             ],
         ),
         "fabricInterface": string_field(
-            "The network interface that carries every engine's KV transfers, unless its entry "
-            "of nodes sets its own. Without either, discover derives each engine's: the chosen "
-            "HCA's interface for ucx_rdma, else the default route's",
+            "Network interface for KV transfers on every engine unless overridden in "
+            "`engines.nodes`. Defaults to the chosen HCA's interface for `ucx_rdma`, or the "
+            "default route's interface otherwise",
             15,
             pattern=FABRIC_INTERFACE,
         ),
         "rdma": _rdma(
-            "The RDMA port settings of every ucx_rdma engine, unless its entry of nodes sets its "
-            "own. Without either, discover derives each engine's from its HCA port"
+            "RDMA port settings for every `ucx_rdma` engine unless overridden in `engines.nodes`. "
+            "Defaults to each engine's HCA port"
         ),
         "ports": _ports(
-            "The ports every engine serves on, unless its entry of nodes sets its own. "
-            + _PORT_DEFAULTS
+            "Ports every engine serves on unless overridden in `engines.nodes`. " + _PORT_DEFAULTS
         ),
         "nodes": array_field(
-            "The engines, one entry each, in place of the engines discover derives from the "
-            "hosts or nodes. Without it, every host in ssh.hosts, or on Kubernetes the nodes "
-            "nodeCount and nodeSelector choose, runs the fewest engines each that give the fleet "
-            "two, and on Kubernetes keep two through the loss of any one node where their GPUs "
-            "allow, each engine with an equal share of the GPUs. With gpusPerEngine on "
-            "Kubernetes, each node runs as many engines as its GPUs allow",
+            "Explicit engine entries, replacing what `discover` derives from hosts or cluster "
+            "nodes. When omitted, each host or selected node runs the fewest engines needed for "
+            "at least two engines (splitting GPUs evenly, or packing by `gpusPerEngine` on "
+            "Kubernetes)",
             _NODE,
             MAX_ENGINES,
             min_items=2,
@@ -533,10 +528,10 @@ ENGINES = object_field(
             MAX_TOLERATIONS,
         ),
         "apiKeySecret": object_field(
-            "The Secret with the engines' API key. The key check refuses a key under 32 "
-            "random bytes before any engine starts. Name a new Secret to rotate the key. "
-            f"Without it, the controller generates the Secret `{ENGINE_KEY_SECRET['name']}`, "
-            f"which the fleet owns, and stores the key under `{ENGINE_KEY_SECRET['key']}`",
+            "Secret holding the engines' API key. Keys shorter than 32 random bytes are refused "
+            "before engines start. Name a new Secret to rotate it. Defaults to the "
+            f"controller-generated Secret `{ENGINE_KEY_SECRET['name']}` "
+            f"(key `{ENGINE_KEY_SECRET['key']}`)",
             {
                 "name": string_field("The Secret's name", 253, pattern=DNS_SUBDOMAIN),
                 "key": string_field("The key in the Secret", 253, pattern=r"^[-._A-Za-z0-9]+$"),
@@ -549,7 +544,7 @@ ENGINES = object_field(
     rules=[
         cel_rule(
             "!has(self.nodes) || !(has(self.nodeCount) || has(self.nodeSelector))",
-            "nodes places every engine itself; leave out nodeCount and nodeSelector",
+            "nodes places every engine explicitly, so omit nodeCount and nodeSelector",
         )
     ],
 )

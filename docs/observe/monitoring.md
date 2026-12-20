@@ -24,7 +24,7 @@ For the panels, see [Reading the dashboard](dashboard.md). For the alerts, see [
 
 The `monitoring` stage of `narwhal deploy run` starts Prometheus, Grafana and the Grafana image renderer using Docker Compose on the primary router host. Prometheus scrapes both routers of a pair, the engines that the router lists at `/narwhal/targets`, each attestation sidecar and the lease witness of a router pair. Prometheus retains metrics for 30 days.
 
-Prometheus sends the control token with each router scrape and each read of `/narwhal/targets`, and sends no token to the engines, the sidecars or the witness. The stage writes the token to `runs/observability/mounts/prometheus/router-token` in the run's directory on the host, where `mounts` has mode 0700.
+Prometheus sends the control token with each router scrape and each read of `/narwhal/targets`. It does not send the token to the engines, the sidecars, or the witness. The stage writes the token to `runs/observability/mounts/prometheus/router-token` in the run's directory on the host, where `mounts` has mode 0700.
 
 ### Open Grafana
 
@@ -96,7 +96,7 @@ After a successful scrape, each entry in `activeTargets` has `health: "up"` and 
 
 ### Give Prometheus the control token
 
-The routers' `/metrics` and `/narwhal/targets` need the control token. The chart's Prometheus mounts it from the Secret in `monitoring.controlTokenSecret`, by default `narwhal-router-token`, key `token`, which the controller generates for a fleet without `spec.controlTokenSecret`. When the fleet specifies its own Secret in `spec.controlTokenSecret`, set `monitoring.controlTokenSecret` to the same name and key. Until Prometheus can read that Secret, it sends no request to the routers: the router targets report `unable to read authorization credentials` in `lastError`, and Prometheus has no engine targets.
+The routers' `/metrics` and `/narwhal/targets` need the control token. The chart's Prometheus mounts it from the Secret in `monitoring.controlTokenSecret`, by default `narwhal-router-token`, key `token`, which the controller generates for a fleet without `spec.controlTokenSecret`. When the fleet specifies its own Secret in `spec.controlTokenSecret`, set `monitoring.controlTokenSecret` to the same name and key. Until Prometheus can read that Secret, it does not send requests to the routers: the router targets report `unable to read authorization credentials` in `lastError`, and Prometheus has no engine targets.
 
 <a id="use-the-clusters-prometheus-and-grafana"></a>
 ### Send alerts and connect cluster monitoring
@@ -131,7 +131,7 @@ Without a checkout, run the module that `make observe` runs, with `NARWHAL_ROUTE
 python -m narwhal.observability.stack.start.cli --router-url http://127.0.0.1:18000
 ```
 
-The command writes the Prometheus and Grafana files and the token to `runs/observability/mounts` under the current directory, starts the containers and waits up to 60 seconds for the services and then for Prometheus to scrape the targets. It prints `<service> ready at <URL>` with the container ID and the image for Prometheus and for Grafana. It fails with `observability startup failed:` and the cause when `NARWHAL_ROUTER_TOKEN` is unset, when another process uses a listener port, when the router target is down or when an engine target is not up.
+The command writes the Prometheus and Grafana files and the token to `runs/observability/mounts` under the current directory. It starts the containers and waits up to 60 seconds for the services and initial target scrapes. It prints `<service> ready at <URL>` with the container ID and image for Prometheus and Grafana. It fails with `observability startup failed:` and the cause if `NARWHAL_ROUTER_TOKEN` is unset, a listener port is in use, or a router or engine target is not up.
 
 ### Check the stack
 
@@ -179,7 +179,7 @@ These variables set the rest:
 
 !!! warning
 
-    Binding Prometheus to a non-loopback address exposes fleet metrics and scrape targets to any host that can reach the port. Keep the default loopback address with `narwhal deploy tunnel`, or restrict the port with a firewall.
+    Binding Prometheus to a non-loopback address exposes fleet metrics and scrape targets to any host that can reach the port. Keep the default loopback address with an SSH tunnel, or restrict the port with a firewall.
 
 With a non-loopback Grafana address, Grafana requires sign-in as `admin`, with the password in `runs/observability/grafana-admin-password` under the directory where the stack started.
 

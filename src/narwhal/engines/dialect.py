@@ -68,7 +68,7 @@ class EngineDialect(ABC):
         return None
 
     def silent_tools(self, endpoint: str, body: dict[str, Any]) -> bool:
-        """Return whether the engine may generate a tool call without emitting any output."""
+        """Whether the engine may generate a tool call without emitting any output."""
         return False
 
     def counts_by_usage(self, endpoint: str) -> bool:

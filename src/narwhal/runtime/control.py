@@ -88,7 +88,7 @@ async def take_control(
     token: str,
     on_lost: Callable[[], None],
 ) -> list[asyncio.Task[None]]:
-    """Claim the lease or start shadowing the peer, and return the renewal and standby tasks."""
+    """Acquire the lease or start shadowing the peer, and return the renewal and standby tasks."""
     lease: RouterLease | None = router.lease
     tasks: list[asyncio.Task[None]] = []
     claimed = False
@@ -133,7 +133,7 @@ async def take_control(
 
 
 def _claim(router: NarwhalRouter, lease: RouterLease, peer: str | None) -> bool:
-    """Claim the lease at start, and make the router a standby when another router holds it."""
+    """Acquire the lease at start, or make the router a standby if another router holds it."""
     try:
         claimed = lease.claim()
     except LeaseError as exc:

@@ -14,7 +14,7 @@ For the complete option reference, see [`narwhal deploy`](../reference/cli/deplo
 - Complete [Get started](../get-started/index.md) on the workstation, with OpenSSH 8.5 or later.
 - Complete [SSH host preparation](ssh-hosts.md) on every host.
 - Install cosign v3 on the workstation and allow HTTPS access to GitHub and Sigstore.
-- Run every command on this page from one directory. The fleet file, the secrets file and the run directory are relative to it.
+- Run these commands from one directory. The fleet, secrets, and run files are relative to it.
 
 ## Write the fleet file
 
@@ -118,7 +118,7 @@ A comment above `spec.ssh.standby` lists the host losses the fleet keeps serving
 
 ### Serve over TLS
 
-HAProxy serves plain HTTP at `spec.ssh.loadBalancer.url`. To add a TLS listener, put a PEM file with the certificate, its chain and the private key on the load balancer host, readable by the SSH user, and specify it in the fleet file:
+HAProxy serves plain HTTP at `spec.ssh.loadBalancer.url`. To add TLS, place a PEM file containing the certificate, chain, and private key on the load balancer host. Make it readable by the SSH user, then set it in the fleet file:
 
 ```yaml
 spec:
@@ -133,7 +133,7 @@ spec:
 
 HAProxy binds the host and port of `tls.url` with the certificate and accepts TLS 1.2 and later. HAProxy advertises only `http/1.1` through ALPN. A client offering both `h2` and `http/1.1` negotiates HTTP/1.1. If the client offers only `h2`, no protocol is selected. Go's HTTP/2 transport and gRPC abort at that point. A client that sends the HTTP/2 preface receives HTTP 405. The listener forwards the same routes as the HTTP one, except `/narwhal/targets`, for which it returns HTTP 404. HAProxy reads the certificate when its container starts: after a renewal, restart the load balancer container, `narwhal-<run id>-load-balancer`, with `docker restart`. The `load-balancer` stage requests `/ready` at `tls.url` and verifies the certificate against the host name in the URL, so the certificate must name that host.
 
-When `tls.url` names a host that does not resolve to the load balancer's own address, for example behind NAT or on every interface, set `tls.bind` to the address and port HAProxy binds, such as `0.0.0.0:8443`. The stage then requests `/ready` at `tls.bind`, at the loopback address for a wildcard, and still verifies the certificate against the host in `tls.url`.
+If `tls.url` does not resolve to the load balancer's address (for example behind NAT), set `tls.bind` to HAProxy's bind address, such as `0.0.0.0:8443`. The stage then probes `/ready` at `tls.bind` (loopback for wildcards) and verifies the certificate against `tls.url`.
 
 The monitoring stack and the stages keep using the HTTP listener. Open only the TLS port to clients, as in [Open the firewall](ssh-hosts.md#open-the-firewall).
 
@@ -141,7 +141,7 @@ The monitoring stack and the stages keep using the HTTP listener. Open only the 
 
 ### Preview the run
 
-`plan` reads the fleet file and the secrets file and logs in to each host. It checks the Docker daemon, the ports of the fleet, the model directories and the engine image of each host, and the clocks of a router pair. It starts nothing.
+`plan` reads the fleet file and the secrets file and logs in to each host. It checks the Docker daemon, the ports of the fleet, the model directories and the engine image of each host, and the clocks of a router pair. It does not start processes.
 
 ```bash
 narwhal deploy plan
@@ -170,13 +170,13 @@ The stages run in these groups:
 
 The `model` stage runs only with a checkpoint source, and `witness-start` and `load-balancer` only with a router pair. For every stage, see [Deployment stages](../reference/stages.md).
 
-When the last stage passes on a terminal, `run` prints a panel titled `<name> is serving` with the URL of the router or the load balancer, the SLO targets and the run directory, followed by the commands for the status and for a tunnel to the fleet. Piped, it prints `Run <id> reached <stage>; <count> stage instances ran.`
+On a terminal, a passing `run` prints `<name> is serving` with the endpoint URL, SLO targets, run directory, and status and tunnel commands. Piped, it prints `Run <id> reached <stage>; <count> stage instances ran.`
 
 When a stage fails, `run` stops and prints the stage, the cause, the evidence directory and a recovery link. Repair the cause and run the command again, and `run` resumes at that stage. For the causes, see [Deployment stages](../troubleshooting/deploy.md). For running again after a change, see [Rerunning a deployment](rerun.md).
 
 ### Validate the router fleet file
 
-The `fleet-limits` stage writes the router fleet file that the routers load, as `fleet.json` in its evidence directory. The file names each engine's URLs as environment variables, which `discover` exports in `config/deployment.env` of its evidence directory. This command reads those variables and validates the file of the first attempt of the stage, for a fleet named `first-fleet`:
+The `fleet-limits` stage writes the router fleet file that the routers load, as `fleet.json` in its evidence directory. The file names each engine's URLs as environment variables, which `discover` exports in `config/deployment.env` of its evidence directory. This command loads those variables and validates the stage's first-attempt file for `first-fleet`:
 
 ```bash
 (. .narwhal/runs/first-fleet/stages/discover/attempt-1/config/deployment.env &&

@@ -74,11 +74,7 @@ class Supervised:
         stop_timeout_s: int = supervision.STOP_GRACE_SECONDS,
         launch: str = "",
     ) -> supervision.DockerContainer:
-        """Start a supervised container on a host and wait for its health checks.
-
-        The container sees no role environment file, no credential directory of another process
-        and no engine launch directory but the one given, relative to the run's directory.
-        """
+        """Start a supervised container on a host and wait for its health checks."""
         env, remote_dir, _ = self.deployment.package_of(context)
         ssh = self.deployment.ssh(context, env)
         units = self.supervisor(ssh, host, context.stage, context.run_id)

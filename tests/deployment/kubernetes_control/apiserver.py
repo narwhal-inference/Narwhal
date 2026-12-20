@@ -71,10 +71,7 @@ JobRunner = Callable[[dict[str, Any]], tuple[str, str]]
 
 
 class JobClient(ApiClient):
-    """API client that completes each Job it creates, as the job controller and kubelet would.
-
-    `run_job` maps a created Job to its condition (`Complete` or `Failed`) and its pod's log.
-    """
+    """API client that completes each created Job via `run_job`, returning condition and log."""
 
     def __init__(self, server: ApiServer, connection: Connection, run_job: JobRunner) -> None:
         super().__init__(connection, field_manager="narwhal-test")

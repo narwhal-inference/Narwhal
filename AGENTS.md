@@ -18,7 +18,7 @@ Whoever submits the pull request is responsible for reviewing every line, runnin
 - Keep your diff focused on the code and text the task requires.
 - When updating a generated file, edit its source and run `make generate`.
 - Update the docs whenever a command, setting, route, metric, or journal field changes.
-- Never put credentials, network addresses, private paths, or raw run outputs in commits, issues, or pull requests. You may share GPU and hardware details (such as GPU model, count, and driver) and public model names in issues and pull requests.
+- Never put credentials, network addresses, private paths, or raw run outputs in commits, issues, or pull requests. For what hardware and model details you may share, see [Contributing](CONTRIBUTING.md#pull-requests).
 
 ## Verifying changes
 
@@ -40,4 +40,4 @@ Replace `<package>` with the package you changed.
 - Leave the confirmation box unticked so the human reviewer can review the diff, tick it, and mark the pull request ready for review.
 - If the issue does not have a `test:` label yet, add the one that the [live tests](DEVELOPMENT.md#live-tests) table gives for the changed paths.
 - When the PR description lists passing results of the required live tests and the tested commit SHA, add the `test: GPU results accepted` label after your latest push. Never add `test: GPU test waived`.
-- If a review asks for more than a small fix, convert the pull request to a draft with `gh pr ready --undo`. Make the changes, run `make check`, and ask the reviewer to mark it ready again.
+- If a review asks for more than a small fix, convert the pull request to a draft with `gh pr ready --undo`. Make the changes, run the relevant package tests, and ask the reviewer to mark it ready again.

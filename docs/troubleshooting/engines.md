@@ -86,8 +86,8 @@ The error lists every check that failed, separated by semicolons:
 | `<engine> has no loaded profile; reprofile before admission` | The profile store has no profile for the engine. |
 | `engine is not attested for its current process` | The router has no attestation of the process the engine now runs. |
 | `model list unreadable: <error class>` | The engine's `/v1/models` did not respond. |
-| `serves <names>, expected <model>` | The engine serves another model name than the fleet's. |
-| `model identity: <disagreement>` | The engine loaded another model than the engines in service. |
+| `serves <names>, expected <model>` | The engine serves a different model name from the fleet. |
+| `model identity: <disagreement>` | The engine loaded a different model from the engines in service. |
 | `role switch failed: <error>` | The engine did not take the role that the router asked for. |
 | `engine process did not restart after drain` | The engine was drained for a restart and still runs the old process. |
 | `generation failed: <error class>` | A one-token completion sent to the engine failed. |
@@ -111,11 +111,11 @@ The error lists every check that failed, separated by semicolons:
 
 | Reason | Cause and action |
 | --- | --- |
-| `<engine> is <state>, expected drained or blocked` | The router readmits on request only an engine whose lifecycle state is `drained` or `blocked`. For `draining`, wait for the drain or use `narwhal fleet drain --wait`. For `active`, the engine has no drain to end; an ejected engine in this state returns by the automatic readmission. |
+| `<engine> is <state>, expected drained or blocked` | Readmission accepts only `drained` or `blocked` engines. For `draining`, wait or run `narwhal fleet drain --wait`. Active ejected engines return automatically. |
 | `<engine> has no recorded pre-restart process identity` | The drain could not record the process that the restart replaces. Read the engine's `error` in `/narwhal/lifecycle`, repair the attestation sidecar and drain the engine again. |
 | `readmission must name exactly one engine` | The request named several engines outside a whole wave. `narwhal fleet readmit` sends one request for each engine. |
 | `an active whole wave must be validated and readmitted as one engine set` | A whole-wave restart is in progress on the router. Name every engine of the wave in one `narwhal fleet readmit` command. |
-| `whole-wave readmission must name the active wave's complete engine set` | The request listed a different set of engines than the wave. |
+| `whole-wave readmission must name the active wave's complete engine set` | The request listed a different set of engines from the wave. |
 | `readmission validation failed; <error>; passed checks: <checks>` | The engine failed a check. See [An ejected engine does not return](#an-ejected-engine-does-not-return). |
 | `router <url> no longer controls the fleet (<reason>); the request was sent to no other router, so run the command again` | The router lost the lease during the request. Run the command again. See [Routers and failover](routers.md). |
 | `<reason>; the fleet's engines are <engines>` | The command named an engine that is not a member. Use one of the listed engine IDs. |

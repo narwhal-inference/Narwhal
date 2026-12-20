@@ -11,6 +11,8 @@ For tested image digests and capability flags, see [Engine backends](../referenc
 
 ## Deploy a vLLM fleet
 
+Prerequisites: Install Narwhal ([Get started](../get-started/index.md)), then prepare your target: [SSH hosts](../deploy/ssh-hosts.md) with `cosign` v3, [Kubernetes](../deploy/helm-chart.md), or local `vllm` and `nixl`.
+
 ### On SSH hosts
 
 `narwhal deploy init` selects `vllm` and `nixl` by default:

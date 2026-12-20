@@ -168,17 +168,13 @@ The controller reads the manifest from the chart value `releaseManifest`. Add th
 --set-file releaseManifest=narwhal-release-manifest.json
 ```
 
-The controller refuses a fleet that sets `spec.release` until the SHA-256 of `releaseManifest` equals `spec.release.manifestSha256`. It also refuses the fleet when the chart's Narwhal, Prometheus or Grafana image has a digest other than the one in the manifest. Where the fleet sets no image, the controller runs the HAProxy, host and engine images of the manifest.
+The controller refuses a fleet that sets `spec.release` until the SHA-256 of `releaseManifest` equals `spec.release.manifestSha256`. It also refuses the fleet when the chart's Narwhal, Prometheus or Grafana image has a digest other than the one in the manifest. When the fleet does not set an image, the controller runs the manifest's HAProxy, host, and engine images.
 
-`plan` and `run` check no manifest signature on this target, so verify the manifest manually before you install it.
+`plan` and `run` do not verify manifest signatures on Kubernetes, so verify the manifest manually before installing it.
 
 ## Deploy custom images
 
-A manifest that you write has no signature of the release workflow. `--skip-signature-check` deploys such a manifest on SSH hosts. It needs `--release-manifest`, and the SHA-256 and version checks still apply.
-
-!!! warning
-
-    `--skip-signature-check` turns off the only check that ties the manifest to the release workflow. Use it only with a manifest you wrote from images you built.
+A manifest you write is not signed by the release workflow. `--skip-signature-check` deploys such a manifest on SSH hosts. It needs `--release-manifest`, and the SHA-256 and version checks still apply.
 
 ### Build and push the images
 
@@ -203,7 +199,7 @@ Print the registry manifest of a pushed image, with the digest that `docker push
 docker buildx imagetools inspect <registry>/narwhal@sha256:<digest> --raw
 ```
 
-When the output is an image index, each entry of `manifests` has a platform and the digest of its manifest. Run the command again with that digest, and the `config.digest` of the output is the image ID of the platform. When the output is a single manifest, the pushed digest is the manifest of its one platform, `<os>/<architecture>` of the image, and its `config.digest` is the image ID.
+When the output is an image index, each `manifests` entry gives a platform and its manifest digest. Run the command again with that digest to read the platform's image ID from `config.digest`. For a single manifest, the pushed digest corresponds to its `<os>/<architecture>` platform, and `config.digest` is its image ID.
 
 Print the SHA-256 of the edited manifest, which is the value of `spec.release.manifestSha256`:
 
@@ -214,6 +210,10 @@ sha256sum narwhal-release-manifest.json
 ### Deploy with the manifest
 
 Pass the manifest and `--skip-signature-check` to `init`, `plan` and `run`:
+
+!!! warning
+
+    `--skip-signature-check` turns off the only check that ties the manifest to the release workflow. Use it only with a manifest you wrote from images you built.
 
 ```bash
 narwhal deploy run --release-manifest narwhal-release-manifest.json --skip-signature-check

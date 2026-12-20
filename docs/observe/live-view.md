@@ -46,12 +46,12 @@ A role change shows in three places of the view. To see one on a local fleet, ru
 
 1. Find an engine in the engine table and note its `role`.
 2. Watch the row. In the frame in which the controller moves the engine, `role` shows the new role, highlighted.
-3. In the frames that follow, read the `role, last <seconds> s` column of the same row. A vertical mark separates the color of the old role from the color of the new one.
+3. In the frames that follow, read the `role, last <seconds> s` column in the same row. A vertical mark separates the old role color from the new one.
 4. Read the `role switches` line. The counter increments, and the most recent entry identifies the engine and its new role.
 
 The `controller` line shows the decision behind the change while it is the last decision, as `moved to` and the new split.
 
-The sections below describe each part of the view for lookup.
+The remaining sections describe each part of the view for lookup.
 
 ## Read the heading
 
@@ -87,7 +87,7 @@ The line below the figures shows three counts since the router started:
 
 ## Read the role switches
 
-The `role switches` line shows the number of role switches that the router reports and the last five, newest first, each as the engine and its new role with the time since the view saw it.
+The `role switches` line shows the total switches reported by the router and the five most recent, newest first. Each entry lists the engine, its new role, and the elapsed time since the view observed it.
 
 The `controller` line shows the last decision of the role controller. `moved to 3P:1D` means that the controller applied a split of three prefill and one decode engines. Any other line starts with the result and shows the split the fleet stays at and, when it differs, the split the controller evaluated. The reason for the decision follows the split when the controller reports one. For the decisions, see [Role control](../concepts/role-control.md).
 
