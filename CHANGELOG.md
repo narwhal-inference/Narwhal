@@ -6,6 +6,33 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.62.0] - 2026-12-20
+
+### Highlights
+
+- **Faster SGLang prefill on Blackwell:** SGLang 1.0.0 and later use page size 64 and `trtllm_mha`, cutting uncached 30,000-token prefill from 2.574 s to 1.460 s (1x B200) and raising Mooncake search throughput from 4.61 to 12.71 requests/s at 90% attainment (8x B200).
+- **Observed prefill correction and safer SGLang admission:** The router scales prefill estimates by observed-to-predicted time, excludes stale SGLang handoff paths from slot-wait checks, and journals `queued_past_limit_s`.
+- **Lower memory usage and per-engine NCCL ports:** Sidecar residency saves add about 60 MB instead of 1 GB (3.5M SGLang pages), SGLang keeps 1,000 replay batches (260 vs. 780 MiB scheduler growth), and engines get unique NCCL ports.
+- **Faster decode scaling and deployment estimates:** Decode surges that exceed one added engine skip departure confirmation, `narwhal deploy` estimates prefill from profiles or GPU model, and local vLLM GGUF templates download required files.
+
+### Added
+
+- The router writes `queued_past_limit_s` to each [request journal row](https://docs.narwhal-inference.com/reference/files/journal/#request-row) for the total seconds queued decode legs waited past their first-token limit. Each attempt failure includes the same field for its leg.
+
+### Fixed
+
+- When a local fleet engine exits before becoming ready, `narwhal deploy run` stops its remaining processes. The command includes the engine's last log line and `startup.log` path in the error.
+- `narwhal-inference` accepts `httpx2` 2.13.0 and `prometheus-client` 0.24.1, the versions in the vLLM 0.30.0 image. This lets pip install Narwhal into the [GGUF engine image](https://docs.narwhal-inference.com/deploy/release/#build-an-engine-image-for-gguf-models) without changing its packages.
+- For `small-cuda-v1.json` and `reference-v1.json`, `narwhal deploy init --target local` downloads the Qwen3.5 `preprocessor_config.json`, `video_preprocessor_config.json`, and `mmproj-F16.gguf` files. vLLM and its GGUF plugin load these files when engines start.
+- Narwhal sets `buffer_steps` to `1000` in SGLang's `--kv-events-config`, so each engine keeps 1,000 cache-event batches for [replay](https://docs.narwhal-inference.com/concepts/prefix-residency/#residency-index-of-the-sidecar) instead of 10,000. Over the last two soak cycles, SGLang scheduler memory grew by up to 260 MiB instead of 780 MiB.
+- On SGLang 1.0.0+ with Blackwell GPUs, Narwhal uses page size 64 and [`--prefill-attention-backend trtllm_mha`](https://docs.narwhal-inference.com/integrations/sglang/#attention-backends-and-page-size) unless `NARWHAL_BLOCK_SIZE` or `NARWHAL_ENGINE_ARGS` overrides it. One B200 GPU prefilled an uncached 30,000-token prompt in 1.460 s (down from 2.574 s).
+- The attestation sidecar writes its residency index to disk one record at a time. When saving 3.5 million SGLang pages, the sidecar adds about 60 MB of memory instead of about 1 GB.
+- With `serving.admission: predictive`, the router excludes SGLang decode engines with a [stale handoff path](https://docs.narwhal-inference.com/concepts/kv-handoff/#stale-handoff-paths) when projecting decode slot waits. If the projected wait exceeds the TTFT budget, the router returns HTTP 429 `slot_wait`.
+- When moving to decode during a [departure](https://docs.narwhal-inference.com/concepts/role-control/#recent-demand) leaves decode load above `controller.thresholds.expand`, the role controller moves after one evaluation without waiting for confirmation.
+- The router and the role controller multiply each engine's prefill estimate by its [prefill correction](https://docs.narwhal-inference.com/concepts/placement/#prefill-correction), the smoothed ratio of observed to predicted time. On SGLang, the router refuses long prompts whose corrected prefill time would exceed the TTFT budget.
+- `narwhal deploy plan` and `narwhal deploy run` estimate prefill time in the [first-token budget estimate](https://docs.narwhal-inference.com/concepts/profiles/#first-token-budget-estimate) from fleet profiles or the GPU model. They assume 12 GB/s for single-host NVLink KV transfers and cap the longest fitting prompt at the fleet's context length.
+- Narwhal assigns each SGLang engine its own [`--nccl-port`](https://docs.narwhal-inference.com/integrations/sglang/#required-settings-and-role-switching) from `spec.engines.ports.nccl`, or `5700 + n` by default on SSH hosts and Kubernetes. This stops SGLang engines starting together on one host from colliding on the same port.
+
 ## [0.61.0] - 2026-12-18
 
 ### Highlights
@@ -738,7 +765,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.61.0...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.0...HEAD
+[0.62.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.60.1...v0.61.0
 [0.60.1]: https://github.com/athrael-soju/Narwhal/compare/v0.60.0...v0.60.1
 [0.60.0]: https://github.com/athrael-soju/Narwhal/compare/v0.59.0...v0.60.0

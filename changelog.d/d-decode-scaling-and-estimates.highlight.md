@@ -1,1 +1,0 @@
-**Faster decode scaling and deployment estimates:** Decode surges that exceed one added engine skip departure confirmation, `narwhal deploy` estimates prefill from profiles or GPU model, and local vLLM GGUF templates download required files.
