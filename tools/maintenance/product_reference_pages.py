@@ -211,7 +211,7 @@ RESULT_FIELDS = {
     "status": "Outcome of the command. See [Statuses](#statuses).",
     "exit_code": "Process exit code that corresponds to the status.",
     "data": "Fields that the operation reports. Each command sets its own.",
-    "artifacts": "Files that the command registered, one object each.",
+    "artifacts": "Registered command output files, one object each.",
     "artifacts[].kind": "Artifact type, assigned by the command.",
     "artifacts[].path": "Absolute path of the file.",
     "artifacts[].state": (

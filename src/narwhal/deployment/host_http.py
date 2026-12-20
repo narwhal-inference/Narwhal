@@ -43,7 +43,7 @@ DESCRIPTIONS = {
     "false otherwise.",
     "control": "Wait until exactly one router reports controls_fleet in /ready, and print its "
     "base URL. Fail when more than one router reports it.",
-    "overhead": "Measure the time that the router adds before the first token and return "
+    "overhead": "Measure router latency overhead before the first token and return "
     "overhead.json. The result is the median of the rounds, and overhead.json names the problem "
     "when the median exceeds --limit.",
     "witness": "Print the lease in narwhal-witness.",

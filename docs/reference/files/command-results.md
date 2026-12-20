@@ -47,7 +47,7 @@ narwhal-check --format json --fleet no-such-fleet.json
 | `status` | string | Outcome of the command. See [Statuses](#statuses). |
 | `exit_code` | integer | Process exit code that corresponds to the status. |
 | `data` | object | Fields that the operation reports. Each command sets its own. |
-| `artifacts` | array | Files that the command registered, one object each. |
+| `artifacts` | array | Registered command output files, one object each. |
 | `artifacts[].kind` | string | Artifact type, assigned by the command. |
 | `artifacts[].path` | string | Absolute path of the file. |
 | `artifacts[].state` | string | `created`, `updated` or `existing` from the file's size and modification time before and after the command, or `missing`. |

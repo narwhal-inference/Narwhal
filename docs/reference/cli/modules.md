@@ -170,7 +170,7 @@ python -m narwhal.deployment.attestation_contract.cli serve [-h] --run RUN --key
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--run` | path | | Launch directory of the engine. Required. |
-| `--key-file` | path | | File that contains the fleet's attestation key, which the sidecar signs with. Required. |
+| `--key-file` | path | | File containing the fleet's attestation signing key. Required. |
 | `--pod-evidence` | path | | Directory of the engine pod with its records and attestation, or a copy from fetch. A Kubernetes plan requires it, and other plans reject it. |
 
 A Kubernetes plan requires `--pod-evidence`, and every other plan rejects it.
@@ -366,7 +366,7 @@ python -m narwhal.deployment.host_http control [-h] seconds BASE [BASE ...]
 
 ### `python -m narwhal.deployment.host_http overhead`
 
-Measure the time that the router adds before the first token and return overhead.json.
+Measure router latency overhead before the first token and return overhead.json.
 
 ```text
 python -m narwhal.deployment.host_http overhead [-h] --completion COMPLETION --requests REQUESTS

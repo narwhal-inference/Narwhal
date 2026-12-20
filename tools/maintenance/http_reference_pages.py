@@ -400,7 +400,7 @@ INSPECTION = Page(
         Route(
             "GET",
             "/v1/models",
-            "Returns the one model that the router serves, `model` of the fleet file, with "
+            "Returns the single served model (`model` in the fleet file), with "
             "`owned_by` set to `narwhal`. The response is always HTTP 200.",
         ),
         Route(
@@ -986,8 +986,7 @@ SIDECAR = Page(
         Route(
             "GET",
             "/v1/hca",
-            "Returns the transmit counter of the HCA port that the engine uses for KV transfers, "
-            "set by `--hca`.",
+            "Returns the transmit counter for the HCA port used for KV transfers, set by `--hca`.",
             table(
                 ("Field", "Type", "Description"),
                 ("`device`", "string", "HCA device."),

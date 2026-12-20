@@ -99,7 +99,7 @@ A group has 2 to 8 engines with the same `gpu_uuid` and `device_allowance`, whos
 | `engine.decode_read_timeout_s` | `10.0` | 0 or greater | Seconds between two reads of a decode stream. 0 waits without limit. |
 | `engine.first_token_timeout_s` | `2.5` | Greater than 0, at most `serving.request_timeout_s` | Base timeout in seconds for a decode leg's first token, excluding lent prefill, projected seat wait and queue extensions. Calibration requires a value above the measured candidate. |
 | `engine.first_token_calibration_path` | `""` | Path | First-token calibration file. Empty for a fleet without calibration. |
-| `engine.attestation_key_path` | `""` | Path | File with the fleet's attestation key, which the router verifies each attestation's signature with. Required with `engine_contract`. |
+| `engine.attestation_key_path` | `""` | Path | File containing the fleet's attestation key used to verify each attestation signature. Required with `engine_contract`. |
 
 The connector must be one of the backend's, and the dialect the backend's own. A connector that fixes engine roles needs `pin` on every engine.
 

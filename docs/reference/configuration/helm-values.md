@@ -23,7 +23,7 @@ Each following section lists the objects its values add.
 | Value | Default | Values | Meaning |
 | --- | --- | --- | --- |
 | `images` | | Object | Images by registry digest, `<repository>@sha256:<hex>`. Required. |
-| `images.narwhal` | `""` | `<repository>@sha256:<hex>` | Narwhal image by registry digest, which the controller runs. Required. |
+| `images.narwhal` | `""` | `<repository>@sha256:<hex>` | Narwhal image by registry digest run by the controller. Required. |
 | `images.host` | `""` | Empty, or `<repository>@sha256:<hex>` | narwhal-host image by registry digest, which the fabric Jobs run. |
 | `images.haproxy` | `"haproxy:3.4-alpine@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642"` | `<repository>@sha256:<hex>` | HAProxy image by registry digest, for a fleet that sets none. Required. |
 | `images.engines` | `{"vllm": "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1", "sglang": "lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97", "trtllm": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc5@sha256:f3b53b04cc781ddfe5c6918a95c6a1e1c85c22cbdc99dadd8949f8b10dee8c61"}` | Map; each `<repository>@sha256:<hex>` | Each backend's tested engine image by registry digest, for a fleet that sets no `spec.engines.image`. |
@@ -159,7 +159,7 @@ A non-empty `gateway.mode` renders an HTTPRoute. With `inferencePool`, it also r
 | `monitoring.grafana.anonymous` | `false` | `true` or `false` | Let anyone who reaches Grafana view the dashboards without signing in. |
 | `monitoring.fleet` | `""` | Empty, or a fleet name of 1 to 63 characters | Value of the fleet label on every scraped series. Defaults to the release name. |
 | `monitoring.alertmanagerUrl` | `""` | Empty, or `http(s)://HOST:PORT[/PATH]` | Alertmanager that Prometheus sends alerts to. Without one, alerts show only on the Prometheus alerts page. |
-| `monitoring.controlTokenSecret` | | Object | The Secret with the fleet's control token, which Prometheus sends to the routers: `spec.controlTokenSecret` of the NarwhalFleet, or the Secret `narwhal-router-token` that the controller generates, with the token under `token`. |
+| `monitoring.controlTokenSecret` | | Object | Secret holding the fleet's control token sent by Prometheus to the routers (`spec.controlTokenSecret`, or the controller-generated `narwhal-router-token` Secret with key `token`). |
 | `monitoring.controlTokenSecret.name` | `"narwhal-router-token"` | DNS subdomain name | Name of the Secret. Required. |
 | `monitoring.controlTokenSecret.key` | `"token"` | Secret key name | Key of the Secret that contains the control token. Required. |
 | `monitoring.serviceMonitors` | | Object | Use the cluster's Prometheus Operator instead of the bundled Prometheus. |

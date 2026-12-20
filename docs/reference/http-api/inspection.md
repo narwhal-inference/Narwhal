@@ -64,7 +64,7 @@ The router sets `reason` to the first matching condition:
 
 ## `GET /v1/models`
 
-Returns the one model that the router serves, `model` of the fleet file, with `owned_by` set to `narwhal`. The response is always HTTP 200.
+Returns the single served model (`model` in the fleet file), with `owned_by` set to `narwhal`. The response is always HTTP 200.
 
 ### Response
 

@@ -12,7 +12,7 @@
         "narwhal": {
           "type": "string",
           "pattern": "^[^\\s@]+@sha256:[0-9a-f]{64}$",
-          "description": "Narwhal image by registry digest, which the controller runs"
+          "description": "Narwhal image by registry digest run by the controller"
         },
         "host": {
           "type": "string",
@@ -638,7 +638,7 @@
               "pattern": "^[-._a-zA-Z0-9]+$"
             }
           },
-          "description": "The Secret with the fleet's control token, which Prometheus sends to the routers: `spec.controlTokenSecret` of the NarwhalFleet, or the Secret `narwhal-router-token` that the controller generates, with the token under `token`"
+          "description": "Secret holding the fleet's control token sent by Prometheus to the routers (`spec.controlTokenSecret`, or the controller-generated `narwhal-router-token` Secret with key `token`)"
         },
         "serviceMonitors": {
           "type": "object",

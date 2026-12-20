@@ -77,7 +77,7 @@ Each check in the Kubernetes stage graph runs in-cluster as a Job called a gate.
 - **Retries**: Jobs set `backoffLimit: 0` so failed gates don't retry automatically. Kubernetes still replaces pods evicted by disruptions.
 - **Name**: Job names hash the fleet UID, stage, instance, attempt, and index alongside the gate kind, so later attempts never reuse names.
 
-The controller records each created Job's name and UID. After a restart, a new controller pod adopts live Jobs whose UID and spec digest match the record, allowing long gates to survive restarts. Mismatched or unrecorded fleet-owned Jobs are deleted and recreated. If a fleet-owned Job has a different UID from the record, the attempt fails and the next attempt deletes it. The controller deletes only fleet-owned Jobs. Conflicts with other Jobs fail the stage and name the conflicting Job.
+The controller records each created Job's name and UID. After a restart, a new controller pod adopts live Jobs whose UID and spec digest match the record, allowing long gates to survive restarts. Mismatched or unrecorded fleet-owned Jobs are deleted and recreated. If a fleet-owned Job has a different UID from the record, the attempt fails and the next attempt deletes it. It never deletes Jobs it doesn't own. Conflicts with other Jobs fail the stage and name the conflicting Job.
 
 Failed or timed-out gate Jobs fail their stage. If failure came from pod disruption or an unready node, the pass is interrupted and retried later. Passing attempts delete their Jobs.
 

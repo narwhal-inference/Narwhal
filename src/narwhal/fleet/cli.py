@@ -148,8 +148,7 @@ def add_commands(commands: Any) -> None:
                 "--deadline",
                 type=_deadline,
                 metavar="SECONDS",
-                help=f"seconds that the router allows the engine to drain, at most "
-                f"{MAX_DEADLINE_SECONDS:g} (default: 300)",
+                help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
             verb.add_argument(
                 "--wait",

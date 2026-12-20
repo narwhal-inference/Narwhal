@@ -193,7 +193,7 @@ SSH = object_field(
             },
         ),
         "modelDir": _path(
-            "The checkpoint directory on each engine host, which the engine mounts read-only. "
+            "Checkpoint directory mounted read-only on each engine host. "
             "Required unless every engine sets its own in spec.ssh.engines. Model downloads "
             "require a subdirectory, such as /data/model"
         ),

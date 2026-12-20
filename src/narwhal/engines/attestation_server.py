@@ -537,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--hca",
         metavar="DEVICE:PORT",
-        help="HCA port that the engine uses for KV transfers, such as mlx5_0:1. The HCA counter "
+        help="HCA port used for KV transfers, such as mlx5_0:1. The HCA counter "
         "route responds only when it is set",
     )
     parser.add_argument(

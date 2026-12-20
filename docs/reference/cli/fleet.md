@@ -51,7 +51,7 @@ narwhal fleet drain [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--f
 | --- | --- | --- | --- |
 | `ENGINE` | string | | Engine ID. |
 | `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
-| `--deadline` | float | 300 | Seconds that the router allows the engine to drain, at most 86400. |
+| `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
 | `--wait` | flag | | Wait until the engine is drained or past its deadline. Applies on SSH hosts. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the drain to finish with `--wait` and for the response of the fleet controller. |
 

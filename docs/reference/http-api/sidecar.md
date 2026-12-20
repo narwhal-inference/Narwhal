@@ -123,7 +123,7 @@ Returns the cache changes after the sequence number `after`, with `epoch`, `sequ
 
 ## `GET /v1/hca`
 
-Returns the transmit counter of the HCA port that the engine uses for KV transfers, set by `--hca`.
+Returns the transmit counter for the HCA port used for KV transfers, set by `--hca`.
 
 | Field | Type | Description |
 | --- | --- | --- |

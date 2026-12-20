@@ -84,7 +84,7 @@ The `<namespace>-narwhal-secrets` admission policy restricts the controller to c
 
 ## Who may write the fleet
 
-Whoever can edit `NarwhalFleet` picks the engine image, which receives the engine API key. They can also start `hostNetwork` engine and fabric pods on fleet nodes and pass `apiKeySecret` and `controlTokenSecret` to engines and routers. In practice, write access to `NarwhalFleet` grants read access to every Secret in the namespace. Assign it via the `<release>-fleet-editor` Role, which the chart creates unbound. Kubernetes' built-in `edit` and `admin` roles don't include it.
+Whoever can edit `NarwhalFleet` picks the engine image, which receives the engine API key. They can also start `hostNetwork` engine and fabric pods on fleet nodes and pass `apiKeySecret` and `controlTokenSecret` to engines and routers. In practice, write access to `NarwhalFleet` grants read access to every Secret in the namespace. Assign it via the unbound `<release>-fleet-editor` Role created by the chart. Kubernetes' built-in `edit` and `admin` roles don't include it.
 
 The `<namespace>-narwhal` admission policy and its binding cover every pod, Job, StatefulSet, Deployment, ReplicaSet, and ephemeral container created or updated in the namespace. They enforce the Pod Security baseline rules:
 
@@ -215,7 +215,7 @@ The rendered dashboard lives at `files/observability/grafana-narwhal.json`. `too
 | --- | --- |
 | `monitoring.enabled` | Deploy bundled Prometheus and Grafana (default: `true`). |
 | `monitoring.fleet` | Value of the `fleet` label added to every series, letting one Prometheus and dashboard track multiple fleets. Defaults to the release name. |
-| `monitoring.controlTokenSecret` | `{"name", "key"}` referencing the control token Secret. Must match `spec.controlTokenSecret` on the `NarwhalFleet`. Defaults to `narwhal-router-token` (key `token`), which the controller generates. Used by Prometheus or the operator monitors to scrape routers. |
+| `monitoring.controlTokenSecret` | `{"name", "key"}` referencing the control token Secret. Must match `spec.controlTokenSecret` on the `NarwhalFleet`. Defaults to the controller-generated `narwhal-router-token` Secret (key `token`). Used by Prometheus or the operator monitors to scrape routers. |
 | `monitoring.alertmanagerUrl` | Alertmanager URL (`http(s)://HOST:PORT` with an optional path) for the bundled Prometheus. When unset, alerts appear only on the Prometheus alerts page. Disallowed with `monitoring.serviceMonitors.enabled`, where the cluster Prometheus manages Alertmanager routing. |
 | `monitoring.prometheus.image`, `monitoring.grafana.image` | Prometheus and Grafana images pinned by registry digest (defaults: Prometheus `v3.16.0` and Grafana `13.3.2`). |
 | `monitoring.grafana.admin` | `{"secretName", "userKey", "passwordKey"}` pointing to an existing Secret for Grafana's admin login (all three keys required). When unset, the controller creates `grafana-admin`. See [Controller](#controller). |

@@ -319,8 +319,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engine.attestation_key_path": Key(
         "Path",
-        "File with the fleet's attestation key, which the router verifies each attestation's "
-        "signature with. Required with `engine_contract`.",
+        "File containing the fleet's attestation key used to verify each attestation "
+        "signature. Required with `engine_contract`.",
     ),
     "profiles.path": Key("Path", "Profile store of the fleet."),
     "profiles.max_decode_fit_mape": Key(

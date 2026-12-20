@@ -83,7 +83,7 @@ The line below the figures shows three counts since the router started:
 
 - **`served`**: Completed requests.
 - **`failed`**: Failed requests.
-- **`refused, rejected or expired`**: Requests that the router refused at admission, rejected or let expire. For each outcome, see [Admission and retries](../concepts/admission.md).
+- **`refused, rejected or expired`**: Requests refused at admission, rejected, or expired. For each outcome, see [Admission and retries](../concepts/admission.md).
 
 ## Read the role switches
 

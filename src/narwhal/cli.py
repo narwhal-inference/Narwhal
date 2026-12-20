@@ -162,7 +162,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--graceful-timeout",
         type=int,
         default=None,
-        help="whole seconds that the router waits at shutdown for in-flight requests to finish. "
+        help="whole seconds to wait at shutdown for in-flight requests to finish. "
         "Zero or greater "
         "(default: the fleet file's graceful_timeout_s)",
     )
