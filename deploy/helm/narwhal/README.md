@@ -12,13 +12,13 @@ The chart deploys the fleet controller for a single namespace along with the sup
 - an `HTTPRoute`, plus an endpoint picker for `InferencePool`, when you set [`gateway.mode`](#gateway)
 - optional [direct engines](#direct-engines) on CPUs without attestation
 
-See [Deploying to Kubernetes](https://docs.narwhal-inference.com/deploy/kubernetes/) for the full lifecycle from install to recovery, or the [Kubernetes quick start](https://docs.narwhal-inference.com/get-started/kubernetes-quick-start/) to launch a first fleet from the reference layout.
+See [Deploying to Kubernetes](https://docs.narwhal-inference.com/deploy/kubernetes/) or the [Kubernetes quick start](https://docs.narwhal-inference.com/get-started/kubernetes-quick-start/). The controller creates and owns the engines, gate Jobs, router pair, and HAProxy from the namespace's `NarwhalFleet` (the chart doesn't render them).
 
-From the namespace's `NarwhalFleet`, the controller creates and owns (via owner references) the engines, gate Jobs, router pair, and HAProxy. The chart doesn't render those objects. Your cluster needs Kubernetes 1.35 or later and any GPU and RDMA device plugins your fleet requests. It also needs a ReadWriteMany StorageClass (either the cluster default or `state.storageClassName`) for the state claim. Install each release in its own dedicated namespace. See [Who may write the fleet](#who-may-write-the-fleet).
+Requirements: Kubernetes 1.35+, any GPU/RDMA device plugins the fleet requests, a ReadWriteMany StorageClass (default or `state.storageClassName`), and a dedicated namespace ([Who may write the fleet](#who-may-write-the-fleet)).
 
-Each release publishes the chart to `oci://ghcr.io/narwhal-inference/charts/narwhal` at the release version. It also publishes the `narwhal` (`ghcr.io/narwhal-inference/narwhal`) and `narwhal-host` (`ghcr.io/narwhal-inference/narwhal-host`) images, plus a [release manifest](https://docs.narwhal-inference.com/reference/files/release-manifest/) pinning every image by digest. Because the published chart already defaults to those digests, you can install it without setting image values. The release workflow signs the images, chart, and manifest keylessly. See [Verifying a release](https://docs.narwhal-inference.com/deploy/release/#verify-the-images-and-the-chart) to check those signatures.
+Releases publish the chart to `oci://ghcr.io/narwhal-inference/charts/narwhal`, images to `ghcr.io/narwhal-inference/narwhal` and `ghcr.io/narwhal-inference/narwhal-host`, and a signed [release manifest](https://docs.narwhal-inference.com/reference/files/release-manifest/). Published charts default to those pinned digests, so no image values are needed. Verify signatures with [Verifying a release](https://docs.narwhal-inference.com/deploy/release/#verify-the-images-and-the-chart).
 
-In this repository's `deploy/helm/narwhal`, `images.narwhal` and `images.host` are empty. The chart won't render until you set `images.narwhal`. Fabric Jobs also require `images.host` or the fleet's `spec.images.host`, such as when deploying images you [build yourself](https://docs.narwhal-inference.com/deploy/release/#deploy-custom-images).
+In this repo's `deploy/helm/narwhal`, `images.narwhal` and `images.host` are empty. Set `images.narwhal` to render the chart, and set `images.host` (or `spec.images.host`) for fabric Jobs ([build custom images](https://docs.narwhal-inference.com/deploy/release/#deploy-custom-images)).
 
 ## Installing and upgrading
 
@@ -86,51 +86,39 @@ The `<namespace>-narwhal-secrets` admission policy restricts the controller to c
 
 Whoever can edit `NarwhalFleet` picks the engine image, which receives the engine API key. They can also start `hostNetwork` engine and fabric pods on fleet nodes and pass `apiKeySecret` and `controlTokenSecret` to engines and routers. In practice, write access to `NarwhalFleet` grants read access to every Secret in the namespace. Assign it via the unbound `<release>-fleet-editor` Role created by the chart. Kubernetes' built-in `edit` and `admin` roles don't include it.
 
-The `<namespace>-narwhal` admission policy and its binding cover every pod, Job, StatefulSet, Deployment, ReplicaSet, and ephemeral container created or updated in the namespace. They enforce the Pod Security baseline rules:
+The `<namespace>-narwhal` admission policy and binding enforce Pod Security baseline rules across pods, Jobs, StatefulSets, Deployments, ReplicaSets, and ephemeral containers:
 
-- Only the controller's engine StatefulSet, fabric and `transfer-measure` gate Jobs, and their pods may use the host network or add `IPC_LOCK`. Inside those engine pods, the `checkpoint` init container may also add `CHOWN` and `FOWNER`. Other containers can't add capabilities.
-- Each engine pod's attestation sidecar runs as `sidecarUser` in group `controller.runAsGroup`, while every other container in the pod runs as UID/GID `0` regardless of image defaults. Engine pods don't set supplementary groups or `fsGroup`.
-- Pods can't run privileged, share the host PID or IPC namespace, bind a host port, unmask `/proc`, or run a Windows host process. They can't set an unconfined AppArmor profile, use a RuntimeClass outside `runtimeClassNames`, or set a sysctl outside the baseline safe list. They also can't set an SELinux user or role, or an SELinux type outside the standard container types.
-- Pods must use the `RuntimeDefault` or a `Localhost` seccomp profile. The only exception is an engine pod requesting an `amd.com` GPU resource, which may run unconfined for ROCm launches. The controller rejects engine images whose probe reports ROCm on a non-AMD resource, or CUDA on an AMD resource.
-- Every container image must be pinned by registry digest. Only the controller or an actor allowed to update the admission policy (such as the installer) can change images on the controller pod or on controller-created pods. The controller itself replaces pods by deleting them.
-- Only the `<release>-controller` Deployment, its ReplicaSets, and their pods may use the controller ServiceAccount. The policy accepts a `<release>-controller` Deployment only from actors allowed to update the policy.
-- Only the controller-managed router StatefulSet and its pods may run as the `narwhal-router` ServiceAccount.
-- Only the controller Deployment, controller-created workloads, and the ReplicaSets and pods Kubernetes spawns for them may mount the state claim. Users who can create Jobs or pods in the namespace can't mount the state claim or the controller's token. Updates that leave a workload's pod template unchanged still pass this check.
-- Among those workloads, only the controller pods mount the root of the state claim. Every other container mounts a `subPath` directory under `deploy/`.
-- Users can't attach ephemeral containers to the controller pod or to protected controller-managed pods. That includes pods with the engine, router, gate, or HAProxy label, those ServiceAccounts, host networking, or the state claim mounted. A pod's ServiceAccount, host network setting, and volumes are immutable, and its component label can't be modified or removed.
-- Only the Job controller can create a pod owned by a Job or labeled with `job-name` or `batch.kubernetes.io/job-name`. Updates can't add either field to an existing pod.
-- The `model` volume must match the allow-lists in this section (matching the controller's check) and be mounted read-only in every container. All other volumes must be ConfigMap, Secret, emptyDir, projected, downward API, or PersistentVolumeClaim volumes.
+- **Host network & capabilities:** Only the engine StatefulSet, fabric/`transfer-measure` gate Jobs, and their pods may use `hostNetwork` or `IPC_LOCK`. Inside engine pods, only the `checkpoint` init container may add `CHOWN` and `FOWNER`.
+- **User & groups:** Attestation sidecars run as `sidecarUser` in group `controller.runAsGroup`. All other engine pod containers run as UID/GID `0` without supplementary groups or `fsGroup`.
+- **Baseline restrictions:** Disallows privileged mode, host PID/IPC, host ports, unmasked `/proc`, Windows host processes, unconfined AppArmor, unapproved RuntimeClasses, unsafe sysctls, and non-container SELinux users/roles/types.
+- **Seccomp:** Requires `RuntimeDefault` or `Localhost`, except engine pods requesting an `amd.com` GPU resource (allowed unconfined for ROCm). The controller blocks ROCm probes on non-AMD resources and CUDA probes on AMD resources.
+- **Images:** Must be pinned by registry digest. Only the controller or policy admins may change images on controller or controller-managed pods (the controller replaces pods by deleting them).
+- **ServiceAccounts:** Only `<release>-controller` workloads (applied by policy admins) may use the controller ServiceAccount. Only the controller-managed router StatefulSet and pods may use `narwhal-router`.
+- **State claim:** Only the controller and its workloads may mount the state claim (controller mounts the root; others mount a `subPath` under `deploy/`). Users creating Jobs/pods cannot mount the state claim or controller token. Unchanged pod templates pass updates.
+- **Immutability & ephemeral containers:** Blocks ephemeral containers on the controller and protected controller-managed pods (engine/router/gate/HAProxy labels, those ServiceAccounts, `hostNetwork`, or state claim). ServiceAccount, `hostNetwork`, volumes, and component labels cannot change.
+- **Job pods:** Only the Job controller may create or label pods with `job-name`, `batch.kubernetes.io/job-name`, or a Job owner.
+- **Volumes:** `model` must match the allow-lists below and mount read-only in every container. All other volumes must be ConfigMap, Secret, `emptyDir`, projected, downward API, or PersistentVolumeClaim.
 
-The policy trusts the engine, router, gate, and HAProxy labels only on objects created by trusted actors. Those actors are the controller's ServiceAccount (workloads), the Deployment controller (ReplicaSets), and the Job, StatefulSet, or ReplicaSet controller (pods). It rejects anyone else who creates objects with those labels, and blocks adding or removing them on existing pods. Updates to pods are checked only for images and ephemeral containers. Direct engines use the `direct-engine` label, and the policy doesn't grant them special permissions.
+Trusted actors for component labels are the controller ServiceAccount (workloads), Deployment controller (ReplicaSets), and Job/StatefulSet/ReplicaSet controllers (pods). Forged or edited labels are rejected. Pod updates check images and ephemeral containers only. Direct engines (`direct-engine`) get no special permissions.
 
-Admission control can't stop a user who can act as the controller. The router NetworkPolicy also admits any pod labeled as Prometheus, unless `monitoring.enabled` is `false` or `monitoring.serviceMonitors.enabled` is `true`, in which case that label rule is omitted. Use `networkPolicy.monitoring` to allow a cluster Prometheus to scrape the routers.
+Admission cannot stop a user acting as the controller. The router NetworkPolicy admits pods labeled Prometheus unless `monitoring.enabled` is `false` or `monitoring.serviceMonitors.enabled` is `true` (use `networkPolicy.monitoring` for cluster Prometheus).
 
-The namespace needs the Pod Security `privileged` level because `baseline` blocks host networking and `IPC_LOCK` on engine pods. If your cluster defaults to `baseline`, label the namespace `pod-security.kubernetes.io/enforce=privileged`. The admission policy then enforces baseline rules on every other pod.
+Label the namespace `pod-security.kubernetes.io/enforce=privileged` if your cluster defaults to `baseline` (needed for engine `hostNetwork` and `IPC_LOCK`). The admission policy enforces baseline rules on all other pods.
 
-`helm uninstall` keeps the admission policy and its binding, the state claim, the `narwhal-router` Lease, and the `controller.narwhal-inference.com` Lease. After deleting every fleet in the namespace, delete the admission policy and binding manually:
+`helm uninstall` retains the admission policy/binding, state claim, and both Leases. After deleting all fleets, remove the policy and binding manually (and delete the state claim/namespace if not redeploying, as run directories hold salts and key-check HMACs):
 
 ```bash
 kubectl delete validatingadmissionpolicybinding <namespace>-narwhal
 kubectl delete validatingadmissionpolicy <namespace>-narwhal
 ```
 
-If you don't plan to redeploy, delete the state claim or namespace as well, since run directories store run salts and key-check HMACs. After changing the model volume allow-lists, wait a few seconds for the API server to apply the updated policy.
-
-By default, `modelVolumeSources` allows only `persistentVolumeClaim`. Other sources stay disabled until you populate their allow-lists (all empty by default):
-
-- `hostPath`: add an allowed directory to `modelHostPathPrefixes`.
-- `nfs`: add the server to `modelNfsServers` and the export path to `modelNfsPathPrefixes`.
-- `csi`: add the driver name to `modelCsiDrivers`.
-
-Because the state claim stores every run's salt and key-check HMACs, model volumes must never reach its backing storage. Don't allow-list a CSI driver that can reach the claim, or an NFS path overlapping the state claim export (like an NFS subdir provisioner root). The controller blocks overlapping NFS volumes and NFS CSI `server`/`share` attributes, but it can't inspect other CSI driver attributes or non-NFS state claims.
+Wait a few seconds after changing model volume allow-lists for the API server to apply them. Only `persistentVolumeClaim` is enabled by default (`modelVolumeSources`). Enable `hostPath` (`modelHostPathPrefixes`), `nfs` (`modelNfsServers`, `modelNfsPathPrefixes`), or `csi` (`modelCsiDrivers`) carefully: never allow-list storage reachable from the state claim (the controller checks overlapping NFS volumes and NFS CSI `server`/`share` attributes only). See [Allow the model volume source](https://docs.narwhal-inference.com/deploy/helm-chart/#allow-the-model-volume-source).
 
 ## Direct engines
 
-`directEngines` replaces a fleet's attested engines with engines started straight from their container image, similar to `narwhal dev` on a host. They run on CPUs without a launch plan, attestation, or gate Jobs, so the resulting fleet omits `engine_contract`. Use them to test the chart on a cluster without GPUs. Production fleets require attested engines managed by a `NarwhalFleet`.
+`directEngines` replaces attested engines with CPU-only containers started directly from their image (no launch plan, attestation, or `engine_contract`). Use them for non-GPU chart testing only. Direct engine pods carry `direct-engine`, run with `RuntimeDefault` seccomp, and have no `hostNetwork` or added capabilities.
 
-The chart creates these pods directly. They use the `direct-engine` component label and the `RuntimeDefault` seccomp profile, without host networking or added Linux capabilities.
-
-`narwhal.deployment.provision.direct_engine_set.direct_values` generates these values from a backend's direct-start config (currently supported only by llama.cpp). Each pod listens on port `8080` at its pod IP and mounts the model volume read-only at `/model`. It also mounts the ReadWriteMany `narwhal-engine-shared` claim at `/narwhal-shared` for KV handoff slot files. Engine threads match the pod's whole-CPU limit. Generate the matching fleet entries with `direct_engine_set.fleet_engines`, which produces URLs of the form `http://engine-<n>.<service>.<namespace>.svc.<cluster domain>:8080` and nominal profiles.
+Generate values with `narwhal.deployment.provision.direct_engine_set.direct_values` (llama.cpp only): port `8080`, read-only `/model`, ReadWriteMany `narwhal-engine-shared` at `/narwhal-shared`, and threads matching the whole-CPU limit. Generate matching fleet entries with `direct_engine_set.fleet_engines` (URLs: `http://engine-<n>.<service>.<namespace>.svc.<cluster domain>:8080`, nominal profiles).
 
 ## Values
 
