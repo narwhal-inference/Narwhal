@@ -80,10 +80,22 @@ def refresh_consumers(router: NarwhalRouter) -> None:
         state.tasks.add(task)
         task.add_done_callback(state.tasks.discard)
         return
-    if state.held is not None:
-        return
     scheduler = router.scheduler
     decodes = scheduler.role_pool(Role.DECODE, scheduler.live_instances())
+    excluded = (
+        scheduler.ejected.keys()
+        | scheduler.draining
+        | scheduler.availability.unattested
+        | set(scheduler.quarantine_list())
+    )
+    if (
+        state.held is not None
+        and state.held in instances
+        and state.held not in excluded
+        and instances[state.held].role is Role.DECODE
+        and all(inst.iid != state.held for inst in decodes)
+    ):
+        decodes.append(instances[state.held])
     serving = {inst.iid for inst in scheduler.live_instances(Role.PREFILL)}
     starved = set()
     for p in {p for producers in stale.values() for p in producers}:
@@ -94,8 +106,14 @@ def refresh_consumers(router: NarwhalRouter) -> None:
             continue
         if not scheduler.has_fresh_consumer(p, own):
             starved.add(p)
-    if starved:
-        owing = [iid for iid in stale if starved.intersection(stale[iid])]
+    owing = [iid for iid in stale if starved.intersection(stale[iid])]
+    if state.held is not None:
+        if state.held not in owing:
+            router.scheduler.availability.switching.discard(state.held)
+            state.held = None
+            router.dispatcher.notify()
+        return
+    if owing:
         held = min(owing, key=lambda iid: (len(instances[iid].decode), iid))
         router.scheduler.availability.switching.add(held)
         state.held = held

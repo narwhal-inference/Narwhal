@@ -112,3 +112,34 @@ async def test_clearing_a_held_decode_engine_notifies_the_dispatcher(releasing, 
     refresh_consumers(router)
 
     assert (router.transfer_refresh.held, notified) == (None, [True])
+
+
+async def test_a_held_decode_engine_returns_to_placement_when_it_becomes_the_sole_decode(
+    make_router,
+):
+    specs = [
+        EngineSpec("p0", "http://p0:8000", Role.PREFILL),
+        EngineSpec("p1", "http://p1:8000", Role.PREFILL),
+        EngineSpec("d0", "http://d0:8000", Role.DECODE),
+        EngineSpec("d1", "http://d1:8000", Role.DECODE),
+    ]
+    router = make_router(
+        httpx.MockTransport(Releasing(0)), engines=specs, backend="sglang", connector="mooncake"
+    )
+    assert await router.refresh_transfer_state("d0") is None
+    assert await router.refresh_transfer_state("d1") is None
+    for producer in ("p0", "p1"):
+        for consumer in ("d0", "d1"):
+            router.note_handoff(producer, consumer)
+    assert await router.switch_role("p1", Role.PREFILL) is None
+    router.monitor.instances["d0"].decode["r1"] = Request("r1", 8)
+    router.monitor.instances["d1"].decode["r2"] = Request("r2", 8)
+
+    refresh_consumers(router)
+    assert router.transfer_refresh.held == "d0"
+
+    router.scheduler.eject("d1", "liveness")
+    refresh_consumers(router)
+
+    assert router.transfer_refresh.held is None
+    assert "d0" in {inst.iid for inst in router.scheduler.live_instances()}

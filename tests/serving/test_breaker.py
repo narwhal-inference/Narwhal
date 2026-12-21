@@ -461,9 +461,12 @@ async def test_a_request_waits_for_a_fresh_prefill_seat_instead_of_a_stale_produ
     ]
 
 
+@pytest.mark.parametrize("queued", [False, True], ids=["unqueued", "queued"])
 @pytest.mark.parametrize("role", [Role.DECODE, Role.PREFILL], ids=["decode", "prefill"])
-async def test_a_queued_request_waits_for_an_idle_sole_role_switch_to_finish(sglang, engines, role):
-    serving = ServingPolicy(queue_capacity=4, queue_timeout_s=60.0)
+async def test_a_request_waits_for_an_idle_sole_role_switch_to_finish(
+    sglang, engines, role, queued
+):
+    serving = ServingPolicy(queue_capacity=4, queue_timeout_s=60.0) if queued else ServingPolicy()
     client, router = await sglang({"p0": "prefill", "d0": "decode"}, serving=serving)
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -482,15 +485,23 @@ async def test_a_queued_request_waits_for_an_idle_sole_role_switch_to_finish(sgl
     await started.wait()
     request = asyncio.create_task(client.post("/v1/completions", json=PROMPT))
     await anyio.wait_all_tasks_blocked()
+    assert not request.done()
     release.set()
 
-    response, error = await asyncio.wait_for(asyncio.gather(request, switch), 1.0)
+    response, error = await asyncio.wait_for(asyncio.gather(request, switch), 5.0)
     assert (error, response.status_code) == (None, 200)
 
 
-async def test_an_unqueued_request_returns_503_during_an_idle_sole_decode_refresh(sglang, engines):
-    serving = ServingPolicy(queue_capacity=0)
-    client, router = await sglang({"p0": "prefill", "d0": "decode"}, serving=serving)
+@pytest.mark.parametrize("role", [Role.DECODE, Role.PREFILL], ids=["decode", "prefill"])
+async def test_a_predictive_request_returns_429_when_an_idle_role_switch_outlasts_ttft(
+    sglang, engines, role
+):
+    client, router = await sglang(
+        {"p0": "prefill", "d0": "decode"},
+        serving=ServingPolicy(),
+        admission="predictive",
+        admission_margin=-0.95,
+    )
     started, release = asyncio.Event(), asyncio.Event()
 
     async def switch_transport(req: httpx.Request) -> httpx.Response:
@@ -501,12 +512,28 @@ async def test_an_unqueued_request_returns_503_during_an_idle_sole_decode_refres
         return await engines.http(req)
 
     router.lifecycle_transport = httpx.MockTransport(switch_transport)
-    refresh = asyncio.create_task(router.refresh_transfer_state("d0"))
+    iid = "d0" if role is Role.DECODE else "p0"
+    switch = asyncio.create_task(
+        router.refresh_transfer_state(iid) if role is Role.DECODE else router.switch_role(iid, role)
+    )
     await started.wait()
 
-    response = await client.post("/v1/completions", json=PROMPT)
+    response = await asyncio.wait_for(client.post("/v1/completions", json=PROMPT), 5.0)
     release.set()
-    await refresh
+    await switch
+
+    assert response.status_code == 429
+    assert response.json()["error"]["type"] == "server_overloaded_error"
+
+
+async def test_an_unqueued_request_returns_503_while_a_role_switch_waits_for_local_resources(
+    sglang,
+):
+    client, router = await sglang({"p0": "prefill", "d0": "decode"}, serving=ServingPolicy())
+    router.scheduler.availability.wait_for_switch("d0", Role.DECODE, "OSError: [Errno 24] EMFILE")
+    router.scheduler.availability.switching.add("d0")
+
+    response = await asyncio.wait_for(client.post("/v1/completions", json=PROMPT), 5.0)
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "no_schedulable_engines"

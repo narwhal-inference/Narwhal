@@ -72,6 +72,7 @@ class GlobalScheduler:
         self.ttft_margin = 0.0
         self.on_floor_event = on_floor_event
         self.on_control_event = on_control_event
+        self.on_availability_change: Callable[[], None] | None = None
         self.on_eject: Callable[[str], None] | None = None
         self.switch_requires_idle = False
         self.on_flip: Callable[[Instance, Role], None] | None = None
@@ -347,6 +348,8 @@ class GlobalScheduler:
         self.prefill_floor.minimum = self.min_prefill
         self.prefill_floor.on_event = self.on_floor_event
         self.prefill_floor.refresh()
+        if self.on_availability_change is not None:
+            self.on_availability_change()
 
     def floor_snapshot(self) -> dict:
         """Breach state and totals of the prefill floor."""
@@ -381,6 +384,58 @@ class GlobalScheduler:
     def role_placeable(self, role: Role, *, switching: bool = False) -> bool:
         """Whether a live engine can take work for a role."""
         return bool(self.role_pool(role, self.live_instances(switching=switching)))
+
+    def role_switching(self, role: Role, *, exclude: Collection[str] = ()) -> bool:
+        """Whether a role has no live engine only because an idle one is switching."""
+        excluded = set(exclude)
+        if self.role_pool(role, self.live_instances(exclude=excluded)):
+            return False
+        waiting = excluded | set(self.availability.switch_waits)
+        return bool(self.role_pool(role, self.live_instances(exclude=waiting, switching=True)))
+
+    def attempt_switching(
+        self,
+        *,
+        single_leg: bool,
+        failed_prefill: Collection[str] = (),
+        failed_decode: Collection[str] = (),
+    ) -> bool:
+        """Whether an attempt has no live engine only because an idle one is switching."""
+        return not self._attempt_placeable(
+            single_leg=single_leg,
+            failed_prefill=failed_prefill,
+            failed_decode=failed_decode,
+            switching=False,
+        ) and self._attempt_placeable(
+            single_leg=single_leg,
+            failed_prefill=failed_prefill,
+            failed_decode=failed_decode,
+            switching=True,
+        )
+
+    def _attempt_placeable(
+        self,
+        *,
+        single_leg: bool,
+        failed_prefill: Collection[str],
+        failed_decode: Collection[str],
+        switching: bool,
+    ) -> bool:
+        exclude = set(self.availability.switch_waits) if switching else set()
+        prefills = self.role_pool(
+            Role.PREFILL,
+            self.live_instances(exclude=exclude | set(failed_prefill), switching=switching),
+        )
+        if single_leg or not prefills:
+            return bool(prefills)
+        decodes = self.role_pool(
+            Role.DECODE,
+            self.live_instances(exclude=exclude | set(failed_decode), switching=switching),
+        )
+        if self.builds is None:
+            return bool(decodes)
+        served = {self.builds.get(inst.iid) for inst in decodes}
+        return any(self.builds.get(inst.iid) in served for inst in prefills)
 
     def prefill_ready_s(self, request: Request, inst: Instance) -> float:
         """Seconds until an engine would finish the prefill of a request."""
