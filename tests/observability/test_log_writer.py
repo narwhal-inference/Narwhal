@@ -55,3 +55,50 @@ def test_stop_gives_the_loggers_their_handlers_back_and_runs_once():
 
     assert logger.handlers == [target]
     assert target.messages == ["after stop"]
+
+
+class RaisingHandler(logging.Handler):
+    """Handler that fails on the writer thread like a broken filter or custom handler."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Raise for every record."""
+        raise RuntimeError("handler failed")
+
+
+class UnreportableHandler(RaisingHandler):
+    """Raising handler whose error reporting also raises."""
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        """Raise again from the error path."""
+        raise RuntimeError("error reporting failed")
+
+
+def test_a_raising_handler_does_not_stop_later_records():
+    logger = logging.getLogger("narwhal.test.raising")
+    logger.propagate = False
+    healthy = BlockedHandler()
+    healthy.writable.set()
+    logger.handlers = [RaisingHandler(), healthy]
+    writer = defer_handlers([logger])
+
+    logger.warning("first")
+    logger.warning("second")
+    writer.stop()
+
+    assert healthy.messages == ["first", "second"]
+    assert isinstance(logger.handlers[0], RaisingHandler)
+
+
+def test_a_raising_error_path_does_not_stop_later_records():
+    logger = logging.getLogger("narwhal.test.unreportable")
+    logger.propagate = False
+    healthy = BlockedHandler()
+    healthy.writable.set()
+    logger.handlers = [UnreportableHandler(), healthy]
+    writer = defer_handlers([logger])
+
+    logger.warning("first")
+    logger.warning("second")
+    writer.stop()
+
+    assert healthy.messages == ["first", "second"]

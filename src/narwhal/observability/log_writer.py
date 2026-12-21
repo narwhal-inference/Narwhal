@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import threading
@@ -54,7 +55,15 @@ class LogWriter:
     def _drain(self) -> None:
         while (item := self._records.get()) is not None:
             handler, record = item
-            handler.handle(record)
+            try:
+                handler.handle(record)
+            except Exception:
+                self._report_handler_error(handler, record)
+
+    @staticmethod
+    def _report_handler_error(handler: logging.Handler, record: logging.LogRecord) -> None:
+        with contextlib.suppress(Exception):
+            handler.handleError(record)
 
 
 def defer_handlers(loggers: Iterable[logging.Logger]) -> LogWriter:
