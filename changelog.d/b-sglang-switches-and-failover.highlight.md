@@ -1,0 +1,1 @@
+**Zero-503 SGLang role switches and router takeover:** The router keeps a busy sole SGLang decode engine in placement, waits through idle `/pd_role_switch` transitions without returning HTTP 503, and reports `not_ready` while a standby acquires the lease.

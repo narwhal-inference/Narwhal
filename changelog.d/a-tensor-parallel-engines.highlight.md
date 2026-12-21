@@ -1,0 +1,1 @@
+**Tensor-parallel fleets on Blackwell:** TP2 and TP4 fleets on 8x B200 reached 30.6 to 56.2 requests/s on Azure conversation at 90% attainment across vLLM, SGLang, and TensorRT-LLM (0 HTTP 5xx on 12,016 role-switched requests), and `narwhal deploy plan` refuses mixed engine sizes.
