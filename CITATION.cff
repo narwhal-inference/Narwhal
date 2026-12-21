@@ -1,15 +1,26 @@
 cff-version: 1.2.0
-message: If you use narwhal, cite it as below.
-title: narwhal
+message: If you use Narwhal, cite it as below.
+title: Narwhal
+abstract: >-
+  Open-source adaptive disaggregated LLM inference framework that separates
+  prefill and decode engines and dynamically reassigns running engines between
+  roles without reloading model weights.
 type: software
 version: 0.63.0
 license: Apache-2.0
 repository-code: https://github.com/narwhal-inference/Narwhal
+repository-artifact: https://pypi.org/project/narwhal-inference/
 url: https://narwhal-inference.com
 authors:
   - name: Athrael Soju
 keywords:
   - llm
-  - inference
-  - disaggregation
-  - scheduling
+  - llm-inference
+  - disaggregated-inference
+  - prefill-decode-disaggregation
+  - adaptive-scheduling
+  - kv-cache
+  - vllm
+  - sglang
+  - tensorrt-llm
+  - kubernetes

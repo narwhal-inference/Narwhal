@@ -38,4 +38,49 @@
   <meta name="twitter:description" content="{{ description | e }}">
   <meta name="twitter:image" content="{{ image }}">
   <meta name="twitter:image:alt" content="{{ image_alt }}">
+  {% if page.is_homepage or page.canonical_url == config.site_url %}
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://docs.narwhal-inference.com/#website",
+        "url": "https://docs.narwhal-inference.com/",
+        "name": "Narwhal Documentation",
+        "description": "Serve LLMs with adaptive disaggregated inference on a role-free fleet, and find the right guide for your setup.",
+        "inLanguage": "en"
+      },
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "@id": "https://narwhal-inference.com/#software",
+        "name": "Narwhal",
+        "alternateName": "narwhal-inference",
+        "description": "Open-source adaptive disaggregated LLM inference framework that dynamically switches running vLLM, SGLang, TensorRT-LLM, and llama.cpp engines between prefill and decode roles without reloading model weights.",
+        "url": "https://narwhal-inference.com/",
+        "codeRepository": "https://github.com/narwhal-inference/Narwhal",
+        "downloadUrl": "https://pypi.org/project/narwhal-inference/",
+        "softwareHelp": {
+          "@type": "CreativeWork",
+          "url": "https://docs.narwhal-inference.com/"
+        },
+        "programmingLanguage": "Python",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "applicationCategory": "DeveloperApplication",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "sameAs": [
+          "https://narwhal-inference.com/",
+          "https://github.com/narwhal-inference/Narwhal",
+          "https://pypi.org/project/narwhal-inference/"
+        ]
+      }
+    ]
+  }
+  </script>
+  {% endif %}
 {% endblock %}
