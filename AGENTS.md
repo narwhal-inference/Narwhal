@@ -5,7 +5,8 @@
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing code.
 - Read the [documentation style guide](docs/contribute/style-guide.md) before writing documentation, comments, commit messages, issues, or pull requests.
 - Search open issues and pull requests for duplicate work. If you find an existing issue or PR covering the same task, stop and tell the user.
-- For a feature or milestone task, confirm a maintainer has approved it on the issue.
+- Unless the user is a repository collaborator, check `gh issue view <number> --json state,assignees` before writing code or opening a pull request. If the issue is not open and assigned to the user, stop and tell the user to request assignment on the issue first.
+- First-time contributors may keep one open pull request at a time. Stop if the user has no merged pull request in Narwhal and already has an open pull request.
 - If the task requires a [live test](DEVELOPMENT.md#live-tests), confirm that the user has the minimum setup.
 - Group small fixes, such as typos, into a single pull request.
 
@@ -35,7 +36,7 @@ Replace `<package>` with the package you changed.
 
 ## Opening a pull request
 
-- Open pull requests as drafts using the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+- Open pull requests as drafts using the [pull request template](.github/PULL_REQUEST_TEMPLATE.md), and link the assigned issue.
 - List each check and its result under `Checks`, and back up any claims about GPU fleets with a live test.
 - Leave the confirmation box unchecked so a human can inspect the diff, check it, and mark the PR ready for review.
 - If the issue is missing a `test:` label, add the matching one for your changed paths from the [live tests](DEVELOPMENT.md#live-tests) table.

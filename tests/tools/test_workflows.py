@@ -890,6 +890,7 @@ def test_the_description_check_runs_only_the_code_of_main():
     assert validate["permissions"] == {
         "actions": "read",
         "contents": "read",
+        "issues": "read",
         "pull-requests": "read",
     }
     assert checkout["with"] == {"ref": "main", "persist-credentials": False}
@@ -990,6 +991,27 @@ def test_the_live_label_workflow_runs_only_the_code_of_main():
     assert job["permissions"] == {"contents": "read", "pull-requests": "write"}
     assert checkout["with"] == {"ref": "main", "persist-credentials": False}
     assert label["run"] == "python3 tools/maintenance/live_tests.py"
+
+
+def test_the_pr_gate_workflow_runs_only_the_code_of_main():
+    workflow = load("pr-gate.yml")
+    job = workflow["jobs"]["gate"]
+    checkout, gate = job["steps"]
+
+    assert triggers(workflow) == {"pull_request_target": {"types": ["opened", "reopened"]}}
+    assert workflow["permissions"] == {}
+    assert workflow["concurrency"] == {"group": "pr-gate", "cancel-in-progress": False}
+    assert job["permissions"] == {
+        "contents": "read",
+        "issues": "read",
+        "pull-requests": "write",
+    }
+    assert checkout["with"] == {"ref": "main", "persist-credentials": False}
+    assert gate["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "PR_NUMBER": "${{ github.event.pull_request.number }}",
+    }
+    assert gate["run"] == 'python3 tools/maintenance/check_pull_request.py --gate "$PR_NUMBER"'
 
 
 @pytest.mark.parametrize(

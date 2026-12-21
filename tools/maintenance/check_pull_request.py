@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,128 @@ def written(body: str) -> str:
 def description(text: str) -> check_docs.Page:
     """Pull request description as a documentation page."""
     return check_docs.Page(check_docs.ROOT / "description", "", text, 0)
+
+
+def prose_text(text: str) -> str:
+    """Written pull request description outside fenced code and inline code spans."""
+    lines = [line for _, line in check_docs.prose_lines(text)]
+    return check_docs.CODE_SPAN.sub(" ", "\n".join(lines))
+
+
+def issue_numbers(body: str) -> list[int]:
+    """Narwhal issue numbers linked in a pull request description."""
+    prose = prose_text(written(body))
+    found: list[int] = []
+    for match in ISSUE.finditer(prose):
+        number = int(match[0].rsplit("#", 1)[-1].rsplit("/", 1)[-1])
+        if number not in found:
+            found.append(number)
+    return found
+
+
+def issue_record(number: int) -> dict[str, Any] | None:
+    """GitHub issue or pull request record, or None when the number does not exist."""
+    try:
+        found = api(f"issues/{number}")
+    except subprocess.CalledProcessError:
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def assigned_open_issue(issue: dict[str, Any] | None, login: str) -> bool:
+    """Whether an issue record is an open issue assigned to login."""
+    if not issue or not login or "pull_request" in issue or issue.get("state") != "open":
+        return False
+    assignees = {
+        (user.get("login") or "").lower()
+        for user in issue.get("assignees") or []
+        if isinstance(user, dict)
+    }
+    return login.lower() in assignees
+
+
+def earlier_open_pulls(number: int, login: str) -> list[int]:
+    """Numbers of earlier open pull requests by login."""
+    if not login:
+        return []
+    target = login.lower()
+    return sorted(
+        other["number"]
+        for page in live_tests.pages("pulls?state=open&per_page=100")
+        for other in page
+        if isinstance(other.get("number"), int)
+        and other["number"] < number
+        and ((other.get("user") or {}).get("login") or "").lower() == target
+    )
+
+
+def contributor_problems(pull: dict[str, Any], body: str) -> Iterator[str]:
+    """Messages for contributor assignment and concurrency rules that an external PR breaks."""
+    login = ((pull.get("user") or {}).get("login") or "").strip()
+    numbers = issue_numbers(body)
+    if not numbers:
+        yield "Link an open Narwhal issue assigned to you, such as #123."
+    elif not any(assigned_open_issue(issue_record(num), login) for num in numbers):
+        checked = ", ".join(f"#{num}" for num in numbers)
+        target = f"@{login}" if login else "you"
+        yield (
+            f"Wait for a maintainer to assign an open Narwhal issue to {target} before "
+            f"opening a pull request (checked: {checked})."
+        )
+    number = pull.get("number")
+    if (
+        isinstance(number, int)
+        and login
+        and pull.get("author_association") not in (*MAINTAINERS, "CONTRIBUTOR")
+    ):
+        earlier = earlier_open_pulls(number, login)
+        if earlier:
+            yield (
+                "First-time contributors may keep one open pull request at a time "
+                f"(#{earlier[0]} is already open)."
+            )
+
+
+def gate_comment(login: str, reasons: Sequence[str]) -> str:
+    """Comment posted when closing an external pull request that fails the contributor gate."""
+    greeting = (
+        f"Thanks for your interest in contributing to Narwhal, @{login}!"
+        if login
+        else "Thanks for your interest in contributing to Narwhal!"
+    )
+    bullets = "\n".join(f"- {reason}" for reason in reasons)
+    return (
+        f"{greeting}\n\n"
+        "To keep reviews responsive, external pull requests must meet these requirements "
+        "before opening:\n\n"
+        f"{bullets}\n\n"
+        "Comment on the issue you would like to work on with your planned approach. "
+        "Once a maintainer assigns the issue to you, link it in the description and "
+        "reply here so a maintainer can reopen it. "
+        f"See the [contributing guide]({GUIDE})."
+    )
+
+
+def gate(number: int, pull: dict[str, Any]) -> int:
+    """Close an open external pull request that fails contributor assignment or PR limits."""
+    if pull.get("state", "open") != "open":
+        print(f"Skipped #{number}: pull request is not open.")
+        return 0
+    if pull.get("author_association") in MAINTAINERS:
+        print(f"Skipped #{number}: maintainer pull request.")
+        return 0
+    reasons = list(contributor_problems(pull, pull.get("body") or ""))
+    if not reasons:
+        print(f"Allowed #{number}.")
+        return 0
+    login = ((pull.get("user") or {}).get("login") or "").strip()
+    comment = gate_comment(login, reasons)
+    api(f"issues/{number}/comments", "--method", "POST", "-f", f"body={comment}")
+    api(f"pulls/{number}", "--method", "PATCH", "-f", "state=closed")
+    for reason in reasons:
+        print(f"- {reason}")
+    print(f"Closed #{number}.")
+    return 0
 
 
 def problems(
@@ -183,13 +306,21 @@ def exemption(pull: dict[str, Any]) -> str | None:
 def main() -> int:
     """Print each rule that the pull request breaks and return 1 if there are any."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--gate",
+        action="store_true",
+        help="close an open external pull request that lacks an assigned issue or exceeds PR caps",
+    )
     parser.add_argument("number", type=int, help="pull request number")
-    number = parser.parse_args().number
+    args = parser.parse_args()
+    number = args.number
     pull = api(f"pulls/{number}")
     reason = exemption(pull)
     if reason:
         print(f"Skipped #{number}: {reason}.")
         return 0
+    if args.gate:
+        return gate(number, pull)
     body = pull["body"] or ""
     files = live_tests.changed_files(number)
     require_confirmation = pull.get("author_association") not in MAINTAINERS
@@ -201,6 +332,11 @@ def main() -> int:
             require_confirmation=require_confirmation,
         )
     )
+    if require_confirmation:
+        extra = list(contributor_problems(pull, body))
+        if any("#123" in item for item in extra):
+            found = [item for item in found if "#123" not in item]
+        found += extra
     labels = {label["name"] for label in pull["labels"]}
     if live_tests.WAIVED not in labels:
         base_sha = pull.get("base", {}).get("sha", "")

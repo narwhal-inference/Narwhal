@@ -1,1 +1,0 @@
-**Tensor-parallel engines:** TP2 and TP4 fleets on 8x B200 reached 30.6 to 56.2 requests/s on Azure conversation at 90% SLO attainment. Across vLLM, SGLang, and TensorRT-LLM, TP2 fleets served 12,016 role-switched requests with zero HTTP 5xx, and `narwhal deploy plan` rejects mixed engine sizes.

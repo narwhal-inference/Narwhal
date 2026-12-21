@@ -1,1 +1,0 @@
-Narwhal passes `--flashinfer-allreduce-fusion-backend` and `--enforce-disable-flashinfer-allreduce-fusion` from [`NARWHAL_ENGINE_ARGS`](https://docs.narwhal-inference.com/reference/configuration/engine-launch/#sglang) to SGLang engines so tensor-parallel fleets can avoid Multi-Node NVLink multicast all-reduce.

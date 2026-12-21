@@ -246,16 +246,27 @@ def test_main_reads_the_pull_request_its_labels_and_every_page_of_its_files(
     body, labels, acceptance, status, argv, monkeypatch, capsys
 ):
     pull = {
+        "number": 7,
         "title": "fix: a",
         "body": body,
-        "user": {"type": "User"},
+        "user": {"type": "User", "login": "alice"},
+        "author_association": "FIRST_TIME_CONTRIBUTOR",
         "labels": [{"name": name} for name in labels],
         "head": {"sha": "abc1234567"},
     }
+    issue = {"number": 12, "state": "open", "assignees": [{"login": "alice"}]}
     pages = [[{"filename": FILES[0]}], [{"filename": FILES[1]}]]
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        reply = pages if "/files" in command[2] else pull
+        endpoint = command[2]
+        if "/files" in endpoint:
+            reply: object = pages
+        elif "pulls?state=open" in endpoint:
+            reply = [[pull]]
+        elif endpoint.endswith("/issues/12"):
+            reply = issue
+        else:
+            reply = pull
         return subprocess.CompletedProcess(command, 0, json.dumps(reply))
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -298,10 +309,11 @@ def test_confirmation_can_be_skipped_while_other_rules_still_apply(body):
 )
 def test_maintainers_skip_only_the_confirmation_box(association, status, argv, monkeypatch, capsys):
     pull = {
+        "number": 7,
         "title": "docs: clarify check",
         "body": "## Change\n\nText.\n\n## Checks\n\n"
         "- [ ] I have read and followed the guides.\n\n`make check` passed.\n",
-        "user": {"type": "User"},
+        "user": {"type": "User", "login": "alice"},
         "author_association": association,
         "labels": [],
         "head": {"sha": "abc1234567"},
@@ -309,7 +321,13 @@ def test_maintainers_skip_only_the_confirmation_box(association, status, argv, m
     pages = [[{"filename": "AGENTS.md"}]]
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        reply = pages if "/files" in command[2] else pull
+        endpoint = command[2]
+        if "/files" in endpoint:
+            reply: object = pages
+        elif "pulls?state=open" in endpoint:
+            reply = [[pull]]
+        else:
+            reply = pull
         return subprocess.CompletedProcess(command, 0, json.dumps(reply))
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -345,3 +363,204 @@ def test_help_string_only_changes_in_src_pass_without_live_tests(argv, monkeypat
     argv("7")
 
     assert check_pull_request.main() == 0
+
+
+def test_issue_numbers_extracts_unique_narwhal_issues_outside_code_and_comments():
+    body = (
+        "<!-- Closes #1 -->\n"
+        "## Change\n\n"
+        "Fixes #12 and https://github.com/narwhal-inference/Narwhal/issues/34. "
+        "Ignores `Fixes #56`, openucx/ucx#78, and "
+        "https://github.com/narwhal-inference/Narwhal/pull/90.\n\n"
+        "```text\n#99\n```\n"
+    )
+
+    assert check_pull_request.issue_numbers(body) == [12, 34]
+
+
+@pytest.mark.parametrize(
+    ("body", "issue", "open_pulls", "association", "expected"),
+    [
+        pytest.param(
+            "## Change\n\nDocs fix.\n",
+            None,
+            [],
+            "FIRST_TIME_CONTRIBUTOR",
+            "assigned to you, such as #123",
+            id="missing-issue-link",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            None,
+            [],
+            "FIRST_TIME_CONTRIBUTOR",
+            "assign an open Narwhal issue to @alice",
+            id="missing-issue-404",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            {"number": 12, "state": "closed", "assignees": [{"login": "alice"}]},
+            [],
+            "FIRST_TIME_CONTRIBUTOR",
+            "assign an open Narwhal issue to @alice",
+            id="closed-issue",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            {
+                "number": 12,
+                "state": "open",
+                "pull_request": {},
+                "assignees": [{"login": "alice"}],
+            },
+            [],
+            "FIRST_TIME_CONTRIBUTOR",
+            "assign an open Narwhal issue to @alice",
+            id="linked-pull-request",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            {"number": 12, "state": "open", "assignees": [{"login": "bob"}]},
+            [],
+            "FIRST_TIME_CONTRIBUTOR",
+            "assign an open Narwhal issue to @alice",
+            id="assigned-to-someone-else",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+            [{"number": 5, "user": {"login": "alice"}}],
+            "FIRST_TIME_CONTRIBUTOR",
+            "#5 is already open",
+            id="earlier-open-pr-first-timer",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+            [{"number": 9, "user": {"login": "alice"}}],
+            "FIRST_TIME_CONTRIBUTOR",
+            "",
+            id="later-open-pr-does-not-fail-earlier",
+        ),
+        pytest.param(
+            "## Change\n\nTask of #1. Closes #12.\n",
+            {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+            [{"number": 5, "user": {"login": "alice"}}],
+            "CONTRIBUTOR",
+            "",
+            id="repeat-contributor-can-have-multiple-assigned-prs",
+        ),
+    ],
+)
+def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
+    body, issue, open_pulls, association, expected, monkeypatch
+):
+    pull = {
+        "number": 7,
+        "body": body,
+        "user": {"type": "User", "login": "alice"},
+        "author_association": association,
+    }
+
+    def fake_issue(num: int) -> dict[str, object] | None:
+        if num == 1:
+            return {"number": 1, "state": "open", "assignees": []}
+        return issue
+
+    monkeypatch.setattr(check_pull_request, "issue_record", fake_issue)
+    monkeypatch.setattr(live_tests, "pages", lambda path: [open_pulls])
+
+    found = "\n".join(check_pull_request.contributor_problems(pull, body))
+    if expected:
+        assert expected in found
+    else:
+        assert found == ""
+
+
+@pytest.mark.parametrize(
+    ("pull", "issue", "should_close"),
+    [
+        pytest.param(
+            {
+                "number": 7,
+                "state": "open",
+                "body": "Closes #12",
+                "user": {"type": "User", "login": "alice"},
+                "author_association": "FIRST_TIME_CONTRIBUTOR",
+                "labels": [],
+            },
+            {"number": 12, "state": "open", "assignees": []},
+            True,
+            id="unassigned-external-closes",
+        ),
+        pytest.param(
+            {
+                "number": 7,
+                "state": "open",
+                "body": "Closes #12",
+                "user": {"type": "User", "login": "alice"},
+                "author_association": "FIRST_TIME_CONTRIBUTOR",
+                "labels": [],
+            },
+            {"number": 12, "state": "open", "assignees": [{"login": "alice"}]},
+            False,
+            id="assigned-external-allowed",
+        ),
+        pytest.param(
+            {
+                "number": 7,
+                "state": "open",
+                "body": "",
+                "user": {"type": "User", "login": "maintainer"},
+                "author_association": "OWNER",
+                "labels": [],
+            },
+            None,
+            False,
+            id="maintainer-skipped",
+        ),
+        pytest.param(
+            {
+                "number": 7,
+                "state": "closed",
+                "body": "",
+                "user": {"type": "User", "login": "alice"},
+                "author_association": "NONE",
+                "labels": [],
+            },
+            None,
+            False,
+            id="already-closed-skipped",
+        ),
+    ],
+)
+def test_gate_closes_and_comments_only_on_failing_open_external_prs(
+    pull, issue, should_close, argv, monkeypatch
+):
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def fake_api(path: str, *arguments: str) -> object:
+        calls.append((path, arguments))
+        if path == "pulls/7" and not arguments:
+            return pull
+        if path == "issues/12":
+            if issue is None:
+                raise subprocess.CalledProcessError(1, ["gh", "api", path])
+            return issue
+        if path.startswith("pulls?state=open"):
+            return [pull]
+        return {}
+
+    monkeypatch.setattr(check_pull_request, "api", fake_api)
+    monkeypatch.setattr(live_tests, "pages", lambda path: [[pull]])
+    argv("--gate", "7")
+
+    assert check_pull_request.main() == 0
+    mutating = [call for call in calls if call[1]]
+    if should_close:
+        assert len(mutating) == 2
+        assert mutating[0][0] == "issues/7/comments"
+        assert "@alice" in mutating[0][1][-1]
+        assert mutating[1] == ("pulls/7", ("--method", "PATCH", "-f", "state=closed"))
+    else:
+        assert mutating == []
