@@ -101,7 +101,7 @@ async def _await_with_peer(
 
 
 class _Joined(httpx.AsyncByteStream):
-    """Response stream that fails with a broken peer leg and waits for the peer on close."""
+    """Response stream that aborts when the peer leg fails and waits for it on close."""
 
     def __init__(
         self,

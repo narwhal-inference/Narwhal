@@ -57,7 +57,7 @@ class Dispatcher:
             queue.wake_all()
 
     def switch_wake(self) -> asyncio.Event:
-        """Event set the next time engine availability, capacity or a hold changes."""
+        """Event set the next time engine availability, capacity, or a hold changes."""
         self._switch_waiting = True
         return self._switch_wake
 
