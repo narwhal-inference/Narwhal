@@ -78,7 +78,7 @@ BACKENDS = Page(
     "reference/backends.md",
     "Engine backends",
     "Connectors, role changes, launchers, cache capture, transfer measurement, and tested media "
-    "types, images, and tensor-parallel sizes for each engine backend.",
+    "types, checkpoint formats, images, and tensor-parallel sizes for each engine backend.",
     "Narwhal ships {count} engine backends: {names}. Compare support in "
     "[Capabilities](#capabilities) before choosing one. For how each connector moves the KV "
     "cache, see [KV handoff](../concepts/kv-handoff.md).",
@@ -159,6 +159,13 @@ CONNECTORS = (
 ROLE_MODELS = (
     "With engine-held roles on idle engines only, the role controller changes an engine only "
     "when it serves no request."
+)
+
+BACKEND_FORMATS = (
+    "Set `NARWHAL_KV_CACHE_DTYPE` in `spec.engines.launch` to choose a fleet-wide KV cache type. "
+    "`narwhal deploy` and router attestation reject fleets whose engines disagree on model dtype "
+    "or KV cache type. For GGUF setup on vLLM, see "
+    "[Load GGUF model files](../integrations/vllm.md#load-gguf-model-files)."
 )
 
 BACKEND_RELEASE = (
