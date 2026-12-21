@@ -6,6 +6,27 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.63.0] - 2026-12-21
+
+### Highlights
+
+- **Tensor-parallel engines:** Narwhal supports tensor-parallel sizes 2 and 4 on vLLM, SGLang, and TensorRT-LLM and passes CUDA multicast and all-reduce launch settings. `narwhal deploy plan` rejects mixed sizes before discovery.
+- **SGLang switches and failover:** The router keeps the only decode engine in placement while busy and waits for `/pd_role_switch` instead of returning HTTP 503. A standby router reports `not_ready` while acquiring the lease.
+- **Paired profiling and tokenize checks:** `narwhal-profile` expires idle keep-alive sockets after 4.0 s and aborts a paired request when its peer leg fails. The router and profiler reject boolean, fractional, and negative `/tokenize` counts.
+
+### Changed
+
+- `narwhal deploy plan` rejects mixed GPU counts or [tensor-parallel sizes](https://docs.narwhal-inference.com/reference/backends/#engines-and-images) across engines, and invalid or oversized `TENSOR_PARALLEL_SIZE` values before host discovery.
+
+### Fixed
+
+- Narwhal passes `--flashinfer-allreduce-fusion-backend` and `--enforce-disable-flashinfer-allreduce-fusion` from [`NARWHAL_ENGINE_ARGS`](https://docs.narwhal-inference.com/reference/configuration/engine-launch/#sglang) to SGLang engines so tensor-parallel fleets can avoid Multi-Node NVLink multicast all-reduce.
+- Narwhal passes `TORCH_SYMM_MEM_` variables to vLLM, SGLang, and TensorRT-LLM engines, and [`NCCL_` variables](https://docs.narwhal-inference.com/reference/configuration/engine-launch/#runtime) to vLLM engines. Tensor-parallel fleets can disable CUDA multicast with `NCCL_NVLS_ENABLE=0` and `TORCH_SYMM_MEM_DISABLE_MULTICAST=1` in `NARWHAL_ENGINE_ENV`.
+- The router and `narwhal-profile` reject boolean, fractional, and negative `/tokenize` counts from engines.
+- While acquiring the lease, a standby router returns HTTP 503 `not_ready` (`"reason": "taking over"`) instead of `standby` on completion requests. On [`GET /ready`](https://docs.narwhal-inference.com/reference/http-api/inspection/#get-ready), it reports `"taking over"` instead of `"shadowing"`.
+- On SGLang, the router keeps a busy sole decode engine in placement while another prefill engine has a [fresh handoff path](https://docs.narwhal-inference.com/concepts/kv-handoff/#stale-handoff-paths). During an idle `/pd_role_switch`, the router waits for the switch instead of returning HTTP 503 (`no_schedulable_engines`).
+- `narwhal-profile` expires pooled HTTP keep-alive connections at `4.0` s, before the engine closes idle sockets. During paired sweeps, it aborts the measured request as soon as the peer leg drops or returns an HTTP error.
+
 ## [0.62.1] - 2026-12-20
 
 ### Highlights
@@ -780,7 +801,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.1...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.0...HEAD
+[0.63.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.1...v0.63.0
 [0.62.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.0...v0.62.1
 [0.62.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.60.1...v0.61.0

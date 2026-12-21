@@ -1,1 +1,0 @@
-**Paired profiling and tokenize checks:** `narwhal-profile` expires idle keep-alive sockets after 4.0 s and aborts a paired request when its peer leg fails. The router and profiler reject boolean, fractional, and negative `/tokenize` counts.

@@ -1,1 +1,0 @@
-**Tensor-parallel engines:** Narwhal supports tensor-parallel sizes 2 and 4 on vLLM, SGLang, and TensorRT-LLM and passes CUDA multicast and all-reduce launch settings. `narwhal deploy plan` rejects mixed sizes before discovery.

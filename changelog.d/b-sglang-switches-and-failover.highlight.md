@@ -1,1 +1,0 @@
-**SGLang switches and failover:** The router keeps the only decode engine in placement while busy and waits for `/pd_role_switch` instead of returning HTTP 503. A standby router reports `not_ready` while acquiring the lease.
