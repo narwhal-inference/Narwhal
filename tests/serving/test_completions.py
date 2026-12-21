@@ -1485,6 +1485,47 @@ async def test_several_prompts_in_prompt_embeds_answer_400(client, engines, fiel
     assert engines.requests == []
 
 
+@pytest.mark.parametrize(
+    ("stream_options", "message"),
+    [
+        ([], "stream_options must be an object"),
+        ("yes", "stream_options must be an object"),
+        (1, "stream_options must be an object"),
+        (True, "stream_options must be an object"),
+        ({"include_usage": "true"}, "stream_options.include_usage must be a boolean"),
+        ({"include_usage": 1}, "stream_options.include_usage must be a boolean"),
+        ({"include_usage": 0}, "stream_options.include_usage must be a boolean"),
+        ({"include_usage": []}, "stream_options.include_usage must be a boolean"),
+        ({"include_usage": {}}, "stream_options.include_usage must be a boolean"),
+    ],
+    ids=[
+        "array",
+        "string",
+        "integer",
+        "boolean",
+        "usage-string",
+        "usage-one",
+        "usage-zero",
+        "usage-array",
+        "usage-object",
+    ],
+)
+async def test_invalid_stream_options_answer_400_without_an_engine_request(
+    client, engines, stream_options, message
+):
+    body = {"prompt": "hi", "stream": True, "max_tokens": 4, "stream_options": stream_options}
+
+    response = await client.post("/v1/completions", json=body)
+
+    error = response.json()["error"]
+    assert (response.status_code, error["param"], error["message"]) == (
+        400,
+        "stream_options",
+        message,
+    )
+    assert engines.requests == []
+
+
 async def test_prompt_embeds_with_an_empty_prompt_reach_the_engine(client, engines):
     response = await client.post("/v1/completions", json={"prompt": "", "prompt_embeds": ["a"]})
 

@@ -170,6 +170,13 @@ def completion_body_error(
     stream = body.get("stream")
     if stream is not None and not isinstance(stream, bool):
         return "stream must be a boolean", "stream"
+    stream_options = body.get("stream_options")
+    if stream_options is not None:
+        if not isinstance(stream_options, dict):
+            return "stream_options must be an object", "stream_options"
+        include_usage = stream_options.get("include_usage")
+        if include_usage is not None and not isinstance(include_usage, bool):
+            return "stream_options.include_usage must be a boolean", "stream_options"
     for name in _INTEGER_FIELDS:
         value = body.get(name)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
