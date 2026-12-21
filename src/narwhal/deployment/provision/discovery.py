@@ -22,7 +22,7 @@ from ...types import RoleModel
 from ..launch_engine import checkpoint as checkpoint_manifest
 from ..launch_engine.accelerators import HCA_COUNTERS_MISSING, hca_counter_errors
 from ..launch_engine.backend import EngineLauncher, ModelFormats, engine_backend
-from ..launch_engine.plan import option
+from ..launch_engine.plan import DEFAULT_KV_CACHE_DTYPE, MODEL_DTYPES, option
 from ..pipeline.commands import Shell
 from ..spec import router_settings, topology
 from ..spec.hosts import SSH, Host, load_hosts, parallel
@@ -175,6 +175,59 @@ def size_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
         f"{_joined(found, ', and ')}: Narwhal deploys engines of one size, so give every engine "
         "the same number of GPU IDs and the same tensor-parallel size",
     ]
+
+
+def model_dtype_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
+    """Validation errors when engines set invalid or mismatched model dtypes."""
+    any_set = "NARWHAL_MODEL_DTYPE" in env or any(
+        f"NARWHAL_NODE_{n}_MODEL_DTYPE" in env for n in numbers
+    )
+    if not any_set:
+        return []
+    problems: list[str] = []
+    dtypes: dict[str, list[str]] = {}
+    for n in numbers:
+        own = f"NARWHAL_NODE_{n}_MODEL_DTYPE"
+        name = own if own in env else "NARWHAL_MODEL_DTYPE"
+        raw = value(env, n, "MODEL_DTYPE")
+        if name in env and raw not in MODEL_DTYPES:
+            problems.append(f"engine-{n}: {name} {raw!r} must be bfloat16 or float16")
+            continue
+        label = f"model dtype {raw}" if raw else "NARWHAL_MODEL_DTYPE unset"
+        dtypes.setdefault(label, []).append(f"engine-{n}")
+    if len(dtypes) < 2:
+        return problems
+    found = [
+        f"{_joined(names)} {'have' if len(names) > 1 else 'has'} {shape}"
+        for shape, names in dtypes.items()
+    ]
+    return [
+        *problems,
+        f"{_joined(found, ', and ')}: Narwhal deploys engines of one model dtype, so give every "
+        "engine the same NARWHAL_MODEL_DTYPE",
+    ]
+
+
+def dtype_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
+    """Validation errors for fleet-wide launch settings, KV cache dtypes, and model dtypes."""
+    try:
+        backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
+        engine = backend.engine_launcher()
+    except ValueError as error:
+        return [f"NARWHAL_ENGINE_BACKEND: {error}"]
+    problems: list[str] = []
+    try:
+        check_fleet_settings(env, engine)
+    except ValueError as error:
+        problems.append(str(error))
+    kv_dtype = env.get("NARWHAL_KV_CACHE_DTYPE", DEFAULT_KV_CACHE_DTYPE)
+    if kv_dtype not in engine.kv_cache_dtypes:
+        problems.append(
+            f"NARWHAL_KV_CACHE_DTYPE {kv_dtype!r} is not supported by {backend.label}: set "
+            f"NARWHAL_KV_CACHE_DTYPE to one of {', '.join(engine.kv_cache_dtypes)}"
+        )
+    problems.extend(model_dtype_problems(env, numbers))
+    return problems
 
 
 def rdma_ports(env: Mapping[str, str], node: int) -> list[str]:

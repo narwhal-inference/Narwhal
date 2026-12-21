@@ -114,9 +114,8 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         plan["args"], "--prefill-attention-backend"
     ):
         raise ValueError("Live prefill attention backend differs from the launch plan")
-    if (planned_kv := option(plan["args"], "--kv-cache-dtype")) is not None and server.get(
-        "kv_cache_dtype"
-    ) != planned_kv:
+    planned_kv = option(plan["args"], "--kv-cache-dtype")
+    if planned_kv is None or server.get("kv_cache_dtype") != planned_kv:
         raise ValueError("Live KV cache dtype differs from the launch plan")
     env = engine_environment(run, plan, context.identity)
     contract = {

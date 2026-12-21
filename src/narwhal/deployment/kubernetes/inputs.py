@@ -471,6 +471,7 @@ def inputs(env: Mapping[str, str], *, policy: VolumePolicy | None = None) -> dic
         sized | set(range(1, max(2, count or 0) + 1))
     )
     problems.extend(discovery.size_problems(env, numbers))
+    problems.extend(discovery.dtype_problems(env, numbers))
     if not env.get(MODEL_VOLUME):
         problems.append(f"set {MODEL_VOLUME}; the engine pods read it")
     if not env.get(STATE_CLAIM):
