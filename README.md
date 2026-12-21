@@ -170,6 +170,7 @@ On SSH hosts, `narwhal deploy init` generates a NarwhalFleet file for your hosts
 ## Contributing
 
 <p align="center">
+  <a href="https://github.com/narwhal-inference/Narwhal/discussions"><img src="https://img.shields.io/badge/community-Discussions-0f766e" alt="Discussions"></a>
   <a href="https://github.com/narwhal-inference/Narwhal/blob/main/CONTRIBUTING.md"><img src="https://img.shields.io/badge/community-Contributing-0f766e" alt="Contributing"></a>
   <a href="https://github.com/narwhal-inference/Narwhal/blob/main/CODE_OF_CONDUCT.md"><img src="https://img.shields.io/badge/community-Code%20of%20conduct-0f766e" alt="Code of conduct"></a>
   <a href="https://github.com/narwhal-inference/Narwhal/blob/main/SECURITY.md"><img src="https://img.shields.io/badge/community-Security%20policy-0f766e" alt="Security policy"></a>

@@ -22,7 +22,7 @@ To trigger CI manually on another branch, run:
 gh workflow run ci.yml --ref <branch>
 ```
 
-To check a pull request description before CI does, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script reads the pull request from GitHub and skips bot-opened PRs or any PR labeled `guide-exempt`.
+To check a pull request description before CI does, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script reads the pull request from GitHub and skips bot-opened PRs or any PR labeled `guide-exempt`. `pr-gate.yml` runs `check_pull_request.py --gate <number>` whenever an external pull request opens or reopens. It closes unassigned pull requests and enforces the one-open-PR limit on first-time contributors.
 
 ## Updating dependencies
 
