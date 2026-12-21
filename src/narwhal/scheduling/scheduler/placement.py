@@ -141,12 +141,16 @@ class GlobalScheduler:
         own = builds.get(iid)
         return {other for other in self.monitor.instances if builds.get(other) != own}
 
-    def decodable(self, pool: list[Instance]) -> list[Instance]:
+    def decodable(self, pool: list[Instance], *, switching: bool = False) -> list[Instance]:
         """Engines of a pool whose build has a live decode engine, while two builds are accepted."""
         builds = self.builds
         if builds is None:
             return pool
-        found = {builds.get(inst.iid) for inst in self.live_instances(Role.DECODE)}
+        exclude = frozenset(self.availability.switch_waits) if switching else frozenset()
+        found = {
+            builds.get(inst.iid)
+            for inst in self.live_instances(Role.DECODE, exclude=exclude, switching=switching)
+        }
         return [inst for inst in pool if builds.get(inst.iid) in found]
 
     @property
@@ -605,12 +609,12 @@ class GlobalScheduler:
         )
 
     def prefill_pool(
-        self, request: Request, instances: list[Instance]
+        self, request: Request, instances: list[Instance], *, switching: bool = False
     ) -> tuple[list[Instance], set[str]]:
         """Prefill candidates for a request, and the decode engines among them that lend."""
         pool = self.role_pool(Role.PREFILL, instances)
         if self.builds is not None:
-            pool = self.decodable(pool)
+            pool = self.decodable(pool, switching=switching)
         if not self.prefill_on_decode:
             return pool, set()
         own = [inst for inst in pool if inst.role is Role.PREFILL]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 
 import anyio
@@ -492,9 +493,13 @@ async def test_a_request_waits_for_an_idle_sole_role_switch_to_finish(
     assert (error, response.status_code) == (None, 200)
 
 
-@pytest.mark.parametrize("role", [Role.DECODE, Role.PREFILL], ids=["decode", "prefill"])
+@pytest.mark.parametrize(
+    ("role", "accept_second_build"),
+    [(Role.DECODE, False), (Role.PREFILL, False), (Role.DECODE, True)],
+    ids=["decode", "prefill", "two-builds-decode"],
+)
 async def test_a_predictive_request_returns_429_when_an_idle_role_switch_outlasts_ttft(
-    sglang, engines, role
+    sglang, engines, two_builds, role, accept_second_build
 ):
     client, router = await sglang(
         {"p0": "prefill", "d0": "decode"},
@@ -502,6 +507,8 @@ async def test_a_predictive_request_returns_429_when_an_idle_role_switch_outlast
         admission="predictive",
         admission_margin=-0.95,
     )
+    if accept_second_build:
+        two_builds(router, ["p0", "d0"])
     started, release = asyncio.Event(), asyncio.Event()
 
     async def switch_transport(req: httpx.Request) -> httpx.Response:
@@ -518,22 +525,37 @@ async def test_a_predictive_request_returns_429_when_an_idle_role_switch_outlast
     )
     await started.wait()
 
-    response = await asyncio.wait_for(client.post("/v1/completions", json=PROMPT), 5.0)
-    release.set()
-    await switch
+    try:
+        response = await asyncio.wait_for(client.post("/v1/completions", json=PROMPT), 5.0)
+    finally:
+        release.set()
+        await switch
 
     assert response.status_code == 429
     assert response.json()["error"]["type"] == "server_overloaded_error"
 
 
 async def test_an_unqueued_request_returns_503_while_a_role_switch_waits_for_local_resources(
-    sglang,
+    sglang, engines
 ):
-    client, router = await sglang({"p0": "prefill", "d0": "decode"}, serving=ServingPolicy())
-    router.scheduler.availability.wait_for_switch("d0", Role.DECODE, "OSError: [Errno 24] EMFILE")
-    router.scheduler.availability.switching.add("d0")
+    client, router = await sglang(SPARE_PREFILL, serving=ServingPolicy())
 
-    response = await asyncio.wait_for(client.post("/v1/completions", json=PROMPT), 5.0)
+    async def exhausted_switch(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/pd_role_switch":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return await engines.http(req)
+
+    router.lifecycle_transport = httpx.MockTransport(exhausted_switch)
+    router.scheduler.eject("d0", "liveness")
+    run_controller(router)
+    await anyio.wait_all_tasks_blocked()
+
+    try:
+        response = await asyncio.wait_for(client.post("/v1/completions", json=PROMPT), 5.0)
+    finally:
+        for task in list(router.role_switches):
+            task.cancel()
+        await asyncio.gather(*router.role_switches, return_exceptions=True)
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "no_schedulable_engines"

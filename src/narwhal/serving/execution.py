@@ -417,7 +417,7 @@ def price_waiting(state: RequestLifecycle) -> float | None:
                 exclude=failed | stale | set(scheduler.availability.switch_waits),
                 switching=True,
             )
-            candidates, borrowed = scheduler.prefill_pool(req, switching_live)
+            candidates, borrowed = scheduler.prefill_pool(req, switching_live, switching=True)
         if not candidates:
             return None
         if borrowed:
