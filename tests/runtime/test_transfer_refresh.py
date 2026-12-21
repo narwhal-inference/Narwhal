@@ -100,7 +100,7 @@ async def test_sole_decode_engine_stays_in_placement_while_another_producer_is_f
     assert "d0" in {inst.iid for inst in router.scheduler.live_instances()}
 
 
-async def test_clearing_a_held_decode_engine_notifies_the_dispatcher(releasing, monkeypatch):
+async def test_clearing_held_decode_notifies_dispatcher(releasing, monkeypatch):
     router, _ = releasing(refusals=0)
     router.monitor.instances["d0"].decode["r1"] = Request("r1", 8)
     refresh_consumers(router)
@@ -114,9 +114,7 @@ async def test_clearing_a_held_decode_engine_notifies_the_dispatcher(releasing, 
     assert (router.transfer_refresh.held, notified) == (None, [True])
 
 
-async def test_a_held_decode_engine_returns_to_placement_when_it_becomes_the_sole_decode(
-    make_router,
-):
+async def test_held_decode_rejoins_placement_as_sole_decode(make_router):
     specs = [
         EngineSpec("p0", "http://p0:8000", Role.PREFILL),
         EngineSpec("p1", "http://p1:8000", Role.PREFILL),

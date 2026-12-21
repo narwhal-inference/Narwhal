@@ -232,7 +232,7 @@ async def test_a_standby_takes_over_with_the_primary_handoff_once_the_primary_st
 
 
 def _answer(router) -> tuple[str, str]:
-    """Code and reason of the router's HTTP 503 answer to a request it cannot serve."""
+    """Error code and reason from the router's HTTP 503 response."""
     error = json.loads(not_ready_response(router, None).body)["error"]
     return error["code"], error["reason"]
 
@@ -246,7 +246,7 @@ def _answer(router) -> tuple[str, str]:
     ids=["claim-lost", "lease-error"],
 )
 @pytest.mark.anyio
-async def test_a_standby_answers_as_taking_over_while_its_lease_claim_is_in_flight(
+async def test_standby_reports_taking_over_during_lease_claim(
     standby, handoff, lease, token, lost, reason
 ):
     answers: list[tuple[str, str]] = []

@@ -1,1 +1,1 @@
-**Paired profiling and tokenize checks:** `narwhal-profile` expires pooled keep-alive sockets at 4.0 s and aborts paired sweeps as soon as a peer handoff leg fails, and `/tokenize` validation rejects boolean, fractional, and negative counts.
+**Paired profiling and tokenize checks:** `narwhal-profile` expires idle keep-alive sockets after 4.0 s and aborts a paired request when its peer leg fails. The router and `narwhal-profile` reject boolean, fractional, and negative `/tokenize` counts.

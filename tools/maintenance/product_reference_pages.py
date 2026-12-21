@@ -77,8 +77,8 @@ LOCAL_DIRECT = "Engines that start directly"
 BACKENDS = Page(
     "reference/backends.md",
     "Engine backends",
-    "Connectors, role changes, launchers, cache capture, transfer measurement, tested media "
-    "types, tested images, and tested tensor-parallel sizes for each engine backend.",
+    "Connectors, role changes, launchers, cache capture, transfer measurement, and tested media "
+    "types, images, and tensor-parallel sizes for each engine backend.",
     "Narwhal ships {count} engine backends: {names}. Compare support in "
     "[Capabilities](#capabilities) before choosing one. For how each connector moves the KV "
     "cache, see [KV handoff](../concepts/kv-handoff.md).",
@@ -162,18 +162,17 @@ ROLE_MODELS = (
 )
 
 BACKEND_RELEASE = (
-    "The release manifest lists the tested image of each backend. On Kubernetes it is the "
-    "default of `spec.engines.image`. Narwhal tests each release at the Tested tensor-parallel "
-    "sizes, on one node with eight GPUs. `narwhal deploy plan` refuses a fleet whose engines "
-    "differ in GPU count or tensor-parallel size. "
-    "`deploy init` writes each launch default into "
-    "`spec.engines.launch`. For first-token calibration, the maximum input length is the model "
-    "context length minus the reserved output tokens and the backend's Context shortfall. "
-    "If `spec.profiling.decodeRepeats` is unset, `profile` uses the Decode repeats value "
-    "for the backend. A blank cell uses the `narwhal-profile` default of 3. "
-    "When Needs an engine key is `Yes`, SSH deployments require `engineKey` in the secrets "
-    "file, which `deploy init` creates for you. On Kubernetes, the controller creates a Secret "
-    "if you omit `spec.engines.apiKeySecret`."
+    "The release manifest lists each backend's tested image, which is the default for "
+    "`spec.engines.image` on Kubernetes. Narwhal tests each release at the listed "
+    "tensor-parallel sizes on a single 8-GPU node. `narwhal deploy plan` rejects mixed GPU "
+    "counts or tensor-parallel sizes. `deploy init` writes each launch default into "
+    "`spec.engines.launch`.\n\n"
+    "For first-token calibration, the maximum input length is the model context length minus "
+    "reserved output tokens and the backend's context shortfall. If "
+    "`spec.profiling.decodeRepeats` is unset, `profile` uses the backend's decode repeats, or "
+    "3 when blank. Backends that need an engine key require `engineKey` in the SSH secrets "
+    "file, which `deploy init` creates. On Kubernetes, the controller creates a Secret if you "
+    "omit `spec.engines.apiKeySecret`."
 )
 
 COMMAND_RESULTS = Page(
