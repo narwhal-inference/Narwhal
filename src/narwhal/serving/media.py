@@ -79,13 +79,13 @@ def part_types(media_types: Iterable[str]) -> frozenset[str]:
 
 
 def _png(data: bytes) -> tuple[int, int] | None:
-    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+    if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
         return struct.unpack(">II", data[16:24])
     return None
 
 
 def _gif(data: bytes) -> tuple[int, int] | None:
-    if data[:6] in (b"GIF87a", b"GIF89a"):
+    if len(data) >= 10 and data[:6] in (b"GIF87a", b"GIF89a"):
         return struct.unpack("<HH", data[6:10])
     return None
 

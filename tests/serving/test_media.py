@@ -598,6 +598,14 @@ def header(data: bytes) -> str:
             id="webp-lossless",
         ),
         pytest.param(b"\xff\xd8\xff\xd9", None, id="jpeg-without-frame"),
+        pytest.param(
+            b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR",
+            None,
+            id="truncated-png",
+        ),
+        pytest.param(b"GIF89a", None, id="truncated-gif"),
+        pytest.param(b"RIFF\x00\x00\x00\x00WEBPVP8X", None, id="truncated-webp"),
+        pytest.param(b"\xff\xd8\xff\xc0\x00\x11\x08", None, id="truncated-jpeg"),
         pytest.param(b"not an image", None, id="other"),
     ],
 )
