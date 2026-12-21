@@ -1,0 +1,29 @@
+name: pr-gate
+# Runs from main so first-time contributor pull requests are checked without waiting for CI
+# approval, and never checks out the pull request head.
+on:
+  pull_request_target:
+    types: [opened, reopened]
+permissions: {}
+concurrency:
+  group: pr-gate
+  cancel-in-progress: false
+jobs:
+  gate:
+    name: Check contributor assignment
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Close unassigned or excess external pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 tools/maintenance/check_pull_request.py --gate "$PR_NUMBER"
