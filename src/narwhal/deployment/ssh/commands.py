@@ -511,6 +511,8 @@ def _kv_cache_refusal(env: Mapping[str, str]) -> str:
             "not launch: set the spec.engines.launch entry NARWHAL_KV_CACHE_DTYPE to one of "
             f"{', '.join(engine.kv_cache_dtypes)}"
         )
+    if model_problems := discovery.model_dtype_problems(env, feasibility.engines(env) or [1]):
+        return f"discover would refuse the fleet: {fleet_spec.terms(model_problems[0])}"
     return ""
 
 

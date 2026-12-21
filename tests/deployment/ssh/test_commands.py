@@ -1073,3 +1073,34 @@ def test_plan_and_discovery_refuse_same_kv_cache_dtypes(backend, dtype):
         refused = False
 
     assert bool(ssh_commands._kv_cache_refusal(env)) is refused
+
+
+@pytest.mark.parametrize(
+    ("extra", "match"),
+    [
+        ({"NARWHAL_NODE_2_ENGINE_BACKEND": "sglang"}, "NARWHAL_ENGINE_BACKEND"),
+        ({"NARWHAL_NODE_2_ENGINE_CONNECTOR": "ucx"}, "NARWHAL_ENGINE_CONNECTOR"),
+        ({"NARWHAL_MODEL_DTYPE": "fp8"}, "bfloat16 or float16"),
+        (
+            {"NARWHAL_MODEL_DTYPE": "bfloat16", "NARWHAL_NODE_2_MODEL_DTYPE": "float16"},
+            "one model dtype",
+        ),
+        ({"NARWHAL_NODE_2_MODEL_DTYPE": "float16"}, "one model dtype"),
+    ],
+    ids=["per-engine-backend", "per-engine-connector", "invalid-dtype", "mixed-dtype", "partial"],
+)
+def test_plan_refuses_per_engine_backend_or_mixed_model_dtype(extra, match):
+    env = {"NARWHAL_NODE_1_SSH": "a", "NARWHAL_NODE_2_SSH": "b", **extra}
+
+    assert match in ssh_commands._kv_cache_refusal(env)
+
+
+def test_plan_accepts_identical_per_engine_model_dtype():
+    env = {
+        "NARWHAL_NODE_1_SSH": "a",
+        "NARWHAL_NODE_2_SSH": "b",
+        "NARWHAL_NODE_1_MODEL_DTYPE": "float16",
+        "NARWHAL_NODE_2_MODEL_DTYPE": "float16",
+    }
+
+    assert ssh_commands._kv_cache_refusal(env) == ""

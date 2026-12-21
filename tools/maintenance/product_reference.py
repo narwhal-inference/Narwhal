@@ -331,7 +331,7 @@ def backend_tables(found: Sequence[EngineBackend]) -> list[str]:
         _table(["Media type", "Part types and fields"], parts, set()),
         text.MEDIA_TYPES.format(text_parts=_and([_code(name) for name in sorted(TEXT_PARTS)])),
         "## Checkpoint and KV cache formats",
-        _table(["Backend", "Tested checkpoint formats", "KV cache types"], formats, set()),
+        _table(["Backend", "Tested checkpoint formats", "Launch KV cache types"], formats, set()),
         text.BACKEND_FORMATS,
         "## Engines and images",
         _table(

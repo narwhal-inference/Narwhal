@@ -159,7 +159,7 @@ def test_backend_tables_mark_what_each_backend_supports(toy):
     assert '`"start": "direct"`. | Yes | No |\n' in tables
     assert "| Cache capture | Captures the cache layout of a serving engine. | No | Yes |" in tables
     assert "| `slot-file` | `toy` | Yes | sequential, staged | router |" in tables
-    assert "| Backend | Tested checkpoint formats | KV cache types |\n" in tables
+    assert "| Backend | Tested checkpoint formats | Launch KV cache types |\n" in tables
     assert "| `toy` | GGUF | None |\n" in tables
     assert "| `vllm` | BF16, FP8, NVFP4, GGUF | `auto`, `fp8`, `fp8_e4m3` |\n" in tables
     assert (
