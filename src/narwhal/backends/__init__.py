@@ -44,6 +44,7 @@ class EngineBackend:
     context_shortfall: int = 0
     decode_repeats: int | None = None
     tested_image: str = ""
+    tested_checkpoint_formats: tuple[str, ...] = ()
     tested_tensor_parallel: tuple[int, ...] = ()
     launch_defaults: tuple[tuple[str, str], ...] = ()
     api_key_reason: str = ""

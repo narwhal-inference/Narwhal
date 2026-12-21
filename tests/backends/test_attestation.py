@@ -342,7 +342,12 @@ def sglang_context(tmp_path):
     """Function that writes the SGLang captures and returns their attestation context."""
 
     def write(
-        server=SGLANG_INFO, log="max_running_requests=8\n", chosen=None, requested="8", page="1"
+        server=SGLANG_INFO,
+        log="max_running_requests=8\n",
+        chosen=None,
+        requested="8",
+        page="1",
+        kv_cache_dtype="auto",
     ):
         transfer = {
             "transfer_backend": "mooncake",
@@ -352,6 +357,8 @@ def sglang_context(tmp_path):
         }
         args = ["--page-size", page, "--decode-attention-backend", "flashinfer"]
         args += ["--prefill-attention-backend", "flashinfer"]
+        if kv_cache_dtype is not None:
+            args += ["--kv-cache-dtype", kv_cache_dtype]
         cap = [] if requested is None else ["--max-running-requests", requested]
         plan = {"connector": transfer, "args": [*args, *cap]}
         context = container_context(tmp_path, server, plan)
@@ -417,6 +424,8 @@ def test_sglang_evidence_records_the_served_request_limit(sglang_context, change
         ({"server": {**SGLANG_INFO, "decode_attention_backend": "triton"}}, "decode attention"),
         ({"server": {**SGLANG_INFO, "prefill_attention_backend": "triton"}}, "prefill attention"),
         ({"server": {**SGLANG_INFO, "prefill_attention_backend": None}}, "prefill attention"),
+        ({"server": {**SGLANG_INFO, "kv_cache_dtype": "fp8_e4m3"}}, "KV cache dtype"),
+        ({"kv_cache_dtype": "fp8_e4m3"}, "KV cache dtype"),
         ({"log": "max_running_requests=6\n"}, "serves at most 6"),
         ({"chosen": True, "log": "max_running_requests=6\n"}, "serves at most 6"),
         (
