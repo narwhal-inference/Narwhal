@@ -142,7 +142,7 @@ class GlobalScheduler:
         return {other for other in self.monitor.instances if builds.get(other) != own}
 
     def decodable(self, pool: list[Instance], *, switching: bool = False) -> list[Instance]:
-        """Engines of a pool whose build has a live decode engine, while two builds are accepted."""
+        """Engines in pool whose build has a live decode engine when two builds are active."""
         builds = self.builds
         if builds is None:
             return pool
@@ -404,7 +404,7 @@ class GlobalScheduler:
         failed_prefill: Collection[str] = (),
         failed_decode: Collection[str] = (),
     ) -> bool:
-        """Whether an attempt has no live engine only because an idle one is switching."""
+        """Whether an attempt cannot be placed only because an idle engine is switching roles."""
         return not self._attempt_placeable(
             single_leg=single_leg,
             failed_prefill=failed_prefill,
@@ -527,7 +527,7 @@ class GlobalScheduler:
         return held if any(inst.iid not in held | {producer} for inst in pool) else set()
 
     def stale_prefill_engines(self, request: Request, exclude: Collection[str] = ()) -> set[str]:
-        """Prefill engines without a fresh decode consumer, while a fresh one remains."""
+        """Stale prefill engines to skip when another prefill engine has a fresh decode path."""
         if self.stale_handoff is None or request.phase is not Phase.PREFILL or request.single_leg:
             return set()
         pool = self.role_pool(Role.PREFILL, self.live_instances(exclude=set(exclude)))

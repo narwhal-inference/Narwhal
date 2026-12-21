@@ -394,9 +394,7 @@ def test_an_http_error_of_a_lane_crosses_a_process_boundary(monkeypatch):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("backend", ["vllm", "sglang"])
-async def test_a_sweep_expires_idle_keepalive_connections_at_the_dialect_limit(
-    tmp_path, clock, backend
-):
+async def test_sweep_expires_idle_keepalive_connections(tmp_path, clock, backend):
     import asyncio
 
     from narwhal.config import SLO, EngineSpec, FleetConfig

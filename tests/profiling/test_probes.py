@@ -572,9 +572,7 @@ async def test_paired_transport_sends_each_leg_to_its_engine():
     ],
     ids=["decode-read-error", "decode-500", "decode-401", "prefill-read-error", "prefill-503"],
 )
-async def test_paired_transport_aborts_a_waiting_leg_when_its_peer_fails(
-    role, peer_outcome, expected
-):
+async def test_paired_transport_aborts_when_peer_fails(role, peer_outcome, expected):
     own_aborted = asyncio.Event()
     never = asyncio.Event()
 
@@ -628,7 +626,7 @@ async def test_paired_transport_aborts_a_waiting_leg_when_its_peer_fails(
 
 
 @pytest.mark.anyio
-async def test_paired_transport_keeps_the_measured_400_when_both_legs_reject():
+async def test_paired_transport_keeps_measured_400_when_both_reject():
     def handle(request):
         return httpx.Response(400, json={"host": request.url.host, "error": "too long"})
 

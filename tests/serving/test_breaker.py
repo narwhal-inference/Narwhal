@@ -413,7 +413,7 @@ async def test_the_only_decode_engine_keeps_serving_while_an_ejected_engine_wait
     assert router.transfer_refresh.held is None
 
 
-async def test_the_only_decode_engine_keeps_serving_after_a_peer_moves_to_prefill(sglang, engines):
+async def test_sole_decode_keeps_serving_after_peer_moves_to_prefill(sglang, engines):
     client, router = await sglang(SPARE_PREFILL)
     await probe_then_restart_role(router, engines, ["d0"])
     router.monitor.instances["d0"].decode["r1"] = Request("r1", 8)
@@ -426,9 +426,7 @@ async def test_the_only_decode_engine_keeps_serving_after_a_peer_moves_to_prefil
 
 
 @pytest.mark.parametrize("predictive", [False, True], ids=["open", "predictive"])
-async def test_a_request_waits_for_a_fresh_prefill_seat_instead_of_a_stale_producer(
-    sglang, engines, predictive
-):
+async def test_request_waits_for_fresh_prefill_seat(sglang, engines, predictive):
     serving = ServingPolicy(queue_capacity=4, queue_timeout_s=60.0)
     client, router = await sglang(
         SPARE_PREFILL, serving=serving, admission="predictive" if predictive else "open"
@@ -464,9 +462,7 @@ async def test_a_request_waits_for_a_fresh_prefill_seat_instead_of_a_stale_produ
 
 @pytest.mark.parametrize("queued", [False, True], ids=["unqueued", "queued"])
 @pytest.mark.parametrize("role", [Role.DECODE, Role.PREFILL], ids=["decode", "prefill"])
-async def test_a_request_waits_for_an_idle_sole_role_switch_to_finish(
-    sglang, engines, role, queued
-):
+async def test_request_waits_for_idle_sole_role_switch(sglang, engines, role, queued):
     serving = ServingPolicy(queue_capacity=4, queue_timeout_s=60.0) if queued else ServingPolicy()
     client, router = await sglang({"p0": "prefill", "d0": "decode"}, serving=serving)
     started, release = asyncio.Event(), asyncio.Event()
@@ -498,7 +494,7 @@ async def test_a_request_waits_for_an_idle_sole_role_switch_to_finish(
     [(Role.DECODE, False), (Role.PREFILL, False), (Role.DECODE, True)],
     ids=["decode", "prefill", "two-builds-decode"],
 )
-async def test_a_predictive_request_returns_429_when_an_idle_role_switch_outlasts_ttft(
+async def test_predictive_request_returns_429_when_idle_role_switch_exceeds_ttft(
     sglang, engines, two_builds, role, accept_second_build
 ):
     client, router = await sglang(
@@ -535,9 +531,7 @@ async def test_a_predictive_request_returns_429_when_an_idle_role_switch_outlast
     assert response.json()["error"]["type"] == "server_overloaded_error"
 
 
-async def test_an_unqueued_request_returns_503_while_a_role_switch_waits_for_local_resources(
-    sglang, engines
-):
+async def test_unqueued_request_returns_503_while_role_switch_waits_for_resources(sglang, engines):
     client, router = await sglang(SPARE_PREFILL, serving=ServingPolicy())
 
     async def exhausted_switch(req: httpx.Request) -> httpx.Response:

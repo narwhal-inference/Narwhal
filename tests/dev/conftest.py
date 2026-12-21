@@ -63,7 +63,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def port_base() -> int:
-    """First port of a free range of nine loopback ports, below Linux's ephemeral ports."""
+    """First of nine free consecutive loopback ports below Linux's ephemeral range."""
     for _ in range(50):
         base = random.randrange(20000, 32000)
         try:
