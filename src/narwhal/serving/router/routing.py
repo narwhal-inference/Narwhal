@@ -304,6 +304,7 @@ class NarwhalRouter:
         self.control_wakeup = asyncio.Event()
         self.dispatcher = Dispatcher(self)
         self.monitor.on_capacity_change = self.dispatcher.notify
+        self.scheduler.on_availability_change = self.dispatcher.notify
         self.retry_budget = RetryBudget(cfg.serving.retry_budget, cfg.serving.retry_replenish)
         wait_scale = cfg.serving.queue_timeout_s or cfg.slo.ttft_s
         waits = slo_histogram(
