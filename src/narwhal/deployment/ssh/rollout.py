@@ -214,6 +214,35 @@ def _previous_image(directory: Path, orig_image: str, current_contract: EngineCo
     return orig_image
 
 
+def _check_colocated_peer_release(
+    deployment: stage_run.Deployment, roles_dir: Path, backend_name: str
+) -> None:
+    """Refuse colocated SSH hosts whose launch settings retain a stopped peer's GPU memory."""
+    engine_launcher = launcher(backend_name)
+    for host in deployment.hosts():
+        engine_roles = [role for role in host.roles if role.startswith("engine-")]
+        if len(engine_roles) < 2:
+            continue
+        for role in engine_roles:
+            launch_path = roles_dir / host.id / f"engine-launch.{role}.json"
+            if launch_path.is_file():
+                record = stage_run.read_json(launch_path)
+                if problem := engine_launcher.colocated_roll_problem(host.id, record):
+                    raise RollGateError(problem)
+            with contextlib.suppress(stage_run.Unpassed, OSError, ValueError):
+                checked_path = deployment.recorded("engine-check", role) / "checked.json"
+                if (
+                    checked_path.is_file()
+                    and stage_run.read_json(checked_path).get("peer_release") is False
+                ):
+                    raise RollGateError(
+                        f"colocated engines on {host.id} do not release a stopped CUDA IPC "
+                        "peer's GPU memory (UCX 1.22 or later with UCX_CUDA_IPC_CACHE=n is "
+                        "required); set UCX_CUDA_IPC_CACHE to n in the spec.engines.launch entry "
+                        "NARWHAL_ENGINE_ENV and run narwhal deploy run before rolling"
+                    )
+
+
 def _steps_preserve_split_pair(
     later: Sequence[str],
     target_roles: Mapping[str, str],
@@ -785,7 +814,21 @@ class SSHHostDriver:
                 precheck_cmd,
                 self.roll_dir / "precheck",
                 stage="engine-check",
+                returns={"checked.json": f"{staging}/launch/checked.json"},
             )
+            checked_file = self.roll_dir / "precheck" / "checked.json"
+            if (
+                checked_file.is_file()
+                and any(
+                    sum(r.startswith("engine-") for r in host.roles) >= 2 for host in engine_hosts
+                )
+                and stage_run.read_json(checked_file).get("peer_release") is False
+            ):
+                raise RollGateError(
+                    f"{first_role}: candidate image {new_image} does not release a stopped CUDA "
+                    "IPC peer's GPU memory (UCX 1.22 or later with UCX_CUDA_IPC_CACHE=n is "
+                    "required)"
+                )
         except RollGateError:
             raise
         except _SSH_ERRORS as error:
@@ -2346,6 +2389,15 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
         )
 
         stage_env, remote_dir, roles_dir = deployment.recorded_package()
+        backend_name = str(
+            (loaded_fleet.get("engine") or {}).get("backend")
+            or stage_env.get("NARWHAL_ENGINE_BACKEND")
+            or DEFAULT_BACKEND
+        )
+        try:
+            _check_colocated_peer_release(deployment, roles_dir, backend_name)
+        except RollGateError as error:
+            return _gate_failed(str(error), {"run": str(directory)})
         router_env = deployment.role_env(roles_dir, "router")
         expanded_env = {**stage_env, **router_env}
         specs_list = [

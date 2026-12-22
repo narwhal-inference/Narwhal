@@ -1797,3 +1797,227 @@ def test_roll_refreshes_live_roles_after_first_pair_when_controller_switched_cur
             assert {"prefill", "decode"} <= set(cur_roles), (
                 f"current lost a role while {len(cur_roles)} engines remained at {label}: {live}"
             )
+
+
+@pytest.mark.parametrize(
+    ("case", "launch_record", "checked_doc", "needle"),
+    [
+        (
+            "cuda_ipc_cache_on",
+            {
+                "gpu_ids": ["0"],
+                "transfer": {"transport": "ucx_tcp", "gpu_tls": "cuda"},
+                "environment": {"CUDA_VISIBLE_DEVICES": "0,1,2,3,4,5"},
+                "runtime": {"backend": "vllm", "environment": {}},
+            },
+            None,
+            "UCX_CUDA_IPC_CACHE",
+        ),
+        (
+            "trtllm_cuda_ipc_cache_on",
+            {
+                "gpu_ids": ["0"],
+                "transfer": {"transport": "ucx_tcp", "gpu_tls": "cuda"},
+                "environment": {"CUDA_VISIBLE_DEVICES": "0,1,2,3,4,5"},
+                "runtime": {"backend": "trtllm", "environment": {"UCX_CUDA_IPC_CACHE": "y"}},
+            },
+            None,
+            "UCX_CUDA_IPC_CACHE",
+        ),
+        (
+            "vllm_old_ucx_checked_false",
+            {
+                "gpu_ids": ["0"],
+                "transfer": {"transport": "ucx_tcp", "gpu_tls": "cuda"},
+                "environment": {"CUDA_VISIBLE_DEVICES": "0,1,2,3,4,5"},
+                "runtime": {"backend": "vllm", "environment": {"UCX_CUDA_IPC_CACHE": "n"}},
+            },
+            {"ucx_version": "1.21.0", "peer_release": False},
+            "UCX 1.22",
+        ),
+        (
+            "sglang_nvlink_intra",
+            {
+                "gpu_ids": ["0"],
+                "transfer": {"transport": "ucx_tcp", "gpu_tls": "cuda"},
+                "environment": {
+                    "CUDA_VISIBLE_DEVICES": "0,1,2,3,4,5",
+                    "MOONCAKE_PROTOCOL": "nvlink_intra",
+                    "MC_INTRANODE_NVLINK": "1",
+                },
+                "runtime": {"backend": "sglang", "environment": {}},
+            },
+            None,
+            "MOONCAKE_PROTOCOL",
+        ),
+    ],
+)
+def test_roll_refuses_colocated_engines_that_keep_stopped_peer_gpu_memory_before_draining(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    launch_record: dict[str, Any],
+    checked_doc: dict[str, Any] | None,
+    needle: str,
+) -> None:
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2))
+    backend = launch_record["runtime"]["backend"]
+    if backend != "vllm":
+        fleet_doc = json.loads((harness.limits_dir / "fleet.json").read_text())
+        fleet_doc["engine"]["backend"] = backend
+        (harness.limits_dir / "fleet.json").write_text(json.dumps(fleet_doc, indent=2) + "\n")
+    roles_node_dir = harness.run_dir / "stages/roles/node-1/attempt-1/roles/node-1"
+    for n in range(1, 7):
+        (roles_node_dir / f"engine-launch.engine-{n}.json").write_text(
+            json.dumps(launch_record, indent=2) + "\n"
+        )
+    if checked_doc is not None:
+        check_dir = harness.run_dir / "stages/engine-check/engine-1/attempt-1"
+        check_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (check_dir / "checked.json").write_text(json.dumps(checked_doc) + "\n")
+        rec_path = harness.run_dir / run_record.RECORD
+        rec = json.loads(rec_path.read_text())
+        rec["stages"][run_record.key("engine-check", "engine-1")] = {
+            **rec["stages"][run_record.key("engine-prepare", "engine-1")],
+            "stage": "engine-check",
+            "definition": DEPLOY_GRAPH.definition("engine-check"),
+            "directory": "stages/engine-check/engine-1/attempt-1",
+            "products": {},
+        }
+        rec_path.write_text(json.dumps(rec, indent=2) + "\n")
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+
+    status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, result["status"]) == (1, "failed_gate"), (case, result)
+    assert any(needle in msg for msg in messages(result)), (case, messages(result))
+    assert harness.events == []
+
+
+def test_roll_allows_colocated_engines_when_peer_memory_release_is_configured(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2))
+    roles_node_dir = harness.run_dir / "stages/roles/node-1/attempt-1/roles/node-1"
+    for n in range(1, 7):
+        (roles_node_dir / f"engine-launch.engine-{n}.json").write_text(
+            json.dumps(
+                {
+                    "gpu_ids": [str(n - 1)],
+                    "transfer": {"transport": "ucx_tcp", "gpu_tls": "cuda"},
+                    "environment": {"CUDA_VISIBLE_DEVICES": "0,1,2,3,4,5"},
+                    "runtime": {"backend": "vllm", "environment": {"UCX_CUDA_IPC_CACHE": "n"}},
+                }
+            )
+            + "\n"
+        )
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+
+    status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, result["status"]) == (0, "success"), result
+
+
+def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_release(
+    tmp_path: Path,
+    fleet_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from narwhal.deployment import remote
+    from narwhal.deployment.pipeline.commands import stage_limit
+    from narwhal.deployment.provision import discovery, images
+    from narwhal.deployment.ssh.rollout import RollGateError, SSHHostDriver
+    from narwhal.deployment.ssh.target import deployment as stage_run
+
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2))
+    discover_dir = harness.run_dir / "stages/discover/fleet/attempt-1"
+    for n in range(1, 7):
+        (discover_dir / f"discovery/engine-{n}.json").write_text(
+            json.dumps(
+                {
+                    "image_id": ORIG_IMAGE_ID,
+                    "model_sha256": "m" * 64,
+                    "model_tree_sha256": "c" * 64,
+                }
+            )
+        )
+    deployment = stage_run.Deployment(harness.run_dir, harness.base_env)
+    record = run_record.read(harness.run_dir)
+    stage_env, remote_dir, _ = deployment.recorded_package()
+    loaded_fleet = stage_run.read_json(harness.limits_dir / "fleet.json")
+    specs_by_id = {spec.iid: spec for spec in harness.router.cfg.engines}
+    driver = SSHHostDriver(
+        deployment,
+        record,
+        stage_env,
+        remote_dir,
+        tmp_path / "roll-precheck",
+        "t-pre",
+        specs_by_id,
+        loaded_fleet,
+    )
+
+    monkeypatch.setattr(
+        driver.ssh,
+        "run",
+        lambda host, stage, op, script, **kw: (
+            stage_limit(driver.stage_env, stage),
+            f"{NEXT_IMAGE_ID}\n",
+        )[1],
+    )
+
+    class FakeImageShell:
+        def run(self, host: Any, stage: str, op: str, cmd: str, **kw: Any) -> str:
+            assert stage_limit(driver.stage_env, stage) > 0
+            return json.dumps({"image_id": NEXT_IMAGE_ID, "model_sha256": "m" * 64})
+
+    monkeypatch.setattr(driver, "_image_shell", lambda **kw: FakeImageShell())
+    monkeypatch.setattr(
+        discovery,
+        "build_records",
+        lambda hosts, env, obs, disc: (
+            {"engines": [], "engine": {"backend": "vllm"}},
+            {"engines": {f"engine-{n}": {} for n in range(1, 7)}},
+            {},
+            {},
+        ),
+    )
+
+    def fake_write_roles(hosts: Any, env: Any, cand_roles: Path, rel: str) -> None:
+        node_dir = cand_roles / "node-1"
+        node_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for n in range(1, 7):
+            (node_dir / f".env.engine-{n}").write_text("export A=1\n")
+            (node_dir / f"engine-launch.engine-{n}.json").write_text("{}\n")
+        for helper_file in ("runtime.py", "cache_capture_hook.py"):
+            (node_dir / helper_file).write_text("# stub\n")
+
+    monkeypatch.setattr(images, "write_roles", fake_write_roles)
+    monkeypatch.setattr(remote, "replace", lambda *a, **kw: None)
+
+    def fake_host_step(
+        host: Any,
+        role: str | None,
+        op: str,
+        cmd: str,
+        out_dir: Path,
+        **kw: Any,
+    ) -> str:
+        assert stage_limit(driver.stage_env, kw.get("stage", "roll")) > 0
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (out_dir / "checked.json").write_text(
+            json.dumps({"ucx_version": "1.21.0", "peer_release": False}) + "\n"
+        )
+        return ""
+
+    monkeypatch.setattr(driver, "_run_host_step", fake_host_step)
+
+    with pytest.raises(RollGateError, match=r"UCX 1\.22"):
+        driver.prepare_candidate(NEXT_IMAGE)

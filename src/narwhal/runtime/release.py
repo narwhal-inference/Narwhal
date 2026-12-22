@@ -161,6 +161,8 @@ async def release_round(
         apart = {consumer_iid, *router.scheduler.other_builds(consumer_iid)}
         others = [inst for inst in producers if inst.iid not in apart]
         if not others:
+            others = [inst for inst in producers if inst.iid != consumer_iid]
+        if not others:
             return "no producer"
         producer = others[(index + shift) % len(others)]
         router.monitor.sent(producer.iid, consumer_iid)

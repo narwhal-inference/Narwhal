@@ -92,3 +92,27 @@ async def test_release_round_probes_consumer_through_producer_of_its_build(
     await release_round(router, ["d9"])
 
     assert probes == {"http://d0:8000": "http://p1:8000", "http://d1:8000": "http://p0:8000"}
+
+
+@pytest.mark.anyio
+async def test_release_round_falls_back_to_other_build_producer_when_last_current_producer_left(
+    make_router, upgrade, two_builds, monkeypatch
+):
+    engines = [
+        EngineSpec("n1", "http://n1:8000", Role.PREFILL),
+        EngineSpec("n2", "http://n2:8000", Role.DECODE),
+        EngineSpec("n8", "http://n8:8000", Role.DECODE),
+    ]
+    router = make_router(engines=engines)
+    two_builds(router, ["n1", "n2"], upgrade)
+    probes: dict[str, str | None] = {}
+
+    async def probe_inference(url, *, prefill_url=None, **options):
+        probes[url] = prefill_url
+
+    monkeypatch.setattr(router.engines, "probe_inference", probe_inference)
+
+    outcomes = await release_round(router, ["n7"])
+
+    assert probes["http://n8:8000"] in {"http://n1:8000", "http://n2:8000"}
+    assert outcomes["n8"] == "no model"

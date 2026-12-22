@@ -87,6 +87,7 @@ Every stage shows `passed`, and `narwhal fleet status` prints `Every engine matc
 - At least two members can prefill and at least two can decode.
 - `spec.ssh.standby` is unset, and `spec.recovery.engineRestartPolicy` is `individual`.
 - No member belongs to a shared-device group.
+- When engines share a host, `NARWHAL_ENGINE_ENV` sets `"UCX_CUDA_IPC_CACHE": "n"` for CUDA IPC (UCX 1.22+ on vLLM) or `"MOONCAKE_PROTOCOL": "tcp"` on SGLang.
 - Every member shows `active` and `in placement` in `narwhal fleet status`.
 - Only `spec.engines.image` changed since the deployment ran, and the new image keeps the same model and KV cache geometry.
 
