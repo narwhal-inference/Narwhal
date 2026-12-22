@@ -780,6 +780,24 @@ class InstanceMonitor:
         """Mean time from the end of prefill to the first decoded token on an engine."""
         return self._handoffs[iid].published
 
+    def remaining_handoff_s(
+        self, iid: str, rid: str, handoff_s: float, *, prefilling: bool = False
+    ) -> float:
+        """Post-prefill handoff seconds left before the first decoded token of a request."""
+        if handoff_s <= 0.0 or rid in self._decode_started:
+            return 0.0
+        if prefilling:
+            return handoff_s
+        prefilled = self._prefilled_at.get(rid)
+        placed = self._decode_placed.get(rid)
+        starts = [
+            *([] if prefilled is None else [prefilled]),
+            *([] if placed is None or placed[0] != iid else [placed[1]]),
+        ]
+        if not starts:
+            return handoff_s
+        return max(0.0, handoff_s - max(0.0, self._clock() - max(starts)))
+
     def mean_handoff_delay(self, iids: Iterable[str]) -> float:
         """Mean handoff delay in the last closed interval."""
         return _published_mean([self._handoffs[iid] for iid in iids])

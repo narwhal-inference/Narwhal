@@ -23,14 +23,19 @@ DecodeSpan = tuple[float, float, int]
 
 
 def decode_span(
-    request: Request, start: float, token_s: float, estimate: Callable[[Request], int]
+    request: Request,
+    start: float,
+    token_s: float,
+    estimate: Callable[[Request], int],
+    *,
+    handoff_s: float = 0.0,
 ) -> DecodeSpan:
     """Projected decode hold of a request: its start, its end and its KV tokens."""
     held = request.input_len + request.output_len
     left = remaining_output(request, estimate)
     if left is None:
         return start, float("inf"), held
-    return start, start + left * token_s, held + left
+    return start, start + handoff_s + left * token_s, held + left
 
 
 def remaining_output(request: Request, estimate: Callable[[Request], int]) -> int | None:
@@ -75,6 +80,7 @@ class DecodeOccupancy:
     deadlines: tuple[float, ...]
     ends: dict[tuple[str, str], float]
     held: dict[str, int]
+    handoff_s: float = 0.0
 
     @cached_property
     def _sorted_ends(self) -> list[float]:
@@ -240,6 +246,8 @@ def decode_occupancy(
             batch, limit
         ) * scheduler.monitor.decode_correction(inst.iid)
     step = math.fsum(steps.values()) / len(steps)
+    handoff = scheduler.monitor.mean_handoff_delay(inst.iid for inst in engines)
+    handoffs = {inst.iid: scheduler.monitor.handoff_delay(inst.iid) or handoff for inst in engines}
     gated = {r.rid for legs in unseated.values() for r in legs}
     prefilled: dict[str, float] = {}
     prefilling: list[tuple[float, Request]] = []
@@ -269,21 +277,29 @@ def decode_occupancy(
             if not r.single_leg:
                 prefilling.append((done, r))
 
-    def leg(r: Request, token_s: float) -> DecodeSpan:
-        _, last, kv = decode_span(r, prefilled.get(r.rid, 0.0), token_s, estimate)
-        return 0.0, last, kv
-
     residents: list[DecodeSpan] = []
     ends: dict[tuple[str, str], float] = {}
     seat_waits: list[tuple[float, DecodeSpan, Request]] = []
     for inst in engines:
         for r in seated[inst.iid]:
-            resident = leg(r, steps[inst.iid])
+            rem_handoff = scheduler.monitor.remaining_handoff_s(
+                inst.iid, r.rid, handoffs[inst.iid], prefilling=r.rid in prefilled
+            )
+            _, last, kv = decode_span(
+                r, prefilled.get(r.rid, 0.0), steps[inst.iid], estimate, handoff_s=rem_handoff
+            )
+            resident = (0.0, last, kv)
             residents.append(resident)
             ends[inst.iid, r.rid] = resident[1]
         free = sorted(ends[inst.iid, r.rid] for r in seated[inst.iid])
         for r in unseated[inst.iid]:
-            _, last, kv = decode_span(r, own_prefill.get(r.rid, 0.0), steps[inst.iid], estimate)
+            _, last, kv = decode_span(
+                r,
+                own_prefill.get(r.rid, 0.0),
+                steps[inst.iid],
+                estimate,
+                handoff_s=handoffs[inst.iid],
+            )
             start = free[0] if free else math.inf
             ends[inst.iid, r.rid] = start + last
             if free:
@@ -298,11 +314,11 @@ def decode_occupancy(
     ]
     legs = {rid for inst in scheduler.monitor.instances.values() for rid in inst.decode}
     legs.update(r.rid for r in waiting)
-    handoffs = [
+    queued_handoffs = [
         *((hold, r) for _, hold, r in seat_waits),
-        *((leg(r, step), r) for r in waiting),
+        *((decode_span(r, 0.0, step, estimate, handoff_s=handoff), r) for r in waiting),
     ] + [
-        (decode_span(r, done, step, estimate), r)
+        (decode_span(r, done, step, estimate, handoff_s=handoff), r)
         for done, r in sorted(prefilling, key=lambda row: row[0])
         if r.rid not in legs
     ]
@@ -313,13 +329,14 @@ def decode_occupancy(
         tokens,
         step,
         tuple(residents),
-        tuple(hold for hold, _ in handoffs),
+        tuple(hold for hold, _ in queued_handoffs),
         tuple(
             scheduler.slo.ttft_s - (now - r.arrived_at if r.arrived_at is not None else 0.0)
-            for _, r in handoffs
+            for _, r in queued_handoffs
         ),
         ends,
         held,
+        handoff_s=handoff,
     )
 
 
@@ -406,7 +423,9 @@ def decode_check(
         return DecodeCheck(None)
 
     first = max(0.0, ready_s - post_seat_s)
-    _, last, kv = decode_span(request, ready_s, occupancy.step, estimate)
+    _, last, kv = decode_span(
+        request, ready_s, occupancy.step, estimate, handoff_s=occupancy.handoff_s
+    )
     started, ((start, end, request_kv),) = occupancy.schedule(occupancy.slots, ((first, last, kv),))
     wait = start - first
     if wait > 0 and not scheduler.meets_slo(
