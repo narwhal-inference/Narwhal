@@ -1189,13 +1189,34 @@ def test_roll_resumes_from_drained_calibration_peer_and_interrupted_phase1_leave
     assert (status, paused["status"]) == (0, "success"), paused
     upgraded_peer = paused["data"]["replaced"][0]
 
+    from narwhal.types import Request
+
+    resident_req = Request("in-flight-on-peer", 16)
+    harness.router.monitor.dispatched(upgraded_peer, resident_req)
     with harness.router_client(
         {}, ["http://192.0.2.10:8000"], ROUTER_TOKEN, 5.0, tmp_path
     ) as client:
-        drained = asyncio.run(
-            actions.drain(client, [upgraded_peer], deadline_s=60.0, wait=True, timeout_s=5.0)
+        started_drain = asyncio.run(
+            actions.drain(client, [upgraded_peer], deadline_s=60.0, wait=False, timeout_s=5.0)
         )
-        assert drained["outcome"] == "ok", drained
+        assert started_drain["outcome"] == "ok", started_drain
+        life = asyncio.run(actions.lifecycle(client, 1e12))
+        assert life["engines"][upgraded_peer]["state"] == "draining"
+        assert life["engines"][upgraded_peer]["old_process_start"] is not None
+
+    orig_status = actions.status
+    status_calls = 0
+
+    async def release_resident_after_first_status(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal status_calls
+        status_calls += 1
+        doc = await orig_status(*args, **kwargs)
+        if status_calls == 1:
+            harness.router.monitor.finished(upgraded_peer, resident_req.rid)
+            harness.router.lifecycle.refresh()
+        return doc
+
+    monkeypatch.setattr(actions, "status", release_resident_after_first_status)
 
     status, finished = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
     assert (status, finished["status"]) == (0, "success"), finished

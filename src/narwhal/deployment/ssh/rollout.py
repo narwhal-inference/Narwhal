@@ -1717,6 +1717,33 @@ async def _wait_peer_readmitted(
         await asyncio.sleep(min(READMIT_POLL_S, max(0.0, deadline - time.monotonic())))
 
 
+async def _await_existing_drain(
+    client: RouterClient,
+    iid: str,
+    *,
+    timeout_s: float,
+) -> None:
+    deadline = time.monotonic() + timeout_s
+    last_state = "draining"
+    while True:
+        remaining = max(1.0, deadline - time.monotonic())
+        try:
+            life = await actions.lifecycle(
+                client, time.monotonic() + min(remaining, actions.READ_SECONDS)
+            )
+        except actions.FleetError as error:
+            raise RollTransportError(str(error)) from None
+        rec = (life.get("engines") or {}).get(iid) or {}
+        last_state = str(rec.get("state") or "")
+        if last_state in ("drained", "deadline_exceeded", "blocked"):
+            return
+        if time.monotonic() >= deadline:
+            raise RollGateError(
+                f"calibration peer {iid} remained {last_state or 'draining'} after {timeout_s:g} s"
+            )
+        await asyncio.sleep(min(READMIT_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
 async def _drain_peer(
     client: RouterClient,
     iid: str,
@@ -1797,7 +1824,7 @@ async def _execute_rollout(
             (str(row["engine"]), str(row["role"]), str(row.get("state")))
             for row in rows
             if engine_builds_map.get(str(row["engine"])) == NEXT
-            and row.get("state") in ("draining", "drained")
+            and row.get("state") in ("draining", "drained", "deadline_exceeded", "blocked")
             and not row.get("leaving")
             and not row.get("relaunch")
         ]
@@ -1805,7 +1832,7 @@ async def _execute_rollout(
             for peer_id, peer_role, peer_state in drained_peers:
                 announce(f"roll: readmitting calibration peer {peer_id} ({peer_state})")
                 if peer_state == "draining":
-                    await _drain_peer(client, peer_id, deadline_s=deadline_s, timeout_s=timeout_s)
+                    await _await_existing_drain(client, peer_id, timeout_s=timeout_s)
                 if driver.engine_held:
                     driver.prepare_peer_readmit(peer_id, target_role=peer_role)
                 await _wait_peer_readmitted(client, peer_id, timeout_s=timeout_s)
