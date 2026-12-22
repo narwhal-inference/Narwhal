@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -24,6 +24,7 @@ ACCEPT_LIVE_TESTS = (
 EXEMPT = "guide-exempt"
 MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MAX_WORDS = 400
+MISSING_ISSUE = "Link to the Narwhal issue for this change, such as #123."
 # Title types for changes that affect Narwhal users.
 USER_FACING = {"feat", "fix", "perf"}
 TEMPLATE = check_docs.ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
@@ -32,7 +33,18 @@ TITLE = re.compile(r"(\w+)(!?)(?:\([^)]*\))?(!?):")
 COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 CONFIRMATION = re.compile(r"^\s*[-*] \[([ xX])\] I have read and followed the .*$", re.M)
 COMMIT = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
-ISSUE = re.compile(rf"(?<![\w/&#.-])#\d+\b|github\.com/{REPOSITORY}/issues/\d+", re.I)
+ISSUE = re.compile(
+    rf"(?<![\w/&#.-])#(\d+)\b"
+    rf"|(?<![\w/.-]){re.escape(REPOSITORY)}#(\d+)\b"
+    rf"|github\.com/{re.escape(REPOSITORY)}/issues/(\d+)\b",
+    re.I,
+)
+INTENT_WORDS = r"(?:clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)|part of|refs?|relates to|issue)"
+INTENT_ISSUE = re.compile(
+    rf"\b{INTENT_WORDS}\b[\s:*]*(?:https?://github\.com/{re.escape(REPOSITORY)}/issues/"
+    rf"|(?:{re.escape(REPOSITORY)})?#)(\d+)\b",
+    re.I,
+)
 
 
 def sections(page: check_docs.Page) -> dict[str, str]:
@@ -69,23 +81,18 @@ def prose_text(text: str) -> str:
 
 
 def issue_numbers(body: str) -> list[int]:
-    """Narwhal issue numbers linked in a pull request description."""
+    """Narwhal issue numbers linked in a pull request description, explicit links first."""
     prose = prose_text(written(body))
     found: list[int] = []
+    for match in INTENT_ISSUE.finditer(prose):
+        number = int(match[1])
+        if number not in found:
+            found.append(number)
     for match in ISSUE.finditer(prose):
-        number = int(match[0].rsplit("#", 1)[-1].rsplit("/", 1)[-1])
+        number = int(next(group for group in match.groups() if group is not None))
         if number not in found:
             found.append(number)
     return found
-
-
-def issue_record(number: int) -> dict[str, Any] | None:
-    """GitHub issue or pull request record, or None when the number does not exist."""
-    try:
-        found = api(f"issues/{number}")
-    except subprocess.CalledProcessError:
-        return None
-    return found if isinstance(found, dict) else None
 
 
 def assigned_open_issue(issue: dict[str, Any] | None, login: str) -> bool:
@@ -98,6 +105,24 @@ def assigned_open_issue(issue: dict[str, Any] | None, login: str) -> bool:
         if isinstance(user, dict)
     }
     return login.lower() in assignees
+
+
+def open_assigned_issues(login: str) -> list[int]:
+    """Numbers of open Narwhal issues assigned to login."""
+    if not login:
+        return []
+    assignee = quote(login, safe="")
+    return sorted(
+        {
+            issue["number"]
+            for page in live_tests.pages(f"issues?state=open&assignee={assignee}&per_page=100")
+            if isinstance(page, list)
+            for issue in page
+            if isinstance(issue, dict)
+            and isinstance(issue.get("number"), int)
+            and assigned_open_issue(issue, login)
+        }
+    )
 
 
 def earlier_open_pulls(number: int, login: str) -> list[int]:
@@ -115,19 +140,8 @@ def earlier_open_pulls(number: int, login: str) -> list[int]:
     )
 
 
-def contributor_problems(pull: dict[str, Any], body: str) -> Iterator[str]:
-    """Messages for contributor assignment and concurrency rules that an external PR breaks."""
-    login = ((pull.get("user") or {}).get("login") or "").strip()
-    numbers = issue_numbers(body)
-    if not numbers:
-        yield "Link an open Narwhal issue assigned to you, such as #123."
-    elif not any(assigned_open_issue(issue_record(num), login) for num in numbers):
-        checked = ", ".join(f"#{num}" for num in numbers)
-        target = f"@{login}" if login else "you"
-        yield (
-            f"Wait for a maintainer to assign an open Narwhal issue to {target} before "
-            f"opening a pull request (checked: {checked})."
-        )
+def first_time_cap_problems(pull: dict[str, Any], login: str) -> Iterator[str]:
+    """Messages when a first-time contributor exceeds one open pull request."""
     number = pull.get("number")
     if (
         isinstance(number, int)
@@ -140,6 +154,49 @@ def contributor_problems(pull: dict[str, Any], body: str) -> Iterator[str]:
                 "First-time contributors may keep one open pull request at a time "
                 f"(#{earlier[0]} is already open)."
             )
+
+
+def gate_problems(pull: dict[str, Any]) -> Iterator[str]:
+    """Messages for unappointed or excess external pull requests at gate time."""
+    login = ((pull.get("user") or {}).get("login") or "").strip()
+    if not open_assigned_issues(login):
+        target = f"@{login}" if login else "you"
+        yield (
+            f"Wait for a maintainer to assign an open Narwhal issue to {target} before "
+            "opening a pull request."
+        )
+    yield from first_time_cap_problems(pull, login)
+
+
+def contributor_problems(pull: dict[str, Any], body: str) -> Iterator[str]:
+    """Messages for contributor assignment and concurrency rules that an external PR breaks."""
+    login = ((pull.get("user") or {}).get("login") or "").strip()
+    target = f"@{login}" if login else "you"
+    assigned = open_assigned_issues(login)
+    numbers = issue_numbers(body)
+    if not assigned:
+        if not numbers:
+            yield "Link an open Narwhal issue assigned to you, such as #123."
+        else:
+            checked = ", ".join(f"#{num}" for num in numbers)
+            yield (
+                f"Wait for a maintainer to assign an open Narwhal issue to {target} before "
+                f"opening a pull request (checked: {checked})."
+            )
+    elif not any(num in assigned for num in numbers):
+        expected = ", ".join(f"#{num}" for num in assigned)
+        if numbers:
+            checked = ", ".join(f"#{num}" for num in numbers)
+            yield (
+                "Link your assigned open Narwhal issue in the description "
+                f"(assigned to {target}: {expected}, found: {checked})."
+            )
+        else:
+            yield (
+                f"Link your assigned open Narwhal issue in the description, such as "
+                f"Closes #{assigned[0]} (assigned to {target}: {expected})."
+            )
+    yield from first_time_cap_problems(pull, login)
 
 
 def gate_comment(login: str, reasons: Sequence[str]) -> str:
@@ -156,8 +213,8 @@ def gate_comment(login: str, reasons: Sequence[str]) -> str:
         "before opening:\n\n"
         f"{bullets}\n\n"
         "Comment on the issue you would like to work on with your planned approach. "
-        "Once a maintainer assigns the issue to you, link it in the description and "
-        "reply here so a maintainer can reopen it. "
+        "Once a maintainer assigns the issue to you, link it in the description "
+        "(for example, `Closes #123`) and reply here so a maintainer can reopen it. "
         f"See the [contributing guide]({GUIDE})."
     )
 
@@ -170,7 +227,7 @@ def gate(number: int, pull: dict[str, Any]) -> int:
     if pull.get("author_association") in MAINTAINERS:
         print(f"Skipped #{number}: maintainer pull request.")
         return 0
-    reasons = list(contributor_problems(pull, pull.get("body") or ""))
+    reasons = list(gate_problems(pull))
     if not reasons:
         print(f"Allowed #{number}.")
         return 0
@@ -205,7 +262,7 @@ def problems(
     lines = [line for _, line in check_docs.prose_lines(text)]
     prose = check_docs.CODE_SPAN.sub(" ", "\n".join(lines))
     if user_facing and not ISSUE.search(prose):
-        yield "Link to the Narwhal issue for this change, such as #123."
+        yield MISSING_ISSUE
     count = check_docs.words(page)
     if count > MAX_WORDS:
         yield f"Shorten the description from {count} to {MAX_WORDS} words, excluding fenced code."
@@ -334,8 +391,8 @@ def main() -> int:
     )
     if require_confirmation:
         extra = list(contributor_problems(pull, body))
-        if any("#123" in item for item in extra):
-            found = [item for item in found if "#123" not in item]
+        if not issue_numbers(body):
+            found = [item for item in found if item != MISSING_ISSUE]
         found += extra
     labels = {label["name"] for label in pull["labels"]}
     if live_tests.WAIVED not in labels:

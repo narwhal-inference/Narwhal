@@ -263,8 +263,8 @@ def test_main_reads_the_pull_request_its_labels_and_every_page_of_its_files(
             reply: object = pages
         elif "pulls?state=open" in endpoint:
             reply = [[pull]]
-        elif endpoint.endswith("/issues/12"):
-            reply = issue
+        elif "issues?state=open" in endpoint:
+            reply = [[issue]]
         else:
             reply = pull
         return subprocess.CompletedProcess(command, 0, json.dumps(reply))
@@ -326,6 +326,8 @@ def test_maintainers_skip_only_the_confirmation_box(association, status, argv, m
             reply: object = pages
         elif "pulls?state=open" in endpoint:
             reply = [[pull]]
+        elif "issues?state=open" in endpoint:
+            reply = [[]]
         else:
             reply = pull
         return subprocess.CompletedProcess(command, 0, json.dumps(reply))
@@ -365,70 +367,98 @@ def test_help_string_only_changes_in_src_pass_without_live_tests(argv, monkeypat
     assert check_pull_request.main() == 0
 
 
-def test_issue_numbers_extracts_unique_narwhal_issues_outside_code_and_comments():
+def test_issue_numbers_extracts_unique_narwhal_issues_with_explicit_links_first():
     body = (
         "<!-- Closes #1 -->\n"
         "## Change\n\n"
-        "Fixes #12 and https://github.com/narwhal-inference/Narwhal/issues/34. "
-        "Ignores `Fixes #56`, openucx/ucx#78, and "
+        "Outside the four tests covered by #1276. "
+        "Closes #1316 and Refs narwhal-inference/Narwhal#34. "
+        "Also tracks https://github.com/narwhal-inference/Narwhal/issues/12. "
+        "Ignores `Fixes #56`, Fixes openucx/ucx#78, and "
         "https://github.com/narwhal-inference/Narwhal/pull/90.\n\n"
-        "```text\n#99\n```\n"
+        "```text\nCloses #99\n```\n"
     )
 
-    assert check_pull_request.issue_numbers(body) == [12, 34]
+    assert check_pull_request.issue_numbers(body) == [1316, 34, 1276, 12]
 
 
 @pytest.mark.parametrize(
-    ("body", "issue", "open_pulls", "association", "expected"),
+    ("body", "assigned_issues", "open_pulls", "association", "expected"),
     [
         pytest.param(
             "## Change\n\nDocs fix.\n",
-            None,
+            [],
             [],
             "FIRST_TIME_CONTRIBUTOR",
             "assigned to you, such as #123",
-            id="missing-issue-link",
+            id="unassigned-missing-issue-link",
         ),
         pytest.param(
             "## Change\n\nCloses #12.\n",
-            None,
+            [],
+            [],
+            "FIRST_TIME_CONTRIBUTOR",
+            "assign an open Narwhal issue to @alice before opening a pull request (checked: #12)",
+            id="unassigned-with-unowned-issue",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            [{"number": 12, "state": "closed", "assignees": [{"login": "alice"}]}],
             [],
             "FIRST_TIME_CONTRIBUTOR",
             "assign an open Narwhal issue to @alice",
-            id="missing-issue-404",
+            id="closed-assigned-issue-filtered",
         ),
         pytest.param(
             "## Change\n\nCloses #12.\n",
-            {"number": 12, "state": "closed", "assignees": [{"login": "alice"}]},
+            [
+                {
+                    "number": 12,
+                    "state": "open",
+                    "pull_request": {},
+                    "assignees": [{"login": "alice"}],
+                }
+            ],
             [],
             "FIRST_TIME_CONTRIBUTOR",
             "assign an open Narwhal issue to @alice",
-            id="closed-issue",
+            id="pull-request-record-filtered",
         ),
         pytest.param(
             "## Change\n\nCloses #12.\n",
-            {
-                "number": 12,
-                "state": "open",
-                "pull_request": {},
-                "assignees": [{"login": "alice"}],
-            },
+            [{"number": 12, "state": "open", "assignees": [{"login": "bob"}]}],
             [],
             "FIRST_TIME_CONTRIBUTOR",
             "assign an open Narwhal issue to @alice",
-            id="linked-pull-request",
+            id="assigned-to-someone-else-filtered",
         ),
         pytest.param(
-            "## Change\n\nCloses #12.\n",
-            {"number": 12, "state": "open", "assignees": [{"login": "bob"}]},
+            "## Change\n\nPort range fix.\n",
+            [{"number": 1316, "state": "open", "assignees": [{"login": "Alice"}]}],
             [],
-            "FIRST_TIME_CONTRIBUTOR",
-            "assign an open Narwhal issue to @alice",
-            id="assigned-to-someone-else",
+            "CONTRIBUTOR",
+            "Closes #1316 (assigned to @alice: #1316)",
+            id="appointed-missing-link-names-assigned-issue",
+        ),
+        pytest.param(
+            "## Change\n\nAudited helpers outside the four tests covered by #1276.\n",
+            [{"number": 1316, "state": "open", "assignees": [{"login": "Alice"}]}],
+            [],
+            "CONTRIBUTOR",
+            "(assigned to @alice: #1316, found: #1276)",
+            id="appointed-side-reference-names-assigned-and-found",
+        ),
+        pytest.param(
+            "## Change\n\n**Issue:** #1316\n\nAudited helpers outside #1276.\n",
+            [{"number": 1316, "state": "open", "assignees": [{"login": "Alice"}]}],
+            [],
+            "CONTRIBUTOR",
+            "",
+            id="appointed-with-assigned-and-side-reference-passes",
         ),
         pytest.param(
             "## Change\n\nCloses #12.\n",
-            {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+            [{"number": 12, "state": "open", "assignees": [{"login": "Alice"}]}],
             [{"number": 5, "user": {"login": "alice"}}],
             "FIRST_TIME_CONTRIBUTOR",
             "#5 is already open",
@@ -436,7 +466,7 @@ def test_issue_numbers_extracts_unique_narwhal_issues_outside_code_and_comments(
         ),
         pytest.param(
             "## Change\n\nCloses #12.\n",
-            {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+            [{"number": 12, "state": "open", "assignees": [{"login": "Alice"}]}],
             [{"number": 9, "user": {"login": "alice"}}],
             "FIRST_TIME_CONTRIBUTOR",
             "",
@@ -444,7 +474,7 @@ def test_issue_numbers_extracts_unique_narwhal_issues_outside_code_and_comments(
         ),
         pytest.param(
             "## Change\n\nTask of #1. Closes #12.\n",
-            {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+            [{"number": 12, "state": "open", "assignees": [{"login": "Alice"}]}],
             [{"number": 5, "user": {"login": "alice"}}],
             "CONTRIBUTOR",
             "",
@@ -452,8 +482,8 @@ def test_issue_numbers_extracts_unique_narwhal_issues_outside_code_and_comments(
         ),
     ],
 )
-def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
-    body, issue, open_pulls, association, expected, monkeypatch
+def test_contributor_problems_enforce_issue_link_and_first_time_cap(
+    body, assigned_issues, open_pulls, association, expected, monkeypatch
 ):
     pull = {
         "number": 7,
@@ -462,13 +492,12 @@ def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
         "author_association": association,
     }
 
-    def fake_issue(num: int) -> dict[str, object] | None:
-        if num == 1:
-            return {"number": 1, "state": "open", "assignees": []}
-        return issue
+    def fake_pages(path: str) -> list[list[dict[str, object]]]:
+        if path.startswith("issues?state=open"):
+            return [assigned_issues]
+        return [open_pulls]
 
-    monkeypatch.setattr(check_pull_request, "issue_record", fake_issue)
-    monkeypatch.setattr(live_tests, "pages", lambda path: [open_pulls])
+    monkeypatch.setattr(live_tests, "pages", fake_pages)
 
     found = "\n".join(check_pull_request.contributor_problems(pull, body))
     if expected:
@@ -477,8 +506,46 @@ def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
         assert found == ""
 
 
+def test_appointed_contributor_missing_issue_link_reports_one_issue_bullet(
+    argv, monkeypatch, capsys
+):
+    body = BODY.replace("Refs #12.", "")
+    pull = {
+        "number": 7,
+        "title": "fix: keep test ports below ephemeral range",
+        "body": body,
+        "user": {"type": "User", "login": "alice"},
+        "author_association": "CONTRIBUTOR",
+        "labels": [{"name": "test: GPU test waived"}],
+        "head": {"sha": "abc1234567"},
+    }
+    assigned = [{"number": 1316, "state": "open", "assignees": [{"login": "alice"}]}]
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        endpoint = command[2]
+        if "/files" in endpoint:
+            reply: object = [[{"filename": FILES[0]}, {"filename": FILES[1]}]]
+        elif "issues?state=open" in endpoint:
+            reply = [assigned]
+        elif "pulls?state=open" in endpoint:
+            reply = [[pull]]
+        else:
+            reply = pull
+        return subprocess.CompletedProcess(command, 0, json.dumps(reply))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    argv("7")
+
+    assert check_pull_request.main() == 1
+    bullets = [line for line in capsys.readouterr().out.splitlines() if line.startswith("- ")]
+    assert bullets == [
+        "- Link your assigned open Narwhal issue in the description, such as Closes #1316 "
+        "(assigned to @alice: #1316)."
+    ]
+
+
 @pytest.mark.parametrize(
-    ("pull", "issue", "should_close"),
+    ("pull", "assigned_issues", "open_pulls", "should_close"),
     [
         pytest.param(
             {
@@ -489,7 +556,8 @@ def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
                 "author_association": "FIRST_TIME_CONTRIBUTOR",
                 "labels": [],
             },
-            {"number": 12, "state": "open", "assignees": []},
+            [],
+            [],
             True,
             id="unassigned-external-closes",
         ),
@@ -502,9 +570,38 @@ def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
                 "author_association": "FIRST_TIME_CONTRIBUTOR",
                 "labels": [],
             },
-            {"number": 12, "state": "open", "assignees": [{"login": "alice"}]},
+            [{"number": 12, "state": "open", "assignees": [{"login": "alice"}]}],
+            [],
             False,
             id="assigned-external-allowed",
+        ),
+        pytest.param(
+            {
+                "number": 1352,
+                "state": "open",
+                "body": "## Change\n\nAudited helpers outside the four tests covered by #1276.\n",
+                "user": {"type": "User", "login": "nushsys"},
+                "author_association": "CONTRIBUTOR",
+                "labels": [],
+            },
+            [{"number": 1316, "state": "open", "assignees": [{"login": "nushsys"}]}],
+            [],
+            False,
+            id="appointed-contributor-missing-link-or-citing-other-issue-not-closed",
+        ),
+        pytest.param(
+            {
+                "number": 7,
+                "state": "open",
+                "body": "",
+                "user": {"type": "User", "login": "alice"},
+                "author_association": "FIRST_TIME_CONTRIBUTOR",
+                "labels": [],
+            },
+            [{"number": 1316, "state": "open", "assignees": [{"login": "alice"}]}],
+            [{"number": 5, "user": {"login": "alice"}}],
+            True,
+            id="appointed-first-timer-second-open-pr-closes",
         ),
         pytest.param(
             {
@@ -515,7 +612,8 @@ def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
                 "author_association": "OWNER",
                 "labels": [],
             },
-            None,
+            [],
+            [],
             False,
             id="maintainer-skipped",
         ),
@@ -528,39 +626,40 @@ def test_contributor_problems_enforce_issue_assignment_and_first_time_cap(
                 "author_association": "NONE",
                 "labels": [],
             },
-            None,
+            [],
+            [],
             False,
             id="already-closed-skipped",
         ),
     ],
 )
-def test_gate_closes_and_comments_only_on_failing_open_external_prs(
-    pull, issue, should_close, argv, monkeypatch
+def test_gate_closes_only_unappointed_or_excess_open_external_prs(
+    pull, assigned_issues, open_pulls, should_close, argv, monkeypatch
 ):
+    number = pull["number"]
     calls: list[tuple[str, tuple[str, ...]]] = []
 
     def fake_api(path: str, *arguments: str) -> object:
         calls.append((path, arguments))
-        if path == "pulls/7" and not arguments:
+        if path == f"pulls/{number}" and not arguments:
             return pull
-        if path == "issues/12":
-            if issue is None:
-                raise subprocess.CalledProcessError(1, ["gh", "api", path])
-            return issue
-        if path.startswith("pulls?state=open"):
-            return [pull]
         return {}
 
+    def fake_pages(path: str) -> list[list[dict[str, object]]]:
+        if path.startswith("issues?state=open"):
+            return [assigned_issues]
+        return [[pull, *open_pulls]]
+
     monkeypatch.setattr(check_pull_request, "api", fake_api)
-    monkeypatch.setattr(live_tests, "pages", lambda path: [[pull]])
-    argv("--gate", "7")
+    monkeypatch.setattr(live_tests, "pages", fake_pages)
+    argv("--gate", str(number))
 
     assert check_pull_request.main() == 0
     mutating = [call for call in calls if call[1]]
     if should_close:
         assert len(mutating) == 2
-        assert mutating[0][0] == "issues/7/comments"
-        assert "@alice" in mutating[0][1][-1]
-        assert mutating[1] == ("pulls/7", ("--method", "PATCH", "-f", "state=closed"))
+        assert mutating[0][0] == f"issues/{number}/comments"
+        assert f"@{pull['user']['login']}" in mutating[0][1][-1]
+        assert mutating[1] == (f"pulls/{number}", ("--method", "PATCH", "-f", "state=closed"))
     else:
         assert mutating == []
