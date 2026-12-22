@@ -314,7 +314,12 @@ class SplitScorer:
             if occupancy is not None:
                 started, joined = occupancy.schedule(
                     occupancy.slots * decode // len(occupancy.engines),
-                    tuple(decode_span(r, last, occupancy.step, estimate) for r in refused),
+                    tuple(
+                        decode_span(
+                            r, last, occupancy.step, estimate, handoff_s=occupancy.handoff_s
+                        )
+                        for r in refused
+                    ),
                 )
                 ratio = max(
                     [
