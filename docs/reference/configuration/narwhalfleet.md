@@ -158,7 +158,7 @@ Seconds a stage may run. On Kubernetes the limit covers a whole stage attempt, w
 | `timeouts.stages` | | Object | One stage's limit, by stage name. |
 | `timeouts.stages.<stage>` | | 1 to 604800 | The `<stage>` stage's limit. |
 
-- `<stage>` is one of `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight`, `router-start`, `deployment-status`, `down`, `engine-inspect`, `engine-probe`, `fleet-inventory`, `images`, `load-balancer`, `monitoring`, `roles`, `trial` and `witness-start`.
+- `<stage>` is one of `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight`, `router-start`, `deployment-status`, `down`, `engine-inspect`, `engine-probe`, `fleet-inventory`, `images`, `load-balancer`, `monitoring`, `roles`, `roll`, `trial` and `witness-start`.
 
 A stage takes its limit from `timeouts.stages`, then from `timeouts.defaultSeconds`, then from its built-in limit.
 

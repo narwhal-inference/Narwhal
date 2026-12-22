@@ -230,7 +230,7 @@ narwhal deploy down [-h] [--format {text,json}] [--fleet FILE] [--namespace NAME
 
 ## `narwhal deploy roll`
 
-Replace the engines of a running SSH fleet one at a time with spec.engines.image while the fleet serves.
+Upgrade a running SSH fleet to spec.engines.image one engine at a time while traffic continues.
 
 ```text
 narwhal deploy roll [-h] [--format {text,json}] [--fleet FILE] [--run RUN]

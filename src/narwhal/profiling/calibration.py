@@ -316,6 +316,28 @@ def remove_build_evidence(path: Path, fingerprint: str) -> None:
     replace_private(path, json.dumps(updated, indent=2) + "\n")
 
 
+def promote_build_evidence(path: Path, fingerprint: str) -> None:
+    """Promote `builds.<fingerprint>` to the top-level document of a calibration file."""
+    document = _read_document(path)
+    if isinstance(document, str):
+        raise ValueError(document)
+    if document.get("schema") != SCHEMA or document.get("schema_version") != 1:
+        raise ValueError("first-token calibration has an unknown schema or version")
+    if document.get("contract_fingerprint") == fingerprint:
+        remove_build_evidence(path, fingerprint)
+        return
+    existing = document.get(BUILDS)
+    if not isinstance(existing, dict) or not isinstance(existing.get(fingerprint), dict):
+        raise ValueError(f"first-token calibration {path} lacks builds.{fingerprint}")
+    promoted = {key: value for key, value in existing[fingerprint].items() if key != BUILDS}
+    if promoted.get("status") != "complete":
+        raise ValueError(f"builds.{fingerprint} is incomplete")
+    remaining = {key: value for key, value in existing.items() if key != fingerprint}
+    if remaining:
+        promoted[BUILDS] = remaining
+    replace_private(path, json.dumps(promoted, indent=2) + "\n")
+
+
 def _build_groups(
     cfg: FleetConfig, engines: Sequence[EngineSpec], builds: EngineBuilds | None
 ) -> list[tuple[str, EngineContract | None, list[EngineSpec]]]:

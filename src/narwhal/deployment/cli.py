@@ -82,10 +82,9 @@ DESCRIPTIONS = {
     "down": "Stop the monitoring stack, load balancer, routers, sidecars and engines that the "
     "run started. On SSH hosts, stop each one only while its recorded identity still "
     "matches, and print each as stopped or not running.",
-    "roll": "Replace the engines of a running SSH fleet one at a time with spec.engines.image "
-    "while the fleet serves. Drain, relaunch, profile, and calibrate one prefill and one decode "
-    "engine first, then join them as a pair. Replace each remaining engine one at a time and "
-    "promote the next build.",
+    "roll": "Upgrade a running SSH fleet to spec.engines.image one engine at a time while "
+    "traffic continues. Drain, relaunch, profile, and calibrate a prefill and decode pair first, "
+    "then replace the remaining members and promote the build.",
     "discover": "Inspect GPUs, the engine image, and the checkpoint on every host in the "
     "fleet file using each host's pinned host key. Writes the host inventory, launch records, "
     "fleet.json, and deployment.env.",

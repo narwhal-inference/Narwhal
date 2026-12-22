@@ -532,10 +532,12 @@ async def leave_engine(
     if deadline_s is not None:
         path = f"{path}?deadline_s={deadline_s:g}"
     sent = await _act_document(client, "leave", "DELETE", path, None, timeout_s=timeout_s, iid=iid)
-    if sent["outcome"] != OK or not wait or sent["status"] == 200:
+    if sent["outcome"] != OK:
+        return sent
+    if not wait or sent["status"] == 200:
         members = {str(e.get("iid")) for e in (sent["document"].get("engines") or [])}
         leaving = set(sent["document"].get("leaving") or [])
-        if sent["outcome"] == OK and (not wait or (iid not in members and iid not in leaving)):
+        if not wait or (iid not in members and iid not in leaving):
             return sent
     started = time.monotonic()
     end = started + timeout_s

@@ -385,3 +385,22 @@ async def test_prefix_cache_matches_and_rechecks_each_build_under_its_contract(
     router.sizer.recheck_cache_evidence(request)
 
     assert request.cached_tokens == {"p1": 2}
+
+
+async def test_unpinned_current_decode_engine_prefills_when_next_build_has_no_live_decode(
+    build, connect, make_config, journal, two_builds
+):
+    fleet = [("p0", Role.PREFILL), ("d0", Role.DECODE), ("p1", Role.PREFILL), ("d1", Role.DECODE)]
+    app = build(make_config(fleet, pin=False))
+    router = app.state.router
+    two_builds(router, ["p1", "d1"])
+    router.scheduler.drain("p0")
+    router.scheduler.drain("d1")
+    client = await connect(app)
+    router.scheduler.availability.roles_bound = False
+
+    response = await client.post("/v1/completions", json=PROMPT)
+
+    assert response.status_code == 200
+    [row] = journal()
+    assert (row["prefill_iid"], row["decode_iid"]) == ("d0", "d0")
