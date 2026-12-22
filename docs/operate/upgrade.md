@@ -1,11 +1,11 @@
 ---
-description: Upgrade an SSH or Kubernetes fleet to a new release, update the Helm chart and CRD, and roll manually started routers.
+description: Upgrade an SSH or Kubernetes fleet to a new release, roll an engine image on SSH hosts, and roll manually started routers.
 type: guide
 ---
 
 # Upgrading a fleet
 
-On SSH hosts, pin the new release in the fleet file and rerun the deployment. On Kubernetes, apply the new release's custom resource definition (CRD), upgrade the chart, and then update the fleet.
+On SSH hosts, pin the new release in the fleet file and rerun the deployment. To replace only the engine image on SSH hosts while the fleet keeps serving, see [Roll an engine image on SSH hosts](#roll-an-engine-image-on-ssh-hosts). On Kubernetes, apply the new release's custom resource definition (CRD), upgrade the chart, and then update the fleet.
 
 For how to verify a release and read its manifest digest, see [Verifying a release](../deploy/release.md). For the chart values, see [Helm chart installation](../deploy/helm-chart.md).
 
@@ -14,7 +14,7 @@ For how to verify a release and read its manifest digest, see [Verifying a relea
 - Verify the new release as [Verifying a release](../deploy/release.md) describes, and note its version and release manifest SHA-256.
 - For SSH hosts, install cosign v3 on the workstation.
 - For Kubernetes, use an account with permission to update the CRD and the Helm release.
-- Schedule a maintenance window. The fleet cannot serve requests while engines and routers are restarted with the new release.
+- Schedule a maintenance window for a full release upgrade. Engines and routers restart together during `narwhal deploy run`.
 
 ## Upgrade a fleet on SSH hosts
 
@@ -76,6 +76,43 @@ narwhal fleet status
 ```
 
 Every stage shows `passed`, and `narwhal fleet status` prints `Every engine matches the fleet file.`
+
+## Roll an engine image on SSH hosts
+
+`narwhal deploy roll` replaces the engines of a running SSH fleet one at a time with a new `spec.engines.image`. While two engine builds run together, the router pairs prefill and decode engines within each build and isolates their prefix cache keys.
+
+### Rolling prerequisites
+
+- The fleet was deployed with `narwhal deploy run` and runs at least four engines, with two prefill-capable and two decode-capable engines.
+- `spec.ssh.standby` is unset, `recovery.engine_restart_policy` is `individual`, and no engine belongs to a shared-device group.
+- Every engine shows `active` and `in placement` in `narwhal fleet status`.
+- Only `spec.engines.image` changed in the fleet file since the deployment ran. The new image serves the same model and KV cache geometry.
+
+### Run the rollout
+
+Pin the new engine image digest in `spec.engines.image`, then run:
+
+```bash
+narwhal deploy roll
+```
+
+`roll` pulls the candidate image on each engine host and runs `narwhal-engine check` before draining any engine. It then drains and replaces one prefill engine and one decode engine while the remaining engines keep serving. After profiling and calibrating that pair, `roll` accepts the next build on the router and joins both engines together. It replaces each remaining engine one at a time and promotes the next build once every member runs it.
+
+Running `narwhal deploy run` after changing `spec.engines.image` still reruns from `discover` and restarts the entire fleet.
+
+### Stop or recover a rollout
+
+Pass `--stop-after N` (at least `2`) to pause after `N` engines join the next build:
+
+```bash
+narwhal deploy roll --stop-after 2
+```
+
+Both builds serve side by side, and `narwhal fleet status` marks upgraded members with `next build`. Run `narwhal deploy roll` again without `--stop-after` to replace the remaining engines and promote the build.
+
+To stop a rollout in progress, press `Ctrl-C` and inspect `narwhal fleet status` once the command exits.
+
+If the first pair fails a compatibility, calibration, or join check, `roll` restores the previous image and withdraws the next build. If a later engine fails, `roll` stops with the active engines serving and restores that engine when a current-build peer remains.
 
 ## Upgrade a fleet on Kubernetes
 

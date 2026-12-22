@@ -16,7 +16,7 @@ from ...cli_support import add_tool_metrics_argument, add_version_argument, tool
 from ...config import FleetConfig
 from ...contracts import manifest
 from ...observability.tools import ToolActivity, serve_tool_metrics
-from ...profiling.calibration import MIN_SAMPLES_PER_GROUP
+from ...profiling.calibration import MIN_SAMPLES_PER_GROUP, write_build_evidence
 from ...profiling.probe.calibrate import calibrate
 from ...profiling.probe.drain import router_headers
 from .evidence import verify_directed_kv_evidence
@@ -88,6 +88,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="calibration file from an earlier run. narwhal-check reuses complete groups for "
         "unchanged engines and measures the rest",
+    )
+    ap.add_argument(
+        "--calibration-builds-into",
+        type=Path,
+        metavar="FILE",
+        help="existing first-token calibration file that receives the completed calibration under "
+        "builds.<contract_fingerprint>",
     )
     ap.add_argument(
         "--pairs-with",
@@ -189,6 +196,7 @@ def _main(argv: list[str]) -> int:
         args.input_tokens is not None
         or args.calibration_out is not None
         or args.calibration_base is not None
+        or args.calibration_builds_into is not None
         or args.pairs_with is not None
         or (args.router_url is not None and not args.check_output)
         or args.observation_timeout_s is not None
@@ -238,6 +246,14 @@ def _main(argv: list[str]) -> int:
             observation_timeout_s = args.observation_timeout_s
             if calibration_out is None or input_tokens is None or observation_timeout_s is None:
                 raise ValueError("calibration options are incomplete")
+            if args.calibration_builds_into is not None:
+                if not args.calibration_builds_into.is_file():
+                    raise ValueError(
+                        f"--calibration-builds-into {args.calibration_builds_into} does not exist"
+                    )
+                if args.calibration_builds_into.resolve() == calibration_out.resolve():
+                    raise ValueError("--calibration-builds-into must differ from --calibration-out")
+                results.add_artifact("calibration_builds_target", args.calibration_builds_into)
             results.set_operation("calibrate-first-token")
             if args.router_url is not None:
                 router_headers()
@@ -245,7 +261,7 @@ def _main(argv: list[str]) -> int:
             lengths = tuple(int(part) for part in input_tokens.split(","))
             activity = ToolActivity("calibration")
             with serve_tool_metrics(activity, metrics_url):
-                return asyncio.run(
+                code = asyncio.run(
                     calibrate(
                         cfg,
                         input_tokens=lengths,
@@ -258,6 +274,12 @@ def _main(argv: list[str]) -> int:
                         pairs_with=args.pairs_with,
                     )
                 )
+            if code == 0 and args.calibration_builds_into is not None:
+                write_build_evidence(
+                    args.calibration_builds_into,
+                    json.loads(calibration_out.read_text()),
+                )
+            return code
         if args.verify_evidence is not None:
             results.set_operation("verify-evidence")
             results.add_artifact("directed_kv_evidence", args.verify_evidence)

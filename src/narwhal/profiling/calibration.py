@@ -12,6 +12,8 @@ from typing import Any, Literal, TypeGuard
 
 import httpx
 
+from narwhal.files import replace_private
+
 from ..config import EngineContract, EngineSpec, FleetConfig
 from ..engines.builds import NEXT, EngineBuilds
 from ..engines.engine_key import EngineKey
@@ -272,6 +274,46 @@ def next_build_problem(
     if problems := evidence_problems(cfg, part, engines=engines, contract=contract):
         return f"{path} builds.{fingerprint}: {'; '.join(problems)}"
     return ""
+
+
+def write_build_evidence(path: Path, build_document: Mapping[str, Any]) -> str:
+    """Record a completed next-build calibration under `builds.<fingerprint>` and return its key."""
+    document = _read_document(path)
+    if isinstance(document, str):
+        raise ValueError(document)
+    if document.get("schema") != SCHEMA or document.get("schema_version") != 1:
+        raise ValueError("first-token calibration has an unknown schema or version")
+    if build_document.get("schema") != SCHEMA or build_document.get("schema_version") != 1:
+        raise ValueError("build calibration has an unknown schema or version")
+    if build_document.get("status") != "complete":
+        raise ValueError("build calibration is incomplete")
+    fingerprint = build_document.get("contract_fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        raise ValueError("build calibration lacks a contract_fingerprint")
+    if fingerprint == document.get("contract_fingerprint"):
+        raise ValueError("build calibration matches the top-level contract_fingerprint")
+    existing = document.get(BUILDS)
+    if existing is not None and not isinstance(existing, dict):
+        raise ValueError("first-token calibration builds must be a JSON object")
+    entry = {key: value for key, value in build_document.items() if key != BUILDS}
+    updated = {**document, BUILDS: {**(existing or {}), fingerprint: entry}}
+    replace_private(path, json.dumps(updated, indent=2) + "\n")
+    return fingerprint
+
+
+def remove_build_evidence(path: Path, fingerprint: str) -> None:
+    """Remove `builds.<fingerprint>` from a calibration file when present."""
+    document = _read_document(path)
+    if isinstance(document, str):
+        raise ValueError(document)
+    existing = document.get(BUILDS)
+    if not isinstance(existing, dict) or fingerprint not in existing:
+        return
+    remaining = {key: value for key, value in existing.items() if key != fingerprint}
+    updated = {key: value for key, value in document.items() if key != BUILDS}
+    if remaining:
+        updated[BUILDS] = remaining
+    replace_private(path, json.dumps(updated, indent=2) + "\n")
 
 
 def _build_groups(

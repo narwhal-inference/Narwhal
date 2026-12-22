@@ -59,7 +59,7 @@ class Request:
     arrived_at: float | None = None
     cached_tokens: dict[str, int] = field(default_factory=dict)
     cache_sequences: dict[str, int] = field(default_factory=dict)
-    cache_identities: dict[int, list[bytes]] = field(default_factory=dict)
+    cache_identities: dict[str, dict[int, list[bytes]]] = field(default_factory=dict)
     cache_checked_at: float | None = None
     cache_placement: dict[str, Any] | None = None
     demand_arrival: Any = None

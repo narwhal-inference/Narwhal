@@ -18,6 +18,9 @@ LIFECYCLE_PATH = "/narwhal/lifecycle"
 DRAIN_PATH = "/narwhal/lifecycle/drain"
 READMIT_PATH = "/narwhal/lifecycle/readmit"
 MEMBERSHIP_PATH = "/narwhal/engines"
+BUILDS_PATH = "/narwhal/engine-builds"
+PAIR_JOIN_PATH = "/narwhal/engine-builds/pair"
+PROMOTE_BUILD_PATH = "/narwhal/engine-builds/promote"
 READMIT_WAVE = "https://docs.narwhal-inference.com/operate/restart-engines/#readmit-the-wave"
 READY_PATH = "/ready"
 STANDING_BY = "shadowing"
@@ -64,6 +67,12 @@ def router_error(response: httpx.Response, iid: str | None = None) -> str:
     join = document.get("join")
     if isinstance(join, dict) and join.get("failures"):
         parts.append("failed checks: " + ", ".join(map(str, join["failures"])))
+    pair = document.get("pair")
+    if isinstance(pair, list):
+        for entry in pair:
+            if isinstance(entry, dict) and entry.get("failures"):
+                member = entry.get("iid") or "engine"
+                parts.append(f"{member} failed checks: " + ", ".join(map(str, entry["failures"])))
     detail = document.get("detail")
     if not parts and detail is not None:
         parts.append(detail if isinstance(detail, str) else json.dumps(detail)[:500])
@@ -99,6 +108,7 @@ def engine_rows(found: Mapping[str, Any]) -> list[dict[str, Any]]:
     state, lifecycle = found["state"], found["lifecycle"]
     membership = found["membership"]
     pools = state.get("pools") or {}
+    builds = (state.get("membership") or {}).get("builds")
     leaving = set(membership.get("leaving") or [])
     rows = []
     for entry in membership.get("engines") or []:
@@ -117,6 +127,7 @@ def engine_rows(found: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "draining": iid in (state.get("draining") or []),
                 "quarantined": iid in (state.get("quarantined") or []),
                 "leaving": iid in leaving,
+                "build": builds.get(iid) if isinstance(builds, dict) else None,
                 "error": record.get("error") or None,
                 "relaunch": bool(record.get("relaunch")),
             }
@@ -384,6 +395,181 @@ def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
 async def lifecycle(client: RouterClient, deadline: float) -> dict[str, Any]:
     """Lifecycle document of the router in control."""
     return await _read(client, LIFECYCLE_PATH, deadline)
+
+
+async def engine_builds(client: RouterClient, deadline: float) -> dict[str, Any]:
+    """Accepted engine builds document of the router in control."""
+    return await _read(client, BUILDS_PATH, deadline)
+
+
+async def _act_document(
+    client: RouterClient,
+    action: str,
+    method: str,
+    path: str,
+    body: Mapping[str, Any] | None,
+    *,
+    timeout_s: float,
+    iid: str | None = None,
+) -> dict[str, Any]:
+    """Send one build or membership mutation and return its action document."""
+    deadline = time.monotonic() + min(timeout_s, READ_SECONDS)
+    options: dict[str, Any] = {"timeout": timeout_s}
+    if body is not None:
+        options["json"] = dict(body)
+    try:
+        response = await client.act(method, path, deadline, **options)
+    except NoController as error:
+        return {
+            "action": action,
+            "router": None,
+            "status": None,
+            "outcome": FAILED,
+            "document": {},
+            "error": str(error),
+        }
+    except httpx.HTTPError as error:
+        message = f"router {client.url} {path} failed: {type(error).__name__}: {error}"
+        return {
+            "action": action,
+            "router": client.url,
+            "status": None,
+            "outcome": FAILED,
+            "document": {},
+            "error": message,
+        }
+    document = _document(response)
+    if response.status_code in (200, 202):
+        return {
+            "action": action,
+            "router": client.url,
+            "status": response.status_code,
+            "outcome": OK,
+            "document": document,
+            "error": None,
+        }
+    return {
+        "action": action,
+        "router": client.url,
+        "status": response.status_code,
+        "outcome": REFUSED,
+        "document": document,
+        "error": router_error(response, iid),
+    }
+
+
+async def accept_build(
+    client: RouterClient,
+    contract: Mapping[str, Any],
+    engines: Sequence[str],
+    *,
+    timeout_s: float,
+) -> dict[str, Any]:
+    """Accept a next engine build bound to the named engines."""
+    return await _act_document(
+        client,
+        "accept_build",
+        "PUT",
+        BUILDS_PATH,
+        {"contract": dict(contract), "engines": list(engines)},
+        timeout_s=timeout_s,
+    )
+
+
+async def promote_build(client: RouterClient, *, timeout_s: float) -> dict[str, Any]:
+    """Promote the accepted next engine build to the current build."""
+    return await _act_document(
+        client, "promote_build", "POST", PROMOTE_BUILD_PATH, None, timeout_s=timeout_s
+    )
+
+
+async def withdraw_build(client: RouterClient, *, timeout_s: float) -> dict[str, Any]:
+    """Withdraw the accepted next engine build."""
+    return await _act_document(
+        client, "withdraw_build", "DELETE", BUILDS_PATH, None, timeout_s=timeout_s
+    )
+
+
+async def join_engine(
+    client: RouterClient, entry: Mapping[str, Any], *, timeout_s: float
+) -> dict[str, Any]:
+    """Validate one engine entry and add it to the router's membership."""
+    iid = str(entry.get("iid") or "")
+    return await _act_document(
+        client, "join", "POST", MEMBERSHIP_PATH, entry, timeout_s=timeout_s, iid=iid or None
+    )
+
+
+async def join_pair(
+    client: RouterClient,
+    prefill: Mapping[str, Any],
+    decode: Mapping[str, Any],
+    *,
+    timeout_s: float,
+) -> dict[str, Any]:
+    """Validate and add the first prefill and decode pair of the next build."""
+    return await _act_document(
+        client,
+        "join_pair",
+        "POST",
+        PAIR_JOIN_PATH,
+        {"prefill": dict(prefill), "decode": dict(decode)},
+        timeout_s=timeout_s,
+    )
+
+
+async def leave_engine(
+    client: RouterClient,
+    iid: str,
+    *,
+    deadline_s: float | None = None,
+    wait: bool = True,
+    timeout_s: float,
+    poll_s: float = POLL_SECONDS,
+) -> dict[str, Any]:
+    """Drain an engine, remove it from membership, and wait for removal when requested."""
+    path = f"{MEMBERSHIP_PATH}/{iid}"
+    if deadline_s is not None:
+        path = f"{path}?deadline_s={deadline_s:g}"
+    sent = await _act_document(client, "leave", "DELETE", path, None, timeout_s=timeout_s, iid=iid)
+    if sent["outcome"] != OK or not wait or sent["status"] == 200:
+        members = {str(e.get("iid")) for e in (sent["document"].get("engines") or [])}
+        leaving = set(sent["document"].get("leaving") or [])
+        if sent["outcome"] == OK and (not wait or (iid not in members and iid not in leaving)):
+            return sent
+    started = time.monotonic()
+    end = started + timeout_s
+    last_error: str | None = None
+    while True:
+        step_end = min(end, time.monotonic() + READ_SECONDS)
+        try:
+            membership = await _read(client, MEMBERSHIP_PATH, step_end)
+            current = await _read(client, LIFECYCLE_PATH, step_end)
+        except FleetError as error:
+            last_error = str(error)
+        else:
+            members = {str(e.get("iid")) for e in (membership.get("engines") or [])}
+            leaving = set(membership.get("leaving") or [])
+            if iid not in members and iid not in leaving:
+                return {**sent, "status": 200, "document": membership, "error": None}
+            record = (current.get("engines") or {}).get(iid) or {}
+            state = record.get("state")
+            if state == "blocked":
+                reason = record.get("error") or f"{iid} blocked while leaving"
+                return {**sent, "outcome": REFUSED, "error": str(reason)}
+            if state == "deadline_exceeded":
+                last_error = f"{iid} passed its drain deadline" + (
+                    f": {record['error']}" if record.get("error") else ""
+                )
+            else:
+                last_error = f"{iid} was {state or 'leaving'} after {timeout_s:g} s"
+        if time.monotonic() >= end:
+            return {
+                **sent,
+                "outcome": FAILED,
+                "error": last_error or f"{iid} did not leave within {timeout_s:g} s",
+            }
+        await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
 
 
 async def _readmit_wave(
