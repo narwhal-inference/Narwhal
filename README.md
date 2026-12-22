@@ -95,10 +95,10 @@ Eight `Qwen/Qwen3.8-27B` bfloat16 engines (one GPU each, 32,768-token context) r
 | vLLM v0.34.0 | Role control | **23.81** | **68.77** | **445.36** | **12.71** |
 | vLLM v0.34.0 | Fixed split (4/4) | 14.27 | **68.77** | **445.36** | 10.38 |
 | vLLM v0.34.0 | Aggregated | 6.82 | 56.15 | **445.36** | 10.38 |
-| SGLang 1.0.0 | Role control | **17.48** | **56.15** | **363.64** | **10.38** |
-| SGLang 1.0.0 | Fixed split (4/4) | 11.65 | **56.15** | **363.64** | 8.47 |
-| SGLang 1.0.0 | Aggregated | 5.18 | 45.85 | 296.91 | 1.67 |
-| TensorRT-LLM 1.4.0rc5 | Role control | **26.21** | **68.77** | **363.64** | **12.71** |
+| SGLang 1.0.0 | Role control | **17.48** | **56.15** | **296.91** | **12.71** |
+| SGLang 1.0.0 | Fixed split (4/4) | 11.65 | **56.15** | **296.91** | 8.47 |
+| SGLang 1.0.0 | Aggregated | 5.18 | 45.85 | **296.91** | 1.67 |
+| TensorRT-LLM 1.4.0rc5 | Role control | **26.21** | 56.15 | **363.64** | **12.71** |
 | TensorRT-LLM 1.4.0rc5 | Fixed split (4/4) | 14.27 | **68.77** | **363.64** | 10.38 |
 | TensorRT-LLM 1.4.0rc5 | Aggregated | 6.34 | 56.15 | 296.91 | 8.47 |
 
