@@ -33,6 +33,11 @@ OUTPUT = f"{FLEET} --check-output --router-url http://r --journal j.jsonl"
         ),
         pytest.param(f"{FLEET} --samples 50", "--calibrate-first-token", id="samples-alone"),
         pytest.param(f"{FLEET} --pairs-with p0", "--calibrate-first-token", id="pairs-with-alone"),
+        pytest.param(
+            f"{FLEET} --calibration-builds-into b.json",
+            "--calibrate-first-token",
+            id="builds-into-alone",
+        ),
         pytest.param(f"{FLEET} --evidence-out e.json --no-kv", "full KV mesh", id="evidence-no-kv"),
         pytest.param(
             f"{FLEET} --evidence-out e.json --verify-evidence v.json",
@@ -142,3 +147,45 @@ def test_a_calibration_with_a_router_url_needs_the_control_token(
 
     assert status == 2
     assert "NARWHAL_ROUTER_TOKEN" in capsys.readouterr().err
+
+
+def test_calibration_builds_into_writes_completed_next_build_entry(
+    write_fleet, fleet, contract, tmp_path, monkeypatch
+):
+    from narwhal.diagnostics.check import cli as check_cli
+    from narwhal.profiling.calibration import SCHEMA
+
+    path = write_fleet(fleet, {"engine_contract": contract})
+    target = tmp_path / "target.json"
+    out = tmp_path / "next.json"
+    base_doc = {"schema": SCHEMA, "schema_version": 1, "contract_fingerprint": "current-fp"}
+    target.write_text(json.dumps(base_doc))
+
+    async def fake_calibrate(cfg, *, out, **kwargs):
+        out.write_text(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "schema_version": 1,
+                    "status": "complete",
+                    "contract_fingerprint": "next-fp",
+                }
+            )
+        )
+        return 0
+
+    monkeypatch.setattr(check_cli, "calibrate", fake_calibrate)
+    argv = [
+        *CALIBRATE.replace("f.json", str(path)).split(),
+        "--calibration-out",
+        str(out),
+        "--calibration-builds-into",
+        str(target),
+    ]
+
+    status = main(argv)
+
+    assert status == 0
+    saved = json.loads(target.read_text())
+    assert saved["contract_fingerprint"] == "current-fp"
+    assert saved["builds"]["next-fp"]["status"] == "complete"

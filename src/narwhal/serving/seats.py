@@ -5,11 +5,12 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ..scheduling.prefill import batched_prefill_seconds
 from ..scheduling.scheduler.occupancy import decode_check
-from ..types import Request
+from ..types import Phase, Request
 
 if TYPE_CHECKING:
     from .router.routing import NarwhalRouter
@@ -80,6 +81,13 @@ def decode_seat_map(router: NarwhalRouter) -> dict[str, int]:
 
 def slot_wait_s(router: NarwhalRouter, request: Request, ready_s: float) -> float:
     """Projected wait for a decode slot of a request whose prefill ends in `ready_s` seconds."""
+    builds = router.scheduler.builds
+    prefill = request.prefill_instance
+    stale = (
+        frozenset()
+        if prefill is None
+        else router.scheduler.stale_decode_engines(replace(request, phase=Phase.DECODE))
+    )
     return decode_check(
         router.scheduler,
         request,
@@ -87,6 +95,8 @@ def slot_wait_s(router: NarwhalRouter, request: Request, ready_s: float) -> floa
         seats=decode_seat_map(router),
         expected_output=router.controller.demand.output_estimator(),
         post_seat_s=ready_s if router.engines.kv.concurrent else 0.0,
+        build=None if builds is None or prefill is None else builds.get(prefill),
+        exclude=stale,
     ).slot_wait_s
 
 

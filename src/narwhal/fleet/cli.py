@@ -590,6 +590,8 @@ def _print(document: Mapping[str, Any]) -> None:
                     for name in ("ejected", "draining", "quarantined", "leaving")
                     if row[name] and not (name == "draining" and row["state"] in DRAIN_STATES)
                 ]
+                if row.get("build") == "next":
+                    flags.append("next build")
                 placed = "in placement" if row["accepts_new"] else "out of placement"
                 extra = f", {', '.join(flags)}" if flags else ""
                 print(f"  {row['engine']}: {row['role']}, {row['state']}, {placed}{extra}")

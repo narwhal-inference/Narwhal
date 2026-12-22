@@ -1,0 +1,1998 @@
+"""Rolling engine-image upgrades on SSH hosts (`narwhal deploy roll`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import dataclasses
+import json
+import re
+import shlex
+import sys
+import time
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from narwhal.files import digest as file_digest
+from narwhal.files import replace_private, write_private
+
+from ... import command_results as results
+from ...backends import DEFAULT_BACKEND
+from ...backends import load as load_backend
+from ...config import EngineContract, EngineSpec
+from ...config.model import attested_contract_fields
+from ...engines.attestation import AttestationDocument
+from ...engines.builds import NEXT, build_problem
+from ...engines.validation import validation_pairs
+from ...fleet import actions
+from ...fleet import cli as fleet_cli
+from ...fleet import record as action_record
+from ...fleet.routers import NoController, RouterClient
+from ...profiling import store as profile_store
+from ...profiling.calibration import remove_build_evidence, write_build_evidence
+from ...runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
+from ...types import Role
+from .. import remote
+from ..attestation_contract.capture import PUBLISHED
+from ..capacity import cache_groups
+from ..kubernetes.fleet import MAX_DEADLINE_SECONDS
+from ..launch_engine.backend import cache_capture, launcher
+from ..pipeline import run_record, supervision, target_stages
+from ..pipeline.command_rows import default_run, invalid
+from ..pipeline.commands import RemoteError, stage_limit
+from ..pipeline.deploy_graph import ROUTER
+from ..pipeline.run_record import PASSED, key
+from ..pipeline.runner.contract import check_directory
+from ..provision import discovery, images
+from ..spec import fleet_spec, router_settings
+from ..spec.hosts import SSH, Host
+from ..spec.inputs import RELEASE, InputError, node_number, settings
+from ..spec.role_env import ATTESTATION_KEY_PATH, env_file, helpers, read_environment
+from . import inputs as ssh_inputs
+from .target import deployment as stage_run
+from .target.engines import START_MARGIN_SECONDS
+
+DEFAULT_DEADLINE_S = 300.0
+DEFAULT_TIMEOUT_S = 600.0
+MIN_ROLL_ENGINES = 4
+MIN_STOP_AFTER = 2
+READMIT_POLL_S = 1.0
+_ENV_REF = re.compile(r"\$\{([^}]+)\}")
+_NODE_IMAGE = re.compile(r"NARWHAL_NODE_[0-9]+_ENGINE_IMAGE")
+_PUBLISHED_ATTEMPT = (
+    "import sys; from pathlib import Path; "
+    "from narwhal.deployment.attestation_contract.capture import published_attempt; "
+    "print(published_attempt(Path(sys.argv[1])))"
+)
+
+
+class RollGateError(RuntimeError):
+    """Gate refusal or compatibility failure during `narwhal deploy roll`."""
+
+
+class RollTransportError(RuntimeError):
+    """Router or SSH reachability failure during `narwhal deploy roll`."""
+
+
+@dataclasses.dataclass(frozen=True)
+class CandidatePackage:
+    """Inspected candidate engine image and derived per-host role files."""
+
+    image: str
+    image_id: str
+    roles_dir: Path | None = None
+    launches: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    observations: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class RollOrder:
+    """Ordered engine IDs and target roles on the next build."""
+
+    first_prefill: str | None
+    first_decode: str | None
+    later: tuple[str, ...]
+    target_roles: Mapping[str, str]
+    order: tuple[str, ...]
+
+
+def _expand(raw: str, values: Mapping[str, str]) -> str:
+    return _ENV_REF.sub(lambda match: values.get(match[1], match[0]), raw)
+
+
+def _gate_failed(message: str, data: Mapping[str, Any] | None = None) -> int:
+    if data is not None:
+        results.set_data(dict(data))
+    results.record_error("gate_failed", message, stage="roll")
+    results.set_status("failed_gate")
+    if not results.json_mode():
+        print(f"narwhal: deploy roll: {message}", file=sys.stderr)
+    return 1
+
+
+def _operation_failed(message: str, data: Mapping[str, Any] | None = None) -> int:
+    if data is not None:
+        results.set_data(dict(data))
+    results.record_error("operation_failed", message, stage="roll")
+    results.set_status("error")
+    if not results.json_mode():
+        print(f"narwhal: deploy roll: {message}", file=sys.stderr)
+    return 4
+
+
+@contextlib.contextmanager
+def open_router_client(
+    stage_env: Mapping[str, str],
+    urls: Sequence[str],
+    token: str,
+    timeout_s: float,
+    logs: Path,
+) -> Iterator[RouterClient]:
+    """Forward SSH sockets to the fleet's routers and yield a `RouterClient`."""
+    try:
+        with fleet_cli.forwarded(stage_env, logs) as reach:
+            yield RouterClient(
+                urls,
+                timeout_s=timeout_s,
+                headers=headers(token),
+                sockets=reach.sockets,
+            )
+    except fleet_cli.Unreachable as error:
+        raise RollTransportError(str(error)) from None
+
+
+def _check_only_image_changed(
+    directory: Path,
+    record: Mapping[str, Any],
+    env: Mapping[str, str],
+    discover_dir: Path,
+    engine_roles: Sequence[str],
+) -> str:
+    """Verify no deployment input outside `spec.engines.image` changed, and return old image."""
+    secret = run_record.find_salt(directory)
+    if secret is None:
+        raise ValueError(f"{directory} holds no run salt; run narwhal deploy run first")
+    current_inputs = ssh_inputs.inputs(env)
+    recorded_inputs = record.get("inputs") or {}
+    changed = [
+        name
+        for name, item in current_inputs.items()
+        if name not in ("discovery", "trial")
+        and name in recorded_inputs
+        and recorded_inputs[name].get("digest") != run_record.keyed(secret, item.digest)
+    ]
+    if changed:
+        raise RollGateError(
+            "only spec.engines.image may change for narwhal deploy roll, and "
+            f"{', '.join(sorted(changed))} changed; run narwhal deploy run instead"
+        )
+    wanted_images = {
+        discovery.value(env, node_number(role), "ENGINE_IMAGE") for role in engine_roles
+    }
+    if len(wanted_images) != 1 or any(_NODE_IMAGE.fullmatch(k) for k in env):
+        raise RollGateError(
+            "only spec.engines.image may change for narwhal deploy roll; set one fleet-wide "
+            "spec.engines.image"
+        )
+    inputs_file = discover_dir / "discovery" / f"{engine_roles[0]}-inputs.json"
+    orig_image = str(stage_run.read_json(inputs_file)["image"])
+    restored_env = {**env, "NARWHAL_ENGINE_IMAGE": orig_image}
+    restored_discovery = ssh_inputs.inputs(restored_env)["discovery"]
+    expected = (recorded_inputs.get("discovery") or {}).get("digest")
+    if expected is not None and run_record.keyed(secret, restored_discovery.digest) != expected:
+        raise RollGateError(
+            "only spec.engines.image may change for narwhal deploy roll; run narwhal deploy run "
+            "to apply other engine or launch changes"
+        )
+    return orig_image
+
+
+def _plan_fresh_order(
+    configured_order: Sequence[str],
+    specs_by_id: Mapping[str, EngineSpec],
+    live_roles: Mapping[str, str],
+) -> RollOrder:
+    if len(configured_order) < MIN_ROLL_ENGINES:
+        raise RollGateError(
+            f"narwhal deploy roll requires at least {MIN_ROLL_ENGINES} engines so both builds "
+            "run a prefill and a decode engine"
+        )
+    live_prefills = [iid for iid in configured_order if live_roles.get(iid) == "prefill"]
+    live_decodes = [iid for iid in configured_order if live_roles.get(iid) == "decode"]
+    if not live_prefills or not live_decodes:
+        raise RollGateError(
+            "the running fleet must have at least one prefill and one decode engine"
+        )
+
+    def can_produce(iid: str) -> bool:
+        spec = specs_by_id[iid]
+        return not spec.pin or spec.role is Role.PREFILL
+
+    def can_consume(iid: str) -> bool:
+        spec = specs_by_id[iid]
+        return not spec.pin or spec.role is Role.DECODE
+
+    if sum(can_produce(iid) for iid in configured_order) < 2:
+        raise RollGateError("narwhal deploy roll requires at least two prefill-capable engines")
+    if sum(can_consume(iid) for iid in configured_order) < 2:
+        raise RollGateError("narwhal deploy roll requires at least two decode-capable engines")
+
+    keep_prefill = live_prefills[-1]
+    keep_decode = live_decodes[-1]
+    remaining = [iid for iid in configured_order if iid not in {keep_prefill, keep_decode}]
+
+    first_prefill = next(
+        (iid for iid in remaining if live_roles.get(iid) == "prefill" and can_produce(iid)),
+        next((iid for iid in remaining if can_produce(iid)), None),
+    )
+    if first_prefill is None:
+        raise RollGateError("narwhal deploy roll requires at least two prefill-capable engines")
+    pool_after_prefill = [iid for iid in remaining if iid != first_prefill]
+    first_decode = next(
+        (iid for iid in pool_after_prefill if live_roles.get(iid) == "decode" and can_consume(iid)),
+        next((iid for iid in pool_after_prefill if can_consume(iid)), None),
+    )
+    if first_decode is None:
+        raise RollGateError("narwhal deploy roll requires at least two decode-capable engines")
+
+    middle = [iid for iid in remaining if iid not in {first_prefill, first_decode}]
+    target_roles: dict[str, str] = {
+        first_prefill: "prefill",
+        first_decode: "decode",
+        keep_prefill: "prefill" if can_produce(keep_prefill) else "decode",
+        keep_decode: "decode" if can_consume(keep_decode) else "prefill",
+    }
+    unpinned_middle = [iid for iid in middle if not specs_by_id[iid].pin]
+    for iid in middle:
+        if specs_by_id[iid].pin:
+            target_roles[iid] = specs_by_id[iid].role.value
+    if len(middle) >= 2 and unpinned_middle:
+        has_extra_prefill = any(
+            target_roles.get(iid) == "prefill" for iid in middle if iid in target_roles
+        )
+        for iid in unpinned_middle:
+            if not has_extra_prefill:
+                target_roles[iid] = "prefill"
+                has_extra_prefill = True
+            else:
+                target_roles[iid] = live_roles.get(iid, "decode")
+    else:
+        for iid in unpinned_middle:
+            target_roles[iid] = live_roles.get(iid, specs_by_id[iid].role.value)
+
+    later = (*middle, keep_prefill, keep_decode)
+    order = (first_prefill, first_decode, *later)
+    return RollOrder(
+        first_prefill=first_prefill,
+        first_decode=first_decode,
+        later=later,
+        target_roles=target_roles,
+        order=order,
+    )
+
+
+def _order_remaining_current(
+    candidates: Sequence[str],
+    specs_by_id: Mapping[str, EngineSpec],
+    live_roles: Mapping[str, str],
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Order remaining `current` engines keeping a live `(prefill, decode)` pair at the tail."""
+    cur_prefills = [iid for iid in candidates if live_roles.get(iid) == "prefill"]
+    cur_decodes = [iid for iid in candidates if live_roles.get(iid) == "decode"]
+    keep_tail: list[str] = []
+    if cur_prefills and cur_decodes:
+        keep_tail = [cur_prefills[-1], cur_decodes[-1]]
+    middle = [iid for iid in candidates if iid not in set(keep_tail)]
+    later = (*middle, *keep_tail)
+
+    def can_produce(iid: str) -> bool:
+        spec = specs_by_id[iid]
+        return not spec.pin or spec.role is Role.PREFILL
+
+    def can_consume(iid: str) -> bool:
+        spec = specs_by_id[iid]
+        return not spec.pin or spec.role is Role.DECODE
+
+    target_roles: dict[str, str] = {}
+    if len(keep_tail) == 2:
+        kp, kd = keep_tail
+        target_roles[kp] = "prefill" if can_produce(kp) else "decode"
+        target_roles[kd] = "decode" if can_consume(kd) else "prefill"
+    unpinned_middle = [iid for iid in middle if not specs_by_id[iid].pin]
+    for iid in middle:
+        if specs_by_id[iid].pin:
+            target_roles[iid] = specs_by_id[iid].role.value
+    if len(middle) >= 2 and unpinned_middle:
+        has_extra_prefill = any(
+            target_roles.get(iid) == "prefill" for iid in middle if iid in target_roles
+        )
+        for iid in unpinned_middle:
+            if not has_extra_prefill:
+                target_roles[iid] = "prefill"
+                has_extra_prefill = True
+            else:
+                target_roles[iid] = live_roles.get(iid, "decode")
+    else:
+        for iid in unpinned_middle:
+            target_roles[iid] = live_roles.get(iid, specs_by_id[iid].role.value)
+    return later, target_roles
+
+
+def _plan_resumed_order(
+    configured_order: Sequence[str],
+    specs_by_id: Mapping[str, EngineSpec],
+    live_roles: Mapping[str, str],
+    engine_builds_map: Mapping[str, str],
+) -> RollOrder:
+    on_next = [iid for iid in configured_order if engine_builds_map.get(iid) == NEXT]
+    next_roles = {live_roles.get(iid) for iid in on_next}
+    if not ({"prefill", "decode"} <= next_roles):
+        raise RollGateError(
+            "the accepted next build does not have both a prefill and a decode engine in placement"
+        )
+    on_current = [iid for iid in configured_order if engine_builds_map.get(iid) != NEXT]
+    later, later_roles = _order_remaining_current(on_current, specs_by_id, live_roles)
+    target_roles = {
+        **{
+            iid: (
+                specs_by_id[iid].role.value
+                if specs_by_id[iid].pin
+                else live_roles.get(iid, specs_by_id[iid].role.value)
+            )
+            for iid in on_next
+        },
+        **later_roles,
+    }
+    return RollOrder(
+        first_prefill=None,
+        first_decode=None,
+        later=later,
+        target_roles=target_roles,
+        order=(*on_next, *later),
+    )
+
+
+class SSHHostDriver:
+    """Remote SSH host and router-host operations of `narwhal deploy roll`."""
+
+    def __init__(
+        self,
+        deployment: stage_run.Deployment,
+        record: Mapping[str, Any],
+        stage_env: Mapping[str, str],
+        remote_dir: str,
+        roll_dir: Path,
+        attempt_id: str,
+        specs_by_id: Mapping[str, EngineSpec],
+        loaded_fleet: Mapping[str, Any],
+    ) -> None:
+        self.deployment = deployment
+        self.record = record
+        self.stage_env = dict(stage_env)
+        self.remote_dir = remote_dir
+        self.roll_dir = roll_dir
+        self.attempt_id = attempt_id
+        self.specs_by_id = dict(specs_by_id)
+        self.loaded_fleet = dict(loaded_fleet)
+        self.run_id = str(record["run_id"])
+        self.hosts = deployment.hosts()
+        self.ssh = SSH(self.stage_env, roll_dir / "logs")
+        self.limits_dir = deployment.recorded("fleet-limits")
+        limits_rel = self.limits_dir.relative_to(deployment.directory)
+        self.remote_limits = f"runs/deploy/{self.run_id}/{limits_rel}"
+        self.remote_roll = f"runs/deploy/{self.run_id}/roll/attempt-{attempt_id}"
+        backend_name = (
+            (loaded_fleet.get("engine") or {}).get("backend")
+            or stage_env.get("NARWHAL_ENGINE_BACKEND")
+            or DEFAULT_BACKEND
+        )
+        self.backend_name = str(backend_name)
+        loaded_backend = load_backend(self.backend_name)
+        connector = (loaded_fleet.get("engine") or {}).get(
+            "connector"
+        ) or loaded_backend.default_connector
+        self._switcher = loaded_backend.role_switcher(connector)
+        self._concurrent = loaded_backend.connector(connector).concurrent
+        self._captures_cache = cache_capture(launcher(backend_name)) is not None
+        self._measured_files: list[str] = []
+        self._base_initialized = False
+
+    @property
+    def engine_held(self) -> bool:
+        """Whether the engine holds its own role."""
+        return self._switcher.engine_held
+
+    @property
+    def first_token_timeout_s(self) -> float:
+        """Configured first-token timeout of the router's fleet file."""
+        return float((self.loaded_fleet.get("engine") or {})["first_token_timeout_s"])
+
+    def _role_of(self, iid: str) -> str:
+        return f"engine-{int(iid.removeprefix('n'))}"
+
+    def _router_hosts(self) -> list[Host]:
+        return [
+            self.deployment.host(host_id)
+            for host_id in stage_run.Topology(self.deployment).instances(ROUTER)
+        ]
+
+    def _primary_host(self) -> Host:
+        return self.deployment.host(self.deployment.primary())
+
+    def _run_host_step(
+        self,
+        host: Host,
+        role: str | None,
+        operation: str,
+        command: str,
+        out_dir: Path,
+        *,
+        returns: Mapping[str, str] | None = None,
+        on_failure: str = "",
+        gpus: str | None = None,
+    ) -> str:
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return remote.run(
+            self.ssh,
+            remote.Step(
+                host,
+                "roll",
+                operation,
+                self.remote_dir,
+                role,
+                command,
+                None,
+                returns,
+                on_failure,
+                self.deployment.live_container(host, gpus=gpus),
+            ),
+            out_dir,
+        )
+
+    def prepare_candidate(self, new_image: str) -> CandidatePackage:
+        """Pull and inspect `new_image` on engine hosts and run a pre-drain runtime check."""
+        engine_hosts = [h for h in self.hosts if any(r.startswith("engine-") for r in h.roles)]
+        quoted = shlex.quote(new_image)
+        pull_cmd = (
+            "set -eu\n"
+            f"if ! id=$(docker image inspect --format '{{{{.Id}}}}' {quoted} 2>/dev/null); then\n"
+            f"  docker pull --quiet {quoted} >/dev/null\n"
+            f"  id=$(docker image inspect --format '{{{{.Id}}}}' {quoted})\n"
+            "fi\n"
+            "printf '%s\\n' \"$id\"\n"
+        )
+        pulled_ids: set[str] = set()
+        for host in engine_hosts:
+            image_id = self.ssh.run(host, "roll", "pull the next engine image", pull_cmd).strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+                raise RollGateError(f"{host.id}: docker reported invalid image ID {image_id!r}")
+            pulled_ids.add(image_id)
+        if len(pulled_ids) != 1:
+            raise RollGateError("engine hosts resolved different image IDs for spec.engines.image")
+        image_id = next(iter(pulled_ids))
+
+        discover_dir = self.deployment.recorded("discover")
+        cand_disc = self.roll_dir / "discovery"
+        cand_disc.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shell = self.deployment.live_image_ssh(gpus="auto")
+        observations: dict[str, Any] = {}
+        for role in self.deployment.engines():
+            host = self.deployment.owner(role)
+            prev_inputs = stage_run.read_json(discover_dir / "discovery" / f"{role}-inputs.json")
+            prev_obs = stage_run.read_json(discover_dir / "discovery" / f"{role}.json")
+            probe_inputs = {**prev_inputs, "image": new_image}
+            payload = cand_disc / f"{role}-inputs.json"
+            write_private(payload, json.dumps(probe_inputs).encode())
+            observed = json.loads(
+                shell.run(
+                    host,
+                    "roll",
+                    f"inspect {role} candidate image",
+                    "python3 -c " + shlex.quote(discovery.PROBE),
+                    payload=payload,
+                )
+            )
+            if observed.get("model_sha256") != prev_obs.get("model_sha256"):
+                raise RollGateError(
+                    f"{role}: model config.json on {host.id} changed since discover"
+                )
+            for copied in (
+                "model_tree_sha256",
+                "model_file_count",
+                "model_file",
+                "model_file_sha256",
+            ):
+                if copied in prev_obs:
+                    observed[copied] = prev_obs[copied]
+            write_private(
+                cand_disc / f"{role}.json", (json.dumps(observed, indent=2) + "\n").encode()
+            )
+            observations[role] = observed
+
+        cand_env = {**self.stage_env, "NARWHAL_ENGINE_IMAGE": new_image}
+        try:
+            fleet_doc, launches_doc, _, derived = discovery.build_records(
+                self.hosts, cand_env, observations, cand_disc
+            )
+        except ValueError as error:
+            raise RollGateError(fleet_spec.terms(str(error))) from None
+
+        cand_cfg = self.roll_dir / "config"
+        cand_cfg.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fleet_doc.setdefault("engine", {})["attestation_key_path"] = ATTESTATION_KEY_PATH
+        write_private(cand_cfg / "fleet.json", (json.dumps(fleet_doc, indent=2) + "\n").encode())
+        write_private(
+            cand_cfg / "engine-launch.local.json",
+            (json.dumps(launches_doc, indent=2) + "\n").encode(),
+        )
+        write_private(
+            cand_cfg / "hosts.local.json",
+            (discover_dir / "config" / "hosts.local.json").read_bytes(),
+        )
+        cand_stage_env = {
+            **cand_env,
+            **derived,
+            "NARWHAL_HOSTS": str(cand_cfg / "hosts.local.json"),
+            "NARWHAL_FLEET": str(cand_cfg / "fleet.json"),
+            "NARWHAL_LAUNCH_CONFIG": str(cand_cfg / "engine-launch.local.json"),
+        }
+        cand_roles = self.roll_dir / "roles"
+        try:
+            images.write_roles(self.hosts, cand_stage_env, cand_roles, self.stage_env[RELEASE[1]])
+        except ValueError as error:
+            raise RollGateError(str(error)) from None
+
+        # Pre-drain runtime check on the first engine role in a scratch directory.
+        first_role = self.deployment.engines()[0]
+        first_host = self.deployment.owner(first_role)
+        staging = f"{self.remote_roll}/precheck/{first_role}"
+        for name in (f".env.{first_role}", f"engine-launch.{first_role}.json"):
+            remote.replace(
+                self.ssh,
+                first_host,
+                "roll",
+                cand_roles / first_host.id / name,
+                f"{self.remote_dir}/{staging}/{name}",
+            )
+        for helper in helpers(launcher(self.backend_name)):
+            remote.replace(
+                self.ssh,
+                first_host,
+                "roll",
+                cand_roles / first_host.id / helper.name,
+                f"{self.remote_dir}/{images.target(helper.name)}",
+            )
+        cfg_path = shlex.quote(f"{staging}/engine-launch.{first_role}.json")
+        precheck_cmd = (
+            f"set +x && . ./{shlex.quote(staging)}/.env.{first_role} && "
+            f"NARWHAL_ENGINE_LAUNCH_CONFIG={cfg_path} "
+            f"narwhal-engine prepare --out {shlex.quote(f'{staging}/launch')} && "
+            f"narwhal-engine check --run {shlex.quote(f'{staging}/launch')}"
+        )
+        try:
+            self._run_host_step(
+                first_host,
+                None,
+                f"precheck {first_role} candidate image",
+                precheck_cmd,
+                self.roll_dir / "precheck",
+            )
+        except (remote.StepFailed, RemoteError, ValueError) as error:
+            raise RollGateError(str(error)) from None
+
+        return CandidatePackage(
+            image=new_image,
+            image_id=image_id,
+            roles_dir=cand_roles,
+            launches=launches_doc["engines"],
+            observations=observations,
+        )
+
+    def snapshot_router_files(self) -> dict[str, bytes]:
+        """Read the current router profile and calibration files."""
+        names = ("profiles.json", "profiles.samples.json", "first-token-calibration.json")
+        return {name: (self.limits_dir / name).read_bytes() for name in names}
+
+    def restore_router_files(self, snapshot: Mapping[str, bytes]) -> None:
+        """Restore the local and router-host profile and calibration files."""
+        for name, content in snapshot.items():
+            local = self.limits_dir / name
+            replace_private(local, content)
+            for router_host in self._router_hosts():
+                remote.replace(
+                    self.ssh,
+                    router_host,
+                    "roll",
+                    local,
+                    f"{self.remote_dir}/{self.remote_limits}/{name}",
+                )
+
+    def _stop_role_processes(self, role: str, host: Host) -> None:
+        node = node_number(role)
+        sidecar = f"sidecar-{node}"
+        units = self.deployment.supervised.supervisor(self.ssh, host, "roll", self.run_id)
+        units.discard(sidecar)
+        self.deployment.teardown.remove_launched(
+            self.ssh, host, self.remote_dir, self.record, role, remove=True
+        )
+
+    def _backup_role_files(self, role: str, host: Host) -> None:
+        backup = f"{self.remote_roll}/backup/{role}"
+        role_env_rel = env_file(role)
+        launch_cfg_rel = f"config/engine-launch.{role}.json"
+        saved_launch = shlex.quote(f"{backup}/engine-launch.{role}.json")
+        script = (
+            f"cd {shlex.quote(self.remote_dir)} && umask 077 && "
+            f"if ! test -f {shlex.quote(backup)}/saved; then "
+            f"mkdir -p {shlex.quote(backup)} && "
+            f"cp -f {shlex.quote(role_env_rel)} {shlex.quote(f'{backup}/.env.{role}')} && "
+            f"cp -f {shlex.quote(launch_cfg_rel)} {saved_launch} && "
+            f": > {shlex.quote(backup)}/saved; fi"
+        )
+        self.ssh.run(host, "roll", f"back up {role} files", script)
+
+    def _restore_role_files(self, role: str, host: Host) -> None:
+        backup = f"{self.remote_roll}/backup/{role}"
+        role_env_rel = env_file(role)
+        launch_cfg_rel = f"config/engine-launch.{role}.json"
+        saved_launch = shlex.quote(f"{backup}/engine-launch.{role}.json")
+        script = (
+            f"cd {shlex.quote(self.remote_dir)} && "
+            f"cp -f {shlex.quote(f'{backup}/.env.{role}')} {shlex.quote(role_env_rel)} && "
+            f"cp -f {saved_launch} {shlex.quote(launch_cfg_rel)}"
+        )
+        self.ssh.run(host, "roll", f"restore {role} files", script)
+
+    def _start_sidecar(
+        self, role: str, host: Host, launch_rel: str, env_values: Mapping[str, str]
+    ) -> None:
+        node = node_number(role)
+        name = f"sidecar-{node}"
+        url = env_values.get(f"NARWHAL_NODE_{node}_ATTESTATION_URL", "")
+        if not url:
+            raise RollGateError(f"{role}: missing attestation URL in role environment")
+        units = self.deployment.supervised.supervisor(self.ssh, host, "roll", self.run_id)
+        home = self.deployment.supervised.home(self.ssh, host, "roll")
+        root = f"{home}/{self.remote_dir}"
+        work = f"{root}/{self.remote_roll}/sidecars/{role}"
+        credential_root = f"{root}/{remote.CREDENTIAL_ROOT}"
+        hidden = remote.hidden_directories(root, self.run_id)
+        self.ssh.run(
+            host,
+            "roll",
+            "create sidecar directory",
+            f"(umask 077 && mkdir -p {shlex.join([work, *hidden])})",
+        )
+        container = self.deployment.live_container(host)
+        environment_file = f"{work}/{name}.env"
+        credential_directory = f"{credential_root}/{name}"
+        secret_names = set()
+        if (self.loaded_fleet.get("engine") or {}).get("engine_api_key_env"):
+            secret_names.add(str(self.loaded_fleet["engine"]["engine_api_key_env"]))
+        secret_names.add(ROUTER_TOKEN_ENV)
+        credentials = {k: v for k, v in env_values.items() if k in secret_names}
+        argv = (
+            "python",
+            "-m",
+            "narwhal.deployment.attestation_contract.cli",
+            "serve",
+            "--run",
+            f"{root}/{launch_rel}",
+            "--key-file",
+            f"{root}/{ATTESTATION_KEY_PATH}",
+        )
+        command = remote.supervised_argv(
+            container,
+            units.name(name),
+            self.run_id,
+            argv,
+            home,
+            environment_file,
+            supervision.STOP_GRACE_SECONDS,
+            hidden,
+            credential_directory,
+            [k for k, v in credentials.items() if v],
+            (f"{root}/{launch_rel}",),
+        )
+        spec = supervision.ProcessSpec(
+            name,
+            command,
+            Path(root),
+            Path(f"{work}/{name}.log"),
+            {k: v for k, v in env_values.items() if k not in secret_names},
+            supervision.STOP_GRACE_SECONDS,
+            credentials,
+        )
+        units.start(
+            spec,
+            environment_file=environment_file,
+            credential_directory=credential_directory,
+        )
+        shell = self.deployment.live_image_ssh()
+        self.deployment.supervised.wait(
+            shell, host, "roll", url, stage_run.HEALTH_SECONDS, self.remote_dir
+        )
+
+    def _boot_role(
+        self,
+        role: str,
+        host: Host,
+        tag: str,
+        env_values: Mapping[str, str],
+        *,
+        candidate: CandidatePackage | None = None,
+    ) -> AttestationDocument:
+        launch_rel = (
+            f"{images.launches(self.run_id, role)}/attempt-roll-{self.attempt_id}-{tag}/launch"
+        )
+        work_rel = f"{self.remote_roll}/engines/{role}-{tag}"
+        local_dir = self.roll_dir / "engines" / f"{role}-{tag}"
+        ready_s = max(1, int(stage_limit(self.stage_env, "engine-start")) - START_MARGIN_SECONDS)
+        quoted_launch = shlex.quote(launch_rel)
+        quoted_work = shlex.quote(work_rel)
+
+        self._run_host_step(
+            host,
+            role,
+            f"prepare and check {role}",
+            f"narwhal-engine prepare --out {quoted_launch} && "
+            f"narwhal-engine check --run {quoted_launch}",
+            local_dir / "prepare",
+            returns={"launch.json": f"{launch_rel}/launch.json"},
+        )
+        cleanup = (
+            f"if test -e {quoted_launch}/container.id; then "
+            f"cid=$(cat {quoted_launch}/container.id); "
+            f"mkdir -p {quoted_work}; "
+            f"narwhal-engine logs --run {quoted_launch} > {quoted_work}/engine.log 2>&1 || true; "
+            f'docker rm --force "$cid" > /dev/null 2>&1 || true; fi'
+        )
+        self._run_host_step(
+            host,
+            role,
+            f"start and probe {role}",
+            f"narwhal-engine start --run {quoted_launch} --ready-seconds {ready_s} "
+            "--replace-unrecorded && "
+            f"narwhal-engine probe --run {quoted_launch} --out {quoted_work}/probe",
+            local_dir / "start",
+            returns={"container-start.json": f"{launch_rel}/container-start.json"},
+            on_failure=cleanup,
+        )
+        if self._captures_cache:
+            self._run_host_step(
+                host,
+                role,
+                f"capture {role} cache layout",
+                f"narwhal-engine capture-cache --run {quoted_launch}",
+                local_dir / "cache",
+                returns={"cache-layout.json": f"{launch_rel}/cache-layout.json"},
+            )
+            if candidate is not None and candidate.roles_dir is not None:
+                self._check_cache_geometry(
+                    role,
+                    host,
+                    local_dir / "cache" / "cache-layout.json",
+                    candidate,
+                )
+        cli = "python -m narwhal.deployment.attestation_contract.cli"
+        published = f'"$(python -c {shlex.quote(_PUBLISHED_ATTEMPT)} {quoted_launch})"'
+        self._run_host_step(
+            host,
+            role,
+            f"capture {role} attestation",
+            f"{cli} capture --run {quoted_launch} && mkdir -p {quoted_work} && "
+            f"cp -R {published} {quoted_work}/attestation",
+            local_dir / "attest",
+            returns={
+                PUBLISHED: f"{launch_rel}/{PUBLISHED}",
+                "attestation/": f"{work_rel}/attestation",
+            },
+        )
+        doc = AttestationDocument.load(
+            local_dir / "attest" / "attestation" / "engine-attestation.json"
+        )
+        self._start_sidecar(role, host, launch_rel, env_values)
+        self._run_host_step(
+            host,
+            role,
+            f"verify {role} sidecar",
+            f"{cli} verify --run {quoted_launch}",
+            local_dir / "verify",
+        )
+        return doc
+
+    def _check_cache_geometry(
+        self,
+        role: str,
+        host: Host,
+        layout_path: Path,
+        candidate: CandidatePackage,
+    ) -> None:
+        if key("cache-groups", "") not in self.record["stages"]:
+            return
+        groups_entry = self.record["stages"][key("cache-groups", "")]
+        if groups_entry["status"] != PASSED:
+            return
+        recorded_groups = stage_run.read_json(
+            self.deployment.directory / groups_entry["directory"] / cache_groups.EVIDENCE
+        )
+        prev_geom = ((recorded_groups.get("engines") or {}).get(role) or {}).get("geometry")
+        if not isinstance(prev_geom, dict) or prev_geom.get("kind") != cache_groups.CACHE_LAYOUT:
+            return
+        assert candidate.roles_dir is not None
+        launch_file = candidate.roles_dir / host.id / f"engine-launch.{role}.json"
+        launch_doc = candidate.launches[role]
+        obs = candidate.observations[role]
+        inputs = {
+            "image_id": obs["image_id"],
+            "model_config_sha256": obs["model_sha256"],
+            "accelerator": launch_doc["accelerator"],
+            "tensor_parallel_size": launch_doc["tensor_parallel_size"],
+            "gpu_visibility_env": launch_doc["gpu_visibility_env"],
+            "runtime": launch_doc["runtime"],
+            "transport": launch_doc["transfer"]["transport"],
+        }
+        new_geom = cache_groups.layout_geometry(
+            role,
+            stage_run.read_json(layout_path),
+            inputs,
+            file_digest(launch_file),
+        )
+        if new_geom != prev_geom:
+            raise RollGateError(
+                f"{role}: captured KV cache layout geometry differs from the running fleet"
+            )
+
+    def relaunch_engine(
+        self,
+        iid: str,
+        *,
+        candidate: CandidatePackage,
+        current_contract: EngineContract,
+        expected_next: EngineContract | None,
+    ) -> EngineContract:
+        """Stop an engine outside membership, start the candidate image, and check its contract."""
+        assert candidate.roles_dir is not None
+        role = self._role_of(iid)
+        host = self.deployment.owner(role)
+        self._stop_role_processes(role, host)
+        self._backup_role_files(role, host)
+        for name in (f".env.{role}", f"engine-launch.{role}.json"):
+            remote.replace(
+                self.ssh,
+                host,
+                "roll",
+                candidate.roles_dir / host.id / name,
+                f"{self.remote_dir}/{images.target(name)}",
+            )
+        env_values = read_environment(candidate.roles_dir / host.id / f".env.{role}")
+        try:
+            doc = self._boot_role(role, host, "next", env_values, candidate=candidate)
+        except (remote.StepFailed, RemoteError, supervision.SupervisionError, ValueError) as error:
+            raise RollGateError(str(error)) from None
+        attested = attested_contract_fields(self.backend_name or "")
+        if problem := build_problem(current_contract, doc.contract, attested):
+            raise RollGateError(f"{iid}: {problem}")
+        if expected_next is not None and doc.contract != expected_next:
+            raise RollGateError(
+                f"{iid} attests build {doc.contract.fingerprint()}, "
+                f"expected {expected_next.fingerprint()}"
+            )
+        return doc.contract
+
+    def rollback_engine(self, iid: str) -> None:
+        """Stop a candidate engine, restore its previous role files and start it on `current`."""
+        role = self._role_of(iid)
+        host = self.deployment.owner(role)
+        self._stop_role_processes(role, host)
+        self._restore_role_files(role, host)
+        _, _, roles_dir = self.deployment.recorded_package()
+        env_values = self.deployment.role_env(roles_dir, role)
+        self._boot_role(role, host, f"rb-{uuid.uuid4().hex[:6]}", env_values)
+
+    def stop_engine(self, iid: str) -> None:
+        """Stop a failed engine and its sidecar without restarting it."""
+        role = self._role_of(iid)
+        host = self.deployment.owner(role)
+        self._stop_role_processes(role, host)
+
+    def _ensure_base_profiles(self) -> None:
+        if self._base_initialized:
+            return
+        primary = self._primary_host()
+        base_dir = f"{self.remote_limits}/roll-{self.attempt_id}"
+        base_profiles = f"{self.remote_limits}/.base-profiles-roll-{self.attempt_id}.json"
+        base_samples = f"{self.remote_limits}/.base-profiles-roll-{self.attempt_id}.samples.json"
+        script = (
+            f"cd {shlex.quote(self.remote_dir)} && umask 077 && "
+            f"mkdir -p {shlex.quote(base_dir)} && "
+            f"cp -f {shlex.quote(f'{self.remote_limits}/profiles.json')} "
+            f"{shlex.quote(base_profiles)} && "
+            f"cp -f {shlex.quote(f'{self.remote_limits}/profiles.samples.json')} "
+            f"{shlex.quote(base_samples)}"
+        )
+        self.ssh.run(primary, "roll", "save pre-roll profiles", script)
+        self._base_initialized = True
+
+    def _subset_fleet_doc(
+        self,
+        specs: Sequence[EngineSpec],
+        contract: EngineContract,
+        *,
+        profiles_path: str | None = None,
+    ) -> dict[str, Any]:
+        doc = json.loads(json.dumps(self.loaded_fleet))
+        doc["engine_contract"] = contract.fields()
+        doc["engines"] = [
+            {
+                "iid": spec.iid,
+                "url": spec.url,
+                "attestation_url": spec.attestation_url,
+                "role": spec.role.value,
+                **({"pin": True} if spec.pin else {}),
+            }
+            for spec in specs
+        ]
+        if len(specs) < len(self.loaded_fleet.get("engines") or ()):
+            controller = doc.get("controller")
+            if isinstance(controller, dict):
+                controller["min_prefill"] = 1
+                controller["min_decode"] = 1
+                controller.pop("opening_prefill", None)
+        if profiles_path is not None:
+            doc.setdefault("profiles", {})["path"] = profiles_path
+        return doc
+
+    def profile_and_merge(
+        self,
+        iids: Sequence[str],
+        *,
+        next_contract: EngineContract,
+        copy_from: str | None,
+        router_url: str,
+    ) -> None:
+        """Profile `iids` on the primary router host and merge into `profiles.json`."""
+        self._ensure_base_profiles()
+        primary = self._primary_host()
+        router_role = self.deployment.router_role(primary.id)
+        values = settings(self.deployment.env)
+        tag = "-".join(iids)
+        base_dir = f"{self.remote_limits}/roll-{self.attempt_id}"
+        measured_rel = f"{base_dir}/measured-{tag}.json"
+        local_step = self.roll_dir / "profile" / tag
+        local_step.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        all_specs = [self.specs_by_id[iid] for iid in self.specs_by_id]
+        full_fleet_doc = self._subset_fleet_doc(
+            all_specs,
+            next_contract,
+            profiles_path=f"{self.remote_limits}/profiles.json",
+        )
+        full_fleet_local = local_step / "full-fleet.json"
+        write_private(full_fleet_local, (json.dumps(full_fleet_doc, indent=2) + "\n").encode())
+        remote_full_fleet = f"{base_dir}/full-fleet-{tag}.json"
+        remote.replace(
+            self.ssh,
+            primary,
+            "roll",
+            full_fleet_local,
+            f"{self.remote_dir}/{remote_full_fleet}",
+        )
+
+        if copy_from is not None and self._concurrent and len(iids) == 1:
+            target_iid = iids[0]
+            cur_profiles = self.limits_dir / "profiles.json"
+            cur_samples = self.limits_dir / "profiles.samples.json"
+            filtered_profiles = stage_run.read_json(cur_profiles)
+            filtered_profiles["profiles"] = [
+                row
+                for row in filtered_profiles.get("profiles") or []
+                if row.get("iid") != target_iid
+            ]
+            copy_src_local = local_step / "copy-source.json"
+            copy_samples_local = local_step / "copy-source.samples.json"
+            write_private(copy_src_local, (json.dumps(filtered_profiles, indent=2) + "\n").encode())
+            copy_samples_doc = {
+                "method_version": profile_store.METHOD_VERSION,
+                "sources": [
+                    {
+                        "profiles": "../profiles.json",
+                        "profiles_sha256": file_digest(cur_profiles),
+                        "samples": "../profiles.samples.json",
+                        "samples_sha256": file_digest(cur_samples),
+                    }
+                ],
+            }
+            write_private(
+                copy_samples_local, (json.dumps(copy_samples_doc, indent=2) + "\n").encode()
+            )
+            remote_copy_src = f"{base_dir}/copy-source-{tag}.json"
+            remote_copy_samples = f"{base_dir}/copy-source-{tag}.samples.json"
+            copy_fleet_doc = self._subset_fleet_doc(
+                all_specs,
+                next_contract,
+                profiles_path=remote_copy_src,
+            )
+            copy_fleet_local = local_step / "copy-fleet.json"
+            write_private(copy_fleet_local, (json.dumps(copy_fleet_doc, indent=2) + "\n").encode())
+            remote_copy_fleet = f"{base_dir}/copy-fleet-{tag}.json"
+            for local_path, remote_rel in (
+                (copy_src_local, remote_copy_src),
+                (copy_samples_local, remote_copy_samples),
+                (copy_fleet_local, remote_copy_fleet),
+            ):
+                remote.replace(
+                    self.ssh,
+                    primary,
+                    "roll",
+                    local_path,
+                    f"{self.remote_dir}/{remote_rel}",
+                )
+            profile_cmd = shlex.join(
+                [
+                    "narwhal-profile",
+                    "--fleet",
+                    remote_copy_fleet,
+                    "--copy-from",
+                    copy_from,
+                    "--only",
+                    target_iid,
+                    "--out",
+                    measured_rel,
+                ]
+            )
+        else:
+            step_specs = [self.specs_by_id[iid] for iid in iids]
+            step_fleet_doc = self._subset_fleet_doc(
+                step_specs,
+                next_contract,
+                profiles_path=measured_rel,
+            )
+            step_fleet_local = local_step / "step-fleet.json"
+            write_private(step_fleet_local, (json.dumps(step_fleet_doc, indent=2) + "\n").encode())
+            remote_step_fleet = f"{base_dir}/step-fleet-{tag}.json"
+            remote.replace(
+                self.ssh,
+                primary,
+                "roll",
+                step_fleet_local,
+                f"{self.remote_dir}/{remote_step_fleet}",
+            )
+            # Filter profiling-limits.json to the engines in step_fleet.json.
+            _, _, roles_dir = self.deployment.recorded_package()
+            all_limits = stage_run.read_json(roles_dir / primary.id / "profiling-limits.json")
+            step_limits = {
+                **all_limits,
+                "engines": {
+                    iid: all_limits["engines"][iid]
+                    for iid in iids
+                    if iid in (all_limits.get("engines") or {})
+                },
+            }
+            step_limits_local = local_step / "step-limits.json"
+            write_private(step_limits_local, (json.dumps(step_limits, indent=2) + "\n").encode())
+            remote_step_limits = f"{base_dir}/step-limits-{tag}.json"
+            remote.replace(
+                self.ssh,
+                primary,
+                "roll",
+                step_limits_local,
+                f"{self.remote_dir}/{remote_step_limits}",
+            )
+            args = [
+                arg
+                for arg in target_stages.profile_args(
+                    values, remote_step_fleet, remote_step_limits, self.backend_name
+                )
+                if arg != "--no-router"
+            ]
+            args += ["--router-url", router_url]
+            for iid in iids:
+                args += ["--only", iid]
+            profile_cmd = shlex.join(args)
+
+        self._measured_files.append(measured_rel)
+        step_num = len(self._measured_files)
+        merged_tmp = f"{self.remote_limits}/.profiles-roll-{self.attempt_id}-{step_num}.json"
+        merged_samples_tmp = merged_tmp.removesuffix(".json") + ".samples.json"
+        merge_args = [
+            "narwhal-profile",
+            "--fleet",
+            remote_full_fleet,
+            "--merge",
+            f"{self.remote_limits}/.base-profiles-roll-{self.attempt_id}.json",
+        ]
+        for item in self._measured_files:
+            merge_args += ["--merge", item]
+        merge_args += ["--out", merged_tmp]
+        live_profiles = shlex.quote(f"{self.remote_limits}/profiles.json")
+        live_samples = shlex.quote(f"{self.remote_limits}/profiles.samples.json")
+        combined = (
+            f"{profile_cmd} && {shlex.join(merge_args)} && "
+            f"mv -f {shlex.quote(merged_tmp)} {live_profiles} && "
+            f"mv -f {shlex.quote(merged_samples_tmp)} {live_samples}"
+        )
+        try:
+            self._run_host_step(
+                primary,
+                router_role,
+                f"profile {', '.join(iids)}",
+                combined,
+                local_step / "out",
+                returns={
+                    "profiles.json": f"{self.remote_limits}/profiles.json",
+                    "profiles.samples.json": f"{self.remote_limits}/profiles.samples.json",
+                },
+            )
+        except (remote.StepFailed, RemoteError, ValueError) as error:
+            self._measured_files.pop()
+            raise RollGateError(str(error)) from None
+        for name in ("profiles.json", "profiles.samples.json"):
+            returned = local_step / "out" / name
+            replace_private(self.limits_dir / name, returned.read_bytes())
+            for host in self._router_hosts():
+                if host.id != primary.id:
+                    remote.replace(
+                        self.ssh,
+                        host,
+                        "roll",
+                        self.limits_dir / name,
+                        f"{self.remote_dir}/{self.remote_limits}/{name}",
+                    )
+
+    def _run_calibration(
+        self,
+        specs: Sequence[EngineSpec],
+        *,
+        next_contract: EngineContract,
+        router_url: str,
+        step_name: str,
+        base_cal: Path | None = None,
+        pairs_with: str | None = None,
+        final: bool = True,
+    ) -> tuple[Path, float | None]:
+        primary = self._primary_host()
+        router_role = self.deployment.router_role(primary.id)
+        values = settings(self.deployment.env)
+        local_step = self.roll_dir / "calibrate" / step_name
+        local_step.mkdir(mode=0o700, parents=True, exist_ok=True)
+        base_dir = f"{self.remote_limits}/roll-{self.attempt_id}"
+
+        cal_fleet_doc = self._subset_fleet_doc(specs, next_contract)
+        cal_fleet_local = local_step / "fleet.json"
+        write_private(cal_fleet_local, (json.dumps(cal_fleet_doc, indent=2) + "\n").encode())
+        remote_fleet = f"{base_dir}/cal-fleet-{step_name}.json"
+        remote.replace(
+            self.ssh,
+            primary,
+            "roll",
+            cal_fleet_local,
+            f"{self.remote_dir}/{remote_fleet}",
+        )
+
+        remote_base: str | None = None
+        if base_cal is not None:
+            remote_base = f"{base_dir}/cal-base-{step_name}.json"
+            remote.replace(
+                self.ssh,
+                primary,
+                "roll",
+                base_cal,
+                f"{self.remote_dir}/{remote_base}",
+            )
+        remote_out = f"{base_dir}/cal-out-{step_name}.json"
+        args = target_stages.calibrate_args(values, remote_fleet, remote_out, remote_base)
+        args += ["--router-url", router_url]
+        if pairs_with is not None:
+            args += ["--pairs-with", pairs_with]
+        try:
+            self._run_host_step(
+                primary,
+                router_role,
+                f"calibrate {step_name}",
+                shlex.join(args),
+                local_step / "out",
+                returns={"calibration.json": remote_out},
+            )
+        except (remote.StepFailed, RemoteError, ValueError) as error:
+            if not final and (local_step / "out" / "calibration.json").is_file():
+                pass
+            else:
+                raise RollGateError(str(error)) from None
+
+        local_cal = local_step / "out" / "calibration.json"
+        if not local_cal.is_file():
+            raise RollGateError(f"calibration {step_name} wrote no calibration artifact")
+        doc = stage_run.read_json(local_cal)
+        if not final:
+            return local_cal, None
+        if doc.get("status") != "complete":
+            raise RollGateError(f"next build calibration {step_name} is incomplete")
+        candidate_s = float(doc["candidate_deadline_s"])
+        limit_s = self.first_token_timeout_s
+        if candidate_s >= limit_s:
+            raise RollGateError(
+                f"next build calibration candidate {candidate_s:g}s is not below "
+                f"engine.first_token_timeout_s {limit_s:g}s"
+            )
+        cal_target = self.limits_dir / "first-token-calibration.json"
+        write_build_evidence(cal_target, doc)
+        for host in self._router_hosts():
+            remote.replace(
+                self.ssh,
+                host,
+                "roll",
+                cal_target,
+                f"{self.remote_dir}/{self.remote_limits}/first-token-calibration.json",
+            )
+        return local_cal, candidate_s
+
+    def calibrate_pair(
+        self,
+        pair_iids: tuple[str, str],
+        *,
+        next_contract: EngineContract,
+        router_url: str,
+    ) -> tuple[Path, float]:
+        """Calibrate the first `(prefill, decode)` pair of the next build."""
+        specs = [
+            dataclasses.replace(self.specs_by_id[pair_iids[0]], role=Role.PREFILL),
+            dataclasses.replace(self.specs_by_id[pair_iids[1]], role=Role.DECODE),
+        ]
+        out, candidate_s = self._run_calibration(
+            specs,
+            next_contract=next_contract,
+            router_url=router_url,
+            step_name=f"pair-{pair_iids[0]}-{pair_iids[1]}",
+            final=True,
+        )
+        assert candidate_s is not None
+        return out, candidate_s
+
+    def calibrate_peer_step(
+        self,
+        upgraded_specs: Sequence[EngineSpec],
+        *,
+        base_cal: Path,
+        pairs_with: str | None,
+        final: bool,
+        next_contract: EngineContract,
+        router_url: str,
+    ) -> tuple[Path, float | None]:
+        """Run one incremental `--pairs-with` calibration step for a joining engine."""
+        tag = f"{upgraded_specs[-1].iid}-{pairs_with or 'final'}-{uuid.uuid4().hex[:4]}"
+        return self._run_calibration(
+            upgraded_specs,
+            next_contract=next_contract,
+            router_url=router_url,
+            step_name=tag,
+            base_cal=base_cal,
+            pairs_with=pairs_with,
+            final=final,
+        )
+
+    def prepare_peer_readmit(self, iid: str, *, target_role: str) -> None:
+        """Switch an engine-held peer to the opposite role so router readmission refreshes it."""
+        if not self.engine_held:
+            return
+        primary = self._primary_host()
+        router_role = self.deployment.router_role(primary.id)
+        opposite = "decode" if target_role == "prefill" else "prefill"
+        spec = self.specs_by_id[iid]
+        code = (
+            "import asyncio, json, os, sys, httpx\n"
+            "from narwhal.backends import DEFAULT_BACKEND, load as load_backend\n"
+            "from narwhal.engines.attestation import attested_launches\n"
+            "from narwhal.config import EngineSpec\n"
+            "from narwhal.types import Role\n"
+            "backend_name, connector, iid, url, attest_url, role_name, key_env = sys.argv[1:8]\n"
+            "backend = load_backend(backend_name or DEFAULT_BACKEND)\n"
+            "switcher = backend.role_switcher(connector or backend.default_connector)\n"
+            "token = os.environ.get(key_env, '') if key_env else ''\n"
+            "headers = {'Authorization': f'Bearer {token}'} if token else {}\n"
+            "async def main():\n"
+            "    spec = EngineSpec(iid=iid, url=url, attestation_url=attest_url)\n"
+            "    launches = await attested_launches([spec], timeout_s=30.0)\n"
+            "    async with httpx.AsyncClient(timeout=60.0, headers=headers) as client:\n"
+            "        await switcher.switch(client, url, Role(role_name), launches.get(iid))\n"
+            "asyncio.run(main())\n"
+        )
+        engine_section = self.loaded_fleet.get("engine") or {}
+        key_env = str(engine_section.get("engine_api_key_env") or "")
+        connector = str(engine_section.get("connector") or "")
+        cmd = shlex.join(
+            [
+                "python",
+                "-c",
+                code,
+                str(self.backend_name or ""),
+                connector,
+                iid,
+                spec.url,
+                spec.attestation_url,
+                opposite,
+                key_env,
+            ]
+        )
+        self._run_host_step(
+            primary,
+            router_role,
+            f"prepare {iid} role before readmit",
+            cmd,
+            self.roll_dir / "peer-role" / f"{iid}-{uuid.uuid4().hex[:4]}",
+        )
+
+
+def _spec_payload(spec: EngineSpec, role: str) -> dict[str, Any]:
+    return {
+        "iid": spec.iid,
+        "url": spec.url,
+        "attestation_url": spec.attestation_url,
+        "role": role,
+        **({"pin": True} if spec.pin else {}),
+    }
+
+
+async def _wait_peer_readmitted(
+    client: RouterClient,
+    iid: str,
+    *,
+    timeout_s: float,
+) -> None:
+    deadline = time.monotonic() + timeout_s
+    last_error = ""
+    while True:
+        remaining = max(1.0, deadline - time.monotonic())
+        doc = await actions.readmit(client, [iid], timeout_s=remaining)
+        if doc["outcome"] == actions.OK:
+            life = await actions.lifecycle(
+                client, time.monotonic() + min(remaining, actions.READ_SECONDS)
+            )
+            rec = (life.get("engines") or {}).get(iid) or {}
+            if rec.get("state") == "active" and rec.get("accepts_new"):
+                return
+            last_error = f"{iid} state is {rec.get('state')}"
+        else:
+            last_error = str(doc.get("error") or "readmission refused")
+            if "refresh its transfer state" not in last_error or time.monotonic() >= deadline:
+                raise RollGateError(f"failed to readmit calibrated peer {iid}: {last_error}")
+        if time.monotonic() >= deadline:
+            raise RollGateError(f"peer {iid} did not return to placement: {last_error}")
+        await asyncio.sleep(min(READMIT_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
+async def _drain_peer(
+    client: RouterClient,
+    iid: str,
+    *,
+    deadline_s: float,
+    timeout_s: float,
+) -> None:
+    doc = await actions.drain(
+        client,
+        [iid],
+        deadline_s=deadline_s,
+        wait=True,
+        timeout_s=timeout_s,
+    )
+    if doc["outcome"] != actions.OK:
+        raise RollGateError(f"failed to drain peer {iid} for calibration: {doc.get('error')}")
+
+
+async def _rejoin_current(
+    client: RouterClient,
+    specs: Sequence[tuple[EngineSpec, str]],
+    *,
+    timeout_s: float,
+) -> list[str]:
+    failures: list[str] = []
+    for spec, role in specs:
+        doc = await actions.join_engine(
+            client,
+            _spec_payload(spec, role),
+            timeout_s=timeout_s,
+        )
+        if doc["outcome"] != actions.OK:
+            failures.append(f"{spec.iid}: {doc.get('error')}")
+    return failures
+
+
+async def _execute_rollout(
+    client: RouterClient,
+    driver: Any,
+    *,
+    new_image: str,
+    orig_image: str,
+    configured_order: Sequence[str],
+    specs_by_id: Mapping[str, EngineSpec],
+    deadline_s: float,
+    timeout_s: float,
+    stop_after: int | None,
+    announce: Any,
+) -> dict[str, Any]:
+    read_deadline = time.monotonic() + min(timeout_s, actions.READ_SECONDS)
+    status_doc = await actions.status(
+        client,
+        [_spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order],
+        timeout_s=timeout_s,
+    )
+    if status_doc["outcome"] == actions.FAILED or not status_doc.get("router"):
+        raise RollTransportError(str(status_doc.get("error") or "no router controls the fleet"))
+    router_url = str(status_doc["router"])
+    membership = status_doc.get("membership") or {}
+    if membership.get("wave", {}).get("active"):
+        raise RollGateError("a whole-wave restart is active on the router")
+    rows = membership.get("engines") or []
+    member_ids = [str(row["engine"]) for row in rows]
+    if set(member_ids) != set(configured_order):
+        raise RollGateError(
+            f"router membership ({', '.join(member_ids)}) differs from the fleet file; "
+            "run narwhal fleet reset first"
+        )
+    non_active = [
+        f"{row['engine']} ({row['state']})"
+        for row in rows
+        if row.get("state") != "active" or not row.get("accepts_new")
+    ]
+    if non_active:
+        raise RollGateError(
+            f"every engine must be active in placement before rolling: {', '.join(non_active)}"
+        )
+    live_roles = {str(row["engine"]): str(row["role"]) for row in rows}
+
+    builds_doc = await actions.engine_builds(client, read_deadline)
+    current_entry = builds_doc.get("current")
+    if not isinstance(current_entry, dict) or not isinstance(current_entry.get("contract"), dict):
+        raise RollGateError("the router has no complete current engine_contract")
+    current_contract = EngineContract(**current_entry["contract"])
+    next_entry = builds_doc.get("next")
+
+    candidate = driver.prepare_candidate(new_image)
+    if next_entry is None and current_contract.image_digest == candidate.image_id:
+        raise RollGateError(f"every engine already runs {new_image} ({candidate.image_id})")
+    if next_entry is not None:
+        accepted_contract = EngineContract(**next_entry["contract"])
+        if accepted_contract.image_digest != candidate.image_id:
+            raise RollGateError(
+                "the router already holds another accepted next build; finish or withdraw it "
+                "before rolling to a third image"
+            )
+        plan = _plan_resumed_order(
+            configured_order, specs_by_id, live_roles, builds_doc.get("engines") or {}
+        )
+    else:
+        accepted_contract = None
+        plan = _plan_fresh_order(configured_order, specs_by_id, live_roles)
+
+    steps: list[dict[str, Any]] = []
+    rolled_back: list[str] = []
+    upgraded_iids: list[str] = [
+        iid for iid in plan.order if (builds_doc.get("engines") or {}).get(iid) == NEXT
+    ]
+    upgraded_roles: dict[str, str] = {iid: live_roles[iid] for iid in upgraded_iids}
+    next_contract: EngineContract | None = accepted_contract
+    latest_next_cal: Path | None = None
+
+    # Seed latest_next_cal when resuming after --stop-after.
+    if next_contract is not None and hasattr(driver, "limits_dir"):
+        cal_file = driver.limits_dir / "first-token-calibration.json"
+        if cal_file.is_file():
+            existing_cal = stage_run.read_json(cal_file)
+            part = (existing_cal.get("builds") or {}).get(next_contract.fingerprint())
+            if isinstance(part, dict):
+                seed = driver.roll_dir / " resumed-base-cal.json".strip()
+                seed.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                write_private(seed, (json.dumps(part, indent=2) + "\n").encode())
+                latest_next_cal = seed
+
+    # Phase 1: First (prefill, decode) pair when starting a fresh two-build rollout.
+    if plan.first_prefill is not None and plan.first_decode is not None:
+        first_p, first_d = plan.first_prefill, plan.first_decode
+        pre_pair_snapshot = driver.snapshot_router_files()
+        left_for_pair: list[tuple[str, str]] = []
+        accepted_on_router = False
+        try:
+            for idx, iid in enumerate((first_p, first_d)):
+                prev_role = live_roles[iid]
+                announce(f"roll: draining and removing {iid} ({prev_role}) for the next build pair")
+                leave_doc = await actions.leave_engine(
+                    client, iid, deadline_s=deadline_s, timeout_s=timeout_s
+                )
+                if leave_doc["outcome"] == actions.FAILED:
+                    raise RollTransportError(str(leave_doc.get("error")))
+                if leave_doc["outcome"] != actions.OK:
+                    raise RollGateError(f"{iid}: {leave_doc.get('error')}")
+                left_for_pair.append((iid, prev_role))
+                contract = driver.relaunch_engine(
+                    iid,
+                    candidate=candidate,
+                    current_contract=current_contract,
+                    expected_next=next_contract,
+                )
+                if idx == 0:
+                    next_contract = contract
+                steps.append({"engine": iid, "phase": "pair_relaunch", "outcome": "ok"})
+
+            assert next_contract is not None
+            announce(
+                f"roll: profiling {first_p} and {first_d} on build {next_contract.fingerprint()}"
+            )
+            driver.profile_and_merge(
+                (first_p, first_d),
+                next_contract=next_contract,
+                copy_from=None,
+                router_url=router_url,
+            )
+            announce(f"roll: calibrating first pair {first_p} <-> {first_d}")
+            latest_next_cal, candidate_s = driver.calibrate_pair(
+                (first_p, first_d),
+                next_contract=next_contract,
+                router_url=router_url,
+            )
+            accept_doc = await actions.accept_build(
+                client,
+                next_contract.fields(),
+                list(plan.order),
+                timeout_s=timeout_s,
+            )
+            if accept_doc["outcome"] == actions.FAILED:
+                raise RollTransportError(str(accept_doc.get("error")))
+            if accept_doc["outcome"] != actions.OK:
+                raise RollGateError(f"accept next build refused: {accept_doc.get('error')}")
+            accepted_on_router = True
+
+            announce(f"roll: joining {first_p} (prefill) and {first_d} (decode) on next build")
+            pair_doc = await actions.join_pair(
+                client,
+                _spec_payload(specs_by_id[first_p], "prefill"),
+                _spec_payload(specs_by_id[first_d], "decode"),
+                timeout_s=timeout_s,
+            )
+            if pair_doc["outcome"] == actions.FAILED:
+                raise RollTransportError(str(pair_doc.get("error")))
+            if pair_doc["outcome"] != actions.OK:
+                raise RollGateError(f"first pair join refused: {pair_doc.get('error')}")
+
+            upgraded_iids.extend((first_p, first_d))
+            upgraded_roles[first_p] = "prefill"
+            upgraded_roles[first_d] = "decode"
+            steps.append(
+                {
+                    "engines": [first_p, first_d],
+                    "phase": "pair_join",
+                    "candidate_deadline_s": candidate_s,
+                    "outcome": "ok",
+                }
+            )
+        except RollGateError as failure:
+            announce(f"roll: first pair failed ({failure}); rolling back to current build")
+            driver.restore_router_files(pre_pair_snapshot)
+            if hasattr(driver, "limits_dir") and next_contract is not None:
+                cal_file = driver.limits_dir / "first-token-calibration.json"
+                if cal_file.is_file():
+                    remove_build_evidence(cal_file, next_contract.fingerprint())
+            if accepted_on_router:
+                await actions.withdraw_build(client, timeout_s=timeout_s)
+            rejoin_specs: list[tuple[EngineSpec, str]] = []
+            for iid, prev_role in left_for_pair:
+                driver.rollback_engine(iid)
+                rolled_back.append(iid)
+                rejoin_specs.append((specs_by_id[iid], prev_role))
+            rejoin_errors = await _rejoin_current(client, rejoin_specs, timeout_s=timeout_s)
+            reason = str(failure)
+            if rejoin_errors:
+                reason += f" (rollback rejoin errors: {'; '.join(rejoin_errors)})"
+            raise RollGateError(reason) from None
+
+    assert next_contract is not None
+
+    if stop_after is not None and len(upgraded_iids) >= stop_after:
+        return {
+            "previous_image": orig_image,
+            "image": new_image,
+            "image_id": candidate.image_id,
+            "current_build": current_contract.fingerprint(),
+            "next_build": next_contract.fingerprint(),
+            "order": list(plan.order),
+            "replaced": list(upgraded_iids),
+            "rolled_back": rolled_back,
+            "promoted": False,
+            "stopped_after": stop_after,
+            "steps": steps,
+        }
+
+    # If resuming without a seeded calibration file, synthesize the base path if driver tracks one.
+    if latest_next_cal is None:
+        seed = Path("resumed-calibration.json")
+        latest_next_cal = seed
+
+    # Refresh live roles once two builds are accepted and roles hold on the router.
+    refreshed_status = await actions.status(
+        client,
+        [_spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order],
+        timeout_s=timeout_s,
+    )
+    for row in (refreshed_status.get("membership") or {}).get("engines") or []:
+        if row.get("role"):
+            live_roles[str(row["engine"])] = str(row["role"])
+    for iid in upgraded_iids:
+        if iid in live_roles:
+            upgraded_roles[iid] = live_roles[iid]
+
+    # Phase 2: Replace remaining engines one at a time.
+    copy_source = upgraded_iids[0]
+    unupgraded = [iid for iid in plan.later if iid not in set(upgraded_iids)]
+    ordered_later, refreshed_targets = _order_remaining_current(unupgraded, specs_by_id, live_roles)
+    remaining_current = list(ordered_later)
+    phase2_targets = {**plan.target_roles, **refreshed_targets}
+    full_order = [*upgraded_iids, *remaining_current]
+    for index, iid in enumerate(list(remaining_current)):
+        target_role = phase2_targets[iid]
+        prev_role = live_roles.get(iid, specs_by_id[iid].role.value)
+        step_snapshot = driver.snapshot_router_files()
+        left_router = False
+        active_peer_drained: tuple[str, str] | None = None
+        try:
+            announce(f"roll: draining and removing {iid} ({prev_role})")
+            leave_doc = await actions.leave_engine(
+                client, iid, deadline_s=deadline_s, timeout_s=timeout_s
+            )
+            if leave_doc["outcome"] == actions.FAILED:
+                raise RollTransportError(str(leave_doc.get("error")))
+            if leave_doc["outcome"] != actions.OK:
+                raise RollGateError(f"{iid}: {leave_doc.get('error')}")
+            left_router = True
+
+            driver.relaunch_engine(
+                iid,
+                candidate=candidate,
+                current_contract=current_contract,
+                expected_next=next_contract,
+            )
+            driver.profile_and_merge(
+                (iid,),
+                next_contract=next_contract,
+                copy_from=copy_source,
+                router_url=router_url,
+            )
+
+            joining_spec = dataclasses.replace(specs_by_id[iid], role=Role(target_role))
+            proposed_specs = [
+                *[
+                    dataclasses.replace(specs_by_id[peer], role=Role(upgraded_roles[peer]))
+                    for peer in upgraded_iids
+                ],
+                joining_spec,
+            ]
+            cal_cursor = latest_next_cal
+            peers = [
+                peer
+                for peer in upgraded_iids
+                if validation_pairs(
+                    [
+                        dataclasses.replace(specs_by_id[peer], role=Role(upgraded_roles[peer])),
+                        joining_spec,
+                    ],
+                    mesh=True,
+                )
+            ]
+            for peer_idx, peer in enumerate(peers):
+                peer_role = upgraded_roles[peer]
+                is_last_peer = peer_idx == len(peers) - 1
+                await _drain_peer(client, peer, deadline_s=deadline_s, timeout_s=timeout_s)
+                active_peer_drained = (peer, peer_role)
+                cal_cursor, _ = driver.calibrate_peer_step(
+                    proposed_specs,
+                    base_cal=cal_cursor,
+                    pairs_with=None if is_last_peer else peer,
+                    final=is_last_peer,
+                    next_contract=next_contract,
+                    router_url=router_url,
+                )
+                if driver.engine_held:
+                    driver.prepare_peer_readmit(peer, target_role=peer_role)
+                await _wait_peer_readmitted(client, peer, timeout_s=timeout_s)
+                active_peer_drained = None
+
+            latest_next_cal = cal_cursor
+            announce(f"roll: joining {iid} ({target_role}) on next build")
+            join_doc = await actions.join_engine(
+                client,
+                _spec_payload(specs_by_id[iid], target_role),
+                timeout_s=timeout_s,
+            )
+            if join_doc["outcome"] == actions.FAILED:
+                raise RollTransportError(str(join_doc.get("error")))
+            if join_doc["outcome"] != actions.OK:
+                raise RollGateError(f"{iid} join refused: {join_doc.get('error')}")
+
+            upgraded_iids.append(iid)
+            upgraded_roles[iid] = target_role
+            steps.append({"engine": iid, "role": target_role, "phase": "join", "outcome": "ok"})
+        except RollGateError as failure:
+            if active_peer_drained is not None:
+                peer_id, peer_role = active_peer_drained
+                with contextlib.suppress(Exception):
+                    if driver.engine_held:
+                        driver.prepare_peer_readmit(peer_id, target_role=peer_role)
+                    await _wait_peer_readmitted(client, peer_id, timeout_s=timeout_s)
+            driver.restore_router_files(step_snapshot)
+            if left_router:
+                still_on_current = remaining_current[index + 1 :]
+                can_rejoin_current = bool(still_on_current) and (
+                    not specs_by_id[iid].pin
+                    or any(live_roles.get(other) != prev_role for other in still_on_current)
+                )
+                if can_rejoin_current:
+                    driver.rollback_engine(iid)
+                    errors = await _rejoin_current(
+                        client, [(specs_by_id[iid], prev_role)], timeout_s=timeout_s
+                    )
+                    if not errors:
+                        rolled_back.append(iid)
+                    else:
+                        driver.stop_engine(iid)
+                else:
+                    driver.stop_engine(iid)
+            raise failure
+
+        if (
+            stop_after is not None
+            and len(upgraded_iids) >= stop_after
+            and len(upgraded_iids) < len(full_order)
+        ):
+            return {
+                "previous_image": orig_image,
+                "image": new_image,
+                "image_id": candidate.image_id,
+                "current_build": current_contract.fingerprint(),
+                "next_build": next_contract.fingerprint(),
+                "order": full_order,
+                "replaced": list(upgraded_iids),
+                "rolled_back": rolled_back,
+                "promoted": False,
+                "stopped_after": stop_after,
+                "steps": steps,
+            }
+
+    # Phase 3: Promote the next build once every member runs it.
+    announce(f"roll: promoting build {next_contract.fingerprint()}")
+    promote_doc = await actions.promote_build(client, timeout_s=timeout_s)
+    if promote_doc["outcome"] == actions.FAILED:
+        raise RollTransportError(str(promote_doc.get("error")))
+    if promote_doc["outcome"] != actions.OK:
+        raise RollGateError(f"build promotion refused: {promote_doc.get('error')}")
+    steps.append({"phase": "promote", "build": next_contract.fingerprint(), "outcome": "ok"})
+    return {
+        "previous_image": orig_image,
+        "image": new_image,
+        "image_id": candidate.image_id,
+        "current_build": next_contract.fingerprint(),
+        "next_build": None,
+        "order": full_order,
+        "replaced": list(upgraded_iids),
+        "rolled_back": rolled_back,
+        "promoted": True,
+        "stopped_after": stop_after,
+        "steps": steps,
+    }
+
+
+def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
+    """Execute `narwhal deploy roll` on an SSH deployment run directory."""
+    if getattr(args, "target", "ssh") != "ssh":
+        invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
+        return 2
+    stop_after = getattr(args, "stop_after", None)
+    if stop_after is not None and stop_after < MIN_STOP_AFTER:
+        invalid(
+            "roll",
+            [
+                f"--stop-after must be at least {MIN_STOP_AFTER} so the next build has a "
+                "prefill and a decode engine"
+            ],
+        )
+        return 2
+    deadline_s = float(getattr(args, "deadline", None) or DEFAULT_DEADLINE_S)
+    if deadline_s > MAX_DEADLINE_SECONDS:
+        invalid("roll", [f"--deadline must be at most {MAX_DEADLINE_SECONDS:g} seconds"])
+        return 2
+    timeout_s = float(getattr(args, "timeout", None) or DEFAULT_TIMEOUT_S)
+
+    if args.run is None:
+        args.run = default_run(args)
+    directory = args.run.resolve()
+    try:
+        check_directory(directory)
+    except ValueError as error:
+        invalid("roll", [str(error)])
+        return 2
+    if not (directory / run_record.RECORD).is_file():
+        invalid(
+            "roll",
+            [f"{directory} holds no run record; deploy the fleet first with narwhal deploy run"],
+        )
+        return 2
+    try:
+        ssh_inputs.inputs(env)
+    except InputError as error:
+        invalid("roll", [fleet_spec.terms(problem) for problem in error.problems])
+        return 2
+
+    started_at = datetime.now(UTC).isoformat()
+    with run_record.locked(directory):
+        record = run_record.read(directory)
+        if record["target"] != "ssh":
+            invalid("roll", [f"{directory} holds a {record['target']} run, not an SSH run"])
+            return 2
+        if ssh_inputs.paired(env):
+            return _gate_failed(
+                "spec.ssh.standby is set: the router refuses engine-build changes while a "
+                "standby router or lease is configured",
+                {"run": str(directory)},
+            )
+
+        deployment = stage_run.Deployment(directory, env)
+        try:
+            discover_dir = deployment.recorded("discover")
+            limits_dir = deployment.recorded("fleet-limits")
+            deployment.recorded("router-start", deployment.primary())
+            for host in deployment.hosts():
+                deployment.recorded("images", host.id)
+                deployment.recorded("roles", host.id)
+        except stage_run.Unpassed as error:
+            invalid("roll", [f"{error}; run narwhal deploy run first"])
+            return 2
+
+        loaded_fleet = stage_run.read_json(limits_dir / "fleet.json")
+        policy = (loaded_fleet.get("recovery") or {}).get("engine_restart_policy") or (
+            loaded_fleet.get("engine") or {}
+        ).get("restart_policy")
+        wanted_settings = router_settings.read(env)
+        wanted_policy = (wanted_settings.get("recovery") or {}).get("engine_restart_policy") or (
+            wanted_settings.get("engine") or {}
+        ).get("restart_policy")
+        if policy == "whole_wave" or wanted_policy == "whole_wave":
+            return _gate_failed(
+                "engine_restart_policy whole_wave changes engines only as one wave; set "
+                "individual restart policy before rolling",
+                {"run": str(directory)},
+            )
+        if any(
+            entry.get("shared_device") is not None for entry in loaded_fleet.get("engines") or []
+        ):
+            return _gate_failed(
+                "engines in a shared-device group cannot leave or join one at a time",
+                {"run": str(directory)},
+            )
+
+        engine_roles = deployment.engines()
+        try:
+            orig_image = _check_only_image_changed(
+                directory, record, env, discover_dir, engine_roles
+            )
+        except RollGateError as error:
+            return _gate_failed(str(error), {"run": str(directory)})
+
+        stage_env, remote_dir, roles_dir = deployment.recorded_package()
+        router_env = deployment.role_env(roles_dir, "router")
+        expanded_env = {**stage_env, **router_env}
+        specs_list = [
+            EngineSpec(
+                iid=str(entry["iid"]),
+                url=_expand(str(entry["url"]), expanded_env),
+                role=Role(str(entry.get("role", "decode"))),
+                pin=bool(entry.get("pin", False)),
+                attestation_url=_expand(str(entry.get("attestation_url", "")), expanded_env),
+            )
+            for entry in loaded_fleet["engines"]
+        ]
+        configured_order = [spec.iid for spec in specs_list]
+        specs_by_id = {spec.iid: spec for spec in specs_list}
+
+        attempt_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        roll_dir = directory / "roll" / f"attempt-{attempt_id}"
+        roll_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        driver = SSHHostDriver(
+            deployment,
+            record,
+            stage_env,
+            remote_dir,
+            roll_dir,
+            attempt_id,
+            specs_by_id,
+            loaded_fleet,
+        )
+
+        token = read_token({ROUTER_TOKEN_ENV: env.get(ROUTER_TOKEN_ENV, "")})
+        urls = [env["NARWHAL_ROUTER_URL"].rstrip("/")]
+        new_image = env["NARWHAL_ENGINE_IMAGE"]
+        results.add_artifact("action_log", action_record.path(directory))
+
+        try:
+            with open_router_client(
+                {**stage_env, **env},
+                urls,
+                token,
+                timeout_s,
+                roll_dir / "logs" / "router",
+            ) as client:
+                summary = asyncio.run(
+                    _execute_rollout(
+                        client,
+                        driver,
+                        new_image=new_image,
+                        orig_image=orig_image,
+                        configured_order=configured_order,
+                        specs_by_id=specs_by_id,
+                        deadline_s=deadline_s,
+                        timeout_s=timeout_s,
+                        stop_after=stop_after,
+                        announce=deployment.announce,
+                    )
+                )
+        except (RollTransportError, NoController) as error:
+            action_record.append(
+                directory,
+                {
+                    "target": "ssh",
+                    "run": str(directory),
+                    "action": "roll",
+                    "outcome": actions.FAILED,
+                    "image": new_image,
+                    "error": str(error),
+                    "at": started_at,
+                    "finished_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            return _operation_failed(str(error), {"run": str(directory)})
+        except RollGateError as error:
+            action_record.append(
+                directory,
+                {
+                    "target": "ssh",
+                    "run": str(directory),
+                    "action": "roll",
+                    "outcome": actions.REFUSED,
+                    "image": new_image,
+                    "error": str(error),
+                    "at": started_at,
+                    "finished_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            return _gate_failed(str(error), {"run": str(directory)})
+
+        data = {"run": str(directory), **summary}
+        action_record.append(
+            directory,
+            {
+                "target": "ssh",
+                "run": str(directory),
+                "action": "roll",
+                "outcome": actions.OK,
+                "image": new_image,
+                "image_id": summary["image_id"],
+                "replaced": summary["replaced"],
+                "rolled_back": summary["rolled_back"],
+                "promoted": summary["promoted"],
+                "at": started_at,
+                "finished_at": datetime.now(UTC).isoformat(),
+            },
+        )
+        results.set_data(data)
+        if summary["promoted"]:
+            print(
+                f"Rolled {len(summary['replaced'])} engines to {new_image} and promoted build "
+                f"{summary['current_build']}."
+            )
+        else:
+            print(
+                f"Rolled {len(summary['replaced'])} of {len(summary['order'])} engines to "
+                f"{new_image}; next build {summary['next_build']} serves alongside "
+                f"{summary['current_build']}."
+            )
+        return 0

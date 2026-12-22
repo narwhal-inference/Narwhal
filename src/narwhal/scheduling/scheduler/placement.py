@@ -7,6 +7,7 @@ import math
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
+from dataclasses import replace
 from typing import Any
 
 from ...profiling.store import ProfileStore
@@ -694,7 +695,8 @@ class GlobalScheduler:
             and (
                 request.single_leg
                 or self.slot_wait is None
-                or self.slot_wait(request, prices[inst.iid][1]) <= 0
+                or self.slot_wait(replace(request, prefill_instance=inst.iid), prices[inst.iid][1])
+                <= 0
             )
         ]
 
