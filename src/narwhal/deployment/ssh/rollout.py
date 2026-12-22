@@ -27,10 +27,12 @@ from ...config import EngineContract, EngineSpec
 from ...config.model import attested_contract_fields
 from ...engines.attestation import AttestationDocument
 from ...engines.builds import NEXT, build_problem
+from ...engines.validation import validation_pairs
 from ...fleet import actions
 from ...fleet import cli as fleet_cli
 from ...fleet import record as action_record
 from ...fleet.routers import NoController, RouterClient
+from ...profiling import store as profile_store
 from ...profiling.calibration import remove_build_evidence, write_build_evidence
 from ...runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
 from ...types import Role
@@ -273,6 +275,53 @@ def _plan_fresh_order(
     )
 
 
+def _order_remaining_current(
+    candidates: Sequence[str],
+    specs_by_id: Mapping[str, EngineSpec],
+    live_roles: Mapping[str, str],
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Order remaining `current` engines keeping a live `(prefill, decode)` pair at the tail."""
+    cur_prefills = [iid for iid in candidates if live_roles.get(iid) == "prefill"]
+    cur_decodes = [iid for iid in candidates if live_roles.get(iid) == "decode"]
+    keep_tail: list[str] = []
+    if cur_prefills and cur_decodes:
+        keep_tail = [cur_prefills[-1], cur_decodes[-1]]
+    middle = [iid for iid in candidates if iid not in set(keep_tail)]
+    later = (*middle, *keep_tail)
+
+    def can_produce(iid: str) -> bool:
+        spec = specs_by_id[iid]
+        return not spec.pin or spec.role is Role.PREFILL
+
+    def can_consume(iid: str) -> bool:
+        spec = specs_by_id[iid]
+        return not spec.pin or spec.role is Role.DECODE
+
+    target_roles: dict[str, str] = {}
+    if len(keep_tail) == 2:
+        kp, kd = keep_tail
+        target_roles[kp] = "prefill" if can_produce(kp) else "decode"
+        target_roles[kd] = "decode" if can_consume(kd) else "prefill"
+    unpinned_middle = [iid for iid in middle if not specs_by_id[iid].pin]
+    for iid in middle:
+        if specs_by_id[iid].pin:
+            target_roles[iid] = specs_by_id[iid].role.value
+    if len(middle) >= 2 and unpinned_middle:
+        has_extra_prefill = any(
+            target_roles.get(iid) == "prefill" for iid in middle if iid in target_roles
+        )
+        for iid in unpinned_middle:
+            if not has_extra_prefill:
+                target_roles[iid] = "prefill"
+                has_extra_prefill = True
+            else:
+                target_roles[iid] = live_roles.get(iid, "decode")
+    else:
+        for iid in unpinned_middle:
+            target_roles[iid] = live_roles.get(iid, specs_by_id[iid].role.value)
+    return later, target_roles
+
+
 def _plan_resumed_order(
     configured_order: Sequence[str],
     specs_by_id: Mapping[str, EngineSpec],
@@ -286,20 +335,17 @@ def _plan_resumed_order(
             "the accepted next build does not have both a prefill and a decode engine in placement"
         )
     on_current = [iid for iid in configured_order if engine_builds_map.get(iid) != NEXT]
-    cur_prefills = [iid for iid in on_current if live_roles.get(iid) == "prefill"]
-    cur_decodes = [iid for iid in on_current if live_roles.get(iid) == "decode"]
-    keep_tail: list[str] = []
-    if cur_prefills and cur_decodes:
-        keep_tail = [cur_prefills[-1], cur_decodes[-1]]
-    middle = [iid for iid in on_current if iid not in set(keep_tail)]
-    later = (*middle, *keep_tail)
+    later, later_roles = _order_remaining_current(on_current, specs_by_id, live_roles)
     target_roles = {
-        iid: (
-            specs_by_id[iid].role.value
-            if specs_by_id[iid].pin
-            else live_roles.get(iid, specs_by_id[iid].role.value)
-        )
-        for iid in configured_order
+        **{
+            iid: (
+                specs_by_id[iid].role.value
+                if specs_by_id[iid].pin
+                else live_roles.get(iid, specs_by_id[iid].role.value)
+            )
+            for iid in on_next
+        },
+        **later_roles,
     }
     return RollOrder(
         first_prefill=None,
@@ -859,13 +905,15 @@ class SSHHostDriver:
             return
         primary = self._primary_host()
         base_dir = f"{self.remote_limits}/roll-{self.attempt_id}"
+        base_profiles = f"{self.remote_limits}/.base-profiles-roll-{self.attempt_id}.json"
+        base_samples = f"{self.remote_limits}/.base-profiles-roll-{self.attempt_id}.samples.json"
         script = (
             f"cd {shlex.quote(self.remote_dir)} && umask 077 && "
             f"mkdir -p {shlex.quote(base_dir)} && "
             f"cp -f {shlex.quote(f'{self.remote_limits}/profiles.json')} "
-            f"{shlex.quote(f'{base_dir}/base-profiles.json')} && "
+            f"{shlex.quote(base_profiles)} && "
             f"cp -f {shlex.quote(f'{self.remote_limits}/profiles.samples.json')} "
-            f"{shlex.quote(f'{base_dir}/base-profiles.samples.json')}"
+            f"{shlex.quote(base_samples)}"
         )
         self.ssh.run(primary, "roll", "save pre-roll profiles", script)
         self._base_initialized = True
@@ -889,6 +937,12 @@ class SSHHostDriver:
             }
             for spec in specs
         ]
+        if len(specs) < len(self.loaded_fleet.get("engines") or ()):
+            controller = doc.get("controller")
+            if isinstance(controller, dict):
+                controller["min_prefill"] = 1
+                controller["min_decode"] = 1
+                controller.pop("opening_prefill", None)
         if profiles_path is not None:
             doc.setdefault("profiles", {})["path"] = profiles_path
         return doc
@@ -930,15 +984,63 @@ class SSHHostDriver:
         )
 
         if copy_from is not None and self._concurrent and len(iids) == 1:
+            target_iid = iids[0]
+            cur_profiles = self.limits_dir / "profiles.json"
+            cur_samples = self.limits_dir / "profiles.samples.json"
+            filtered_profiles = stage_run.read_json(cur_profiles)
+            filtered_profiles["profiles"] = [
+                row
+                for row in filtered_profiles.get("profiles") or []
+                if row.get("iid") != target_iid
+            ]
+            copy_src_local = local_step / "copy-source.json"
+            copy_samples_local = local_step / "copy-source.samples.json"
+            write_private(copy_src_local, (json.dumps(filtered_profiles, indent=2) + "\n").encode())
+            copy_samples_doc = {
+                "method_version": profile_store.METHOD_VERSION,
+                "sources": [
+                    {
+                        "profiles": "../profiles.json",
+                        "profiles_sha256": file_digest(cur_profiles),
+                        "samples": "../profiles.samples.json",
+                        "samples_sha256": file_digest(cur_samples),
+                    }
+                ],
+            }
+            write_private(
+                copy_samples_local, (json.dumps(copy_samples_doc, indent=2) + "\n").encode()
+            )
+            remote_copy_src = f"{base_dir}/copy-source-{tag}.json"
+            remote_copy_samples = f"{base_dir}/copy-source-{tag}.samples.json"
+            copy_fleet_doc = self._subset_fleet_doc(
+                all_specs,
+                next_contract,
+                profiles_path=remote_copy_src,
+            )
+            copy_fleet_local = local_step / "copy-fleet.json"
+            write_private(copy_fleet_local, (json.dumps(copy_fleet_doc, indent=2) + "\n").encode())
+            remote_copy_fleet = f"{base_dir}/copy-fleet-{tag}.json"
+            for local_path, remote_rel in (
+                (copy_src_local, remote_copy_src),
+                (copy_samples_local, remote_copy_samples),
+                (copy_fleet_local, remote_copy_fleet),
+            ):
+                remote.replace(
+                    self.ssh,
+                    primary,
+                    "roll",
+                    local_path,
+                    f"{self.remote_dir}/{remote_rel}",
+                )
             profile_cmd = shlex.join(
                 [
                     "narwhal-profile",
                     "--fleet",
-                    remote_full_fleet,
+                    remote_copy_fleet,
                     "--copy-from",
                     copy_from,
                     "--only",
-                    iids[0],
+                    target_iid,
                     "--out",
                     measured_rel,
                 ]
@@ -1002,7 +1104,7 @@ class SSHHostDriver:
             "--fleet",
             remote_full_fleet,
             "--merge",
-            f"{base_dir}/base-profiles.json",
+            f"{self.remote_limits}/.base-profiles-roll-{self.attempt_id}.json",
         ]
         for item in self._measured_files:
             merge_args += ["--merge", item]
@@ -1508,11 +1610,28 @@ async def _execute_rollout(
         seed = Path("resumed-calibration.json")
         latest_next_cal = seed
 
+    # Refresh live roles once two builds are accepted and roles hold on the router.
+    refreshed_status = await actions.status(
+        client,
+        [_spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order],
+        timeout_s=timeout_s,
+    )
+    for row in (refreshed_status.get("membership") or {}).get("engines") or []:
+        if row.get("role"):
+            live_roles[str(row["engine"])] = str(row["role"])
+    for iid in upgraded_iids:
+        if iid in live_roles:
+            upgraded_roles[iid] = live_roles[iid]
+
     # Phase 2: Replace remaining engines one at a time.
     copy_source = upgraded_iids[0]
-    remaining_current = [iid for iid in plan.later if iid not in set(upgraded_iids)]
+    unupgraded = [iid for iid in plan.later if iid not in set(upgraded_iids)]
+    ordered_later, refreshed_targets = _order_remaining_current(unupgraded, specs_by_id, live_roles)
+    remaining_current = list(ordered_later)
+    phase2_targets = {**plan.target_roles, **refreshed_targets}
+    full_order = [*upgraded_iids, *remaining_current]
     for index, iid in enumerate(list(remaining_current)):
-        target_role = plan.target_roles[iid]
+        target_role = phase2_targets[iid]
         prev_role = live_roles.get(iid, specs_by_id[iid].role.value)
         step_snapshot = driver.snapshot_router_files()
         left_router = False
@@ -1541,16 +1660,26 @@ async def _execute_rollout(
                 router_url=router_url,
             )
 
-            # Calibrate `iid` against every already-upgraded peer one drained peer at a time.
+            joining_spec = dataclasses.replace(specs_by_id[iid], role=Role(target_role))
             proposed_specs = [
                 *[
                     dataclasses.replace(specs_by_id[peer], role=Role(upgraded_roles[peer]))
                     for peer in upgraded_iids
                 ],
-                dataclasses.replace(specs_by_id[iid], role=Role(target_role)),
+                joining_spec,
             ]
             cal_cursor = latest_next_cal
-            peers = list(upgraded_iids)
+            peers = [
+                peer
+                for peer in upgraded_iids
+                if validation_pairs(
+                    [
+                        dataclasses.replace(specs_by_id[peer], role=Role(upgraded_roles[peer])),
+                        joining_spec,
+                    ],
+                    mesh=True,
+                )
+            ]
             for peer_idx, peer in enumerate(peers):
                 peer_role = upgraded_roles[peer]
                 is_last_peer = peer_idx == len(peers) - 1
@@ -1614,7 +1743,7 @@ async def _execute_rollout(
         if (
             stop_after is not None
             and len(upgraded_iids) >= stop_after
-            and len(upgraded_iids) < len(plan.order)
+            and len(upgraded_iids) < len(full_order)
         ):
             return {
                 "previous_image": orig_image,
@@ -1622,7 +1751,7 @@ async def _execute_rollout(
                 "image_id": candidate.image_id,
                 "current_build": current_contract.fingerprint(),
                 "next_build": next_contract.fingerprint(),
-                "order": list(plan.order),
+                "order": full_order,
                 "replaced": list(upgraded_iids),
                 "rolled_back": rolled_back,
                 "promoted": False,
@@ -1644,7 +1773,7 @@ async def _execute_rollout(
         "image_id": candidate.image_id,
         "current_build": next_contract.fingerprint(),
         "next_build": None,
-        "order": list(plan.order),
+        "order": full_order,
         "replaced": list(upgraded_iids),
         "rolled_back": rolled_back,
         "promoted": True,
@@ -1720,8 +1849,13 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
             return 2
 
         loaded_fleet = stage_run.read_json(limits_dir / "fleet.json")
-        policy = (loaded_fleet.get("engine") or {}).get("restart_policy")
-        wanted_policy = (router_settings.read(env).get("engine") or {}).get("restart_policy")
+        policy = (loaded_fleet.get("recovery") or {}).get("engine_restart_policy") or (
+            loaded_fleet.get("engine") or {}
+        ).get("restart_policy")
+        wanted_settings = router_settings.read(env)
+        wanted_policy = (wanted_settings.get("recovery") or {}).get("engine_restart_policy") or (
+            wanted_settings.get("engine") or {}
+        ).get("restart_policy")
         if policy == "whole_wave" or wanted_policy == "whole_wave":
             return _gate_failed(
                 "engine_restart_policy whole_wave changes engines only as one wave; set "
