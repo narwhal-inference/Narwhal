@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="FILE",
         help="existing first-token calibration file that receives the completed calibration under "
-        "builds.<contract_fingerprint>",
+        "builds keyed by contract fingerprint",
     )
     ap.add_argument(
         "--pairs-with",

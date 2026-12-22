@@ -205,21 +205,37 @@ def add_commands(commands: Any) -> None:
                 "fleet.json, engine-launch.local.json and deployment.env (default: %(default)s)",
             )
         if name in ("plan", "run", "status", "down", "roll"):
-            action.add_argument(
-                "--run",
-                type=Path,
-                help="run directory for the run record. run creates it (default: "
-                f"{RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or "
-                f"metadata.namespace with --target kubernetes, and {LOCAL_RUN} with --target "
-                "local)",
-            )
-            action.add_argument(
-                "--target",
-                choices=("ssh", "kubernetes", "local"),
-                default="ssh",
-                help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
-                "cluster, local for this workstation with a dev template (default: %(default)s)",
-            )
+            if name == "roll":
+                action.add_argument(
+                    "--run",
+                    type=Path,
+                    help="run directory of the deployment "
+                    f"(default: {RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName)",
+                )
+                action.add_argument(
+                    "--target",
+                    choices=("ssh", "kubernetes", "local"),
+                    default="ssh",
+                    help="target of the fleet; roll applies on SSH hosts only "
+                    "(default: %(default)s)",
+                )
+            else:
+                action.add_argument(
+                    "--run",
+                    type=Path,
+                    help="run directory for the run record. run creates it (default: "
+                    f"{RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or "
+                    f"metadata.namespace with --target kubernetes, and {LOCAL_RUN} with --target "
+                    "local)",
+                )
+                action.add_argument(
+                    "--target",
+                    choices=("ssh", "kubernetes", "local"),
+                    default="ssh",
+                    help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
+                    "cluster, local for this workstation with a dev template "
+                    "(default: %(default)s)",
+                )
             if name == "roll":
                 action.add_argument(
                     "--deadline",

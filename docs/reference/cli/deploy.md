@@ -242,8 +242,8 @@ narwhal deploy roll [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | --- | --- | --- | --- |
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
 | `--fleet` | path | narwhal-fleet.yaml | Fleet file, a NarwhalFleet manifest in YAML. |
-| `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or metadata.namespace with `--target kubernetes`, and runs/dev with `--target local` | Run directory for the run record. run creates it. |
-| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Target of the fleet: `ssh` for SSH hosts, `kubernetes` for a Kubernetes cluster, `local` for this workstation with a dev template. |
+| `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName | Run directory of the deployment. |
+| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Target of the fleet; roll applies on SSH hosts only. |
 | `--deadline` | float | 300 | Drain timeout in seconds for each engine leave or peer calibration drain. |
 | `--timeout` | float | 600 | Seconds allowed for each router control request and drain wait. |
 | `--stop-after` | integer | | Number of replaced engines after which roll stops without promoting the next build, at least 2. |
