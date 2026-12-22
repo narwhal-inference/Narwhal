@@ -781,7 +781,14 @@ class SSHHostDriver:
             cand_roles = self.roll_dir / "roles"
             images.write_roles(self.hosts, cand_stage_env, cand_roles, self.stage_env[RELEASE[1]])
 
-            first_role = self.deployment.engines()[0]
+            colocated_roles = [
+                role
+                for host in engine_hosts
+                if sum(r.startswith("engine-") for r in host.roles) >= 2
+                for role in host.roles
+                if role.startswith("engine-")
+            ]
+            first_role = colocated_roles[0] if colocated_roles else self.deployment.engines()[0]
             first_host = self.deployment.owner(first_role)
             staging = f"{self.remote_roll}/precheck/{first_role}"
             for name in (f".env.{first_role}", f"engine-launch.{first_role}.json"):
@@ -819,9 +826,7 @@ class SSHHostDriver:
             checked_file = self.roll_dir / "precheck" / "checked.json"
             if (
                 checked_file.is_file()
-                and any(
-                    sum(r.startswith("engine-") for r in host.roles) >= 2 for host in engine_hosts
-                )
+                and colocated_roles
                 and stage_run.read_json(checked_file).get("peer_release") is False
             ):
                 raise RollGateError(

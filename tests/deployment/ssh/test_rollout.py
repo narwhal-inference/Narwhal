@@ -1938,6 +1938,26 @@ def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_
 
     harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2))
     discover_dir = harness.run_dir / "stages/discover/fleet/attempt-1"
+    (discover_dir / "config/hosts.local.json").write_text(
+        json.dumps(
+            {
+                "hosts": [
+                    {
+                        "id": "node-1",
+                        "ssh_env": "NARWHAL_NODE_1_SSH",
+                        "password_env": None,
+                        "roles": ["engine-1", "router"],
+                    },
+                    {
+                        "id": "node-2",
+                        "ssh_env": "NARWHAL_NODE_2_SSH",
+                        "password_env": None,
+                        "roles": [f"engine-{n}" for n in range(2, 7)],
+                    },
+                ]
+            }
+        )
+    )
     for n in range(1, 7):
         (discover_dir / f"discovery/engine-{n}.json").write_text(
             json.dumps(
@@ -1948,9 +1968,17 @@ def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_
                 }
             )
         )
-    deployment = stage_run.Deployment(harness.run_dir, harness.base_env)
+    multi_host_env = {
+        "NARWHAL_SSH_HOST_NAMES": json.dumps(
+            {"deploy@host-a": "node-1", "deploy@host-b": "node-2"}
+        ),
+        **{f"NARWHAL_NODE_{n}_SSH": "deploy@host-b" for n in range(2, 7)},
+    }
+    base_env = {**harness.base_env, **multi_host_env}
+    deployment = stage_run.Deployment(harness.run_dir, base_env)
     record = run_record.read(harness.run_dir)
     stage_env, remote_dir, _ = deployment.recorded_package()
+    stage_env = {**stage_env, **multi_host_env}
     loaded_fleet = stage_run.read_json(harness.limits_dir / "fleet.json")
     specs_by_id = {spec.iid: spec for spec in harness.router.cfg.engines}
     driver = SSHHostDriver(
@@ -1964,6 +1992,7 @@ def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_
         loaded_fleet,
     )
 
+    monkeypatch.setattr(deployment, "live_container", lambda host, gpus=None: None)
     monkeypatch.setattr(
         driver.ssh,
         "run",
@@ -1972,13 +2001,14 @@ def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_
             f"{NEXT_IMAGE_ID}\n",
         )[1],
     )
-
-    class FakeImageShell:
-        def run(self, host: Any, stage: str, op: str, cmd: str, **kw: Any) -> str:
-            assert stage_limit(driver.stage_env, stage) > 0
-            return json.dumps({"image_id": NEXT_IMAGE_ID, "model_sha256": "m" * 64})
-
-    monkeypatch.setattr(driver, "_image_shell", lambda **kw: FakeImageShell())
+    monkeypatch.setattr(
+        remote.ImageShell,
+        "run",
+        lambda self, host, stage, op, cmd, **kw: (
+            stage_limit(driver.stage_env, stage),
+            json.dumps({"image_id": NEXT_IMAGE_ID, "model_sha256": "m" * 64}),
+        )[1],
+    )
     monkeypatch.setattr(
         discovery,
         "build_records",
@@ -1991,33 +2021,33 @@ def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_
     )
 
     def fake_write_roles(hosts: Any, env: Any, cand_roles: Path, rel: str) -> None:
-        node_dir = cand_roles / "node-1"
-        node_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for n in range(1, 7):
-            (node_dir / f".env.engine-{n}").write_text("export A=1\n")
-            (node_dir / f"engine-launch.engine-{n}.json").write_text("{}\n")
-        for helper_file in ("runtime.py", "cache_capture_hook.py"):
-            (node_dir / helper_file).write_text("# stub\n")
+        for host in hosts:
+            host_dir = cand_roles / host.id
+            host_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for role in host.roles:
+                if role.startswith("engine-"):
+                    (host_dir / f".env.{role}").write_text("export A=1\n")
+                    (host_dir / f"engine-launch.{role}.json").write_text("{}\n")
+            for helper_file in ("runtime.py", "cache_capture_hook.py"):
+                (host_dir / helper_file).write_text("# stub\n")
 
     monkeypatch.setattr(images, "write_roles", fake_write_roles)
     monkeypatch.setattr(remote, "replace", lambda *a, **kw: None)
 
-    def fake_host_step(
-        host: Any,
-        role: str | None,
-        op: str,
-        cmd: str,
-        out_dir: Path,
-        **kw: Any,
-    ) -> str:
-        assert stage_limit(driver.stage_env, kw.get("stage", "roll")) > 0
-        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    def fake_remote_run(ssh: Any, step: remote.Step, out_dir: Path) -> str:
+        assert stage_limit(driver.stage_env, step.stage) > 0
+        assert step.returns is not None
+        assert "checked.json" in step.returns
+        assert step.returns["checked.json"].endswith("/launch/checked.json")
+        # A single-engine host (`node-1`) sets `ipc_peers = False`, so `checked.json`
+        # reports `peer_release: True` even on UCX < 1.22; only colocated `node-2` exposes it.
+        peer_release = step.host.id == "node-1"
         (out_dir / "checked.json").write_text(
-            json.dumps({"ucx_version": "1.21.0", "peer_release": False}) + "\n"
+            json.dumps({"ucx_version": "1.21.0", "peer_release": peer_release}) + "\n"
         )
         return ""
 
-    monkeypatch.setattr(driver, "_run_host_step", fake_host_step)
+    monkeypatch.setattr(remote, "run", fake_remote_run)
 
     with pytest.raises(RollGateError, match=r"UCX 1\.22"):
         driver.prepare_candidate(NEXT_IMAGE)
