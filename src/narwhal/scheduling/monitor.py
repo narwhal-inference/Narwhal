@@ -222,6 +222,7 @@ class InstanceMonitor:
         self._calibrated: dict[str, float] = {}
         self._leg_began: dict[str, tuple[str, float]] = {}
         self._decode_placed: dict[str, tuple[str, float]] = {}
+        self._decode_seated: dict[str, tuple[str, float]] = {}
         self._served_began: dict[str, float] = {}
         self._prefill_sent: dict[str, set[str]] = {}
         self.requests_sent: dict[str, int] = {}
@@ -259,6 +260,8 @@ class InstanceMonitor:
             del self._leg_began[rid]
         for rid in [rid for rid, (on, _) in self._decode_placed.items() if on == iid]:
             del self._decode_placed[rid]
+        for rid in [rid for rid, (on, _) in self._decode_seated.items() if on == iid]:
+            del self._decode_seated[rid]
         for rid in [rid for rid, leg in self._prefill_legs.items() if leg.iid == iid]:
             del self._prefill_legs[rid]
         self._served_began.pop(iid, None)
@@ -365,11 +368,18 @@ class InstanceMonitor:
                 self._decode_tokens[iid] -= replaced.length
                 self._stop_decoding(iid, replaced)
             self._share_prefill(iid, self._prefill_sent.get(iid, ()))
+            now = self._clock()
             inst.decode[request.rid] = request
-            self._decode_placed[request.rid] = (iid, self._clock())
+            self._decode_placed[request.rid] = (iid, now)
+            limit = self.sequence_limit(iid)
+            if limit <= 0 or any(k == request.rid for k in islice(inst.decode, limit)):
+                if replaced is None or self._decode_seated.get(request.rid, ("",))[0] != iid:
+                    self._decode_seated[request.rid] = (iid, now)
+            else:
+                self._decode_seated.pop(request.rid, None)
             self._decode_tokens[iid] += request.length
             self._decode_ended.discard(request.rid)
-            if 0 < self.sequence_limit(iid) < len(inst.decode):
+            if 0 < limit < len(inst.decode):
                 self._reprice_prefill(request)
 
     def prefill_sent(self, iid: str, rid: str) -> None:
@@ -490,6 +500,7 @@ class InstanceMonitor:
             return
         prev = self._last_token.get(rid)
         placed = self._decode_placed.pop(rid, None)
+        self._decode_seated.pop(rid, None)
         if rid in self._untimed:
             pass
         elif prev is not None and rid in self._decode_started:
@@ -550,6 +561,8 @@ class InstanceMonitor:
             self._leg_began.pop(rid, None)
         if self._decode_placed.get(rid, (iid,))[0] == iid:
             self._decode_placed.pop(rid, None)
+        if self._decode_seated.get(rid, (iid,))[0] == iid:
+            self._decode_seated.pop(rid, None)
         leg = self._prefill_legs.get(rid)
         if leg is not None and leg.iid == iid:
             del self._prefill_legs[rid]
@@ -562,13 +575,17 @@ class InstanceMonitor:
             self._decoding_on.pop(rid, None)
             self.on_capacity_change()
             return
+        limit = self.sequence_limit(iid)
+        was_seated = limit > 0 and any(k == rid for k in islice(inst.decode, limit))
         decoding = inst.decode.pop(rid, None)
         if decoding is not None:
             self._decode_tokens[iid] -= decoding.length
             self._stop_decoding(iid, decoding)
-            limit = self.sequence_limit(iid)
             if 0 < limit <= len(inst.decode):
-                self._reprice_prefill(next(islice(inst.decode.values(), limit - 1, None)))
+                promoted = next(islice(inst.decode.values(), limit - 1, None))
+                if was_seated:
+                    self._decode_seated[promoted.rid] = (iid, self._clock())
+                self._reprice_prefill(promoted)
         had_prefill = inst.prefill.pop(rid, None)
         self._last_token.pop(rid, None)
         self._prefilled_at.pop(rid, None)
@@ -788,15 +805,12 @@ class InstanceMonitor:
             return 0.0
         if prefilling:
             return handoff_s
-        prefilled = self._prefilled_at.get(rid)
-        placed = self._decode_placed.get(rid)
-        starts = [
-            *([] if prefilled is None else [prefilled]),
-            *([] if placed is None or placed[0] != iid else [placed[1]]),
-        ]
-        if not starts:
+        seated = self._decode_seated.get(rid)
+        if seated is None or seated[0] != iid:
             return handoff_s
-        return max(0.0, handoff_s - max(0.0, self._clock() - max(starts)))
+        prefilled = self._prefilled_at.get(rid)
+        since = max(seated[1], prefilled) if prefilled is not None else seated[1]
+        return max(0.0, handoff_s - max(0.0, self._clock() - since))
 
     def mean_handoff_delay(self, iids: Iterable[str]) -> float:
         """Mean handoff delay in the last closed interval."""
