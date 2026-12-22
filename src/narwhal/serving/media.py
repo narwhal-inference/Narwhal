@@ -47,6 +47,8 @@ SAMPLE_BAND = 2.0
 STEP_FACTOR = 1.5
 STEP_TOKENS = 1.0
 HEADER_CHARS = 1 << 18
+# Line-wrapped data: URLs carry whitespace inside the base64 payload.
+_ASCII_WHITESPACE = str.maketrans("", "", " \t\n\r\x0b\x0c")
 _JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 
 
@@ -134,7 +136,7 @@ def image_size(url: Any) -> tuple[int, int] | None:
     header, _, text = url.partition(",")
     if not header.lower().endswith(";base64"):
         return None
-    head = text[:HEADER_CHARS]
+    head = text[:HEADER_CHARS].translate(_ASCII_WHITESPACE)
     try:
         data = base64.b64decode(head[: len(head) // 4 * 4])
     except (binascii.Error, ValueError):

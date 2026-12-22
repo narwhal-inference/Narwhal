@@ -575,6 +575,13 @@ def header(data: bytes) -> str:
     return "data:image/x;base64," + base64.b64encode(data).decode()
 
 
+def wrapped_header(data: bytes, width: int = 20) -> str:
+    """Base64 data: URL of image bytes with a line-wrapped payload."""
+    payload = base64.b64encode(data).decode()
+    lines = "\n".join(payload[at : at + width] for at in range(0, len(payload), width))
+    return "data:image/x;base64," + lines
+
+
 @pytest.mark.parametrize(
     ("data", "size"),
     [
@@ -608,3 +615,51 @@ def test_image_size_reads_header(data, size):
 def test_image_size_requires_base64_data_url():
     assert image_size("https://media.example/a.png") is None
     assert image_size("data:image/png,abc") is None
+
+
+@pytest.mark.parametrize(
+    ("data", "size"),
+    [
+        pytest.param(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x02\x80\x00\x00\x01\xe0",
+            (640, 480),
+            id="png",
+        ),
+        pytest.param(
+            b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\x01\xe0\x02\x80\x03",
+            (640, 480),
+            id="jpeg",
+        ),
+        pytest.param(b"GIF89a\x40\x01\xf0\x00", (320, 240), id="gif"),
+        pytest.param(
+            b"RIFF\x00\x00\x00\x00WEBPVP8X" + bytes(8) + b"\x7f\x02\x00\xdf\x01\x00",
+            (640, 480),
+            id="webp-extended",
+        ),
+    ],
+)
+def test_image_size_reads_line_wrapped_headers(data, size):
+    assert image_size(wrapped_header(data)) == size
+
+
+@pytest.mark.parametrize("width", [2, 3, 5, 20], ids=["two", "three", "five", "twenty"])
+def test_image_size_reads_a_wrapped_png_at_any_line_width(width):
+    head = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x02\x80\x00\x00\x01\xe0"
+
+    assert image_size(wrapped_header(head, width)) == (640, 480)
+
+
+async def test_a_line_wrapped_oversized_image_answers_400(client, engines):
+    head = (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", 13)
+        + b"IHDR"
+        + struct.pack(">II", 20_000, 10_000)
+        + bytes(8)
+    )
+    part = {"type": "image_url", "image_url": {"url": wrapped_header(head)}}
+
+    response = await client.post("/v1/chat/completions", json=chat(part))
+
+    assert response.status_code == 400
+    assert engines.requests == []
