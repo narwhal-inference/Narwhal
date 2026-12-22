@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "5c7e84000937f8e1843a4231e8e07a90347bb5bcfef3da943249a8fb22c8160e"
+    "narwhal-inference.com/schema-sha256": "c5958a61720069884753136bb0b8720359684f0ebe48eb764c725282b68f27b5"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -1367,6 +1367,11 @@ spec:
                         roles:
                           type: "integer"
                           description: "The roles stage's limit"
+                          minimum: 1
+                          maximum: 604800
+                        roll:
+                          type: "integer"
+                          description: "The roll stage's limit"
                           minimum: 1
                           maximum: 604800
                         trial:

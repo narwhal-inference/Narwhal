@@ -358,3 +358,22 @@ def test_write_build_evidence_rejects_invalid_build_documents(upgrading, change,
 
     with pytest.raises(ValueError, match=problem):
         write_build_evidence(cfg.first_token_calibration_path, {**part, **change})
+
+
+def test_promote_build_evidence_updates_top_level_and_allows_rolling_back_to_original_contract(
+    upgrading,
+):
+    from narwhal.profiling.calibration import promote_build_evidence
+
+    cfg, _, document, part = upgrading
+    write(cfg, document)
+    next_fp = write_build_evidence(cfg.first_token_calibration_path, part)
+
+    promote_build_evidence(cfg.first_token_calibration_path, next_fp)
+
+    promoted = json.loads(cfg.first_token_calibration_path.read_text())
+    assert promoted["contract_fingerprint"] == next_fp
+    assert "builds" not in promoted
+
+    reverted_fp = write_build_evidence(cfg.first_token_calibration_path, document)
+    assert reverted_fp == COMPLETE_CONTRACT.fingerprint()

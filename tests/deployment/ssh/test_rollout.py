@@ -550,7 +550,7 @@ class RollHarness:
         )
 
     def driver_factory(self, *args: Any, **kwargs: Any) -> FakeRollDriver:
-        """Build the test host driver bound to this harness."""
+        """Test host driver bound to this harness."""
         return FakeRollDriver(self)
 
 
@@ -582,7 +582,7 @@ class FakeRollDriver:
         return CandidatePackage(image=new_image, image_id=image_id)
 
     def snapshot_router_files(self) -> dict[str, bytes]:
-        """Snapshot profiles.json, profiles.samples.json and first-token-calibration.json."""
+        """Current bytes of the router profile and calibration files."""
         paths = (
             self.h.profiles_path,
             self.h.profiles_path.with_suffix(".samples.json"),
@@ -753,6 +753,31 @@ class FakeRollDriver:
         """Record engine-side opposite-role preparation before router readmission."""
         self.h.events.append(("prepare_peer_readmit", iid, target_role))
 
+    def promote_router_files(
+        self, next_contract: EngineContract, new_image: str, image_id: str
+    ) -> None:
+        """Promote the next build in first-token-calibration.json and fleet.json."""
+        from narwhal.profiling.calibration import promote_build_evidence
+
+        self.h.events.append(("promote_router_files", next_contract.fingerprint(), new_image))
+        promote_build_evidence(self.h.calibration_path, next_contract.fingerprint())
+        fleet_doc = json.loads((self.h.limits_dir / "fleet.json").read_text())
+        fleet_doc["engine_contract"] = next_contract.fields()
+        (self.h.limits_dir / "fleet.json").write_text(json.dumps(fleet_doc, indent=2) + "\n")
+        promoted_file = self.h.run_dir / "roll" / "promoted.json"
+        promoted_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        promoted_file.write_text(
+            json.dumps(
+                {
+                    "image": new_image,
+                    "image_id": image_id,
+                    "contract_fingerprint": next_contract.fingerprint(),
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+
 
 def _install_harness(monkeypatch: pytest.MonkeyPatch, harness: RollHarness) -> None:
     from narwhal.deployment.ssh import rollout
@@ -779,7 +804,7 @@ def test_roll_replaces_engines_one_at_a_time_keeping_both_roles_serving(
     deploy: Callable[..., tuple[int, dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness = RollHarness(tmp_path, fleet_file, count=6)
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
 
@@ -790,16 +815,13 @@ def test_roll_replaces_engines_one_at_a_time_keeping_both_roles_serving(
     assert data["promoted"] is True
     assert data["current_build"] == harness.next_contract.fingerprint()
     assert data["next_build"] is None
-    assert len(data["order"]) == 4
-    assert set(data["replaced"]) == {"n1", "n2", "n3", "n4"}
+    assert len(data["order"]) == 6
+    assert set(data["replaced"]) == {f"n{n}" for n in range(1, 7)}
     assert data["rolled_back"] == []
     assert harness.router.builds.current == harness.next_contract
     assert harness.router.builds.next is None
-    assert set(harness.router.membership.ids) == {"n1", "n2", "n3", "n4"}
-    relaunch_snapshots = [
-        item for item in harness.serving_snapshots if not item[0].startswith("calibrate_step:")
-    ]
-    _assert_same_build_pair_always_serving(relaunch_snapshots)
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
+    _assert_same_build_pair_always_serving(harness.serving_snapshots)
     logged = [
         json.loads(line)
         for line in action_record.path(harness.run_dir).read_text().splitlines()
@@ -826,12 +848,41 @@ def test_roll_drains_and_refreshes_each_next_peer_when_engine_holds_roles(
     assert result["data"]["promoted"] is True
     assert set(result["data"]["replaced"]) == {f"n{n}" for n in range(1, 7)}
     prepared = [event for event in harness.events if event[0] == "prepare_peer_readmit"]
-    # Steps 3..6 drain and readmit 2 + 3 + 4 + 5 = 14 peers in total.
     assert len(prepared) == 14
-    relaunch_snapshots = [
-        item for item in harness.serving_snapshots if not item[0].startswith("calibrate_step:")
-    ]
-    _assert_same_build_pair_always_serving(relaunch_snapshots)
+    _assert_same_build_pair_always_serving(harness.serving_snapshots)
+
+
+@pytest.mark.parametrize(
+    ("count", "pin", "prefill_nodes"),
+    [
+        (8, False, (1, 2, 3, 4, 5, 6)),
+        (8, False, (1, 2)),
+        (5, True, (1, 2, 3)),
+        (5, True, (1, 2)),
+    ],
+    ids=["8-unpinned-6p2d", "8-unpinned-2p6d", "5-pinned-3p2d", "5-pinned-2p3d"],
+)
+def test_roll_keeps_serving_pair_across_prefill_heavy_and_pinned_five_engine_splits(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    pin: bool,
+    prefill_nodes: tuple[int, ...],
+) -> None:
+    harness = RollHarness(tmp_path, fleet_file, count=count, pin=pin, prefill_nodes=prefill_nodes)
+    for n in range(1, count + 1):
+        role = Role.PREFILL if n in prefill_nodes else Role.DECODE
+        harness.router.monitor.instances[f"n{n}"].role = role
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+
+    status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, result["status"]) == (0, "success"), result
+    assert result["data"]["promoted"] is True
+    _assert_same_build_pair_always_serving(harness.serving_snapshots)
 
 
 @pytest.mark.parametrize(
@@ -843,7 +894,9 @@ def test_roll_drains_and_refreshes_each_next_peer_when_engine_holds_roles(
         ("whole_wave", 1, "whole_wave"),
         ("unchanged_image", 1, "already runs"),
         ("non_image_change", 1, "only spec.engines.image"),
-        ("three_engines", 1, "at least 4 engines"),
+        ("three_engines", 1, "at least 5"),
+        ("four_engines", 1, "at least 5"),
+        ("five_unpinned", 1, "at least 6 unpinned"),
         ("single_pinned_prefill", 1, "two prefill"),
         ("precheck_fails", 1, "missing connector package"),
     ],
@@ -857,7 +910,15 @@ def test_roll_refuses_incompatible_fleets_and_non_image_changes_before_draining(
     expected_code: int,
     expected_text: str,
 ) -> None:
-    count = 3 if case == "three_engines" else 4
+    count = (
+        3
+        if case == "three_engines"
+        else 4
+        if case == "four_engines"
+        else 5
+        if case == "five_unpinned"
+        else 6
+    )
     pin = case == "single_pinned_prefill"
     policy = "whole_wave" if case == "whole_wave" else "individual"
     harness = RollHarness(
@@ -916,24 +977,23 @@ def test_roll_rolls_back_first_pair_when_compatibility_or_deadline_check_fails(
     failure_kind: str,
     expected_reason: str,
 ) -> None:
-    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness = RollHarness(tmp_path, fleet_file, count=6)
     harness.set_next_image(NEXT_IMAGE)
     if failure_kind == "contract_geometry":
         bad = dataclasses.replace(
             harness.next_contract, kv_heads=harness.current_contract.kv_heads + 2
         )
-        for n in range(1, 5):
+        for n in range(1, 7):
             harness.contract_overrides[f"n{n}"] = bad
     elif failure_kind == "deadline_exceeded":
         harness.next_candidate_deadline_s = 6.5
     elif failure_kind == "pair_handoff_failed":
-        for n1 in range(1, 5):
-            for n2 in range(1, 5):
+        for n1 in range(1, 7):
+            for n2 in range(1, 7):
                 if n1 != n2:
                     harness.broken_handoffs.add((f"n{n1}", f"n{n2}"))
     _install_harness(monkeypatch, harness)
 
-    # Allow rollback handoffs on current build to pass when only the next-build pair handoff fails.
     if failure_kind == "pair_handoff_failed":
         orig_patch = harness._patch_router_engines
 
@@ -960,10 +1020,8 @@ def test_roll_rolls_back_first_pair_when_compatibility_or_deadline_check_fails(
     assert any(expected_reason in msg for msg in messages(result)), messages(result)
     assert harness.router.builds.current == harness.current_contract
     assert harness.router.builds.next is None
-    assert set(harness.router.membership.ids) == {"n1", "n2", "n3", "n4"}
-    assert all(
-        harness.live_builds[iid] == harness.current_contract for iid in ("n1", "n2", "n3", "n4")
-    )
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
+    assert all(harness.live_builds[f"n{n}"] == harness.current_contract for n in range(1, 7))
     cal = json.loads(harness.calibration_path.read_text())
     assert "builds" not in cal
 
@@ -974,7 +1032,7 @@ def test_roll_stops_after_requested_count_and_resumes_to_promotion(
     deploy: Callable[..., tuple[int, dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness = RollHarness(tmp_path, fleet_file, count=6)
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
 
@@ -993,15 +1051,16 @@ def test_roll_stops_after_requested_count_and_resumes_to_promotion(
     assert len(first["data"]["replaced"]) == 2
     assert harness.router.builds.next == harness.next_contract
     assert len(harness.router.builds.on_next) == 2
-    assert set(harness.router.membership.ids) == {"n1", "n2", "n3", "n4"}
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
 
     status, second = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
 
     assert (status, second["status"]) == (0, "success"), second
     assert second["data"]["promoted"] is True
-    assert set(second["data"]["replaced"]) == {"n1", "n2", "n3", "n4"}
+    assert set(second["data"]["replaced"]) == {f"n{n}" for n in range(1, 7)}
     assert harness.router.builds.current == harness.next_contract
     assert harness.router.builds.next is None
+    _assert_same_build_pair_always_serving(harness.serving_snapshots)
 
 
 def test_roll_stops_and_recovers_remaining_fleet_when_later_engine_fails(
@@ -1010,11 +1069,10 @@ def test_roll_stops_and_recovers_remaining_fleet_when_later_engine_fails(
     deploy: Callable[..., tuple[int, dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness = RollHarness(tmp_path, fleet_file, count=6)
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
 
-    # First roll 2 engines cleanly so we know the remaining 2 engines in order.
     status, first = deploy(
         "roll",
         "--fleet",
@@ -1033,8 +1091,7 @@ def test_roll_stops_and_recovers_remaining_fleet_when_later_engine_fails(
 
     assert (status, failed["status"]) == (1, "failed_gate"), failed
     assert any("container health probe timed out" in msg for msg in messages(failed))
-    # The third engine rolls back to current because the fourth engine still serves on current.
-    assert set(harness.router.membership.ids) == {"n1", "n2", "n3", "n4"}
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
     assert len(harness.router.builds.on_next) == 2
     _assert_same_build_pair_always_serving(
         [
@@ -1048,42 +1105,75 @@ def test_roll_stops_and_recovers_remaining_fleet_when_later_engine_fails(
         ]
     )
 
-    # Clear the third engine failure, roll the third engine, and fail the fourth (when no current
-    # peer remains): the fourth engine stays stopped outside membership while the three next-build
-    # engines keep serving.
     harness.fail_relaunch.pop(third)
-    fourth = remaining[1]
-    harness.fail_relaunch[fourth] = f"{fourth}: image probe failed"
+    last_engine = remaining[-1]
+    harness.fail_relaunch[last_engine] = f"{last_engine}: image probe failed"
 
     status, failed_last = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
 
     assert (status, failed_last["status"]) == (1, "failed_gate"), failed_last
     assert any("image probe failed" in msg for msg in messages(failed_last))
-    assert fourth in harness.stopped
-    assert set(harness.router.membership.ids) == {"n1", "n2", "n3", "n4"} - {fourth}
-    assert len(harness.router.builds.on_next) == 3
-    _assert_same_build_pair_always_serving(
-        [
-            (
-                "after_failed_fourth",
-                [
-                    (inst.iid, inst.role.value, harness.router.builds.build(inst.iid))
-                    for inst in harness.router.scheduler.live_instances()
-                ],
-            )
-        ]
-    )
+    assert last_engine in harness.stopped
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)} - {last_engine}
+    assert len(harness.router.builds.on_next) == 5
+
+    # Resuming after the final engine stopped outside membership upgrades and rejoins it cleanly.
+    harness.fail_relaunch.pop(last_engine)
+    status, recovered = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, recovered["status"]) == (0, "success"), recovered
+    assert recovered["data"]["promoted"] is True
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
+    assert harness.router.builds.current == harness.next_contract
+    assert harness.router.builds.next is None
+
+
+def test_roll_promotes_calibration_and_allows_reverting_to_previous_image(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = RollHarness(tmp_path, fleet_file, count=6)
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+
+    status, forward = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+    assert (status, forward["status"]) == (0, "success"), forward
+    assert forward["data"]["previous_image"] == IMAGE
+    cal_after_forward = json.loads(harness.calibration_path.read_text())
+    assert cal_after_forward["contract_fingerprint"] == harness.next_contract.fingerprint()
+
+    # Now revert back to IMAGE via a second `narwhal deploy roll`.
+    harness.next_contract = harness.current_contract
+    harness.current_contract = EngineContract(**cal_after_forward_contract_fields(harness))
+    harness.set_next_image(IMAGE)
+    status, reverted = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, reverted["status"]) == (0, "success"), reverted
+    assert reverted["data"]["promoted"] is True
+    assert reverted["data"]["previous_image"] == NEXT_IMAGE
+    assert harness.router.builds.current == harness.next_contract
+
+
+def cal_after_forward_contract_fields(harness: RollHarness) -> dict[str, Any]:
+    return json.loads((harness.limits_dir / "fleet.json").read_text())["engine_contract"]
 
 
 def test_ssh_host_driver_accepts_new_image_with_same_cache_layout_and_refuses_changed_layers(
-    tmp_path: Path, fleet_file: Path
+    tmp_path: Path, fleet_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import base64
+
+    from narwhal.deployment import remote
+    from narwhal.deployment.attestation_contract.capture import PUBLISHED
     from narwhal.deployment.capacity import cache_groups
+    from narwhal.deployment.pipeline.commands import stage_limit
     from narwhal.deployment.ssh.rollout import CandidatePackage, RollGateError, SSHHostDriver
     from narwhal.deployment.ssh.target import deployment as stage_run
     from narwhal.files import digest as file_digest
 
-    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness = RollHarness(tmp_path, fleet_file, count=6)
     rank_layers = [{"layer": "0", "page_bytes": 2048, "kv_heads": 8}]
     recorded_geom = {"kind": cache_groups.CACHE_LAYOUT, "ranks": [{"layers": rank_layers}]}
     groups_dir = harness.run_dir / "stages/cache-groups/fleet/attempt-1"
@@ -1110,6 +1200,9 @@ def test_ssh_host_driver_accepts_new_image_with_same_cache_layout_and_refuses_ch
     }
     launch_file = roles_dir / "node-1" / "engine-launch.engine-1.json"
     launch_file.write_text(json.dumps(launch_doc))
+    (roles_dir / "node-1" / ".env.engine-1").write_text(
+        "export NARWHAL_NODE_1_ATTESTATION_URL='http://192.0.2.11:9001/v1/attestation'\n"
+    )
     candidate = CandidatePackage(
         image=NEXT_IMAGE,
         image_id=NEXT_IMAGE_ID,
@@ -1120,6 +1213,7 @@ def test_ssh_host_driver_accepts_new_image_with_same_cache_layout_and_refuses_ch
     deployment = stage_run.Deployment(harness.run_dir, harness.base_env)
     stage_env, remote_dir, _ = deployment.recorded_package()
     loaded_fleet = stage_run.read_json(harness.limits_dir / "fleet.json")
+    specs_by_id = {spec.iid: spec for spec in harness.router.cfg.engines}
     driver = SSHHostDriver(
         deployment,
         record,
@@ -1127,47 +1221,98 @@ def test_ssh_host_driver_accepts_new_image_with_same_cache_layout_and_refuses_ch
         remote_dir,
         tmp_path / "roll-attempt",
         "t1",
-        {},
+        specs_by_id,
         loaded_fleet,
     )
 
-    matching_layout = tmp_path / "matching-cache-layout.json"
-    matching_layout.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "sizing": cache_groups.LAYOUT_SIZING,
-                "image": NEXT_IMAGE_ID,
-                "model_config_sha256": "m" * 64,
-                "launch_config_sha256": file_digest(launch_file),
-                "plan_sha256": "p" * 64,
-                "ranks": [{"rank": 0, "layers": rank_layers}],
-            }
-        )
+    active_layers: list[dict[str, Any]] = list(rank_layers)
+
+    def emit_line(name: str, payload: dict[str, Any]) -> str:
+        raw = base64.b64encode(json.dumps(payload).encode()).decode()
+        return f"{remote.FILE}{name} {raw}\n"
+
+    def fake_ssh_run(host: Any, stage: str, operation: str, script: str, **kwargs: Any) -> str:
+        assert stage_limit(driver.stage_env, stage) > 0
+        lines = [f"{remote.STATUS}0\n"]
+        if "prepare and check" in operation:
+            lines.append(emit_line("launch.json", {"image": NEXT_IMAGE_ID}))
+        elif "start and probe" in operation:
+            lines.append(
+                emit_line(
+                    "container-start.json",
+                    {"container_id": "c" * 64, "started_at": "2026-12-22T00:00:00Z"},
+                )
+            )
+        elif "cache layout" in operation:
+            lines.append(
+                emit_line(
+                    "cache-layout.json",
+                    {
+                        "schema_version": 1,
+                        "sizing": cache_groups.LAYOUT_SIZING,
+                        "image": NEXT_IMAGE_ID,
+                        "model_config_sha256": "m" * 64,
+                        "launch_config_sha256": file_digest(launch_file),
+                        "plan_sha256": "p" * 64,
+                        "ranks": [{"rank": 0, "layers": list(active_layers)}],
+                    },
+                )
+            )
+        elif "capture engine-1 attestation" in operation:
+            from narwhal.contracts import ATTESTATION, versioned
+
+            att = versioned(
+                ATTESTATION,
+                {
+                    "contract": harness.next_contract.fields(),
+                    "sources": dict.fromkeys(harness.next_contract.fields(), "probe"),
+                },
+            )
+            lines.append(emit_line(PUBLISHED, {"attempt": "attempt-1"}))
+            lines.append(emit_line("attestation/engine-attestation.json", att))
+        return "".join(lines)
+
+    class FakeSupervisor:
+        def name(self, unit: str) -> str:
+            return f"narwhal-{driver.run_id}-{unit}"
+
+        def discard(self, unit: str) -> bool:
+            return True
+
+        def start(self, *args: Any, **kwargs: Any) -> Any:
+            return None
+
+    monkeypatch.setattr(driver.ssh, "run", fake_ssh_run)
+    monkeypatch.setattr(
+        deployment.supervised,
+        "supervisor",
+        lambda ssh, host, stage, run_id: (
+            stage_limit(driver.stage_env, stage),
+            FakeSupervisor(),
+        )[1],
     )
-    driver._check_cache_geometry(
-        "engine-1", deployment.owner("engine-1"), matching_layout, candidate
+    monkeypatch.setattr(deployment.supervised, "home", lambda ssh, host, stage: "/root")
+    monkeypatch.setattr(
+        deployment.supervised,
+        "wait",
+        lambda shell, host, stage, url, limit, rdir: stage_limit(driver.stage_env, stage),
     )
 
-    changed_layout = tmp_path / "changed-cache-layout.json"
-    changed_layout.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "sizing": cache_groups.LAYOUT_SIZING,
-                "image": NEXT_IMAGE_ID,
-                "model_config_sha256": "m" * 64,
-                "launch_config_sha256": file_digest(launch_file),
-                "plan_sha256": "p" * 64,
-                "ranks": [
-                    {"rank": 0, "layers": [{"layer": "0", "page_bytes": 4096, "kv_heads": 8}]}
-                ],
-            }
-        )
+    reunched = driver.relaunch_engine(
+        "n1",
+        candidate=candidate,
+        current_contract=harness.current_contract,
+        expected_next=None,
     )
+    assert reunched == harness.next_contract
+
+    active_layers[:] = [{"layer": "0", "page_bytes": 4096, "kv_heads": 8}]
     with pytest.raises(RollGateError, match="cache layout geometry differs"):
-        driver._check_cache_geometry(
-            "engine-1", deployment.owner("engine-1"), changed_layout, candidate
+        driver.relaunch_engine(
+            "n1",
+            candidate=candidate,
+            current_contract=harness.current_contract,
+            expected_next=None,
         )
 
 
@@ -1182,9 +1327,7 @@ def test_deploy_plan_with_changed_image_still_plans_restart_from_discover(
     round_trip: Callable[..., str],
     smi: Callable[..., str],
 ) -> None:
-    # Regression check from #1142: changing spec.engines.image still causes `narwhal deploy plan`
-    # (and `narwhal deploy run`) to plan rerunning from `discover` to restart the fleet.
-    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness = RollHarness(tmp_path, fleet_file, count=6)
     computed_inputs = {
         name: {"digest": item.digest, "source": item.source}
         for name, item in ssh_inputs.inputs(harness.base_env).items()
@@ -1222,9 +1365,13 @@ def test_deploy_plan_with_changed_image_still_plans_restart_from_discover(
     assert any("discovery" in reason for reason in stages["discover"]["reasons"])
 
 
-def test_subset_fleet_doc_normalizes_pool_minimums_for_single_and_pair_probes(
-    tmp_path: Path, fleet_file: Path
+def test_ssh_host_driver_calibrate_pair_normalizes_pool_minimums_and_checks_stage_limits(
+    tmp_path: Path, fleet_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import base64
+
+    from narwhal.deployment import remote
+    from narwhal.deployment.pipeline.commands import stage_limit
     from narwhal.deployment.ssh.rollout import SSHHostDriver
     from narwhal.deployment.ssh.target import deployment as stage_run
 
@@ -1245,13 +1392,34 @@ def test_subset_fleet_doc_normalizes_pool_minimums_for_single_and_pair_probes(
         specs_by_id,
         loaded_fleet,
     )
+    uploaded: dict[str, bytes] = {}
 
-    for subset in ([specs_by_id["n1"]], [specs_by_id["n1"], specs_by_id["n2"]]):
-        doc = driver._subset_fleet_doc(subset, harness.next_contract)
-        out = tmp_path / f"subset-{len(subset)}.json"
-        out.write_text(json.dumps(doc))
-        cfg = FleetConfig.load(out)
-        assert len(cfg.engines) == len(subset)
+    def fake_ssh_run(host: Any, stage: str, operation: str, script: str, **kwargs: Any) -> str:
+        assert stage_limit(driver.stage_env, stage) > 0
+        if payload := kwargs.get("payload"):
+            uploaded[operation] = Path(payload).read_bytes()
+            return ""
+        pair_specs = [specs_by_id["n1"], specs_by_id["n2"]]
+        cal_doc = _calibration_doc(
+            harness.router.cfg, harness.next_contract, pair_specs, harness.starts
+        )
+        raw = base64.b64encode(json.dumps(cal_doc).encode()).decode()
+        return f"{remote.STATUS}0\n{remote.FILE}calibration.json {raw}\n"
+
+    monkeypatch.setattr(driver.ssh, "run", fake_ssh_run)
+
+    _, candidate_s = driver.calibrate_pair(
+        ("n1", "n2"),
+        next_contract=harness.next_contract,
+        router_url="http://192.0.2.10:8000",
+    )
+
+    assert candidate_s < driver.first_token_timeout_s
+    fleet_bytes = uploaded["replace fleet.json"]
+    subset_path = tmp_path / "uploaded-pair-fleet.json"
+    subset_path.write_bytes(fleet_bytes)
+    loaded_subset = FleetConfig.load(subset_path)
+    assert [spec.iid for spec in loaded_subset.engines] == ["n1", "n2"]
 
 
 def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in_profiles_json(
@@ -1260,12 +1428,14 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
     import shlex
 
     from narwhal.deployment import remote
+    from narwhal.deployment.pipeline.commands import stage_limit
     from narwhal.deployment.ssh.rollout import SSHHostDriver
     from narwhal.deployment.ssh.target import deployment as stage_run
     from narwhal.profiling.probe import cli as profile_cli
     from narwhal.profiling.probe import offline as profile_offline
+    from narwhal.profiling.store import measured_evidence
 
-    harness = RollHarness(tmp_path, fleet_file, count=4, engine_held=True)
+    harness = RollHarness(tmp_path, fleet_file, count=6, engine_held=True)
     sglang_contract = EngineContract(
         engine_version="0.5.10",
         image_digest=ORIG_IMAGE_ID,
@@ -1285,10 +1455,9 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
     for iid in ("n1", "n2"):
         harness.live_builds[iid] = next_sglang
         harness.starts[iid] = RESTARTED
-    for iid in ("n3", "n4"):
+    for iid in ("n3", "n4", "n5", "n6"):
         harness.live_builds[iid] = sglang_contract
         harness.starts[iid] = STARTED
-    # Seed real measured evidence in limits_dir (already merged with old n3, n4 + new n1, n2).
     remote_root = tmp_path / "remote-host"
     deployment = stage_run.Deployment(harness.run_dir, harness.base_env)
     record = run_record.read(harness.run_dir)
@@ -1339,23 +1508,24 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
 
     old_src = remote_limits / "seed-old.json"
     pair_src = remote_limits / "seed-pair.json"
-    seed_store(old_src, {f"n{n}": (sglang_contract, STARTED) for n in range(1, 5)})
+    seed_store(old_src, {f"n{n}": (sglang_contract, STARTED) for n in range(1, 7)})
     seed_store(pair_src, {"n1": (next_sglang, RESTARTED), "n2": (next_sglang, RESTARTED)})
     merged_init = remote_limits / "profiles.json"
     assert (
-        profile_offline.merge_profiles([old_src, pair_src], merged_init, {"n1", "n2", "n3", "n4"})
+        profile_offline.merge_profiles(
+            [old_src, pair_src], merged_init, {f"n{n}" for n in range(1, 7)}
+        )
         == 0
     )
-    harness.profiles_path.write_bytes(merged_init.read_bytes())
-    harness.profiles_path.with_suffix(".samples.json").write_bytes(
-        merged_init.with_suffix(".samples.json").read_bytes()
-    )
+    for item in remote_limits.iterdir():
+        if item.is_file():
+            (harness.limits_dir / item.name).write_bytes(item.read_bytes())
 
-    # Relaunch n3 onto next_sglang and run driver.profile_and_merge(("n3",), copy_from="n1").
     harness.live_builds["n3"] = next_sglang
     harness.starts["n3"] = RESTARTED + 10.0
 
     def fake_replace(ssh: Any, host: Any, stage: str, source: Path, target: str) -> None:
+        assert stage_limit(driver.stage_env, stage) > 0
         dst = remote_root / target
         dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         dst.write_bytes(source.read_bytes())
@@ -1363,6 +1533,7 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
     def fake_ssh_run(host: Any, stage: str, op: str, script: str, **kwargs: Any) -> str:
         import subprocess
 
+        assert stage_limit(driver.stage_env, stage) > 0
         script_adapted = script.replace(
             f"cd {shlex.quote(remote_dir)}", f"cd {shlex.quote(str(remote_base))}"
         )
@@ -1394,12 +1565,17 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
         command: str,
         out_dir: Path,
         *,
+        stage: str = "roll",
         returns: Mapping[str, str] | None = None,
         on_failure: str = "",
         gpus: str | None = None,
     ) -> str:
+        assert stage_limit(driver.stage_env, stage) > 0
         out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        parts = [part.strip() for part in command.split("&&")]
+        clean = command.strip()
+        if clean.startswith("{") and clean.endswith("}"):
+            clean = clean[1:-1].strip().rstrip(";").strip()
+        parts = [part.strip() for part in clean.split("&&")]
         for part in parts:
             argv = shlex.split(part)
             if argv[0] == "narwhal-profile":
@@ -1417,7 +1593,9 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
                 dst_p = remote_base / argv[3]
                 src_p.replace(dst_p)
         for name, rel in (returns or {}).items():
-            (out_dir / name).write_bytes((remote_base / rel).read_bytes())
+            dst_file = out_dir / name
+            dst_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            dst_file.write_bytes((remote_base / rel).read_bytes())
         return ""
 
     monkeypatch.setattr(driver, "_run_host_step", fake_host_step)
@@ -1433,6 +1611,39 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
     n3_prof = updated.get("n3")
     assert n3_prof is not None
     assert n3_prof.generation_digest == _generation_digest(next_sglang, harness.starts["n3"])
+    evidence, problems = measured_evidence(harness.profiles_path.with_suffix(".samples.json"))
+    assert problems == []
+    assert "n3" in evidence
+
+
+def test_roll_rolls_back_phase2_step_on_remote_timeout_during_peer_readmit_prep(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from narwhal.deployment.pipeline.commands import RemoteTimeout
+
+    harness = RollHarness(tmp_path, fleet_file, count=6, engine_held=True)
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+    orig_factory = harness.driver_factory
+
+    def timeout_driver_factory(*args: Any, **kwargs: Any) -> FakeRollDriver:
+        drv = orig_factory(*args, **kwargs)
+
+        def fail_peer_readmit(iid: str, *, target_role: str) -> None:
+            raise RemoteTimeout("node-1", "roll", f"prepare {iid}", tmp_path / "t.log", 60.0)
+
+        drv.prepare_peer_readmit = fail_peer_readmit  # type: ignore[method-assign]
+        return drv
+
+    monkeypatch.setattr("narwhal.deployment.ssh.rollout.SSHHostDriver", timeout_driver_factory)
+
+    status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, result["status"]) == (1, "failed_gate"), result
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
 
 
 def test_roll_skips_draining_pinned_same_role_peers_during_incremental_calibration(
@@ -1442,7 +1653,7 @@ def test_roll_skips_draining_pinned_same_role_peers_during_incremental_calibrati
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = RollHarness(
-        tmp_path, fleet_file, count=4, pin=True, prefill_nodes=(1, 3), engine_held=True
+        tmp_path, fleet_file, count=5, pin=True, prefill_nodes=(1, 2, 3), engine_held=True
     )
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
@@ -1450,10 +1661,9 @@ def test_roll_skips_draining_pinned_same_role_peers_during_incremental_calibrati
     status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
 
     assert (status, result["status"]) == (0, "success"), result
-    # Step 3 joins pinned n3 (prefill) or n4 (decode): only the opposite-role upgraded peer has a
-    # valid directed pair with it, so step 3 prepares 1 peer (not 2) and step 4 prepares 2 (not 3).
     prepared = [event for event in harness.events if event[0] == "prepare_peer_readmit"]
-    assert len(prepared) == 3, prepared
+    assert len(prepared) == 5, prepared
+    _assert_same_build_pair_always_serving(harness.serving_snapshots)
 
 
 def test_roll_refreshes_live_roles_after_first_pair_when_controller_switched_current_roles(
@@ -1463,7 +1673,6 @@ def test_roll_refreshes_live_roles_after_first_pair_when_controller_switched_cur
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 6))
-    # Lock exact initial roles (n1, n6 prefill; n2..n5 decode) instead of opening_prefill defaults.
     for n in range(1, 7):
         iid = f"n{n}"
         role = Role.PREFILL if n in (1, 6) else Role.DECODE
@@ -1480,8 +1689,6 @@ def test_roll_refreshes_live_roles_after_first_pair_when_controller_switched_cur
         def cal_pair_with_role_move(
             pair_iids: tuple[str, str], *, next_contract: EngineContract, router_url: str
         ) -> tuple[Path, float]:
-            # Before PUT /narwhal/engine-builds freezes roles, simulate the role controller moving
-            # n6 (the originally planned keep_prefill) to decode and n3 to prefill.
             harness.router.monitor.instances["n6"].role = Role.DECODE
             harness.router.monitor.instances["n3"].role = Role.PREFILL
             return orig_cal_pair(pair_iids, next_contract=next_contract, router_url=router_url)
@@ -1494,8 +1701,7 @@ def test_roll_refreshes_live_roles_after_first_pair_when_controller_switched_cur
     status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
 
     assert (status, result["status"]) == (0, "success"), result
-    # While >= 2 engines remain on current (steps 3 and 4, i.e. relaunch of the 3rd and 4th
-    # engines), current itself must still have both a prefill and a decode engine active.
+    _assert_same_build_pair_always_serving(harness.serving_snapshots)
     for label, live in harness.serving_snapshots:
         if not label.startswith("relaunch:"):
             continue

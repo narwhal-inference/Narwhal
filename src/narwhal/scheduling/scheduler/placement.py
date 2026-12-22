@@ -427,20 +427,20 @@ class GlobalScheduler:
         switching: bool,
     ) -> bool:
         exclude = set(self.availability.switch_waits) if switching else set()
-        prefills = self.role_pool(
-            Role.PREFILL,
-            self.live_instances(exclude=exclude | set(failed_prefill), switching=switching),
+        live_prefills = self.live_instances(
+            exclude=exclude | set(failed_prefill), switching=switching
         )
-        if single_leg or not prefills:
-            return bool(prefills)
+        if single_leg:
+            return bool(self.role_pool(Role.PREFILL, live_prefills))
         decodes = self.role_pool(
             Role.DECODE,
             self.live_instances(exclude=exclude | set(failed_decode), switching=switching),
         )
         if self.builds is None:
-            return bool(decodes)
+            return bool(self.role_pool(Role.PREFILL, live_prefills)) and bool(decodes)
         served = {self.builds.get(inst.iid) for inst in decodes}
-        return any(self.builds.get(inst.iid) in served for inst in prefills)
+        candidates = [inst for inst in live_prefills if self.builds.get(inst.iid) in served]
+        return bool(self.role_pool(Role.PREFILL, candidates))
 
     def prefill_ready_s(self, request: Request, inst: Instance) -> float:
         """Seconds until an engine would finish the prefill of a request."""
@@ -531,9 +531,10 @@ class GlobalScheduler:
         """Stale prefill engines to skip when another prefill engine has a fresh decode path."""
         if self.stale_handoff is None or request.phase is not Phase.PREFILL or request.single_leg:
             return set()
-        pool = self.role_pool(Role.PREFILL, self.live_instances(exclude=set(exclude)))
+        live = self.live_instances(exclude=set(exclude))
         if self.builds is not None:
-            pool = self.decodable(pool)
+            live = self.decodable(live)
+        pool = self.role_pool(Role.PREFILL, live)
         fresh = {inst.iid for inst in self._fresh_producers(pool)}
         return {inst.iid for inst in pool} - fresh
 
@@ -613,14 +614,17 @@ class GlobalScheduler:
         self, request: Request, instances: list[Instance], *, switching: bool = False
     ) -> tuple[list[Instance], set[str]]:
         """Prefill candidates for a request, and the decode engines among them that lend."""
-        pool = self.role_pool(Role.PREFILL, instances)
-        if self.builds is not None:
-            pool = self.decodable(pool, switching=switching)
+        candidates = (
+            self.decodable(instances, switching=switching)
+            if self.builds is not None and not request.single_leg
+            else instances
+        )
+        pool = self.role_pool(Role.PREFILL, candidates)
         if not self.prefill_on_decode:
             return pool, set()
         own = [inst for inst in pool if inst.role is Role.PREFILL]
         borrows = self.lender(request)
-        borrowed = [inst for inst in instances if borrows(inst)]
+        borrowed = [inst for inst in candidates if borrows(inst)]
         if not own and not borrowed:
             return pool, set()
         return own + borrowed, {inst.iid for inst in borrowed}

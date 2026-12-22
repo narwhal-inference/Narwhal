@@ -370,3 +370,23 @@ async def test_pair_join_refusal_reports_per_engine_failures(fleet, client):
 
     assert paired["outcome"] == "refused"
     assert "fabric p0->d0" in paired["error"]
+
+
+@pytest.mark.anyio
+async def test_leave_engine_returns_refusal_without_polling_when_delete_is_rejected(fleet, client):
+    fleet.answers["/narwhal/engines/p0", "p0"] = (
+        409,
+        {"error": {"message": "cannot remove last prefill engine", "reason": "last_prefill"}},
+    )
+    fleet.answers["/narwhal/engines/z9", "z9"] = (
+        404,
+        {"error": {"message": "unknown engine: z9", "reason": "unknown_engine"}},
+    )
+
+    refused_409 = await leave_engine(client, "p0", wait=True, timeout_s=5.0, poll_s=2.0)
+    refused_404 = await leave_engine(client, "z9", wait=True, timeout_s=5.0, poll_s=2.0)
+
+    assert (refused_409["outcome"], refused_409["status"]) == ("refused", 409)
+    assert "last prefill" in (refused_409["error"] or "")
+    assert (refused_404["outcome"], refused_404["status"]) == ("refused", 404)
+    assert "unknown engine" in (refused_404["error"] or "")
