@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from narwhal.scheduling.demand import DemandModel
 from narwhal.scheduling.scheduler.occupancy import (
     SlotRefusals,
     SlotWaitHeadroom,
@@ -17,6 +18,7 @@ from narwhal.scheduling.scheduler.occupancy import (
     peak_holds,
     remaining_output,
 )
+from narwhal.scheduling.scoring import SplitScorer
 
 
 @pytest.mark.parametrize(
@@ -38,7 +40,12 @@ def test_decode_span_holds_the_prompt_and_output_until_the_last_token(request_fo
     request = request_for("r", 100, output_len=10, wanted_len=30)
 
     assert decode_span(request, 5.0, 0.5, lambda r: 0) == (5.0, 15.0, 130)
-    assert decode_span(request_for("r", 100), 5.0, 0.5, lambda r: 0) == (5.0, math.inf, 100)
+    assert decode_span(request, 5.0, 0.5, lambda r: 0, handoff_s=0.4) == (5.0, 15.4, 130)
+    assert decode_span(request_for("r", 100), 5.0, 0.5, lambda r: 0, handoff_s=0.4) == (
+        5.0,
+        math.inf,
+        100,
+    )
 
 
 def test_peak_holds_counts_overlapping_holds_inside_the_span():
@@ -302,3 +309,170 @@ def test_queued_handoffs_follow_the_order_prefills_reach_the_engine(build, reque
         (pytest.approx(0.15), 60),
         (pytest.approx(0.45), 310),
     ]
+
+
+def _publish_handoff(scheduler, request_for, clock, *, delay_s: float, iid: str = "d1") -> None:
+    monitor = scheduler.monitor
+    for idx, wait_s in enumerate((0.05, delay_s)):
+        rid = f"warm-{iid}-{idx}"
+        prefill = request_for(rid, 50, wanted_len=4)
+        monitor.dispatched("p0", prefill)
+        monitor.first_token("p0", rid)
+        decode = request_for(rid, 50, "decode", wanted_len=4)
+        monitor.dispatched(iid, decode)
+        clock.advance(wait_s)
+        monitor.output_token(iid, rid)
+        monitor.finished(iid, rid)
+    monitor.roll_interval()
+
+
+def test_decode_occupancy_includes_remaining_handoff_until_first_decode_token(
+    build, request_for, clock
+):
+    scheduler = build(
+        "PD",
+        profile_fields={"tpot_slope": 0.0, "tpot_intercept": 0.01, "decode_max_requests": 1},
+    )
+    _publish_handoff(scheduler, request_for, clock, delay_s=0.4)
+    monitor = scheduler.monitor
+    monitor.sequence_limit = lambda iid: 1
+
+    monitor.dispatched("p0", request_for("r0", 100, wanted_len=3))
+    monitor.first_token("p0", "r0")
+    monitor.dispatched("d1", request_for("r0", 100, "decode", wanted_len=3))
+    clock.advance(0.15)
+
+    monitor.dispatched("d1", request_for("r1", 100, "decode", wanted_len=3))
+    monitor.waiting["r2"] = request_for("r2", 100, "decode", wanted_len=3)
+    monitor.dispatched("p0", request_for("r3", 90, wanted_len=3))
+
+    occupancy = decode_occupancy(scheduler, 100)
+
+    # r0 has 0.25 s of its 0.40 s handoff left plus 0.03 s of generation = 0.28 s.
+    assert occupancy.handoff_s == pytest.approx(0.4)
+    assert occupancy.residents == (pytest.approx((0.0, 0.28, 103)),)
+    # r1 is unseated on d1 behind r0 (0.28 s) and holds 0.40 s handoff + 0.03 s generation.
+    assert occupancy.ends == {
+        ("d1", "r0"): pytest.approx(0.28),
+        ("d1", "r1"): pytest.approx(0.71),
+    }
+    assert occupancy.queued == (
+        pytest.approx((0.0, 0.43, 103)),
+        pytest.approx((0.0, 0.43, 103)),
+        pytest.approx((0.1, 0.53, 93)),
+    )
+
+    # Once r0 emits its first decode token, only its 2 remaining tokens (0.02 s) hold the seat.
+    monitor.output_token("d1", "r0")
+    started = decode_occupancy(scheduler, 100)
+    assert started.residents == (pytest.approx((0.0, 0.02, 103)),)
+
+
+def test_decode_check_counts_handoff_occupancy_on_short_output_bursts(build, request_for, clock):
+    scheduler = build(
+        "PD",
+        profile_fields={"tpot_slope": 0.0, "tpot_intercept": 0.01, "decode_max_requests": 1},
+    )
+    _publish_handoff(scheduler, request_for, clock, delay_s=0.45)
+    monitor = scheduler.monitor
+    monitor.sequence_limit = lambda iid: 1
+    for idx in range(2):
+        rid = f"b{idx}"
+        monitor.dispatched("p0", request_for(rid, 100, wanted_len=3))
+        monitor.first_token("p0", rid)
+        monitor.dispatched("d1", request_for(rid, 100, "decode", wanted_len=3))
+
+    # Two unstarted 3-token legs hold the single seat for 2 * (0.45 + 0.03) = 0.96 s.
+    within_budget = decode_check(
+        scheduler, request_for("ok", 100, wanted_len=3), ready_s=0.5, ttft_s=0.5
+    )
+    assert within_budget.refusal is None
+    assert within_budget.slot_wait_s == pytest.approx(0.46)
+
+    over_budget = decode_check(
+        scheduler, request_for("late", 100, wanted_len=3), ready_s=0.2, ttft_s=0.6
+    )
+    assert over_budget.refusal == "slot_wait"
+    assert over_budget.slot_wait_s == pytest.approx(0.76)
+
+
+def test_promoted_engine_queued_leg_starts_its_handoff_when_seated(build, request_for, clock):
+    scheduler = build(
+        "PD",
+        profile_fields={"tpot_slope": 0.0, "tpot_intercept": 0.01, "decode_max_requests": 1},
+    )
+    _publish_handoff(scheduler, request_for, clock, delay_s=0.4)
+    monitor = scheduler.monitor
+    monitor.sequence_limit = lambda iid: 1
+
+    monitor.dispatched("p0", request_for("r0", 100, wanted_len=3))
+    monitor.first_token("p0", "r0")
+    monitor.dispatched("d1", request_for("r0", 100, "decode", wanted_len=3))
+    clock.advance(0.15)
+
+    for rid in ("r1", "r2"):
+        monitor.dispatched("p0", request_for(rid, 100, wanted_len=3))
+        monitor.first_token("p0", rid)
+        monitor.dispatched("d1", request_for(rid, 100, "decode", wanted_len=3))
+
+    clock.advance(0.10)
+    monitor.finished("d1", "r2")
+
+    # r1 waited 0.28 s (> 0.25 s) unseated; its 0.40 s handoff starts only when r0 frees the seat.
+    clock.advance(0.18)
+    monitor.finished("d1", "r0")
+    promoted = decode_occupancy(scheduler, 100)
+    assert promoted.residents == (pytest.approx((0.0, 0.43, 103)),)
+
+    clock.advance(0.10)
+    decaying = decode_occupancy(scheduler, 100)
+    assert decaying.residents == (pytest.approx((0.0, 0.33, 103)),)
+
+
+def test_concurrent_prefilling_resident_keeps_full_handoff_until_prefill_ends(
+    build, request_for, clock
+):
+    scheduler = build(
+        "PD",
+        profile_fields={"tpot_slope": 0.0, "tpot_intercept": 0.01, "decode_max_requests": 1},
+    )
+    _publish_handoff(scheduler, request_for, clock, delay_s=0.4)
+    monitor = scheduler.monitor
+
+    # Concurrent leg holds both p0 (0.50 s prefill) and d1 before prefill finishes.
+    monitor.dispatched("p0", request_for("c0", 490, wanted_len=3))
+    monitor.dispatched("d1", request_for("c0", 490, "decode", wanted_len=3))
+    clock.advance(0.25)
+
+    while_prefilling = decode_occupancy(scheduler, 100)
+    assert while_prefilling.residents == (pytest.approx((0.0, 0.93, 493)),)
+
+    monitor.first_token("p0", "c0")
+    clock.advance(0.15)
+    after_prefill = decode_occupancy(scheduler, 100)
+    assert after_prefill.residents == (pytest.approx((0.0, 0.28, 493)),)
+
+
+def test_split_scorer_compounds_handoff_delay_across_refused_short_requests(
+    build, request_for, clock
+):
+    scheduler = build(
+        "PD",
+        profile_fields={"tpot_slope": 0.0, "tpot_intercept": 0.01, "decode_max_requests": 1},
+    )
+    _publish_handoff(scheduler, request_for, clock, delay_s=0.4)
+    monitor = scheduler.monitor
+    monitor.dispatched("p0", request_for("r0", 100, wanted_len=4))
+    monitor.first_token("p0", "r0")
+    monitor.dispatched("d1", request_for("r0", 100, "decode", wanted_len=4))
+    monitor.output_token("d1", "r0")
+    for idx in range(3):
+        scheduler.slot_refusals.note(request_for(f"ref{idx}", 100, wanted_len=3))
+
+    scorer = SplitScorer(DemandModel(monitor, scheduler, clock, window_s=60.0, bucket_s=5.0))
+    ratios = dict(scorer.decode_wait_ratios((1, 2), refused_s=1.0, refused_span_s=5.0))
+
+    # r0 has 0.03 s left; each refused request holds 0.40 + 0.03 = 0.43 s, so the third waits
+    # 0.03 + 0.86 = 0.89 s on 1 decode seat vs 0.43 s behind ref0 on 2 decode seats.
+    assert ratios[1] == pytest.approx(0.89)
+    assert ratios[2] == pytest.approx(0.43)
