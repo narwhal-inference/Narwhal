@@ -125,7 +125,7 @@ COMPLETIONS = Page(
                     "Each number is finite, all text is valid Unicode, and values are nested at "
                     "most 500 levels deep.",
                     "`model` is a string, `stream` is a boolean, and `n`, `best_of`, "
-                    "`max_tokens` and `max_completion_tokens` are 64-bit integers.",
+                    "`max_tokens` and `max_completion_tokens` are positive 64-bit integers.",
                     "`prompt` contains one prompt: a string, an array of token IDs, or a "
                     "single-element array wrapping one of those.",
                     "`prompt_embeds` contains one prompt. When set, `prompt` must be absent or "

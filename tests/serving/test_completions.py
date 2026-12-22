@@ -1494,6 +1494,40 @@ async def test_prompt_embeds_with_an_empty_prompt_reach_the_engine(client, engin
 
 
 @pytest.mark.parametrize(
+    "fields",
+    [
+        {"n": 0},
+        {"n": -1},
+        {"best_of": 0},
+        {"max_tokens": 0},
+        {"max_tokens": -5},
+        {"max_completion_tokens": 0},
+        {"max_completion_tokens": -2},
+    ],
+    ids=[
+        "n-zero",
+        "n-negative",
+        "best-of-zero",
+        "max-tokens-zero",
+        "max-tokens-negative",
+        "max-completion-zero",
+        "max-completion-negative",
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+async def test_non_positive_counts_answer_400_without_an_engine_request(
+    client, engines, fields, stream
+):
+    response = await client.post(
+        "/v1/completions", json={"prompt": "hi", "stream": stream, **fields}
+    )
+
+    error = response.json()["error"]
+    assert (response.status_code, error["param"]) == (400, next(iter(fields)))
+    assert engines.requests == []
+
+
+@pytest.mark.parametrize(
     ("prompt", "sent"),
     [("hi", "hi"), (["hi"], "hi"), ([1, 2], [1, 2]), ([[1, 2]], [1, 2]), ([7], [7])],
     ids=["string", "one-string", "token-ids", "one-token-array", "one-token-id"],

@@ -176,6 +176,8 @@ def completion_body_error(
             return f"{name} must be an integer", name
         if value is not None and abs(value) > MAX_INTEGER:
             return f"{name} must fit in 64 bits", name
+        if value is not None and value < 1:
+            return f"{name} must be at least 1", name
     prompt = body.get("prompt")
     if prompt is not None and not isinstance(prompt, str | list):
         return "prompt must be a string or an array", "prompt"
