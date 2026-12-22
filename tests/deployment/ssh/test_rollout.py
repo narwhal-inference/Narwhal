@@ -838,7 +838,7 @@ def test_roll_drains_and_refreshes_each_next_peer_when_engine_holds_roles(
     deploy: Callable[..., tuple[int, dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    harness = RollHarness(tmp_path, fleet_file, count=6, engine_held=True)
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2), engine_held=True)
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
 
@@ -1117,7 +1117,6 @@ def test_roll_stops_and_recovers_remaining_fleet_when_later_engine_fails(
     assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)} - {last_engine}
     assert len(harness.router.builds.on_next) == 5
 
-    # Resuming after the final engine stopped outside membership upgrades and rejoins it cleanly.
     harness.fail_relaunch.pop(last_engine)
     status, recovered = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
 
@@ -1144,9 +1143,11 @@ def test_roll_promotes_calibration_and_allows_reverting_to_previous_image(
     cal_after_forward = json.loads(harness.calibration_path.read_text())
     assert cal_after_forward["contract_fingerprint"] == harness.next_contract.fingerprint()
 
-    # Now revert back to IMAGE via a second `narwhal deploy roll`.
+    promoted_contract = json.loads((harness.limits_dir / "fleet.json").read_text())[
+        "engine_contract"
+    ]
     harness.next_contract = harness.current_contract
-    harness.current_contract = EngineContract(**cal_after_forward_contract_fields(harness))
+    harness.current_contract = EngineContract(**promoted_contract)
     harness.set_next_image(IMAGE)
     status, reverted = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
 
@@ -1156,8 +1157,73 @@ def test_roll_promotes_calibration_and_allows_reverting_to_previous_image(
     assert harness.router.builds.current == harness.next_contract
 
 
-def cal_after_forward_contract_fields(harness: RollHarness) -> dict[str, Any]:
-    return json.loads((harness.limits_dir / "fleet.json").read_text())["engine_contract"]
+def test_roll_resumes_from_drained_calibration_peer_and_interrupted_phase1_leave(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from narwhal.fleet import actions
+
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2), engine_held=True)
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+
+    with harness.router_client(
+        {}, ["http://192.0.2.10:8000"], ROUTER_TOKEN, 5.0, tmp_path
+    ) as client:
+        left = asyncio.run(actions.leave_engine(client, "n1", timeout_s=5.0))
+        assert left["outcome"] == "ok", left
+
+    status, paused = deploy(
+        "roll",
+        "--fleet",
+        str(fleet_file),
+        "--run",
+        str(harness.run_dir),
+        "--stop-after",
+        "2",
+    )
+    assert (status, paused["status"]) == (0, "success"), paused
+    upgraded_peer = paused["data"]["replaced"][0]
+
+    with harness.router_client(
+        {}, ["http://192.0.2.10:8000"], ROUTER_TOKEN, 5.0, tmp_path
+    ) as client:
+        drained = asyncio.run(
+            actions.drain(client, [upgraded_peer], deadline_s=60.0, wait=True, timeout_s=5.0)
+        )
+        assert drained["outcome"] == "ok", drained
+
+    status, finished = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+    assert (status, finished["status"]) == (0, "success"), finished
+    assert finished["data"]["promoted"] is True
+    assert set(harness.router.membership.ids) == {f"n{n}" for n in range(1, 7)}
+
+
+def test_roll_refuses_resuming_four_engine_fleet_when_peer_drain_cannot_keep_pair_serving(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = RollHarness(tmp_path, fleet_file, count=4)
+    harness.set_next_image(NEXT_IMAGE)
+    harness.router.builds.accept(harness.next_contract, ["n1", "n2", "n3", "n4"])
+    harness.router.builds.record("n1", harness.next_contract)
+    harness.router.builds.record("n2", harness.next_contract)
+    harness.router.monitor.instances["n1"].role = Role.PREFILL
+    harness.router.monitor.instances["n2"].role = Role.DECODE
+    harness.router.monitor.instances["n3"].role = Role.PREFILL
+    harness.router.monitor.instances["n4"].role = Role.DECODE
+    _install_harness(monkeypatch, harness)
+
+    status, refused = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, refused["status"]) == (1, "failed_gate"), refused
+    assert any("peer calibration" in msg for msg in messages(refused)), messages(refused)
 
 
 def test_ssh_host_driver_accepts_new_image_with_same_cache_layout_and_refuses_changed_layers(
@@ -1435,7 +1501,7 @@ def test_ssh_host_driver_profile_and_merge_copies_profile_when_target_already_in
     from narwhal.profiling.probe import offline as profile_offline
     from narwhal.profiling.store import measured_evidence
 
-    harness = RollHarness(tmp_path, fleet_file, count=6, engine_held=True)
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2), engine_held=True)
     sglang_contract = EngineContract(
         engine_version="0.5.10",
         image_digest=ORIG_IMAGE_ID,
@@ -1624,7 +1690,7 @@ def test_roll_rolls_back_phase2_step_on_remote_timeout_during_peer_readmit_prep(
 ) -> None:
     from narwhal.deployment.pipeline.commands import RemoteTimeout
 
-    harness = RollHarness(tmp_path, fleet_file, count=6, engine_held=True)
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2), engine_held=True)
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
     orig_factory = harness.driver_factory
