@@ -114,7 +114,7 @@ Both builds serve side by side, and `narwhal fleet status` marks upgraded member
 
 Press `Ctrl-C` to interrupt an active step. Run `narwhal fleet status` afterward to check for a drained calibration peer or a stopped member outside placement. Rerunning `narwhal deploy roll` resumes from that state and finishes the rollout.
 
-If the first pair fails a compatibility, calibration, or join check, `roll` restores the previous image and withdraws the next build. If a later step fails, `roll` halts while the remaining pool keeps serving. When a current-build peer still runs, `roll` restores the failed engine to the previous image.
+If the first pair fails a compatibility, calibration, or join check, `roll` restores the previous image and withdraws the next build. On a later step failure, `roll` halts while the remaining pool keeps serving. When a current-build peer still runs, `roll` restores the failed engine to the previous image.
 
 ## Upgrade a fleet on Kubernetes
 

@@ -12,7 +12,7 @@ import shlex
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -335,13 +335,12 @@ def _order_remaining_current(
     return (*middle, *keep_tail), target_roles
 
 
-from collections.abc import Collection  # noqa: E402
-
-
 def _plan_fresh_order(
     configured_order: Sequence[str],
     specs_by_id: Mapping[str, EngineSpec],
     live_roles: Mapping[str, str],
+    *,
+    absent_from_router: Collection[str] = (),
 ) -> RollOrder:
     if len(configured_order) < MIN_ROLL_ENGINES:
         raise RollGateError(
@@ -349,8 +348,16 @@ def _plan_fresh_order(
             "unpinned, or 5 role-pinned) so a prefill and decode pair stays live during peer "
             "calibration"
         )
-    live_prefills = [iid for iid in configured_order if live_roles.get(iid) == "prefill"]
-    live_decodes = [iid for iid in configured_order if live_roles.get(iid) == "decode"]
+    absent_set = set(absent_from_router)
+    absent = [iid for iid in configured_order if iid in absent_set]
+    present = [iid for iid in configured_order if iid not in absent_set]
+    if len(absent) > 2:
+        raise RollGateError(
+            f"router membership ({', '.join(present)}) differs from the fleet file; "
+            "run narwhal fleet reset first"
+        )
+    live_prefills = [iid for iid in present if live_roles.get(iid) == "prefill"]
+    live_decodes = [iid for iid in present if live_roles.get(iid) == "decode"]
     if not live_prefills or not live_decodes:
         raise RollGateError(
             "the running fleet must have at least one prefill and one decode engine"
@@ -371,27 +378,97 @@ def _plan_fresh_order(
 
     keep_prefill = live_prefills[-1]
     keep_decode = live_decodes[-1]
-    remaining = [iid for iid in configured_order if iid not in {keep_prefill, keep_decode}]
+    remaining_present = [iid for iid in present if iid not in {keep_prefill, keep_decode}]
 
-    first_prefill = next(
-        (iid for iid in remaining if live_roles.get(iid) == "prefill" and can_produce(iid)),
-        next((iid for iid in remaining if can_produce(iid)), None),
-    )
-    if first_prefill is None:
-        raise RollGateError("narwhal deploy roll requires at least two prefill-capable engines")
-    pool_after_prefill = [iid for iid in remaining if iid != first_prefill]
-    first_decode = next(
-        (iid for iid in pool_after_prefill if live_roles.get(iid) == "decode" and can_consume(iid)),
-        next((iid for iid in pool_after_prefill if can_consume(iid)), None),
-    )
-    if first_decode is None:
-        raise RollGateError("narwhal deploy roll requires at least two decode-capable engines")
+    first_prefill: str | None = None
+    first_decode: str | None = None
+    if len(absent) == 2:
+        a0, a1 = absent
+        if (
+            can_produce(a0)
+            and can_consume(a1)
+            and (specs_by_id[a0].role is Role.PREFILL or not (can_produce(a1) and can_consume(a0)))
+        ):
+            first_prefill, first_decode = a0, a1
+        elif can_produce(a1) and can_consume(a0):
+            first_prefill, first_decode = a1, a0
+        else:
+            raise RollGateError(
+                f"absent engines ({a0}, {a1}) cannot form a prefill and decode pair; "
+                "run narwhal fleet reset first"
+            )
+    elif len(absent) == 1:
+        only = absent[0]
+        prefer_decode = specs_by_id[only].role is Role.DECODE
+        if not prefer_decode and can_produce(only):
+            first_prefill = only
+            first_decode = next(
+                (
+                    iid
+                    for iid in remaining_present
+                    if live_roles.get(iid) == "decode" and can_consume(iid)
+                ),
+                next((iid for iid in remaining_present if can_consume(iid)), None),
+            )
+        if first_decode is None and can_consume(only):
+            first_decode = only
+            first_prefill = next(
+                (
+                    iid
+                    for iid in remaining_present
+                    if live_roles.get(iid) == "prefill" and can_produce(iid)
+                ),
+                next((iid for iid in remaining_present if can_produce(iid)), None),
+            )
+            if first_prefill is None:
+                first_decode = None
+        if first_prefill is None and can_produce(only):
+            first_prefill = only
+            first_decode = next((iid for iid in remaining_present if can_consume(iid)), None)
+        if first_prefill is None or first_decode is None:
+            raise RollGateError(
+                f"absent engine {only} cannot pair with the remaining engines; "
+                "run narwhal fleet reset first"
+            )
+    else:
+        first_prefill = next(
+            (
+                iid
+                for iid in remaining_present
+                if live_roles.get(iid) == "prefill" and can_produce(iid)
+            ),
+            next((iid for iid in remaining_present if can_produce(iid)), None),
+        )
+        if first_prefill is None:
+            raise RollGateError("narwhal deploy roll requires at least two prefill-capable engines")
+        pool_after_prefill = [iid for iid in remaining_present if iid != first_prefill]
+        first_decode = next(
+            (
+                iid
+                for iid in pool_after_prefill
+                if live_roles.get(iid) == "decode" and can_consume(iid)
+            ),
+            next((iid for iid in pool_after_prefill if can_consume(iid)), None),
+        )
+        if first_decode is None:
+            raise RollGateError("narwhal deploy roll requires at least two decode-capable engines")
 
     after_pair = [iid for iid in configured_order if iid not in {first_prefill, first_decode}]
     initial_next = {first_prefill: "prefill", first_decode: "decode"}
-    later, later_roles = _order_remaining_current(after_pair, specs_by_id, live_roles, initial_next)
+    later, later_roles = _order_remaining_current(
+        after_pair,
+        specs_by_id,
+        live_roles,
+        initial_next,
+        absent_from_router=absent_set - {first_prefill, first_decode},
+    )
     if not _steps_preserve_split_pair(
-        later, later_roles, specs_by_id, live_roles, initial_next, set(after_pair)
+        later,
+        later_roles,
+        specs_by_id,
+        live_roles,
+        initial_next,
+        set(after_pair) - absent_set,
     ):
         raise RollGateError(
             "narwhal deploy roll requires at least 6 unpinned engines (or 5 role-pinned engines) "
@@ -443,6 +520,18 @@ def _plan_resumed_order(
         existing_next,
         absent_from_router=absent_set,
     )
+    if not _steps_preserve_split_pair(
+        later,
+        later_roles,
+        specs_by_id,
+        live_roles,
+        existing_next,
+        set(on_current) - absent_set,
+    ):
+        raise RollGateError(
+            "resuming narwhal deploy roll requires enough engines to keep a prefill and decode "
+            "pair live during peer calibration"
+        )
     target_roles = {**existing_next, **later_roles}
     return RollOrder(
         first_prefill=None,
@@ -497,6 +586,7 @@ class SSHHostDriver:
         self._captures_cache = cache_capture(launcher(backend_name)) is not None
         self._measured_files: list[str] = []
         self._base_initialized = False
+        self._current_fp = "current"
 
     @property
     def engine_held(self) -> bool:
@@ -782,8 +872,8 @@ class SSHHostDriver:
             self.ssh, host, self.remote_dir, self.record, role, remove=True
         )
 
-    def _backup_role_files(self, role: str, host: Host) -> None:
-        backup = f"{self.remote_roll}/backup/{role}"
+    def _backup_role_files(self, role: str, host: Host, current_fp: str) -> None:
+        backup = f"runs/deploy/{self.run_id}/roll/backup-{current_fp}/{role}"
         role_env_rel = env_file(role)
         launch_cfg_rel = f"config/engine-launch.{role}.json"
         saved_launch = shlex.quote(f"{backup}/engine-launch.{role}.json")
@@ -798,12 +888,13 @@ class SSHHostDriver:
         )
         saved_env_text = self.ssh.run(host, "roles", f"back up {role} files", script)
         if saved_env_text.strip():
-            local_backup = self.roll_dir / "backup" / host.id / f".env.{role}"
+            backup_root = self.deployment.directory / "roll" / f"backup-{current_fp}"
+            local_backup = backup_root / host.id / f".env.{role}"
             local_backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             replace_private(local_backup, saved_env_text.encode())
 
-    def _restore_role_files(self, role: str, host: Host) -> dict[str, str]:
-        backup = f"{self.remote_roll}/backup/{role}"
+    def _restore_role_files(self, role: str, host: Host, current_fp: str) -> dict[str, str]:
+        backup = f"runs/deploy/{self.run_id}/roll/backup-{current_fp}/{role}"
         role_env_rel = env_file(role)
         launch_cfg_rel = f"config/engine-launch.{role}.json"
         saved_launch = shlex.quote(f"{backup}/engine-launch.{role}.json")
@@ -813,7 +904,9 @@ class SSHHostDriver:
             f"cp -f {saved_launch} {shlex.quote(launch_cfg_rel)}"
         )
         self.ssh.run(host, "roles", f"restore {role} files", script)
-        local_backup = self.roll_dir / "backup" / host.id / f".env.{role}"
+        local_backup = (
+            self.deployment.directory / "roll" / f"backup-{current_fp}" / host.id / f".env.{role}"
+        )
         if local_backup.is_file():
             return read_environment(local_backup)
         _, _, roles_dir = self.deployment.recorded_package()
@@ -1036,9 +1129,10 @@ class SSHHostDriver:
         assert candidate.roles_dir is not None
         role = self._role_of(iid)
         host = self.deployment.owner(role)
+        self._current_fp = current_contract.fingerprint()
         try:
             self._stop_role_processes(role, host)
-            self._backup_role_files(role, host)
+            self._backup_role_files(role, host, self._current_fp)
             for name in (f".env.{role}", f"engine-launch.{role}.json"):
                 remote.replace(
                     self.ssh,
@@ -1075,7 +1169,7 @@ class SSHHostDriver:
         host = self.deployment.owner(role)
         try:
             self._stop_role_processes(role, host)
-            env_values = self._restore_role_files(role, host)
+            env_values = self._restore_role_files(role, host, self._current_fp)
             self._boot_role(role, host, f"rb-{uuid.uuid4().hex[:6]}", env_values)
         except RollGateError:
             raise
@@ -1675,11 +1769,10 @@ async def _execute_rollout(
     announce: Any,
 ) -> dict[str, Any]:
     read_deadline = time.monotonic() + min(timeout_s, actions.READ_SECONDS)
-    status_doc = await actions.status(
-        client,
-        [_spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order],
-        timeout_s=timeout_s,
-    )
+    configured_payloads = [
+        _spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order
+    ]
+    status_doc = await actions.status(client, configured_payloads, timeout_s=timeout_s)
     if status_doc["outcome"] == actions.FAILED or not status_doc.get("router"):
         raise RollTransportError(str(status_doc.get("error") or "no router controls the fleet"))
     router_url = str(status_doc["router"])
@@ -1687,6 +1780,42 @@ async def _execute_rollout(
     if membership.get("wave", {}).get("active"):
         raise RollGateError("a whole-wave restart is active on the router")
     rows = membership.get("engines") or []
+
+    try:
+        builds_doc = await actions.engine_builds(client, read_deadline)
+    except actions.FleetError as error:
+        raise RollTransportError(str(error)) from None
+    current_entry = builds_doc.get("current")
+    if not isinstance(current_entry, dict) or not isinstance(current_entry.get("contract"), dict):
+        raise RollGateError("the router has no complete current engine_contract")
+    current_contract = EngineContract(**current_entry["contract"])
+    next_entry = builds_doc.get("next")
+    engine_builds_map = builds_doc.get("engines") or {}
+
+    if next_entry is not None:
+        drained_peers = [
+            (str(row["engine"]), str(row["role"]), str(row.get("state")))
+            for row in rows
+            if engine_builds_map.get(str(row["engine"])) == NEXT
+            and row.get("state") in ("draining", "drained")
+            and not row.get("leaving")
+            and not row.get("relaunch")
+        ]
+        if drained_peers:
+            for peer_id, peer_role, peer_state in drained_peers:
+                announce(f"roll: readmitting calibration peer {peer_id} ({peer_state})")
+                if peer_state == "draining":
+                    await _drain_peer(client, peer_id, deadline_s=deadline_s, timeout_s=timeout_s)
+                if driver.engine_held:
+                    driver.prepare_peer_readmit(peer_id, target_role=peer_role)
+                await _wait_peer_readmitted(client, peer_id, timeout_s=timeout_s)
+            status_doc = await actions.status(client, configured_payloads, timeout_s=timeout_s)
+            if status_doc["outcome"] == actions.FAILED or not status_doc.get("router"):
+                raise RollTransportError(
+                    str(status_doc.get("error") or "no router controls the fleet")
+                )
+            rows = (status_doc.get("membership") or {}).get("engines") or []
+
     member_ids = [str(row["engine"]) for row in rows]
     non_active = [
         f"{row['engine']} ({row['state']})"
@@ -1700,20 +1829,10 @@ async def _execute_rollout(
         )
     live_roles = {str(row["engine"]): str(row["role"]) for row in rows}
 
-    try:
-        builds_doc = await actions.engine_builds(client, read_deadline)
-    except actions.FleetError as error:
-        raise RollTransportError(str(error)) from None
-    current_entry = builds_doc.get("current")
-    if not isinstance(current_entry, dict) or not isinstance(current_entry.get("contract"), dict):
-        raise RollGateError("the router has no complete current engine_contract")
-    current_contract = EngineContract(**current_entry["contract"])
-    next_entry = builds_doc.get("next")
-
     configured_set = set(configured_order)
     extra_members = [iid for iid in member_ids if iid not in configured_set]
     missing_members = [iid for iid in configured_order if iid not in set(member_ids)]
-    if extra_members or (next_entry is None and missing_members):
+    if extra_members or (next_entry is None and len(missing_members) > 2):
         raise RollGateError(
             f"router membership ({', '.join(member_ids)}) differs from the fleet file; "
             "run narwhal fleet reset first"
@@ -1733,12 +1852,17 @@ async def _execute_rollout(
             configured_order,
             specs_by_id,
             live_roles,
-            builds_doc.get("engines") or {},
+            engine_builds_map,
             absent_from_router=missing_members,
         )
     else:
         accepted_contract = None
-        plan = _plan_fresh_order(configured_order, specs_by_id, live_roles)
+        plan = _plan_fresh_order(
+            configured_order,
+            specs_by_id,
+            live_roles,
+            absent_from_router=missing_members,
+        )
 
     current_members = set(member_ids)
     steps: list[dict[str, Any]] = []
@@ -1770,16 +1894,21 @@ async def _execute_rollout(
         accepted_on_router = False
         try:
             for idx, iid in enumerate((first_p, first_d)):
-                prev_role = live_roles[iid]
-                announce(f"roll: draining and removing {iid} ({prev_role}) for the next build pair")
-                leave_doc = await actions.leave_engine(
-                    client, iid, deadline_s=deadline_s, timeout_s=timeout_s
-                )
-                if leave_doc["outcome"] == actions.FAILED:
-                    raise RollTransportError(str(leave_doc.get("error")))
-                if leave_doc["outcome"] != actions.OK:
-                    raise RollGateError(f"{iid}: {leave_doc.get('error')}")
-                current_members.discard(iid)
+                prev_role = live_roles.get(iid, specs_by_id[iid].role.value)
+                if iid in current_members:
+                    announce(
+                        f"roll: draining and removing {iid} ({prev_role}) for the next build pair"
+                    )
+                    leave_doc = await actions.leave_engine(
+                        client, iid, deadline_s=deadline_s, timeout_s=timeout_s
+                    )
+                    if leave_doc["outcome"] == actions.FAILED:
+                        raise RollTransportError(str(leave_doc.get("error")))
+                    if leave_doc["outcome"] != actions.OK:
+                        raise RollGateError(f"{iid}: {leave_doc.get('error')}")
+                    current_members.discard(iid)
+                else:
+                    announce(f"roll: relaunching absent engine {iid} ({prev_role}) for next pair")
                 left_for_pair.append((iid, prev_role))
                 contract = driver.relaunch_engine(
                     iid,
