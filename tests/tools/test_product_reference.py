@@ -97,6 +97,7 @@ def toy() -> EngineBackend:
         name="toy",
         label="Toy",
         tested_image="toy:1@sha256:00",
+        tested_checkpoint_formats=("GGUF",),
         tested_tensor_parallel=(1, 2),
         launch_defaults=(("TOY_A", "1"), ("TOY_B", "2")),
         context_shortfall=3,
@@ -158,6 +159,9 @@ def test_backend_tables_mark_what_each_backend_supports(toy):
     assert '`"start": "direct"`. | Yes | No |\n' in tables
     assert "| Cache capture | Captures the cache layout of a serving engine. | No | Yes |" in tables
     assert "| `slot-file` | `toy` | Yes | sequential, staged | router |" in tables
+    assert "| Backend | Tested checkpoint formats | Launch KV cache types |\n" in tables
+    assert "| `toy` | GGUF | None |\n" in tables
+    assert "| `vllm` | BF16, FP8, NVFP4, GGUF | `auto`, `fp8`, `fp8_e4m3` |\n" in tables
     assert (
         "| `toy` | Toy | `slot-file` | 3 | | `toy:1@sha256:00` | 1, 2 | "
         "`TOY_A=1`<br>`TOY_B=2` |" in tables
@@ -304,6 +308,7 @@ def test_backend_page_shows_every_backend_and_field():
         "context_shortfall",
         "decode_repeats",
         "tested_image",
+        "tested_checkpoint_formats",
         "tested_tensor_parallel",
         "launch_defaults",
         "api_key_reason",

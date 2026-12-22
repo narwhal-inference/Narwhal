@@ -40,4 +40,5 @@ def backend() -> EngineBackend:
         role_switch=RouterRoleSwitch(),
         icon=resources.files(__name__).joinpath("icon.png").read_bytes(),
         direct=_direct,
+        tested_checkpoint_formats=("GGUF",),
     )

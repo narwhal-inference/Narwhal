@@ -111,6 +111,35 @@ def test_inputs_accepts_engines_placed_on_named_nodes(env, placed):
             {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_TENSOR_PARALLEL_SIZE": "4"},
             "engine-1: NARWHAL_TENSOR_PARALLEL_SIZE 4 exceeds the engine's 2 GPUs",
         ),
+        ({"NARWHAL_ENGINE_BACKEND": "llamacpp"}, "has no engine launcher"),
+        (
+            {"NARWHAL_KV_CACHE_DTYPE": "fp8", "NARWHAL_NODE_2_KV_CACHE_DTYPE": "auto"},
+            "set NARWHAL_KV_CACHE_DTYPE once for the fleet, not NARWHAL_NODE_2_KV_CACHE_DTYPE",
+        ),
+        (
+            {"NARWHAL_NODE_2_ENGINE_BACKEND": "sglang"},
+            "set NARWHAL_ENGINE_BACKEND once for the fleet, not NARWHAL_NODE_2_ENGINE_BACKEND",
+        ),
+        (
+            {
+                "NARWHAL_ENGINE_BACKEND": "sglang",
+                "NARWHAL_KUBERNETES_API_KEY_SECRET": "narwhal-engine-key/key",
+                "NARWHAL_KV_CACHE_DTYPE": "fp8",
+            },
+            "NARWHAL_KV_CACHE_DTYPE 'fp8'",
+        ),
+        (
+            {"NARWHAL_MODEL_DTYPE": "fp8"},
+            "NARWHAL_MODEL_DTYPE 'fp8' must be bfloat16 or float16",
+        ),
+        (
+            {"NARWHAL_MODEL_DTYPE": "bfloat16", "NARWHAL_NODE_2_MODEL_DTYPE": "float16"},
+            "Narwhal deploys engines of one model dtype",
+        ),
+        (
+            {"NARWHAL_NODE_2_MODEL_DTYPE": "float16"},
+            "Narwhal deploys engines of one model dtype",
+        ),
     ],
     ids=[
         "namespace",
@@ -142,6 +171,13 @@ def test_inputs_accepts_engines_placed_on_named_nodes(env, placed):
         "engine-sizes-by-entry",
         "engine-tp-non-decimal",
         "engine-tp-exceeds-gpus",
+        "launcherless-backend",
+        "mixed-kv-cache-dtype",
+        "per-engine-backend",
+        "unsupported-kv-cache-dtype",
+        "invalid-model-dtype",
+        "mixed-model-dtype",
+        "partial-per-engine-model-dtype",
     ],
 )
 def test_inputs_names_each_input_the_controller_refuses(env, change, cause):
@@ -153,8 +189,13 @@ def test_inputs_names_each_input_the_controller_refuses(env, change, cause):
     [
         {"NARWHAL_KUBERNETES_NODE_COUNT": "1", "NARWHAL_GPUS_PER_ENGINE": "2"},
         {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_NODE_5_TENSOR_PARALLEL_SIZE": "2"},
+        {
+            "NARWHAL_KUBERNETES_NODE_COUNT": "2",
+            "NARWHAL_NODE_1_MODEL_DTYPE": "float16",
+            "NARWHAL_NODE_2_MODEL_DTYPE": "float16",
+        },
     ],
-    ids=["one-node", "entry-at-the-shared-size"],
+    ids=["one-node", "entry-at-the-shared-size", "identical-per-engine-model-dtype"],
 )
 def test_inputs_accepts_engines_of_one_size(env, change):
     inputs.inputs({**env, **change})

@@ -289,6 +289,14 @@ def backend_tables(found: Sequence[EngineBackend]) -> list[str]:
         [label, _and([_code(name) for name, kind in PART_MEDIA.items() if kind == media])]
         for media, label in text.MEDIA_LABELS.items()
     ]
+    formats = [
+        [
+            _code(backend.name),
+            ", ".join(backend.tested_checkpoint_formats) or "None",
+            _codes(launcher.kv_cache_dtypes) if launcher is not None else "None",
+        ]
+        for backend, launcher in zip(found, launchers, strict=True)
+    ]
     release = [
         [
             _code(backend.name),
@@ -322,6 +330,9 @@ def backend_tables(found: Sequence[EngineBackend]) -> list[str]:
         text.MEDIA_PARTS,
         _table(["Media type", "Part types and fields"], parts, set()),
         text.MEDIA_TYPES.format(text_parts=_and([_code(name) for name in sorted(TEXT_PARTS)])),
+        "## Checkpoint and KV cache formats",
+        _table(["Backend", "Tested checkpoint formats", "Launch KV cache types"], formats, set()),
+        text.BACKEND_FORMATS,
         "## Engines and images",
         _table(
             [

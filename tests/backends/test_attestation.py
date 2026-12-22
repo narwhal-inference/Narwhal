@@ -342,7 +342,13 @@ def sglang_context(tmp_path):
     """Function that writes the SGLang captures and returns their attestation context."""
 
     def write(
-        server=SGLANG_INFO, log="max_running_requests=8\n", chosen=None, requested="8", page="1"
+        server=SGLANG_INFO,
+        log="max_running_requests=8\n",
+        chosen=None,
+        requested="8",
+        page="1",
+        kv_cache_dtype="auto",
+        extra_args=(),
     ):
         transfer = {
             "transfer_backend": "mooncake",
@@ -352,6 +358,9 @@ def sglang_context(tmp_path):
         }
         args = ["--page-size", page, "--decode-attention-backend", "flashinfer"]
         args += ["--prefill-attention-backend", "flashinfer"]
+        if kv_cache_dtype is not None:
+            args += ["--kv-cache-dtype", kv_cache_dtype]
+        args += list(extra_args)
         cap = [] if requested is None else ["--max-running-requests", requested]
         plan = {"connector": transfer, "args": [*args, *cap]}
         context = container_context(tmp_path, server, plan)
@@ -369,6 +378,7 @@ def test_sglang_evidence_records_the_server_contract_and_bootstrap(sglang_contex
     contract = evidence.contract
     assert evidence.engine_version == "0.5.23"
     assert (contract["model_dtype"], contract["attention_backend"]) == ("bfloat16", "triton")
+    assert contract["kv_cache_dtype"] == "auto"
     assert (contract["connector"], contract["speculative_config"]) == ("mooncake", "disabled")
     assert evidence.launch == {
         "bootstrap": {"bootstrap_host": "10.0.0.1", "bootstrap_port": 8998},
@@ -417,6 +427,10 @@ def test_sglang_evidence_records_the_served_request_limit(sglang_context, change
         ({"server": {**SGLANG_INFO, "decode_attention_backend": "triton"}}, "decode attention"),
         ({"server": {**SGLANG_INFO, "prefill_attention_backend": "triton"}}, "prefill attention"),
         ({"server": {**SGLANG_INFO, "prefill_attention_backend": None}}, "prefill attention"),
+        ({"server": {**SGLANG_INFO, "kv_cache_dtype": "fp8_e4m3"}}, "KV cache dtype"),
+        ({"kv_cache_dtype": "fp8_e4m3"}, "KV cache dtype"),
+        ({"kv_cache_dtype": None}, "KV cache dtype"),
+        ({"extra_args": ("--kv-cache-dtype", "auto")}, "KV cache dtype"),
         ({"log": "max_running_requests=6\n"}, "serves at most 6"),
         ({"chosen": True, "log": "max_running_requests=6\n"}, "serves at most 6"),
         (
@@ -436,6 +450,33 @@ def test_sglang_evidence_accepts_the_planned_page_size(sglang_context):
     context = sglang_context(page="64", server={**SGLANG_INFO, "page_size": 64})
 
     assert launcher("sglang").attestation_evidence(context).engine_version == "0.5.23"
+
+
+@pytest.mark.parametrize("dtype", ["auto", "fp8_e4m3"])
+def test_sglang_evidence_attests_launch_kv_cache_dtype(tmp_path, runtime, dtype):
+    _, args, transfer = served(
+        "sglang",
+        runtime(
+            "sglang",
+            kv_cache_dtype=dtype,
+            extra_args=[
+                "--decode-attention-backend",
+                "flashinfer",
+                "--prefill-attention-backend",
+                "flashinfer",
+            ],
+        ),
+    )
+    server = {**SGLANG_INFO, "kv_cache_dtype": dtype}
+    context = container_context(tmp_path, server, {"connector": transfer, "args": args})
+    (context.attempt / "startup.log").write_text("max_running_requests=256\n")
+    env = "NARWHAL_SGLANG_BOOTSTRAP_HOST=10.0.0.1\nNARWHAL_SGLANG_BOOTSTRAP_PORT=8998\n"
+    (context.run / "container.env").write_text(env)
+
+    evidence = launcher("sglang").attestation_evidence(context)
+
+    assert args[args.index("--kv-cache-dtype") + 1] == dtype
+    assert evidence.contract["kv_cache_dtype"] == dtype
 
 
 def test_sglang_evidence_leaves_out_an_unflagged_and_unlogged_limit(sglang_context):

@@ -23,10 +23,11 @@ def upgrade(contract):
     [
         ({"kv_heads": 4}, "contract.kv_heads is 4"),
         ({"model_dtype": "float16"}, "contract.model_dtype"),
+        ({"kv_cache_dtype": "fp8"}, "contract.kv_cache_dtype is 'fp8'"),
         ({}, "matches the current build"),
         ({"attention_backend": ""}, "unset: attention_backend"),
     ],
-    ids=["cache-geometry", "model", "same", "unset"],
+    ids=["cache-geometry", "model", "kv-cache-dtype", "same", "unset"],
 )
 def test_build_problem_names_field(change, match):
     proposed = dataclasses.replace(CONTRACT, **change)
@@ -68,4 +69,16 @@ def test_next_build_attestation_passes_only_with_alternate(document, contract, u
     assert verify_attestation(payload, contract, live, alternate=upgrade) == []
     assert verify_attestation(payload, contract, live) == [
         "contract.engine_version is '1.3.0', expected '1.2.3'"
+    ]
+
+
+def test_verify_attestation_rejects_mismatched_kv_cache_dtype(document, contract, identity):
+    expected = dataclasses.replace(contract, kv_cache_dtype="auto")
+    mismatched = dataclasses.replace(contract, kv_cache_dtype="fp8")
+    sources = {**document.sources, "kv_cache_dtype": "launch"}
+    attested = dataclasses.replace(document, contract=mismatched, sources=sources)
+    payload = make_attestation(attested, identity)
+
+    assert verify_attestation(payload, expected, identity) == [
+        "contract.kv_cache_dtype is 'fp8', expected 'auto'"
     ]

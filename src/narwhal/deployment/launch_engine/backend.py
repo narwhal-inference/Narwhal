@@ -43,7 +43,9 @@ class EngineLauncher(ABC):
     pod_inspections: ClassVar[ModuleType | None] = None
     launch_varying_flags: ClassVar[frozenset[str]]
     live_probe: ClassVar[LiveProbe]
-    fleet_settings: ClassVar[frozenset[str]] = frozenset({"KV_CACHE_DTYPE"})
+    fleet_settings: ClassVar[frozenset[str]] = frozenset(
+        {"ENGINE_BACKEND", "ENGINE_CONNECTOR", "KV_CACHE_DTYPE"}
+    )
     kv_cache_dtypes: ClassVar[tuple[str, ...]]
     intra_host_environment: ClassVar[Mapping[str, str]] = {}
     # CLI flag for the NCCL rendezvous port, or None if the backend has no flag.
