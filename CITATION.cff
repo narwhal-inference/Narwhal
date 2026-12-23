@@ -6,7 +6,7 @@ abstract: >-
   prefill and decode engines and dynamically reassigns running engines between
   roles without reloading model weights.
 type: software
-version: 0.63.0
+version: 0.63.1
 license: Apache-2.0
 repository-code: https://github.com/narwhal-inference/Narwhal
 repository-artifact: https://pypi.org/project/narwhal-inference/
