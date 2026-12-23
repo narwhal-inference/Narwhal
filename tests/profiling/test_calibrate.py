@@ -259,12 +259,24 @@ async def test_calibrate_reuses_every_group_of_a_matching_base(local, engines, t
 
 
 @pytest.mark.anyio
-async def test_calibrate_warms_cold_pair_before_recording_first_sample(
+async def test_calibrate_warms_cold_pair_on_engine_held_roles_before_recording_first_sample(
     timed_engines, clock, routed, tmp_path, monkeypatch
 ):
+    from narwhal.backends import load as real_load_backend
+    from narwhal.engines.role_switch import RoleSwitcher
     from narwhal.engines.stream import parse_event
+    from narwhal.types import RoleModel
 
     seen_pair_handoffs: dict[tuple[str, str], int] = {}
+
+    class _EngineHeldSwitcher(RoleSwitcher):
+        model = RoleModel.ENGINE
+
+        async def switch(self, client, base, role, launch=None, *, wait_releases=False) -> None:
+            return None
+
+        async def role(self, client, base) -> Role | None:
+            return Role.PREFILL
 
     class _FakeHandoffClient:
         def __init__(self, **_kw):
@@ -290,7 +302,19 @@ async def test_calibrate_warms_cold_pair_before_recording_first_sample(
         async def aclose(self) -> None:
             return None
 
+    real_vllm = real_load_backend("vllm")
+    fake_backend = type(
+        "_FakeBackend",
+        (),
+        {
+            "dialect": real_vllm.dialect,
+            "role_switcher": staticmethod(lambda _connector: _EngineHeldSwitcher()),
+        },
+    )()
+    timed_engines.attest("e0")
+    timed_engines.attest("e1")
     routed(timed_engines.transport)
+    monkeypatch.setattr("narwhal.profiling.probe.calibrate.load_backend", lambda _b: fake_backend)
     monkeypatch.setattr("narwhal.profiling.probe.calibrate.EngineClient", _FakeHandoffClient)
     cfg = fleet_config(tmp_path)
     out = tmp_path / "calibration.json"
@@ -321,3 +345,61 @@ async def test_calibrate_warms_cold_pair_before_recording_first_sample(
         ]
         assert len(matching) == 10
         assert g["maximum_seconds"] < 0.1
+
+
+@pytest.mark.anyio
+async def test_calibrate_keeps_cold_first_handoff_when_roles_are_not_engine_held(
+    timed_engines, clock, routed, tmp_path, monkeypatch
+):
+    from narwhal.engines.stream import parse_event
+
+    seen_pair_handoffs: dict[tuple[str, str], int] = {}
+
+    class _FakeHandoffClient:
+        def __init__(self, **_kw):
+            self.kv = type("_Kv", (), {"concurrent": False})()
+
+        async def start_handoff(self, url, path, body, headers, *, producer=None):
+            clock.advance(0.05)
+            return type(
+                "_Handoff",
+                (),
+                {"producer_url": url, "prefill_seconds": 0.05, "prefilled_at": clock()},
+            )()
+
+        async def decode_handoff(self, handoff, url, path, body, headers, *, first_token_timeout_s):
+            pair = (handoff.producer_url, url)
+            count = seen_pair_handoffs.get(pair, 0) + 1
+            seen_pair_handoffs[pair] = count
+            clock.advance(0.145 if count == 1 else 0.011)
+            event = parse_event('data: {"choices": [{"text": "x"}]}')
+            assert event is not None
+            yield [event]
+
+        async def aclose(self) -> None:
+            return None
+
+    routed(timed_engines.transport)
+    monkeypatch.setattr("narwhal.profiling.probe.calibrate.EngineClient", _FakeHandoffClient)
+    cfg = fleet_config(tmp_path)
+    out = tmp_path / "calibration.json"
+
+    status = await calibrate(
+        cfg,
+        input_tokens=(100, 512),
+        samples_per_group=10,
+        observation_timeout_s=10.0,
+        out=out,
+    )
+
+    document = json.loads(out.read_text())
+    assert status == 0
+    assert document["status"] == "complete"
+    assert seen_pair_handoffs == {
+        ("http://e0:8000", "http://e1:8000"): 20,
+        ("http://e1:8000", "http://e0:8000"): 20,
+    }
+    first_target_max = [
+        g["maximum_seconds"] for g in document["groups"] if g["target_input_tokens"] == 100
+    ]
+    assert all(m >= 0.14 for m in first_target_max)
