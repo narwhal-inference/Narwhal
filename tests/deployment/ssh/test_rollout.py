@@ -1749,7 +1749,11 @@ def test_roll_skips_draining_pinned_same_role_peers_during_incremental_calibrati
 
     assert (status, result["status"]) == (0, "success"), result
     prepared = [event for event in harness.events if event[0] == "prepare_peer_readmit"]
-    assert len(prepared) == 5, prepared
+    assert [(event[1], event[2]) for event in prepared] == [
+        ("n4", "decode"),
+        ("n4", "decode"),
+        ("n5", "decode"),
+    ]
     _assert_same_build_pair_always_serving(harness.serving_snapshots)
 
 
@@ -2051,3 +2055,240 @@ def test_ssh_host_driver_prepare_candidate_refuses_candidate_image_without_peer_
 
     with pytest.raises(RollGateError, match=r"UCX 1\.22"):
         driver.prepare_candidate(NEXT_IMAGE)
+
+
+def _install_busy_engine_held_roles(
+    monkeypatch: pytest.MonkeyPatch,
+    harness: RollHarness,
+) -> dict[str, Role]:
+    """Attach real `EngineHeldRoles` state and simulated busy `next`-build decode traffic."""
+    import asyncio
+
+    from narwhal.engines.builds import NEXT
+    from narwhal.engines.role_switch import EngineHeldRoles
+    from narwhal.fleet import actions as fleet_actions
+    from narwhal.runtime.transfer_refresh import refresh_consumers
+    from narwhal.types import Phase, Request
+
+    router = harness.router
+    live_engine_roles: dict[str, Role] = {
+        spec.url.rstrip("/"): router.monitor.instances[spec.iid].role
+        for spec in router.membership.specs
+    }
+
+    class _FakeSglangRoles(EngineHeldRoles):
+        requires_idle = True
+
+        async def role(self, client: httpx.AsyncClient, base: str) -> Role | None:
+            return live_engine_roles.get(base.rstrip("/"))
+
+        async def change_role(
+            self,
+            client: httpx.AsyncClient,
+            base: str,
+            role: Role,
+            launch: Mapping[str, Any] | None,
+            *,
+            wait_releases: bool = False,
+        ) -> bool:
+            key = base.rstrip("/")
+            if live_engine_roles.get(key) == role:
+                return False
+            live_engine_roles[key] = role
+            return True
+
+    switcher = _FakeSglangRoles()
+    router.role_switch = switcher
+    router.scheduler.availability.roles_bound = True
+    router.scheduler.switch_requires_idle = True
+    router.scheduler.on_flip = router._begin_switch
+    router.scheduler.stale_handoff = router.stale_handoff
+    for spec in router.membership.specs:
+        if router.monitor.instances[spec.iid].role is Role.PREFILL:
+            switcher._generations[spec.url.rstrip("/")] = 1
+        else:
+            switcher._received[spec.url.rstrip("/")] = {}
+
+    async def tick_traffic_and_refresh() -> None:
+        instances = router.monitor.instances
+        live = router.scheduler.live_instances()
+        next_prefills = [
+            inst
+            for inst in live
+            if inst.role is Role.PREFILL and router.builds.build(inst.iid) == NEXT
+        ]
+        next_decodes = [
+            inst
+            for inst in live
+            if inst.role is Role.DECODE and router.builds.build(inst.iid) == NEXT
+        ]
+        live_decode_ids = {inst.iid for inst in next_decodes}
+        for iid, inst in instances.items():
+            if (
+                iid not in live_decode_ids
+                or iid == router.transfer_refresh.held
+                or iid in router.scheduler.draining
+                or iid in router.scheduler.availability.switching
+            ):
+                inst.decode.pop("steady-next-req", None)
+        for dec in next_decodes:
+            fresh_producers = [
+                pre for pre in next_prefills if not router.stale_handoff(pre.iid, dec.iid)
+            ]
+            if fresh_producers and dec.iid != router.transfer_refresh.held:
+                for pre in fresh_producers:
+                    router.note_handoff(pre.iid, dec.iid)
+                dec.decode["steady-next-req"] = Request(
+                    "steady-next-req",
+                    128,
+                    phase=Phase.DECODE,
+                    prefill_instance=fresh_producers[0].iid,
+                )
+            else:
+                dec.decode.pop("steady-next-req", None)
+        refresh_consumers(router)
+        if router.transfer_refresh.tasks:
+            await asyncio.gather(*list(router.transfer_refresh.tasks))
+
+    orig_drain = fleet_actions.drain
+    orig_leave = fleet_actions.leave_engine
+    orig_readmit = fleet_actions.readmit
+
+    async def drain_with_monitor_tick(
+        client: RouterClient,
+        engines: list[str],
+        *,
+        deadline_s: float = 300.0,
+        wait: bool = False,
+        timeout_s: float = 30.0,
+    ) -> dict[str, Any]:
+        for iid in engines:
+            router.monitor.instances[iid].decode.pop("steady-next-req", None)
+        doc = await orig_drain(
+            client, engines, deadline_s=deadline_s, wait=wait, timeout_s=timeout_s
+        )
+        await tick_traffic_and_refresh()
+        return doc
+
+    async def leave_with_monitor_tick(
+        client: RouterClient,
+        iid: str,
+        *,
+        deadline_s: float = 300.0,
+        timeout_s: float = 30.0,
+    ) -> dict[str, Any]:
+        if iid in router.monitor.instances:
+            router.monitor.instances[iid].decode.pop("steady-next-req", None)
+        doc = await orig_leave(client, iid, deadline_s=deadline_s, timeout_s=timeout_s)
+        await tick_traffic_and_refresh()
+        return doc
+
+    async def readmit_with_monitor_tick(
+        client: RouterClient, engines: list[str], *, timeout_s: float = 30.0
+    ) -> dict[str, Any]:
+        await tick_traffic_and_refresh()
+        doc = await orig_readmit(client, engines, timeout_s=timeout_s)
+        await tick_traffic_and_refresh()
+        return doc
+
+    monkeypatch.setattr(fleet_actions, "drain", drain_with_monitor_tick)
+    monkeypatch.setattr(fleet_actions, "leave_engine", leave_with_monitor_tick)
+    monkeypatch.setattr(fleet_actions, "readmit", readmit_with_monitor_tick)
+    monkeypatch.setattr("narwhal.deployment.ssh.rollout.READMIT_POLL_S", 0.01)
+
+    orig_factory = harness.driver_factory
+
+    def engine_held_driver_factory(*args: Any, **kwargs: Any) -> FakeRollDriver:
+        drv = orig_factory(*args, **kwargs)
+        orig_relaunch = drv.relaunch_engine
+        orig_cal_step = drv.calibrate_peer_step
+        orig_prep = drv.prepare_peer_readmit
+
+        def relaunch_as_prefill(iid: str, **kw: Any) -> EngineContract:
+            contract = orig_relaunch(iid, **kw)
+            live_engine_roles[_engine_url(int(iid[1:])).rstrip("/")] = Role.PREFILL
+            return contract
+
+        def calibrate_flipping_unpinned_peers(
+            upgraded_specs: Sequence[EngineSpec],
+            *,
+            base_cal: Path,
+            pairs_with: str | None,
+            final: bool,
+            next_contract: EngineContract,
+            router_url: str,
+        ) -> tuple[Path, float | None]:
+            return orig_cal_step(
+                upgraded_specs,
+                base_cal=base_cal,
+                pairs_with=pairs_with,
+                final=final,
+                next_contract=next_contract,
+                router_url=router_url,
+            )
+
+        def flip_peer_role(iid: str, *, target_role: str) -> None:
+            orig_prep(iid, target_role=target_role)
+            opposite = Role.DECODE if target_role == "prefill" else Role.PREFILL
+            live_engine_roles[_engine_url(int(iid[1:])).rstrip("/")] = opposite
+
+        drv.relaunch_engine = relaunch_as_prefill  # type: ignore[method-assign]
+        drv.calibrate_peer_step = calibrate_flipping_unpinned_peers  # type: ignore[method-assign]
+        drv.prepare_peer_readmit = flip_peer_role  # type: ignore[method-assign]
+        return drv
+
+    monkeypatch.setattr("narwhal.deployment.ssh.rollout.SSHHostDriver", engine_held_driver_factory)
+    return live_engine_roles
+
+
+@pytest.mark.parametrize(
+    ("count", "pin", "prefill_nodes"),
+    [
+        (6, False, (1, 2)),
+        (5, True, (1, 2, 3)),
+    ],
+    ids=["unpinned-6", "pinned-5-3p2d"],
+)
+def test_roll_refreshes_busy_engine_held_peers_without_stalling_sole_next_decode(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    pin: bool,
+    prefill_nodes: tuple[int, ...],
+) -> None:
+    harness = RollHarness(
+        tmp_path, fleet_file, count=count, pin=pin, prefill_nodes=prefill_nodes, engine_held=True
+    )
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+    _install_busy_engine_held_roles(monkeypatch, harness)
+
+    status, result = deploy(
+        "roll",
+        "--fleet",
+        str(fleet_file),
+        "--run",
+        str(harness.run_dir),
+        "--timeout",
+        "0.2",
+    )
+
+    assert (status, result["status"]) == (0, "success"), result
+    assert result["data"]["promoted"] is True
+    profile_events = [
+        (event[1][0], event[2])
+        for event in harness.events
+        if event[0] == "profile" and len(event[1]) == 1
+    ]
+    join_roles = {
+        step["engine"]: step["role"]
+        for step in result["data"]["steps"]
+        if step.get("phase") == "join"
+    }
+    first_pair = result["data"]["steps"][2]["engines"]
+    pair_role = {first_pair[0]: "prefill", first_pair[1]: "decode"}
+    for iid, copy_src in profile_events:
+        assert copy_src in pair_role
+        assert pair_role[copy_src] == join_roles[iid]
