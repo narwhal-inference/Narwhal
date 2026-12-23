@@ -163,8 +163,8 @@ ROLE_MODELS = (
 
 BACKEND_FORMATS = (
     "For backends with an engine launcher, set `NARWHAL_KV_CACHE_DTYPE` in "
-    "`spec.engines.launch` to choose a fleet-wide KV cache type. `narwhal deploy` and router "
-    "attestation reject fleets whose engines disagree on model dtype or KV cache type. For "
+    "`spec.engines.launch` to set the KV cache type for the fleet. `narwhal deploy` and router "
+    "attestation reject a fleet if engines use different model dtypes or KV cache types. For "
     "GGUF setup on vLLM, see "
     "[Load GGUF model files](../integrations/vllm.md#load-gguf-model-files)."
 )
