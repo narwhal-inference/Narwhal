@@ -1,1 +1,0 @@
-**KV handoff delay in decode estimates:** The router counts post-prefill KV handoff delay in decode slot estimates and sequential first-token limits. On 8x NVIDIA B200 TensorRT-LLM BurstGPT runs, HTTP 504 errors stayed under 0.74% at 445.36 requests/s and at 0 on lower passing rates.
