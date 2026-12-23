@@ -800,7 +800,7 @@ class InstanceMonitor:
     def remaining_handoff_s(
         self, iid: str, rid: str, handoff_s: float, *, prefilling: bool = False
     ) -> float:
-        """Remaining post-prefill handoff delay (s) before a request's first decoded token."""
+        """Seconds of KV handoff delay left before a request's first decoded token."""
         if handoff_s <= 0.0 or rid in self._decode_started:
             return 0.0
         if prefilling:

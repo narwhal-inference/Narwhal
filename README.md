@@ -102,7 +102,7 @@ Eight `Qwen/Qwen3.8-27B` bfloat16 engines (one GPU each, 32,768-token context) r
 | TensorRT-LLM 1.4.0rc5 | Fixed split (4/4) | 14.27 | **68.77** | **363.64** | 10.38 |
 | TensorRT-LLM 1.4.0rc5 | Aggregated | 6.34 | 56.15 | 296.91 | 8.47 |
 
-Role control beats aggregated serving by more than the multi-run spread on three traces for vLLM and SGLang, and on two for TensorRT-LLM.
+Role control reached a higher rate than aggregated serving, beyond the multi-run spread, on three traces for vLLM and SGLang, and on two for TensorRT-LLM.
 
 ## What it does
 
