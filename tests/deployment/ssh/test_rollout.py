@@ -83,7 +83,10 @@ def _calibration_doc(
     iids = [spec.iid for spec in engines]
     generations = {iid: _generation_digest(built, starts[iid]) for iid in iids}
     doc = fleet_calibration(
-        dataclasses.replace(cfg, engines=list(engines)), dict(starts), generations
+        dataclasses.replace(cfg, engines=list(engines)),
+        dict(starts),
+        generations,
+        samples=10,
     )
     doc["contract_fingerprint"] = built.fingerprint()
     if candidate_deadline_s is not None:
@@ -740,6 +743,9 @@ class FakeRollDriver:
             ("calibrate_peer_step", tuple(s.iid for s in upgraded_specs), pairs_with, final)
         )
         out = self.h.tmp_path / f"cal-step-{len(self.h.events)}.json"
+        if not final:
+            out.write_text('{"status": "incomplete"}\n')
+            return out, None
         doc = _calibration_doc(
             self.h.router.cfg,
             next_contract,
@@ -747,10 +753,6 @@ class FakeRollDriver:
             self.h.starts,
             candidate_deadline_s=self.h.next_candidate_deadline_s,
         )
-        if not final:
-            doc["status"] = "incomplete"
-            out.write_text(json.dumps(doc, indent=2) + "\n")
-            return out, None
         out.write_text(json.dumps(doc, indent=2) + "\n")
         candidate_s = float(doc["candidate_deadline_s"])
         limit_s = self.first_token_timeout_s
