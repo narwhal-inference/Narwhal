@@ -4,7 +4,7 @@
 
 Use [Discussions](https://github.com/narwhal-inference/Narwhal/discussions) to report a bug, request a feature, suggest a documentation fix, or ask a question. Search existing discussions, open issues, and pull requests first to avoid duplicates. Maintainers open an issue once a report or proposal is confirmed.
 
-To work on an open issue, comment on it with your planned approach and wait for a maintainer to assign you. Unassigned pull requests from external contributors close automatically. First-time contributors may keep one open pull request at a time until their first pull request is merged.
+To work on an open issue, comment on it with your planned approach and wait for a maintainer to assign you. Pull requests from external contributors without an assigned open issue close automatically. First-time contributors may keep one open pull request at a time until their first pull request is merged.
 
 Changes to local GPU fleets, engine launch, KV transfer, placement, and role switching require a [live test](DEVELOPMENT.md#live-tests). Each issue uses `test:` labels for the minimum setup and engine labels for the backends to test. Only pick up an issue if you can run its required tests.
 
@@ -46,7 +46,7 @@ In the PR description:
 - Check the box confirming that you read and followed this guide and the documentation style guide.
 - Keep the description under 400 words, excluding fenced code blocks.
 - Avoid the filler phrases and generic headings listed under [Checks](docs/contribute/style-guide.md#checks) in the documentation style guide.
-- Link your assigned Narwhal issue (or, for repository collaborators, link an issue for any `feat`, `fix`, `perf`, or breaking change).
+- Link your assigned Narwhal issue with `Closes #<issue>` or `Refs #<issue>` (or, for repository collaborators, link an issue for any `feat`, `fix`, `perf`, or breaking change).
 
 Add a release note fragment under `changelog.d/` for every user-visible change. See [changelog.d/README.md](changelog.d/README.md). Use `.breaking.md` for breaking changes and include `!` in the PR title, and use `feat:` when adding `.added.md` fragments.
 
@@ -54,4 +54,4 @@ Strip credentials, network addresses, and private paths from any logs or configu
 
 If you use an AI agent, review every line yourself and be ready to explain it. Agents should follow [AGENTS.md](AGENTS.md).
 
-Maintainers squash-merge pull requests once checks pass. Unassigned external pull requests and extra pull requests above the first-time contributor limit close automatically. If an assigned pull request doesn't follow this guide, a maintainer returns it to draft and closes it after 14 days.
+Maintainers squash-merge pull requests once checks pass. External pull requests from authors without an assigned open issue, and extra pull requests above the first-time contributor limit, close automatically. If an assigned pull request doesn't follow this guide, a maintainer returns it to draft and closes it after 14 days.

@@ -45,33 +45,100 @@ plugins:
   - glightbox:
       manual: true
   - llmstxt:
+      full_output: llms-full.txt
+      preprocess: overrides/llmstxt_preprocess.py
+      markdown_description: |
+        Narwhal is an open-source (Apache 2.0) adaptive disaggregated LLM inference framework. It separates prompt processing (prefill) and token generation (decode) across dedicated vLLM, SGLang, TensorRT-LLM, or llama.cpp engines behind an OpenAI-compatible router (`narwhal-serve`) and reassigns running engines between roles without reloading model weights.
+
+        - Website: https://narwhal-inference.com/
+        - Technical FAQ: https://narwhal-inference.com/faq
+        - Source repository: https://github.com/narwhal-inference/Narwhal
+        - PyPI package: https://pypi.org/project/narwhal-inference/
+        - Consolidated documentation: https://docs.narwhal-inference.com/llms-full.txt
+        - License: Apache 2.0 (https://github.com/narwhal-inference/Narwhal/blob/main/LICENSE)
       sections:
         Get started:
-          - index.md
-          - get-started/*.md
-        Deploy:
-          - deploy/*.md
-        Integrations:
-          - integrations/*.md
-        Measure:
-          - measure/*.md
-        Observe:
-          - observe/*.md
-        Operate:
-          - operate/*.md
-        Troubleshooting:
-          - troubleshooting/*.md
+          - index.md: Overview of Narwhal's role-free disaggregated architecture and entry points.
+          - get-started/index.md: Install narwhal-inference on Python 3.11+ and choose a quick start.
+          - get-started/local-quick-start.md: Run a four-engine local llama.cpp demo on CPU, Metal, or CUDA with narwhal dev demo.
+          - get-started/ssh-quick-start.md: Deploy a disaggregated GPU fleet to SSH hosts in one command.
+          - get-started/kubernetes-quick-start.md: Install the Helm chart and deploy a NarwhalFleet on Kubernetes 1.35+.
         Concepts:
-          - concepts/*.md
-        Reference:
-          - reference/*.md
+          - concepts/index.md: End-to-end map of request flow, serving mechanisms, and fleet lifecycle.
+          - concepts/architecture.md: Fleet processes, request path, and comparison with aggregated, static, and restart-based serving.
+          - concepts/role-control.md: Sliding-window demand estimation, split scoring, guards, and runtime role switching.
+          - concepts/placement.md: Per-engine latency estimation, prefill/decode selection, and prefill lending.
+          - concepts/prefix-residency.md: KV cache event indexing in the attestation sidecar and prefix-aware routing.
+          - concepts/admission.md: In-flight caps, predictive TTFT/decode-slot SLO admission, and retry policy.
+          - concepts/kv-handoff.md: Sequential, concurrent, and staged KV cache transfer, leases, and first-token timeouts.
+          - concepts/engine-health.md: Failure classes, liveness sweeps, decode drift, probation, ejection, and readmission.
+          - concepts/engine-lifecycle.md: Live draining, readmission checks, and adding or removing engines.
+          - concepts/router-failover.md: Primary/standby lease fencing, witness/Kubernetes lease stores, and signed state handoffs.
+          - concepts/attestation.md: Sidecar verification of engine processes, launch settings, and fleet contracts.
+          - concepts/profiles.md: Measured prefill and decode latency curves and cost models.
+          - concepts/fabric-qualification.md: Directed host-pair bandwidth qualification for KV handoff networks.
+          - concepts/deployment-stages.md: Stage graph ordering and stage reuse across deployment reruns.
+          - concepts/kubernetes-controller.md: NarwhalFleet reconciliation and Kubernetes gate Jobs.
+          - concepts/security.md: Control tokens, engine API keys, media domain validation, and cluster security policies.
+        Deploy:
+          - deploy/index.md: Compare local, SSH, Kubernetes, and manual router deployment targets.
+          - deploy/local.md: Run two to eight engines locally on CPU, Apple Metal, or single NVIDIA GPU templates.
+          - deploy/ssh-hosts.md: Prepare GPU hosts, container access, cosign v3, and UCX/RDMA networking for SSH deploys.
+          - deploy/ssh.md: Initialize, plan, run, and tear down multi-node SSH GPU fleets.
+          - deploy/helm-chart.md: Install the narwhal Helm chart and configure state storage, model volumes, and Pod Security.
+          - deploy/kubernetes.md: Create, verify, and manage a NarwhalFleet custom resource on Kubernetes.
+          - deploy/rerun.md: Resume failed deployments and apply configuration changes incrementally.
+          - deploy/fabric.md: Qualify Ethernet (ucx_tcp) or InfiniBand/RoCE (ucx_rdma) transfer fabrics.
+          - deploy/release.md: Verify release manifests, cosign signatures, and container image digests.
+          - deploy/manual.md: Run narwhal-serve in front of existing pre-launched inference engines.
+        Integrations:
+          - integrations/index.md: Overview of supported engines, KV fabrics, clients, gateways, monitoring, and storage.
+          - integrations/vllm.md: Default backend with NIXL KV handoff, prefix events, images, GGUF, CUDA, and ROCm.
+          - integrations/sglang.md: SGLang with concurrent Mooncake handoff, idle engine-held role switching, and NVLink pooling.
+          - integrations/trtllm.md: TensorRT-LLM with UCX or NIXL handoff and xgrammar guided decoding.
+          - integrations/llamacpp.md: File-backed slot handoff for local CPU/Metal/CUDA workstations and directEngines.
+          - integrations/kv-transfer.md: Configure ucx_tcp, ucx_rdma, HCA/RoCE GIDs, NVLink, and IMEX.
+          - integrations/clients.md: OpenAI-compatible completion and chat completion clients, tools, and image inputs.
+          - integrations/gateway.md: Expose Narwhal behind Kubernetes Gateway API HTTPRoute or Inference Extension.
+          - integrations/monitoring.md: Integrate Prometheus Operator ServiceMonitors and NVIDIA DCGM metrics.
+          - integrations/model-storage.md: Mount model checkpoints via PVC, hostPath, NFS, or CSI.
+        Measure:
+          - measure/index.md: Workflow for profiling, preflight calibration, and capacity trials.
+          - measure/profiling.md: Measure engine prefill and decode latency curves.
+          - measure/preflight.md: Calibrate first-token timeouts and verify KV handoff ring before serving.
+          - measure/capacity-trial.md: Run SLO attainment capacity trials with narwhal deploy run --trial and load_trial.
+        Observe:
+          - observe/index.md: Live terminal views, Prometheus metrics, and Grafana dashboards.
+          - observe/monitoring.md: Deploy and connect Prometheus, Grafana, and alert rules.
+          - observe/live-view.md: Read real-time engine roles, queues, and latency in narwhal fleet watch.
+          - observe/dashboard.md: Interpret panels in the provisioned Grafana dashboard.
+        Operate:
+          - operate/index.md: Day-2 operations for running Narwhal fleets.
+          - operate/state.md: Inspect live fleet state, roles, residency, and holds via CLI and /narwhal/state.
+          - operate/drain.md: Gracefully drain and readmit engines without dropping requests.
+          - operate/restart-engines.md: Restart engines safely and restore unknown prefix indexes.
+          - operate/membership.md: Add and remove engines on a running fleet.
+          - operate/routers.md: Fail over, fence, and recover primary and standby routers.
+          - operate/upgrade.md: Upgrade Narwhal releases and engine images safely.
+          - operate/diagnostics.md: Collect redacted diagnostic bundles for incident debugging.
+        Troubleshooting:
+          - troubleshooting/index.md: Triage symptoms across deployment stages, engines, routers, and requests.
+          - troubleshooting/deploy.md: Resolve failures across deployment stages.
+          - troubleshooting/kubernetes.md: Diagnose NarwhalFleet controller, gate Job, PVC, and Pod Security issues.
+          - troubleshooting/local.md: Troubleshoot local dev templates, system libraries, and port conflicts.
+          - troubleshooting/engines.md: Investigate ejected engines, role-switch failures, and attestation errors.
+          - troubleshooting/routers.md: Debug lease expiration, fencing, standby takeover, and state handoffs.
+          - troubleshooting/requests.md: Diagnose HTTP 400/429/503/504 errors, handoff timeouts, and tail latency.
+        Optional:
+          - reference/index.md: Index of CLI, configuration, HTTP API, telemetry, file format, and backend references.
+          - reference/backends.md: Backend capability matrix, connectors, tested images, TP sizes, and request/media limits.
+          - reference/stages.md: Deployment stage inputs, outputs, and skip rules.
           - reference/cli/*.md
           - reference/configuration/*.md
           - reference/http-api/*.md
           - reference/telemetry/*.md
           - reference/files/*.md
-        Contribute:
-          - contribute/*.md
+          - contribute/style-guide.md: Documentation style rules and local check commands.
   # Each URL of the documentation before its rewrite, and the page that replaces it.
   - redirects:
       redirect_maps:

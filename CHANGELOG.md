@@ -6,6 +6,21 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.63.1] - 2026-12-23
+
+### Highlights
+
+- **FP8 and NVFP4 on Blackwell:** vLLM, SGLang, and TensorRT-LLM pass BF16, FP8, and NVFP4 tests on 8x NVIDIA B200, and deployment checks reject mismatched model dtypes or KV cache types.
+- **KV handoff delay in decode estimates:** The router counts post-prefill KV handoff delay in decode slot estimates and sequential first-token limits. On 8x NVIDIA B200 TensorRT-LLM BurstGPT runs, HTTP 504 errors stayed under 0.74% at 445.36 requests/s and at 0 on lower passing rates.
+
+### Changed
+
+- SGLang attestation checks that `/server_info` `kv_cache_dtype` matches `--kv-cache-dtype`. Kubernetes rejects mixed or unsupported [KV cache types](https://docs.narwhal-inference.com/reference/backends/#checkpoint-and-kv-cache-formats) and per-engine backend or connector overrides. Kubernetes and SSH deployments reject invalid or mixed model dtypes.
+
+### Fixed
+
+- The router adds post-prefill KV handoff delay to [decode slot estimates](https://docs.narwhal-inference.com/concepts/admission/#decode-checks). On sequential connectors, it adds the expected slot wait to the decode first-token limit, up to the TTFT deadline. It returns HTTP 429 if the expected wait exceeds the budget.
+
 ## [0.63.0] - 2026-12-21
 
 ### Highlights
@@ -801,7 +816,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.0...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.1...HEAD
+[0.63.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.0...v0.63.1
 [0.63.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.1...v0.63.0
 [0.62.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.0...v0.62.1
 [0.62.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.61.0...v0.62.0
