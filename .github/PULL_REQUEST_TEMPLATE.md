@@ -1,6 +1,8 @@
 ## Change
 
-Describe the problem and the behavior this PR changes. Link the related issue, and its task number for milestone task work.
+Closes #
+
+Describe the problem and the behavior this PR changes. For milestone task work, also link the milestone issue and task number.
 
 For milestone work, target the branch in [Milestone delivery](https://github.com/narwhal-inference/Narwhal/blob/main/DEVELOPMENT.md#milestone-delivery).
 
