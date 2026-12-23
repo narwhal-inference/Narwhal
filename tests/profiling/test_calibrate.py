@@ -256,3 +256,68 @@ async def test_calibrate_reuses_every_group_of_a_matching_base(local, engines, t
     assert document["calibration_base"] == str(base)
     assert document["seconds"] == {}
     assert [g["captured_at_unix"] for g in document["groups"]] == [1.7e9, 1.7e9]
+
+
+@pytest.mark.anyio
+async def test_calibrate_warms_cold_pair_before_recording_first_sample(
+    timed_engines, clock, routed, tmp_path, monkeypatch
+):
+    from narwhal.engines.stream import parse_event
+
+    seen_pair_handoffs: dict[tuple[str, str], int] = {}
+
+    class _FakeHandoffClient:
+        def __init__(self, **_kw):
+            self.kv = type("_Kv", (), {"concurrent": False})()
+
+        async def start_handoff(self, url, path, body, headers, *, producer=None):
+            clock.advance(0.05)
+            return type(
+                "_Handoff",
+                (),
+                {"producer_url": url, "prefill_seconds": 0.05, "prefilled_at": clock()},
+            )()
+
+        async def decode_handoff(self, handoff, url, path, body, headers, *, first_token_timeout_s):
+            pair = (handoff.producer_url, url)
+            count = seen_pair_handoffs.get(pair, 0) + 1
+            seen_pair_handoffs[pair] = count
+            clock.advance(3.335 if count == 1 else 0.011)
+            event = parse_event('data: {"choices": [{"text": "x"}]}')
+            assert event is not None
+            yield [event]
+
+        async def aclose(self) -> None:
+            return None
+
+    routed(timed_engines.transport)
+    monkeypatch.setattr("narwhal.profiling.probe.calibrate.EngineClient", _FakeHandoffClient)
+    cfg = fleet_config(tmp_path)
+    out = tmp_path / "calibration.json"
+
+    status = await calibrate(
+        cfg,
+        input_tokens=(100, 512),
+        samples_per_group=10,
+        observation_timeout_s=10.0,
+        out=out,
+    )
+
+    document = json.loads(out.read_text())
+    assert status == 0
+    assert document["status"] == "complete"
+    assert document["candidate_deadline_s"] < 0.75
+    assert seen_pair_handoffs == {
+        ("http://e0:8000", "http://e1:8000"): 21,
+        ("http://e1:8000", "http://e0:8000"): 21,
+    }
+    for g in document["groups"]:
+        matching = [
+            a
+            for a in document["attempts"]
+            if a["producer"] == g["producer"]
+            and a["consumer"] == g["consumer"]
+            and a["target_input_tokens"] == g["target_input_tokens"]
+        ]
+        assert len(matching) == 10
+        assert g["maximum_seconds"] < 0.1
