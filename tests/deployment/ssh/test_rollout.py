@@ -2651,21 +2651,13 @@ def test_ssh_host_driver_profile_and_merge_retries_other_copy_sources_and_falls_
                 (remote_base / argv[2]).replace(remote_base / argv[3])
         return 0
 
-    def fake_host_step(
-        host: Any,
-        role: str | None,
-        operation: str,
-        command: str,
-        out_dir: Path,
-        *,
-        stage: str = "roll",
-        returns: Mapping[str, str] | None = None,
-        on_failure: str = "",
-        gpus: str | None = None,
-    ) -> str:
-        assert stage_limit(driver.stage_env, stage) > 0
+    def fake_remote_run(ssh: Any, step: remote.Step, out_dir: Path) -> str:
+        assert stage_limit(driver.stage_env, step.stage) > 0
         out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        head, tail = command.split(") &&", 1) if ") &&" in command else ("", command)
+        clean = step.command.strip()
+        if clean.startswith("{") and clean.endswith("}"):
+            clean = clean[1:-1].strip().rstrip(";").strip()
+        head, tail = clean.split(") &&", 1) if ") &&" in clean else ("", clean)
         if head:
             head_inner = head.strip().removeprefix("(").strip()
             alternatives = [
@@ -2673,20 +2665,26 @@ def test_ssh_host_driver_profile_and_merge_retries_other_copy_sources_and_falls_
                 for alt in head_inner.split("||")
             ]
             if not any(exec_clause(alt) == 0 for alt in alternatives):
-                raise remote.StepFailed(host.id, stage, operation, 2, out_dir / "fail.log")
+                raise remote.StepFailed(
+                    step.host.id, step.operation, 2, "narwhal-profile exited 2", out_dir / "f.log"
+                )
             if exec_clause(tail) != 0:
-                raise remote.StepFailed(host.id, stage, operation, 2, out_dir / "fail.log")
+                raise remote.StepFailed(
+                    step.host.id, step.operation, 2, "narwhal-profile exited 2", out_dir / "f.log"
+                )
         elif exec_clause(tail) != 0:
-            raise remote.StepFailed(host.id, stage, operation, 2, out_dir / "fail.log")
-        for name, rel in (returns or {}).items():
+            raise remote.StepFailed(
+                step.host.id, step.operation, 2, "narwhal-profile exited 2", out_dir / "f.log"
+            )
+        for name, rel in (step.returns or {}).items():
             dst_file = out_dir / name
             dst_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             dst_file.write_bytes((remote_base / rel).read_bytes())
         return ""
 
-    monkeypatch.setattr(driver, "_run_host_step", fake_host_step)
+    monkeypatch.setattr(deployment, "live_container", lambda host, gpus=None: None)
+    monkeypatch.setattr(remote, "run", fake_remote_run)
 
-    # n3 (777216) misses n2 (777152) first and succeeds on n1 (777216) in the same host step.
     assert (
         driver.profile_and_merge(
             ("n3",),
@@ -2698,7 +2696,6 @@ def test_ssh_host_driver_profile_and_merge_retries_other_copy_sources_and_falls_
     )
     assert ProfileStore(harness.profiles_path).get("n3").kv_capacity_tokens == 777_216
 
-    # n4 (777088) misses every upgraded engine, returns False, then succeeds via paired sweep.
     assert (
         driver.profile_and_merge(
             ("n4",),
@@ -2720,3 +2717,56 @@ def test_ssh_host_driver_profile_and_merge_retries_other_copy_sources_and_falls_
     )
     assert paired_fleets == [["n4", "n2"]]
     assert ProfileStore(harness.profiles_path).get("n4").kv_capacity_tokens == 777_088
+
+
+def test_roll_force_refreshes_pinned_prefill_peer_when_paired_profiling_raises(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from narwhal.deployment.ssh.rollout import RollGateError
+
+    harness = RollHarness(
+        tmp_path, fleet_file, count=5, pin=True, prefill_nodes=(1, 2, 3), engine_held=True
+    )
+    harness.fail_copy_profile.add("n5")
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+    orig_factory = harness.driver_factory
+
+    def failing_paired_driver_factory(*args: Any, **kwargs: Any) -> FakeRollDriver:
+        drv = orig_factory(*args, **kwargs)
+        orig_profile = drv.profile_and_merge
+
+        def fail_on_paired(
+            iids: Sequence[str],
+            *,
+            next_contract: EngineContract,
+            copy_from: str | Sequence[str] | None = None,
+            paired_peer: str | None = None,
+            router_url: str,
+        ) -> bool:
+            if paired_peer is not None:
+                raise RollGateError(f"paired sweep failed on {iids[0]} with {paired_peer}")
+            return orig_profile(
+                iids,
+                next_contract=next_contract,
+                copy_from=copy_from,
+                paired_peer=paired_peer,
+                router_url=router_url,
+            )
+
+        drv.profile_and_merge = fail_on_paired  # type: ignore[method-assign]
+        return drv
+
+    monkeypatch.setattr(
+        "narwhal.deployment.ssh.rollout.SSHHostDriver", failing_paired_driver_factory
+    )
+
+    status, result = deploy("roll", "--fleet", str(fleet_file), "--run", str(harness.run_dir))
+
+    assert (status, result["status"]) == (1, "failed_gate"), result
+    forced = [e for e in harness.events if e[0] == "prepare_peer_readmit" and e[3] is True]
+    assert forced == [("prepare_peer_readmit", "n1", "prefill", True)]
+    assert harness.router.lifecycle.records["n1"].state == "active"

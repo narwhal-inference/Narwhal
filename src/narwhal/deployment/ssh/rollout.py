@@ -2258,6 +2258,8 @@ async def _execute_rollout(
                 active_peer_drained = (peer, peer_role, False)
                 if not profiled:
                     announce(f"roll: profiling {iid} paired with drained peer {peer}")
+                    paired_with_peer = True
+                    active_peer_drained = (peer, peer_role, True)
                     driver.profile_and_merge(
                         (iid,),
                         next_contract=next_contract,
@@ -2266,8 +2268,6 @@ async def _execute_rollout(
                         router_url=router_url,
                     )
                     profiled = True
-                    paired_with_peer = True
-                    active_peer_drained = (peer, peer_role, True)
                 cal_cursor, _ = driver.calibrate_peer_step(
                     proposed_specs,
                     base_cal=cal_cursor,
