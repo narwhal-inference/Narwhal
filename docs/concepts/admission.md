@@ -84,7 +84,7 @@ The router records one of three refusal causes:
 
 ### Decode checks
 
-Next, the router projects when each resident decode stream finishes and when each prefilling request will need a decode slot. Each projected hold spans any remaining post-prefill KV handoff delay plus remaining token generation. On SGLang, if any decode engine has a fresh path from the chosen prefill engine, candidates with a [stale handoff path](kv-handoff.md#stale-handoff-paths) are excluded.
+Next, the router projects when each resident decode stream finishes and when each prefilling request will need a decode slot. Each projection includes any remaining post-prefill KV handoff delay plus remaining token generation. On SGLang, if any decode engine has a fresh path from the chosen prefill engine, the router excludes candidates with a [stale handoff path](kv-handoff.md#stale-handoff-paths).
 
 The router skips decode checks for single-leg requests served by the prefill engine alone, and whenever any projected decode engine omits a request limit from its profile. Otherwise, it can refuse a request for three causes:
 

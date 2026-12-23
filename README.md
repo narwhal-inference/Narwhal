@@ -86,7 +86,7 @@ The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1
   </tfoot>
 </table>
 
-### Role control against aggregated serving across backends
+### Role control vs. aggregated serving across backends
 
 Eight `Qwen/Qwen3.8-27B` bfloat16 engines (one GPU each, 32,768-token context) ran on one 8x NVIDIA B200 node. The benchmark runner compared role control (starting at 4/4), a fixed 4/4 split, and eight tuned aggregated engines. Each cell is the highest request rate (req/s) reaching 90% SLO attainment (2.1 s first token, 45 ms per output token):
 

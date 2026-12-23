@@ -90,7 +90,7 @@ A content part's `type` must be one of `input_text`, `output_text`, `refusal`, `
 | `trtllm` | BF16, FP8, NVFP4 | `auto`, `fp8` |
 | `vllm` | BF16, FP8, NVFP4, GGUF | `auto`, `fp8`, `fp8_e4m3` |
 
-For backends with an engine launcher, set `NARWHAL_KV_CACHE_DTYPE` in `spec.engines.launch` to choose a fleet-wide KV cache type. `narwhal deploy` and router attestation reject fleets whose engines disagree on model dtype or KV cache type. For GGUF setup on vLLM, see [Load GGUF model files](../integrations/vllm.md#load-gguf-model-files).
+For backends with an engine launcher, set `NARWHAL_KV_CACHE_DTYPE` in `spec.engines.launch` to choose a fleet-wide KV cache type. `narwhal deploy` and router attestation reject fleets whose engines use different model dtypes or KV cache types. For GGUF setup on vLLM, see [Load GGUF model files](../integrations/vllm.md#load-gguf-model-files).
 
 ## Engines and images
 
