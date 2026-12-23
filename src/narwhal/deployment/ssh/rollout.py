@@ -636,6 +636,7 @@ class SSHHostDriver:
         self._concurrent = loaded_backend.connector(connector).concurrent
         self._captures_cache = cache_capture(launcher(backend_name)) is not None
         self._measured_files: list[str] = []
+        self._profile_step = 0
         self._base_initialized = False
         self._current_fp = "current"
 
@@ -1326,17 +1327,29 @@ class SSHHostDriver:
         iids: Sequence[str],
         *,
         next_contract: EngineContract,
-        copy_from: str | None,
+        copy_from: str | Sequence[str] | None = None,
+        paired_peer: str | None = None,
         router_url: str,
-    ) -> None:
+    ) -> bool:
         """Profile `iids` on the primary router host and merge into `profiles.json`."""
+        if isinstance(copy_from, str):
+            copy_sources = [copy_from]
+        elif copy_from is not None:
+            copy_sources = list(dict.fromkeys(copy_from))
+        else:
+            copy_sources = []
+        is_copy_attempt = (
+            bool(copy_sources) and self._concurrent and len(iids) == 1 and paired_peer is None
+        )
         added_measured = False
         try:
             self._ensure_base_profiles()
             primary = self._primary_host()
             router_role = self.deployment.router_role(primary.id)
             values = settings(self.deployment.env)
-            tag = f"{'-'.join(iids)}-{len(self._measured_files) + 1}"
+            self._profile_step += 1
+            step_num = self._profile_step
+            tag = f"{'-'.join(iids)}-{step_num}"
             base_dir = f"{self.remote_limits}/roll-{self.attempt_id}"
             measured_name = f"measured-{tag}.json"
             measured_samples_name = f"measured-{tag}.samples.json"
@@ -1362,7 +1375,7 @@ class SSHHostDriver:
                 f"{self.remote_dir}/{remote_full_fleet}",
             )
 
-            if copy_from is not None and self._concurrent and len(iids) == 1:
+            if is_copy_attempt:
                 target_iid = iids[0]
                 cur_profiles = self.limits_dir / "profiles.json"
                 cur_samples = self.limits_dir / "profiles.samples.json"
@@ -1415,21 +1428,48 @@ class SSHHostDriver:
                         local_path,
                         f"{self.remote_dir}/{remote_rel}",
                     )
-                profile_cmd = shlex.join(
-                    [
-                        "narwhal-profile",
-                        "--fleet",
-                        remote_copy_fleet,
-                        "--copy-from",
-                        copy_from,
-                        "--only",
-                        target_iid,
-                        "--out",
-                        measured_rel,
+                if len(copy_sources) == 1:
+                    profile_cmd = shlex.join(
+                        [
+                            "narwhal-profile",
+                            "--fleet",
+                            remote_copy_fleet,
+                            "--copy-from",
+                            copy_sources[0],
+                            "--only",
+                            target_iid,
+                            "--out",
+                            measured_rel,
+                        ]
+                    )
+                else:
+                    clean_partial = (
+                        f"rm -f {shlex.quote(measured_rel)} {shlex.quote(measured_samples_rel)}"
+                    )
+                    attempts = [
+                        f"( {clean_partial} && "
+                        + shlex.join(
+                            [
+                                "narwhal-profile",
+                                "--fleet",
+                                remote_copy_fleet,
+                                "--copy-from",
+                                src_iid,
+                                "--only",
+                                target_iid,
+                                "--out",
+                                measured_rel,
+                            ]
+                        )
+                        + " )"
+                        for src_iid in copy_sources
                     ]
-                )
+                    profile_cmd = "( " + " || ".join(attempts) + " )"
             else:
-                step_specs = [self.specs_by_id[iid] for iid in iids]
+                step_iids = list(iids)
+                if paired_peer is not None and paired_peer not in step_iids:
+                    step_iids.append(paired_peer)
+                step_specs = [self.specs_by_id[iid] for iid in step_iids]
                 step_fleet_doc = self._subset_fleet_doc(
                     step_specs,
                     next_contract,
@@ -1453,7 +1493,7 @@ class SSHHostDriver:
                     **all_limits,
                     "engines": {
                         iid: all_limits["engines"][iid]
-                        for iid in iids
+                        for iid in step_iids
                         if iid in (all_limits.get("engines") or {})
                     },
                 }
@@ -1483,7 +1523,6 @@ class SSHHostDriver:
 
             self._measured_files.append(measured_rel)
             added_measured = True
-            step_num = len(self._measured_files)
             merged_tmp = f"{self.remote_limits}/.profiles-roll-{self.attempt_id}-{step_num}.json"
             merged_samples_tmp = merged_tmp.removesuffix(".json") + ".samples.json"
             merge_args = [
@@ -1544,6 +1583,13 @@ class SSHHostDriver:
                             self.limits_dir / name,
                             f"{self.remote_dir}/{self.remote_limits}/{name}",
                         )
+            return True
+        except remote.StepFailed as error:
+            if added_measured:
+                self._measured_files.pop()
+            if is_copy_attempt:
+                return False
+            raise RollGateError(str(error)) from None
         except RollGateError:
             if added_measured:
                 self._measured_files.pop()
@@ -1690,10 +1736,10 @@ class SSHHostDriver:
             final=final,
         )
 
-    def prepare_peer_readmit(self, iid: str, *, target_role: str) -> None:
+    def prepare_peer_readmit(self, iid: str, *, target_role: str, force: bool = False) -> None:
         """Switch an engine-held peer to the opposite role so router readmission refreshes it."""
         spec = self.specs_by_id[iid]
-        if not self.engine_held or (spec.pin and target_role == "prefill"):
+        if not self.engine_held or (not force and spec.pin and target_role == "prefill"):
             return
         primary = self._primary_host()
         router_role = self.deployment.router_role(primary.id)
@@ -2144,7 +2190,7 @@ async def _execute_rollout(
         step_snapshot = driver.snapshot_router_files()
         already_left = iid not in current_members
         left_router = already_left
-        active_peer_drained: tuple[str, str] | None = None
+        active_peer_drained: tuple[str, str, bool] | None = None
         try:
             if not already_left:
                 announce(f"roll: draining and removing {iid} ({prev_role})")
@@ -2166,14 +2212,14 @@ async def _execute_rollout(
                 current_contract=current_contract,
                 expected_next=next_contract,
             )
-            copy_source = next(
-                (peer for peer in upgraded_iids if upgraded_roles.get(peer) == target_role),
-                upgraded_iids[0],
+            copy_sources = tuple(
+                [peer for peer in upgraded_iids if upgraded_roles.get(peer) == target_role]
+                + [peer for peer in upgraded_iids if upgraded_roles.get(peer) != target_role]
             )
-            driver.profile_and_merge(
+            profiled = driver.profile_and_merge(
                 (iid,),
                 next_contract=next_contract,
-                copy_from=copy_source,
+                copy_from=copy_sources,
                 router_url=router_url,
             )
 
@@ -2197,11 +2243,31 @@ async def _execute_rollout(
                     mesh=True,
                 )
             ]
+            if not profiled:
+                if not peers:
+                    raise RollGateError(
+                        f"{iid}: profile copy failed and no upgraded peer is available for "
+                        "paired profiling"
+                    )
+                peers.sort(key=lambda peer: upgraded_roles[peer] != "decode")
             for peer_idx, peer in enumerate(peers):
                 peer_role = upgraded_roles[peer]
                 is_last_peer = peer_idx == len(peers) - 1
                 await _drain_peer(client, peer, deadline_s=deadline_s, timeout_s=timeout_s)
-                active_peer_drained = (peer, peer_role)
+                paired_with_peer = False
+                active_peer_drained = (peer, peer_role, False)
+                if not profiled:
+                    announce(f"roll: profiling {iid} paired with drained peer {peer}")
+                    driver.profile_and_merge(
+                        (iid,),
+                        next_contract=next_contract,
+                        copy_from=None,
+                        paired_peer=peer,
+                        router_url=router_url,
+                    )
+                    profiled = True
+                    paired_with_peer = True
+                    active_peer_drained = (peer, peer_role, True)
                 cal_cursor, _ = driver.calibrate_peer_step(
                     proposed_specs,
                     base_cal=cal_cursor,
@@ -2210,8 +2276,11 @@ async def _execute_rollout(
                     next_contract=next_contract,
                     router_url=router_url,
                 )
-                if driver.engine_held and not (specs_by_id[peer].pin and peer_role == "prefill"):
-                    driver.prepare_peer_readmit(peer, target_role=peer_role)
+                if driver.engine_held and (
+                    paired_with_peer or not (specs_by_id[peer].pin and peer_role == "prefill")
+                ):
+                    extra_kw = {"force": True} if paired_with_peer else {}
+                    driver.prepare_peer_readmit(peer, target_role=peer_role, **extra_kw)
                 await _wait_peer_readmitted(client, peer, timeout_s=timeout_s)
                 active_peer_drained = None
 
@@ -2233,10 +2302,13 @@ async def _execute_rollout(
             steps.append({"engine": iid, "role": target_role, "phase": "join", "outcome": "ok"})
         except (RollGateError, *_SSH_ERRORS) as failure:
             if active_peer_drained is not None:
-                peer_id, peer_role = active_peer_drained
-                if driver.engine_held and not (specs_by_id[peer_id].pin and peer_role == "prefill"):
+                peer_id, peer_role, paired_with_peer = active_peer_drained
+                if driver.engine_held and (
+                    paired_with_peer or not (specs_by_id[peer_id].pin and peer_role == "prefill")
+                ):
+                    extra_kw = {"force": True} if paired_with_peer else {}
                     with contextlib.suppress(Exception):
-                        driver.prepare_peer_readmit(peer_id, target_role=peer_role)
+                        driver.prepare_peer_readmit(peer_id, target_role=peer_role, **extra_kw)
                 with contextlib.suppress(Exception):
                     await _wait_peer_readmitted(client, peer_id, timeout_s=timeout_s)
             with contextlib.suppress(*_SSH_ERRORS):

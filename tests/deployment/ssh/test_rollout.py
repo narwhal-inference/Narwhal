@@ -156,6 +156,7 @@ class RollHarness:
         self.broken_handoffs: set[tuple[str, str]] = set()
         self.fail_precheck: str | None = None
         self.fail_relaunch: dict[str, str] = {}
+        self.fail_copy_profile: set[str] = set()
         self.contract_overrides: dict[str, EngineContract] = {}
         self.next_candidate_deadline_s: float | None = None
         self.events: list[tuple[str, Any]] = []
@@ -645,11 +646,22 @@ class FakeRollDriver:
         iids: Sequence[str],
         *,
         next_contract: EngineContract,
-        copy_from: str | None,
+        copy_from: str | Sequence[str] | None = None,
+        paired_peer: str | None = None,
         router_url: str,
-    ) -> None:
+    ) -> bool:
         """Write updated measured profiles for `iids` merged with existing fleet profiles."""
-        self.h.events.append(("profile", tuple(iids), copy_from))
+        if (
+            copy_from is not None
+            and paired_peer is None
+            and len(iids) == 1
+            and iids[0] in self.h.fail_copy_profile
+        ):
+            self.h.events.append(("profile_copy_miss", tuple(iids), copy_from))
+            return False
+        tag = "profile_paired" if paired_peer is not None else "profile"
+        meta = paired_peer if paired_peer is not None else copy_from
+        self.h.events.append((tag, tuple(iids), meta))
         existing = ProfileStore(self.h.profiles_path)
         store = ProfileStore(self.h.profiles_path, load=False)
         for row in existing.all_profiles():
@@ -668,6 +680,7 @@ class FakeRollDriver:
                     **DECODE_FIT,
                 )
             )
+        return True
 
     def calibrate_pair(
         self,
@@ -749,9 +762,9 @@ class FakeRollDriver:
         write_build_evidence(self.h.calibration_path, doc)
         return out, candidate_s
 
-    def prepare_peer_readmit(self, iid: str, *, target_role: str) -> None:
+    def prepare_peer_readmit(self, iid: str, *, target_role: str, force: bool = False) -> None:
         """Record engine-side opposite-role preparation before router readmission."""
-        self.h.events.append(("prepare_peer_readmit", iid, target_role))
+        self.h.events.append(("prepare_peer_readmit", iid, target_role, force))
 
     def promote_router_files(
         self, next_contract: EngineContract, new_image: str, image_id: str
@@ -2061,20 +2074,31 @@ def _install_busy_engine_held_roles(
     monkeypatch: pytest.MonkeyPatch,
     harness: RollHarness,
 ) -> dict[str, Role]:
-    """Attach real `EngineHeldRoles` state and simulated busy `next`-build decode traffic."""
+    """Attach real `EngineHeldRoles` state, Mooncake session epochs, and busy decode traffic."""
     import asyncio
 
     from narwhal.engines.builds import NEXT
     from narwhal.engines.role_switch import EngineHeldRoles
+    from narwhal.engines.validation import can_consume
     from narwhal.fleet import actions as fleet_actions
     from narwhal.runtime.transfer_refresh import refresh_consumers
     from narwhal.types import Phase, Request
 
     router = harness.router
-    live_engine_roles: dict[str, Role] = {
-        spec.url.rstrip("/"): router.monitor.instances[spec.iid].role
-        for spec in router.membership.specs
-    }
+    live_engine_roles: dict[str, Role] = {}
+    producer_sessions: dict[str, int] = {}
+    consumer_sessions: dict[str, dict[str, int]] = {}
+
+    def record_engine_role(url: str, role: Role) -> bool:
+        key = url.rstrip("/")
+        if live_engine_roles.get(key) == role:
+            return False
+        live_engine_roles[key] = role
+        if role is Role.PREFILL:
+            producer_sessions[key] = producer_sessions.get(key, 0) + 1
+        else:
+            consumer_sessions[key] = {}
+        return True
 
     class _FakeSglangRoles(EngineHeldRoles):
         requires_idle = True
@@ -2091,11 +2115,7 @@ def _install_busy_engine_held_roles(
             *,
             wait_releases: bool = False,
         ) -> bool:
-            key = base.rstrip("/")
-            if live_engine_roles.get(key) == role:
-                return False
-            live_engine_roles[key] = role
-            return True
+            return record_engine_role(base, role)
 
     switcher = _FakeSglangRoles()
     router.role_switch = switcher
@@ -2103,11 +2123,39 @@ def _install_busy_engine_held_roles(
     router.scheduler.switch_requires_idle = True
     router.scheduler.on_flip = router._begin_switch
     router.scheduler.stale_handoff = router.stale_handoff
-    for spec in router.membership.specs:
-        if router.monitor.instances[spec.iid].role is Role.PREFILL:
-            switcher._generations[spec.url.rstrip("/")] = 1
-        else:
-            switcher._received[spec.url.rstrip("/")] = {}
+
+    async def init_roles() -> None:
+        ordered = sorted(
+            router.membership.specs,
+            key=lambda s: router.monitor.instances[s.iid].role is not Role.PREFILL,
+        )
+        async with httpx.AsyncClient() as client:
+            for spec in ordered:
+                target = router.monitor.instances[spec.iid].role
+                opposite = Role.DECODE if target is Role.PREFILL else Role.PREFILL
+                live_engine_roles[spec.url.rstrip("/")] = opposite
+                await switcher.switch(client, spec.url, target)
+
+    asyncio.run(init_roles())
+
+    url_by_iid = {f"n{n}": _engine_url(n).rstrip("/") for n in range(1, harness.count + 1)}
+    iid_by_url = {url: iid for iid, url in url_by_iid.items()}
+    orig_decode_handoff = router.engines.decode_handoff
+
+    async def decode_handoff_checking_session(handoff: Any, url: str, *args: Any, **kwargs: Any):
+        src_url = url_by_iid[handoff.source]
+        dst_url = url.rstrip("/")
+        dst_iid = iid_by_url[dst_url]
+        current_epoch = producer_sessions.get(src_url, 0)
+        seen = consumer_sessions.setdefault(dst_url, {}).setdefault(src_url, current_epoch)
+        if seen != current_epoch:
+            raise httpx.ConnectError(
+                f"stale producer session {handoff.source}->{dst_iid}: {seen} != {current_epoch}"
+            )
+        async for batch in orig_decode_handoff(handoff, url, *args, **kwargs):
+            yield batch
+
+    router.engines.decode_handoff = decode_handoff_checking_session  # type: ignore[method-assign]
 
     async def tick_traffic_and_refresh() -> None:
         instances = router.monitor.instances
@@ -2137,6 +2185,15 @@ def _install_busy_engine_held_roles(
             ]
             if fresh_producers and dec.iid != router.transfer_refresh.held:
                 for pre in fresh_producers:
+                    src_url, dst_url = url_by_iid[pre.iid], url_by_iid[dec.iid]
+                    current_epoch = producer_sessions.get(src_url, 0)
+                    seen = consumer_sessions.setdefault(dst_url, {}).setdefault(
+                        src_url, current_epoch
+                    )
+                    assert seen == current_epoch, (
+                        f"router routed stale session {pre.iid}->{dec.iid}: "
+                        f"{seen} != {current_epoch}"
+                    )
                     router.note_handoff(pre.iid, dec.iid)
                 dec.decode["steady-next-req"] = Request(
                     "steady-next-req",
@@ -2201,13 +2258,53 @@ def _install_busy_engine_held_roles(
     def engine_held_driver_factory(*args: Any, **kwargs: Any) -> FakeRollDriver:
         drv = orig_factory(*args, **kwargs)
         orig_relaunch = drv.relaunch_engine
+        orig_cal_pair = drv.calibrate_pair
         orig_cal_step = drv.calibrate_peer_step
+        orig_profile = drv.profile_and_merge
         orig_prep = drv.prepare_peer_readmit
 
         def relaunch_as_prefill(iid: str, **kw: Any) -> EngineContract:
             contract = orig_relaunch(iid, **kw)
-            live_engine_roles[_engine_url(int(iid[1:])).rstrip("/")] = Role.PREFILL
+            live_engine_roles[url_by_iid[iid]] = Role.DECODE
+            record_engine_role(url_by_iid[iid], Role.PREFILL)
             return contract
+
+        def calibrate_initial_pair(
+            pair_iids: tuple[str, str],
+            *,
+            next_contract: EngineContract,
+            router_url: str,
+        ) -> tuple[Path, float]:
+            record_engine_role(url_by_iid[pair_iids[0]], Role.DECODE)
+            record_engine_role(url_by_iid[pair_iids[0]], Role.PREFILL)
+            record_engine_role(url_by_iid[pair_iids[1]], Role.DECODE)
+            return orig_cal_pair(
+                pair_iids,
+                next_contract=next_contract,
+                router_url=router_url,
+            )
+
+        def profile_rotating_paired_peer(
+            iids: Sequence[str],
+            *,
+            next_contract: EngineContract,
+            copy_from: str | Sequence[str] | None = None,
+            paired_peer: str | None = None,
+            router_url: str,
+        ) -> bool:
+            ok = orig_profile(
+                iids,
+                next_contract=next_contract,
+                copy_from=copy_from,
+                paired_peer=paired_peer,
+                router_url=router_url,
+            )
+            if ok and paired_peer is not None:
+                prior = live_engine_roles[url_by_iid[paired_peer]]
+                other = Role.DECODE if prior is Role.PREFILL else Role.PREFILL
+                record_engine_role(url_by_iid[paired_peer], other)
+                record_engine_role(url_by_iid[paired_peer], prior)
+            return ok
 
         def calibrate_flipping_unpinned_peers(
             upgraded_specs: Sequence[EngineSpec],
@@ -2218,6 +2315,19 @@ def _install_busy_engine_held_roles(
             next_contract: EngineContract,
             router_url: str,
         ) -> tuple[Path, float | None]:
+            spec_by_id = {s.iid: s for s in upgraded_specs}
+            peer_id = pairs_with
+            if peer_id is None and len(upgraded_specs) >= 2:
+                # Final calibration step measures the last drained peer against the joining engine.
+                drained = [s.iid for s in upgraded_specs[:-1] if s.iid in router.scheduler.draining]
+                peer_id = drained[0] if drained else None
+            if peer_id is not None:
+                peer_spec = spec_by_id[peer_id]
+                peer_url = url_by_iid[peer_id]
+                if live_engine_roles.get(peer_url) is Role.PREFILL and can_consume(peer_spec):
+                    # Unpinned prefill peers switch prefill -> decode -> prefill during calibration.
+                    record_engine_role(peer_url, Role.DECODE)
+                    record_engine_role(peer_url, Role.PREFILL)
             return orig_cal_step(
                 upgraded_specs,
                 base_cal=base_cal,
@@ -2227,12 +2337,14 @@ def _install_busy_engine_held_roles(
                 router_url=router_url,
             )
 
-        def flip_peer_role(iid: str, *, target_role: str) -> None:
-            orig_prep(iid, target_role=target_role)
+        def flip_peer_role(iid: str, *, target_role: str, force: bool = False) -> None:
+            orig_prep(iid, target_role=target_role, force=force)
             opposite = Role.DECODE if target_role == "prefill" else Role.PREFILL
-            live_engine_roles[_engine_url(int(iid[1:])).rstrip("/")] = opposite
+            record_engine_role(url_by_iid[iid], opposite)
 
         drv.relaunch_engine = relaunch_as_prefill  # type: ignore[method-assign]
+        drv.calibrate_pair = calibrate_initial_pair  # type: ignore[method-assign]
+        drv.profile_and_merge = profile_rotating_paired_peer  # type: ignore[method-assign]
         drv.calibrate_peer_step = calibrate_flipping_unpinned_peers  # type: ignore[method-assign]
         drv.prepare_peer_readmit = flip_peer_role  # type: ignore[method-assign]
         return drv
@@ -2277,6 +2389,16 @@ def test_roll_refreshes_busy_engine_held_peers_without_stalling_sole_next_decode
 
     assert (status, result["status"]) == (0, "success"), result
     assert result["data"]["promoted"] is True
+    prepared = [event for event in harness.events if event[0] == "prepare_peer_readmit"]
+    if pin:
+        assert [(e[1], e[2]) for e in prepared] == [
+            ("n4", "decode"),
+            ("n4", "decode"),
+            ("n5", "decode"),
+        ]
+    else:
+        assert any(e[2] == "prefill" for e in prepared)
+        assert any(e[2] == "decode" for e in prepared)
     profile_events = [
         (event[1][0], event[2])
         for event in harness.events
@@ -2289,6 +2411,310 @@ def test_roll_refreshes_busy_engine_held_peers_without_stalling_sole_next_decode
     }
     first_pair = result["data"]["steps"][2]["engines"]
     pair_role = {first_pair[0]: "prefill", first_pair[1]: "decode"}
-    for iid, copy_src in profile_events:
-        assert copy_src in pair_role
-        assert pair_role[copy_src] == join_roles[iid]
+    for iid, copy_sources in profile_events:
+        assert isinstance(copy_sources, tuple)
+        assert copy_sources[0] in pair_role
+        assert pair_role[copy_sources[0]] == join_roles[iid]
+        assert set(pair_role) <= set(copy_sources)
+
+
+@pytest.mark.parametrize(
+    ("count", "pin", "prefill_nodes", "miss_iid"),
+    [
+        (6, False, (1, 2), "n5"),
+        (5, True, (1, 2, 3), "n5"),
+    ],
+    ids=["unpinned-6-miss", "pinned-5-3p2d-miss"],
+)
+def test_roll_falls_back_to_drained_peer_paired_profiling_when_copy_from_kv_capacity_differs(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    pin: bool,
+    prefill_nodes: tuple[int, ...],
+    miss_iid: str,
+) -> None:
+    harness = RollHarness(
+        tmp_path, fleet_file, count=count, pin=pin, prefill_nodes=prefill_nodes, engine_held=True
+    )
+    # In the 5-engine pinned case, n5 (decode) has only pinned prefill peers (n1, n2); when n5
+    # falls back to live paired profiling with n1 while n4 is idle, n1 must force-refresh too.
+    harness.fail_copy_profile.add(miss_iid)
+    harness.set_next_image(NEXT_IMAGE)
+    _install_harness(monkeypatch, harness)
+    if not pin:
+        _install_busy_engine_held_roles(monkeypatch, harness)
+
+    status, result = deploy(
+        "roll",
+        "--fleet",
+        str(fleet_file),
+        "--run",
+        str(harness.run_dir),
+        "--timeout",
+        "0.5",
+    )
+
+    assert (status, result["status"]) == (0, "success"), result
+    assert result["data"]["promoted"] is True
+    misses = [e for e in harness.events if e[0] == "profile_copy_miss"]
+    paired = [e for e in harness.events if e[0] == "profile_paired"]
+    assert [e[1] for e in misses] == [(miss_iid,)]
+    assert len(paired) == 1
+    assert paired[0][1] == (miss_iid,)
+    paired_peer = paired[0][2]
+    assert isinstance(paired_peer, str)
+    if pin:
+        forced = [e for e in harness.events if e[0] == "prepare_peer_readmit" and e[3] is True]
+        assert forced == [("prepare_peer_readmit", paired_peer, "prefill", True)]
+
+
+def test_ssh_host_driver_profile_and_merge_retries_other_copy_sources_and_falls_back_to_paired(
+    tmp_path: Path,
+    fleet_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shlex
+    import subprocess
+
+    from narwhal.deployment import remote
+    from narwhal.deployment.pipeline.commands import stage_limit
+    from narwhal.deployment.ssh.rollout import SSHHostDriver
+    from narwhal.deployment.ssh.target import deployment as stage_run
+    from narwhal.profiling.probe import cli as profile_cli
+    from narwhal.profiling.probe import offline as profile_offline
+
+    harness = RollHarness(tmp_path, fleet_file, count=6, prefill_nodes=(1, 2), engine_held=True)
+    sglang_contract = dataclasses.replace(
+        harness.current_contract,
+        connector="mooncake",
+        kv_role="",
+        transfer_mode="",
+        connector_version=0,
+        cross_layers_blocks=None,
+        hybrid_kv_cache_manager=None,
+        enforce_handshake_compat=None,
+    )
+    next_sglang = dataclasses.replace(
+        sglang_contract, engine_version="0.2.0", image_digest=NEXT_IMAGE_ID
+    )
+    fleet_doc = json.loads((harness.limits_dir / "fleet.json").read_text())
+    fleet_doc["engine"]["backend"] = "sglang"
+    fleet_doc["engine"]["connector"] = "mooncake"
+    fleet_doc["engine_contract"] = sglang_contract.fields()
+    (harness.limits_dir / "fleet.json").write_text(json.dumps(fleet_doc, indent=2) + "\n")
+    roles_node = harness.run_dir / "stages/roles/node-1/attempt-1/roles/node-1"
+    (roles_node / "profiling-limits.json").write_text(
+        json.dumps({"engines": {f"n{n}": {"max_sequences": 64} for n in range(1, 7)}}) + "\n"
+    )
+
+    deployment = stage_run.Deployment(harness.run_dir, harness.base_env)
+    record = run_record.read(harness.run_dir)
+    stage_env, remote_dir, _ = deployment.recorded_package()
+    loaded_fleet = stage_run.read_json(harness.limits_dir / "fleet.json")
+    specs_by_id = {spec.iid: spec for spec in harness.router.cfg.engines}
+    driver = SSHHostDriver(
+        deployment,
+        record,
+        stage_env,
+        remote_dir,
+        tmp_path / "roll-copy-fallback",
+        "t-fb",
+        specs_by_id,
+        loaded_fleet,
+    )
+
+    remote_root = tmp_path / "remote-fb"
+    remote_base = remote_root / remote_dir
+    remote_limits = remote_base / driver.remote_limits
+    remote_limits.mkdir(mode=0o700, parents=True, exist_ok=True)
+    kv_caps = {"n1": 777_216, "n2": 777_152, "n3": 777_216, "n4": 777_088}
+
+    def seed_store(path: Path, entries: Mapping[str, tuple[EngineContract, float]]) -> None:
+        store = ProfileStore(path, load=False)
+        engines_ev: dict[str, Any] = {}
+        for iid, (built, start_s) in sorted(entries.items()):
+            att = _attestation(built, start_s)
+            prof = Profile(
+                iid,
+                1e-7,
+                1e-4,
+                0.02,
+                1e-4,
+                0.01,
+                generation_digest=binding_digest(att),
+                kv_capacity_tokens=kv_caps.get(iid, 777_216),
+                **DECODE_FIT,
+            )
+            store.put(prof)
+            engines_ev[iid] = {
+                "profile": dataclasses.asdict(prof),
+                "generation_evidence": att,
+                "prefill": [[1024, 0.05], [4096, 0.2]],
+            }
+        path.with_suffix(".samples.json").write_text(
+            json.dumps({"method_version": 3, "engines": engines_ev}, indent=2) + "\n"
+        )
+
+    old_src = remote_limits / "seed-old.json"
+    pair_src = remote_limits / "seed-pair.json"
+    seed_store(old_src, {f"n{n}": (sglang_contract, STARTED) for n in range(1, 7)})
+    seed_store(pair_src, {"n1": (next_sglang, RESTARTED), "n2": (next_sglang, RESTARTED)})
+    merged_init = remote_limits / "profiles.json"
+    assert (
+        profile_offline.merge_profiles(
+            [old_src, pair_src], merged_init, {f"n{n}" for n in range(1, 7)}
+        )
+        == 0
+    )
+    for item in remote_limits.iterdir():
+        if item.is_file():
+            (harness.limits_dir / item.name).write_bytes(item.read_bytes())
+
+    for iid in ("n3", "n4"):
+        harness.live_builds[iid] = next_sglang
+        harness.starts[iid] = RESTARTED + 10.0
+
+    def fake_replace(ssh: Any, host: Any, stage: str, source: Path, target: str) -> None:
+        assert stage_limit(driver.stage_env, stage) > 0
+        dst = remote_root / target
+        dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dst.write_bytes(source.read_bytes())
+
+    def fake_ssh_run(host: Any, stage: str, op: str, script: str, **kwargs: Any) -> str:
+        assert stage_limit(driver.stage_env, stage) > 0
+        adapted = script.replace(
+            f"cd {shlex.quote(remote_dir)}", f"cd {shlex.quote(str(remote_base))}"
+        )
+        subprocess.run(["bash", "-euo", "pipefail", "-c", adapted], check=True)
+        return ""
+
+    orig_copy = profile_offline.copy_profile
+
+    async def copy_with_live_cap(
+        cfg: FleetConfig, source: str, target: str, output_path: Path
+    ) -> int:
+        async def fake_kv_cap(*_a: Any, **_kw: Any) -> int:
+            return kv_caps[target]
+
+        monkeypatch.setattr(profile_offline, "kv_capacity", fake_kv_cap)
+        return await orig_copy(
+            cfg,
+            source,
+            target,
+            output_path,
+            transport=httpx.MockTransport(harness._handle_engine),
+        )
+
+    monkeypatch.setattr(remote, "replace", fake_replace)
+    monkeypatch.setattr(driver.ssh, "run", fake_ssh_run)
+    monkeypatch.setattr(profile_cli, "copy_profile", copy_with_live_cap)
+    monkeypatch.setenv("NARWHAL_ENGINE_KEY", ENGINE_KEY)
+
+    paired_fleets: list[list[str]] = []
+
+    def exec_clause(clause: str) -> int:
+        import os
+
+        for stmt in [s.strip() for s in clause.split("&&") if s.strip()]:
+            argv = shlex.split(stmt)
+            if argv[0] == "rm":
+                for p in argv[2:]:
+                    (remote_base / p).unlink(missing_ok=True)
+            elif argv[0] == "narwhal-profile":
+                if "--copy-from" not in argv and "--merge" not in argv:
+                    fleet_arg = argv[argv.index("--fleet") + 1]
+                    only_arg = argv[argv.index("--only") + 1]
+                    fdoc = json.loads((remote_base / fleet_arg).read_text())
+                    paired_fleets.append([e["iid"] for e in fdoc["engines"]])
+                    out_p = Path(fdoc["profiles"]["path"])
+                    seed_store(
+                        remote_base / out_p,
+                        {only_arg: (next_sglang, harness.starts[only_arg])},
+                    )
+                    continue
+                old_cwd = Path.cwd()
+                try:
+                    os.chdir(remote_base)
+                    rc = profile_cli.main(argv[1:])
+                except SystemExit as exc:
+                    rc = int(exc.code) if isinstance(exc.code, int) else 1
+                finally:
+                    os.chdir(old_cwd)
+                if rc != 0:
+                    return rc
+            elif argv[0] == "mv":
+                (remote_base / argv[2]).replace(remote_base / argv[3])
+        return 0
+
+    def fake_host_step(
+        host: Any,
+        role: str | None,
+        operation: str,
+        command: str,
+        out_dir: Path,
+        *,
+        stage: str = "roll",
+        returns: Mapping[str, str] | None = None,
+        on_failure: str = "",
+        gpus: str | None = None,
+    ) -> str:
+        assert stage_limit(driver.stage_env, stage) > 0
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        head, tail = command.split(") &&", 1) if ") &&" in command else ("", command)
+        if head:
+            head_inner = head.strip().removeprefix("(").strip()
+            alternatives = [
+                alt.strip().removeprefix("(").removesuffix(")").strip()
+                for alt in head_inner.split("||")
+            ]
+            if not any(exec_clause(alt) == 0 for alt in alternatives):
+                raise remote.StepFailed(host.id, stage, operation, 2, out_dir / "fail.log")
+            if exec_clause(tail) != 0:
+                raise remote.StepFailed(host.id, stage, operation, 2, out_dir / "fail.log")
+        elif exec_clause(tail) != 0:
+            raise remote.StepFailed(host.id, stage, operation, 2, out_dir / "fail.log")
+        for name, rel in (returns or {}).items():
+            dst_file = out_dir / name
+            dst_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            dst_file.write_bytes((remote_base / rel).read_bytes())
+        return ""
+
+    monkeypatch.setattr(driver, "_run_host_step", fake_host_step)
+
+    # n3 (777216) misses n2 (777152) first and succeeds on n1 (777216) in the same host step.
+    assert (
+        driver.profile_and_merge(
+            ("n3",),
+            next_contract=next_sglang,
+            copy_from=("n2", "n1"),
+            router_url="http://192.0.2.10:8000",
+        )
+        is True
+    )
+    assert ProfileStore(harness.profiles_path).get("n3").kv_capacity_tokens == 777_216
+
+    # n4 (777088) misses every upgraded engine, returns False, then succeeds via paired sweep.
+    assert (
+        driver.profile_and_merge(
+            ("n4",),
+            next_contract=next_sglang,
+            copy_from=("n2", "n1", "n3"),
+            router_url="http://192.0.2.10:8000",
+        )
+        is False
+    )
+    assert (
+        driver.profile_and_merge(
+            ("n4",),
+            next_contract=next_sglang,
+            copy_from=None,
+            paired_peer="n2",
+            router_url="http://192.0.2.10:8000",
+        )
+        is True
+    )
+    assert paired_fleets == [["n4", "n2"]]
+    assert ProfileStore(harness.profiles_path).get("n4").kv_capacity_tokens == 777_088
