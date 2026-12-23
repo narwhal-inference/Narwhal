@@ -547,7 +547,7 @@ async def calibrate(
                         members_of = set(phase)
                         for src, dst, target in groups:
                             if (src, dst) in members_of and target in targets:
-                                if (src, dst) not in warmed_pairs:
+                                if switcher.engine_held and (src, dst) not in warmed_pairs:
                                     await lockstep.step([(src, dst)], target, 0, None, record=False)
                                     warmed_pairs.add((src, dst))
                                 await lockstep.step([(src, dst)], target, 1, None)
