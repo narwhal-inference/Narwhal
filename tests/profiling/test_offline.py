@@ -451,3 +451,39 @@ def test_shared_generation_needs_verified_launch_evidence():
     )
     assert shared_generation(payload | {"launch_digest": "sha256:other"}) is None
     assert shared_generation({"contract": contract}) is None
+
+
+@pytest.mark.anyio
+async def test_copy_ignores_per_engine_sglang_bootstrap_address_in_shared_generation(
+    tmp_path, engines
+):
+    cfg = fleet_config(tmp_path, engine_contract=COMPLETE_CONTRACT)
+    sglang_launch = LAUNCH | {
+        "bootstrap": {"bootstrap_host": "192.0.2.10", "bootstrap_port": 5601},
+        "role_switch": True,
+        "decode_cuda_graph_memory_gb": 2.0,
+        "max_running_requests": 256,
+    }
+    target_launch = sglang_launch | {
+        "launch_sha256": "1" * 64,
+        "bootstrap": {"bootstrap_host": "192.0.2.11", "bootstrap_port": 5602},
+    }
+    engines.attest("e0", sglang_launch)
+    engines.attest("e1", target_launch)
+    engines["e1"].kv_capacity = 100_000
+    bound = launch_digest(COMPLETE_CONTRACT.fields(), sglang_launch)
+    row = measured("e0", generation_digest=bound)
+    ProfileStore(cfg.profiles_path, load=False).put(Profile(**row))
+    evidence = {"e0": {"profile": row, "generation_evidence": engines["e0"].attestation}}
+    cfg.profiles_path.with_suffix(".samples.json").write_text(json.dumps({"engines": evidence}))
+
+    assert shared_generation(engines["e0"].attestation) == shared_generation(
+        engines["e1"].attestation
+    )
+    assert await copy(cfg, engines, tmp_path) == 0
+
+    engines.attest("e1", target_launch | {"decode_cuda_graph_memory_gb": 4.0})
+    with pytest.raises(ValueError, match="e1 runs generation"):
+        await copy_profile(
+            cfg, "e0", "e1", tmp_path / "mismatched.json", transport=engines.transport
+        )

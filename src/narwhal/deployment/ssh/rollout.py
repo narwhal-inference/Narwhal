@@ -324,10 +324,10 @@ def _order_remaining_current(
     for iid in middle:
         if specs_by_id[iid].pin:
             continue
-        if next_prefills < 2 and can_produce(iid):
-            chosen = "prefill"
-        elif next_decodes < 2 and can_consume(iid):
+        if next_decodes < 2 and can_consume(iid):
             chosen = "decode"
+        elif next_prefills < 2 and can_produce(iid):
+            chosen = "prefill"
         else:
             chosen = live_roles.get(iid, specs_by_id[iid].role.value)
         target_roles[iid] = chosen
@@ -335,6 +335,28 @@ def _order_remaining_current(
             next_prefills += 1
         else:
             next_decodes += 1
+
+    if sum(role == "decode" for role in existing_next_roles.values()) < 2:
+        first_mid_decode = next(
+            (iid for iid in middle if target_roles.get(iid) == "decode"),
+            None,
+        )
+        if first_mid_decode is not None and middle[0] != first_mid_decode:
+            reordered = [first_mid_decode, *[iid for iid in middle if iid != first_mid_decode]]
+            candidate_targets = dict(target_roles)
+            if len(keep_tail) == 2:
+                kp, kd = keep_tail
+                candidate_targets[kp] = "prefill" if can_produce(kp) else "decode"
+                candidate_targets[kd] = "decode" if can_consume(kd) else "prefill"
+            if _steps_preserve_split_pair(
+                (*reordered, *keep_tail),
+                candidate_targets,
+                specs_by_id,
+                live_roles,
+                existing_next_roles,
+                set(present),
+            ):
+                middle = reordered
 
     if len(keep_tail) == 2:
         kp, kd = keep_tail
@@ -1670,12 +1692,12 @@ class SSHHostDriver:
 
     def prepare_peer_readmit(self, iid: str, *, target_role: str) -> None:
         """Switch an engine-held peer to the opposite role so router readmission refreshes it."""
-        if not self.engine_held:
+        spec = self.specs_by_id[iid]
+        if not self.engine_held or (spec.pin and target_role == "prefill"):
             return
         primary = self._primary_host()
         router_role = self.deployment.router_role(primary.id)
         opposite = "decode" if target_role == "prefill" else "prefill"
-        spec = self.specs_by_id[iid]
         code = (
             "import asyncio, json, os, sys, httpx\n"
             "from narwhal.backends import DEFAULT_BACKEND, load as load_backend\n"
@@ -1881,7 +1903,7 @@ async def _execute_rollout(
                 announce(f"roll: readmitting calibration peer {peer_id} ({peer_state})")
                 if peer_state == "draining":
                     await _await_existing_drain(client, peer_id, timeout_s=timeout_s)
-                if driver.engine_held:
+                if driver.engine_held and not (specs_by_id[peer_id].pin and peer_role == "prefill"):
                     driver.prepare_peer_readmit(peer_id, target_role=peer_role)
                 await _wait_peer_readmitted(client, peer_id, timeout_s=timeout_s)
             status_doc = await actions.status(client, configured_payloads, timeout_s=timeout_s)
@@ -2104,7 +2126,6 @@ async def _execute_rollout(
         if iid in live_roles:
             upgraded_roles[iid] = live_roles[iid]
 
-    copy_source = upgraded_iids[0]
     unupgraded = [iid for iid in plan.later if iid not in set(upgraded_iids)]
     absent_now = [iid for iid in unupgraded if iid not in current_members]
     ordered_later, refreshed_targets = _order_remaining_current(
@@ -2144,6 +2165,10 @@ async def _execute_rollout(
                 candidate=candidate,
                 current_contract=current_contract,
                 expected_next=next_contract,
+            )
+            copy_source = next(
+                (peer for peer in upgraded_iids if upgraded_roles.get(peer) == target_role),
+                upgraded_iids[0],
             )
             driver.profile_and_merge(
                 (iid,),
@@ -2185,7 +2210,7 @@ async def _execute_rollout(
                     next_contract=next_contract,
                     router_url=router_url,
                 )
-                if driver.engine_held:
+                if driver.engine_held and not (specs_by_id[peer].pin and peer_role == "prefill"):
                     driver.prepare_peer_readmit(peer, target_role=peer_role)
                 await _wait_peer_readmitted(client, peer, timeout_s=timeout_s)
                 active_peer_drained = None
@@ -2209,7 +2234,7 @@ async def _execute_rollout(
         except (RollGateError, *_SSH_ERRORS) as failure:
             if active_peer_drained is not None:
                 peer_id, peer_role = active_peer_drained
-                if driver.engine_held:
+                if driver.engine_held and not (specs_by_id[peer_id].pin and peer_role == "prefill"):
                     with contextlib.suppress(Exception):
                         driver.prepare_peer_readmit(peer_id, target_role=peer_role)
                 with contextlib.suppress(Exception):
