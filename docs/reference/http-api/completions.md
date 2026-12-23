@@ -36,7 +36,7 @@ The router checks these rules before it places a request, and returns HTTP 400 w
 - Inline audio, in an `audio_url` `data:` URL or an `input_audio` part, is WAV, FLAC, Ogg, or MP3 in base64. See [Media URLs](../../concepts/security.md#media-urls).
 - `media_io_kwargs` and `mm_processor_kwargs` are absent.
 - `n` and `best_of` are at most 1: the prefill leg runs with `max_tokens=1`, and the two legs would sample differently.
-- Without `stream`, `audio` is absent, `modalities` is absent or `["text"]`, and `tools` is an array of objects of type `function`.
+- Without `stream`, `audio` is absent and `modalities` is absent or `["text"]`. With or without `stream`, `tools` is absent or null, or an array of objects with type `function` (the type may be omitted).
 - The body omits fields reserved by the backend.
 - The backend supports the request. See [Request limits](../backends.md#request-limits).
 
