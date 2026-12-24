@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import json
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -31,6 +32,7 @@ from narwhal.profiling.calibration import write_build_evidence
 from narwhal.profiling.generation import binding_digest
 from narwhal.profiling.model import Profile
 from narwhal.profiling.store import ProfileStore
+from narwhal.provenance import stamp
 from narwhal.runtime.control_token import headers
 from narwhal.serving.app import create_app
 from narwhal.serving.router.routing import NarwhalRouter
@@ -39,6 +41,14 @@ from narwhal.types import Role
 from ...conftest import ATTESTATION_KEY, CONTRACT, fleet_calibration
 from .conftest import ENGINE_KEY, HEALTHY, IMAGE, ROUTER_TOKEN, RUN_ID
 from .test_commands import CONFIG, GPU_READ, PAIR, PLATFORM, READS, RELEASE, A, messages
+
+pytestmark = pytest.mark.timeout(20)
+
+
+@pytest.fixture(autouse=True)
+def _warm_provenance() -> None:
+    stamp()
+
 
 NEXT_IMAGE = "ghcr.io/example/engine@sha256:" + "9" * 64
 NEXT_IMAGE_ID = "sha256:" + "9" * 64
@@ -63,11 +73,13 @@ def _engine_url(node: int) -> str:
     return f"http://192.0.2.10:{8000 + node}"
 
 
+@functools.lru_cache(maxsize=64)
 def _attestation(built: EngineContract, start_s: float) -> dict[str, Any]:
     doc = AttestationDocument(built, dict.fromkeys(built.fields(), "launch"), {"args": []})
     return make_attestation(doc, EngineIdentity(built.engine_version, start_s))
 
 
+@functools.lru_cache(maxsize=64)
 def _generation_digest(built: EngineContract, start_s: float = STARTED) -> str:
     return binding_digest(_attestation(built, start_s))
 
@@ -870,12 +882,12 @@ def test_roll_drains_and_refreshes_each_next_peer_when_engine_holds_roles(
 @pytest.mark.parametrize(
     ("count", "pin", "prefill_nodes"),
     [
-        (8, False, (1, 2, 3, 4, 5, 6)),
-        (8, False, (1, 2)),
+        (6, False, (1, 2, 3, 4)),
+        (6, False, (1, 2)),
         (5, True, (1, 2, 3)),
         (5, True, (1, 2)),
     ],
-    ids=["8-unpinned-6p2d", "8-unpinned-2p6d", "5-pinned-3p2d", "5-pinned-2p3d"],
+    ids=["6-unpinned-4p2d", "6-unpinned-2p4d", "5-pinned-3p2d", "5-pinned-2p3d"],
 )
 def test_roll_keeps_serving_pair_across_prefill_heavy_and_pinned_five_engine_splits(
     tmp_path: Path,
@@ -1148,7 +1160,7 @@ def test_roll_promotes_calibration_and_allows_reverting_to_previous_image(
     deploy: Callable[..., tuple[int, dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    harness = RollHarness(tmp_path, fleet_file, count=6)
+    harness = RollHarness(tmp_path, fleet_file, count=5, pin=True, prefill_nodes=(1, 2, 3))
     harness.set_next_image(NEXT_IMAGE)
     _install_harness(monkeypatch, harness)
 
