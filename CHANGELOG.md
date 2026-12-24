@@ -6,6 +6,16 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.64.0] - 2026-12-24
+
+### Highlights
+
+- **Rolling SSH engine upgrades:** `narwhal deploy roll` updates `spec.engines.image` one engine at a time, completing 22,995 vLLM, 34,560 SGLang, and 59,931 TensorRT-LLM requests at 6.0 requests/s on 8x NVIDIA B200 with 0 HTTP 5xx.
+
+### Added
+
+- `narwhal deploy roll` [updates a running SSH fleet](https://docs.narwhal-inference.com/operate/upgrade/#roll-an-engine-image-on-ssh-hosts) to `spec.engines.image` one engine at a time (`--stop-after`, `--deadline`, `--timeout`).
+
 ## [0.63.1] - 2026-12-23
 
 ### Highlights
@@ -816,7 +826,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.1...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.0...HEAD
+[0.64.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.1...v0.64.0
 [0.63.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.0...v0.63.1
 [0.63.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.1...v0.63.0
 [0.62.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.0...v0.62.1
