@@ -323,6 +323,7 @@ def attention_backends(log: str) -> str:
     for pattern in (
         r"\bUsing (?:AttentionBackendEnum\.)?([A-Za-z][A-Za-z0-9_]*) (?:attention )?backend\b",
         r"\bOverriding with ([A-Za-z][A-Za-z0-9_]*) out of potential backends\b",
+        r"\battention\s+\|\s+\d+\s+\|\s+([A-Za-z][A-Za-z0-9_]*)\s+\|",
     ):
         names.update(re.findall(pattern, log))
     if not names:

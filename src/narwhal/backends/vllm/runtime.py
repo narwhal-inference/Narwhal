@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,9 @@ LAUNCHER = Path(__file__)
 # EngineArgs rejects these options because only the vLLM API server defines them.
 SERVER_VALUE_OPTIONS = {"--host", "--port", "--tool-call-parser"}
 SERVER_FLAGS = {"--enable-auto-tool-choice"}
+WINDOW_MANAGERS = frozenset(
+    {"SlidingWindowManager", "DFlashSlidingWindowManager", "ChunkedLocalAttentionManager"}
+)
 
 
 def digest(path: Path) -> str:
@@ -41,19 +45,32 @@ def cache_groups(groups: list) -> list[dict]:
     """Block size, page size and extra blocks of each cache layer."""
     result = []
     for group in groups:
-        spec = group.kv_cache_spec
-        layers = getattr(spec, "kv_cache_specs", None)
-        layers = layers if layers is not None else dict.fromkeys(group.layer_names, spec)
+        if not getattr(group, "enable_kv_transfer", True):
+            continue
+        layers = getattr(group, "kv_cache_specs", None)
+        if layers is None:
+            spec = group.kv_cache_spec
+            layers = getattr(spec, "kv_cache_specs", None)
+            layers = layers if layers is not None else dict.fromkeys(group.layer_names, spec)
+        manager = getattr(group, "manager_config", None)
+        manager_name = getattr(getattr(manager, "manager_cls", None), "__name__", "")
+        params = getattr(manager, "params", None)
         for name, layer in layers.items():
             kind = type(layer).__name__
             extra = 0
             if kind == "MambaSpec":
-                extra = (
-                    1
-                    + layer.num_speculative_blocks
-                    + getattr(layer, "num_prefill_checkpoint_blocks", 0)
+                spec_blocks = getattr(
+                    layer, "num_speculative_blocks", getattr(params, "num_speculative_blocks", 0)
                 )
-            elif kind in ("SlidingWindowSpec", "ChunkedLocalAttentionSpec"):
+                checkpoint_blocks = getattr(
+                    layer,
+                    "num_prefill_checkpoint_blocks",
+                    getattr(params, "num_prefill_checkpoint_blocks", 0),
+                )
+                extra = 1 + spec_blocks + checkpoint_blocks
+            elif kind in ("SlidingWindowSpec", "ChunkedLocalAttentionSpec") or (
+                kind == "AttentionSpec" and manager_name in WINDOW_MANAGERS
+            ):
                 extra = 1
             elif kind not in ("FullAttentionSpec", "MLAAttentionSpec", "AttentionSpec"):
                 raise ValueError(f"Cache sizing requires a page bound for {kind}")
@@ -148,8 +165,10 @@ def runtime_cache_probe(plan_path: Path) -> None:
                 )
             raise SizingComplete
 
+    params = inspect.signature(EngineCore).parameters
+    stats_arg = "collect_stats" if "collect_stats" in params else "log_stats"
     try:
-        EngineCore(config, executor_class=ProbeExecutor, log_stats=False)
+        EngineCore(config, executor_class=ProbeExecutor, **{stats_arg: False})
         raise ValueError("runtime cache allocation hook was skipped")
     except SizingComplete:
         pass
