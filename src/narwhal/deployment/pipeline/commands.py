@@ -42,6 +42,7 @@ STAGE_LIMITS = {
     "load-balancer": 300.0,
     "monitoring": 600.0,
     "trial": 3600.0,
+    "roll": 7200.0,
     "down": 300.0,
     "deployment-status": 60.0,
 }

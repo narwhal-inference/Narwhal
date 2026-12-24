@@ -182,7 +182,13 @@ class _Lockstep:
         return now
 
     async def step(
-        self, pairs: list[Pair], target: int, index: int, round_number: int | None
+        self,
+        pairs: list[Pair],
+        target: int,
+        index: int,
+        round_number: int | None,
+        *,
+        record: bool = True,
     ) -> None:
         """Run one attempt of each pair at an input length."""
         attempts = []
@@ -197,7 +203,8 @@ class _Lockstep:
                 "attempt": index,
                 "round": round_number,
             }
-            self.rows[(src, dst, target, index)] = row
+            if record:
+                self.rows[(src, dst, target, index)] = row
             attempts.append(_Attempt(src, dst, target, output_tokens, context_limit, row))
         began = time.monotonic()
         if self.switcher.engine_held:
@@ -534,11 +541,15 @@ async def calibrate(
                     f"{rounds_per_length}; sweep 1 runs each group alone"
                 )
                 first = 1
+                warmed_pairs: set[Pair] = set()
                 for targets, phases in schedule:
                     for phase, rounds in phases:
                         members_of = set(phase)
                         for src, dst, target in groups:
                             if (src, dst) in members_of and target in targets:
+                                if switcher.engine_held and (src, dst) not in warmed_pairs:
+                                    await lockstep.step([(src, dst)], target, 0, None, record=False)
+                                    warmed_pairs.add((src, dst))
                                 await lockstep.step([(src, dst)], target, 1, None)
                                 activity.advance()
                         for index in range(2, samples_per_group + 1):

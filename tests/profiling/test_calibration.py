@@ -13,7 +13,9 @@ from narwhal.profiling.calibration import (
     CalibrationCheck,
     candidate_deadline,
     evidence_problems,
+    remove_build_evidence,
     verify_calibration,
+    write_build_evidence,
 )
 
 from .conftest import COMPLETE_CONTRACT, calibration_document, fleet_config
@@ -316,3 +318,62 @@ def test_candidate_deadline_pads_the_larger_of_the_maximum_and_scaled_p99():
 def test_candidate_deadline_rejects_samples_that_are_not_completed_timings(samples):
     with pytest.raises(ValueError, match="finite completed timings"):
         candidate_deadline(samples)
+
+
+@pytest.mark.anyio
+async def test_write_and_remove_build_evidence_keep_current_calibration(upgrading, engines):
+    cfg, builds, document, part = upgrading
+    write(cfg, document)
+
+    fingerprint = write_build_evidence(cfg.first_token_calibration_path, part)
+    check = await verify_calibration(cfg, transport=engines.transport, builds=builds)
+
+    assert fingerprint == UPGRADE.fingerprint()
+    assert check.status == "measured"
+    assert check.engines == dict.fromkeys(["e0", "e1", "e2", "e3"], "measured")
+    saved = json.loads(cfg.first_token_calibration_path.read_text())
+    assert saved["contract_fingerprint"] == COMPLETE_CONTRACT.fingerprint()
+    assert saved["builds"][fingerprint]["contract_fingerprint"] == fingerprint
+
+    remove_build_evidence(cfg.first_token_calibration_path, fingerprint)
+
+    restored = json.loads(cfg.first_token_calibration_path.read_text())
+    assert "builds" not in restored
+    assert restored["contract_fingerprint"] == COMPLETE_CONTRACT.fingerprint()
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"status": "incomplete"}, "incomplete"),
+        ({"contract_fingerprint": ""}, "contract_fingerprint"),
+        ({"contract_fingerprint": COMPLETE_CONTRACT.fingerprint()}, "top-level"),
+        ({"schema_version": 2}, "unknown schema"),
+    ],
+    ids=["incomplete", "missing-fingerprint", "same-fingerprint", "bad-schema"],
+)
+def test_write_build_evidence_rejects_invalid_build_documents(upgrading, change, problem):
+    cfg, _, document, part = upgrading
+    write(cfg, document)
+
+    with pytest.raises(ValueError, match=problem):
+        write_build_evidence(cfg.first_token_calibration_path, {**part, **change})
+
+
+def test_promote_build_evidence_updates_top_level_and_allows_rolling_back_to_original_contract(
+    upgrading,
+):
+    from narwhal.profiling.calibration import promote_build_evidence
+
+    cfg, _, document, part = upgrading
+    write(cfg, document)
+    next_fp = write_build_evidence(cfg.first_token_calibration_path, part)
+
+    promote_build_evidence(cfg.first_token_calibration_path, next_fp)
+
+    promoted = json.loads(cfg.first_token_calibration_path.read_text())
+    assert promoted["contract_fingerprint"] == next_fp
+    assert "builds" not in promoted
+
+    reverted_fp = write_build_evidence(cfg.first_token_calibration_path, document)
+    assert reverted_fp == COMPLETE_CONTRACT.fingerprint()

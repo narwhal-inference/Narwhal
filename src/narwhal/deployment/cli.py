@@ -32,6 +32,7 @@ from .pipeline.runner.run import stale_notice
 from .spec import deploy_init, release_manifest
 from .spec.fleet_resource import identity as fleet_resource
 from .ssh import commands as ssh_commands
+from .ssh import rollout as ssh_rollout
 from .ssh.commands import (
     STAGE_COMMANDS,
     access_command,
@@ -81,6 +82,9 @@ DESCRIPTIONS = {
     "down": "Stop the monitoring stack, load balancer, routers, sidecars and engines that the "
     "run started. On SSH hosts, stop each one only while its recorded identity still "
     "matches, and print each as stopped or not running.",
+    "roll": "Upgrade a running SSH fleet to spec.engines.image one engine at a time while "
+    "traffic continues. Drain, relaunch, profile, and calibrate a prefill and decode pair first, "
+    "then replace the remaining members and promote the build.",
     "discover": "Inspect GPUs, the engine image, and the checkpoint on every host in the "
     "fleet file using each host's pinned host key. Writes the host inventory, launch records, "
     "fleet.json, and deployment.env.",
@@ -190,7 +194,7 @@ def add_commands(commands: Any) -> None:
                 help="namespace of the fleet to follow. Applies with --target kubernetes "
                 "(default: the namespace that the run directory follows)",
             )
-        if name not in ("plan", "run", "status", "down", *RECORDED_ACTIONS):
+        if name not in ("plan", "run", "status", "down", "roll", *RECORDED_ACTIONS):
             action.add_argument(
                 "--config",
                 type=Path,
@@ -199,22 +203,61 @@ def add_commands(commands: Any) -> None:
                 help="directory of the files that discover generates: hosts.local.json, "
                 "fleet.json, engine-launch.local.json and deployment.env (default: %(default)s)",
             )
-        if name in ("plan", "run", "status", "down"):
-            action.add_argument(
-                "--run",
-                type=Path,
-                help="run directory for the run record. run creates it (default: "
-                f"{RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or "
-                f"metadata.namespace with --target kubernetes, and {LOCAL_RUN} with --target "
-                "local)",
-            )
-            action.add_argument(
-                "--target",
-                choices=("ssh", "kubernetes", "local"),
-                default="ssh",
-                help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
-                "cluster, local for this workstation with a dev template (default: %(default)s)",
-            )
+        if name in ("plan", "run", "status", "down", "roll"):
+            if name == "roll":
+                action.add_argument(
+                    "--run",
+                    type=Path,
+                    help="run directory of the deployment "
+                    f"(default: {RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName)",
+                )
+                action.add_argument(
+                    "--target",
+                    choices=("ssh", "kubernetes", "local"),
+                    default="ssh",
+                    help="target of the fleet; roll applies on SSH hosts only "
+                    "(default: %(default)s)",
+                )
+            else:
+                action.add_argument(
+                    "--run",
+                    type=Path,
+                    help="run directory for the run record. run creates it (default: "
+                    f"{RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or "
+                    f"metadata.namespace with --target kubernetes, and {LOCAL_RUN} with --target "
+                    "local)",
+                )
+                action.add_argument(
+                    "--target",
+                    choices=("ssh", "kubernetes", "local"),
+                    default="ssh",
+                    help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
+                    "cluster, local for this workstation with a dev template "
+                    "(default: %(default)s)",
+                )
+            if name == "roll":
+                action.add_argument(
+                    "--deadline",
+                    type=positive_seconds,
+                    metavar="SECONDS",
+                    help="drain timeout in seconds for each engine leave or peer calibration "
+                    f"drain (default: {ssh_rollout.DEFAULT_DEADLINE_S:g})",
+                )
+                action.add_argument(
+                    "--timeout",
+                    type=positive_seconds,
+                    metavar="SECONDS",
+                    help="seconds allowed for each router control request and drain wait "
+                    f"(default: {ssh_rollout.DEFAULT_TIMEOUT_S:g})",
+                )
+                action.add_argument(
+                    "--stop-after",
+                    type=int,
+                    metavar="N",
+                    help="number of replaced engines after which roll stops without promoting "
+                    "the next build, at least 2",
+                )
+                continue
             if name == "run":
                 action.add_argument(
                     "--alongside",
@@ -716,10 +759,25 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             return 2
     if getattr(args, "target", None) == "local" and args.action in (*STAGE_COMMANDS, "init"):
         return local_command(args)
+    if args.action == "roll" and getattr(args, "target", "ssh") != "ssh":
+        invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
+        return 2
     found = action_env.environment(args, environ)
     if found is None:
         return 2
     env = found
+    if args.action == "roll":
+        try:
+            return ssh_rollout.roll_command(args, env)
+        except RunLocked as error:
+            found_lock = getattr(error, "stale_lock", None)
+            if found_lock is not None:
+                print(f"narwhal: deploy roll: {stale_notice(found_lock)}", file=sys.stderr)
+                results.set_data({"stale_lock": dict(found_lock)})
+            results.record_error("operation_failed", str(error), stage="roll")
+            results.set_status("error")
+            print(f"narwhal: deploy roll: {error}", file=sys.stderr)
+            return 4
     if args.action in STAGE_COMMANDS:
         commands = CLUSTER_COMMANDS if args.target == "kubernetes" else STAGE_COMMANDS
         try:

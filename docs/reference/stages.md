@@ -52,7 +52,7 @@ In each stage table, After lists the stages a stage runs after directly, and Pro
 | `monitoring` | Once per run, on the management workstation. | `load-balancer` | `monitoring_identity` | No | No | 600 |
 | `trial` | Once per run, on the management workstation. | `monitoring` | | No | No | 3600 |
 
-The default limit applies to each command a stage runs on a host or the workstation. Stages without a default limit do not enforce a per-command timeout. `spec.timeouts.stages.<stage>` overrides one stage's limit, and `spec.timeouts.defaultSeconds` sets the default for all remaining stages. `down` (300 s) and `deployment-status` (60 s) have limits of their own.
+The default limit applies to each command a stage runs on a host or the workstation. Stages without a default limit do not enforce a per-command timeout. `spec.timeouts.stages.<stage>` overrides one stage's limit, and `spec.timeouts.defaultSeconds` sets the default for all remaining stages. `roll` (7200 s), `down` (300 s) and `deployment-status` (60 s) have limits of their own.
 
 | Fact | Kind | Change | Recorded as | Reruns |
 | --- | --- | --- | --- | --- |

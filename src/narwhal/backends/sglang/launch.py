@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from ...deployment.launch_engine.backend import (
     EngineLauncher,
@@ -102,3 +102,19 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
         return policy.transfer_package(
             plan["connector"]["transfer_backend"], plan["expected_packages"]
         )
+
+    def colocated_roll_problem(self, host_id: str, record: Mapping[str, Any]) -> str:
+        """Reason a colocated SGLang launch record prevents rolling one engine, or empty."""
+        runtime = record.get("runtime") or {}
+        merged_env = {**(runtime.get("environment") or {}), **(record.get("environment") or {})}
+        if (
+            merged_env.get("MOONCAKE_PROTOCOL") == "nvlink_intra"
+            or merged_env.get("MC_INTRANODE_NVLINK") == "1"
+        ):
+            return (
+                f"colocated SGLang engines on {host_id} keep a stopped peer's GPU memory mapped "
+                "under Mooncake nvlink_intra; set MOONCAKE_PROTOCOL to tcp in the "
+                "spec.engines.launch entry NARWHAL_ENGINE_ENV and run narwhal deploy run "
+                "before rolling"
+            )
+        return ""

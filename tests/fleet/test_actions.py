@@ -5,7 +5,21 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from narwhal.fleet.actions import drain, perform, readmit, reset, resolve, router_error
+from narwhal.fleet.actions import (
+    accept_build,
+    drain,
+    engine_builds,
+    join_engine,
+    join_pair,
+    leave_engine,
+    perform,
+    promote_build,
+    readmit,
+    reset,
+    resolve,
+    router_error,
+    withdraw_build,
+)
 
 from .conftest import HOLDER
 
@@ -298,3 +312,81 @@ def test_resolve_replaces_a_reference_with_its_variable(url, env, resolved):
 def test_resolve_refuses_a_reference_without_a_usable_value(env):
     with pytest.raises(ValueError, match=r"attestation_url \$\{NODE_2_URL\}"):
         resolve({"iid": "d1", "attestation_url": "${NODE_2_URL}"}, env)
+
+
+@pytest.mark.anyio
+async def test_build_and_membership_actions_drive_a_two_build_rollout(fleet, client):
+    fleet.leave_polls = 2
+    accepted = await accept_build(client, {"engine_version": "0.2"}, ["p0", "d0"], timeout_s=1.0)
+    current_builds = await engine_builds(client, 1e9)
+    left_p0 = await leave_engine(client, "p0", deadline_s=30.0, wait=True, timeout_s=1.0, poll_s=0)
+    fleet.leave_polls = 0
+    left_d0 = await leave_engine(client, "d0", deadline_s=30.0, wait=True, timeout_s=1.0, poll_s=0)
+    paired = await join_pair(
+        client,
+        {"iid": "p0", "url": "http://p0:8000", "attestation_url": "http://p0:9000/v1/attestation"},
+        {"iid": "d0", "url": "http://d0:8000", "attestation_url": "http://d0:9000/v1/attestation"},
+        timeout_s=1.0,
+    )
+    joined = await join_engine(
+        client,
+        {
+            "iid": "d1",
+            "url": "http://d1:8000",
+            "attestation_url": "http://d1:9000/v1/attestation",
+            "role": "decode",
+        },
+        timeout_s=1.0,
+    )
+    promoted = await promote_build(client, timeout_s=1.0)
+    withdrawn = await withdraw_build(client, timeout_s=1.0)
+
+    assert accepted["outcome"] == "ok"
+    assert current_builds["next"]["engines"] == ["p0", "d0"]
+    assert (left_p0["outcome"], left_d0["outcome"]) == ("ok", "ok")
+    assert (paired["outcome"], joined["outcome"]) == ("ok", "ok")
+    assert (promoted["outcome"], withdrawn["outcome"]) == ("ok", "ok")
+
+
+@pytest.mark.anyio
+async def test_pair_join_refusal_reports_per_engine_failures(fleet, client):
+    fleet.answers["POST", "/narwhal/engine-builds/pair"] = (
+        409,
+        {
+            "error": "fabric check failed",
+            "pair": [
+                {"iid": "p0", "joined": False, "checks": ["health"], "failures": ["fabric p0->d0"]},
+                {"iid": "d0", "joined": False, "checks": ["health"], "failures": ["fabric p0->d0"]},
+            ],
+        },
+    )
+
+    paired = await join_pair(
+        client,
+        {"iid": "p0", "url": "http://p0:8000"},
+        {"iid": "d0", "url": "http://d0:8000"},
+        timeout_s=1.0,
+    )
+
+    assert paired["outcome"] == "refused"
+    assert "fabric p0->d0" in paired["error"]
+
+
+@pytest.mark.anyio
+async def test_leave_engine_returns_refusal_without_polling_when_delete_is_rejected(fleet, client):
+    fleet.answers["/narwhal/engines/p0", "p0"] = (
+        409,
+        {"error": {"message": "cannot remove last prefill engine", "reason": "last_prefill"}},
+    )
+    fleet.answers["/narwhal/engines/z9", "z9"] = (
+        404,
+        {"error": {"message": "unknown engine: z9", "reason": "unknown_engine"}},
+    )
+
+    refused_409 = await leave_engine(client, "p0", wait=True, timeout_s=5.0, poll_s=2.0)
+    refused_404 = await leave_engine(client, "z9", wait=True, timeout_s=5.0, poll_s=2.0)
+
+    assert (refused_409["outcome"], refused_409["status"]) == ("refused", 409)
+    assert "last prefill" in (refused_409["error"] or "")
+    assert (refused_404["outcome"], refused_404["status"]) == ("refused", 404)
+    assert "unknown engine" in (refused_404["error"] or "")

@@ -41,6 +41,20 @@ def test_status_names_a_drain_once_in_the_state(narwhal_fleet, fleet, monkeypatc
     assert "d0: decode, drained, out of placement\n" in capsys.readouterr().out
 
 
+def test_status_prints_next_build_for_engines_on_an_accepted_next_build(
+    narwhal_fleet, fleet, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    fleet.state["membership"] = {"builds": {"p0": "current", "d0": "next"}}
+
+    status = narwhal_fleet("status")
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "d0: decode, active, in placement, next build" in out
+    assert "p0: prefill, active, in placement\n" in out
+
+
 @pytest.mark.parametrize(
     ("target", "named"),
     [("ssh", "narwhal deploy run --run /runs/r1"), ("kubernetes", "Delete its engine pod")],

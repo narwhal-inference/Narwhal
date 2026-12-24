@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 if TYPE_CHECKING:
     from ...backends import EngineBackend
@@ -139,6 +139,28 @@ class EngineLauncher(ABC):
     def check_dev_files(self, runtime: dict) -> None:
         """Check the files that an engine of a development fleet needs."""
         return None
+
+    def colocated_roll_problem(self, host_id: str, record: Mapping[str, Any]) -> str:
+        """Reason a colocated host launch record prevents rolling one engine, or empty."""
+        from .plan import ipc_cache_off
+
+        runtime = record.get("runtime") or {}
+        merged_env = {**(runtime.get("environment") or {}), **(record.get("environment") or {})}
+        gpu_tls = (record.get("transfer") or {}).get("gpu_tls")
+        visible = [dev for dev in str(merged_env.get("CUDA_VISIBLE_DEVICES", "")).split(",") if dev]
+        own_gpus = record.get("gpu_ids") or []
+        if (
+            gpu_tls == "cuda"
+            and (record.get("shared_device") is not None or len(visible) > len(own_gpus))
+            and not ipc_cache_off(merged_env.get("UCX_CUDA_IPC_CACHE"))
+        ):
+            return (
+                f"colocated engines on {host_id} keep a stopped CUDA IPC peer's GPU memory "
+                "mapped while UCX_CUDA_IPC_CACHE is on; set UCX_CUDA_IPC_CACHE to n in the "
+                "spec.engines.launch entry NARWHAL_ENGINE_ENV and run narwhal deploy run "
+                "before rolling"
+            )
+        return ""
 
 
 class CacheCapture(ABC):

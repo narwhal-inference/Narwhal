@@ -53,6 +53,15 @@ class Fleet:
             "engines": [{"iid": "p0", "role": "prefill"}, {"iid": "d0", "role": "decode"}],
             "leaving": [],
         }
+        self.builds: dict[str, Any] = {
+            "schema": "narwhal.engine-builds",
+            "schema_version": 1,
+            "current": {"fingerprint": "fp-current", "contract": {"engine_version": "0.1"}},
+            "next": None,
+            "engines": {"p0": "current", "d0": "current"},
+            "error": "",
+        }
+        self.leave_polls = 0
 
     def set(self, iid: str, **record: Any) -> None:
         """Set the lifecycle record of an engine and add the engine to the membership."""
@@ -84,14 +93,70 @@ class Fleet:
         if request.method == "GET":
             if path == "/metrics":
                 return httpx.Response(200, text="")
+            if path == "/narwhal/engines" and self.leave_polls > 0 and self.membership["leaving"]:
+                self.leave_polls -= 1
+                if self.leave_polls == 0:
+                    for iid in list(self.membership["leaving"]):
+                        self.membership["leaving"].remove(iid)
+                        self.membership["engines"] = [
+                            e for e in self.membership["engines"] if e["iid"] != iid
+                        ]
             reads = {
                 "/narwhal/state": self.state,
                 "/narwhal/lifecycle": self.lifecycle,
                 "/narwhal/engines": self.membership,
+                "/narwhal/engine-builds": self.builds,
             }
             return httpx.Response(200, json=reads[path])
-        body = json.loads(request.content)
+        body = json.loads(request.content) if request.content else {}
         self.sent.append((path, body, request.headers.get("authorization")))
+        if request.method == "DELETE" and path.startswith("/narwhal/engines/"):
+            iid = path.rsplit("/", 1)[1]
+            answer = self.answers.get((path, iid))
+            if isinstance(answer, Exception):
+                raise answer
+            if answer is not None:
+                return httpx.Response(answer[0], json=answer[1])
+            if self.leave_polls > 0:
+                if iid not in self.membership["leaving"]:
+                    self.membership["leaving"].append(iid)
+                self.set(iid, state="draining", leaving=True)
+                return httpx.Response(202, json=self.membership)
+            self.membership["engines"] = [e for e in self.membership["engines"] if e["iid"] != iid]
+            self.membership["generation"] += 1
+            return httpx.Response(200, json=self.membership)
+        if path.startswith("/narwhal/engine-builds"):
+            key = (request.method, path)
+            answer = self.answers.get(key)
+            if isinstance(answer, Exception):
+                raise answer
+            if answer is not None:
+                return httpx.Response(answer[0], json=answer[1])
+            if request.method == "PUT":
+                self.builds["next"] = {
+                    "fingerprint": "fp-next",
+                    "contract": body["contract"],
+                    "engines": list(body["engines"]),
+                }
+                return httpx.Response(200, json=self.builds)
+            if request.method == "DELETE":
+                self.builds["next"] = None
+                return httpx.Response(200, json=self.builds)
+            if path == "/narwhal/engine-builds/promote":
+                if self.builds["next"] is not None:
+                    self.builds["current"] = {
+                        "fingerprint": self.builds["next"]["fingerprint"],
+                        "contract": self.builds["next"]["contract"],
+                    }
+                    self.builds["next"] = None
+                return httpx.Response(200, json=self.builds)
+            if path == "/narwhal/engine-builds/pair":
+                for role in ("prefill", "decode"):
+                    entry = body[role]
+                    self.membership["engines"].append({"iid": entry["iid"], "role": role})
+                    self.builds["engines"][entry["iid"]] = "next"
+                self.membership["generation"] += 1
+                return httpx.Response(200, json=self.membership)
         engines = body.get("engines") or [body.get("iid")]
         answer = self.answers.get((path, engines[0]))
         if isinstance(answer, Exception):

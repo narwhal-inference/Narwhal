@@ -8,11 +8,14 @@ import anyio
 import httpx
 import pytest
 
+from narwhal.engines.prefix import CacheNamespace, block_identities
 from narwhal.profiling.store import ProfileStore
+from narwhal.runtime.lifecycle.builds import promote_build
 from narwhal.runtime.transfer_refresh import refresh_consumers, refresh_idle_consumers
 from narwhal.serving.policy import ServingPolicy
 from narwhal.types import Phase, Request, Role
 
+from ..conftest import CONTRACT
 from .conftest import MODEL, profile
 
 pytestmark = pytest.mark.anyio
@@ -283,3 +286,121 @@ async def test_transfer_refresh_keeps_last_decode_engine_of_serving_build(
     response = await client.post("/v1/completions", json=PROMPT)
 
     assert (router.transfer_refresh.held, response.status_code) == (None, 200)
+
+
+def test_prefill_lending_slot_wait_counts_build_of_lender(build, make_config, two_builds, tmp_path):
+    import dataclasses
+
+    upgrade = dataclasses.replace(CONTRACT, engine_version="0.2")
+    fleet = [
+        ("p0", Role.PREFILL),
+        ("d0", Role.DECODE),
+        ("d2", Role.DECODE),
+        ("p1", Role.PREFILL),
+        ("d1", Role.DECODE),
+        ("d3", Role.DECODE),
+    ]
+    cfg = make_config(fleet, serving=ServingPolicy(prefill_on_decode=True))
+    store = ProfileStore(tmp_path / "profiles.json", load=False)
+    for iid, _ in fleet:
+        store.put(
+            dataclasses.replace(
+                profile(iid),
+                decode_prefill_slowdown=0.01,
+                decode_prefill_max_share=0.5,
+                ttft_queue_b=0.0,
+                ttft_queue_c=0.5,
+            )
+        )
+    app = build(cfg)
+    router = app.state.router
+    two_builds(router, ["p1", "d1", "d3"], upgrade)
+    for iid in ("p0", "p1"):
+        router.monitor.dispatched(iid, Request(f"busy-{iid}", 8000, Phase.PREFILL))
+    router.monitor.dispatched("d0", Request("busy-d0", 4000, Phase.PREFILL))
+    for iid in ("d1", "d3"):
+        router.sequence_limits[iid] = 1
+        router.monitor.dispatched(
+            iid, Request(f"hold-{iid}", 100, Phase.DECODE, prefill_instance="p1", wanted_len=4000)
+        )
+
+    chosen = router.scheduler.place(Request("arrival", 500, Phase.PREFILL))
+
+    assert chosen is not None
+    assert chosen.iid == "d2"
+
+
+async def test_prefix_cache_matches_and_rechecks_each_build_under_its_contract(
+    build, make_config, two_builds, attestation_key
+):
+    import dataclasses
+
+    base = dataclasses.replace(CONTRACT, speculative_config="")
+    upgrade = dataclasses.replace(base, engine_version="0.2")
+    fleet = [("p0", Role.PREFILL), ("d0", Role.DECODE), ("p1", Role.PREFILL), ("d1", Role.DECODE)]
+    app = build(make_config(fleet, engine_contract=base, attestation_key_path=attestation_key))
+    router = app.state.router
+    two_builds(router, ["p1", "d1"], upgrade)
+    current_blocks = block_identities(
+        CacheNamespace(MODEL, base.fingerprint()), [10, 11, 12, 13], 2
+    )
+    next_blocks = block_identities(
+        CacheNamespace(MODEL, upgrade.fingerprint()), [10, 11, 12, 13], 2
+    )
+    view_p0 = router.residency.view("p0")
+    view_p0.known, view_p0.block_size, view_p0.sequence = True, 2, 4
+    view_p0.groups = {"0": ("full_attention", None, {current_blocks[0]})}
+    view_p1 = router.residency.view("p1")
+    view_p1.known, view_p1.block_size, view_p1.sequence = True, 2, 7
+    view_p1.groups = {"0": ("full_attention", None, set(next_blocks))}
+
+    count, cached, sequences, identities, source = await router.sizer.size(
+        {"prompt": [10, 11, 12, 13, 14], "max_tokens": 4}
+    )
+
+    assert (count, source) == (5, "prompt")
+    assert cached == {"p0": 2, "p1": 4}
+    assert sequences == {"p0": 4, "p1": 7}
+    request = Request(
+        "r1",
+        count,
+        cached_tokens=dict(cached),
+        cache_sequences=dict(sequences),
+        cache_identities=identities,
+    )
+    view_p1.sequence = 8
+    view_p1.groups = {"0": ("full_attention", None, {next_blocks[0]})}
+
+    router.sizer.recheck_cache_evidence(request)
+
+    assert request.cached_tokens == {"p0": 2, "p1": 2}
+    assert request.cache_sequences == {"p0": 4, "p1": 8}
+
+    router.builds.accept(upgrade, ["p0", "d0", "p1", "d1"])
+    for iid in ("p0", "d0", "p1", "d1"):
+        router.builds.record(iid, upgrade)
+    promote_build(router)
+    request.cache_checked_at = None
+
+    router.sizer.recheck_cache_evidence(request)
+
+    assert request.cached_tokens == {"p1": 2}
+
+
+async def test_unpinned_current_decode_engine_prefills_when_next_build_has_no_live_decode(
+    build, connect, make_config, journal, two_builds
+):
+    fleet = [("p0", Role.PREFILL), ("d0", Role.DECODE), ("p1", Role.PREFILL), ("d1", Role.DECODE)]
+    app = build(make_config(fleet, pin=False))
+    router = app.state.router
+    two_builds(router, ["p1", "d1"])
+    router.scheduler.drain("p0")
+    router.scheduler.drain("d1")
+    client = await connect(app)
+    router.scheduler.availability.roles_bound = False
+
+    response = await client.post("/v1/completions", json=PROMPT)
+
+    assert response.status_code == 200
+    [row] = journal()
+    assert (row["prefill_iid"], row["decode_iid"]) == ("d0", "d0")

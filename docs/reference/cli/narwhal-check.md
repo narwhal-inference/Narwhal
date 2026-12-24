@@ -23,10 +23,11 @@ The exit status distinguishes a failed gate from invalid or missing input. A fai
 narwhal-check [-h] [--version] [--format {text,json}] [--fleet FLEET] [--ring]
               [--calibrate-first-token] [--input-tokens INPUT_TOKENS] [--samples SAMPLES]
               [--observation-timeout-s OBSERVATION_TIMEOUT_S] [--calibration-out CALIBRATION_OUT]
-              [--calibration-base CALIBRATION_BASE] [--pairs-with IID] [--router-url ROUTER_URL]
-              [--check-output] [--journal JOURNAL] [--repeats REPEATS] [--no-kv]
-              [--evidence-out EVIDENCE_OUT] [--verify-evidence VERIFY_EVIDENCE]
-              [--metrics-url METRICS_URL] [--print-example-config] [--print-contract-versions]
+              [--calibration-base CALIBRATION_BASE] [--calibration-builds-into FILE]
+              [--pairs-with IID] [--router-url ROUTER_URL] [--check-output] [--journal JOURNAL]
+              [--repeats REPEATS] [--no-kv] [--evidence-out EVIDENCE_OUT]
+              [--verify-evidence VERIFY_EVIDENCE] [--metrics-url METRICS_URL]
+              [--print-example-config] [--print-contract-versions]
 ```
 
 | Option | Type | Default | Description |
@@ -41,6 +42,7 @@ narwhal-check [-h] [--version] [--format {text,json}] [--fleet FLEET] [--ring]
 | `--observation-timeout-s` | float | | First-token time limit of a calibration probe in seconds, above engine.first_token_timeout_s and at most serving.request_timeout_s. |
 | `--calibration-out` | path | | JSON path of the first-token calibration file to write. The path must not exist. |
 | `--calibration-base` | path | | Calibration file from an earlier run. narwhal-check reuses complete groups for unchanged engines and measures the rest. |
+| `--calibration-builds-into` | path | | Existing first-token calibration file that receives the completed calibration under builds keyed by contract fingerprint. |
 | `--pairs-with` | string | | Engine ID. The calibration measures only the groups that include this engine and lists the other groups as unmeasured. Pass the file to a later run as `--calibration-base`. |
 | `--router-url` | string | | Router URL, authenticated with `NARWHAL_ROUTER_TOKEN`. Calibration checks that measured engines are drained or outside the fleet, and `--check-output` sends test prompts to this router. |
 | `--check-output` | flag | | Send 300 prompts with random codes to one engine, then send 300 prompts through the router to pairs of engines. The check fails if a response does not contain its code. Requires `--router-url`, `--journal` and a first-token calibration. |
@@ -56,7 +58,8 @@ narwhal-check [-h] [--version] [--format {text,json}] [--fleet FLEET] [--ring]
 - `--fleet` is required unless `--print-example-config` or `--print-contract-versions` is given.
 - `--calibrate-first-token` requires `--input-tokens`, `--observation-timeout-s` and `--calibration-out`.
 - `--calibrate-first-token` rejects `--evidence-out`, `--verify-evidence`, `--ring`, `--no-kv` and a `--repeats` other than 1.
-- `--input-tokens`, `--calibration-out`, `--calibration-base`, `--pairs-with`, `--router-url`, `--observation-timeout-s` and a `--samples` other than 10 require `--calibrate-first-token`.
+- `--input-tokens`, `--calibration-out`, `--calibration-base`, `--calibration-builds-into`, `--pairs-with`, `--router-url`, `--observation-timeout-s` and a `--samples` other than 10 require `--calibrate-first-token`.
+- `--calibration-builds-into` names an existing first-token calibration file.
 - `--input-tokens` lists distinct positive counts. `--samples` is at least 1.
 - `--observation-timeout-s` is above `engine.first_token_timeout_s` and at most `serving.request_timeout_s`.
 - `--router-url` is an `http://` or `https://` URL. `--pairs-with` is an engine of the fleet file.

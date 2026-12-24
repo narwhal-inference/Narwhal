@@ -321,11 +321,16 @@ async def copy_profile(
     return 0
 
 
+PER_ENGINE_LAUNCH_FIELDS = frozenset(("launch_sha256", "bootstrap"))
+
+
 def shared_generation(payload: dict[str, Any]) -> str | None:
-    """Launch digest without the per-engine launch hash, or None for unverified evidence."""
+    """Launch digest without per-engine launch fields, or None for unverified evidence."""
     contract, launch = payload.get("contract"), payload.get("launch")
     if not isinstance(contract, dict) or not isinstance(launch, dict):
         return None
     if payload.get("launch_digest") != launch_digest(contract, launch):
         return None
-    return launch_digest(contract, {k: v for k, v in launch.items() if k != "launch_sha256"})
+    return launch_digest(
+        contract, {k: v for k, v in launch.items() if k not in PER_ENGINE_LAUNCH_FIELDS}
+    )

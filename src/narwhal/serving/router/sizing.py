@@ -28,7 +28,7 @@ TOKENIZE_BACKOFF_S = 1.0
 TOKENIZE_BACKOFF_MAX_S = 30.0
 ESTIMATE_LOG_S = 60.0
 
-Sizing = tuple[int, dict[str, int], dict[str, int], dict[int, list[bytes]], str]
+Sizing = tuple[int, dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]], str]
 
 
 def _slow(exc: EngineError) -> bool:
@@ -56,6 +56,8 @@ class RequestSizer:
         self.backoff: dict[str, tuple[int, float]] = {}
         self._contract: EngineContract | None = None
         self._fingerprint = ""
+        self._next_contract: EngineContract | None = None
+        self._next_fingerprint = ""
         serving = router.cfg.serving
         self.media = MediaTokens(serving.media_min_pixels, serving.media_max_pixels)
         self.media_estimates = 0
@@ -162,43 +164,97 @@ class RequestSizer:
 
     def prefix_cache_evidence(
         self, body: dict[str, Any], token_ids: Sequence[int]
-    ) -> tuple[dict[str, int], dict[str, int], dict[int, list[bytes]]]:
+    ) -> tuple[dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]]]:
         """Cached tokens, view sequences and matched identities of a tokenized prompt."""
-        return self.router.residency.match(_hash_prompt(*self._evidence_inputs(body, token_ids)))
+        cached: dict[str, int] = {}
+        sequences: dict[str, int] = {}
+        identities: dict[str, dict[int, list[bytes]]] = {}
+        for fingerprint, namespace, sizes, engines in self._build_inputs(body, token_ids):
+            found, seqs, matched = self.router.residency.match(
+                _hash_prompt(namespace, token_ids, sizes), engines=engines
+            )
+            cached.update(found)
+            sequences.update(seqs)
+            if matched:
+                identities[fingerprint] = matched
+        return cached, sequences, identities
 
     async def _cache_evidence(
         self, body: dict[str, Any], token_ids: Sequence[int]
-    ) -> tuple[dict[str, int], dict[str, int], dict[int, list[bytes]]]:
-        inputs = self._evidence_inputs(body, token_ids)
-        if len(inputs[1]) > HASH_THREAD_TOKENS:
-            by_size = await asyncio.to_thread(_hash_prompt, *inputs)
-        else:
-            by_size = _hash_prompt(*inputs)
-        return self.router.residency.match(by_size)
+    ) -> tuple[dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]]]:
+        cached: dict[str, int] = {}
+        sequences: dict[str, int] = {}
+        identities: dict[str, dict[int, list[bytes]]] = {}
+        offload = len(token_ids) > HASH_THREAD_TOKENS
+        for fingerprint, namespace, sizes, engines in self._build_inputs(body, token_ids):
+            if offload:
+                by_size = await asyncio.to_thread(_hash_prompt, namespace, token_ids, sizes)
+            else:
+                by_size = _hash_prompt(namespace, token_ids, sizes)
+            found, seqs, matched = self.router.residency.match(by_size, engines=engines)
+            cached.update(found)
+            sequences.update(seqs)
+            if matched:
+                identities[fingerprint] = matched
+        return cached, sequences, identities
 
-    def _evidence_inputs(
-        self, body: dict[str, Any], token_ids: Sequence[int]
-    ) -> tuple[CacheNamespace | None, Sequence[int], set[int]]:
-        contract = self.router.cfg.engine_contract
-        sizes = self.router.residency.block_sizes()
-        if (
-            contract is None
-            or not sizes
-            or len(token_ids) < 2
-            or not cacheable_render(body)
-            or contract.speculative_config not in ("", "disabled")
-        ):
-            return None, (), set()
-        if contract is not self._contract:
-            self._contract, self._fingerprint = contract, contract.fingerprint()
+    def _fingerprint_of(self, contract: EngineContract | None) -> str:
+        if contract is None:
+            return ""
+        if contract is self._contract:
+            return self._fingerprint
+        if contract is self._next_contract:
+            return self._next_fingerprint
+        fingerprint = contract.fingerprint()
+        if contract is self.router.cfg.engine_contract:
+            self._contract, self._fingerprint = contract, fingerprint
+        else:
+            self._next_contract, self._next_fingerprint = contract, fingerprint
+        return fingerprint
+
+    def _namespace(
+        self, body: dict[str, Any], contract: EngineContract | None
+    ) -> CacheNamespace | None:
+        if contract is None or contract.speculative_config not in ("", "disabled"):
+            return None
         salt = body.get("cache_salt")
-        namespace = CacheNamespace(
+        return CacheNamespace(
             self.router.cfg.model,
-            self._fingerprint,
+            self._fingerprint_of(contract),
             None,
             salt if isinstance(salt, str) else None,
         )
-        return namespace, token_ids, sizes
+
+    def _build_inputs(
+        self, body: dict[str, Any], token_ids: Sequence[int]
+    ) -> list[tuple[str, CacheNamespace, set[int], list[str] | None]]:
+        if len(token_ids) < 2 or not cacheable_render(body):
+            return []
+        builds = self.router.builds
+        if builds.next is None or not builds.on_next:
+            sizes = self.router.residency.block_sizes()
+            if (
+                not sizes
+                or (namespace := self._namespace(body, self.router.cfg.engine_contract)) is None
+            ):
+                return []
+            return [(namespace.tokenizer, namespace, sizes, None)]
+        views = self.router.residency.views
+        current_iids = [iid for iid in views if iid not in builds.on_next]
+        next_iids = [iid for iid in views if iid in builds.on_next]
+        inputs: list[tuple[str, CacheNamespace, set[int], list[str] | None]] = []
+        for contract, iids in (
+            (builds.current or self.router.cfg.engine_contract, current_iids),
+            (builds.next, next_iids),
+        ):
+            sizes = {
+                view.block_size
+                for iid in iids
+                if (view := views.get(iid)) is not None and view.known and view.block_size
+            }
+            if sizes and (namespace := self._namespace(body, contract)) is not None:
+                inputs.append((namespace.tokenizer, namespace, sizes, iids))
+        return inputs
 
     def recheck_cache_evidence(self, request: Request, fresh_s: float = 0.0) -> None:
         """Match a request against the cache views again unless its last check is fresh."""
@@ -215,9 +271,26 @@ class RequestSizer:
             return
         request.cache_checked_at = now
         before = dict(request.cached_tokens)
-        cached, sequences, _ = self.router.residency.match(
-            request.cache_identities, engines=request.cached_tokens.keys()
-        )
+        builds = self.router.builds
+        if builds.next is None:
+            fingerprint = self._fingerprint_of(self.router.cfg.engine_contract)
+            cached, sequences, _ = self.router.residency.match(
+                request.cache_identities.get(fingerprint, {}),
+                engines=request.cached_tokens.keys(),
+            )
+        else:
+            groups: dict[str, list[str]] = {}
+            for iid in request.cached_tokens:
+                contract = builds.contract(builds.build(iid)) or self.router.cfg.engine_contract
+                groups.setdefault(self._fingerprint_of(contract), []).append(iid)
+            cached, sequences = {}, {}
+            for fingerprint, iids in groups.items():
+                found, seqs, _ = self.router.residency.match(
+                    request.cache_identities.get(fingerprint, {}),
+                    engines=iids,
+                )
+                cached.update(found)
+                sequences.update(seqs)
         for iid in list(request.cached_tokens):
             if iid in cached:
                 request.cached_tokens[iid] = cached[iid]
