@@ -424,8 +424,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         _links("narwhal deploy", "roll"),
-                        "Replace the engines of a running fleet one at a time with "
-                        "`spec.engines.image`.",
+                        "Upgrade a running fleet's engines one at a time to `spec.engines.image`.",
                     ),
                     (
                         _links("narwhal deploy", "shell"),

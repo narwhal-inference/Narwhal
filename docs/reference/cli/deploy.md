@@ -27,7 +27,7 @@ The remaining subcommands apply to SSH hosts only:
 | [`cache-groups`](#narwhal-deploy-cache-groups) | Group the engine roles into cache-equivalence groups. |
 | [`discover`](#narwhal-deploy-discover) | Inspect GPUs, engine image, and checkpoint across all hosts. |
 | [`fabric`](#narwhal-deploy-fabric) | Size the KV budget of each cache group and qualify the edges between engine hosts. |
-| [`roll`](#narwhal-deploy-roll) | Replace the engines of a running fleet one at a time with `spec.engines.image`. |
+| [`roll`](#narwhal-deploy-roll) | Upgrade a running fleet's engines one at a time to `spec.engines.image`. |
 | [`shell`](#narwhal-deploy-shell) | Open an interactive shell on the host of a role. |
 | [`transfer-measure`](#narwhal-deploy-transfer-measure) | Measure the KV handoffs of the engines whose backend sizes its fabric budget from them. |
 | [`tunnel`](#narwhal-deploy-tunnel) | Forward loopback ports of the workstation to the host of a role. |
@@ -243,7 +243,7 @@ narwhal deploy roll [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
 | `--fleet` | path | narwhal-fleet.yaml | Fleet file, a NarwhalFleet manifest in YAML. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName | Run directory of the deployment. |
-| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Target of the fleet; roll applies on SSH hosts only. |
+| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Target of the fleet. Applies on SSH hosts only. |
 | `--deadline` | float | 300 | Drain timeout in seconds for each engine leave or peer calibration drain. |
 | `--timeout` | float | 600 | Seconds allowed for each router control request and drain wait. |
 | `--stop-after` | integer | | Number of replaced engines after which roll stops without promoting the next build, at least 2. |

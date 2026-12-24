@@ -215,8 +215,7 @@ def add_commands(commands: Any) -> None:
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
                     default="ssh",
-                    help="target of the fleet; roll applies on SSH hosts only "
-                    "(default: %(default)s)",
+                    help="target of the fleet. Applies on SSH hosts only (default: %(default)s)",
                 )
             else:
                 action.add_argument(

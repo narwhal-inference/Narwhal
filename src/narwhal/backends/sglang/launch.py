@@ -104,7 +104,7 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
         )
 
     def colocated_roll_problem(self, host_id: str, record: Mapping[str, Any]) -> str:
-        """Reason a colocated SGLang launch record prevents rolling one engine, or empty."""
+        """Reason a colocated SGLang launch record blocks rolling one engine, or an empty string."""
         runtime = record.get("runtime") or {}
         merged_env = {**(runtime.get("environment") or {}), **(record.get("environment") or {})}
         if (
