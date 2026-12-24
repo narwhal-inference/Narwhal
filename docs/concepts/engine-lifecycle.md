@@ -152,7 +152,7 @@ The router rejects a next build when:
 While two builds are accepted:
 
 - Bound engines can attest either contract, and the router records whichever build matched last. If readmission fails, the recorded build stays unchanged. Unbound engines must attest the current build. `GET /narwhal/state` lists each engine's build under `membership.builds`.
-- Prefill and decode engines pair only within the same build. Decode admission seats, suspect-engine inference probes, and KV transfer refreshes stay within one build. Peer-release probes use a producer from the same build when one is live. Otherwise, they use a live producer from the other build.
+- Prefill and decode engines pair only within the same build. Prefix-cache keys, decode admission seats, suspect-engine inference probes, and KV transfer refreshes also stay within one build. Peer-release probes cross builds only when a build has no live producer.
 - A build accepts requests only while it has a live decode engine. If every decode engine on a build goes down, the router fails the decode leg and retries from prefill on another build within [retry limits](admission.md#retries). It skips any build whose decode engines already failed for that request.
 - Engine roles stay locked: the role controller, decode floor, and opening split refuse changes. Automatic recovery readmits engines in their current roles.
 - Profile and calibration checks run per build. When `engine.first_token_calibration_path` is set, the next build's calibration must cover every next-build engine before joins, readmissions, or promotion. See [Profile and calibration files](../reference/files/profiles.md).

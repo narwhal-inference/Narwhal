@@ -5,13 +5,13 @@ type: guide
 
 # Upgrading a fleet
 
-On SSH hosts, pin the new release in the fleet file and rerun the deployment. To update only the engine image without stopping the fleet, see [Roll an engine image on SSH hosts](#roll-an-engine-image-on-ssh-hosts). On Kubernetes, apply the new custom resource definition (CRD), upgrade the chart, and update the NarwhalFleet.
+On SSH hosts, pin the new release in the fleet file and rerun the deployment, or [roll an engine image](#roll-an-engine-image-on-ssh-hosts) in place. On Kubernetes, apply the new custom resource definition (CRD), upgrade the chart, and update the NarwhalFleet.
 
 For how to verify a release and read its manifest digest, see [Verifying a release](../deploy/release.md). For the chart values, see [Helm chart installation](../deploy/helm-chart.md).
 
 ## Prerequisites
 
-- Verify the new release as [Verifying a release](../deploy/release.md) describes, and note its version and release manifest SHA-256.
+- [Verify the new release](../deploy/release.md) and note its version and release manifest SHA-256.
 - For SSH hosts, install cosign v3 on the workstation.
 - For Kubernetes, use an account with permission to update the CRD and the Helm release.
 - Schedule a maintenance window for a full release upgrade. Engines and routers restart together during `narwhal deploy run`.
@@ -79,48 +79,27 @@ Every stage shows `passed`, and `narwhal fleet status` prints `Every engine matc
 
 ## Roll an engine image on SSH hosts
 
-`narwhal deploy roll` updates a running SSH fleet to a new `spec.engines.image` one engine at a time. While the old and new builds run together, the router pairs prefill and decode engines inside each build. It keeps prefix-cache keys and decode slot estimates separate for each build.
+`narwhal deploy roll` updates `spec.engines.image` on a running SSH fleet one engine at a time. For how the router serves across two builds, see [Engine builds](../concepts/engine-lifecycle.md#engine-builds).
 
-### Rolling prerequisites
+Requirements:
 
-- Deploy the fleet first with `narwhal deploy run`. The fleet needs at least six unpinned engines, or five pinned engines.
-- At least two engines can prefill, and at least two can decode.
-- `spec.ssh.standby` is unset, and `spec.recovery.engineRestartPolicy` is `individual`.
-- Engines do not belong to a shared-device group.
-- On hosts that run more than one engine, set `UCX_CUDA_IPC_CACHE` to `n` in `NARWHAL_ENGINE_ENV` for CUDA IPC (UCX 1.22+ on vLLM). On SGLang, set `MOONCAKE_PROTOCOL` to `tcp` or `rdma`.
-- Every engine shows `active` and `in placement` in `narwhal fleet status`.
-- Change only `spec.engines.image` after the last deployment. The new image must use the same model and KV cache layout.
+- At least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
+- `spec.ssh.standby` is unset, `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
+- On multi-engine hosts, `NARWHAL_ENGINE_ENV` sets `UCX_CUDA_IPC_CACHE=n` for CUDA IPC (UCX 1.22+ on vLLM), or `MOONCAKE_PROTOCOL` to `tcp` or `rdma` on SGLang.
+- Every engine is `active` and `in placement` in `narwhal fleet status`.
+- Only `spec.engines.image` changed since `narwhal deploy run`, and the new image keeps the same model and KV cache layout.
 
-### Run the rollout
-
-Pin the new engine image digest in `spec.engines.image`, then run:
+Set the new digest in `spec.engines.image` and run:
 
 ```bash
 narwhal deploy roll
 ```
 
-`roll` updates the fleet in four steps:
+Running `narwhal deploy run` restarts the whole fleet instead.
 
-1. Pull the new image on each host and run `narwhal-engine check` before draining any engine.
-2. Drain and replace one prefill and one decode engine while the rest of the fleet serves requests.
-3. Profile and calibrate that pair, register the next build on the router, and add both engines.
-4. Replace the remaining engines one by one, then promote the new build to current.
+To pause after `N` engines (`N >= 2`) join the next build, pass `--stop-after N`. `narwhal fleet status` marks upgraded engines `next build`. Rerun `narwhal deploy roll` without `--stop-after` to upgrade the rest and promote the build.
 
-If you run `narwhal deploy run` instead, Narwhal reruns from `discover` and restarts every engine.
-
-### Stop or recover a rollout
-
-Pass `--stop-after N` (at least `2`) to pause after `N` engines join the next build:
-
-```bash
-narwhal deploy roll --stop-after 2
-```
-
-Both builds serve requests at the same time, and `narwhal fleet status` marks upgraded engines with `next build`. Run `narwhal deploy roll` again without `--stop-after` to replace the remaining engines and promote the build.
-
-Press `Ctrl-C` to stop an active step. Then run `narwhal fleet status` to check for a drained calibration peer or a stopped engine outside placement. Run `narwhal deploy roll` again to resume and finish the upgrade.
-
-If the first pair fails an image, calibration, or join check, `roll` restores the previous image and removes the next build. If a later engine fails, `roll` stops and the other engines keep serving. If an engine on the old build is still running, `roll` restores the failed engine to the previous image.
+If the first pair fails validation, `roll` restores the previous image and withdraws the next build. If a later step fails or is interrupted, `roll` stops while active engines keep serving, and restores the failed engine if a current-build peer remains. Check `narwhal fleet status`, fix the cause, and rerun `narwhal deploy roll` to resume.
 
 ## Upgrade a fleet on Kubernetes
 
