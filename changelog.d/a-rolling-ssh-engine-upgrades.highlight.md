@@ -1,0 +1,1 @@
+**Rolling SSH engine upgrades:** `narwhal deploy roll` updates `spec.engines.image` one engine at a time, completing 22,995 vLLM, 34,560 SGLang, and 59,931 TensorRT-LLM requests at 6.0 requests/s on 8x NVIDIA B200 with 0 HTTP 5xx.
