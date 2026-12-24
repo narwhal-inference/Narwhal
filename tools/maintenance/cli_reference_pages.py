@@ -337,8 +337,8 @@ PAGES: tuple[Page, ...] = (
                         SSH_ONLY.format(name="roll"),
                         "Requires the fleet file and a run record with `discover`, `images`, "
                         "`roles`, `fleet-limits`, and `router-start` passed.",
-                        "`--deadline` is positive and at most 86400. `--timeout` is positive.",
-                        "`--stop-after` is at least 2.",
+                        "`--deadline` is positive and at most 86400, `--timeout` is positive, "
+                        "and `--stop-after` is at least 2.",
                     ),
                 ),
                 (

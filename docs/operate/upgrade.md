@@ -14,7 +14,7 @@ For how to verify a release and read its manifest digest, see [Verifying a relea
 - [Verify the new release](../deploy/release.md) and note its version and release manifest SHA-256.
 - For SSH hosts, install cosign v3 on the workstation.
 - For Kubernetes, use an account with permission to update the CRD and the Helm release.
-- Schedule a maintenance window for a full release upgrade. Engines and routers restart together during `narwhal deploy run`.
+- Schedule a maintenance window for a full release upgrade.
 
 ## Upgrade a fleet on SSH hosts
 
@@ -79,7 +79,7 @@ Every stage shows `passed`, and `narwhal fleet status` prints `Every engine matc
 
 ## Roll an engine image on SSH hosts
 
-`narwhal deploy roll` updates `spec.engines.image` on a running SSH fleet one engine at a time. For how the router serves across two builds, see [Engine builds](../concepts/engine-lifecycle.md#engine-builds).
+`narwhal deploy roll` updates `spec.engines.image` on a running SSH fleet one engine at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds).
 
 Requirements:
 
@@ -95,11 +95,7 @@ Set the new digest in `spec.engines.image` and run:
 narwhal deploy roll
 ```
 
-Running `narwhal deploy run` restarts the whole fleet instead.
-
-To pause after `N` engines (`N >= 2`) join the next build, pass `--stop-after N`. `narwhal fleet status` marks upgraded engines `next build`. Rerun `narwhal deploy roll` without `--stop-after` to upgrade the rest and promote the build.
-
-If the first pair fails validation, `roll` restores the previous image and withdraws the next build. If a later step fails or is interrupted, `roll` stops while active engines keep serving, and restores the failed engine if a current-build peer remains. Check `narwhal fleet status`, fix the cause, and rerun `narwhal deploy roll` to resume.
+Pass `--stop-after N` (`N >= 2`) to pause after `N` engines, then rerun `narwhal deploy roll` to finish. If the first pair fails validation, `roll` restores the previous image. On a later failure or interrupt, fix the cause and rerun `narwhal deploy roll` to resume.
 
 ## Upgrade a fleet on Kubernetes
 

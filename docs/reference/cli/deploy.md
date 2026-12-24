@@ -243,15 +243,14 @@ narwhal deploy roll [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
 | `--fleet` | path | narwhal-fleet.yaml | Fleet file, a NarwhalFleet manifest in YAML. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName | Run directory of the deployment. |
-| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Target of the fleet. Applies on SSH hosts only. |
+| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Target of the fleet. |
 | `--deadline` | float | 300 | Drain deadline in seconds per engine or calibration peer. |
 | `--timeout` | float | 600 | Timeout in seconds for each router request or drain wait. |
 | `--stop-after` | integer | | Engines to upgrade before pausing without promotion, at least 2. |
 
 - `roll` applies to SSH hosts only.
 - Requires the fleet file and a run record with `discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.
-- `--deadline` is positive and at most 86400. `--timeout` is positive.
-- `--stop-after` is at least 2.
+- `--deadline` is positive and at most 86400, `--timeout` is positive, and `--stop-after` is at least 2.
 
 ## `narwhal deploy discover`
 
