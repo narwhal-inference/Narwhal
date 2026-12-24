@@ -141,7 +141,7 @@ class EngineLauncher(ABC):
         return None
 
     def colocated_roll_problem(self, host_id: str, record: Mapping[str, Any]) -> str:
-        """Reason a colocated host launch record prevents rolling one engine, or empty."""
+        """Reason a colocated launch record blocks rolling one engine, or an empty string."""
         from .plan import ipc_cache_off
 
         runtime = record.get("runtime") or {}

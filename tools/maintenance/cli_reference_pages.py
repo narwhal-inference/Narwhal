@@ -335,10 +335,10 @@ PAGES: tuple[Page, ...] = (
                     "roll",
                     _list(
                         SSH_ONLY.format(name="roll"),
-                        "The fleet file and the run directory's run record must exist, with "
-                        "`discover`, `images`, `roles`, `fleet-limits` and `router-start` passed.",
-                        "`--deadline` is positive and at most 86400. `--timeout` is positive.",
-                        "`--stop-after` is at least 2.",
+                        "Requires the fleet file and a run record with `discover`, `images`, "
+                        "`roles`, `fleet-limits`, and `router-start` passed.",
+                        "`--deadline` is positive and at most 86400, `--timeout` is positive, "
+                        "and `--stop-after` is at least 2.",
                     ),
                 ),
                 (
@@ -424,8 +424,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         _links("narwhal deploy", "roll"),
-                        "Replace the engines of a running fleet one at a time with "
-                        "`spec.engines.image`.",
+                        "Update a running fleet to `spec.engines.image` one engine at a time.",
                     ),
                     (
                         _links("narwhal deploy", "shell"),

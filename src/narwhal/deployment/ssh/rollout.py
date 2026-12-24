@@ -165,7 +165,7 @@ def _check_only_image_changed(
     discover_dir: Path,
     engine_roles: Sequence[str],
 ) -> str:
-    """Verify no deployment input outside `spec.engines.image` changed, and return base image."""
+    """Verify that only `spec.engines.image` changed, and return the previous image."""
     secret = run_record.find_salt(directory)
     if secret is None:
         raise ValueError(f"{directory} has no run salt; run narwhal deploy run first")

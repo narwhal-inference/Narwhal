@@ -215,8 +215,7 @@ def add_commands(commands: Any) -> None:
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
                     default="ssh",
-                    help="target of the fleet; roll applies on SSH hosts only "
-                    "(default: %(default)s)",
+                    help="target of the fleet (default: %(default)s)",
                 )
             else:
                 action.add_argument(
@@ -240,22 +239,21 @@ def add_commands(commands: Any) -> None:
                     "--deadline",
                     type=positive_seconds,
                     metavar="SECONDS",
-                    help="drain timeout in seconds for each engine leave or peer calibration "
-                    f"drain (default: {ssh_rollout.DEFAULT_DEADLINE_S:g})",
+                    help="drain deadline in seconds per engine or calibration peer "
+                    f"(default: {ssh_rollout.DEFAULT_DEADLINE_S:g})",
                 )
                 action.add_argument(
                     "--timeout",
                     type=positive_seconds,
                     metavar="SECONDS",
-                    help="seconds allowed for each router control request and drain wait "
+                    help="timeout in seconds for each router request or drain wait "
                     f"(default: {ssh_rollout.DEFAULT_TIMEOUT_S:g})",
                 )
                 action.add_argument(
                     "--stop-after",
                     type=int,
                     metavar="N",
-                    help="number of replaced engines after which roll stops without promoting "
-                    "the next build, at least 2",
+                    help="engines to upgrade before pausing without promotion, at least 2",
                 )
                 continue
             if name == "run":
