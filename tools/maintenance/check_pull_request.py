@@ -140,18 +140,14 @@ def earlier_open_pulls(number: int, login: str) -> list[int]:
     )
 
 
-def first_time_cap_problems(pull: dict[str, Any], login: str) -> Iterator[str]:
-    """Messages when a first-time contributor exceeds one open pull request."""
+def open_pr_cap_problems(pull: dict[str, Any], login: str) -> Iterator[str]:
+    """Messages when an external contributor exceeds one open pull request."""
     number = pull.get("number")
-    if (
-        isinstance(number, int)
-        and login
-        and pull.get("author_association") not in (*MAINTAINERS, "CONTRIBUTOR")
-    ):
+    if isinstance(number, int) and login and pull.get("author_association") not in MAINTAINERS:
         earlier = earlier_open_pulls(number, login)
         if earlier:
             yield (
-                "First-time contributors may keep one open pull request at a time "
+                "External contributors may keep one open pull request at a time "
                 f"(#{earlier[0]} is already open)."
             )
 
@@ -165,7 +161,7 @@ def gate_problems(pull: dict[str, Any]) -> Iterator[str]:
             f"Wait for a maintainer to assign an open Narwhal issue to {target} before "
             "opening a pull request."
         )
-    yield from first_time_cap_problems(pull, login)
+    yield from open_pr_cap_problems(pull, login)
 
 
 def contributor_problems(pull: dict[str, Any], body: str) -> Iterator[str]:
@@ -196,7 +192,13 @@ def contributor_problems(pull: dict[str, Any], body: str) -> Iterator[str]:
                 f"Link your assigned open Narwhal issue in the description, such as "
                 f"Closes #{assigned[0]} (assigned to {target}: {expected})."
             )
-    yield from first_time_cap_problems(pull, login)
+    if len(assigned) > 1:
+        expected = ", ".join(f"#{num}" for num in assigned)
+        yield (
+            "External contributors may hold one assigned open issue at a time "
+            f"(assigned to {target}: {expected}). Ask a maintainer to unassign the other issue."
+        )
+    yield from open_pr_cap_problems(pull, login)
 
 
 def gate_comment(login: str, reasons: Sequence[str]) -> str:

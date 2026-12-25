@@ -4,7 +4,7 @@
 
 Use [Discussions](https://github.com/narwhal-inference/Narwhal/discussions) to report a bug, request a feature, suggest a documentation fix, or ask a question. Search existing discussions, open issues, and pull requests first to avoid duplicates. Maintainers open an issue once a report or proposal is confirmed.
 
-To work on an open issue, comment on it with your planned approach and wait for a maintainer to assign you. Pull requests from external contributors without an assigned open issue close automatically. First-time contributors may keep one open pull request at a time until their first pull request is merged.
+To work on an open issue, comment on it with your planned approach and wait for a maintainer to assign you. External contributors may hold one assigned open issue and one open pull request at a time. Pull requests from external contributors without an assigned open issue, or beyond the one-open-PR limit, close automatically.
 
 Changes to local GPU fleets, engine launch, KV transfer, placement, and role switching require a [live test](DEVELOPMENT.md#live-tests). Each issue uses `test:` labels for the minimum setup and engine labels for the backends to test. Only pick up an issue if you can run its required tests.
 
@@ -54,4 +54,4 @@ Strip credentials, network addresses, and private paths from any logs or configu
 
 If you use an AI agent, review every line yourself and be ready to explain it. Agents should follow [AGENTS.md](AGENTS.md).
 
-Maintainers squash-merge pull requests once checks pass. External pull requests from authors without an assigned open issue, and extra pull requests above the first-time contributor limit, close automatically. If an assigned pull request doesn't follow this guide, a maintainer returns it to draft and closes it after 14 days.
+Maintainers squash-merge pull requests once checks pass. External pull requests from authors without an assigned open issue, and extra pull requests above the one-open-PR limit, close automatically. If an assigned pull request doesn't follow this guide, a maintainer returns it to draft and closes it after 14 days.

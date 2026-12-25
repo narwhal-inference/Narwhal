@@ -477,12 +477,23 @@ def test_issue_numbers_extracts_unique_narwhal_issues_with_explicit_links_first(
             [{"number": 12, "state": "open", "assignees": [{"login": "Alice"}]}],
             [{"number": 5, "user": {"login": "alice"}}],
             "CONTRIBUTOR",
-            "",
-            id="repeat-contributor-can-have-multiple-assigned-prs",
+            "External contributors may keep one open pull request at a time (#5 is already open).",
+            id="repeat-contributor-exceeding-one-open-pr",
+        ),
+        pytest.param(
+            "## Change\n\nCloses #12.\n",
+            [
+                {"number": 12, "state": "open", "assignees": [{"login": "Alice"}]},
+                {"number": 13, "state": "open", "assignees": [{"login": "Alice"}]},
+            ],
+            [],
+            "CONTRIBUTOR",
+            "one assigned open issue at a time (assigned to @alice: #12, #13)",
+            id="multiple-assigned-open-issues",
         ),
     ],
 )
-def test_contributor_problems_enforce_issue_link_and_first_time_cap(
+def test_contributor_problems_enforce_issue_link_and_concurrency_caps(
     body, assigned_issues, open_pulls, association, expected, monkeypatch
 ):
     pull = {
@@ -602,6 +613,37 @@ def test_appointed_contributor_missing_issue_link_reports_one_issue_bullet(
             [{"number": 5, "user": {"login": "alice"}}],
             True,
             id="appointed-first-timer-second-open-pr-closes",
+        ),
+        pytest.param(
+            {
+                "number": 7,
+                "state": "open",
+                "body": "Closes #1316",
+                "user": {"type": "User", "login": "alice"},
+                "author_association": "CONTRIBUTOR",
+                "labels": [],
+            },
+            [{"number": 1316, "state": "open", "assignees": [{"login": "alice"}]}],
+            [{"number": 5, "user": {"login": "alice"}}],
+            True,
+            id="appointed-returning-contributor-second-open-pr-closes",
+        ),
+        pytest.param(
+            {
+                "number": 7,
+                "state": "open",
+                "body": "Closes #1316",
+                "user": {"type": "User", "login": "alice"},
+                "author_association": "CONTRIBUTOR",
+                "labels": [],
+            },
+            [
+                {"number": 1316, "state": "open", "assignees": [{"login": "alice"}]},
+                {"number": 1296, "state": "open", "assignees": [{"login": "alice"}]},
+            ],
+            [],
+            False,
+            id="multiple-assigned-issues-with-one-open-pr-not-auto-closed",
         ),
         pytest.param(
             {
