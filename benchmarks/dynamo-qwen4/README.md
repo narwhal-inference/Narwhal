@@ -22,6 +22,6 @@ Evaluation record for Milestone 50 comparing Narwhal `v0.64.0`+ and NVIDIA Dynam
 | Track | File | Scope | Status |
 | --- | --- | --- | --- |
 | 1. Preflight & accuracy | [01-preflight-and-accuracy.md](01-preflight-and-accuracy.md) | Pinned image digests, launch flags, `8x7` `narwhal-check`, `cuda_ipc` verification, `lm-eval` (`gsm8k`, `gpqa_diamond`) | Complete |
-| 2. InferenceX & AgentX | [02-inferencex-and-agentx.md](02-inferencex-and-agentx.md) | Unmodified `infx.bench fixed-seq` (`1K/1K`, `8K/1K`, `1K/8K`) and 1-hour `AgentX` (`16, 32, 64, 128`) | Pending |
+| 2. InferenceX & AgentX | [02-inferencex-and-agentx.md](02-inferencex-and-agentx.md) | Unmodified `infx.bench fixed-seq` (`1K/1K`, `8K/1K`, `1K/8K`) and 1-hour `AgentX` (`16, 32, 64, 128`) | Complete |
 | 3. Live workload shifts | [03-live-workload-shifts.md](03-live-workload-shifts.md) | Dynamo `2/6`–`6/2` split sweep, continuous forward & reverse `8K/1K -> 1K/8K -> Agentic -> Burst`, `Wh / 1k goodput tokens` | Pending |
 | 4. Overload, recovery & rollout | [04-overload-recovery-and-rollout.md](04-overload-recovery-and-rollout.md) | `0.7x -> 1.4x -> 0.7x` overload step, prefill/decode `SIGKILL` recovery, live `narwhal deploy roll`, control-plane footprint | Pending |
