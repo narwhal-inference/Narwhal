@@ -28,12 +28,16 @@ from tools.measurement.gpu_usage import READINGS
 
 DESCRIPTION = (
     "Run a continuous multi-phase open-loop trace without restarting servers, or score recorded "
-    "phase request rows and DCGM GPU samples into per-phase and aggregate SLO goodput summaries."
+    "phase request rows and DCGM GPU samples into single-SLO or multi-SLO unit-economics summaries."
 )
 
 ENDPOINTS = ("/v1/completions", "/v1/chat/completions")
 ARRIVALS = ("uniform", "poisson")
 RECOVERY_STREAK = 5
+DEFAULT_TTFT_GRID_S = (1.0, 1.5, 2.1, 2.5)
+DEFAULT_TPOT_GRID_S = (0.012, 0.015, 0.020, 0.025, 0.030, 0.035, 0.045, 0.070)
+DEFAULT_KWH_USD = 0.10
+DEFAULT_PUE = 1.25
 # Distinct common English words so BPE tokenizers map roughly one word per token without control
 # tokens, while shared-prefix blocks hit prefix caches identically across OpenAI frontends.
 VOCAB = (
@@ -96,6 +100,40 @@ def _positive(value: object, name: str) -> float:
     ):
         raise ValueError(f"{name} must be finite and positive")
     return float(value)
+
+
+def _non_negative(value: object, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be finite and non-negative")
+    return float(value)
+
+
+def _parse_float_grid(raw: str | Sequence[float], name: str) -> tuple[float, ...]:
+    items: list[float] = []
+    if isinstance(raw, str):
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if not parts:
+            raise ValueError(f"{name} must list at least one positive number")
+        for part in parts:
+            try:
+                parsed = float(part)
+            except ValueError as error:
+                raise ValueError(f"{name} contains non-numeric entry {part!r}") from error
+            items.append(_positive(parsed, name))
+    else:
+        items.extend(_positive(entry, name) for entry in raw)
+        if not items:
+            raise ValueError(f"{name} must list at least one positive number")
+    deduped: list[float] = []
+    for val in items:
+        if val not in deduped:
+            deduped.append(val)
+    return tuple(deduped)
 
 
 def _positive_int(value: object, name: str, minimum: int = 1) -> int:
@@ -427,6 +465,54 @@ def _wh_per_1k_tokens(energy_j: float | None, goodput_tokens: int) -> float | No
     return (energy_j / 3600.0) / (goodput_tokens / 1000.0)
 
 
+def _exporter_gpu_count(gpu_exporters: Mapping[str, Any] | None) -> int | None:
+    if not gpu_exporters:
+        return None
+    uuids = {
+        gpu.lower()
+        for item in gpu_exporters.values()
+        if isinstance(item, Mapping)
+        for gpu in (item.get("gpus") or [])
+        if isinstance(gpu, str) and gpu
+    }
+    return len(uuids) if uuids else None
+
+
+def _tco_per_1m_tokens(
+    goodput_tokens: int,
+    duration_s: float,
+    *,
+    gpus: int | None,
+    gpu_hour_usd: float | None,
+    energy_j: float | None,
+    kwh_usd: float,
+    pue: float,
+) -> float | None:
+    if goodput_tokens <= 0 or gpus is None or gpu_hour_usd is None:
+        return None
+    compute_usd = gpus * (duration_s / 3600.0) * gpu_hour_usd
+    if kwh_usd == 0.0:
+        electricity_usd = 0.0
+    elif energy_j is None:
+        return None
+    else:
+        electricity_usd = (energy_j / 3_600_000.0) * pue * kwh_usd
+    return ((compute_usd + electricity_usd) / goodput_tokens) * 1_000_000.0
+
+
+def _fleet_size_multiplier(
+    goodput_tok_per_s: float,
+    reference_goodput_tok_per_s: float | None,
+) -> float | None:
+    if (
+        reference_goodput_tok_per_s is None
+        or reference_goodput_tok_per_s <= 0.0
+        or goodput_tok_per_s <= 0.0
+    ):
+        return None
+    return reference_goodput_tok_per_s / goodput_tok_per_s
+
+
 def _score_window(
     rows: Sequence[Mapping[str, Any]],
     offered: int,
@@ -435,6 +521,12 @@ def _score_window(
     tpot_limit_s: float,
     share: float,
     energy_j: float | None = None,
+    *,
+    gpus: int | None = None,
+    gpu_hour_usd: float | None = None,
+    kwh_usd: float = DEFAULT_KWH_USD,
+    pue: float = DEFAULT_PUE,
+    reference_goodput_tok_per_s: float | None = None,
 ) -> dict[str, Any]:
     if len(rows) > offered:
         raise ValueError(f"recorded {len(rows)} rows for a window offering {offered} requests")
@@ -465,6 +557,8 @@ def _score_window(
             misses[reason] = misses.get(reason, 0) + 1
     misses["unrecorded"] = offered - len(rows)
     attainment = within / offered if offered > 0 else 0.0
+    goodput_tok_per_s = goodput_tokens / duration_s
+    goodput_per_gpu = goodput_tok_per_s / gpus if gpus is not None else None
     return {
         "offered": offered,
         "recorded": len(rows),
@@ -477,6 +571,20 @@ def _score_window(
         "goodput_rps": within / duration_s,
         "completed_output_tokens": completed_tokens,
         "goodput_output_tokens": goodput_tokens,
+        "goodput_tok_per_s": goodput_tok_per_s,
+        "goodput_tok_per_s_per_gpu": goodput_per_gpu,
+        "fleet_size_multiplier": _fleet_size_multiplier(
+            goodput_tok_per_s, reference_goodput_tok_per_s
+        ),
+        "tco_per_1m_goodput_tokens": _tco_per_1m_tokens(
+            goodput_tokens,
+            duration_s,
+            gpus=gpus,
+            gpu_hour_usd=gpu_hour_usd,
+            energy_j=energy_j,
+            kwh_usd=kwh_usd,
+            pue=pue,
+        ),
         "status_counts": statuses,
         "misses": misses,
         "ttft_s": percentiles(ttfts),
@@ -503,26 +611,41 @@ def _trim_gpu_samples(samples: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     return trimmed
 
 
-def score_phases(
-    spec: Mapping[str, Any],
+def _validate_economics(
+    gpus: int | None,
+    gpu_hour_usd: float | None,
+    kwh_usd: float,
+    pue: float,
+) -> tuple[int | None, float | None, float, float]:
+    resolved_gpus = _positive_int(gpus, "gpus") if gpus is not None else None
+    resolved_gpu_usd = _positive(gpu_hour_usd, "gpu_hour_usd") if gpu_hour_usd is not None else None
+    resolved_kwh = _non_negative(kwh_usd, "kwh_usd")
+    resolved_pue = _positive(pue, "pue")
+    if resolved_pue < 1.0:
+        raise ValueError("pue must be >= 1.0")
+    return resolved_gpus, resolved_gpu_usd, resolved_kwh, resolved_pue
+
+
+def _group_rows_by_phase(
+    windows: Sequence[Mapping[str, Any]],
     rows: Sequence[Mapping[str, Any]],
-    *,
-    gpu_samples: Sequence[Mapping[str, Any]] | None = None,
-    gpu_exporters: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Score per-phase and overall SLO goodput, HTTP statuses, percentiles and GPU energy."""
-    validated = validate_phases(dict(spec))
-    _, windows = build_schedule(validated)
-    slo = validated["slo"]
-    ttft_s = float(slo["ttft_s"])
-    tpot_s = float(slo["tpot_s"])
-    share = float(slo.get("share", DEFAULT_SHARE))
-    by_phase: dict[str, list[Mapping[str, Any]]] = {w["name"]: [] for w in windows}
+) -> dict[str, list[Mapping[str, Any]]]:
+    by_phase: dict[str, list[Mapping[str, Any]]] = {str(w["name"]): [] for w in windows}
     for row in rows:
         phase = str(row.get("phase", ""))
         if phase not in by_phase:
             raise ValueError(f"row references unknown phase {phase!r}")
         by_phase[phase].append(row)
+    return by_phase
+
+
+def _compute_window_energies(
+    windows: Sequence[Mapping[str, Any]],
+    by_phase: Mapping[str, Sequence[Mapping[str, Any]]],
+    rows: Sequence[Mapping[str, Any]],
+    gpu_samples: Sequence[Mapping[str, Any]] | None,
+    gpu_exporters: Mapping[str, Any] | None,
+) -> tuple[dict[str, float | None], float | None]:
     prepared = _trim_gpu_samples(gpu_samples) if gpu_samples and gpu_exporters else None
 
     def window_energy(subset: Sequence[Mapping[str, Any]]) -> float | None:
@@ -543,21 +666,84 @@ def score_phases(
         usage = gpu_evidence(prepared, dict(gpu_exporters), (min(starts), max(ends)), None)
         return None if usage is None else usage["energy_j"]
 
+    phase_energies = {str(w["name"]): window_energy(by_phase[str(w["name"])]) for w in windows}
+    return phase_energies, window_energy(rows)
+
+
+def score_phases(
+    spec: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    gpu_samples: Sequence[Mapping[str, Any]] | None = None,
+    gpu_exporters: Mapping[str, Any] | None = None,
+    gpus: int | None = None,
+    gpu_hour_usd: float | None = None,
+    kwh_usd: float = DEFAULT_KWH_USD,
+    pue: float = DEFAULT_PUE,
+    reference_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Score per-phase and overall SLO goodput, HTTP statuses, percentiles and unit economics."""
+    validated = validate_phases(dict(spec))
+    resolved_gpus, resolved_gpu_usd, resolved_kwh, resolved_pue = _validate_economics(
+        gpus if gpus is not None else _exporter_gpu_count(gpu_exporters),
+        gpu_hour_usd,
+        kwh_usd,
+        pue,
+    )
+    _, windows = build_schedule(validated)
+    slo = validated["slo"]
+    ttft_s = float(slo["ttft_s"])
+    tpot_s = float(slo["tpot_s"])
+    share = float(slo.get("share", DEFAULT_SHARE))
+    by_phase = _group_rows_by_phase(windows, rows)
+    ref_by_phase = (
+        _group_rows_by_phase(windows, reference_rows) if reference_rows is not None else None
+    )
+    phase_energies, agg_energy = _compute_window_energies(
+        windows, by_phase, rows, gpu_samples, gpu_exporters
+    )
+
     per_phase: dict[str, dict[str, Any]] = {}
     for window in windows:
         name = window["name"]
-        subset = by_phase[name]
+        ref_tps: float | None = None
+        if ref_by_phase is not None:
+            ref_scored = _score_window(
+                ref_by_phase[name],
+                window["offered"],
+                window["duration_s"],
+                ttft_s,
+                tpot_s,
+                share,
+            )
+            ref_tps = float(ref_scored["goodput_tok_per_s"])
         per_phase[name] = _score_window(
-            subset,
+            by_phase[name],
             window["offered"],
             window["duration_s"],
             ttft_s,
             tpot_s,
             share,
-            window_energy(subset),
+            phase_energies[name],
+            gpus=resolved_gpus,
+            gpu_hour_usd=resolved_gpu_usd,
+            kwh_usd=resolved_kwh,
+            pue=resolved_pue,
+            reference_goodput_tok_per_s=ref_tps,
         )
     total_offered = sum(w["offered"] for w in windows)
     total_duration = sum(w["duration_s"] for w in windows)
+    ref_agg_tps: float | None = None
+    if reference_rows is not None:
+        ref_agg = _score_window(
+            reference_rows,
+            total_offered,
+            total_duration,
+            ttft_s,
+            tpot_s,
+            share,
+        )
+        ref_agg_tps = float(ref_agg["goodput_tok_per_s"])
     aggregate = _score_window(
         rows,
         total_offered,
@@ -565,13 +751,143 @@ def score_phases(
         ttft_s,
         tpot_s,
         share,
-        window_energy(rows),
+        agg_energy,
+        gpus=resolved_gpus,
+        gpu_hour_usd=resolved_gpu_usd,
+        kwh_usd=resolved_kwh,
+        pue=resolved_pue,
+        reference_goodput_tok_per_s=ref_agg_tps,
     )
     return {
         "schema": 1,
         "slo": {"ttft_s": ttft_s, "tpot_s": tpot_s, "share": share},
+        "unit_economics": {
+            "gpus": resolved_gpus,
+            "gpu_hour_usd": resolved_gpu_usd,
+            "kwh_usd": resolved_kwh,
+            "pue": resolved_pue,
+        },
         "aggregate": aggregate,
         "phases": per_phase,
+    }
+
+
+def sweep_slo_grid(
+    spec: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    ttft_grid_s: Sequence[float] = DEFAULT_TTFT_GRID_S,
+    tpot_grid_s: Sequence[float] = DEFAULT_TPOT_GRID_S,
+    gpu_samples: Sequence[Mapping[str, Any]] | None = None,
+    gpu_exporters: Mapping[str, Any] | None = None,
+    gpus: int | None = None,
+    gpu_hour_usd: float | None = 4.50,
+    kwh_usd: float = DEFAULT_KWH_USD,
+    pue: float = DEFAULT_PUE,
+    reference_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Score recorded phase rows and DCGM energy across a grid of TTFT and TPOT thresholds."""
+    validated = validate_phases(dict(spec))
+    ttfts = _parse_float_grid(ttft_grid_s, "ttft_grid_s")
+    tpots = _parse_float_grid(tpot_grid_s, "tpot_grid_s")
+    resolved_gpus, resolved_gpu_usd, resolved_kwh, resolved_pue = _validate_economics(
+        gpus if gpus is not None else _exporter_gpu_count(gpu_exporters),
+        gpu_hour_usd,
+        kwh_usd,
+        pue,
+    )
+    _, windows = build_schedule(validated)
+    share = float(validated["slo"].get("share", DEFAULT_SHARE))
+    by_phase = _group_rows_by_phase(windows, rows)
+    ref_by_phase = (
+        _group_rows_by_phase(windows, reference_rows) if reference_rows is not None else None
+    )
+    phase_energies, agg_energy = _compute_window_energies(
+        windows, by_phase, rows, gpu_samples, gpu_exporters
+    )
+    total_offered = sum(w["offered"] for w in windows)
+    total_duration = sum(w["duration_s"] for w in windows)
+
+    cells: list[dict[str, Any]] = []
+    for ttft_s in ttfts:
+        for tpot_s in tpots:
+            per_phase: dict[str, dict[str, Any]] = {}
+            for window in windows:
+                name = window["name"]
+                ref_tps: float | None = None
+                if ref_by_phase is not None:
+                    ref_scored = _score_window(
+                        ref_by_phase[name],
+                        window["offered"],
+                        window["duration_s"],
+                        ttft_s,
+                        tpot_s,
+                        share,
+                    )
+                    ref_tps = float(ref_scored["goodput_tok_per_s"])
+                per_phase[name] = _score_window(
+                    by_phase[name],
+                    window["offered"],
+                    window["duration_s"],
+                    ttft_s,
+                    tpot_s,
+                    share,
+                    phase_energies[name],
+                    gpus=resolved_gpus,
+                    gpu_hour_usd=resolved_gpu_usd,
+                    kwh_usd=resolved_kwh,
+                    pue=resolved_pue,
+                    reference_goodput_tok_per_s=ref_tps,
+                )
+            ref_agg_tps: float | None = None
+            if reference_rows is not None:
+                ref_agg = _score_window(
+                    reference_rows,
+                    total_offered,
+                    total_duration,
+                    ttft_s,
+                    tpot_s,
+                    share,
+                )
+                ref_agg_tps = float(ref_agg["goodput_tok_per_s"])
+            aggregate = _score_window(
+                rows,
+                total_offered,
+                total_duration,
+                ttft_s,
+                tpot_s,
+                share,
+                agg_energy,
+                gpus=resolved_gpus,
+                gpu_hour_usd=resolved_gpu_usd,
+                kwh_usd=resolved_kwh,
+                pue=resolved_pue,
+                reference_goodput_tok_per_s=ref_agg_tps,
+            )
+            cells.append(
+                {
+                    "slo": {
+                        "ttft_s": ttft_s,
+                        "tpot_s": tpot_s,
+                        "min_tok_per_s_per_user": round(1.0 / tpot_s, 3),
+                        "share": share,
+                    },
+                    "aggregate": aggregate,
+                    "phases": per_phase,
+                }
+            )
+    return {
+        "schema": 1,
+        "ttft_grid_s": list(ttfts),
+        "tpot_grid_s": list(tpots),
+        "share": share,
+        "unit_economics": {
+            "gpus": resolved_gpus,
+            "gpu_hour_usd": resolved_gpu_usd,
+            "kwh_usd": resolved_kwh,
+            "pue": resolved_pue,
+        },
+        "cells": cells,
     }
 
 
@@ -659,8 +975,49 @@ async def execute_phases(
     return summary
 
 
+def _load_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+
+
+def _add_economics_args(cmd: argparse.ArgumentParser, *, default_gpu_usd: float | None) -> None:
+    cmd.add_argument("--gpu-samples", type=Path, help="optional gpu-samples.json path")
+    cmd.add_argument(
+        "--gpu-exporters", type=Path, help="optional JSON file mapping engine names to GPU UUIDs"
+    )
+    cmd.add_argument(
+        "--gpus",
+        type=int,
+        help="number of GPUs in the evaluated pool (defaults to unique GPUs in --gpu-exporters)",
+    )
+    cmd.add_argument(
+        "--gpu-hour-usd",
+        type=float,
+        default=default_gpu_usd,
+        help="loaded or CapEx hourly rate per GPU in USD for TCO per 1M goodput tokens",
+    )
+    cmd.add_argument(
+        "--kwh-usd",
+        type=float,
+        default=DEFAULT_KWH_USD,
+        help=f"electricity rate in USD per kWh (default: {DEFAULT_KWH_USD})",
+    )
+    cmd.add_argument(
+        "--pue",
+        type=float,
+        default=DEFAULT_PUE,
+        help=f"facility power usage effectiveness >= 1.0 (default: {DEFAULT_PUE})",
+    )
+    cmd.add_argument(
+        "--reference-requests",
+        type=Path,
+        help="optional reference requests.jsonl used to compute fleet_size_multiplier",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Parse CLI arguments to run or score a multi-phase open-loop trace."""
+    """Parse CLI arguments to run, score, or sweep SLOs on a multi-phase open-loop trace."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -677,10 +1034,26 @@ def main(argv: list[str] | None = None) -> int:
     score_cmd.add_argument("--phases", required=True, type=Path, help="phase trace JSON file")
     score_cmd.add_argument("--requests", required=True, type=Path, help="recorded requests.jsonl")
     score_cmd.add_argument("--out", required=True, type=Path, help="output summary JSON path")
-    score_cmd.add_argument("--gpu-samples", type=Path, help="optional gpu-samples.json path")
-    score_cmd.add_argument(
-        "--gpu-exporters", type=Path, help="optional JSON file mapping engine names to GPU UUIDs"
+    _add_economics_args(score_cmd, default_gpu_usd=None)
+
+    sweep_cmd = sub.add_parser(
+        "sweep-slo",
+        help="Score recorded phase requests across a TTFT/TPOT grid with unit economics",
     )
+    sweep_cmd.add_argument("--phases", required=True, type=Path, help="phase trace JSON file")
+    sweep_cmd.add_argument("--requests", required=True, type=Path, help="recorded requests.jsonl")
+    sweep_cmd.add_argument("--out", required=True, type=Path, help="output grid JSON path")
+    sweep_cmd.add_argument(
+        "--ttft-grid",
+        default=",".join(str(x) for x in DEFAULT_TTFT_GRID_S),
+        help="comma-separated TTFT thresholds in seconds",
+    )
+    sweep_cmd.add_argument(
+        "--tpot-grid",
+        default=",".join(str(x) for x in DEFAULT_TPOT_GRID_S),
+        help="comma-separated TPOT thresholds in seconds",
+    )
+    _add_economics_args(sweep_cmd, default_gpu_usd=4.50)
 
     args = parser.parse_args(argv)
     try:
@@ -706,11 +1079,8 @@ def main(argv: list[str] | None = None) -> int:
                 headers["authorization"] = f"Bearer {token}"
             asyncio.run(execute_phases(args.base.rstrip("/"), args.model, spec, args.out, headers))
             return 0
-        rows = [
-            json.loads(line)
-            for line in args.requests.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        rows = _load_jsonl_rows(args.requests)
+        ref_rows = _load_jsonl_rows(args.reference_requests) if args.reference_requests else None
         samples = (
             json.loads(args.gpu_samples.read_text(encoding="utf-8")) if args.gpu_samples else None
         )
@@ -721,9 +1091,37 @@ def main(argv: list[str] | None = None) -> int:
         )
         if isinstance(exporters, dict) and isinstance(exporters.get("gpu_metrics"), dict):
             exporters = exporters["gpu_metrics"]
+        if args.command == "score":
+            write_private_json(
+                args.out,
+                score_phases(
+                    spec,
+                    rows,
+                    gpu_samples=samples,
+                    gpu_exporters=exporters,
+                    gpus=args.gpus,
+                    gpu_hour_usd=args.gpu_hour_usd,
+                    kwh_usd=args.kwh_usd,
+                    pue=args.pue,
+                    reference_rows=ref_rows,
+                ),
+            )
+            return 0
         write_private_json(
             args.out,
-            score_phases(spec, rows, gpu_samples=samples, gpu_exporters=exporters),
+            sweep_slo_grid(
+                spec,
+                rows,
+                ttft_grid_s=_parse_float_grid(args.ttft_grid, "ttft_grid"),
+                tpot_grid_s=_parse_float_grid(args.tpot_grid, "tpot_grid"),
+                gpu_samples=samples,
+                gpu_exporters=exporters,
+                gpus=args.gpus,
+                gpu_hour_usd=args.gpu_hour_usd,
+                kwh_usd=args.kwh_usd,
+                pue=args.pue,
+                reference_rows=ref_rows,
+            ),
         )
         return 0
     except (OSError, ValueError, KeyError, TypeError) as error:

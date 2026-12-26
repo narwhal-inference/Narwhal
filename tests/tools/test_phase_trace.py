@@ -388,3 +388,157 @@ def test_execute_phases_shards_high_concurrency_without_schedule_stall(tmp_path,
         for line in (out_dir / "requests.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert sorted(row["index"] for row in rows) == list(range(80))
+
+
+def test_sweep_slo_cli_computes_cliff_tco_and_fleet_size_multiplier(tmp_path):
+    gpu_b = "GPU-11111111-1111-1111-1111-111111111111"
+    spec = {
+        "schema": 1,
+        "slo": {"ttft_s": 2.0, "tpot_s": 0.045, "share": 0.9},
+        "phases": [
+            {
+                "name": "burst",
+                "duration_s": 100.0,
+                "rate_rps": 0.04,
+                "input_tokens": 32,
+                "output_tokens": 1000,
+            }
+        ],
+    }
+    # Reference stack keeps decode TPOT <= 14 ms on all 4 requests.
+    ref_rows = [
+        {
+            "index": idx,
+            "phase": "burst",
+            "phase_offset_s": idx * 25.0,
+            "started_epoch_s": 200.0 + idx * 25.0,
+            "finished_epoch_s": 220.0 + idx * 25.0,
+            "status_code": 200,
+            "outcome": "completed",
+            "ttft_s": 0.8,
+            "tpot_s": 0.013,
+            "output_tokens": 1000,
+        }
+        for idx in range(4)
+    ]
+    # Candidate stack passes all 4 at TPOT <= 45 ms, 2 at TPOT <= 25 ms, and 0 at TPOT <= 15 ms.
+    cand_tpots = (0.018, 0.022, 0.034, 0.038)
+    cand_rows = [
+        {
+            "index": idx,
+            "phase": "burst",
+            "phase_offset_s": idx * 25.0,
+            "started_epoch_s": 200.0 + idx * 25.0,
+            "finished_epoch_s": 220.0 + idx * 25.0,
+            "status_code": 200,
+            "outcome": "completed",
+            "ttft_s": 0.9,
+            "tpot_s": tpot,
+            "output_tokens": 1000,
+        }
+        for idx, tpot in enumerate(cand_tpots)
+    ]
+    dcgm_text = (
+        f'DCGM_FI_DEV_GPU_UTIL_RATIO{{UUID="{GPU}"}} 0.9\n'
+        f'DCGM_FI_DEV_BOARD_POWER_WATTS{{UUID="{GPU}"}} 750.0\n'
+        f'DCGM_FI_DEV_GPU_UTIL_RATIO{{UUID="{gpu_b}"}} 0.9\n'
+        f'DCGM_FI_DEV_BOARD_POWER_WATTS{{UUID="{gpu_b}"}} 750.0\n'
+    )
+    # Span of cand_rows is [200.0, 295.0] = 95 s at 1,500 W total -> 142,500 J.
+    gpu_samples = [
+        {"gpu:0": dcgm_text, "read_at": {"gpu:0": 195.0}},
+        {"gpu:0": dcgm_text, "read_at": {"gpu:0": 305.0}},
+    ]
+    exporters = {"e1": {"url": "http://127.0.0.1:9400/metrics", "gpus": [GPU, gpu_b]}}
+
+    phases_path = tmp_path / "phases.json"
+    ref_path = tmp_path / "ref.jsonl"
+    cand_path = tmp_path / "cand.jsonl"
+    samples_path = tmp_path / "gpu-samples.json"
+    exporters_path = tmp_path / "exporters.json"
+    out_path = tmp_path / "grid.json"
+    phases_path.write_text(json.dumps(spec))
+    ref_path.write_text("".join(json.dumps(r) + "\n" for r in ref_rows))
+    cand_path.write_text("".join(json.dumps(r) + "\n" for r in cand_rows))
+    samples_path.write_text(json.dumps(gpu_samples))
+    exporters_path.write_text(json.dumps(exporters))
+
+    assert (
+        phase_trace.main(
+            [
+                "sweep-slo",
+                "--phases",
+                str(phases_path),
+                "--requests",
+                str(cand_path),
+                "--reference-requests",
+                str(ref_path),
+                "--gpu-samples",
+                str(samples_path),
+                "--gpu-exporters",
+                str(exporters_path),
+                "--ttft-grid",
+                "1.5",
+                "--tpot-grid",
+                "0.015,0.025,0.045",
+                "--gpu-hour-usd",
+                "4.50",
+                "--kwh-usd",
+                "0.10",
+                "--pue",
+                "1.25",
+                "--out",
+                str(out_path),
+            ]
+        )
+        == 0
+    )
+    grid = json.loads(out_path.read_text())
+    assert grid["unit_economics"] == {
+        "gpus": 2,
+        "gpu_hour_usd": 4.5,
+        "kwh_usd": 0.1,
+        "pue": 1.25,
+    }
+    by_tpot = {cell["slo"]["tpot_s"]: cell["aggregate"] for cell in grid["cells"]}
+
+    loose = by_tpot[0.045]
+    assert (loose["within_slo"], loose["goodput_output_tokens"]) == (4, 4000)
+    assert loose["goodput_tok_per_s"] == pytest.approx(40.0)
+    assert loose["goodput_tok_per_s_per_gpu"] == pytest.approx(20.0)
+    assert loose["fleet_size_multiplier"] == pytest.approx(1.0)
+    assert loose["energy_j"] == pytest.approx(142500.0)
+    expected_cost_usd = 2 * (100.0 / 3600.0) * 4.50 + (142500.0 / 3_600_000.0) * 1.25 * 0.10
+    assert loose["tco_per_1m_goodput_tokens"] == pytest.approx(
+        (expected_cost_usd / 4000.0) * 1_000_000.0
+    )
+
+    mid = by_tpot[0.025]
+    assert (mid["within_slo"], mid["goodput_output_tokens"]) == (2, 2000)
+    assert mid["goodput_tok_per_s_per_gpu"] == pytest.approx(10.0)
+    assert mid["fleet_size_multiplier"] == pytest.approx(2.0)
+    assert mid["wh_per_1k_goodput_tokens"] == pytest.approx(2.0 * loose["wh_per_1k_goodput_tokens"])
+    assert mid["tco_per_1m_goodput_tokens"] == pytest.approx(
+        2.0 * loose["tco_per_1m_goodput_tokens"]
+    )
+
+    strict = by_tpot[0.015]
+    assert (strict["within_slo"], strict["goodput_output_tokens"]) == (0, 0)
+    assert strict["fleet_size_multiplier"] is None
+    assert strict["wh_per_1k_goodput_tokens"] is None
+    assert strict["tco_per_1m_goodput_tokens"] is None
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"ttft_grid_s": ()}, "at least one positive"),
+        ({"tpot_grid_s": (-0.01,)}, "finite and positive"),
+        ({"pue": 0.95}, "pue must be >= 1.0"),
+        ({"kwh_usd": -0.1}, "non-negative"),
+        ({"gpus": 0}, "integer >= 1"),
+    ],
+)
+def test_sweep_slo_grid_rejects_invalid_economics_and_grids(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        phase_trace.sweep_slo_grid(_spec(), [], **kwargs)
