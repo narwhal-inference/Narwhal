@@ -6,6 +6,18 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.64.1] - 2026-12-26
+
+### Highlights
+
+- **BMP and AVIF image sizing:** The router reads dimensions from inline BMP and AVIF `data:` URLs for token estimates and rejects images above 178,956,970 pixels with HTTP 400.
+- **Streaming tool validation:** The router validates `tools` on streaming and non-streaming completion requests, returning HTTP 400 for non-array values, non-object entries, or unsupported tool types.
+
+### Fixed
+
+- The router validates `tools` on both streaming and non-streaming [completion requests](https://docs.narwhal-inference.com/reference/http-api/completions/#request-body). Requests with non-array values, non-object entries, or tool types other than `function` return HTTP 400.
+- The router reads the image size from inline BMP and AVIF `data:` URLs for its [token estimate](https://docs.narwhal-inference.com/concepts/architecture/#token-estimate-and-online-fit). Images above 178,956,970 pixels return HTTP 400 before they reach an engine.
+
 ## [0.64.0] - 2026-12-24
 
 ### Highlights
@@ -826,7 +838,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.0...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.1...HEAD
+[0.64.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.1...v0.64.0
 [0.63.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.0...v0.63.1
 [0.63.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.62.1...v0.63.0
