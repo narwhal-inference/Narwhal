@@ -247,17 +247,18 @@ python3 tools/measurement/benchmark_runner.py \
   --plan plan.json \
   --out ./run-narwhal-fwd
 
-# External Dynamo frontend (http://127.0.0.1:8600, worker metrics on 8100..8107):
+# External Dynamo frontend (http://127.0.0.1:8600, worker metrics on 8681..8688):
 python3 tools/measurement/benchmark_runner.py \
   --endpoint-url http://127.0.0.1:8600 \
-  --engine-metrics e1=http://127.0.0.1:8100/metrics \
-  --engine-metrics e2=http://127.0.0.1:8101/metrics \
-  --engine-metrics e3=http://127.0.0.1:8102/metrics \
-  --engine-metrics e4=http://127.0.0.1:8103/metrics \
-  --engine-metrics e5=http://127.0.0.1:8104/metrics \
-  --engine-metrics e6=http://127.0.0.1:8105/metrics \
-  --engine-metrics e7=http://127.0.0.1:8106/metrics \
-  --engine-metrics e8=http://127.0.0.1:8107/metrics \
+  --backend vllm \
+  --engine-metrics http://127.0.0.1:8681/metrics \
+  --engine-metrics http://127.0.0.1:8682/metrics \
+  --engine-metrics http://127.0.0.1:8683/metrics \
+  --engine-metrics http://127.0.0.1:8684/metrics \
+  --engine-metrics http://127.0.0.1:8685/metrics \
+  --engine-metrics http://127.0.0.1:8686/metrics \
+  --engine-metrics http://127.0.0.1:8687/metrics \
+  --engine-metrics http://127.0.0.1:8688/metrics \
   --model Qwen/Qwen4-35B-A3B-FP8 \
   --plan plan.json \
   --out ./run-dynamo-fwd
