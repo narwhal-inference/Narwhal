@@ -11,6 +11,8 @@ from narwhal.scheduling.control import Thresholds
 from narwhal.scheduling.reactive import Departure
 from narwhal.types import Role
 
+pytestmark = pytest.mark.timeout(20)
+
 
 @pytest.fixture
 def fleet(build, controller_for, clock):
