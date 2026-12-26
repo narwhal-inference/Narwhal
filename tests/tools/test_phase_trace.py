@@ -343,3 +343,48 @@ def test_run_cli_executes_continuous_streaming_phases(tmp_path, serve):
     assert summary["aggregate"]["status_counts"] == {"200": 3, "429": 1, "5xx": 0, "other": 0}
     assert seen_correlations[:2] == ["agentic-s0", "agentic-s0"]
     assert seen_correlations[2:] == [None, None]
+
+
+def test_chunk_has_token_recognizes_vllm_reasoning_and_ignores_empty_role_chunk():
+    assert not phase_trace._chunk_has_token({"delta": {"role": "assistant", "content": ""}})
+    assert phase_trace._chunk_has_token({"delta": {"reasoning": " The"}})
+    assert phase_trace._chunk_has_token({"delta": {"reasoning_content": " The"}})
+    assert phase_trace._chunk_has_token({"delta": {"refusal": "No"}})
+    assert phase_trace._chunk_has_token({"delta": {"function_call": {"name": "fn"}}})
+
+
+def test_execute_phases_shards_high_concurrency_without_schedule_stall(tmp_path, serve):
+    async def slow_chat(_request: Request):
+        async def events():
+            chunk = {"choices": [{"index": 0, "delta": {"content": "ok"}}]}
+            yield f"data: {json.dumps(chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    base = serve(Starlette(routes=[Route("/v1/chat/completions", slow_chat, methods=["POST"])]))
+    spec = {
+        "schema": 1,
+        "endpoint": "/v1/chat/completions",
+        "seed": 3,
+        "request_timeout_s": 5.0,
+        "slo": {"ttft_s": 1.0, "tpot_s": 0.05, "share": 0.9},
+        "phases": [
+            {
+                "name": "fanout",
+                "duration_s": 0.2,
+                "rate_rps": 400.0,
+                "input_tokens": 4,
+                "output_tokens": 1,
+            }
+        ],
+    }
+    out_dir = tmp_path / "sharded_out"
+    summary = phase_trace.asyncio.run(phase_trace.execute_phases(base, "qwen4", spec, out_dir))
+    assert summary["aggregate"]["offered"] == 80
+    assert summary["aggregate"]["completed"] == 80
+    rows = [
+        json.loads(line)
+        for line in (out_dir / "requests.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert sorted(row["index"] for row in rows) == list(range(80))

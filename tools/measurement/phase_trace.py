@@ -8,9 +8,11 @@ import json
 import math
 import os
 import random
+import resource
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from narwhal.engines.stream import event_choices, parse_event
 from tools.measurement.attainment import DEFAULT_SHARE, percentiles
 from tools.measurement.benchmark_evidence import gpu_evidence
+from tools.measurement.gpu_usage import READINGS
 
 DESCRIPTION = (
     "Run a continuous multi-phase open-loop trace without restarting servers, or score recorded "
@@ -252,17 +255,22 @@ def request_body(model: str, endpoint: str, prompt: str, output_tokens: int) -> 
     return common | {"prompt": prompt}
 
 
+_DELTA_TOKEN_FIELDS = (
+    "content",
+    "reasoning",
+    "reasoning_content",
+    "tool_calls",
+    "function_call",
+    "refusal",
+)
+
+
 def _chunk_has_token(choice: Mapping[str, Any]) -> bool:
     if isinstance(choice.get("text"), str) and choice["text"]:
         return True
     delta = choice.get("delta")
     if isinstance(delta, Mapping):
-        if isinstance(delta.get("content"), str) and delta["content"]:
-            return True
-        if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
-            return True
-        if delta.get("tool_calls"):
-            return True
+        return any(bool(delta.get(field)) for field in _DELTA_TOKEN_FIELDS)
     return False
 
 
@@ -479,6 +487,22 @@ def _score_window(
     }
 
 
+_GPU_METRIC_NAMES = tuple(name for pairs in READINGS.values() for name, _ in pairs)
+
+
+def _trim_gpu_samples(samples: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    trimmed: list[dict[str, Any]] = []
+    for sample in samples:
+        item = dict(sample)
+        for key, value in list(item.items()):
+            if key.startswith("gpu:") and isinstance(value, str):
+                item[key] = "\n".join(
+                    line for line in value.splitlines() if line.startswith(_GPU_METRIC_NAMES)
+                )
+        trimmed.append(item)
+    return trimmed
+
+
 def score_phases(
     spec: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
@@ -499,9 +523,10 @@ def score_phases(
         if phase not in by_phase:
             raise ValueError(f"row references unknown phase {phase!r}")
         by_phase[phase].append(row)
+    prepared = _trim_gpu_samples(gpu_samples) if gpu_samples and gpu_exporters else None
 
     def window_energy(subset: Sequence[Mapping[str, Any]]) -> float | None:
-        if not gpu_samples or not gpu_exporters or not subset:
+        if not prepared or not gpu_exporters or not subset:
             return None
         starts = [
             float(r["started_epoch_s"])
@@ -515,9 +540,7 @@ def score_phases(
         ]
         if not starts or not ends or max(ends) <= min(starts):
             return None
-        usage = gpu_evidence(
-            [dict(s) for s in gpu_samples], dict(gpu_exporters), (min(starts), max(ends)), None
-        )
+        usage = gpu_evidence(prepared, dict(gpu_exporters), (min(starts), max(ends)), None)
         return None if usage is None else usage["energy_j"]
 
     per_phase: dict[str, dict[str, Any]] = {}
@@ -552,6 +575,23 @@ def score_phases(
     }
 
 
+_CLIENT_SHARDS = 64
+_SHARD_CONNECTIONS = 512
+
+
+def _raise_nofile(minimum: int = 65535) -> None:
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (AttributeError, OSError, ValueError):
+        return
+    target = min(hard, minimum) if hard > 0 else minimum
+    if soft < target:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except (OSError, ValueError):
+            return
+
+
 async def execute_phases(
     base: str,
     model: str,
@@ -559,34 +599,60 @@ async def execute_phases(
     out: Path,
     headers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run all phases back-to-back on one HTTP client pool and write requests.jsonl and summary."""
+    """Run all phases across sharded HTTP pools and write requests.jsonl and summary.json."""
     validated = validate_phases(dict(spec))
     schedule, _ = build_schedule(validated)
     endpoint = str(validated.get("endpoint", "/v1/chat/completions"))
     seed = int(validated.get("seed", 42))
     timeout_s = float(validated.get("request_timeout_s", 120.0))
+    _raise_nofile()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    limits = httpx.Limits(max_connections=1024, max_keepalive_connections=256, keepalive_expiry=4.0)
+    shard_count = min(_CLIENT_SHARDS, max(1, len(schedule)))
+    limits = httpx.Limits(
+        max_connections=_SHARD_CONNECTIONS,
+        max_keepalive_connections=_SHARD_CONNECTIONS,
+        keepalive_expiry=4.0,
+    )
+    client_headers = dict(headers or {})
     rows: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(
-        headers=dict(headers or {}), timeout=None, trust_env=False, limits=limits
-    ) as client:
+    async with AsyncExitStack() as stack:
+        clients = [
+            await stack.enter_async_context(
+                httpx.AsyncClient(
+                    headers=client_headers, timeout=None, trust_env=False, limits=limits
+                )
+            )
+            for _ in range(shard_count)
+        ]
         origin_mono = time.monotonic()
+        in_flight: set[asyncio.Task[None]] = set()
         with open(
             out / "requests.jsonl", "x", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)
         ) as stream:
 
-            async def launch(item: ScheduledRequest) -> None:
+            def _release(done: asyncio.Task[None]) -> None:
+                if not done.cancelled() and done.exception() is None:
+                    in_flight.discard(done)
+
+            async def send_and_record(item: ScheduledRequest, target: float) -> None:
+                client = clients[item.index % shard_count]
+                row = await send_one(client, base, endpoint, model, item, seed, target, timeout_s)
+                rows.append(row)
+                stream.write(json.dumps(row, allow_nan=False) + "\n")
+                if len(rows) % 32 == 0:
+                    stream.flush()
+
+            for item in schedule:
                 target = origin_mono + item.offset_s
                 delay = target - time.monotonic()
                 if delay > 0:
                     await asyncio.sleep(delay)
-                row = await send_one(client, base, endpoint, model, item, seed, target, timeout_s)
-                rows.append(row)
-                stream.write(json.dumps(row, allow_nan=False) + "\n")
-                stream.flush()
-
-            await asyncio.gather(*(asyncio.create_task(launch(item)) for item in schedule))
+                task = asyncio.create_task(send_and_record(item, target))
+                in_flight.add(task)
+                task.add_done_callback(_release)
+            if in_flight:
+                await asyncio.gather(*tuple(in_flight))
+            stream.flush()
     rows.sort(key=lambda r: int(r["index"]))
     summary = score_phases(validated, rows)
     write_private_json(out / "summary.json", summary)
