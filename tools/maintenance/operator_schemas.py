@@ -8,8 +8,10 @@ import hashlib
 import json
 import os
 import tempfile
+import time
+import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +81,32 @@ def schemas(documents: Iterable[Any]) -> dict[str, dict]:
     return found
 
 
+RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def download(
+    url: str,
+    *,
+    attempts: int = 5,
+    backoff_s: float = 1.0,
+    pause: Callable[[float], None] = time.sleep,
+) -> bytes:
+    """Download a URL, retrying transient HTTP and network failures with exponential backoff."""
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:
+                data: bytes = response.read()
+                return data
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRYABLE_HTTP_CODES or attempt + 1 >= attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt + 1 >= attempts:
+                raise
+        pause(backoff_s * (2**attempt))
+    raise AssertionError("unreachable")
+
+
 def bundle(directory: Path) -> bytes:
     """CRD bundle of the pinned release, read from the directory or downloaded and checked."""
     path = directory / BUNDLE
@@ -86,8 +114,7 @@ def bundle(directory: Path) -> bytes:
         data = path.read_bytes()
         if sha256(data) == SHA256:
             return data
-    with urllib.request.urlopen(URL, timeout=120) as response:
-        data = response.read()
+    data = download(URL)
     observed = sha256(data)
     if observed != SHA256:
         raise SystemExit(f"{URL} has SHA-256 {observed}, not the pinned one")

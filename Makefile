@@ -146,6 +146,7 @@ chart-tools:
 	$(PYTHON) tools/maintenance/chart_tools.py $(CHART_TOOLS)
 
 chart-check: $(BOOTSTRAP) chart-tools
+	$(VENV_PYTHON) tools/maintenance/kubernetes_schemas.py $(CHART_SCHEMAS)
 	$(VENV_PYTHON) tools/maintenance/operator_schemas.py $(CHART_SCHEMAS)
 	$(VENV_PYTHON) tools/maintenance/gateway_crds.py $(CHART_SCHEMAS)
 	$(VENV_PYTHON) tools/maintenance/chart_check.py --chart $(CHART) --schemas $(CHART_SCHEMAS) \

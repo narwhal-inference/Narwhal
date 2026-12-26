@@ -87,6 +87,11 @@ def test_main_lints_renders_and_validates_each_release(check, tools, tmp_path, c
     assert lint[2:] == ["--strict", str(tmp_path / "chart"), "--namespace", "example", "-f", values]
     assert template[-6:] == ["--kube-version", "1.35.0", "--namespace", "example", "-f", values]
     assert validate[-1] == str(out / "defaults.manifests.yaml")
+    k8s_location = (
+        f"{tmp_path / 'schemas'}/{{{{.NormalizedKubernetesVersion}}}}-standalone"
+        "{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
+    )
+    assert k8s_location in validate
     location = f"{tmp_path / 'schemas'}/{{{{.Group}}}}/{{{{.ResourceKind}}}}"
     assert location + "_{{.ResourceAPIVersion}}.json" in validate
     assert capsys.readouterr().out.splitlines() == [
