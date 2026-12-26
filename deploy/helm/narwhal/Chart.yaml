@@ -7,6 +7,6 @@ description: >-
 sources:
   - https://github.com/narwhal-inference/Narwhal
 type: application
-version: 0.64.0
-appVersion: 0.64.0
+version: 0.64.1
+appVersion: 0.64.1
 kubeVersion: '>=1.35.0-0'
