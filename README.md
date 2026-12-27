@@ -14,7 +14,9 @@
 
 ## What is Narwhal?
 
-Narwhal is a disaggregated inference framework for large language models. It works with vLLM, SGLang, TensorRT-LLM, and llama.cpp. Long prompts need more prefill capacity. Long replies need more decode capacity. As traffic shifts, Narwhal switches engines between prefill and decode without reloading model weights.
+Narwhal is a disaggregated inference framework for large language models. It works with vLLM, SGLang, TensorRT-LLM, and llama.cpp. 
+
+As traffic shifts, Narwhal switches engines between prefill and decode without reloading model weights.
 
 [Run the CPU demo](#try-it-out) · [Open in GitHub Codespaces](https://codespaces.new/narwhal-inference/Narwhal?quickstart=1) · [Compare Narwhal v0.1.0 with Dynamo Planner and Ray Serve LLM](#how-it-compares)
 

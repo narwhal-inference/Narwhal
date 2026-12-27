@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import urllib.error
+import urllib.request
 
 import pytest
 
-from tools.maintenance import gateway_crds, operator_schemas
+from tools.maintenance import gateway_crds, kubernetes_schemas, operator_schemas
 from tools.maintenance.operator_schemas import schemas, strict
 
 BUNDLE = b"""\
@@ -187,3 +189,118 @@ def test_every_downloaded_crd_bundle_has_a_sha256_pin():
     for url, digest in pins:
         assert url.startswith("https://"), url
         assert re.fullmatch(r"[0-9a-f]{64}", digest), url
+
+
+def test_download_retries_transient_http_and_network_errors(monkeypatch):
+    delays: list[float] = []
+    outcomes: list[object] = [
+        urllib.error.HTTPError("https://example.com/s.json", 503, "busy", None, None),  # type: ignore[arg-type]
+        urllib.error.URLError("reset"),
+        b'{"ok": true}\n',
+    ]
+
+    class Response:
+        def __init__(self, payload: bytes) -> None:
+            self.payload = payload
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return self.payload
+
+    def fake_urlopen(url: str, timeout: float = 120) -> Response:
+        item = outcomes.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        assert isinstance(item, bytes)
+        return Response(item)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    data = operator_schemas.download(
+        "https://example.com/s.json", backoff_s=0.5, pause=delays.append
+    )
+
+    assert data == b'{"ok": true}\n'
+    assert delays == [0.5, 1.0]
+
+
+def test_download_does_not_retry_not_found(web):
+    delays: list[float] = []
+
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        operator_schemas.download("https://example.com/missing.json", pause=delays.append)
+
+    assert raised.value.code == 404
+    assert web.requested == ["https://example.com/missing.json"]
+    assert delays == []
+
+
+@pytest.fixture
+def k8s_schemas(monkeypatch, web):
+    """Fake web serving two pinned Kubernetes standalone-strict schemas."""
+    first = b'{"type": "object", "title": "ConfigMap"}\n'
+    second = b'{"type": "object", "title": "Service"}\n'
+    pinned = {
+        "configmap-v1.json": hashlib.sha256(first).hexdigest(),
+        "service-v1.json": hashlib.sha256(second).hexdigest(),
+    }
+    monkeypatch.setattr(kubernetes_schemas, "BASE_URL", "https://example.com/k8s")
+    monkeypatch.setattr(kubernetes_schemas, "SCHEMAS", pinned)
+    web.serve("https://example.com/k8s/configmap-v1.json", first)
+    web.serve("https://example.com/k8s/service-v1.json", second)
+    return web
+
+
+def test_kubernetes_install_writes_pinned_schemas_and_reuses_verified_files(k8s_schemas, tmp_path):
+    written = kubernetes_schemas.install(tmp_path)
+
+    expected = [
+        tmp_path / kubernetes_schemas.VARIANT / "configmap-v1.json",
+        tmp_path / kubernetes_schemas.VARIANT / "service-v1.json",
+    ]
+    assert written == expected
+    assert all(path.is_file() for path in expected)
+    assert len(k8s_schemas.requested) == 2
+
+    k8s_schemas.requested.clear()
+    kubernetes_schemas.install(tmp_path)
+    assert k8s_schemas.requested == []
+
+
+def test_kubernetes_install_replaces_stale_file_and_refuses_bad_pin(k8s_schemas, tmp_path):
+    stale = tmp_path / kubernetes_schemas.VARIANT / "configmap-v1.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"corrupted")
+
+    kubernetes_schemas.install(tmp_path)
+    assert "https://example.com/k8s/configmap-v1.json" in k8s_schemas.requested
+
+    (tmp_path / kubernetes_schemas.VARIANT / "service-v1.json").unlink()
+    k8s_schemas.serve("https://example.com/k8s/service-v1.json", b"tampered")
+    with pytest.raises(SystemExit, match=r"service-v1\.json"):
+        kubernetes_schemas.install(tmp_path)
+
+
+def test_kubernetes_main_reports_the_schema_count(k8s_schemas, argv, tmp_path, capsys):
+    argv(str(tmp_path))
+
+    kubernetes_schemas.main()
+
+    out = capsys.readouterr().out
+    assert f"wrote 2 Kubernetes {kubernetes_schemas.KUBE_VERSION} schemas" in out
+
+
+def test_every_downloaded_kubernetes_schema_has_a_sha256_pin():
+    assert re.fullmatch(r"[0-9a-f]{40}", kubernetes_schemas.COMMIT)
+    assert kubernetes_schemas.BASE_URL.startswith(
+        f"https://raw.githubusercontent.com/yannh/kubernetes-json-schema/{kubernetes_schemas.COMMIT}/"
+    )
+    assert kubernetes_schemas.SCHEMAS
+    for name, digest in kubernetes_schemas.SCHEMAS.items():
+        assert name.endswith(".json"), name
+        assert re.fullmatch(r"[0-9a-f]{64}", digest), name

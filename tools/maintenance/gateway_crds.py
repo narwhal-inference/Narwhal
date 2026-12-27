@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
 import yaml
@@ -49,8 +48,7 @@ def bundle(directory: Path, name: str) -> bytes:
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() == pinned:
             return data
-    with urllib.request.urlopen(url, timeout=120) as response:
-        data = response.read()
+    data = operator_schemas.download(url)
     observed = hashlib.sha256(data).hexdigest()
     if observed != pinned:
         raise SystemExit(f"{url} has SHA-256 {observed}, not the pinned one")

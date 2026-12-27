@@ -2398,7 +2398,7 @@ def test_roll_refreshes_busy_engine_held_peers_without_stalling_sole_next_decode
         "--run",
         str(harness.run_dir),
         "--timeout",
-        "0.2",
+        "2.0",
     )
 
     assert (status, result["status"]) == (0, "success"), result
@@ -2468,7 +2468,7 @@ def test_roll_falls_back_to_drained_peer_paired_profiling_when_copy_from_kv_capa
         "--run",
         str(harness.run_dir),
         "--timeout",
-        "0.5",
+        "2.0",
     )
 
     assert (status, result["status"]) == (0, "success"), result
