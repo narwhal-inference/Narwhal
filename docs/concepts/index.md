@@ -126,4 +126,10 @@ These pages cover fleet membership, router failover, and pre-serving deployment 
 
     Control tokens, engine keys, media URL validation, and cluster policies protect a fleet.
 
+-   [Technical FAQ](faq.md)
+
+    ---
+
+    Answers on role hot-swapping, KV fabrics, homogeneous fleets, router failover, and when disaggregation does not help.
+
 </div>

@@ -27,7 +27,7 @@ A fixed prefill/decode split fits only one traffic mix. When prompts or replies 
   <img src="assets/architectures/hotswap.svg" alt="A controller reads load telemetry and relabels one engine from decode to prefill while its weights stay loaded, which changes the split from 2:2 to 3:1.">
 </div>
 
-[Architecture](concepts/architecture.md) compares this design with aggregated serving, fixed splits, and restart-based resizing. [Role control](concepts/role-control.md) explains how the controller decides when to switch.
+[Architecture](concepts/architecture.md) compares this design with aggregated serving, fixed splits, and restart-based resizing. [Role control](concepts/role-control.md) explains how the controller decides when to switch. [Technical FAQ](concepts/faq.md) covers KV fabrics, fleet constraints, and regimes where disaggregation does not help.
 
 ## One command to a running fleet
 
