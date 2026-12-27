@@ -30,11 +30,10 @@ NARWHAL_IMAGE = "registry.example/narwhal@sha256:" + "a" * 64
 PROMETHEUS_IMAGE = "registry.example/prometheus@sha256:" + "e" * 64
 GRAFANA_IMAGE = "registry.example/grafana@sha256:" + "f" * 64
 LLAMACPP_IMAGE = "registry.example/llama.cpp@sha256:" + "d" * 64
-# kubeconform's `default` location reads the master branch of yannh/kubernetes-json-schema.
+# tools/maintenance/kubernetes_schemas.py stages the pinned yannh/kubernetes-json-schema files.
 KUBERNETES_SCHEMAS = (
-    "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/"
-    "e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1/"
-    "{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
+    "{schemas}/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/"
+    "{{.ResourceKind}}{{.KindSuffix}}.json"
 )
 GATEWAY = {"name": "inference", "namespace": "gateway"}
 GATEWAY_PEERS = [
@@ -247,7 +246,7 @@ def check(
                 "-kubernetes-version",
                 kube_version,
                 "-schema-location",
-                KUBERNETES_SCHEMAS,
+                KUBERNETES_SCHEMAS.replace("{schemas}", str(schemas)),
                 "-schema-location",
                 f"{schemas}/{{{{.Group}}}}/{{{{.ResourceKind}}}}_{{{{.ResourceAPIVersion}}}}.json",
                 str(manifests),

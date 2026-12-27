@@ -214,12 +214,12 @@ def completion_body_error(
             return "non-streaming audio output is not supported", "audio"
         if body.get("modalities") not in (None, ["text"]):
             return 'non-streaming modalities must be ["text"]', "modalities"
-        tools = body.get("tools")
-        if tools is not None:
-            if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
-                return "tools must be an array of objects", "tools"
-            if any(tool.get("type", "function") != "function" for tool in tools):
-                return "non-streaming tools must have type function", "tools"
+    tools = body.get("tools")
+    if tools is not None:
+        if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
+            return "tools must be an array of objects", "tools"
+        if any(tool.get("type", "function") != "function" for tool in tools):
+            return "tools must have type function", "tools"
     return None
 
 

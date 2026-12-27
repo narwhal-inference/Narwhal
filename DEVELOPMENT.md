@@ -22,7 +22,7 @@ To trigger CI manually on another branch, run:
 gh workflow run ci.yml --ref <branch>
 ```
 
-To check a pull request description before CI does, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script reads the pull request from GitHub and skips bot-opened PRs or any PR labeled `guide-exempt`. `pr-gate.yml` runs `check_pull_request.py --gate <number>` whenever an external pull request opens or reopens. It closes pull requests from external authors without an open assigned issue and enforces the one-open-PR limit on first-time contributors.
+To check a pull request description before CI does, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script reads the pull request from GitHub and skips bot-opened PRs or any PR labeled `guide-exempt`. `pr-gate.yml` runs `check_pull_request.py --gate <number>` whenever an external pull request opens or reopens. It closes pull requests from external authors without an open assigned issue and enforces the one-open-PR limit on external contributors.
 
 ## Updating dependencies
 
@@ -72,7 +72,7 @@ Live tests run on GPUs. Each `test:` label defines the minimum setup and pass cr
 | Label | Changed paths | Minimum setup | Pass criterion |
 | --- | --- | --- | --- |
 | No label | Only Markdown files or files in `docs/` | No GPU | `make check` passes |
-| `test: CPU only` | `serving/`, `observability/`, and paths outside `src/`, `deploy/`, and `Dockerfile` | No GPU | `make check` passes |
+| `test: CPU only` | `serving/`, `observability/`, `src/narwhal/redaction.py`, `src/narwhal/command_results.py`, `src/narwhal/cli_support.py`, and paths outside `src/`, `deploy/`, and `Dockerfile` | No GPU | `make check` passes |
 | `test: local fleet on 1 GPU` | `dev/` | One GPU | A local fleet completes a request |
 | `test: role switch under load` | `scheduling/` and `runtime/` | Three engines | Engines switch roles under load with zero failed requests |
 | `test: deploy and split requests` | `deploy/`, `Dockerfile`, and other paths in `src/` | Two engines per backend, on SSH hosts or Kubernetes | A fresh deployment passes its checks and returns valid output for split requests |

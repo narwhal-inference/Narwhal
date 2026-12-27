@@ -30,6 +30,9 @@ from tools.maintenance.live_tests import (
         ("src/README.md", set()),
         ("src/narwhal/serving/execution.py", set()),
         ("src/narwhal/observability/journal.py", set()),
+        ("src/narwhal/redaction.py", set()),
+        ("src/narwhal/command_results.py", set()),
+        ("src/narwhal/cli_support.py", set()),
         ("src/narwhal/dev/template.py", {"test: local fleet on 1 GPU"}),
         ("src/narwhal/backends/vllm/check.py", {"test: deploy and split requests"}),
         ("src/narwhal/new_package/module.py", {"test: deploy and split requests"}),
@@ -47,6 +50,41 @@ def test_a_change_to_several_packages_needs_each_live_test():
     names = ["src/narwhal/dev/template.py", "src/narwhal/backends/vllm/check.py", "CHANGELOG.md"]
 
     assert needed(names) == {"test: local fleet on 1 GPU", "test: deploy and split requests"}
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "src/narwhal/redaction.py",
+        "src/narwhal/command_results.py",
+        "src/narwhal/cli_support.py",
+    ],
+)
+def test_a_cpu_only_helper_keeps_cpu_only_label(helper):
+    assert label_changes(set(), [helper]) == ({live_tests.NONE}, set())
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "src/narwhal/redaction.py",
+        "src/narwhal/command_results.py",
+        "src/narwhal/cli_support.py",
+    ],
+)
+@pytest.mark.parametrize(
+    "runtime_path",
+    [
+        "src/narwhal/deployment/example.py",
+        "src/narwhal/backends/vllm/example.py",
+    ],
+)
+def test_a_cpu_only_helper_does_not_override_fleet_requirement(helper, runtime_path):
+    names = [helper, runtime_path]
+    add, _remove = label_changes(set(), names)
+
+    assert live_tests.FLEET in add
+    assert live_tests.NONE not in add
 
 
 def test_a_file_moved_out_of_a_package_counts_for_that_package():

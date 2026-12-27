@@ -41,7 +41,11 @@ PROMPT = {"prompt": "hi", "max_tokens": 4}
         (b'{"audio": {"voice": "x"}}', "audio"),
         (b'{"modalities": ["audio"]}', "modalities"),
         (b'{"tools": {}}', "tools"),
+        (b'{"tools": [123]}', "tools"),
         (b'{"tools": [{"type": "retrieval"}]}', "tools"),
+        (b'{"stream": true, "tools": {}}', "tools"),
+        (b'{"stream": true, "tools": [123]}', "tools"),
+        (b'{"stream": true, "tools": [{"type": "retrieval"}]}', "tools"),
         (b'{"prompt": "hi", "temperature": NaN}', None),
         (b'{"prompt": "hi", "temperature": -Infinity}', None),
         (b'{"prompt": "hi", "temperature": 1e999}', None),
@@ -68,7 +72,11 @@ PROMPT = {"prompt": "hi", "max_tokens": 4}
         "audio",
         "modalities",
         "tools-object",
+        "tools-item",
         "tool-type",
+        "streamed-tools-object",
+        "streamed-tools-item",
+        "streamed-tool-type",
         "nan",
         "infinity",
         "overflow",
@@ -99,14 +107,14 @@ async def test_a_sampling_width_above_one_answers_400(client, field):
     assert field in response.json()["error"]["message"]
 
 
-async def test_a_streamed_tool_request_reaches_the_engine(client, engines):
-    tools = [{"type": "retrieval"}]
-    body = {**PROMPT, "stream": True, "tools": tools}
+async def test_a_streamed_tool_request_with_an_invalid_type_answers_400(client, engines):
+    body = {**PROMPT, "stream": True, "tools": [{"type": "retrieval"}]}
 
     response = await client.post("/v1/completions", json=body)
 
-    assert response.status_code == 200
-    assert engines.legs("d0")[0]["tools"] == tools
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "tools"
+    assert not engines.legs("d0")
 
 
 async def test_another_model_answers_404_model_not_found(client):

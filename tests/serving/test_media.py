@@ -67,6 +67,52 @@ def png(width: int, height: int, pad: int = 0) -> dict[str, object]:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
+def bmp(width: int, height: int, header: int = 40) -> bytes:
+    """Start of a BMP file with a header of a number of bytes. A negative height is top-down."""
+    size = struct.pack("<HH" if header == 12 else "<Ii", width, height)
+    return b"BM" + bytes(12) + struct.pack("<I", header) + size.ljust(header - 4, b"\0")
+
+
+def box(kind: bytes, *payload: bytes, size: int | None = None) -> bytes:
+    """ISO media box whose size field holds its length, or a given size."""
+    body = b"".join(payload)
+    return struct.pack(">I", 8 + len(body) if size is None else size) + kind + body
+
+
+def avif(
+    *sizes: tuple[int, int],
+    first: int = 1,
+    primary: int | None = 1,
+    linked: int = 2,
+    wide: bool = False,
+    brands: bytes = b"avif\0\0\0\0mif1",
+    meta: int | None = None,
+) -> bytes:
+    """Start of an AVIF file with an item of each size, numbered from a first number."""
+    # The wide form has 32-bit item numbers and 16-bit property numbers.
+    ispe = [box(b"ispe", struct.pack(">III", 0, *size)) for size in sizes]
+    # Each item has the shared pixi property and its own ispe property, marked as essential.
+    links = [
+        struct.pack(">IBHH", first + n, linked, 1, 0x8000 | n + 2)
+        if wide
+        else struct.pack(">HBBB", first + n, linked, 1, 0x80 | n + 2)
+        for n in range(len(sizes))
+    ]
+    ipma = box(b"ipma", struct.pack(">II", 0x01000001 if wide else 0, len(links)), *links)
+    pitm = []
+    if primary is not None:
+        number = struct.pack(">II" if wide else ">IH", 0x01000000 if wide else 0, primary)
+        pitm = [box(b"pitm", number)]
+    properties = box(b"iprp", box(b"ipco", box(b"pixi", bytes(8)), *ispe), ipma)
+    items = [box(b"hdlr"), *pitm, properties]
+    return box(b"ftyp", brands) + box(b"meta", bytes(4), *items, size=meta)
+
+
+def inline(data: bytes) -> dict[str, object]:
+    """Image part with image bytes in a data URL."""
+    return {"type": "image_url", "image_url": {"url": header(data)}}
+
+
 def qwen(*pixels: int, overhead: int = 20) -> float:
     """Media tokens of a Qwen2-VL engine: a template overhead, 2 tokens and 1 per 784 pixels."""
     return overhead + sum(2 + min(max(p, MIN_PIXELS), MAX_PIXELS) / 784 for p in pixels)
@@ -229,6 +275,22 @@ async def test_estimate_reads_image_sizes(build, connect, make_config, journal):
     assert "usage" not in response.json()
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(bmp(640, 480), id="bmp"),
+        pytest.param(avif((640, 480)), id="avif"),
+    ],
+)
+async def test_estimate_reads_bmp_and_avif_sizes(build, connect, make_config, journal, data):
+    client = await connect(build(make_config()))
+
+    response = await client.post("/v1/chat/completions", json=chat(inline(data)))
+
+    assert response.status_code == 200
+    assert journal()[0]["input_len"] == int(len(TEXT) / 3.8) + round(prior(640 * 480))
+
+
 async def test_estimate_clamps_image_pixels(build, connect, make_config, journal):
     client = await connect(build(make_config(**LARGE_MODEL)))
 
@@ -262,6 +324,26 @@ async def test_oversized_image_answers_400(client, engines, width, height, statu
             "178,956,970 that engines decode"
         )
         assert engines.requests == []
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(bmp(20_000, 10_000), id="bmp"),
+        pytest.param(bmp(20_000, -10_000), id="bmp-top-down"),
+        pytest.param(avif((20_000, 10_000)), id="avif"),
+        pytest.param(avif((512, 512), (20_000, 10_000), primary=2), id="avif-tiled"),
+    ],
+)
+async def test_oversized_bmp_and_avif_answer_400(client, engines, data):
+    response = await client.post("/v1/chat/completions", json=chat(inline(data)))
+
+    assert response.status_code == 400
+    assert response.json()["error"]["message"] == (
+        "image_url in messages is an image of 20000 by 10000 pixels, more than the "
+        "178,956,970 that engines decode"
+    )
+    assert engines.requests == []
 
 
 async def test_unknown_size_image_uses_megapixel(build, connect, make_config, journal):
@@ -597,12 +679,54 @@ def header(data: bytes) -> str:
             (128, 480),
             id="webp-lossless",
         ),
+        pytest.param(bmp(640, 480), (640, 480), id="bmp"),
+        pytest.param(bmp(640, -480), (640, 480), id="bmp-top-down"),
+        pytest.param(bmp(640, 480, header=124), (640, 480), id="bmp-v5"),
+        pytest.param(bmp(640, 480, header=12), (640, 480), id="bmp-os2"),
+        pytest.param(bmp(3_000_000_000, 1), (3_000_000_000, 1), id="bmp-unsigned-width"),
+        pytest.param(avif((640, 480)), (640, 480), id="avif"),
+        pytest.param(avif((640, 480), (256, 256)), (640, 480), id="avif-tiles-last"),
+        pytest.param(avif((256, 256), (640, 480), primary=2), (640, 480), id="avif-tiles-first"),
+        pytest.param(avif((640, 480), (1280, 960)), (640, 480), id="avif-larger-gain-map"),
+        pytest.param(avif((9, 9), (640, 480), primary=2, wide=True), (640, 480), id="avif-wide"),
+        pytest.param(
+            avif((640, 480), brands=b"mif1\0\0\0\0avif"), (640, 480), id="avif-compatible-brand"
+        ),
+        pytest.param(avif((640, 480), meta=0), (640, 480), id="avif-meta-to-end-of-file"),
         pytest.param(b"\xff\xd8\xff\xd9", None, id="jpeg-without-frame"),
+        pytest.param(bmp(0, 480), None, id="bmp-zero-width"),
+        pytest.param(bmp(640, 0), None, id="bmp-zero-height"),
+        pytest.param(bmp(640, 480, header=16), None, id="bmp-unknown-header"),
+        pytest.param(avif((0, 480)), None, id="avif-zero-width"),
+        pytest.param(avif((640, 0)), None, id="avif-zero-height"),
+        pytest.param(avif(), None, id="avif-without-size"),
+        pytest.param(avif((640, 480), primary=2), None, id="avif-without-primary-item"),
+        pytest.param(avif((640, 480), first=0, primary=None), None, id="avif-without-pitm"),
+        pytest.param(avif((640, 480), linked=9), None, id="avif-cut-property-list"),
+        pytest.param(avif((640, 480), brands=b"heic\0\0\0\0mif1"), None, id="heic"),
+        pytest.param(avif((640, 480), meta=4), None, id="avif-box-smaller-than-its-header"),
         pytest.param(b"not an image", None, id="other"),
     ],
 )
 def test_image_size_reads_header(data, size):
     assert image_size(header(data)) == size
+
+
+@pytest.mark.parametrize(
+    ("data", "needed"),
+    [
+        pytest.param(bmp(640, 480), 26, id="bmp"),
+        pytest.param(bmp(640, 480, header=12), 26, id="bmp-os2"),
+        pytest.param(avif((640, 480), (256, 256)), None, id="avif"),
+    ],
+)
+def test_truncated_header_has_no_image_size(data, needed):
+    needed = len(data) if needed is None else needed
+
+    sizes = {image_size(header(data[:length])) for length in range(needed)}
+
+    assert sizes == {None}
+    assert image_size(header(data[:needed])) == (640, 480)
 
 
 def test_image_size_requires_base64_data_url():

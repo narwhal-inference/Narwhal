@@ -80,6 +80,7 @@ plugins:
           - concepts/deployment-stages.md: Stage graph ordering and stage reuse across deployment reruns.
           - concepts/kubernetes-controller.md: NarwhalFleet reconciliation and Kubernetes gate Jobs.
           - concepts/security.md: Control tokens, engine API keys, media domain validation, and cluster security policies.
+          - concepts/faq.md: Technical FAQ on role hot-swapping, disaggregation boundaries, KV fabrics, fleet homogeneity, and router failover.
         Deploy:
           - deploy/index.md: Compare local, SSH, Kubernetes, and manual router deployment targets.
           - deploy/local.md: Run two to eight engines locally on CPU, Apple Metal, or single NVIDIA GPU templates.
@@ -324,6 +325,7 @@ nav:
     - Deployment stages and reuse: concepts/deployment-stages.md
     - Kubernetes controller: concepts/kubernetes-controller.md
     - Security model: concepts/security.md
+    - Technical FAQ: concepts/faq.md
   - Reference:
     - reference/index.md
     - CLI:

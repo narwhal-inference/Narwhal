@@ -7,7 +7,7 @@ import binascii
 import json
 import math
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +48,8 @@ STEP_FACTOR = 1.5
 STEP_TOKENS = 1.0
 HEADER_CHARS = 1 << 18
 _JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+# Lengths of the BMP headers with 32-bit sizes that Pillow reads.
+_BMP_HEADERS = frozenset({40, 52, 56, 64, 108, 124})
 
 
 def part_media(part: dict[str, Any]) -> set[str]:
@@ -127,8 +129,73 @@ def _jpeg(data: bytes) -> tuple[int, int] | None:
     return None
 
 
+def _bmp(data: bytes) -> tuple[int, int] | None:
+    if data[:2] != b"BM" or len(data) < 26:
+        return None
+    (length,) = struct.unpack("<I", data[14:18])
+    if length == 12:
+        return struct.unpack("<HH", data[18:22])
+    if length not in _BMP_HEADERS:
+        return None
+    width, height = struct.unpack("<Ii", data[18:26])
+    # The height is negative when the rows are stored from top to bottom.
+    return width, abs(height)
+
+
+def _boxes(data: bytes) -> Iterator[tuple[bytes, bytes]]:
+    """Type and payload of each ISO media box that the data holds in full."""
+    at = 0
+    while at + 8 <= len(data):
+        size, kind = struct.unpack(">I4s", data[at : at + 8])
+        # A size of 0 marks a last box that ends with the file.
+        size = size or len(data) - at
+        if size < 8 or at + size > len(data):
+            return
+        yield kind, data[at + 8 : at + size]
+        at += size
+
+
+def _primary_properties(pitm: bytes, ipma: bytes) -> list[int]:
+    """Numbers of the properties of the primary item, counted from 1 in the ipco box."""
+    if len(pitm) <= 4:
+        return []
+    primary = int.from_bytes(pitm[4:], "big")
+    # The version sets the length of an item number, and a flag that of a property number.
+    item_bytes = 4 if ipma[:1] > b"\0" else 2
+    number_bytes = 2 if int.from_bytes(ipma[1:4], "big") & 1 else 1
+    at = 8
+    while at + item_bytes < len(ipma):
+        item = int.from_bytes(ipma[at : at + item_bytes], "big")
+        start = at + item_bytes + 1
+        at = start + ipma[start - 1] * number_bytes
+        if item == primary and at <= len(ipma):
+            numbers = (ipma[n : n + number_bytes] for n in range(start, at, number_bytes))
+            # The top bit says whether a reader must support the property.
+            return [int.from_bytes(n, "big") & (1 << 8 * number_bytes - 1) - 1 for n in numbers]
+    return []
+
+
+def _avif(data: bytes) -> tuple[int, int] | None:
+    if data[4:8] != b"ftyp":
+        return None
+    boxes = dict(_boxes(data))
+    brands = boxes.get(b"ftyp", b"")
+    if not {b"avif", b"avis"} & {brands[at : at + 4] for at in range(0, len(brands), 4)}:
+        return None
+    # The items of the meta box follow 4 bytes of version and flags.
+    items = dict(_boxes(boxes.get(b"meta", b"")[4:]))
+    links = dict(_boxes(items.get(b"iprp", b"")))
+    properties = dict(enumerate(_boxes(links.get(b"ipco", b"")), 1))
+    # Tiles, thumbnails and gain maps are items with a size of their own.
+    for number in _primary_properties(items.get(b"pitm", b""), links.get(b"ipma", b"")):
+        kind, payload = properties.get(number, (b"", b""))
+        if kind == b"ispe" and len(payload) >= 12:
+            return struct.unpack(">II", payload[4:12])
+    return None
+
+
 def image_size(url: Any) -> tuple[int, int] | None:
-    """Width and height of a PNG, JPEG, GIF or WebP image in a base64 data: URL, or None."""
+    """Width and height of a PNG, JPEG, GIF, WebP, BMP or AVIF base64 data: URL, or None."""
     if not isinstance(url, str) or url[:5].lower() != "data:":
         return None
     header, _, text = url.partition(",")
@@ -139,7 +206,7 @@ def image_size(url: Any) -> tuple[int, int] | None:
         data = base64.b64decode(head[: len(head) // 4 * 4])
     except (binascii.Error, ValueError):
         return None
-    for read in (_png, _jpeg, _webp, _gif):
+    for read in (_png, _jpeg, _webp, _gif, _bmp, _avif):
         if (size := read(data)) is not None:
             return size if min(size) > 0 else None
     return None
