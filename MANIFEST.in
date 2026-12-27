@@ -10,6 +10,7 @@ include config/fleet.example.json config/hosts.example.json
 include config/fleet.example.yaml config/fleet-secrets.example.yaml
 recursive-include .github *.yml *.md
 recursive-include changelog.d *.md *.jinja
+recursive-include benchmarks *.md
 recursive-include docs *.md *.svg *.png *.gif *.css
 include docs/robots.txt
 recursive-include docs/assets *.html *.js
