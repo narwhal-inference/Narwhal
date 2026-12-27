@@ -170,3 +170,14 @@ def test_llmstxt_preprocess_injects_canonical_urls() -> None:
         "</h1>\n<p>Canonical URL: https://docs.narwhal-inference.com/concepts/role-control/</p>"
         in rendered
     )
+
+
+def test_technical_faq_is_wired_into_nav_llmstxt_and_entry_pages() -> None:
+    faq = DOCS / "concepts" / "faq.md"
+    assert faq.is_file()
+    nav_pages = _nav_pages(_load_mkdocs()["nav"])
+    assert "concepts/faq.md" in nav_pages
+    patterns = _section_patterns(_llmstxt_config()["sections"])
+    assert "concepts/faq.md" in patterns
+    assert "concepts/faq.md" in (DOCS / "index.md").read_text(encoding="utf-8")
+    assert "faq.md" in (DOCS / "concepts" / "index.md").read_text(encoding="utf-8")
