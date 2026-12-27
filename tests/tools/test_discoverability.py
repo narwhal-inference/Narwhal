@@ -179,5 +179,5 @@ def test_technical_faq_is_wired_into_nav_llmstxt_and_entry_pages() -> None:
     assert "concepts/faq.md" in nav_pages
     patterns = _section_patterns(_llmstxt_config()["sections"])
     assert "concepts/faq.md" in patterns
-    assert "concepts/faq.md" in (DOCS / "index.md").read_text(encoding="utf-8")
-    assert "faq.md" in (DOCS / "concepts" / "index.md").read_text(encoding="utf-8")
+    assert "(concepts/faq.md)" in (DOCS / "index.md").read_text(encoding="utf-8")
+    assert "(faq.md)" in (DOCS / "concepts" / "index.md").read_text(encoding="utf-8")
