@@ -130,6 +130,6 @@ These pages cover fleet membership, router failover, and pre-serving deployment 
 
     ---
 
-    Answer common questions on role switching, KV fabrics, homogeneous fleets, router failover, and workloads where disaggregation adds little.
+    Answers on role hot-swapping, KV fabrics, homogeneous fleets, router failover, and when disaggregation does not help.
 
 </div>
