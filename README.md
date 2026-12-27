@@ -18,7 +18,7 @@ Narwhal is a disaggregated inference framework for large language models. It wor
 
 As traffic shifts, Narwhal switches engines between prefill and decode without reloading model weights.
 
-[Run the CPU demo](#try-it-out) · [Open in GitHub Codespaces](https://codespaces.new/narwhal-inference/Narwhal?quickstart=1) · [Compare Narwhal v0.1.0 with Dynamo Planner and Ray Serve LLM](#how-it-compares)
+[Run the CPU demo](#try-it-out) · [Open in GitHub Codespaces](https://codespaces.new/narwhal-inference/Narwhal?quickstart=1) · [Compare Narwhal with NVIDIA Dynamo on 8x B200](#how-it-compares)
 
 You can run Narwhal on a [single GPU](https://docs.narwhal-inference.com/deploy/local/) or [across multiple hosts](https://docs.narwhal-inference.com/deploy/).
 
@@ -56,37 +56,18 @@ If you found Narwhal useful, [drop a star](https://github.com/narwhal-inference/
 
 ## How it compares
 
-The [evaluation](https://athrael.net/posts/evaluating-narwhal/) ran Narwhal v0.1.0, Dynamo Planner, and Ray Serve LLM on identical six-engine hardware under rapidly changing workloads.
+The [8x NVIDIA B200 benchmark suite](benchmarks/dynamo-b200/README.md) ([reproduction guide](https://docs.narwhal-inference.com/measure/comparing-with-dynamo/)) compares Narwhal `v0.64.0`+ and NVIDIA Dynamo `v1.8.0` on identical pinned `vLLM` and `SGLang` container digests, `0 MiB`-verified cold starts, and `1 Hz` DCGM hardware joule counters across `Qwen/Qwen4-35B-A3B-FP8` (`TP1 x 8`), `Qwen/Qwen3-235B-A22B-FP8` (`TP2 x 4`, including live `dynamo.planner` SLA rescaling and unmodified `cc-traces-weka-062126-256k` coding-agent traces), and `nvidia/DeepSeek-R1-0528-FP4-v2` (`671B` Blackwell `NVFP4`, `TP4 x 2`):
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th align="left" width="40%">Workload</th>
-      <th align="left" width="20%">Narwhal</th>
-      <th align="left" width="20%">Dynamo Planner</th>
-      <th align="left" width="20%">Ray Serve LLM</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>Chat and documents</td>
-      <td><b>76.2%</b></td>
-      <td>56.8%</td>
-      <td>51.7%</td>
-    </tr>
-    <tr>
-      <td>Mixed</td>
-      <td><b>45.6%</b></td>
-      <td>21.7%</td>
-      <td>37.1%</td>
-    </tr>
-  </tbody>
-  <tfoot>
-    <tr>
-      <td colspan="4">Share of offered requests that met the SLO, with prefix caching on: a first token within 2.1 s and at most 45 ms per output token.</td>
-    </tr>
-  </tfoot>
-</table>
+| Regime & Workload (8x NVIDIA B200) | Narwhal | Dynamo Aggregated | Dynamo Static P/D | Dynamo + Live SLA Planner |
+| --- | --- | --- | --- | --- |
+| **`235B` `TP2 x 4` (`vLLM`) 45-Min Shifts** (`TTFT <= 2.5 s`, `TPOT <= 25 / 35 ms`) | **`89.41%` / `89.44%`** (`$3.35 / 1M`, `0.548 Wh/1k`, `23.2 ms` `p99` TPOT) | `84.91%` / `99.65%` (`$3.43 / 1M`, `0.640 Wh/1k`, `31.4 ms` `p99` TPOT) | `46.62%` / `53.23%` (`2.51x` fleet, `129.8 s` `p99` TTFT) | `13.02%` / `13.03%` (`511` `5xx`, `3.2–9.6 min` weight-reload resizes) |
+| **`235B` `TP2 x 4` (`vLLM`) Real Coding Traces** (`144` sessions, `TTFT <= 2.5 s`, `TPOT <= 35 ms`) | **`89.05%`** (`257.5 tok/s/GPU`, **`$4.94 / 1M`**, `0.660 Wh/1k`, `30.6 ms` `p99` TPOT) | `74.30%` (`1.14x` fleet, `$5.66 / 1M`, `0.872 Wh/1k`, `61.9 ms` `p99` TPOT) | `73.49%` (`1.18x` fleet, `$5.81 / 1M`, `12.8 s` `p99` TTFT) | `75.16%` (`1.15x` fleet, `$5.69 / 1M`, `12.3 s` `p99` TTFT) |
+| **`235B` `TP2 x 4` (`SGLang`) Shifts & `1.4x` Overload** (`TTFT <= 2.5 s`, `TPOT <= 25 / 35 ms`) | **`69.98%` (`25 ms`) / `89.00%` (overload)** (`3.21 req/s` spike, **`0.11 s` MTTR**) | `43.36%` (`1.30x` fleet) / `64.51%` (`1.38x` fleet, `1.18 req/s` spike) | `36.76%` (`3.09x` fleet) / `50.46%` (`1.76x` fleet, `72.9 s` MTTR) | `49.06%` (`1.46x` fleet) / `64.34%` (`739` `5xx`; `34.45%` unassisted pin) |
+| **`671B` `TP4 x 2` (`vLLM` `NVFP4`) Shifts, `1.4x` Spike & `SIGKILL`** (`TTFT <= 2.5 s`, `TPOT <= 35 ms`) | `95.65%` shifts (`0.786 Wh/1k`, **`9.8 ms` `16K` burst `p99` TPOT**); **`74.57%` (`0.07 s` MTTR)** overload; **`0` `5xx`** on `SIGKILL` | **`99.40%`** shifts (`0.914 Wh/1k`, `22.3 ms` burst `p99` TPOT); `32.44%` (`2.30x` fleet, **`0.00 req/s` spike**, `126.9 s` MTTR) | `94.00%` shifts (`7.22 s` `p99` TTFT); `22.27%` (`3.35x` fleet, `0.0%` rec.); **`239.7 GiB` pinned OOM (`403` `5xx`)** | Not applicable (`N = 2` engines on 1 node) |
+| **`35B` `TP1 x 8` (`vLLM`) Interactive Shifts** (`TTFT <= 2.1 s`, `TPOT <= 12 ms`, 3-run median) | **`95.47%`** `[95.45–96.11%]` (`3,129 tok/s/GPU`, **`$0.41 / 1M`**, `11.5 ms` `p99` TPOT) | `55.18%` `[54.85–55.25%]` (`1.30x` fleet, `$0.52 / 1M`, `21.3 ms` `p99` TPOT) | `54.11%` fwd / `22.90%` rev (`2.02–5.10x` fleet, `49–107 s` `p99` TTFT) | Incompatible (`Qwen4` hybrid cache) |
+| **`35B` `TP1 x 8` `1.4x` Spike, `SIGKILL` & Rollout** (`TTFT <= 2.1 s`, `TPOT <= 45 ms`) | **`19.99 req/s`** spike, **`0.44 s` MTTR**, `PeerRelease -> 6 MiB` (`8/8` restored), **`99.65%` `deploy roll`** | `8.54 req/s` spike, `11.34 s` MTTR (`0.0 tok/s/GPU` at `15 ms` TPOT) | `1.98 req/s` spike, `194.1 s` MTTR, `~165 GiB` pinned OOM on crash | — |
+
+Once active requests finish, Narwhal switches engine roles in **`<= 0.3 ms`** (`~7.4 s` end-to-end reaction from a phase shift, `0 GiB` weight reload, `8 / 8` GPUs online). TCO figures assume `$4.50 / GPU-hr`, `$0.10 / kWh`, and `PUE = 1.25`. On single-regime `256K` `35B` coding sessions where `~125 GiB`/GPU of KV cache remains free and clients supply sticky `x-dynamo-session-id` headers, static Dynamo's sticky KV router reaches `99.4–100%` attainment vs. `83.5–96.7%` on non-sticky Narwhal ([Track 7](benchmarks/dynamo-b200/07-production-coding-trace-replay.md)), while Narwhal holds `2.2x` tighter `p99` decode TPOT than `Dynamo 8x` Aggregated.
 
 ### Role control vs. aggregated serving across backends
 

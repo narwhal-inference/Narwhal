@@ -330,6 +330,45 @@ def test_vllm_cache_groups_bound_the_pages_of_each_layer_kind():
     assert (layers[0]["block_tokens"], layers[0]["page_bytes"]) == (16, 4096)
 
 
+def test_vllm_cache_groups_read_manager_configured_groups_and_skip_ephemeral_replicas():
+    def manager(name, **params):
+        cls = type(name, (), {})
+        return SimpleNamespace(manager_cls=cls, params=SimpleNamespace(**params))
+
+    groups = [
+        SimpleNamespace(
+            kv_cache_specs={"l0": spec("MambaSpec")},
+            manager_config=manager(
+                "MambaManager", num_speculative_blocks=0, num_prefill_checkpoint_blocks=1
+            ),
+            enable_kv_transfer=True,
+        ),
+        SimpleNamespace(
+            kv_cache_specs={"l1": spec("AttentionSpec")},
+            manager_config=manager("SlidingWindowManager"),
+            enable_kv_transfer=True,
+        ),
+        SimpleNamespace(
+            kv_cache_specs={"l2": spec("AttentionSpec")},
+            manager_config=manager("CircularBufferManager"),
+            enable_kv_transfer=True,
+        ),
+        SimpleNamespace(
+            kv_cache_specs={"l2": spec("AttentionSpec")},
+            manager_config=manager("FullAttentionManager"),
+            enable_kv_transfer=False,
+        ),
+    ]
+
+    layers = vllm.cache_groups(groups)
+
+    assert [(layer["layer"], layer["kind"], layer["extra_blocks"]) for layer in layers] == [
+        ("l0", "MambaSpec", 2),
+        ("l1", "AttentionSpec", 1),
+        ("l2", "AttentionSpec", 0),
+    ]
+
+
 def test_vllm_cache_groups_reject_a_layer_kind_with_no_page_bound():
     group = SimpleNamespace(kv_cache_spec=spec("CrossAttentionSpec"), layer_names=["x"])
 

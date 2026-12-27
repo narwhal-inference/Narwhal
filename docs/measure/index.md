@@ -53,4 +53,10 @@ Later runs repeat a measurement only when one of its inputs changes. See [Rerunn
 
     Offer a synthetic workload at fixed rates and check each rate against latency thresholds.
 
+-   [Comparing Narwhal with NVIDIA Dynamo](comparing-with-dynamo.md)
+
+    ---
+
+    Reproduce the 8-GPU B200 benchmarks across workload shifts, coding traces, overload spikes, fault recovery, and unit economics.
+
 </div>

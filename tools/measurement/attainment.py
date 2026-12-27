@@ -54,19 +54,39 @@ def _tokens(metrics: Mapping[str, Any]) -> float | None:
     return None
 
 
-def within_slo(row: Mapping[str, Any], ttft_s: float, tpot_s: float) -> bool:
-    """Whether a request completed within the TTFT and TPOT targets."""
-    if client_row(dict(row))["outcome"] != "completed":
-        return False
+def percentiles(values: Iterable[float]) -> dict[str, float | None]:
+    """Nearest-rank p50, p95 and p99 of finite sample values, or None when empty."""
+    ordered = sorted(values)
+    return {
+        f"p{rank}": (ordered[max(0, math.ceil(len(ordered) * rank / 100) - 1)] if ordered else None)
+        for rank in (50, 95, 99)
+    }
+
+
+def classify_record(
+    row: Mapping[str, Any], ttft_s: float, tpot_s: float
+) -> tuple[str | None, float | None, float | None]:
+    """SLO miss reason (or None when within SLO) and TTFT and TPOT seconds of a record."""
+    outcome = str(client_row(dict(row))["outcome"])
+    if outcome != "completed":
+        return outcome, None, None
     metrics = row.get("metrics") or {}
     ttft = _seconds(metrics, "time_to_first_token")
-    if ttft is None or ttft > ttft_s:
-        return False
     tpot = _seconds(metrics, "inter_token_latency")
-    if tpot is not None:
-        return tpot <= tpot_s
-    tokens = _tokens(metrics)
-    return tokens == 1
+    ttft_ok = ttft is not None and ttft <= ttft_s
+    tpot_ok = (tpot <= tpot_s) if tpot is not None else (_tokens(metrics) == 1)
+    if ttft_ok and tpot_ok:
+        return None, ttft, tpot
+    if not ttft_ok and tpot_ok:
+        return "ttft_exceeded", ttft, tpot
+    if ttft_ok and not tpot_ok:
+        return "tpot_exceeded", ttft, tpot
+    return "both_exceeded", ttft, tpot
+
+
+def within_slo(row: Mapping[str, Any], ttft_s: float, tpot_s: float) -> bool:
+    """Whether a request completed within the TTFT and TPOT targets."""
+    return classify_record(row, ttft_s, tpot_s)[0] is None
 
 
 def measured_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
@@ -91,23 +111,39 @@ def measured_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
 
 
 def score(path: Path, offered: int, ttft_s: float, tpot_s: float, share: float) -> dict[str, Any]:
-    """Share of a trace's offered requests served within the SLO at one point."""
-    recorded = passed = completed = timed = 0
+    """Share of a trace's offered requests served within the SLO, miss counts and percentiles."""
+    recorded = passed = completed = 0
+    ttfts: list[float] = []
+    tpots: list[float] = []
+    misses: dict[str, int] = {
+        "ttft_exceeded": 0,
+        "tpot_exceeded": 0,
+        "both_exceeded": 0,
+    }
     for line, row in measured_records(path):
         try:
             recorded += 1
-            if client_row(dict(row))["outcome"] == "completed":
+            outcome = client_row(dict(row))["outcome"]
+            reason, ttft, tpot = classify_record(row, ttft_s, tpot_s)
+            if outcome == "completed":
                 completed += 1
-                timed += _seconds(row["metrics"], "time_to_first_token") is not None
-            passed += within_slo(row, ttft_s, tpot_s)
+                if ttft is not None:
+                    ttfts.append(ttft)
+                if tpot is not None:
+                    tpots.append(tpot)
+            if reason is None:
+                passed += 1
+            else:
+                misses[reason] = misses.get(reason, 0) + 1
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise ValueError(f"{path}:{line}: {exc}") from exc
     if recorded > offered:
         raise ValueError(f"{path} holds {recorded} records for a trace of {offered} requests")
-    if completed and not timed:
+    if completed and not ttfts:
         raise ValueError(
             f"{path}: no completed record has time_to_first_token; run AIPerf with --streaming"
         )
+    misses["unrecorded"] = offered - recorded
     attainment = passed / offered
     return {
         "offered": offered,
@@ -115,6 +151,9 @@ def score(path: Path, offered: int, ttft_s: float, tpot_s: float, share: float) 
         "within_slo": passed,
         "attainment": attainment,
         "met": attainment >= share,
+        "misses": misses,
+        "ttft_s": percentiles(ttfts),
+        "tpot_s": percentiles(tpots),
     }
 
 

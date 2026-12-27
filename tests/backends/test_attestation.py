@@ -120,6 +120,36 @@ def test_vllm_evidence_records_the_contract_from_the_live_captures(vllm_attempt)
     assert evidence.sources["attention_backend"].name == "startup.log"
 
 
+def test_vllm_evidence_reads_attention_backends_from_the_backend_selection_table(vllm_attempt):
+    attempt = vllm_attempt()
+    attempt.startup_log.write_text(
+        "INFO [utils.py:418] Backends selected for Qwen4ExpForConditionalGeneration (/model):\n"
+        "INFO [utils.py:418]   layer     | count | backend               | modules\n"
+        "INFO [utils.py:418]   attention |    30 | GDN_ATTN              | layers.[0-38]\n"
+        "INFO [utils.py:418]   attention |    10 | QWEN4_EXP_QSA_TRITON  | layers.[3-39]\n"
+        "INFO [utils.py:418]   moe       |    40 | TrtLlmFp8Experts      | layers.[0-39]\n"
+    )
+
+    evidence = launcher("vllm").attestation_evidence(attempt)
+
+    assert evidence.contract["attention_backend"] == "GDN_ATTN,QWEN4_EXP_QSA_TRITON"
+
+
+def test_vllm_evidence_reads_mla_prefill_and_bracketed_kv_cache_table_backends(vllm_attempt):
+    attempt = vllm_attempt()
+    attempt.startup_log.write_text(
+        "INFO [selector.py:131] Using FLASH_ATTN MLA prefill backend.\n"
+        "INFO [utils.py:415] Backends selected for DeepseekV3ForCausalLM (/model):\n"
+        "INFO [utils.py:415]   layer     | count | backend                       | modules\n"
+        "INFO [utils.py:415]   attention |    61 | FLASHINFER_MLA [kv_cache=fp8] | layers.[0-60]\n"
+        "INFO [utils.py:415]   moe       |    58 | TrtLlmNvFp4ExpertsMonolithic  | layers.[3-60]\n"
+    )
+
+    evidence = launcher("vllm").attestation_evidence(attempt)
+
+    assert evidence.contract["attention_backend"] == "FLASHINFER_MLA,FLASH_ATTN"
+
+
 @pytest.mark.parametrize("dtype", ["fp8", "fp8_e4m3"])
 def test_vllm_evidence_attests_launch_kv_cache_dtype(vllm_attempt, runtime, dtype):
     _, args, _ = served("vllm", runtime("vllm", kv_cache_dtype=dtype))
