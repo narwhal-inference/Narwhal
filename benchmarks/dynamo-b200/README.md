@@ -1,28 +1,42 @@
 # Narwhal vs. NVIDIA Dynamo on 8x NVIDIA B200
 
-Evaluation record for Milestone 50 comparing Narwhal `v0.64.0`+ and NVIDIA Dynamo `v1.8.0` across `35B`, `235B`, and `671B` models on `vLLM` and `SGLang` over one 8x NVIDIA B200 node.
+Evaluation record for Milestone 50 comparing Narwhal `v0.64.0`+ and NVIDIA Dynamo `v1.8.0` across `35B`, `235B`, and `671B` models on `vLLM` and `SGLang` over one 8x NVIDIA B200 node (`183,359 MiB` HBM3e per GPU, NVLink intra-node fabric, NVIDIA driver `580.159.03`, `1 Hz` DCGM hardware joule counters).
 
-## Shared baseline
+## Executive summary across all 9 tracks
 
-- **Hardware:** 1x 8-GPU NVIDIA B200 node (`183,359 MiB` HBM3e per GPU, NVLink intra-node fabric, NVIDIA driver `580.159.03`, `1 Hz` DCGM hardware joule counters)
-- **Models & tensor-parallel topologies:**
-  - `Qwen/Qwen4-35B-A3B-FP8` (`TP1 x 8`, `262,144`-token context, 40 hybrid `full_attention` / `linear_attention` layers, 256 experts with 8 active, 20.5B CPU-offloaded `Engram` PLE table)
-  - `Qwen/Qwen3-235B-A22B-FP8` (`TP2 x 4`, `32,768`-token context, `222.6 GiB` FP8 MoE checkpoint across both `vLLM` and `SGLang`, including live `dynamo.planner` SLA rescaling)
-  - `nvidia/DeepSeek-R1-0528-FP4-v2` (`TP4 x 2`, `32,768`-token context, `671B` total / `37B` active MLA MoE, `385.0 GiB` Blackwell `NVFP4` weights with `FP8` MLA KV cache)
-- **Pinned container digests:**
-  - `Qwen4-35B-A3B-FP8` (`vLLM`): `nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.8.0-qwen4-35B-dev.1` (`vllm 0.1.dev26393+gf247de72b`)
-  - `Qwen3-235B-A22B-FP8` and `DeepSeek-R1-0528-FP4-v2` (`vLLM`): `nvcr.io/nvidia/ai-dynamo/vllm-runtime@sha256:1f14c8c30c9d67b1d34ffd9df2b56749280c3387614360c5a83105b56788f315` (`vllm 0.35.0`)
-  - `Qwen3-235B-A22B-FP8` (`SGLang`): `nvcr.io/nvidia/ai-dynamo/sglang-runtime@sha256:4bfaf631eb99e1dfd8de6d47e54aa6906c1a6d5ebe890be69c68f534f95735a1` (`sglang 1.0.0`)
-- **KV transfer & state layout:** NIXL / UCX over intra-node NVLink `cuda_ipc` on `vLLM` (`UCX_PROTO_INFO=y`, `UCX_CUDA_IPC_CACHE=n`) and Mooncake `nvlink_intra` (`INTRA_NODE_NVLINK`) on `SGLang`
-- **Unit economics:** `$4.50 / GPU-hr` baseline (`$3.00` and `$6.50 / GPU-hr` sensitivity), `$0.10 / kWh`, `PUE = 1.25`
+| Regime & Workload (8x NVIDIA B200) | Narwhal (`v0.64.0`+) | Dynamo Aggregated (`v1.8.0`) | Dynamo Static Disaggregated | Dynamo + Live SLA Planner |
+| --- | --- | --- | --- | --- |
+| **`35B` `TP1 x 8` (`vLLM`) Interactive Shifts** (`TTFT <= 2.1 s`, `TPOT <= 12 / 15 ms`, `3x` median) | **`95.47%` / `95.80%`** (`3,129` / `3,134 tok/s/GPU`, **`$0.41 / 1M`**, `0.065 Wh/1k`, `11.5 ms` `p99` TPOT) | `55.18%` (`1.30x` fleet) / `85.06%` (`21.3 ms` `p99` TPOT; `15.6%` on `16K` burst at `12 ms`) | `54.11%` (`2.02x` fleet) fwd; `22.90–24.80%` (`3.66–5.10x` fleet) rev | Incompatible (`Qwen4` hybrid attention/Mamba cache) |
+| **`35B` `TP1 x 8` (`vLLM`) `1.4x` Spike, `SIGKILL` & Rollout** (`TTFT <= 2.1 s`, `TPOT <= 15 / 45 ms`) | **`2,558 tok/s/GPU`** (`19.99 req/s`) spike, **`0.44 s` MTTR**, `PeerRelease -> 6 MiB` (`8/8` restored), **`99.65%` `deploy roll`** | `0.0 tok/s/GPU` (`15 ms`) / `1,093` (`45 ms`, `2.34x` fleet), `11.34 s` MTTR | `253 tok/s/GPU` (`10.11x` fleet), `194.1 s` MTTR, `~165 GiB` pinned OOM on crash | — |
+| **`235B` `TP2 x 4` (`vLLM`) 45-Min Shifts** (`TTFT <= 2.5 s`, `TPOT <= 25 / 35 ms`) | **`89.41%` / `89.44%`** (`380.5 tok/s/GPU`, **`$3.35 / 1M`**, `0.548 Wh/1k`, `23.2 ms` `p99` TPOT, `<= 0.2 ms` post-drain flip) | `84.91%` (`$3.43 / 1M`, `0.640 Wh/1k`) / `99.65%` (`31.4 ms` `p99` TPOT) | `46.62%` (`2.51x` fleet, `$8.40 / 1M`) / `53.23%` (`129.8 s` `p99` TTFT) | `13.02%` / `13.03%` (`1.57x` tok / `6.83x` req fleet, `511` `5xx`, `3.2–9.6 min` weight-reload resizes) |
+| **`235B` `TP2 x 4` (`vLLM`) `256K` Coding Traces** (`144` sessions, `TTFT <= 2.5 s`, `TPOT <= 35 ms`) | **`89.05%`** (`257.5 tok/s/GPU`, **`$4.94 / 1M`**, `0.660 Wh/1k`, `30.6 ms` `p99` TPOT) | `74.30%` (`1.14x` fleet, `$5.66 / 1M`, `0.872 Wh/1k`, `61.9 ms` `p99` TPOT) | `73.49%` (`1.18x` fleet, `$5.81 / 1M`, `12.8 s` `p99` TTFT) | `75.16%` (`1.15x` fleet, `$5.69 / 1M`, `12.3 s` `p99` TTFT) |
+| **`235B` `TP2 x 4` (`SGLang`) Shifts & `1.4x` Spike** (`TTFT <= 2.5 s`, `TPOT <= 25 / 35 ms`) | **`69.98%` (`25 ms`) / `89.00%` (15m overload)** (`315.3 tok/s/GPU`, **`3.21 req/s`** spike, **`0.11 s` MTTR**, `0.2–0.3 ms` flip) | `43.36%` (`1.30x` fleet at `25 ms`) / `64.51%` (`1.38x` fleet, `1.18 req/s` spike) | `36.76%` (`3.09x` fleet at `25 ms`) / `50.46%` (`1.76x` fleet, `72.9 s` MTTR) | `49.06%` (`1.46x` fleet) / `64.34%` (`739` `5xx`; `34.45%` unassisted Mooncake pin) |
+| **`671B` `TP4 x 2` (`vLLM` `NVFP4`) Shifts, `1.4x` Spike & `SIGKILL`** (`TTFT <= 2.5 s`, `TPOT <= 35 ms`) | `95.65%` shifts (`0.786 Wh/1k`, **`9.8 ms` `16K` burst `p99` TPOT**); **`74.57%` (`316.2 tok/s/GPU`, `0.07 s` MTTR)** overload; **`0` `5xx`** on `TP4` `SIGKILL` | **`99.40%`** shifts (`0.914 Wh/1k`, `22.3 ms` burst `p99` TPOT); `32.44%` (`2.30x` fleet, **`0.00 req/s` spike**, `126.9 s` MTTR) overload | `94.00%` shifts (`7.22 s` `p99` TTFT); `22.27%` (`3.35x` fleet, `0.0%` recovery) overload; **`239.7 GiB` pinned OOM (`403` `5xx`)** on `TP4` `SIGKILL` | Not applicable (`N = 2` engines on one 8-GPU node) |
 
-## Fairness rules
+## Standardized unit-economics metrics & fleet TCO calculator
 
-1. Both stacks run identical container root filesystems, context lengths, `--max-num-seqs` / `--max-running-requests`, page sizes, KV cache dtypes, GPU memory fractions, and prefix-caching settings on each track.
-2. Every open-loop run starts from a verified `0 MiB` state across all 8 GPUs, completes an 8-request `HTTP 200` warmup before timed traffic, and confirms `0 MiB` across all 8 GPUs on teardown.
-3. Closed-loop `InferenceX` sweeps (`--request-rate inf`) disable Narwhal's `slo.ttft_s` admission shedding so high-concurrency points measure raw throughput vs. per-user interactivity on identical terms.
-4. `AgentX` and `cc-traces-weka-062126-256k` coding-trace runs pass session-affinity headers (`x-dynamo-session-id`) when targeting Dynamo so `dynamo.frontend --router-mode kv` exercises sticky KV routing.
-5. Open-loop workload-shift runs compare Narwhal against Dynamo aggregated, Dynamo static disaggregated splits, and (on `Qwen3-235B` `TP2 x 4`) live `dynamo.planner` SLA rescaling on both `vLLM` and `SGLang`.
+All open-loop runs are scored directly from recorded request timestamps and `1 Hz` NVIDIA DCGM board-energy counters (`tools/measurement/phase_trace.py sweep-slo`):
+
+- **SLO Goodput per GPU (`goodput_tok_per_s_per_gpu`):** Output tokens from completed `HTTP 200` responses meeting both `TTFT` and `TPOT` bounds, divided by `(duration_s * 8)`. Out-of-SLO responses, `HTTP 429` sheds, and `HTTP 5xx` errors contribute `0` goodput tokens.
+- **Fleet Size Multiplier (`M`):** `goodput_tok_per_s(Narwhal) / goodput_tok_per_s(baseline)` on the identical offered trace and `(TTFT, TPOT)` target (`price-independent` hardware ratio).
+- **TCO per 1M Goodput Tokens (`tco_per_1m_goodput_tokens`):**
+  $$\text{TCO}_{1\text{M}} = \frac{N_{\text{GPU}} \cdot (T / 3600) \cdot C_{\text{GPU-hr}} + (E_{\text{J}} / 3.6 \times 10^6) \cdot \text{PUE} \cdot C_{\text{kWh}}}{G_{\text{tok}} / 10^6}$$
+  Evaluated at `$4.50 / GPU-hr` (`$3.00` and `$6.50 / GPU-hr` sensitivity in [Track 6](06-sla-cliff-and-unit-economics.md)), `$0.10 / kWh`, and `PUE = 1.25`.
+- **Parameterized `N`-GPU fleet projection:** For a cluster of $N$ GPUs at hourly rate $C_{\text{GPU-hr}}$ ($\text{Annual Baseline} = N \times 8,760 \times C_{\text{GPU-hr}}$, e.g., `$394.2M / yr` for `10,000` B200s at `$4.50 / GPU-hr`), replacing a baseline with measured multiplier $M > 1$ either reduces required GPUs to $N / M$ (**Cost Cut:** saving $(1 - 1/M) \times \text{Annual Baseline}$) or yields $(M - 1) \times N$ equivalent GPUs of additional SLO-compliant token capacity on the existing cluster (**Capacity Expansion**).
+
+## Confidence & scope boundaries
+
+1. **Multi-run repeatability (`Qwen4-35B` `3x` forward traces):** Across three cold-restarted 45-minute runs (`71,565` requests each), Narwhal Adaptive varied by `<= 0.66` percentage points (`[95.45%–96.11%]` at `12 ms` TPOT; `[95.64%–96.18%]` at `45 ms`) and `Dynamo 8x` Aggregated varied by `<= 0.40` points (`[54.85%–55.25%]` at `12 ms`).
+2. **Where aggregated or sticky-router baselines lead:**
+   - **Loose-TPOT (`35–45 ms`), sub-saturation (`<= 1.0x`) traffic:** When per-user token streaming speed is unconstrained and traffic never exceeds steady capacity, Dynamo Aggregated pools all GPUs for both phases and delivers `4–8%` higher raw goodput (`M = 0.92x–0.96x`) at `+5–16%` higher `Wh / 1k` and `1.36x–2.28x` higher `p99` TPOT.
+   - **Single-regime `256K` `35B` sticky prefix sessions (`Track 7`):** When `~125 GiB`/GPU of HBM remains free for KV cache on a `36 GiB` model and clients pass explicit `x-dynamo-session-id` affinity headers, static Dynamo's sticky KV router achieves `99.4–100%` attainment vs. `83.5–96.7%` on non-sticky Narwhal (`2.2x` tighter `p99` TPOT on Narwhal). Once model weights consume HBM (`235B` `TP2 x 4`), KV pressure causes aggregated prefix thrashing and Narwhal leads (`89.05%` vs. `73.49–75.16%`).
+   - **Two-engine single-node `TP4 x 2` (`Track 9`):** Because `controller.min_prefill = 1` and `controller.min_decode = 1`, a 2-engine node holds `1P/1D` (`0` role flips) and lacks a surviving peer producer (`N >= 3` required) for `PeerRelease` HBM unmapping if the sole prefill engine crashes; multi-node `TP4` fleets (`N >= 3` engines across hosts) are required to unlock dynamic `TP4` pool resizing and automatic `PeerRelease` unmapping.
+
+## Shared baseline & fairness rules
+
+1. Both stacks run identical pinned `nvcr.io/nvidia/ai-dynamo/{vllm,sglang}-runtime:1.8.0` container digests, context lengths, `--max-num-seqs` / `--max-running-requests`, page sizes, KV dtypes, memory fractions, and prefix-caching flags on every track.
+2. Every open-loop run starts from a verified `0 MiB` state across all 8 GPUs, runs an 8-request `HTTP 200` warmup, samples `1 Hz` DCGM hardware joules, and confirms `0 MiB` across all 8 GPUs on teardown.
+3. Closed-loop `InferenceX` sweeps (`--request-rate inf`) disable Narwhal's `slo.ttft_s` admission shedding; `AgentX` and `cc-traces-weka-062126-256k` runs enable Dynamo `x-dynamo-session-id` headers.
 
 ## Evaluation reports
 

@@ -108,6 +108,7 @@ plugins:
           - measure/profiling.md: Measure engine prefill and decode latency curves.
           - measure/preflight.md: Calibrate first-token timeouts and verify KV handoff ring before serving.
           - measure/capacity-trial.md: Run SLO attainment capacity trials with narwhal deploy run --trial and load_trial.
+          - measure/comparing-with-dynamo.md: Reproduce 8-GPU B200 benchmarks against NVIDIA Dynamo across vLLM, SGLang, coding traces, and unit economics.
         Observe:
           - observe/index.md: Live terminal views, Prometheus metrics, and Grafana dashboards.
           - observe/monitoring.md: Deploy and connect Prometheus, Grafana, and alert rules.
@@ -286,6 +287,7 @@ nav:
     - Profiling engines: measure/profiling.md
     - Running preflight and calibration: measure/preflight.md
     - Running a capacity trial: measure/capacity-trial.md
+    - Comparing Narwhal with NVIDIA Dynamo: measure/comparing-with-dynamo.md
   - Observe:
     - observe/index.md
     - Setting up monitoring: observe/monitoring.md
