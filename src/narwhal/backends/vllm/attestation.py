@@ -321,8 +321,10 @@ def attention_backends(log: str) -> str:
     """Attention backends resolved in a startup log."""
     names = set()
     for pattern in (
-        r"\bUsing (?:AttentionBackendEnum\.)?([A-Za-z][A-Za-z0-9_]*) (?:attention )?backend\b",
+        r"\bUsing (?:AttentionBackendEnum\.)?([A-Za-z][A-Za-z0-9_]*) "
+        r"(?:attention |MLA (?:prefill |decode )?)?backend\b",
         r"\bOverriding with ([A-Za-z][A-Za-z0-9_]*) out of potential backends\b",
+        r"\battention\s+\|\s+\d+\s+\|\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+\[[^\]]*\])?\s+\|",
     ):
         names.update(re.findall(pattern, log))
     if not names:

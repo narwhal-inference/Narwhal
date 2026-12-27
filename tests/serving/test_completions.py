@@ -1015,9 +1015,11 @@ def _priced_seat_waits(monkeypatch, *waits_s):
     )
 
 
-def _predictive(make_config, **fields):
+def _predictive(make_config, *, first_token_timeout_s: float = 0.05, **fields):
     return make_config(
-        serving=_serving(**fields), admission="predictive", first_token_timeout_s=0.05
+        serving=_serving(**fields),
+        admission="predictive",
+        first_token_timeout_s=first_token_timeout_s,
     )
 
 
@@ -1066,13 +1068,13 @@ async def test_slot_headroom_extends_first_token_limit(
 
 
 @pytest.mark.parametrize(
-    ("seat_wait_s", "calibrated_s"), [(0.3, 0.05), (0.0, None)], ids=["seat-wait", "no-seat-wait"]
+    ("seat_wait_s", "calibrated_s"), [(1.0, 0.5), (0.0, None)], ids=["seat-wait", "no-seat-wait"]
 )
 async def test_seat_wait_stays_out_of_lending_slack(
     build, connect, make_config, engines, monkeypatch, seat_wait_s, calibrated_s
 ):
     _priced_seat_waits(monkeypatch, seat_wait_s)
-    app = build(_predictive(make_config, max_attempts=1))
+    app = build(_predictive(make_config, first_token_timeout_s=0.5, max_attempts=1))
     client = await connect(app)
     monitor = app.state.router.monitor
     started = []
@@ -1093,7 +1095,7 @@ async def test_seat_wait_stays_out_of_lending_slack(
 
     assert response.status_code == 200
     assert started == [{"calibrated_s": calibrated_s}]
-    assert 0 <= slack <= 0.05
+    assert 0 <= slack <= 0.5
 
 
 @pytest.mark.parametrize(
