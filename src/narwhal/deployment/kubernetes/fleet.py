@@ -16,7 +16,7 @@ from ..spec.fleet_resource import identity as fleet_resource
 FLEET_REQUEST = fleet_resource.FLEET_REQUEST
 VERBS = ("status", "drain", "readmit", "join", "reset")
 ACTIONS = ("drain", "readmit", "join", "reset")
-JOIN_RELEASE = "0.65.0"
+JOIN_RELEASE = "0.66.0"
 NONCE = re.compile(r"[0-9a-f]{32}")
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ENTRY_IID = re.compile(r"[A-Za-z0-9._-]+")
