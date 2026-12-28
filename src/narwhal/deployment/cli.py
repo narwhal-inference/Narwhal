@@ -15,7 +15,7 @@ from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
 from ..dev import target as local_target
 from ..dev.deploy_commands import local_command
-from . import remote
+from . import remote, target_infer
 from .capacity import fabric
 from .kubernetes import cli as kubernetes_cli
 from .kubernetes.commands import CLUSTER_COMMANDS
@@ -214,8 +214,8 @@ def add_commands(commands: Any) -> None:
                 action.add_argument(
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
-                    default="ssh",
-                    help="target of the fleet (default: %(default)s)",
+                    default=None,
+                    help="target of the fleet (default: inferred from workspace files, or ssh)",
                 )
             else:
                 action.add_argument(
@@ -229,10 +229,10 @@ def add_commands(commands: Any) -> None:
                 action.add_argument(
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
-                    default="ssh",
+                    default=None,
                     help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
                     "cluster, local for this workstation with a dev template "
-                    "(default: %(default)s)",
+                    "(default: inferred from workspace files, or ssh)",
                 )
             if name == "roll":
                 action.add_argument(
@@ -690,6 +690,8 @@ def _init_options(action: argparse.ArgumentParser) -> None:
 
 
 def _check_options(args: argparse.Namespace) -> None:
+    if args.target is None:
+        args.target = target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
     if args.target == "local":
         for option in (
             "timeout",
@@ -757,9 +759,12 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             return 2
     if getattr(args, "target", None) == "local" and args.action in (*STAGE_COMMANDS, "init"):
         return local_command(args)
-    if args.action == "roll" and getattr(args, "target", "ssh") != "ssh":
-        invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
-        return 2
+    if args.action == "roll":
+        if args.target is None:
+            args.target = target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
+        if args.target != "ssh":
+            invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
+            return 2
     found = action_env.environment(args, environ)
     if found is None:
         return 2

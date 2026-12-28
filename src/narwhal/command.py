@@ -19,7 +19,8 @@ def main(argv: list[str] | None = None) -> int:
         arguments,
         _main,
         operation="dev",
-        capture_child_stdout=selected[:1] not in (["config"], ["diagnostics"], ["what-if"]),
+        capture_child_stdout=selected[:1]
+        not in (["config"], ["diagnostics"], ["what-if"], ["completion"]),
     )
 
 
@@ -52,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     results.add_format(parser)
     results.add_color(parser)
     commands = parser.add_subparsers(dest="command", required=True)
+    from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
     from .dev import cli as dev_cli
@@ -62,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     config_cli.configure_parser(
         commands.add_parser("config", help=config_cli.DESCRIPTION.removesuffix("."))
     )
+    completion.add_commands(commands)
     bundle.add_commands(commands)
     deploy_cli.add_commands(commands)
     fleet_cli.add_commands(commands)
@@ -72,6 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _main(argv: list[str]) -> int:
     """Parse the arguments and run the selected subcommand."""
+    from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
     from .dev import cli as dev_cli
@@ -85,6 +89,8 @@ def _main(argv: list[str]) -> int:
         dev_cli.check_arguments(parser, args)
     if args.command == "config":
         return config_cli.run(args)
+    if args.command == "completion":
+        return completion.run(args, parser)
     if args.command == "diagnostics":
         return bundle.run(args)
     if args.command == "deploy":

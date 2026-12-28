@@ -70,7 +70,8 @@ FLEET_TARGETS = (
     "With `--target ssh`, `{name}` needs `--fleet` or `--router`, `--run` needs `--fleet`, and "
     "`--namespace` is rejected. With `--target kubernetes`, `{name}` needs `--fleet`, "
     "`--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the "
-    "`metadata.namespace` of `--fleet` when both are given."
+    "`metadata.namespace` of `--fleet` when both are given. With `--target local`, `{name}` "
+    "reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`."
 )
 ENGINE_CHECK = (
     "`narwhal-engine check` invokes `_check` inside the engine image. Both positional arguments "
@@ -225,7 +226,7 @@ PAGES: tuple[Page, ...] = (
         Command(
             "narwhal",
             ROOT_PARSER,
-            only=("config", "diagnostics"),
+            only=("config", "completion", "diagnostics"),
             rules=(
                 ("", "`--format` and `--color` are accepted before or after the subcommand."),
                 (
@@ -253,9 +254,9 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to six command families. The root options and the options "
-                "of `narwhal config` and `narwhal diagnostics` are below. The other four "
-                "families have their own pages.",
+                "`narwhal` dispatches to seven command families. The root options and the options "
+                "of `narwhal config`, `narwhal completion` and `narwhal diagnostics` are below. "
+                "The other four families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
                     (
@@ -263,6 +264,11 @@ PAGES: tuple[Page, ...] = (
                         "Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML "
                         "manifests offline.",
                         _links("narwhal config", "validate", "inspect", "diff"),
+                    ),
+                    (
+                        "`narwhal completion`",
+                        "Print shell completion scripts for bash, zsh, or fish.",
+                        "[`narwhal completion`](#narwhal-completion)",
                     ),
                     (
                         "`narwhal diagnostics`",
@@ -462,8 +468,9 @@ PAGES: tuple[Page, ...] = (
                 "prints whether `run` would run or skip each stage. `run` runs the stages. "
                 "`status` prints the state of each stage and whether each started process still "
                 "runs. `down` stops what the run started. `--target` selects the target of each "
-                "of these subcommands: `ssh`, `kubernetes` or `local`, and the default is `ssh`. "
-                "`init` accepts `ssh` and `local`.",
+                "of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal "
+                "infers the target from explicit inputs or a single workspace manifest, and "
+                "defaults to `ssh`. `init` accepts `ssh` and `local`.",
                 "The remaining subcommands apply to SSH hosts only:",
                 _table(
                     ("Subcommand", "Purpose"),
@@ -590,8 +597,10 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "watch",
-                    "`watch` rejects `--target kubernetes`. It needs `--fleet` or `--router`, and "
-                    "`--run` needs `--fleet`. `--interval` is positive.",
+                    "`watch` rejects `--target kubernetes`. With `--target ssh`, it needs "
+                    "`--fleet` or `--router`, and `--run` needs `--fleet`. With `--target local`, "
+                    "it reads `--run` (default `runs/dev`) and rejects `--namespace` and "
+                    "`--router`. `--interval` is positive.",
                 ),
             ),
         ),

@@ -5,11 +5,12 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 # `narwhal`
 
-`narwhal` dispatches to six command families. The root options and the options of `narwhal config` and `narwhal diagnostics` are below. The other four families have their own pages.
+`narwhal` dispatches to seven command families. The root options and the options of `narwhal config`, `narwhal completion` and `narwhal diagnostics` are below. The other four families have their own pages.
 
 | Command | Purpose | Options |
 | --- | --- | --- |
 | `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
+| `narwhal completion` | Print shell completion scripts for bash, zsh, or fish. | [`narwhal completion`](#narwhal-completion) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
 | `narwhal fleet` | Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
@@ -22,7 +23,7 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 
 ```text
 narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
-        {config,diagnostics,deploy,fleet,dev,what-if} ...
+        {config,completion,diagnostics,deploy,fleet,dev,what-if} ...
 ```
 
 | Option | Type | Default | Description |
@@ -35,7 +36,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## Shared options
 
-`config validate`, `config inspect`, `config diff` and `diagnostics collect` accept these options:
+`config validate`, `config inspect`, `config diff`, `completion` and `diagnostics collect` accept these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -82,6 +83,18 @@ narwhal config diff [-h] --left LEFT --right RIGHT [--format {text,json}]
 | `--right` | path | | Path of the second config file. Required. |
 
 Both files must have the same kind: router fleet JSON or `NarwhalFleet` YAML. Mismatched kinds exit with status 2. Secret values and references print as `[REDACTED]`.
+
+## `narwhal completion`
+
+Print shell completion scripts for bash, zsh, or fish.
+
+```text
+narwhal completion [-h] [--format {text,json}] {bash,zsh,fish}
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `shell` | `bash`, `zsh` or `fish` | | Target shell name. |
 
 ## `narwhal diagnostics collect`
 
