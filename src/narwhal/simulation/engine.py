@@ -669,6 +669,31 @@ def _req_all_metrics(
     return (own, b_s, c_s, q_s)
 
 
+class _SimMonitor(InstanceMonitor):
+    """InstanceMonitor answering uncontested `running_prefill_seconds` in O(1)."""
+
+    _sim_scheduler: _SimScheduler | None = None
+
+    def running_prefill_seconds(self, iid: str, waiting: set[str] | None = None) -> float:
+        """Corrected prefill time remaining on an engine, excluding seat-waiting requests."""
+        inst = self.instances[iid]
+        if not inst.prefill:
+            return 0.0
+        sched = self._sim_scheduler
+        if sched is not None and waiting is None:
+            any_seat_wait = any(
+                0 < self.sequence_limit(k) < len(i.decode) for k, i in self.instances.items()
+            )
+            if not any_seat_wait:
+                prof = sched._profile_map.get(iid) or (
+                    self.profiles.get(iid) if self.profiles is not None else None
+                )
+                if prof is not None:
+                    res_total, res_const = sched._resident_totals(prof, inst, warm=True)
+                    return (res_total + res_const) * self.prefill_correction(iid)
+        return super().running_prefill_seconds(iid, waiting)
+
+
 class _SimScheduler(GlobalScheduler):
     """GlobalScheduler maintaining amortized O(1) incremental FIFO prefill queue totals."""
 
@@ -985,7 +1010,7 @@ class VirtualEnginePool:
             block_size=config.block_size,
             kv_capacity_tokens=capacities,
         )
-        self.monitor = InstanceMonitor(clock=self.clock, profiles=self.profiles)
+        self.monitor: InstanceMonitor = _SimMonitor(clock=self.clock, profiles=self.profiles)
         self._runtimes: dict[str, _EngineRuntime] = {}
         for index, iid in enumerate(engine_iids):
             initial_role = self._initial_role(index)
@@ -1027,6 +1052,8 @@ class VirtualEnginePool:
         )
         if isinstance(self.scheduler, _SimScheduler):
             self.scheduler._profile_map = dict(engine_profiles)
+            if isinstance(self.monitor, _SimMonitor):
+                self.monitor._sim_scheduler = self.scheduler
         self.scheduler.recheck_cache_evidence = self._recheck_cache_evidence
 
         self._producer_generations: dict[str, int] = dict.fromkeys(engine_iids, 0)
@@ -1508,19 +1535,22 @@ class VirtualEnginePool:
         max_out = max(self._max_seen_output, request.wanted_len)
         if self._active_input_sum + total_reqs * max_out > tokens:
             return None
-        decode_req = replace(request, phase=Phase.DECODE)
         probation = self.scheduler.health.probation_set() if self.scheduler.health else None
+        tpot_slo = self.slo.tpot_s
+        req_len = request.length
         for inst in engines:
             rt = self._runtimes[inst.iid]
             unsynced = rt.scheduled_steps * len(rt.active_streams)
-            price = self.scheduler.decode_price(
-                decode_req,
-                inst.iid,
-                len(inst.decode),
-                inst.decode_tokens() + unsynced,
-                probation=probation,
+            corr = self.monitor.decode_correction(inst.iid)
+            headroom = rt.profile.max_tokens(tpot_slo / corr, len(inst.decode) + 1)
+            pen_tok = (
+                self.scheduler.health.penalty_s / tpot_slo
+                if self.scheduler.health is not None
+                and probation is not None
+                and inst.iid in probation
+                else 0.0
             )
-            if self.scheduler.meets_slo(decode_req, (0.0, price)):
+            if float(inst.decode_tokens() + unsynced + req_len) + pen_tok <= headroom:
                 return DecodeCheck(None, 0.0)
         return None
 
@@ -1528,7 +1558,7 @@ class VirtualEnginePool:
         prefill = request.prefill_instance
         stale = (
             frozenset()
-            if prefill is None
+            if prefill is None or self.scheduler.stale_handoff is None
             else self.scheduler.stale_decode_engines(replace(request, phase=Phase.DECODE))
         )
         fast = self._fast_decode_admits(request, stale)
@@ -1756,8 +1786,13 @@ class VirtualEnginePool:
         own_prefill_s: float | None,
     ) -> DecodeCheck:
         req = ctx.request
-        leg = replace(req, phase=Phase.DECODE, prefill_instance=prefill_inst.iid)
-        stale = self.scheduler.stale_decode_engines(leg)
+        stale = (
+            frozenset()
+            if self.scheduler.stale_handoff is None
+            else self.scheduler.stale_decode_engines(
+                replace(req, phase=Phase.DECODE, prefill_instance=prefill_inst.iid)
+            )
+        )
         fast = self._fast_decode_admits(req, stale)
         if fast is not None:
             ctx.decode_seat_at_s = None
@@ -2128,7 +2163,8 @@ class VirtualEnginePool:
         rt.active_prefills += 1
         self._apply_prefill_slowdown(rt, now, end_s, added_stall_s)
         served_s = max(0.0, end_s - now)
-        self.loop.at(end_s, self._on_prefill_complete, ctx, prefill_iid, served_s)
+        ingress_s = 0.5 * self.slo.router_overhead_s
+        self.loop.at(end_s + ingress_s, self._on_prefill_complete, ctx, prefill_iid, served_s)
 
     @staticmethod
     def _physical_prefill_terms(
@@ -2464,7 +2500,10 @@ class VirtualEnginePool:
         now = self.clock.now
         for rt in self._runtimes.values():
             if rt.active_streams:
-                if now > rt.cohort_synced_at:
+                dt = now - rt.cohort_synced_at
+                if dt > 0.0 and (
+                    materialize or rt.step_progress_s + rt.cohort_rate * dt >= rt.cohort_i0
+                ):
                     self._sync_cohort(rt, now)
                 if materialize:
                     self._materialize_cohort(rt)
@@ -2717,7 +2756,7 @@ class VirtualEnginePool:
         arrived = ctx.arrival.at_s
         first_at = ctx.first_token_at_s if ctx.first_token_at_s is not None else now
         prefilled_at = ctx.prefilled_at_s if ctx.prefilled_at_s is not None else first_at
-        ttft_s = max(0.0, first_at - arrived) + self.slo.router_overhead_s
+        ttft_s = max(0.0, first_at - arrived) + 0.5 * self.slo.router_overhead_s
         prefill_ttft_s = max(0.0, prefilled_at - arrived)
         tpot_s = (now - first_at) / (delivered - 1) if delivered > 1 else None
         router_tpot_s = (now - prefilled_at) / (delivered - 1) if delivered > 1 else None
