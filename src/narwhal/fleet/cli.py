@@ -25,6 +25,7 @@ from rich.text import Text
 
 from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
+from ..deployment import target_infer
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
 from ..terminal.console import chip, interactive_console
@@ -130,10 +131,10 @@ def add_commands(commands: Any) -> None:
             verb._one_of = (("engine", "ENGINE"), ("entry", "--entry"))
         verb.add_argument(
             "--target",
-            choices=("ssh", "kubernetes"),
-            default="ssh",
-            help="target that runs the fleet. With ssh, the command calls the routers over SSH. "
-            "With kubernetes, the fleet controller runs the request (default: %(default)s)",
+            choices=("ssh", "kubernetes", "local"),
+            default=None,
+            help="target that runs the fleet: ssh, kubernetes, or local "
+            "(default: inferred from workspace files, or ssh)",
         )
         verb.add_argument(
             "--fleet",
@@ -218,11 +219,25 @@ def add_commands(commands: Any) -> None:
 
 
 def _defaults(args: argparse.Namespace) -> None:
-    """Fill in the default fleet file and the run directory that `narwhal deploy` keeps for it."""
+    """Resolve the target and fill in default fleet file and run directory paths."""
     from ..deployment.pipeline import command_rows
     from ..deployment.spec import deploy_init
 
     named = args.router or getattr(args, "namespace", None) or args.run is not None
+    if args.target is None:
+        args.target = target_infer.resolve_target(
+            None,
+            fleet=args.fleet,
+            run=args.run,
+            router=args.router,
+        )
+    if args.target == "local":
+        if args.run is None:
+            if args.fleet is not None and args.fleet.name == target_infer.LOCAL_FLEET_FILE:
+                args.run = args.fleet.parent
+            else:
+                args.run = target_infer.LOCAL_RUN_DIR
+        return
     if args.fleet is None and not named and Path(deploy_init.FLEET_FILE).is_file():
         args.fleet = Path(deploy_init.FLEET_FILE)
     if args.run is None and args.fleet is not None and args.fleet.is_file():
@@ -234,6 +249,16 @@ def _defaults(args: argparse.Namespace) -> None:
 def _check(args: argparse.Namespace) -> None:
     """Reject options that do not fit the target or the action."""
     _defaults(args)
+    if args.target == "local":
+        if getattr(args, "namespace", None) is not None:
+            raise ValueError(
+                "--namespace names a Kubernetes fleet; use it with --target kubernetes"
+            )
+        if args.router:
+            raise ValueError(
+                "--router names a router on SSH hosts; --target local reads the run directory"
+            )
+        return
     if args.action == "watch" and args.target == "kubernetes":
         raise ValueError(
             "watch reads each router's /narwhal/state and /metrics, which the workstation does "
@@ -589,11 +614,81 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
 
+def _local_state(directory: Path) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
+    """Load the router URL, token, and fleet engines for a running local fleet."""
+    from ..dev import launch as dev_launch
+    from ..dev import lifecycle
+
+    root = directory.resolve()
+    if not (root / "instance.json").is_file() or not (root / "lifecycle.json").is_file():
+        raise ValueError(
+            f"no local fleet here; start one with narwhal deploy run --target local --run {root}"
+        )
+    state = lifecycle.read_state(root)
+    if state.get("phase") not in ("launched", "ready"):
+        raise ValueError(
+            f"the local fleet in {root} is {state.get('phase')}; start it with "
+            f"narwhal deploy run --target local --run {root}"
+        )
+    config = lifecycle.instance(root)
+    token = dev_launch.router_token(root)
+    state_run = Path(state["run"])
+    fleet_path = state_run / "fleet.json"
+    engines = list(_json(fleet_path)["engines"]) if fleet_path.is_file() else None
+    return config, token, engines
+
+
+def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
+    """Run the action against the router of a local run directory."""
+    config, token, engines = _local_state(args.run)
+    entry = (
+        read_entry(args.entry, os.environ)
+        if getattr(args, "entry", None) is not None
+        else actions.join_entry(
+            engines=[args.engine] if getattr(args, "engine", None) is not None else (),
+            fleet_engines=engines,
+            env=os.environ,
+        )
+        if args.action == "join"
+        else None
+    )
+    return asyncio.run(
+        _perform(
+            args,
+            [config["router_url"]],
+            engines,
+            token,
+            timeout,
+            os.environ,
+            entry=entry,
+        )
+    )
+
+
 def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
     """Show the live view of the router in control and return the last frame."""
     from ..deployment.spec import fleet_spec
     from ..dev import watch
 
+    if args.target == "local":
+        config, token, _ = _local_state(args.run)
+        url = config["router_url"]
+        context = watch.Context(
+            instance=args.run.resolve(),
+            router=url,
+            model=None,
+            slots=None,
+            interval=args.interval,
+        )
+        shown = watch.follow(
+            url,
+            context,
+            once=once,
+            fetch=lambda target_url: watch.http_fetch(target_url, token),
+            title="narwhal fleet watch",
+            source=lambda: url,
+        )
+        return {"router": url, **shown}
     loaded = _loaded(args)
     token = _token(args, loaded)
     urls = _urls(args, loaded)
@@ -958,6 +1053,8 @@ def run(args: argparse.Namespace) -> int:
             results.add_artifact("action_log", record.path(args.run.resolve()))
         if args.target == "kubernetes":
             document = _kubernetes(args, timeout)
+        elif args.target == "local":
+            document = _local(args, timeout)
         else:
             document = _ssh(args, timeout)
     except (RunLocked, Unreachable) as error:

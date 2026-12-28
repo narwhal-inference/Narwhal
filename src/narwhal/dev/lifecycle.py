@@ -79,7 +79,7 @@ def _read_identity(path: Path) -> dict:
     return identity
 
 
-def _read_state(root: Path) -> dict:
+def read_state(root: Path) -> dict:
     """Lifecycle state of the instance, with its fields checked."""
     path = root / "lifecycle.json"
     try:
@@ -107,6 +107,9 @@ def _read_state(root: Path) -> dict:
     ):
         raise LifecycleDocumentError(f"{path}: failure requires a message string")
     return state
+
+
+_read_state = read_state
 
 
 def write(path: Path, value: dict) -> None:

@@ -172,12 +172,13 @@ def first_run(args: argparse.Namespace) -> int | None:
     if not given:
         return None
     names = ", ".join("--" + option.replace("_", "-") for option in given)
-    if args.target != "ssh":
+    if args.target not in (None, "ssh"):
         invalid(
             args.action,
             [f"{names}: these write the fleet file of SSH hosts; use them with --target ssh"],
         )
         return 2
+    args.target = "ssh"
     out = args.fleet or Path(deploy_init.FLEET_FILE)
     if out.exists():
         invalid(
