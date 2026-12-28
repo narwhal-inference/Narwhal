@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import socket
 import subprocess
@@ -239,7 +240,7 @@ def run_kubernetes_tunnels(
     popen: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
 ) -> int:
     """Run kubectl port-forward processes for all entries until interrupted."""
-    binary = kubectl or shutil.which("kubectl")
+    binary = kubectl or os.environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl")
     if not binary:
         raise RuntimeError("kubectl is not installed")
     render_forwards(entries)

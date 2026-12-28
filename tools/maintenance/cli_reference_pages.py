@@ -658,8 +658,9 @@ PAGES: tuple[Page, ...] = (
                 (
                     "explain",
                     FLEET_TARGETS.format(name="explain")
-                    + " On Kubernetes, `explain` reads router state over a short-lived "
-                    "`kubectl port-forward`. `--timeout` is positive.",
+                    + " On Kubernetes, `explain` reads router state from the active router pod "
+                    "over `kubectl exec` and falls back to `kubectl port-forward`. `--timeout` "
+                    "is positive.",
                 ),
                 (
                     "logs",

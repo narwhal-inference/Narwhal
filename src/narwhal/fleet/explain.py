@@ -21,12 +21,29 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from ..deployment.kubernetes.objects import HAPROXY_PORT, ROUTER_PODS
+from ..deployment import credential_files
+from ..deployment.kubernetes.objects import HAPROXY_PORT, ROUTER, ROUTER_PODS, ROUTER_PORT
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers
 from ..terminal.console import chip, interactive_console
 from .routers import STATE_PATH, NoController, RouterClient, refusal
 
 K8S_READY_WAIT_S = 10.0
+_K8S_EXEC_STATE_SCRIPT = (
+    "import json, os, pathlib, sys, urllib.error, urllib.request\n"
+    "host = os.environ.get('NARWHAL_POD_IP') or '127.0.0.1'\n"
+    "p = pathlib.Path(sys.argv[1])\n"
+    "tok = p.read_text(encoding='utf-8').strip() if p.is_file() "
+    "else os.environ.get('NARWHAL_ROUTER_TOKEN', '').strip()\n"
+    "req = urllib.request.Request("
+    "f'http://{host}:{sys.argv[2]}/narwhal/state', "
+    "headers={'Authorization': f'Bearer {tok}'} if tok else {})\n"
+    "try:\n"
+    "    with urllib.request.urlopen(req, timeout=float(sys.argv[3])) as r:\n"
+    "        print(json.dumps({'status': r.status, 'body': json.loads(r.read().decode())}))\n"
+    "except urllib.error.HTTPError as e:\n"
+    "    print(json.dumps({'status': e.code, "
+    "'body': e.read().decode('utf-8', errors='replace')}))\n"
+)
 
 
 def _split_text(prefill: Any, decode: Any) -> str | None:
@@ -103,10 +120,11 @@ def kubernetes_port_forward(
     kubectl: str = "kubectl",
     popen: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
 ) -> Iterator[str]:
-    """Hold a temporary kubectl port-forward to one pod and yield its loopback URL."""
+    """Hold a temporary kubectl port-forward to one pod or service and yield its loopback URL."""
     local_port = _free_port()
+    target = pod if "/" in pod else f"pod/{pod}"
     proc = popen(
-        [kubectl, "-n", namespace, "port-forward", f"pod/{pod}", f"{local_port}:{remote_port}"],
+        [kubectl, "-n", namespace, "port-forward", target, f"{local_port}:{remote_port}"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -148,6 +166,52 @@ async def fetch_state(
         return client.url, payload
 
 
+def _exec_k8s_state(
+    namespace: str,
+    pod: str,
+    timeout_s: float,
+    *,
+    kubectl: str = "kubectl",
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> dict[str, Any]:
+    """Fetch /narwhal/state from inside one Kubernetes router pod using its pod IP."""
+    token_path = f"{credential_files.MOUNT}/{ROUTER_TOKEN_ENV}"
+    proc = run_cmd(
+        [
+            kubectl,
+            "-n",
+            namespace,
+            "exec",
+            f"pod/{pod}",
+            "-c",
+            ROUTER,
+            "--",
+            "python3",
+            "-I",
+            "-c",
+            _K8S_EXEC_STATE_SCRIPT,
+            token_path,
+            str(ROUTER_PORT),
+            str(min(timeout_s, 15.0)),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=min(timeout_s, 20.0),
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        raise RuntimeError(detail.splitlines()[-1] if detail else f"exit {proc.returncode}")
+    payload = json.loads(proc.stdout)
+    status = int(payload.get("status", 0))
+    body = payload.get("body")
+    if status == 503:
+        raise NoController(f"standby ({body})")
+    if status != 200 or not isinstance(body, dict):
+        raise RuntimeError(f"HTTP {status}: {body}")
+    return body
+
+
 def fetch_kubernetes_state(
     namespace: str,
     timeout_s: float,
@@ -157,13 +221,28 @@ def fetch_kubernetes_state(
     forward: Callable[[str, str, int], Any] | None = None,
     token_reader: Callable[[str], str] | None = None,
     fetcher: Callable[[Sequence[str], str, float], tuple[str, dict[str, Any]]] | None = None,
+    exec_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Fetch /narwhal/state from the active Kubernetes router pod via port-forward."""
+    """Fetch /narwhal/state from the active Kubernetes router pod via exec or port-forward."""
     from ..deployment.kubernetes.target import deployment as kubernetes_target
 
     binary = kubectl or environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl")
     if not binary:
         raise kubernetes_target.ClusterError(0, "KubectlMissing", "kubectl is not installed")
+    errors: list[str] = []
+    if forward is None and fetcher is None:
+        runner = exec_cmd or subprocess.run
+        for pod in ROUTER_PODS:
+            try:
+                state = _exec_k8s_state(namespace, pod, timeout_s, kubectl=binary, run_cmd=runner)
+                return f"pod/{pod}", state
+            except (NoController, OSError, TimeoutError, ValueError, RuntimeError) as exc:
+                errors.append(f"{pod}: {exc}")
+        if exec_cmd is not None:
+            detail = "; ".join(errors) or "no router pod responded"
+            raise kubernetes_target.ClusterError(
+                0, "Unavailable", f"cannot reach router state in namespace {namespace}: {detail}"
+            )
     token = (
         token_reader(namespace)
         if token_reader is not None
@@ -173,7 +252,6 @@ def fetch_kubernetes_state(
         lambda ns, pod, port: kubernetes_port_forward(ns, pod, port, kubectl=binary)
     )
     call_fetch = fetcher or (lambda urls, tok, tmo: asyncio.run(fetch_state(urls, tok, tmo)))
-    errors: list[str] = []
     for pod in ROUTER_PODS:
         try:
             with open_forward(namespace, pod, HAPROXY_PORT) as url:

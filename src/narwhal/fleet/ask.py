@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from ..deployment.kubernetes.objects import HAPROXY_PORT, ROUTER_PODS
+from ..deployment.kubernetes.objects import HAPROXY, HAPROXY_PORT, ROUTER_PODS
 from ..dev import ask as dev_ask
 from .explain import kubernetes_port_forward
 from .routers import NoController, RouterClient
@@ -158,12 +159,21 @@ def ask_kubernetes(
     runner: Callable[..., dict[str, Any]] | None = None,
     on_text: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Send prompt(s) to a Kubernetes fleet over a temporary router pod port-forward."""
-    open_forward = forward or kubernetes_port_forward
+    """Send prompt(s) to a Kubernetes fleet over a temporary service or router port-forward."""
+    binary = os.environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl") or "kubectl"
+    if forward is not None:
+        open_forward = forward
+        targets: Sequence[str] = ROUTER_PODS
+    else:
+
+        def open_forward(ns: str, target: str, port: int) -> Any:
+            return kubernetes_port_forward(ns, target, port, kubectl=binary)
+
+        targets = (f"svc/{HAPROXY}", *ROUTER_PODS)
     last_error: Exception | None = None
-    for pod in ROUTER_PODS:
+    for target in targets:
         try:
-            with open_forward(namespace, pod, HAPROXY_PORT) as url:
+            with open_forward(namespace, target, HAPROXY_PORT) as url:
                 if runner is not None:
                     return runner(url)
                 return asyncio.run(
@@ -179,7 +189,7 @@ def ask_kubernetes(
                         require_ready=True,
                     )
                 )
-        except (NoController, OSError, TimeoutError) as exc:
+        except (NoController, OSError, TimeoutError, httpx.HTTPError) as exc:
             last_error = exc
     raise RuntimeError(f"cannot reach router in namespace {namespace}: {last_error}")
 

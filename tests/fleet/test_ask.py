@@ -402,3 +402,22 @@ def test_fleet_ask_ssh_uses_forwarded_router_urls_even_with_load_balancer(
     assert command.main(["fleet", "ask", "hi", "--fleet", str(fleet_yaml), "--format", "json"]) == 0
     assert seen["urls"] == ["http://192.0.2.11:8000", "http://192.0.2.12:8000"]
     assert all(url in seen["sockets"] for url in seen["urls"])
+
+
+def test_ask_kubernetes_defaults_to_svc_haproxy_and_uses_narwhal_kubectl(monkeypatch):
+    seen_calls: list[tuple[str, str, int, str]] = []
+
+    @contextmanager
+    def fake_pf(namespace: str, target: str, port: int, *, kubectl: str = "kubectl"):
+        seen_calls.append((namespace, target, port, kubectl))
+        yield "http://127.0.0.1:18999"
+
+    monkeypatch.setenv("NARWHAL_KUBECTL", "/custom/kubectl")
+    monkeypatch.setattr(fleet_ask, "kubernetes_port_forward", fake_pf)
+    result = fleet_ask.ask_kubernetes(
+        "narwhal-e2e",
+        prompt="hi",
+        runner=lambda url: {"status": "answered", "router": url, "reply": "ok"},
+    )
+    assert result["reply"] == "ok"
+    assert seen_calls == [("narwhal-e2e", "svc/haproxy", 8000, "/custom/kubectl")]

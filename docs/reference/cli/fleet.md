@@ -222,7 +222,7 @@ narwhal fleet explain [-h] [--format {text,json}] [--target {ssh,kubernetes,loca
 | `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
 | `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
 
-With `--target ssh`, `explain` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `explain` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. With `--target local`, `explain` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. On Kubernetes, `explain` reads router state over a short-lived `kubectl port-forward`. `--timeout` is positive.
+With `--target ssh`, `explain` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `explain` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. With `--target local`, `explain` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. On Kubernetes, `explain` reads router state from the active router pod over `kubectl exec` and falls back to `kubectl port-forward`. `--timeout` is positive.
 
 ## `narwhal fleet logs`
 

@@ -334,3 +334,30 @@ def test_explain_formats_empty_demand_and_dict_flip_inflight_cleanly(monkeypatch
     assert "none" in rich_idle
     assert "arrivals 25  span -" in rich_active
     assert "prefill=1" in rich_active
+
+
+def test_fetch_kubernetes_state_uses_exec_and_fails_over_from_standby():
+    import subprocess
+
+    seen: list[list[str]] = []
+
+    def fake_exec(argv, **kw):
+        seen.append(list(argv))
+        if "pod/router-0" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps({"status": 503, "body": "standby"}), stderr=""
+            )
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout=json.dumps({"status": 200, "body": {"pools": {"prefill": ["n1"]}}}),
+            stderr="",
+        )
+
+    pod, state = explain.fetch_kubernetes_state(
+        "narwhal-e2e", 10.0, kubectl="kubectl", exec_cmd=fake_exec
+    )
+    assert pod == "pod/router-1"
+    assert state == {"pools": {"prefill": ["n1"]}}
+    assert len(seen) == 2
+    assert seen[0][1:6] == ["-n", "narwhal-e2e", "exec", "pod/router-0", "-c"]
