@@ -675,6 +675,7 @@ class _SimScheduler(GlobalScheduler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._queues: dict[tuple[str, bool], _IncrementalPrefillQueue] = {}
+        self._profile_map: dict[str, Profile] = {}
 
     def invalidate_prefill(self, iid: str | None = None, req: Request | None = None) -> None:
         """Refresh or drop cached resident prefill totals after cache-hit updates."""
@@ -727,17 +728,120 @@ class _SimScheduler(GlobalScheduler):
             profile, inst, request, warm=True
         ) * self.monitor.prefill_correction(inst.iid)
 
-    def prefill_load(self, inst: Instance) -> float:
-        """Prefill load of an engine as a fraction of the TTFT target."""
-        if not inst.prefill or self.slo.ttft_s <= 0.0:
-            return 0.0
-        profile = self.profiles.get(inst.iid)
-        if profile is None:
-            return 0.0
-        res_total, res_const = self._resident_totals(profile, inst, warm=True)
+    def _fast_place_ready(
+        self,
+        exclude: set[str] | None,
+        seated: Any,
+    ) -> bool:
+        av = self.availability
         return (
-            (res_total + res_const) * self.monitor.prefill_correction(inst.iid)
-        ) / self.slo.ttft_s
+            not exclude
+            and seated is None
+            and not self.prefill_on_decode
+            and self.builds is None
+            and self.stale_handoff is None
+            and not self.switch_holds
+            and not av.ejected
+            and not av.quarantined
+            and not av.draining
+            and not av.switching
+            and not av.unattested
+            and not av.switch_waits
+            and not (self.health is not None and self.health.probation_set())
+            and not self.monitor._missed_first_token
+        )
+
+    def place(
+        self,
+        request: Request,
+        exclude: set[str] | None = None,
+        seated: Any = None,
+    ) -> Instance | None:
+        """Choose an engine for `request` in its phase, or None when it must wait for a seat."""
+        if not self._fast_place_ready(exclude, seated):
+            return super().place(request, exclude, seated)
+
+        if request.phase is Phase.PREFILL:
+            candidates = [
+                inst for inst in self.monitor.instances.values() if inst.role is Role.PREFILL
+            ]
+            if not candidates:
+                return super().place(request, exclude, seated)
+            request.cache_placement = None
+            if request.cached_tokens:
+                self.recheck_evidence(request, 0.0)
+            prices: dict[str, tuple[float, float]] = {}
+            ttft_slo = self.slo.ttft_s
+            served = False
+            for inst in candidates:
+                prof = self._profile_map.get(inst.iid) or self.profiles.get(inst.iid)
+                if prof is None:
+                    return super().place(request, exclude, seated)
+                p_s = self._appended_s(
+                    prof, inst, request, warm=True
+                ) * self.monitor.prefill_correction(inst.iid)
+                if p_s <= ttft_slo:
+                    served = True
+                prices[inst.iid] = (float(inst.decode_tokens()), p_s)
+            waited = (
+                0.0 if request.arrived_at is None else max(0.0, self._clock() - request.arrived_at)
+            )
+            handoff_s = 0.0 if request.single_leg else self.handoff_s()
+            budget = ttft_slo * (1.0 + self.ttft_margin)
+            eligible = [
+                inst for inst in candidates if waited + prices[inst.iid][1] + handoff_s <= budget
+            ]
+            pool = eligible if eligible else candidates
+            chosen = min(pool, key=lambda i: (prices[i.iid], i.iid))
+            request.borrowed = False
+            if not served:
+                self.unserved += 1
+            if request.cached_tokens:
+                request.cache_placement = self._cache_placement(
+                    request, chosen, candidates, prices, None, set()
+                )
+            return chosen
+
+        decodes = [inst for inst in self.monitor.instances.values() if inst.role is Role.DECODE]
+        if not decodes:
+            return super().place(request, exclude, seated)
+        producer = request.prefill_instance
+        if producer is not None and len(decodes) > 1:
+            filtered = [inst for inst in decodes if inst.iid != producer]
+            candidates = filtered if filtered else decodes
+        else:
+            candidates = decodes
+        tpot_slo = self.slo.tpot_s
+        req_len = request.length
+        dec_prices: dict[str, tuple[float, float]] = {}
+        dec_shares: dict[str, float] = {}
+        dec_eligible: list[Instance] = []
+        for inst in candidates:
+            prof = self._profile_map.get(inst.iid) or self.profiles.get(inst.iid)
+            if prof is None:
+                return super().place(request, exclude, seated)
+            corr = self.monitor.decode_correction(inst.iid)
+            headroom = prof.max_tokens(tpot_slo / corr, len(inst.decode) + 1)
+            held = float(inst.decode_tokens() + req_len)
+            p0 = float(len(inst.prefill)) if not inst.prefill else float(inst.prefill_tokens())
+            p1 = held - headroom
+            cost_val = (p0, p1)
+            dec_prices[inst.iid] = cost_val
+            if p1 <= 0.0:
+                dec_shares[inst.iid] = math.inf if headroom <= 0.0 else held / headroom
+                dec_eligible.append(inst)
+        if dec_eligible:
+            return min(
+                dec_eligible,
+                key=lambda i: (
+                    dec_prices[i.iid][0],
+                    dec_shares[i.iid],
+                    dec_prices[i.iid],
+                    i.iid,
+                ),
+            )
+        self.unserved += 1
+        return min(candidates, key=lambda i: (dec_prices[i.iid], i.iid))
 
     def cost(
         self,
@@ -921,6 +1025,8 @@ class VirtualEnginePool:
             prefill_on_decode=config.prefill_on_decode and config.mode != "aggregated",
             health=DriftTracker(clock=self.clock),
         )
+        if isinstance(self.scheduler, _SimScheduler):
+            self.scheduler._profile_map = dict(engine_profiles)
         self.scheduler.recheck_cache_evidence = self._recheck_cache_evidence
 
         self._producer_generations: dict[str, int] = dict.fromkeys(engine_iids, 0)
@@ -1208,8 +1314,6 @@ class VirtualEnginePool:
 
     def _run_controller(self, *, urgent: bool, scheduled: bool) -> Instance | None:
         if self.config.mode != "adaptive":
-            if scheduled:
-                self.controller.sample()
             return None
         below_floor = self.scheduler.roles.below_decode_floor()
         moved: Instance | None = None
@@ -1501,17 +1605,18 @@ class VirtualEnginePool:
             req.cache_checked_at = now
         self._record_input_length(req.input_len)
 
-        obs = self.controller.saw_arrival(req.input_len, wanted_len=req.wanted_len, at=now)
-        if req.cached_tokens:
-            req.demand_arrival = self.controller.demand.resize_arrival(
-                obs,
-                req.input_len,
-                req.wanted_len,
-                at=now,
-                cached_tokens=req.cached_tokens,
-            )
-        else:
-            req.demand_arrival = obs[0]
+        if self.config.mode == "adaptive":
+            obs = self.controller.saw_arrival(req.input_len, wanted_len=req.wanted_len, at=now)
+            if req.cached_tokens:
+                req.demand_arrival = self.controller.demand.resize_arrival(
+                    obs,
+                    req.input_len,
+                    req.wanted_len,
+                    at=now,
+                    cached_tokens=req.cached_tokens,
+                )
+            else:
+                req.demand_arrival = obs[0]
 
         ctx = _ReqContext(
             index=req_index,
@@ -1991,6 +2096,18 @@ class VirtualEnginePool:
         solo_s, batched_s, own_c, q_s = self._physical_prefill_terms(
             profile, req.input_len, matched if warm else 0
         )
+        if (
+            rt.active_streams
+            and self.config.mode == "adaptive"
+            and self.monitor.instances[prefill_iid].role is Role.PREFILL
+            and profile.decode_prefill_slowdown is None
+        ):
+            share = min(0.75, len(rt.active_streams) / max(1, rt.max_num_seqs))
+            stretch = 1.0 / (1.0 - share)
+            solo_s *= stretch
+            batched_s *= stretch
+            own_c *= stretch
+            q_s *= stretch
 
         prev_busy = rt.prefill_busy_until
         if prev_busy <= now:
