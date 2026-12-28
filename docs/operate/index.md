@@ -16,8 +16,8 @@ Use these guides to inspect, drain, resize, restart, upgrade, and debug a runnin
 | Target | How `narwhal fleet` connects |
 | --- | --- |
 | SSH hosts | Opens an SSH forward to each router host and reads the control token from the secrets file. |
-| Kubernetes | Pass `--target kubernetes` (or let target inference select Kubernetes). The fleet controller runs requests in a cluster Job, which requires write access to the NarwhalFleet resource (see [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet)). |
-| Local fleets | Targets `runs/dev` automatically when no SSH or Kubernetes manifest is present, or when you pass `--target local`. |
+| Kubernetes | Pass `--target kubernetes` (or let target inference select Kubernetes). Your workstation requires write access to `NarwhalFleet` (see [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet)), and the controller runs requests in a cluster Job. |
+| Local fleets | Targets `runs/dev` automatically when `runs/dev` holds a local fleet and `narwhal-fleet.yaml` is absent, or when you pass `--target local`. |
 
 `narwhal fleet watch`, `drain --wait`, and `remove --wait` support SSH and `--target local` fleets, and reject `--target kubernetes`. `narwhal fleet restart` supports SSH and Kubernetes fleets, and rejects `--target local`. For all options, see [`narwhal fleet`](../reference/cli/fleet.md).
 

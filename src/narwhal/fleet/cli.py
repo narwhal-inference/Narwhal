@@ -257,10 +257,10 @@ def add_commands(commands: Any) -> None:
         if name in ("drain", "remove"):
             wait_help = (
                 "wait until the engine is drained, the wave is ready to stop, or the drain "
-                "deadline passes. Applies on SSH hosts"
+                "deadline passes. Applies on SSH and local fleets"
                 if name == "drain"
                 else "wait until the engine leaves the membership or passes its drain deadline. "
-                "Applies on SSH hosts"
+                "Applies on SSH and local fleets"
             )
             verb.add_argument(
                 "--wait",

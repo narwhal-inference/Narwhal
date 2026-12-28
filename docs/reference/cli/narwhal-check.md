@@ -44,7 +44,7 @@ narwhal-check [-h] [--version] [--format {text,json}] [--fleet FLEET] [--ring]
 | `--calibration-base` | path | | Calibration file from an earlier run. narwhal-check reuses complete groups for unchanged engines and measures the rest. |
 | `--calibration-builds-into` | path | | Existing calibration file to update under the builds key, indexed by contract fingerprint. |
 | `--pairs-with` | string | | Engine ID for partial calibration. Calibration measures only pairs with this engine and marks other pairs unmeasured for a later `--calibration-base` run. |
-| `--router-url` | string | | Router URL using `NARWHAL_ROUTER_TOKEN`. Calibration checks that target engines sit drained or outside the fleet. `--check-output` sends prompts here. |
+| `--router-url` | string | | Router URL using `NARWHAL_ROUTER_TOKEN`. Calibration checks that target engines remain drained or outside the fleet. `--check-output` sends prompts here. |
 | `--check-output` | flag | | Send 300 coded prompts to one engine and 300 through the router across engine pairs, checking every reply for its code. This mode requires `--router-url`, `--journal`, and first-token calibration. |
 | `--journal` | path | | JSONL request journal for the router at `--router-url`. `--check-output` reads it to check which engines served each request. |
 | `--repeats` | integer | `1` | Number of KV transfer probes per pair. Values below 1 count as 1. `--calibrate-first-token` requires 1. |

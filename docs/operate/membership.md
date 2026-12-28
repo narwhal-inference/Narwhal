@@ -5,7 +5,7 @@ type: guide
 
 # Adding and removing engines
 
-Use `narwhal fleet join`, `narwhal fleet remove`, and `narwhal fleet reset` to change engine membership on the primary router (the router that holds the lease). The primary router continues to serve requests while membership changes.
+Use `narwhal fleet join`, `remove`, and `reset` to change engine membership on the primary router (the lease holder). The primary router continues to serve requests while membership changes.
 
 | Task | Command | Effect on live membership |
 | --- | --- | --- |
@@ -203,7 +203,7 @@ To reconcile the fleet:
 
 2. Check the printed lines and exit status:
 
-    - Status `0`: every configured engine is `active` and in membership, and no unconfigured engine remains.
-    - Status `3`: at least one difference remains (such as an engine still `draining` or `not in fleet file`).
+    - Status `0`: every configured engine is `active` and in membership (`reset` keeps unconfigured members running without failing).
+    - Status `3`: at least one configured engine still differs from the fleet file (such as `draining`, `ejected`, or `quarantined`).
 
 3. If an engine was still `draining`, wait for its drain to finish, then run `narwhal fleet reset` again. Automatic recovery handles ejected engines without operator action.

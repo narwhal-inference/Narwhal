@@ -103,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--router-url",
         help="router URL using NARWHAL_ROUTER_TOKEN. Calibration checks that target engines "
-        "sit drained or outside the fleet. --check-output sends prompts here",
+        "remain drained or outside the fleet. --check-output sends prompts here",
     )
     ap.add_argument(
         "--check-output",

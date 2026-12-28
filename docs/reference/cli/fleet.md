@@ -53,7 +53,7 @@ narwhal fleet drain [-h] [--format {text,json}] [--wave] [--target {ssh,kubernet
 | `--wave` | flag | | Drain every member engine together as one whole-wave restart. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
-| `--wait` | flag | | Wait until the engine is drained, the wave is ready to stop, or the drain deadline passes. Applies on SSH hosts. |
+| `--wait` | flag | | Wait until the engine is drained, the wave is ready to stop, or the drain deadline passes. Applies on SSH and local fleets. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the drain to finish with `--wait` and for the response of the fleet controller. |
 
 The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not both. `--deadline` is positive and at most 86400. `drain` rejects `--wait` with `--target kubernetes`. `--timeout` is positive.
@@ -135,7 +135,7 @@ narwhal fleet remove [-h] [--format {text,json}] [--target {ssh,kubernetes,local
 | `ENGINE` | string | | Engine ID. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
-| `--wait` | flag | | Wait until the engine leaves the membership or passes its drain deadline. Applies on SSH hosts. |
+| `--wait` | flag | | Wait until the engine leaves the membership or passes its drain deadline. Applies on SSH and local fleets. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the removal to finish with `--wait` and for the response of the fleet controller. |
 
 The target rules of `status` apply. `--deadline` is positive and at most 86400. `remove` rejects `--wait` with `--target kubernetes`. `--timeout` is positive.
