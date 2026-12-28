@@ -482,6 +482,8 @@ async def run_trial(
     state: httpx.AsyncClient | None = None,
     state_base: str | None = None,
     router: Mapping[str, str] | None = None,
+    *,
+    activity: Any = None,
 ) -> int:
     """Offer the workload at its rate, record every request and write the summary."""
     state = state or client
@@ -522,11 +524,54 @@ async def run_trial(
     with open(
         args.out / "requests.jsonl", "x", opener=lambda p, flags: os.open(p, flags, 0o600)
     ) as output:
+        import bisect
+
+        completed_count = 0
+        within_count = 0
+        refused_count = 0
+        sorted_ttfts: list[float] = []
+        sorted_tpots: list[float] = []
+
+        def _percentile_sorted(ordered: list[float], p: int) -> float | None:
+            if not ordered:
+                return None
+            return ordered[max(0, math.ceil(len(ordered) * p / 100) - 1)]
 
         def record(row: dict) -> None:
+            nonlocal completed_count, within_count, refused_count
             rows.append(row)
             output.write(json.dumps(row, allow_nan=False) + "\n")
             output.flush()
+            if activity is not None:
+                if row.get("outcome") == "completed":
+                    completed_count += 1
+                    if row["ttft_s"] <= args.ttft and (
+                        row["output_tokens"] == 1
+                        or (row["tpot_s"] is not None and row["tpot_s"] <= args.tpot)
+                    ):
+                        within_count += 1
+                    if row.get("ttft_s") is not None:
+                        bisect.insort(sorted_ttfts, float(row["ttft_s"]))
+                    if row.get("tpot_s") is not None:
+                        bisect.insort(sorted_tpots, float(row["tpot_s"]))
+                elif row.get("outcome") in ("http_error", "client_schedule_miss") and row.get(
+                    "status"
+                ) in (None, 400, 429):
+                    refused_count += 1
+                failed = len(rows) - completed_count - refused_count
+                activity.record_trial(
+                    len(rows),
+                    args.requests,
+                    completed=completed_count,
+                    within_slo=within_count,
+                    refused=refused_count,
+                    failed=max(0, failed),
+                    required_attainment=args.attainment,
+                    ttft_p50=_percentile_sorted(sorted_ttfts, 50),
+                    ttft_p95=_percentile_sorted(sorted_ttfts, 95),
+                    tpot_p50=_percentile_sorted(sorted_tpots, 50),
+                    tpot_p95=_percentile_sorted(sorted_tpots, 95),
+                )
 
         async def send(sequence: int, scheduled: float) -> None:
             row = await request_one(

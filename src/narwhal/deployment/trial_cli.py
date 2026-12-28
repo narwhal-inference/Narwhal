@@ -21,6 +21,9 @@ from rich.text import Text
 from .. import backends
 from .. import command_results as results
 from ..cli_support import documentation, failure
+from ..files import digest as file_digest
+from ..observability.tools import ToolActivity
+from ..terminal.activity_view import live_activity
 from ..terminal.console import render_console
 from . import load_trial, target_infer
 from .spec import fleet_spec
@@ -340,6 +343,23 @@ def run(args: argparse.Namespace) -> int:
             args.out = out
             args.run_id = uuid.uuid4().hex
             out.mkdir(mode=0o700, parents=True, exist_ok=False)
+            workload_path = getattr(args, "workload", None)
+            load_trial.private_json(
+                out / "manifest.json",
+                {
+                    **load_trial.provenance(),
+                    "run_id": args.run_id,
+                    "settings": {
+                        key: str(val) if isinstance(val, Path) else val
+                        for key, val in vars(args).items()
+                    },
+                    "workload_sha256": (
+                        file_digest(workload_path)
+                        if workload_path and workload_path.is_file()
+                        else None
+                    ),
+                },
+            )
 
             async def execute() -> tuple[int, dict[str, Any]]:
                 max_conn = getattr(args, "max_inflight", 4) + 1
@@ -375,9 +395,17 @@ def run(args: argparse.Namespace) -> int:
                                 else None,
                             )
                         )
-                    code = await load_trial.run_trial(
-                        client, base, args, state, state_base, router_headers
-                    )
+                    activity = ToolActivity("trial")
+                    with live_activity(activity, title="narwhal trial run"):
+                        code = await load_trial.run_trial(
+                            client,
+                            base,
+                            args,
+                            state,
+                            state_base,
+                            router_headers,
+                            activity=activity,
+                        )
                     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
                     return code, summary
 
