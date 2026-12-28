@@ -330,19 +330,35 @@ class Routers:
         entry: Mapping[str, Any] | None = None,
         *,
         wave: bool = False,
+        wait: bool = False,
+        restart: bool = False,
     ) -> dict[str, Any]:
         """Send a fleet request to the routers in a Job and return the result document."""
         from ....fleet import actions as fleet_actions
 
         self.deployment.recorded("router-start")
+        wait_timeout = (
+            max(FLEET_REQUEST_SECONDS, int(deadline_s) + 60)
+            if wait and deadline_s is not None
+            else FLEET_REQUEST_SECONDS
+        )
+        gate_seconds = (
+            max(jobs.JOB_SECONDS["router-check"], int(deadline_s) + 120)
+            if wait and deadline_s is not None
+            else None
+        )
         request: dict[str, Any] = {
             "verb": verb,
             "engines": list(engines),
             "deadline_s": deadline_s,
-            "timeout_s": FLEET_REQUEST_SECONDS,
+            "timeout_s": wait_timeout,
         }
         if wave:
             request["wave"] = True
+        if wait:
+            request["wait"] = True
+        if restart:
+            request["restart"] = True
         if entry is not None:
             request["entry"] = dict(entry)
         if verb in ("status", "remove", "reset") or (verb == "join" and entry is None):
@@ -362,7 +378,8 @@ class Routers:
         script += f"exec {tool} fleet --request {shlex.quote(json.dumps(request))} {urls}\n"
         context = cast(StageContext, FleetContext(self.deployment.directory, instance=nonce))
         result = self.deployment.gates.gate(
-            context, jobs.Gate("router-check", verb, ["sh", "-c", script], plain=True)
+            context,
+            jobs.Gate("router-check", verb, ["sh", "-c", script], plain=True, seconds=gate_seconds),
         )
         found = remote.files(result.output).get("result.json")
         if found is None:

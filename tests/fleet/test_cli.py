@@ -59,11 +59,24 @@ def test_status_prints_next_build_for_engines_on_an_accepted_next_build(
 
 
 @pytest.mark.parametrize(
-    ("target", "named"),
-    [("ssh", "narwhal deploy run --run /runs/r1"), ("kubernetes", "Delete its engine pod")],
+    ("doc", "named"),
+    [
+        (
+            {"target": "ssh", "fleet": "narwhal-fleet.yaml", "run": "/runs/r1"},
+            "narwhal fleet restart d0 --fleet narwhal-fleet.yaml --run /runs/r1",
+        ),
+        (
+            {"target": "ssh", "run": "/runs/r1"},
+            "narwhal fleet restart d0.",
+        ),
+        (
+            {"target": "kubernetes", "run": "/runs/r1"},
+            "narwhal fleet restart d0 --target kubernetes",
+        ),
+    ],
 )
-def test_relaunch_hint_names_what_restarts_the_engine_on_each_target(target, named):
-    assert named in relaunch_hint({"target": target, "run": "/runs/r1"}, "d0")
+def test_relaunch_hint_names_what_restarts_the_engine_on_each_target(doc, named):
+    assert named in relaunch_hint(doc, "d0")
 
 
 @pytest.mark.parametrize(
@@ -859,6 +872,54 @@ def test_kubernetes_remove_prints_pod_guidance_and_surfaces_stale_controller_rel
     assert "release 0.66.0 or newer" in stale_err
 
 
+def test_kubernetes_restart_prints_steps_and_surfaces_stale_controller_release(monkeypatch, capsys):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
+
+    def fake_request(self, verb, engines, deadline_s, timeout_s, entry=None):
+        req = kubernetes_fleet.Request("0" * 32, verb, tuple(engines), deadline_s, entry)
+        doc = {
+            "action": "restart",
+            "engines": list(engines),
+            "router": HOLDER,
+            "outcome": "ok",
+            "steps": [
+                {"step": "drain", "engine": "n2", "router": HOLDER, "outcome": "ok"},
+                {"step": "stop", "engine": "n2", "pod": "engine-2", "outcome": "ok"},
+                {"step": "start", "engine": "n2", "pod": "engine-2", "outcome": "ok"},
+                {"step": "readmit", "engine": "n2", "router": HOLDER, "outcome": "ok"},
+            ],
+            "error": None,
+        }
+        return req, doc
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", fake_request)
+    ok_code = command.main(
+        ["fleet", "restart", "n2", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    ok_out = capsys.readouterr().out
+
+    def stale_request(self, verb, engines, deadline_s, timeout_s, entry=None):
+        raise kubernetes_cli.FleetRequestError(
+            "the fleet controller does not support restart; upgrade the narwhal chart and its CRD "
+            f"to release {kubernetes_fleet.JOIN_RELEASE} or newer"
+        )
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", stale_request)
+    stale_code = command.main(
+        ["fleet", "restart", "n2", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    stale_err = capsys.readouterr().err
+
+    assert ok_code == 0
+    assert f"restart n2 drain at {HOLDER}: ok" in ok_out
+    assert "restart n2 stop (engine-2): ok" in ok_out
+    assert "restart n2 start (engine-2): ok" in ok_out
+    assert f"restart n2 readmit at {HOLDER}: ok" in ok_out
+    assert stale_code == 4
+    assert "release 0.66.0 or newer" in stale_err
+
+
 @pytest.mark.parametrize("argv", [["drain", "d0"], ["status"], ["watch", "--once"]])
 def test_an_action_without_a_control_token_is_invalid_input(narwhal_fleet, fleet, capsys, argv):
     status = narwhal_fleet(*argv)
@@ -900,6 +961,7 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
         (["status", "--router", HOLDER, "--run", "r1"], "--fleet"),
         (["reset", "--router", HOLDER], "--run"),
         (["join", "d1", "--router", HOLDER], "--run"),
+        (["restart", "d0", "--router", HOLDER], "--fleet"),
     ],
     ids=[
         "kubernetes-router",
@@ -913,6 +975,7 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
         "run-without-fleet",
         "reset-without-run",
         "join-engine-without-run",
+        "restart-without-fleet",
     ],
 )
 def test_options_that_do_not_go_together_are_invalid_input(
@@ -940,6 +1003,9 @@ def test_options_that_do_not_go_together_are_invalid_input(
         ["remove", "--router", HOLDER],
         ["remove", "d0", "d1"],
         ["remove", "d0", "--deadline", "86401"],
+        ["restart", "--router", HOLDER],
+        ["restart", "d0", "d1"],
+        ["restart", "d0", "--deadline", "86401"],
     ],
     ids=[
         "router-without-scheme",
@@ -953,6 +1019,9 @@ def test_options_that_do_not_go_together_are_invalid_input(
         "remove-no-engine",
         "remove-two-engines",
         "remove-deadline-over-a-day",
+        "restart-no-engine",
+        "restart-two-engines",
+        "restart-deadline-over-a-day",
     ],
 )
 def test_an_argument_error_exits_2_with_a_usage_message(capsys, argv):

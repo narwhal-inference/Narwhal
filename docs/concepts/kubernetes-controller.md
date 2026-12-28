@@ -100,7 +100,7 @@ If a pass makes zero progress for 600 seconds, the controller stops renewing the
 
 Workstation commands (`narwhal fleet` and export commands) write request annotations onto the NarwhalFleet, and the controller posts responses to `status`. Each request carries a nonce matching its response.
 
-For fleet requests, the controller runs a `router-check` Job sending `status`, `drain`, `readmit`, `join`, `remove`, or `reset` to the routers. It records each result in `status.fleetRequests`. For mutating actions (`drain`, `readmit`, `join`, `remove`, `reset`), the controller also appends to the run directory's action log. See [Draining and readmitting engines](../operate/drain.md) and [Adding and removing engines](../operate/membership.md).
+For fleet requests, the controller runs `status`, `drain`, `readmit`, `join`, `remove`, `restart`, or `reset` against the routers and pods. It records each result in `status.fleetRequests`. For mutating actions (`drain`, `readmit`, `join`, `remove`, `restart`, `reset`), the controller also appends to the run directory's action log. See [Draining and readmitting engines](../operate/drain.md), [Restarting engines](../operate/restart-engines.md), and [Adding and removing engines](../operate/membership.md).
 
 For exports, the controller copies the run record and missing finished attempts into ConfigMaps owned by an export Job. The Job logs those ConfigMaps without mounting the state volume. The controller writes the Job name to `status.exports`, then records the log's SHA-256 digest and byte size on completion so the workstation can verify both. See [Collecting diagnostics](../operate/diagnostics.md).
 
@@ -111,7 +111,7 @@ Both request types share four limits:
 - `status` retains the last 4 responses per kind.
 - Fleets without a run record reject both.
 
-If the controller restarts mid-`drain`, `readmit`, `join`, `remove`, or `reset`, it reports an unknown outcome. Check `narwhal fleet status` before retrying.
+If the controller restarts mid-`drain`, `readmit`, `join`, `remove`, `restart`, or `reset`, it reports an unknown outcome. Check `narwhal fleet status` before retrying.
 
 ## State volume
 

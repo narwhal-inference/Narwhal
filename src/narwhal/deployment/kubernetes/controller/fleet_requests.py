@@ -1,20 +1,27 @@
-"""Controller side of fleet requests: status, drain, readmit, join, remove and reset."""
+"""Controller side of fleet requests: status, drain, readmit, join, remove, restart and reset."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import shlex
 import threading
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from narwhal.runtime import kubernetes_api
 from narwhal.runtime.kubernetes_api import (
+    POD,
     KubernetesError,
     NotFound,
 )
 
+from ....fleet import actions as fleet_actions
 from ....fleet import record as fleet_record
+from ....fleet import restart as fleet_restart
 from ...pipeline import run_record
 from ...pipeline.runner.contract import Cancelled, Interrupted, check_directory
 from ...remote import StepFailed
@@ -24,8 +31,9 @@ from .. import objects as kubernetes_objects
 from ..fleet import FLEET_REQUEST
 from ..target import deployment as kubernetes_target
 from ..target.deployment import FLEET
+from ..target.engines import START_SECONDS
 from . import controller as controller_module
-from . import fleets, log, passes, runs
+from . import fleets, log, passes, reconcile, runs
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -156,14 +164,17 @@ class FleetRequests:
                 )
                 self._fleet_answer(fleet, {"nonce": request.nonce, "verb": request.verb})
                 started = datetime.now(UTC).isoformat()
-                document = deployment.routers.fleet_request(
-                    request.nonce,
-                    request.verb,
-                    request.engines,
-                    request.deadline_s,
-                    request.entry,
-                    wave=request.wave,
-                )
+                if request.verb == "restart":
+                    document = self._restart_request(fleet, deployment, directory, request)
+                else:
+                    document = deployment.routers.fleet_request(
+                        request.nonce,
+                        request.verb,
+                        request.engines,
+                        request.deadline_s,
+                        request.entry,
+                        wave=request.wave,
+                    )
             except (
                 InputError,
                 KubernetesError,
@@ -212,6 +223,277 @@ class FleetRequests:
         finally:
             with self.controller.lock:
                 self._fleet_running = None
+
+    def _restart_request(
+        self,
+        fleet: Mapping[str, Any],
+        deployment: kubernetes_target.KubernetesDeployment,
+        directory: Path,
+        request: kubernetes_fleet.Request,
+    ) -> dict[str, Any]:
+        """Drain one engine, delete its pod, reconcile the fleet, and verify placement."""
+        iid = request.engines[0]
+        ns = self.controller.namespace
+        wave_cmd = fleet_restart.kubernetes_command("fleet drain --wave", ns)
+        restart_cmd = fleet_restart.kubernetes_command(f"fleet restart {shlex.quote(iid)}", ns)
+        status_cmd = fleet_restart.kubernetes_command("deploy status", ns)
+        readmit_cmd = fleet_restart.kubernetes_command(f"fleet readmit {shlex.quote(iid)}", ns)
+
+        deployment.recorded("router-start")
+        role, refusal_message, needs_wave = fleet_restart.precheck_run(
+            directory, iid, deployment.env
+        )
+        if refusal_message:
+            cont = wave_cmd if needs_wave else None
+            step: dict[str, Any] = {
+                "step": "precheck",
+                "engine": iid,
+                "outcome": fleet_actions.REFUSED,
+                "error": refusal_message,
+                **({"continue_with": cont} if cont else {}),
+            }
+            return fleet_restart.build_document(
+                iid,
+                [step],
+                outcome=fleet_actions.REFUSED,
+                error=f"restart {iid} precheck: {refusal_message}",
+                continue_with=cont,
+            )
+
+        steps: list[dict[str, Any]] = []
+        drain_doc = deployment.routers.fleet_request(
+            f"{request.nonce}-drain", "drain", (iid,), request.deadline_s, wait=True, restart=True
+        )
+        router = drain_doc.get("router")
+        if drain_doc.get("outcome") != fleet_actions.OK:
+            changes = drain_doc.get("changes") or [{}]
+            cause = str(changes[0].get("error") or drain_doc.get("error") or "drain failed")
+            if (
+                drain_doc.get("outcome") == fleet_actions.REFUSED
+                or "whole_wave" in cause
+                or "whole-wave" in cause
+            ):
+                cont = wave_cmd if "wave" in cause else None
+                step = {
+                    "step": "precheck",
+                    "engine": iid,
+                    **({"router": router} if router else {}),
+                    "outcome": fleet_actions.REFUSED,
+                    "error": cause,
+                    **({"continue_with": cont} if cont else {}),
+                }
+                return fleet_restart.build_document(
+                    iid,
+                    [step],
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restart {iid} precheck: {cause}",
+                    continue_with=cont,
+                )
+            step = {
+                "step": "drain",
+                "engine": iid,
+                **({"router": router} if router else {}),
+                "outcome": fleet_actions.FAILED,
+                "error": cause,
+                "continue_with": restart_cmd,
+            }
+            return fleet_restart.build_document(
+                iid,
+                [step],
+                outcome=fleet_actions.FAILED,
+                router=router,
+                error=f"restart {iid} drain: {cause}; continue with: {restart_cmd}",
+                continue_with=restart_cmd,
+            )
+        drain_reason = (drain_doc.get("changes") or [{}])[0].get("reason")
+        steps.append(
+            {
+                "step": "drain",
+                "engine": iid,
+                **({"router": router} if router else {}),
+                "outcome": fleet_actions.OK,
+                **({"reason": drain_reason} if drain_reason else {}),
+            }
+        )
+
+        delete_cmd = f"kubectl delete pod {shlex.quote(role)} --namespace {shlex.quote(ns)}"
+        stop_reason: str | None = None
+        try:
+            cluster = deployment.cluster()
+            live_pod = cluster.get(POD, role)
+            if live_pod is None:
+                stop_reason = "already stopped"
+            elif not deployment.controls(cluster, live_pod):
+                raise ValueError(f"pod {role} is not controlled by this NarwhalFleet")
+            else:
+                old_uid = (live_pod.get("metadata") or {}).get("uid")
+                deployment.remove(cluster, POD, role)
+                stop_deadline = self.controller.monotonic() + 120.0
+                while True:
+                    current_pod = cluster.get(POD, role)
+                    if (
+                        current_pod is None
+                        or (current_pod.get("metadata") or {}).get("uid") != old_uid
+                    ):
+                        break
+                    if (
+                        not self.controller.lease.valid()
+                        or self.controller.monotonic() >= stop_deadline
+                    ):
+                        raise ValueError(f"pod {role} did not terminate in time")
+                    deployment.sleep(1.0)
+        except (KubernetesError, OSError, ValueError) as exc:
+            steps.append(
+                {
+                    "step": "stop",
+                    "engine": iid,
+                    "pod": role,
+                    "outcome": fleet_actions.FAILED,
+                    "error": str(exc),
+                    "continue_with": delete_cmd,
+                }
+            )
+            return fleet_restart.build_document(
+                iid,
+                steps,
+                outcome=fleet_actions.FAILED,
+                router=router,
+                error=f"restart {iid} stop: {exc}; continue with: {delete_cmd}",
+                continue_with=delete_cmd,
+            )
+        steps.append(
+            {
+                "step": "stop",
+                "engine": iid,
+                "pod": role,
+                "outcome": fleet_actions.OK,
+                **({"reason": stop_reason} if stop_reason else {}),
+            }
+        )
+
+        with contextlib.suppress(FileNotFoundError):
+            (directory / reconcile.STALL_FILE).unlink()
+        object_key = kubernetes_api.key(fleet)
+        with self.controller.lock:
+            mark = self.controller._pass_seq
+        self.controller.queue.add(object_key)
+        deadline = self.controller.monotonic() + float(START_SECONDS)
+        while True:
+            with self.controller.lock:
+                has_worker = self.controller._worker_threads > 0
+            if not has_worker:
+                self.controller.work_once(0.0)
+            with self.controller.lock:
+                reconciling = object_key in self.controller._reconciling
+                finished = self.controller._pass_finished.get(object_key)
+            if not reconciling and finished is not None and finished[0] > mark:
+                finished_seq, outcome = finished
+                if (directory / reconcile.STALL_FILE).is_file() or (
+                    outcome is not None and outcome.stalled is not None
+                ):
+                    break
+                if outcome is None or not outcome.retrying:
+                    break
+                mark = finished_seq
+            if not self.controller.lease.valid() or self.controller.monotonic() >= deadline:
+                steps.append(
+                    {
+                        "step": "start",
+                        "engine": iid,
+                        "pod": role,
+                        "outcome": fleet_actions.FAILED,
+                        "error": "the reconcile pass did not finish in time",
+                        "continue_with": status_cmd,
+                    }
+                )
+                return fleet_restart.build_document(
+                    iid,
+                    steps,
+                    outcome=fleet_actions.FAILED,
+                    router=router,
+                    error=f"restart {iid} start: the reconcile pass did not finish in time; "
+                    f"continue with: {status_cmd}",
+                    continue_with=status_cmd,
+                )
+            deployment.sleep(1.0)
+
+        stall_path = directory / reconcile.STALL_FILE
+        if stall_path.is_file():
+            stall = json.loads(stall_path.read_text(encoding="utf-8"))
+            cause = str(stall.get("message") or "a reconcile stage failed")
+            steps.append(
+                {
+                    "step": "start",
+                    "engine": iid,
+                    "pod": role,
+                    "outcome": fleet_actions.FAILED,
+                    "error": cause,
+                    "continue_with": status_cmd,
+                }
+            )
+            return fleet_restart.build_document(
+                iid,
+                steps,
+                outcome=fleet_actions.FAILED,
+                router=router,
+                error=f"restart {iid} start: {cause}; continue with: {status_cmd}",
+                continue_with=status_cmd,
+            )
+        steps.append({"step": "start", "engine": iid, "pod": role, "outcome": fleet_actions.OK})
+
+        status_doc: dict[str, Any] = {}
+        final_router = router
+        row: Mapping[str, Any] | None = None
+        for attempt in range(3):
+            suffix = "verify" if attempt == 0 else f"verify-{attempt + 1}"
+            status_doc = deployment.routers.fleet_request(
+                f"{request.nonce}-{suffix}", "status", (), None
+            )
+            final_router = status_doc.get("router") or final_router
+            engines = ((status_doc.get("membership") or {}).get("engines")) or []
+            row = next((item for item in engines if item.get("engine") == iid), None)
+            if row is not None and row.get("state") == "active" and row.get("accepts_new"):
+                break
+            if row is None or row.get("state") == "blocked" or attempt == 2:
+                break
+            deployment.sleep(2.0)
+        if row is not None and row.get("state") == "active" and row.get("accepts_new"):
+            steps.append(
+                {
+                    "step": "readmit",
+                    "engine": iid,
+                    **({"router": final_router} if final_router else {}),
+                    "outcome": fleet_actions.OK,
+                }
+            )
+            return fleet_restart.build_document(
+                iid, steps, outcome=fleet_actions.OK, router=final_router
+            )
+        if row is None:
+            cause = str(status_doc.get("error") or f"{iid} is not in router membership")
+        else:
+            placed = "in placement" if row.get("accepts_new") else "out of placement"
+            detail = f": {row['error']}" if row.get("error") else ""
+            cause = f"{iid} is {row.get('state')} ({placed}){detail}"
+        steps.append(
+            {
+                "step": "readmit",
+                "engine": iid,
+                **({"router": final_router} if final_router else {}),
+                "outcome": fleet_actions.FAILED,
+                "error": cause,
+                "continue_with": readmit_cmd,
+            }
+        )
+        return fleet_restart.build_document(
+            iid,
+            steps,
+            outcome=fleet_actions.FAILED,
+            router=final_router,
+            error=f"restart {iid} readmit: {cause}; continue with: {readmit_cmd}",
+            continue_with=readmit_cmd,
+        )
 
     def _fleet_answer(self, fleet: Mapping[str, Any], answer: dict[str, Any]) -> None:
         """Write the answer to a fleet request to the fleet status."""

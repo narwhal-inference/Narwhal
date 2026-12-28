@@ -67,7 +67,7 @@ State the controller observed. Per-instance detail stays in the run record.
 | `fleetRequests[].result` | Text, at most 32768 characters | The result document, as JSON. |
 | `fleetRequests[].error` | Text, at most 1024 characters | Reason the request failed. |
 
-- `fleetRequests[].verb` is one of `status`, `drain`, `readmit`, `join`, `remove` and `reset`.
+- `fleetRequests[].verb` is one of `status`, `drain`, `readmit`, `join`, `remove`, `restart` and `reset`.
 - `<stage>` is one of `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight` and `router-start`.
 
 ## Conditions

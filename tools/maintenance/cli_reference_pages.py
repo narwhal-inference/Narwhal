@@ -130,6 +130,22 @@ REMOVE_OUTCOMES = _table(
         "before the engine left.",
     ),
 )
+RESTART_OUTCOMES = _table(
+    FLEET_OUTCOME_HEADER,
+    ("`ok`", "0", "The engine drained, restarted, and returned to placement as `active`."),
+    (
+        "`refused`",
+        "1",
+        "`restart` or the router refused the request before draining, naming `narwhal fleet "
+        "drain --wave` when a wave is required.",
+    ),
+    (
+        "`failed`",
+        "4",
+        NO_ROUTER + " A step (`drain`, `stop`, `start`, or `readmit`) failed. `restart` prints "
+        "`Continue with: <command>`.",
+    ),
+)
 
 GATE_ROWS = (
     (
@@ -249,7 +265,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleet`",
-                        "Report, drain, readmit, join, remove, reset and watch a deployed fleet.",
+                        "Report, drain, readmit, join, remove, restart, reset and watch a "
+                        "deployed fleet.",
                         "[`narwhal fleet`](fleet.md)",
                     ),
                     (
@@ -543,6 +560,19 @@ PAGES: tuple[Page, ...] = (
                     + REMOVE_OUTCOMES,
                 ),
                 (
+                    "restart",
+                    "The target rules of `status` apply. With `--target ssh`, `restart` requires "
+                    "a fleet file and a run directory. `--deadline` is positive and at most "
+                    "86400. `--timeout` is positive.\n\n"
+                    "`restart` checks the restart policy and host KV transport before draining. "
+                    "It refuses before the drain under `whole_wave` or host CUDA IPC KV sharing "
+                    "without peer memory release, naming `narwhal fleet drain --wave`. Otherwise "
+                    "it runs `drain`, `stop`, `start`, and `readmit`, printing "
+                    "`restart <engine> <step> ...: <outcome>` for each step. When a step fails, "
+                    "`restart` exits with status 4 and prints `Continue with: <command>`.\n\n"
+                    + RESTART_OUTCOMES,
+                ),
+                (
                     "reset",
                     "The target rules of `status` apply. With `--target ssh`, `reset` needs a "
                     "run directory, from `--run` or the default. `--timeout` is positive.",
@@ -558,12 +588,22 @@ PAGES: tuple[Page, ...] = (
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and changes engine placement or "
-                "membership with seven commands: "
-                + _links("narwhal fleet", "status", "drain", "readmit", "join", "remove", "reset")
+                "membership with eight commands: "
+                + _links(
+                    "narwhal fleet",
+                    "status",
+                    "drain",
+                    "readmit",
+                    "join",
+                    "remove",
+                    "restart",
+                    "reset",
+                )
                 + ", and "
                 + _links("narwhal fleet", "watch")
                 + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
-                "[Draining and readmitting engines](../../operate/drain.md), and "
+                "[Draining and readmitting engines](../../operate/drain.md), "
+                "[Restarting engines](../../operate/restart-engines.md), and "
                 "[Adding and removing engines](../../operate/membership.md).",
                 "Every command acts at the router that holds the lease. On SSH hosts, the "
                 "command connects to each router in the fleet file through an SSH forward to its "

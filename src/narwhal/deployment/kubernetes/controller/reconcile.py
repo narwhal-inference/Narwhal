@@ -122,44 +122,56 @@ class Reconciler:
 
     def reconcile(self, object_key: str) -> None:
         """Run one pass of a fleet, publish its outcome and queue a retry when needed."""
-        fleet = self.controller.informer.get(object_key)
-        if fleet is None:
-            return
-        uid, generation = fleets.uid(fleet), fleets.generation(fleet)
-        status = fleet.get("status")
-        live: dict[str, Any] = dict(status) if isinstance(status, dict) else {}
-        if self.controller.written.get(uid) is None:
-            self.controller.written[uid] = dict(live)
-            self.controller.export_records.setdefault(uid, list(live.get("exports") or []))
-            self.controller.fleet_answers.setdefault(uid, list(live.get("fleetRequests") or []))
-            ready = next((c for c in live.get("conditions") or [] if c.get("type") == READY), None)
-            if (
-                ready
-                and ready.get("status") == "True"
-                and ready.get("observedGeneration") == generation
-            ):
-                self.controller.ready.setdefault(uid, generation)
-        self.controller.notes = passes.PassNotes(self.controller.clock())
-        self.controller.progress_at = self.controller.monotonic()
-        self.controller.stuck_said = False
+        with self.controller.lock:
+            self.controller._pass_seq += 1
+            seq = self.controller._pass_seq
+            self.controller._reconciling.add(object_key)
+        outcome: passes.Outcome | None = None
         try:
-            self._read_nodes(fleet)
+            fleet = self.controller.informer.get(object_key)
+            if fleet is None:
+                return
+            uid, generation = fleets.uid(fleet), fleets.generation(fleet)
+            status = fleet.get("status")
+            live: dict[str, Any] = dict(status) if isinstance(status, dict) else {}
+            if self.controller.written.get(uid) is None:
+                self.controller.written[uid] = dict(live)
+                self.controller.export_records.setdefault(uid, list(live.get("exports") or []))
+                self.controller.fleet_answers.setdefault(uid, list(live.get("fleetRequests") or []))
+                ready = next(
+                    (c for c in live.get("conditions") or [] if c.get("type") == READY), None
+                )
+                if (
+                    ready
+                    and ready.get("status") == "True"
+                    and ready.get("observedGeneration") == generation
+                ):
+                    self.controller.ready.setdefault(uid, generation)
+            self.controller.notes = passes.PassNotes(self.controller.clock())
+            self.controller.progress_at = self.controller.monotonic()
+            self.controller.stuck_said = False
             try:
-                outcome = self._reconcile(fleet)
-            except Exception as exc:
-                outcome = passes.Outcome(retrying=f"{type(exc).__name__}: {exc}")
-                if self.controller.changed(uid, outcome):
-                    log.log.exception("reconcile of %s failed; trying again", object_key)
-                self.controller.queue.add_rate_limited(object_key)
-            else:
-                if outcome.retrying:
+                self._read_nodes(fleet)
+                try:
+                    outcome = self._reconcile(fleet)
+                except Exception as exc:
+                    outcome = passes.Outcome(retrying=f"{type(exc).__name__}: {exc}")
+                    if self.controller.changed(uid, outcome):
+                        log.log.exception("reconcile of %s failed; trying again", object_key)
                     self.controller.queue.add_rate_limited(object_key)
                 else:
-                    self.controller.queue.forget(object_key)
-            self.controller.publisher.publish(fleet, outcome)
-            self.controller.log_pass(fleet, outcome)
+                    if outcome.retrying:
+                        self.controller.queue.add_rate_limited(object_key)
+                    else:
+                        self.controller.queue.forget(object_key)
+                self.controller.publisher.publish(fleet, outcome)
+                self.controller.log_pass(fleet, outcome)
+            finally:
+                self.controller.progress_at = None
         finally:
-            self.controller.progress_at = None
+            with self.controller.lock:
+                self.controller._reconciling.discard(object_key)
+                self.controller._pass_finished[object_key] = (seq, outcome)
 
     def _read_nodes(self, fleet: Mapping[str, Any]) -> None:
         """Read the engine nodes and the engines held by the routers, and log what changed."""

@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "f890736030f98883ffe25b169fbf47dadcc6c4978817e164675f356a4ad409e6"
+    "narwhal-inference.com/schema-sha256": "b02dc8fd007758f3c3513cf116b918e6f4b63fe3d44183bb067b302f5b47a72c"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -2234,6 +2234,7 @@ spec:
                           - "readmit"
                           - "join"
                           - "remove"
+                          - "restart"
                           - "reset"
                       job:
                         type: "string"
