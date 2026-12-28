@@ -532,7 +532,7 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         session = kubernetes_cli.Session(
             Path("runs"), {**env, cluster_client.NAMESPACE: str(namespace)}, logs=logs.resolve()
         )
-    entry = read_entry(args.entry, env) if getattr(args, "entry", None) is not None else None
+    entry = read_entry(args.entry, os.environ) if getattr(args, "entry", None) is not None else None
     engines = (
         [args.engine]
         if getattr(args, "engine", None) is not None
