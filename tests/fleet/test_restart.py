@@ -365,19 +365,24 @@ def test_ssh_restart_refuses_cuda_ipc_shared_kv_host_before_drain(
 
 
 def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeypatch):
+    from narwhal.deployment.pipeline.commands import stage_limit
     from narwhal.deployment.spec import fleet_spec
     from narwhal.deployment.ssh.target import deployment as stage_run
     from narwhal.deployment.ssh.target import engines as ssh_engines
 
     fleet_file, run_dir = _restart_run(tmp_path)
     removed = []
+    seen_release_files = []
     fake_host = SimpleNamespace(id="host-b", roles=("engine-2",))
+    manifest_file = tmp_path / "custom-manifest.json"
+    manifest_file.write_text("{}")
+    monkeypatch.setenv("NARWHAL_RELEASE_MANIFEST", str(manifest_file))
 
-    monkeypatch.setattr(
-        fleet_spec,
-        "load",
-        lambda *args, **kwargs: SimpleNamespace(env={}, release=None),
-    )
+    def fake_load(*args, **kwargs):
+        seen_release_files.append(kwargs.get("release_file"))
+        return SimpleNamespace(env={}, release=None)
+
+    monkeypatch.setattr(fleet_spec, "load", fake_load)
     monkeypatch.setattr(
         stage_run,
         "Deployment",
@@ -387,18 +392,23 @@ def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeyp
             live_ssh=lambda role: "fake-ssh",
         ),
     )
+
+    def fake_remove(ssh, host, stage, identity, name):
+        assert stage_limit({}, stage) > 0
+        removed.append((host.id, stage, name))
+        return "running"
+
     monkeypatch.setattr(
         ssh_engines.Engines,
         "remove_container",
-        staticmethod(
-            lambda ssh, host, stage, identity, name: removed.append((host.id, name)) or "running"
-        ),
+        staticmethod(fake_remove),
     )
 
     host_id, reason = fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2")
 
     assert (host_id, reason) == ("host-b", None)
-    assert removed == [("host-b", "engine-2")]
+    assert removed == [("host-b", "down", "engine-2")]
+    assert seen_release_files == [manifest_file]
 
 
 def test_default_fleet_file_continue_with_command_runs_without_usage_error(

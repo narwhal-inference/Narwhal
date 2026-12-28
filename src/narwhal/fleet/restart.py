@@ -18,7 +18,7 @@ from ..backends import DEFAULT_BACKEND
 from ..deployment.launch_engine.backend import launcher
 from ..deployment.launch_engine.plan import ipc_cache_off
 from ..deployment.pipeline import run_record
-from ..deployment.spec import deploy_init, fleet_spec
+from ..deployment.spec import deploy_init, fleet_spec, release_manifest
 from . import actions
 from .routers import RouterClient
 
@@ -368,11 +368,21 @@ def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
     """SSH `Deployment` loaded from the fleet file and run directory."""
     from ..deployment.ssh.target import deployment as stage_run
 
+    env_manifest = os.environ.get("NARWHAL_RELEASE_MANIFEST")
+    beside = fleet_file.parent / release_manifest.FILE_NAME
+    release_file = Path(env_manifest) if env_manifest else (beside if beside.is_file() else None)
     try:
         loaded = fleet_spec.load(
-            fleet_file, target="ssh", environ=os.environ, manifest=True, signed=False
+            fleet_file,
+            target="ssh",
+            environ=os.environ,
+            manifest=True,
+            release_file=release_file,
+            signed=False,
         )
     except ValueError:
+        if release_file is not None:
+            raise
         loaded = fleet_spec.load(fleet_file, target="ssh", environ=os.environ)
     env = {**fleet_spec.workstation(os.environ), **loaded.env}
     return stage_run.Deployment(directory, env, release=loaded.release)
@@ -396,7 +406,7 @@ def stop_ssh_engine(directory: Path, fleet_file: Path, role: str) -> tuple[str, 
     host_id = str(identity.get("host") or "")
     host = deployment.host(host_id) if host_id else deployment.owner(role)
     removed = ssh_engines.Engines.remove_container(
-        deployment.live_ssh(role), host, "fleet-restart", identity, role
+        deployment.live_ssh(role), host, "down", identity, role
     )
     return host.id, None if removed is not None else "already stopped"
 
