@@ -19,7 +19,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal trial` | Prepare workloads and run capacity trials against a router. | [`narwhal trial`](trial.md) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
-| `narwhal fleet` | Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
+| `narwhal fleet` | Inspect, explain, query, stream logs, watch, drain, readmit, join, remove, restart, and reset a deployed fleet. | [`narwhal fleet`](fleet.md) |
 | `narwhal dev` | Send requests to a local fleet and watch its engines. | [`narwhal dev`](dev.md) |
 | `narwhal what-if` | Replay traces against profile cards and compare adaptive vs. fixed fleet splits. | [`narwhal what-if`](what-if.md) |
 

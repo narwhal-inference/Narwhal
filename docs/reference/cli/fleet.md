@@ -5,7 +5,7 @@ description: "Commands and options for narwhal fleet, with types and defaults."
 
 # `narwhal fleet`
 
-`narwhal fleet` inspects a deployed fleet and changes engine placement or membership with ten commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`restart`](#narwhal-fleet-restart), [`reset`](#narwhal-fleet-reset), [`watch`](#narwhal-fleet-watch), [`explain`](#narwhal-fleet-explain), and [`logs`](#narwhal-fleet-logs). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), [Restarting engines](../../operate/restart-engines.md), and [Adding and removing engines](../../operate/membership.md).
+`narwhal fleet` inspects a deployed fleet and changes engine placement or membership with eleven commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`restart`](#narwhal-fleet-restart), [`reset`](#narwhal-fleet-reset), [`watch`](#narwhal-fleet-watch), [`explain`](#narwhal-fleet-explain), [`logs`](#narwhal-fleet-logs), and [`ask`](#narwhal-fleet-ask). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), [Restarting engines](../../operate/restart-engines.md), and [Adding and removing engines](../../operate/membership.md).
 
 Every command acts at the router that holds the lease. On SSH hosts, the command connects to each router in the fleet file through an SSH forward to its host, or calls each `--router` URL directly. It requests `/narwhal/state` from the routers in turn and uses the first that does not return HTTP 503, which a router returns when it does not control the fleet. With more than one router, it repeats the request before each change that it sends. When every router returns 503, the command retries and then reports `no router controls the fleet`. On Kubernetes, the fleet controller runs each request.
 
@@ -242,3 +242,24 @@ narwhal fleet logs [-h] [--format {text,json}] [--target {ssh,kubernetes,local}]
 | `--follow` | flag | | Stream appended log lines until interrupted. |
 
 With `--target ssh`, `logs` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `logs` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. With `--target local`, `logs` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. `--tail` is at least 1, and `--follow` rejects `--format json`. Every emitted line is redacted.
+
+## `narwhal fleet ask`
+
+Send one prompt or repeated requests through a fleet router across targets.
+
+```text
+narwhal fleet ask [-h] [--format {text,json}] [--repeat N] [--concurrency N] [--max-tokens N]
+                  [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
+                  [--namespace NAME] [--timeout SECONDS] [prompt]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `prompt` | string | | One prompt to send. |
+| `--repeat` | integer | | Number of requests to send using prompt or built-in prompts. |
+| `--concurrency` | integer | `1` | Requests in flight at once with `--repeat`. |
+| `--max-tokens` | integer | `128` | Output token limit of each request. |
+| `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
+| `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
+
+With `--target ssh`, `ask` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `ask` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. With `--target local`, `ask` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. Needs a prompt or `--repeat`. `--repeat`, `--concurrency`, and `--max-tokens` are positive.

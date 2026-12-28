@@ -313,8 +313,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleet`",
-                        "Report, drain, readmit, join, remove, restart, reset and watch a "
-                        "deployed fleet.",
+                        "Inspect, explain, query, stream logs, watch, drain, readmit, join, "
+                        "remove, restart, and reset a deployed fleet.",
                         "[`narwhal fleet`](fleet.md)",
                     ),
                     (
@@ -471,10 +471,10 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "tunnel",
-                    SSH_ONLY.format(name="tunnel")
-                    + " `--role` is a role of the host inventory. Each port of `--forward` is "
-                    "from 1 to 65535, and each `--forward` uses a distinct local port. "
-                    "`tunnel` rejects `--format json`.",
+                    "Applies to SSH hosts and `--target kubernetes`, and rejects `--target local`. "
+                    "Pass `--service` (`router`, `grafana`, `prometheus`, `witness`, or `all`) "
+                    "or `--forward LOCAL_PORT:REMOTE_PORT`. Service presets pick a free loopback "
+                    "port when the default is busy. `tunnel` rejects `--format json`.",
                 ),
                 (
                     "logs",
@@ -650,13 +650,19 @@ PAGES: tuple[Page, ...] = (
                     + " `--tail` is at least 1, and `--follow` rejects `--format json`. Every "
                     "emitted line is redacted.",
                 ),
+                (
+                    "ask",
+                    FLEET_TARGETS.format(name="ask")
+                    + " Needs a prompt or `--repeat`. `--repeat`, `--concurrency`, and "
+                    "`--max-tokens` are positive.",
+                ),
             ),
         ),
         description="Commands and options for narwhal fleet, with types and defaults.",
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and changes engine placement or "
-                "membership with ten commands: "
+                "membership with eleven commands: "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -668,9 +674,10 @@ PAGES: tuple[Page, ...] = (
                     "reset",
                     "watch",
                     "explain",
+                    "logs",
                 )
                 + ", and "
-                + _links("narwhal fleet", "logs")
+                + _links("narwhal fleet", "ask")
                 + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
                 "[Draining and readmitting engines](../../operate/drain.md), "
                 "[Restarting engines](../../operate/restart-engines.md), and "

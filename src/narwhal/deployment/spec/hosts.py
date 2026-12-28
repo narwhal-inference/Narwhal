@@ -14,9 +14,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, TypeVar
@@ -826,6 +826,59 @@ class SSH:
             log.write(f"exit={returncode}\n")
         if returncode:
             raise RemoteError(host.id, "tunnel", "service tunnel", self.log(host))
+
+    def tunnels(self, targets: Sequence[tuple[Host, Sequence[str]]]) -> None:
+        """Hold TCP forwards across one or more hosts, stopping all if any fails."""
+        if not targets:
+            return
+        if len(targets) == 1:
+            self.tunnel(targets[0][0], list(targets[0][1]))
+            return
+        base_options = [
+            "-N",
+            "-T",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=3",
+        ]
+        started: list[tuple[Host, subprocess.Popen[bytes], IO[str]]] = []
+        failed_host: Host | None = None
+        with _signal_stops(), ExitStack() as stack:
+            try:
+                for host, forwards in targets:
+                    options = list(base_options)
+                    for forward in forwards:
+                        options += ["-L", forward]
+                    log = stack.enter_context(self._record(host, "service tunnel"))
+                    client = stack.enter_context(self._client(host))
+                    log.write(" ".join(forwards) + "\n")
+                    log.flush()
+                    proc = subprocess.Popen(
+                        self._arguments(host, options), stdin=subprocess.DEVNULL, env=client
+                    )
+                    started.append((host, proc, log))
+                while True:
+                    exited = [(h, p) for h, p, _ in started if p.poll() is not None]
+                    if exited:
+                        for host, proc in exited:
+                            if proc.returncode:
+                                failed_host = host
+                                break
+                        if failed_host is not None or len(exited) == len(started):
+                            break
+                    time.sleep(0.05)
+            finally:
+                for _, proc, log in started:
+                    if proc.poll() is None:
+                        _end(proc)
+                        log.write(f"stopped; ssh exit={proc.returncode}\n")
+                    else:
+                        log.write(f"exit={proc.returncode}\n")
+        if failed_host is not None:
+            raise RemoteError(failed_host.id, "tunnel", "service tunnel", self.log(failed_host))
 
     @contextmanager
     def forward(
