@@ -403,8 +403,8 @@ def test_kubernetes_join_sends_entry_and_surfaces_stale_controller_release(
     from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
 
     entry_file = tmp_path / "n3.yaml"
-    entry_file.write_text("iid: n3\nurl: ${NODE_3_URL}\nrole: decode\n")
-    monkeypatch.setenv("NODE_3_URL", "http://192.0.2.13:8000")
+    entry_file.write_text("iid: n3\nurl: ${NARWHAL_NODE_3_URL}\nrole: decode\n")
+    monkeypatch.setenv("NARWHAL_NODE_3_URL", "http://192.0.2.13:8000")
     captured = []
 
     def fake_request(self, verb, engines, deadline_s, timeout_s, entry=None):

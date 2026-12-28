@@ -7,7 +7,7 @@ import json
 import re
 import socket
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from .services import (
     COMMAND_TIMEOUT_S,
@@ -166,6 +166,29 @@ def _address_matches_listener(value: str, listener: Listener) -> bool:
     return host in expected or host in wildcards or bool(expected & wildcards)
 
 
+def _container_listeners(config: Mapping[str, object]) -> set[str]:
+    labels = config.get("Labels")
+    if isinstance(labels, Mapping):
+        service = labels.get("com.docker.compose.service")
+        if service in {"prometheus", "grafana", "renderer"}:
+            configured = configured_listener(config, str(service))
+            return {configured} if configured else set()
+    env_raw = config.get("Env")
+    env_entries = [str(item) for item in env_raw] if isinstance(env_raw, list) else []
+    image = str(config.get("Image", "")).lower()
+    listeners = {configured_listener(config, "prometheus")}
+    if "grafana-image-renderer" in image or any(
+        entry.startswith("SERVER_ADDR=") for entry in env_entries
+    ):
+        listeners.add(configured_listener(config, "renderer"))
+    if ("grafana" in image and "grafana-image-renderer" not in image) or any(
+        entry.startswith(("GF_SERVER_HTTP_ADDR=", "GF_SERVER_HTTP_PORT=")) for entry in env_entries
+    ):
+        listeners.add(configured_listener(config, "grafana"))
+    listeners.discard("")
+    return listeners
+
+
 def _docker_listener_owner(listener: Listener, runner: Runner) -> str:
     """Description of the host-network container configured with a listener, or an empty string."""
     try:
@@ -196,11 +219,7 @@ def _docker_listener_owner(listener: Listener, runner: Runner) -> str:
         if document.get("HostConfig", {}).get("NetworkMode") != "host":
             continue
         config = document.get("Config", {})
-        if listener.display in {
-            configured_listener(config, "prometheus"),
-            configured_listener(config, "grafana"),
-            configured_listener(config, "renderer"),
-        }:
+        if isinstance(config, Mapping) and listener.display in _container_listeners(config):
             name = str(document.get("Name", "")).lstrip("/") or "unnamed"
             image = str(config.get("Image", "unknown"))
             cid = str(document.get("Id", ""))[:12]
