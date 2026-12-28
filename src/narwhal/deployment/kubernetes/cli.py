@@ -665,11 +665,14 @@ class Session:
         engines: Sequence[str],
         deadline_s: float | None,
         timeout_s: float,
+        entry: Mapping[str, Any] | None = None,
     ) -> tuple[kubernetes_fleet.Request, dict[str, Any]]:
         """Send a fleet request to the controller and return it with the result document."""
         deadline = self.clock() + timeout_s
         while True:
-            request = kubernetes_fleet.Request(uuid.uuid4().hex, verb, tuple(engines), deadline_s)
+            request = kubernetes_fleet.Request(
+                uuid.uuid4().hex, verb, tuple(engines), deadline_s, entry
+            )
             self.ws.annotate(FLEET, NAME, {kubernetes_fleet.FLEET_REQUEST: request.value()})
             answer = self._fleet_answer(request.nonce, deadline)
             if answer.get("error") not in (kubernetes_fleet.RUNNING, REPLACED):
@@ -681,7 +684,16 @@ class Session:
                 )
             self.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS)
         if answer.get("error"):
-            raise FleetRequestError(f"the controller ran no request: {answer['error']}")
+            error = str(answer["error"])
+            if kubernetes_fleet.stale_controller_error(verb, error):
+                raise FleetRequestError(
+                    f"the fleet controller does not support {verb} ({error}); upgrade the "
+                    f"narwhal chart and its CRD to release {kubernetes_fleet.JOIN_RELEASE} "
+                    "or newer"
+                )
+            if error.startswith("the fleet file has no engine "):
+                raise ValueError(error)
+            raise FleetRequestError(f"the controller ran no request: {error}")
         try:
             document = json.loads(answer["result"])
         except (KeyError, TypeError, ValueError):

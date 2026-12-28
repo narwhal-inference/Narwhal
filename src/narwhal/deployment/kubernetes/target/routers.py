@@ -322,9 +322,16 @@ class Routers:
         remote.write(context.directory / into, remote.files(result.output))
 
     def fleet_request(
-        self, nonce: str, verb: str, engines: Sequence[str], deadline_s: float | None
+        self,
+        nonce: str,
+        verb: str,
+        engines: Sequence[str],
+        deadline_s: float | None,
+        entry: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send a fleet request to the routers in a Job and return the result document."""
+        from ....fleet import actions as fleet_actions
+
         self.deployment.recorded("router-start")
         request: dict[str, Any] = {
             "verb": verb,
@@ -332,10 +339,17 @@ class Routers:
             "deadline_s": deadline_s,
             "timeout_s": FLEET_REQUEST_SECONDS,
         }
-        if verb in ("status", "reset"):
-            request["fleet_engines"] = placement.read_json(
+        if entry is not None:
+            request["entry"] = dict(entry)
+        if verb in ("status", "reset") or (verb == "join" and entry is None):
+            fleet_engines = placement.read_json(
                 self.deployment.recorded("fleet-limits") / "fleet.json"
             )["engines"]
+            if verb == "join":
+                request["entry"] = fleet_actions.configured_entry(engines[0], fleet_engines, {})
+                request["engines"] = []
+            else:
+                request["fleet_engines"] = fleet_engines
         tool = "python -m narwhal.deployment.host_http"
         urls = shlex.join(self.router_urls())
         script = (

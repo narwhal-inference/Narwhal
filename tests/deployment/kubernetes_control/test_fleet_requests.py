@@ -129,3 +129,45 @@ def test_a_drain_request_logs_the_action_in_the_run_directory(ran, api, run_dire
     assert answer(api)["outcome"] == "degraded"
     [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
     assert json.loads(line)["nonce"] == NONCE
+
+
+def test_a_join_request_with_an_entry_runs_the_job_and_logs_the_action(ran, api, run_directory):
+    add_stage(run_directory, "router-start")
+    entry = {
+        "iid": "n3",
+        "url": "http://n3:8000",
+        "role": "decode",
+        "attestation_url": "http://n3:8010/v1/attestation",
+    }
+    captured = []
+
+    def run_job(job):
+        captured.append(job["spec"]["template"]["spec"]["containers"][0]["command"][-1])
+        result = json.dumps({"action": "join", "outcome": "ok", "engines": ["n3"]}).encode()
+        return "Complete", gate_log({"result.json": result})
+
+    api.run_job = run_job
+    request(api, ran, kubernetes_fleet.Request(NONCE, "join", entry=entry).value())
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("join", "ok")
+    assert "n3" in captured[0]
+    [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
+    assert json.loads(line)["action"] == "join"
+
+
+def test_a_join_request_by_engine_id_reads_fleet_limits_and_refuses_unknown_engine(
+    ran, api, run_directory
+):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(
+        json.dumps({"engines": [{"iid": "n1", "url": "http://n1:8000", "role": "prefill"}]})
+    )
+    request(api, ran, kubernetes_fleet.Request(NONCE, "join", ("n9",)).value())
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    assert "the fleet file has no engine n9" in answer(api)["error"]

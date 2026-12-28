@@ -268,7 +268,9 @@ _STATUS = object_field(
                 {
                     "nonce": string_field("The request's nonce", 32, pattern=r"^[0-9a-f]{32}$"),
                     "verb": string_field(
-                        "The request's verb", 16, enum=["status", "drain", "readmit", "reset"]
+                        "The request's verb",
+                        16,
+                        enum=["status", "drain", "readmit", "join", "reset"],
                     ),
                     "job": string_field("The router-check Job's name", 63),
                     "outcome": string_field(

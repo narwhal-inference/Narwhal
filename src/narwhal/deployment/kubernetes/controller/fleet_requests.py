@@ -1,4 +1,4 @@
-"""Controller side of fleet requests: status, drain, readmit and reset through the routers."""
+"""Controller side of fleet requests: status, drain, readmit, join and reset through the routers."""
 
 from __future__ import annotations
 
@@ -157,7 +157,11 @@ class FleetRequests:
                 self._fleet_answer(fleet, {"nonce": request.nonce, "verb": request.verb})
                 started = datetime.now(UTC).isoformat()
                 document = deployment.routers.fleet_request(
-                    request.nonce, request.verb, request.engines, request.deadline_s
+                    request.nonce,
+                    request.verb,
+                    request.engines,
+                    request.deadline_s,
+                    request.entry,
                 )
             except (
                 InputError,

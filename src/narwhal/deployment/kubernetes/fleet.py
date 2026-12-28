@@ -9,13 +9,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ...config.loading import read_engine_spec
+from ...config.serialization import engine_row
 from ..spec.fleet_resource import identity as fleet_resource
 
 FLEET_REQUEST = fleet_resource.FLEET_REQUEST
-VERBS = ("status", "drain", "readmit", "reset")
-ACTIONS = ("drain", "readmit", "reset")
+VERBS = ("status", "drain", "readmit", "join", "reset")
+ACTIONS = ("drain", "readmit", "join", "reset")
+JOIN_RELEASE = "0.65.0"
 NONCE = re.compile(r"[0-9a-f]{32}")
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+ENTRY_IID = re.compile(r"[A-Za-z0-9._-]+")
 MAX_ENGINES = 256
 REQUEST_MAX_BYTES = 16 * 1024
 KEPT_ANSWERS = 4
@@ -28,32 +32,36 @@ MAX_DEADLINE_SECONDS = 86400.0
 
 @dataclass(frozen=True)
 class Request:
-    """Fleet request with a nonce, a verb, its engines and a drain deadline."""
+    """Fleet request with a nonce, a verb, its engines, a drain deadline and a join entry."""
 
     nonce: str
     verb: str
     engines: tuple[str, ...] = ()
     deadline_s: float | None = None
+    entry: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        problems = check(self.verb, self.engines, self.deadline_s)
+        problems, canonical = _check_request(self.verb, self.engines, self.deadline_s, self.entry)
+        if canonical is not None:
+            object.__setattr__(self, "entry", canonical)
         if not NONCE.fullmatch(self.nonce):
             problems.insert(0, "nonce must be 32 lowercase hex digits")
+        if not problems and len(self.value().encode()) > REQUEST_MAX_BYTES:
+            problems.append(f"must be JSON of at most {REQUEST_MAX_BYTES} bytes")
         if problems:
             raise ValueError(f"{FLEET_REQUEST}: " + "; ".join(problems))
 
     def value(self) -> str:
         """JSON text of the request."""
-        return json.dumps(
-            {
-                "nonce": self.nonce,
-                "verb": self.verb,
-                "engines": list(self.engines),
-                "deadlineS": self.deadline_s,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        payload: dict[str, Any] = {
+            "nonce": self.nonce,
+            "verb": self.verb,
+            "engines": list(self.engines),
+            "deadlineS": self.deadline_s,
+        }
+        if self.entry is not None:
+            payload["entry"] = dict(self.entry)
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
     def parse(cls, text: object) -> Request:
@@ -64,33 +72,68 @@ class Request:
             found = json.loads(text)
         except ValueError:
             raise ValueError(f"{FLEET_REQUEST} is not JSON") from None
-        if not isinstance(found, dict) or set(found) - {"nonce", "verb", "engines", "deadlineS"}:
-            raise ValueError(f"{FLEET_REQUEST} holds only nonce, verb, engines and deadlineS")
+        if not isinstance(found, dict) or set(found) - {
+            "nonce",
+            "verb",
+            "engines",
+            "deadlineS",
+            "entry",
+        }:
+            raise ValueError(
+                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS and entry"
+            )
         engines = found.get("engines", [])
         deadline = found.get("deadlineS")
-        if not isinstance(engines, list) or (
-            deadline is not None
-            and (isinstance(deadline, bool) or not isinstance(deadline, int | float))
+        entry = found.get("entry")
+        if (
+            not isinstance(engines, list)
+            or (
+                deadline is not None
+                and (isinstance(deadline, bool) or not isinstance(deadline, int | float))
+            )
+            or (entry is not None and not isinstance(entry, dict))
         ):
             raise ValueError(
-                f"{FLEET_REQUEST}: engines must be a list and deadlineS a number of seconds"
+                f"{FLEET_REQUEST}: engines must be a list, deadlineS a number of seconds and "
+                "entry must be an engine entry object"
             )
         return cls(
             str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
             str(found.get("verb", "")),
             tuple(engines),
             None if deadline is None else float(deadline),
+            entry,
         )
 
 
-def check(verb: str, engines: Sequence[Any], deadline_s: float | None) -> list[str]:
-    """Problems with the verb, engines and deadline of a fleet request."""
+def check(
+    verb: str,
+    engines: Sequence[Any],
+    deadline_s: float | None,
+    entry: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Problems with the verb, engines, deadline and join entry of a fleet request."""
+    return _check_request(verb, engines, deadline_s, entry)[0]
+
+
+def _check_request(
+    verb: str,
+    engines: Sequence[Any],
+    deadline_s: float | None,
+    entry: Mapping[str, Any] | None,
+) -> tuple[list[str], dict[str, Any] | None]:
     problems = []
+    canonical: dict[str, Any] | None = None
     if verb not in VERBS:
         problems.append(f"verb must be one of {', '.join(VERBS)}, not {verb!r}")
     if verb in ("drain", "readmit"):
         if not engines:
             problems.append(f"{verb} names at least one engine")
+    elif verb == "join":
+        if entry is not None and engines:
+            problems.append("join takes either one engine ID or entry, not both")
+        elif entry is None and len(engines) != 1:
+            problems.append("join names one engine or sets entry")
     elif engines:
         problems.append(f"{verb} names no engine")
     if len(engines) > MAX_ENGINES or not all(
@@ -104,7 +147,37 @@ def check(verb: str, engines: Sequence[Any], deadline_s: float | None) -> list[s
             problems.append("deadlineS goes with drain only")
         elif not (math.isfinite(deadline_s) and 0 < deadline_s <= MAX_DEADLINE_SECONDS):
             problems.append(f"deadlineS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
-    return problems
+    if entry is not None:
+        if verb != "join":
+            problems.append("entry goes with join only")
+        if not isinstance(entry, Mapping) or not all(isinstance(k, str) for k in entry):
+            problems.append("entry must be an engine entry object")
+        else:
+            raw = dict(entry)
+            if "${" in json.dumps({k: v for k, v in raw.items() if not k.startswith("_")}):
+                problems.append("entry cannot reference environment variables")
+            else:
+                try:
+                    spec = read_engine_spec(raw, "entry")
+                except ValueError as exc:
+                    problems.append(str(exc))
+                else:
+                    if not ENTRY_IID.fullmatch(spec.iid):
+                        problems.append(
+                            "entry.iid must hold only letters, digits, '.', '_' and '-'"
+                        )
+                    else:
+                        canonical = engine_row(spec)
+    return problems, canonical
+
+
+def stale_controller_error(verb: str, error: str) -> bool:
+    """Whether a refusal comes from an earlier controller release without `join` support."""
+    if verb != "join":
+        return False
+    return "holds only nonce, verb, engines and deadlineS" in error or (
+        "verb must be one of" in error and f"not {verb!r}" in error
+    )
 
 
 def in_flight(answer: Mapping[str, Any]) -> bool:

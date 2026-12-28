@@ -294,3 +294,44 @@ def test_main_runs_the_named_check(web, capsys):
 
     assert host_http.main(["status", f"{BASE}/ready"]) == 0
     assert capsys.readouterr().out.strip() == "200"
+
+
+def test_fleet_runs_join_from_request_entry(monkeypatch, capsys):
+    import functools
+
+    import httpx
+
+    from narwhal.fleet import routers as fleet_routers
+
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={"generation": 2, "engines": [{"iid": "n3"}]})
+        bodies = {
+            "/narwhal/state": {"pools": {}, "ha": {"epoch": 1}},
+            "/narwhal/lifecycle": {"engines": {}},
+            "/narwhal/engines": {"generation": 2, "engines": [{"iid": "n3", "role": "decode"}]},
+        }
+        return httpx.Response(200, json=bodies[request.url.path])
+
+    monkeypatch.setattr(
+        fleet_routers,
+        "RouterClient",
+        functools.partial(
+            fleet_routers.RouterClient, transport=httpx.MockTransport(handler), retry_s=0
+        ),
+    )
+    payload = {
+        "verb": "join",
+        "entry": {"iid": "n3", "url": "http://n3:8000", "role": "decode"},
+        "timeout_s": 1.0,
+    }
+
+    assert host_http.fleet(payload, [BASE]) == 0
+
+    result = json.loads(remote.files(capsys.readouterr().out)["result.json"])
+    assert (result["action"], result["outcome"], result["engines"]) == ("join", "ok", ["n3"])
+    assert sent == [("/narwhal/engines", {"iid": "n3", "url": "http://n3:8000", "role": "decode"})]
