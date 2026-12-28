@@ -552,7 +552,7 @@ async def test_remove_sends_delete_with_deadline_and_marks_left_and_fleet_member
             queries.append(request.url.query.decode())
         return handle(request)
 
-    tracked = RouterClient_for(capture)
+    tracked = router_client(capture)
     fleet.set("x9", state="active")
 
     done = await perform(
@@ -582,7 +582,7 @@ async def test_remove_sends_delete_with_deadline_and_marks_left_and_fleet_member
     assert (extra["changes"][0]["left"], extra["changes"][0]["in_fleet_file"]) == (True, False)
 
 
-def RouterClient_for(handler):
+def router_client(handler):
     """Router client backed by a custom transport handler."""
     from narwhal.fleet.routers import RouterClient
 
@@ -618,7 +618,7 @@ async def test_remove_accepted_with_202_without_wait_is_ok_and_still_leaving(
 
 
 @pytest.mark.parametrize(
-    ("iid", "setup", "outcome", "router", "expected"),
+    ("iid", "setup", "outcome", "router", "expected", "forbidden"),
     [
         (
             "n9",
@@ -628,6 +628,7 @@ async def test_remove_accepted_with_202_without_wait_is_ok_and_still_leaving(
             "refused",
             HOLDER,
             ["unknown engine: n9", "p0, d0"],
+            None,
         ),
         (
             "p0",
@@ -644,26 +645,64 @@ async def test_remove_accepted_with_202_without_wait_is_ok_and_still_leaving(
             "refused",
             HOLDER,
             ["min_prefill + min_decode = 2"],
+            None,
         ),
         (
             "d0",
             lambda f: f.answers.__setitem__(
                 ("/narwhal/engines/d0", "d0"),
-                (503, {"router": {"controls_fleet": False}, "error": "standby"}),
+                (
+                    503,
+                    {
+                        "generation": 1,
+                        "engines": [],
+                        "leaving": [],
+                        "error": "this router does not control the fleet",
+                    },
+                ),
             ),
             "failed",
             HOLDER,
-            ["run the command again"],
+            ["no longer controls the fleet", "run the command again"],
+            None,
         ),
         (
             "d0",
             lambda f: f.answers.__setitem__(
                 ("/narwhal/engines/d0", "d0"),
-                (503, {"router": {"controls_fleet": True}, "error": "fenced"}),
+                (
+                    503,
+                    {
+                        "generation": 1,
+                        "engines": [],
+                        "leaving": ["d0"],
+                        "error": "router control was fenced during the leave",
+                    },
+                ),
             ),
             "failed",
             HOLDER,
-            ["fenced"],
+            ["no longer controls the fleet", "run the command again"],
+            None,
+        ),
+        (
+            "d0",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/d0", "d0"),
+                (
+                    503,
+                    {
+                        "generation": 1,
+                        "engines": [],
+                        "leaving": ["d0"],
+                        "error": "process identity unreadable: ConnectError",
+                    },
+                ),
+            ),
+            "failed",
+            HOLDER,
+            ["process identity unreadable: ConnectError"],
+            "no longer controls the fleet",
         ),
         (
             "d0",
@@ -671,6 +710,7 @@ async def test_remove_accepted_with_202_without_wait_is_ok_and_still_leaving(
             "failed",
             None,
             ["no router controls the fleet"],
+            None,
         ),
         (
             "d0",
@@ -680,13 +720,22 @@ async def test_remove_accepted_with_202_without_wait_is_ok_and_still_leaving(
             "failed",
             HOLDER,
             ["ReadError"],
+            None,
         ),
     ],
-    ids=["404-unknown", "409-floor", "503-lost-lease", "503-fenced", "no-holder", "transport"],
+    ids=[
+        "404-unknown",
+        "409-floor",
+        "503-not-controlling",
+        "503-fenced",
+        "503-blocked-still-controlling",
+        "no-holder",
+        "transport",
+    ],
 )
 @pytest.mark.anyio
 async def test_remove_maps_refusals_503_and_missing_controller(
-    fleet, client, iid, setup, outcome, router, expected
+    fleet, client, iid, setup, outcome, router, expected, forbidden
 ):
     setup(fleet)
 
@@ -695,6 +744,26 @@ async def test_remove_maps_refusals_503_and_missing_controller(
     change = done["changes"][0]
     assert (done["outcome"], change["router"], change["left"]) == (outcome, router, False)
     assert all(part in (done["error"] or "") for part in expected)
+    assert forbidden is None or forbidden not in (done["error"] or "")
+
+
+@pytest.mark.parametrize("engines", [[], ["p0", "d0"], ["."], [".."], ["a/b"], ["n1:0"]])
+@pytest.mark.anyio
+async def test_remove_rejects_invalid_engine_ids_before_sending(fleet, client, engines):
+    with pytest.raises(ValueError, match=r"remove takes one engine ID|engine ID must hold"):
+        await remove(client, engines, deadline_s=None, wait=False, timeout_s=1.0)
+
+    assert fleet.sent == []
+
+
+@pytest.mark.anyio
+async def test_remove_does_not_mark_non_json_200_as_left(fleet, client):
+    fleet.answers[("/narwhal/engines/d0", "d0")] = (200, "not-json")
+
+    done = await remove(client, ["d0"], deadline_s=None, wait=False, timeout_s=1.0)
+
+    assert done["outcome"] == "ok"
+    assert done["changes"][0]["left"] is False
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,5 @@
 ---
-description: Join a running engine with narwhal fleet join, remove one with narwhal fleet remove, and reconcile membership to the fleet file with narwhal fleet reset.
+description: Add or remove running engines with narwhal fleet join and remove, and reconcile membership to the fleet file with narwhal fleet reset.
 type: guide
 ---
 
@@ -91,13 +91,13 @@ narwhal fleet status --target kubernetes
 | `degraded` | 3 | With `--wait`, the engine reached `deadline_exceeded` before leaving. |
 | `failed` | 4 | No router controls the fleet, the router returned `503`, or `--timeout` expired during `--wait`. |
 
-The router refuses to remove the last eligible engine, an engine in a shared-device group, or any engine needed for `min_prefill + min_decode`.
+The router refuses removal if the target is the last eligible engine, belongs to a shared-device group, or drops membership below `min_prefill + min_decode`.
 
 <a id="check-the-membership"></a>
 
 ### Stop the engine process
 
-Once the engine leaves membership, `narwhal fleet remove` prints the step that stops its engine process and sidecar. On SSH hosts, stop and remove the engine container and sidecar container on the engine's host. On Kubernetes, delete a standalone engine pod with `kubectl delete pod`. Do not delete a pod that `NarwhalFleet` owns, because the StatefulSet recreates it and the controller readmits it.
+Once the engine leaves membership, `narwhal fleet remove` prints the step that stops its process and sidecar. On SSH hosts, stop and remove the engine and sidecar containers on its host. On Kubernetes, delete a standalone engine pod with `kubectl delete pod`. Do not delete a pod owned by NarwhalFleet, because the StatefulSet recreates it and stalls router readmission. Update NarwhalFleet to stop it permanently.
 
 !!! warning
 

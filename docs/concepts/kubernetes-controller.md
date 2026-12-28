@@ -100,7 +100,7 @@ If a pass makes zero progress for 600 seconds, the controller stops renewing the
 
 Workstation commands (`narwhal fleet` and export commands) write request annotations onto the NarwhalFleet, and the controller posts responses to `status`. Each request carries a nonce matching its response.
 
-For fleet requests, the controller runs a `router-check` Job sending `status`, `drain`, `readmit`, `join`, `remove`, or `reset` to the routers. It records each result in `status.fleetRequests`. Mutating actions (`drain`, `readmit`, `join`, `remove`, `reset`) also append to the run directory's action log. See [Draining and readmitting engines](../operate/drain.md) and [Adding and removing engines](../operate/membership.md).
+For fleet requests, the controller runs a `router-check` Job sending `status`, `drain`, `readmit`, `join`, `remove`, or `reset` to the routers. It records each result in `status.fleetRequests`. For mutating actions (`drain`, `readmit`, `join`, `remove`, `reset`), the controller also appends to the run directory's action log. See [Draining and readmitting engines](../operate/drain.md) and [Adding and removing engines](../operate/membership.md).
 
 For exports, the controller copies the run record and missing finished attempts into ConfigMaps owned by an export Job. The Job logs those ConfigMaps without mounting the state volume. The controller writes the Job name to `status.exports`, then records the log's SHA-256 digest and byte size on completion so the workstation can verify both. See [Collecting diagnostics](../operate/diagnostics.md).
 

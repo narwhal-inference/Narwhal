@@ -536,6 +536,8 @@ async def leave_engine(
     poll_s: float = POLL_SECONDS,
 ) -> dict[str, Any]:
     """Drain an engine, remove it from membership, and wait for removal when requested."""
+    if not iid or not IID.fullmatch(iid) or iid in (".", ".."):
+        raise ValueError("engine ID must hold only letters, digits, '.', '_' and '-'")
     path = f"{MEMBERSHIP_PATH}/{iid}"
     if deadline_s is not None:
         path = f"{path}?deadline_s={deadline_s:g}"
@@ -584,7 +586,10 @@ async def leave_engine(
 
 def _left_membership(document: Mapping[str, Any], iid: str) -> bool:
     """Whether a membership document lists the engine in neither `engines` nor `leaving`."""
-    members = {str(entry.get("iid")) for entry in (document.get("engines") or [])}
+    engines = document.get("engines")
+    if not isinstance(engines, list):
+        return False
+    members = {str(entry.get("iid")) for entry in engines if isinstance(entry, Mapping)}
     leaving = {str(item) for item in (document.get("leaving") or [])}
     return iid not in members and iid not in leaving
 
@@ -603,7 +608,7 @@ async def remove(
     if len(engines) != 1:
         raise ValueError("remove takes one engine ID")
     iid = engines[0]
-    if not iid or not IID.fullmatch(iid):
+    if not iid or not IID.fullmatch(iid) or iid in (".", ".."):
         raise ValueError("engine ID must hold only letters, digits, '.', '_' and '-'")
     interval_s = POLL_SECONDS if poll_s is None else poll_s
     configured = (
@@ -640,8 +645,17 @@ async def remove(
     if response.status_code not in (200, 202):
         reason = router_error(response, iid)
         router = body.get("router")
-        controls = isinstance(router, dict) and router.get("controls_fleet") is True
-        if response.status_code == 503 and not controls:
+        error_field = body.get("error")
+        lost_control = (
+            (isinstance(router, dict) and router.get("controls_fleet") is False)
+            or (isinstance(error_field, dict) and error_field.get("code") == "standby")
+            or reason
+            in (
+                "this router does not control the fleet",
+                "router control was fenced during the leave",
+            )
+        )
+        if response.status_code == 503 and lost_control:
             reason = (
                 f"router {client.url} no longer controls the fleet ({reason}); the request was "
                 "sent to no other router, so run the command again"

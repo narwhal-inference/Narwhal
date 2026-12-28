@@ -137,6 +137,12 @@ def _check_request(
     elif verb == "remove":
         if len(engines) != 1:
             problems.append("remove names one engine")
+        elif (
+            not isinstance(engines[0], str)
+            or not ENTRY_IID.fullmatch(engines[0])
+            or engines[0] in (".", "..")
+        ):
+            problems.append("remove engine ID must hold only letters, digits, '.', '_' and '-'")
     elif engines:
         problems.append(f"{verb} names no engine")
     if len(engines) > MAX_ENGINES or not all(
