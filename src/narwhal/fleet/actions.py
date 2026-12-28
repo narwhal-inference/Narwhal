@@ -1,4 +1,4 @@
-"""Status, drain, readmit, join and reset actions of `narwhal fleet` at the controlling router."""
+"""Status, drain, readmit, join, remove and reset actions of `narwhal fleet`."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ..config.serialization import engine_row
 from ..redaction import credential_name
 from .routers import STATE_PATH, NoController, RouterClient, refusal
 
-VERBS = ("status", "drain", "readmit", "join", "reset")
+VERBS = ("status", "drain", "readmit", "join", "remove", "reset")
 IID = re.compile(r"[A-Za-z0-9._-]+")
 LIFECYCLE_PATH = "/narwhal/lifecycle"
 DRAIN_PATH = "/narwhal/lifecycle/drain"
@@ -536,6 +536,8 @@ async def leave_engine(
     poll_s: float = POLL_SECONDS,
 ) -> dict[str, Any]:
     """Drain an engine, remove it from membership, and wait for removal when requested."""
+    if not iid or not IID.fullmatch(iid) or iid in (".", ".."):
+        raise ValueError("engine ID must hold only letters, digits, '.', '_' and '-'")
     path = f"{MEMBERSHIP_PATH}/{iid}"
     if deadline_s is not None:
         path = f"{path}?deadline_s={deadline_s:g}"
@@ -579,6 +581,157 @@ async def leave_engine(
                 "outcome": FAILED,
                 "error": last_error or f"{iid} did not leave within {timeout_s:g} s",
             }
+        await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
+
+
+def _left_membership(document: Mapping[str, Any], iid: str) -> bool:
+    """Whether a membership document lists the engine in neither `engines` nor `leaving`."""
+    engines = document.get("engines")
+    if not isinstance(engines, list):
+        return False
+    members = {str(entry.get("iid")) for entry in engines if isinstance(entry, Mapping)}
+    leaving = {str(item) for item in (document.get("leaving") or [])}
+    return iid not in members and iid not in leaving
+
+
+async def remove(
+    client: RouterClient,
+    engines: Sequence[str],
+    *,
+    fleet_engines: Sequence[Mapping[str, Any]] | None = None,
+    deadline_s: float | None = None,
+    wait: bool = False,
+    timeout_s: float,
+    poll_s: float | None = None,
+) -> dict[str, Any]:
+    """Drain one engine and remove it from the router's membership."""
+    if len(engines) != 1:
+        raise ValueError("remove takes one engine ID")
+    iid = engines[0]
+    if not iid or not IID.fullmatch(iid) or iid in (".", ".."):
+        raise ValueError("engine ID must hold only letters, digits, '.', '_' and '-'")
+    interval_s = POLL_SECONDS if poll_s is None else poll_s
+    configured = (
+        None if fleet_engines is None else {str(entry.get("iid")) for entry in fleet_engines}
+    )
+    in_fleet_file = None if configured is None else (iid in configured)
+    read = time.monotonic() + min(timeout_s, READ_SECONDS)
+    before = await _try_view(client, read)
+    path = f"{MEMBERSHIP_PATH}/{iid}"
+    if deadline_s is not None:
+        path = f"{path}?deadline_s={deadline_s:g}"
+    change: dict[str, Any] = {
+        "action": "remove",
+        "engine": iid,
+        "path": path,
+        "before": _engine_state(before, iid),
+        "left": False,
+        "in_fleet_file": in_fleet_file,
+    }
+    deadline = time.monotonic() + min(timeout_s, READ_SECONDS)
+    try:
+        response = await client.act("DELETE", path, deadline, timeout=timeout_s)
+    except NoController as error:
+        change |= {"outcome": FAILED, "router": None, "status": None, "error": str(error)}
+        document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+        return document
+    except httpx.HTTPError as error:
+        message = f"router {client.url} {path} failed: {type(error).__name__}: {error}"
+        change |= {"outcome": FAILED, "router": client.url, "status": None, "error": message}
+        document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+        return document
+    change |= {"router": client.url, "status": response.status_code}
+    body = _document(response)
+    if response.status_code not in (200, 202):
+        reason = router_error(response, iid)
+        router = body.get("router")
+        error_field = body.get("error")
+        lost_control = (
+            (isinstance(router, dict) and router.get("controls_fleet") is False)
+            or (isinstance(error_field, dict) and error_field.get("code") == "standby")
+            or reason
+            in (
+                "this router does not control the fleet",
+                "router control was fenced during the leave",
+            )
+        )
+        if response.status_code == 503 and lost_control:
+            reason = (
+                f"router {client.url} no longer controls the fleet ({reason}); the request was "
+                "sent to no other router, so run the command again"
+            )
+        if response.status_code >= 500:
+            change |= {"outcome": FAILED, "error": reason}
+        else:
+            change = _name_members({**change, "outcome": REFUSED, "error": reason}, before)
+        document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+        return document
+    left = response.status_code == 200 and _left_membership(body, iid)
+    change |= {"outcome": OK, "left": left, "error": None}
+    if not wait:
+        if not left:
+            change["reason"] = "leaving"
+        document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+        return document
+    if left:
+        change["waited"] = {"state": "left", "waited_s": 0.0, "error": None}
+        document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+        return document
+    await _wait_removed(client, iid, change, timeout_s=timeout_s, poll_s=interval_s)
+    document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+    return document
+
+
+async def _wait_removed(
+    client: RouterClient,
+    iid: str,
+    change: dict[str, Any],
+    *,
+    timeout_s: float,
+    poll_s: float,
+) -> None:
+    """Poll membership and lifecycle until the engine leaves or reaches a terminal state."""
+    started = time.monotonic()
+    end = started + timeout_s
+    last: dict[str, Any] = {"state": "leaving", "waited_s": 0.0, "error": None}
+    while True:
+        step_end = min(end, time.monotonic() + READ_SECONDS)
+        try:
+            membership = await _read(client, MEMBERSHIP_PATH, step_end)
+            current = await _read(client, LIFECYCLE_PATH, step_end)
+        except FleetError as error:
+            last = {
+                "state": None,
+                "waited_s": round(time.monotonic() - started, 3),
+                "error": str(error),
+            }
+        else:
+            waited_s = round(time.monotonic() - started, 3)
+            if _left_membership(membership, iid):
+                change["left"] = True
+                change["waited"] = {"state": "left", "waited_s": waited_s, "error": None}
+                return
+            record = (current.get("engines") or {}).get(iid) or {}
+            state = record.get("state")
+            reason = record.get("error") or None
+            last = {"state": state or "leaving", "waited_s": waited_s, "error": reason}
+            if state == "deadline_exceeded":
+                change["waited"] = last
+                change["outcome"] = DEGRADED
+                detail = f": {reason}" if reason else ""
+                change["error"] = f"{iid} passed its drain deadline{detail}"
+                return
+            if state == "blocked":
+                change["waited"] = last
+                change["outcome"] = REFUSED
+                change["error"] = str(reason or f"{iid} blocked while leaving")
+                return
+        if time.monotonic() >= end:
+            change["waited"] = last
+            change["outcome"] = FAILED
+            detail = f": {last['error']}" if last["error"] else ""
+            change["error"] = f"{iid} was {last['state'] or 'unread'} after {timeout_s:g} s{detail}"
+            return
         await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
 
 
@@ -911,6 +1064,15 @@ async def perform(
                 engines=engines, fleet_engines=fleet_engines, entry=entry, env=env
             )
             document = await join(client, selected, timeout_s=timeout_s, env=env)
+        elif verb == "remove":
+            document = await remove(
+                client,
+                engines,
+                fleet_engines=fleet_engines,
+                deadline_s=deadline_s,
+                wait=wait,
+                timeout_s=timeout_s,
+            )
         elif verb == "reset":
             if fleet_engines is None:
                 raise ValueError("reset needs the fleet file")

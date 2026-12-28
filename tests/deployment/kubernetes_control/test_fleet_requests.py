@@ -7,7 +7,11 @@ import json
 import pytest
 
 from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
-from narwhal.deployment.kubernetes.target.deployment import FLEET
+from narwhal.deployment.kubernetes.graph import KUBERNETES_GRAPH
+from narwhal.deployment.kubernetes.target.deployment import FLEET, KubernetesDeployment, Topology
+from narwhal.deployment.pipeline.deploy_graph import EDGE, ENGINE, GROUP
+from narwhal.deployment.pipeline.runner.contract import Outcome
+from narwhal.runtime.kubernetes_api import POD
 
 from .conftest import add_stage, gate_log, status
 
@@ -171,3 +175,164 @@ def test_a_join_request_by_engine_id_reads_fleet_limits_and_refuses_unknown_engi
     assert ran.fleet_requests.fleet_once() == 1
 
     assert "the fleet file has no engine n9" in answer(api)["error"]
+
+
+def _pod_with_containers(name, *containers, container_id="containerd://c1"):
+    """Pod whose containers are running and ready."""
+    state = {"running": {"startedAt": "2026-01-01T00:00:00Z"}}
+    statuses = [
+        {
+            "name": container,
+            "containerID": container_id,
+            "imageID": "i1",
+            "ready": True,
+            "state": state,
+        }
+        for container in containers
+    ]
+    return {"metadata": {"name": name}, "status": {"containerStatuses": statuses}}
+
+
+def _container_identity(api, name):
+    """Identity recorded for a running container of a stored pod."""
+    return {
+        "pod_uid": api.get(POD, name)["metadata"]["uid"],
+        "container_id": "c1",
+        "image_id": "i1",
+        "started_at": "2026-01-01T00:00:00Z",
+    }
+
+
+def test_a_remove_request_logs_the_action_and_the_next_pass_keeps_the_engine_removed(
+    controller, api, fleet, run_directory, monkeypatch
+):
+    del fleet["spec"]["until"]
+    api.put(FLEET, fleet, event="ADDED")
+    for name in ("engine-1", "engine-2"):
+        api.put(POD, _pod_with_containers(name, "engine", "attestation"))
+    for name in ("router-0", "router-1"):
+        api.put(POD, _pod_with_containers(name, "router"))
+
+    monkeypatch.setattr(
+        Topology,
+        "instances",
+        lambda self, scope: (
+            ["engine-1", "engine-2"]
+            if scope == ENGINE
+            else ["group-1"]
+            if scope == GROUP
+            else ["gpu-a--gpu-b", "gpu-b--gpu-a"]
+            if scope == EDGE
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        Topology,
+        "related",
+        lambda self, relation, instance: (
+            ["group-1"]
+            if relation == "group"
+            else ["gpu-a--gpu-b" if instance == "engine-1" else "gpu-b--gpu-a"]
+        ),
+    )
+    ran_stages: list[tuple[str, str]] = []
+    build_runner = KubernetesDeployment.runner
+
+    def stubbed_runner(self):
+        runner = build_runner(self)
+
+        def make_action(stage_name):
+            def run_stage(context):
+                ran_stages.append((stage_name, context.instance))
+                if stage_name == "fleet-limits":
+                    (context.directory / "fleet.json").write_text(
+                        json.dumps(
+                            {
+                                "engines": [
+                                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                                ]
+                            }
+                        )
+                    )
+                products = {}
+                for fact in KUBERNETES_GRAPH.stages[stage_name].produces:
+                    if fact == "engine_identity" or fact == "sidecar_identity":
+                        products[fact] = {
+                            "pod": context.instance,
+                            **_container_identity(api, context.instance),
+                        }
+                    elif fact == "router_identity":
+                        products[fact] = {
+                            name: _container_identity(api, name)
+                            for name in ("router-0", "router-1")
+                        }
+                    elif fact == "link":
+                        products[fact] = {"bandwidth": "fp-" + context.instance}
+                    else:
+                        products[fact] = {"stage": stage_name, "instance": context.instance}
+                return Outcome(products)
+
+            return run_stage
+
+        for name, wrapped in runner.actions.items():
+            wrapped.action = make_action(name)  # type: ignore[attr-defined]
+        return runner
+
+    monkeypatch.setattr(KubernetesDeployment, "runner", stubbed_runner)
+
+    controller.pump()
+    controller.work_once()
+    assert status(api)["stage"] == "router-start"
+    assert ("router-start", "") in ran_stages
+
+    captured_scripts: list[str] = []
+
+    def run_remove_job(job):
+        captured_scripts.append(job["spec"]["template"]["spec"]["containers"][0]["command"][-1])
+        result = json.dumps(
+            {
+                "action": "remove",
+                "outcome": "ok",
+                "engines": ["n2"],
+                "changes": [
+                    {
+                        "action": "remove",
+                        "engine": "n2",
+                        "outcome": "ok",
+                        "left": True,
+                        "in_fleet_file": True,
+                    }
+                ],
+            }
+        ).encode()
+        return "Complete", gate_log({"result.json": result})
+
+    api.run_job = run_remove_job
+    request(api, controller, kubernetes_fleet.Request(NONCE, "remove", ("n2",), 120.0).value())
+    assert controller.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("remove", "ok")
+    assert '"fleet_engines"' in captured_scripts[0]
+    assert '"deadline_s": 120.0' in captured_scripts[0]
+    [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
+    assert json.loads(line)["action"] == "remove"
+
+    ran_stages.clear()
+    api.writes.clear()
+    controller.queue.add("narwhal/fleet")
+    controller.work_once()
+
+    assert ran_stages == []
+    assert ("create", "Job") not in [write[:2] for write in api.writes]
+
+    api.put(
+        POD,
+        _pod_with_containers("engine-2", "engine", "attestation", container_id="containerd://c2"),
+    )
+    controller.queue.add("narwhal/fleet")
+    controller.work_once()
+
+    assert ("engine-start", "engine-2") in ran_stages
+    assert ("router-start", "") in ran_stages

@@ -14,8 +14,8 @@ from ...config.serialization import engine_row
 from ..spec.fleet_resource import identity as fleet_resource
 
 FLEET_REQUEST = fleet_resource.FLEET_REQUEST
-VERBS = ("status", "drain", "readmit", "join", "reset")
-ACTIONS = ("drain", "readmit", "join", "reset")
+VERBS = ("status", "drain", "readmit", "join", "remove", "reset")
+ACTIONS = ("drain", "readmit", "join", "remove", "reset")
 JOIN_RELEASE = "0.66.0"
 NONCE = re.compile(r"[0-9a-f]{32}")
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
@@ -134,6 +134,15 @@ def _check_request(
             problems.append("join takes either one engine ID or entry, not both")
         elif entry is None and len(engines) != 1:
             problems.append("join names one engine or sets entry")
+    elif verb == "remove":
+        if len(engines) != 1:
+            problems.append("remove names one engine")
+        elif (
+            not isinstance(engines[0], str)
+            or not ENTRY_IID.fullmatch(engines[0])
+            or engines[0] in (".", "..")
+        ):
+            problems.append("remove engine ID must hold only letters, digits, '.', '_' and '-'")
     elif engines:
         problems.append(f"{verb} names no engine")
     if len(engines) > MAX_ENGINES or not all(
@@ -143,8 +152,8 @@ def _check_request(
     elif len(set(engines)) != len(engines):
         problems.append("engines names each engine once")
     if deadline_s is not None:
-        if verb != "drain":
-            problems.append("deadlineS goes with drain only")
+        if verb not in ("drain", "remove"):
+            problems.append("deadlineS goes with drain or remove only")
         elif not (math.isfinite(deadline_s) and 0 < deadline_s <= MAX_DEADLINE_SECONDS):
             problems.append(f"deadlineS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
     if entry is not None:
@@ -172,8 +181,8 @@ def _check_request(
 
 
 def stale_controller_error(verb: str, error: str) -> bool:
-    """Whether a refusal comes from an earlier controller release without `join` support."""
-    if verb != "join":
+    """Whether a refusal comes from an earlier controller release without `join` or `remove`."""
+    if verb not in ("join", "remove"):
         return False
     return "holds only nonce, verb, engines and deadlineS" in error or (
         "verb must be one of" in error and f"not {verb!r}" in error

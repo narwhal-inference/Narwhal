@@ -270,7 +270,7 @@ _STATUS = object_field(
                     "verb": string_field(
                         "The request's verb",
                         16,
-                        enum=["status", "drain", "readmit", "join", "reset"],
+                        enum=["status", "drain", "readmit", "join", "remove", "reset"],
                     ),
                     "job": string_field("The router-check Job's name", 63),
                     "outcome": string_field(

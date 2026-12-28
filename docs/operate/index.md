@@ -13,7 +13,7 @@ These guides are for a fleet that already serves on SSH hosts or on Kubernetes. 
 
 `narwhal fleet` sends each request to the lease-holding router. Run commands from the directory containing the fleet file, or pass `--fleet FILE`. On SSH hosts, it connects to each router through an SSH forward and reads the control token from the secrets file. On Kubernetes, the fleet controller runs the request in a Job. For the options, see [`narwhal fleet`](../reference/cli/fleet.md).
 
-Two operations are HTTP-only and have no CLI command. Send them to the lease-holding router with the control token as a bearer token.
+One operation is HTTP-only and has no CLI command. Send it to the lease-holding router with the control token as a bearer token.
 
 Inspect state without changing the fleet:
 
@@ -35,7 +35,7 @@ Change live router membership (leaving the fleet file unchanged):
 | Task | Command or route | Prerequisites |
 | --- | --- | --- |
 | Add one engine | `narwhal fleet join` | `individual` restart policy, a complete engine contract, no engine out of service, a profile for the new engine |
-| Remove one engine | `DELETE /narwhal/engines/<engine>` | `individual` restart policy, a complete engine contract, no other engine out of service |
+| Remove one engine | `narwhal fleet remove` | `individual` restart policy, a complete engine contract, no other engine out of service |
 | Return the fleet to its fleet file | `narwhal fleet reset` | The run directory of `narwhal deploy run` |
 
 Restart, upgrade, and collect diagnostics:
@@ -47,7 +47,7 @@ Restart, upgrade, and collect diagnostics:
 
 Under the `individual` restart policy, drain one engine and readmit it before draining another. The router rejects a drain while any other engine is out of service. See [Draining and readmitting engines](drain.md).
 
-On Kubernetes, the workstation needs write access to the NarwhalFleet, as in [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet). `narwhal fleet watch` and `drain --wait` work on SSH hosts only.
+On Kubernetes, the workstation needs write access to the NarwhalFleet, as in [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet). `narwhal fleet watch`, `drain --wait`, and `remove --wait` work on SSH hosts only.
 
 <div class="grid cards" markdown>
 

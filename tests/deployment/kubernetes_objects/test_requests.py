@@ -245,6 +245,8 @@ def test_fleet_request_parses_the_value_it_writes():
     assert fleet.Request.parse(fleet.Request(NONCE, "join", ("n5",)).value()) == fleet.Request(
         NONCE, "join", ("n5",)
     )
+    remove_request = fleet.Request(NONCE, "remove", ("n2",), 120.0)
+    assert fleet.Request.parse(remove_request.value()) == remove_request
 
 
 def test_fleet_request_enforces_size_limit_on_join_entry():
@@ -268,9 +270,21 @@ def test_fleet_request_enforces_size_limit_on_join_entry():
         ("status", ("n1",), None, None, "status names no engine"),
         ("readmit", ("n 1",), None, None, "engine IDs"),
         ("readmit", ("n1", "n1"), None, None, "each engine once"),
-        ("readmit", ("n1",), 10.0, None, "drain only"),
+        ("readmit", ("n1",), 10.0, None, "drain or remove only"),
         ("drain", ("n1",), 0.0, None, "positive seconds"),
         ("drain", ("n1",), math.inf, None, "positive seconds"),
+        ("remove", (), None, None, "remove names one engine"),
+        ("remove", ("n1", "n2"), None, None, "remove names one engine"),
+        ("remove", ("n1:0",), None, None, "remove engine ID"),
+        ("remove", (".",), None, None, "engine ID"),
+        ("remove", ("..",), None, None, "engine ID"),
+        (
+            "remove",
+            ("n1",),
+            None,
+            {"iid": "n1", "url": "http://n1:8000"},
+            "join only",
+        ),
         ("join", (), None, None, "join names one engine or sets entry"),
         ("join", ("n1", "n2"), None, None, "join names one engine or sets entry"),
         (
@@ -318,6 +332,12 @@ def test_fleet_request_enforces_size_limit_on_join_entry():
         "deadline-verb",
         "zero",
         "inf",
+        "remove-empty",
+        "remove-two",
+        "remove-colon",
+        "remove-dot",
+        "remove-dotdot",
+        "remove-entry",
         "join-empty",
         "join-two",
         "join-both",

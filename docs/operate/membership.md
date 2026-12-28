@@ -1,5 +1,5 @@
 ---
-description: Join a running engine with narwhal fleet join, remove one after draining it, and reconcile membership to the fleet file with narwhal fleet reset.
+description: Add or remove running engines with narwhal fleet join and remove, and reconcile membership to the fleet file with narwhal fleet reset.
 type: guide
 ---
 
@@ -16,7 +16,6 @@ For command options, see [`narwhal fleet`](../reference/cli/fleet.md). For route
 - The fleet runs with `recovery.engine_restart_policy` set to `individual` and has a complete engine contract. A router with the `whole_wave` policy refuses every join and leave.
 - No engine is draining, drained, past its drain deadline, validating, or blocked. The router refuses a join while any engine is out of service, and a leave while another engine is out of service.
 - Run `narwhal fleet` commands from the fleet file's directory, or pass `--fleet FILE`. On Kubernetes, add `--target kubernetes`.
-- Removing an engine calls `DELETE /narwhal/engines/<engine>` directly with `curl` and `NARWHAL_ROUTER_TOKEN`. On SSH hosts, forward the lease-holding router's port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)). On Kubernetes, run the request as in [Call a control route on Kubernetes](state.md#call-a-control-route-on-kubernetes).
 
 ## Add an engine
 
@@ -66,43 +65,45 @@ When you join an engine that the fleet file omits, `narwhal fleet status` marks 
 
 ## Remove an engine
 
-The router drains the engine before removing it from the fleet. Removal occurs after its outstanding requests have completed. `deadline_s` sets the drain deadline, and the default is 300 seconds. An engine that is already drained, past its deadline or blocked can leave when it is the only engine out of service.
+The router drains an engine before removing it from membership. Removal finishes once the engine's in-flight requests complete. An engine that is already drained, past its deadline, or blocked can leave when no other engine is out of service.
 
-This request removes the engine `n5`:
-
-```bash
-curl -s -X DELETE "http://127.0.0.1:18000/narwhal/engines/n5?deadline_s=300" \
-  -H "Authorization: Bearer $NARWHAL_ROUTER_TOKEN"
-```
-
-The router returns one of these statuses:
-
-| Status | Meaning |
-| :---: | --- |
-| 200 | The engine had no active requests and left membership. |
-| 202 | The engine is draining. `leaving` lists it until removal completes. |
-| 404 | No member engine has this name. |
-| 409 | Refused. `error` explains why. |
-| 503 | The router couldn't read the engine's process identity or doesn't control the fleet. `error` gives the cause. |
-
-The router refuses to remove the last eligible engine, an engine in a shared-device group, or any engine whose removal would drop the fleet below `min_prefill + min_decode`.
-
-### Check the membership
-
-Read the membership until `engines` omits the engine. The route needs the control token:
+To drain and remove `n5` on SSH hosts and wait until it leaves, run:
 
 ```bash
-curl -s http://127.0.0.1:18000/narwhal/engines \
-  -H "Authorization: Bearer $NARWHAL_ROUTER_TOKEN"
+narwhal fleet remove n5 --wait
 ```
 
-Stop the engine process and its sidecar after the engine has left.
+`--deadline SECONDS` sets the drain timeout in seconds, up to `86400`, with a default of `300`. Without `--wait`, `remove` returns once the router accepts the request and prints `ok (leaving)` while the engine drains.
+
+On Kubernetes, `--wait` is not supported, so start the removal and follow it with `narwhal fleet status`:
+
+```bash
+narwhal fleet remove n5 --target kubernetes
+narwhal fleet status --target kubernetes
+```
+
+`narwhal fleet remove` sends `DELETE /narwhal/engines/<engine>` to the lease-holding router and prints `remove <engine> at <router>: <outcome>`:
+
+| Outcome | Exit status | Meaning |
+| --- | :---: | --- |
+| `ok` | 0 | The router accepted the removal (`200` when already left, or `202` while draining). |
+| `refused` | 1 | The router refused with `404` or `409`, or the engine entered `blocked` during `--wait`. |
+| `degraded` | 3 | With `--wait`, the engine reached `deadline_exceeded` before leaving. |
+| `failed` | 4 | No router controls the fleet, the router returned `503`, or `--timeout` expired during `--wait`. |
+
+The router refuses removal if the target is the last eligible engine, belongs to a shared-device group, or drops membership below `min_prefill + min_decode`.
+
+<a id="check-the-membership"></a>
+
+### Stop the engine process
+
+Once the engine leaves membership, `narwhal fleet remove` prints the step that stops its process and sidecar. On SSH hosts, stop and remove the engine and sidecar containers on its host. On Kubernetes, delete a standalone engine pod with `kubectl delete pod`. Do not delete a pod owned by NarwhalFleet, because the StatefulSet recreates it and stalls router readmission. Update NarwhalFleet to stop it permanently.
 
 !!! warning
 
     On SSH hosts, the next deployment restarts every engine and interrupts service.
 
-To remove an engine permanently, delete it from the fleet file and [run the deployment again](../deploy/rerun.md). If you leave it in the fleet file, `narwhal fleet reset` adds it back. If you also removed its SSH host, `narwhal deploy run` prints the command to stop the engine.
+If the fleet file still lists the removed engine, `remove` warns that `narwhal fleet reset` and the next deployment add it back. To remove an engine permanently, delete it from the fleet file and [run the deployment again](../deploy/rerun.md).
 
 ## Return the fleet to its fleet file
 

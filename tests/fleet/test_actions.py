@@ -1,4 +1,4 @@
-"""Tests for the drain, readmit, join and reset actions and their outcomes."""
+"""Tests for the drain, readmit, join, remove and reset actions and their outcomes."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from narwhal.fleet.actions import (
     perform,
     promote_build,
     readmit,
+    remove,
     reset,
     resolve,
     router_error,
@@ -537,3 +538,298 @@ async def test_leave_engine_returns_refusal_without_polling_when_delete_is_rejec
     assert "last prefill" in (refused_409["error"] or "")
     assert (refused_404["outcome"], refused_404["status"]) == ("refused", 404)
     assert "unknown engine" in (refused_404["error"] or "")
+
+
+@pytest.mark.anyio
+async def test_remove_sends_delete_with_deadline_and_marks_left_and_fleet_membership(
+    fleet, client, configured
+):
+    queries: list[str] = []
+    handle = fleet.handle
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            queries.append(request.url.query.decode())
+        return handle(request)
+
+    tracked = router_client(capture)
+    fleet.set("x9", state="active")
+
+    done = await perform(
+        "remove",
+        tracked,
+        engines=["d0"],
+        fleet_engines=configured,
+        deadline_s=120.0,
+        timeout_s=1.0,
+        env={},
+    )
+    extra = await remove(
+        tracked,
+        ["x9"],
+        fleet_engines=configured,
+        deadline_s=None,
+        wait=False,
+        timeout_s=1.0,
+    )
+
+    assert outcomes(done) == [("remove", "d0", "ok")]
+    assert (done["outcome"], done["router"], done["error"]) == ("ok", HOLDER, None)
+    assert queries == ["deadline_s=120", ""]
+    change = done["changes"][0]
+    assert (change["left"], change["in_fleet_file"]) == (True, True)
+    assert (change["before"]["state"], change["after"]) == ("active", None)
+    assert (extra["changes"][0]["left"], extra["changes"][0]["in_fleet_file"]) == (True, False)
+
+
+def router_client(handler):
+    """Router client backed by a custom transport handler."""
+    from narwhal.fleet.routers import RouterClient
+
+    from .conftest import STANDBY, TOKEN
+
+    return RouterClient(
+        [HOLDER, STANDBY],
+        timeout_s=1.0,
+        transport=httpx.MockTransport(handler),
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        retry_s=0,
+    )
+
+
+@pytest.mark.anyio
+async def test_remove_accepted_with_202_without_wait_is_ok_and_still_leaving(
+    fleet, client, configured
+):
+    fleet.leave_polls = 2
+
+    done = await remove(
+        client,
+        ["d0"],
+        fleet_engines=configured,
+        deadline_s=None,
+        wait=False,
+        timeout_s=1.0,
+    )
+
+    change = done["changes"][0]
+    assert (done["outcome"], change["status"]) == ("ok", 202)
+    assert (change["left"], change["reason"], change["in_fleet_file"]) == (False, "leaving", True)
+
+
+@pytest.mark.parametrize(
+    ("iid", "setup", "outcome", "router", "expected", "forbidden"),
+    [
+        (
+            "n9",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/n9", "n9"), (404, {"error": "unknown engine: n9"})
+            ),
+            "refused",
+            HOLDER,
+            ["unknown engine: n9", "p0, d0"],
+            None,
+        ),
+        (
+            "p0",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/p0", "p0"),
+                (
+                    409,
+                    {
+                        "error": "leaving would keep 1 engine(s), fewer than "
+                        "min_prefill + min_decode = 2"
+                    },
+                ),
+            ),
+            "refused",
+            HOLDER,
+            ["min_prefill + min_decode = 2"],
+            None,
+        ),
+        (
+            "d0",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/d0", "d0"),
+                (
+                    503,
+                    {
+                        "generation": 1,
+                        "engines": [],
+                        "leaving": [],
+                        "error": "this router does not control the fleet",
+                    },
+                ),
+            ),
+            "failed",
+            HOLDER,
+            ["no longer controls the fleet", "run the command again"],
+            None,
+        ),
+        (
+            "d0",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/d0", "d0"),
+                (
+                    503,
+                    {
+                        "generation": 1,
+                        "engines": [],
+                        "leaving": ["d0"],
+                        "error": "router control was fenced during the leave",
+                    },
+                ),
+            ),
+            "failed",
+            HOLDER,
+            ["no longer controls the fleet", "run the command again"],
+            None,
+        ),
+        (
+            "d0",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/d0", "d0"),
+                (
+                    503,
+                    {
+                        "generation": 1,
+                        "engines": [],
+                        "leaving": ["d0"],
+                        "error": "process identity unreadable: ConnectError",
+                    },
+                ),
+            ),
+            "failed",
+            HOLDER,
+            ["process identity unreadable: ConnectError"],
+            "no longer controls the fleet",
+        ),
+        (
+            "d0",
+            lambda f: setattr(f, "holder", None),
+            "failed",
+            None,
+            ["no router controls the fleet"],
+            None,
+        ),
+        (
+            "d0",
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/d0", "d0"), httpx.ReadError("connection reset")
+            ),
+            "failed",
+            HOLDER,
+            ["ReadError"],
+            None,
+        ),
+    ],
+    ids=[
+        "404-unknown",
+        "409-floor",
+        "503-not-controlling",
+        "503-fenced",
+        "503-blocked-still-controlling",
+        "no-holder",
+        "transport",
+    ],
+)
+@pytest.mark.anyio
+async def test_remove_maps_refusals_503_and_missing_controller(
+    fleet, client, iid, setup, outcome, router, expected, forbidden
+):
+    setup(fleet)
+
+    done = await remove(client, [iid], deadline_s=None, wait=False, timeout_s=0.02)
+
+    change = done["changes"][0]
+    assert (done["outcome"], change["router"], change["left"]) == (outcome, router, False)
+    assert all(part in (done["error"] or "") for part in expected)
+    assert forbidden is None or forbidden not in (done["error"] or "")
+
+
+@pytest.mark.parametrize("engines", [[], ["p0", "d0"], ["."], [".."], ["a/b"], ["n1:0"]])
+@pytest.mark.anyio
+async def test_remove_rejects_invalid_engine_ids_before_sending(fleet, client, engines):
+    with pytest.raises(ValueError, match=r"remove takes one engine ID|engine ID must hold"):
+        await remove(client, engines, deadline_s=None, wait=False, timeout_s=1.0)
+
+    assert fleet.sent == []
+
+
+@pytest.mark.anyio
+async def test_remove_does_not_mark_non_json_200_as_left(fleet, client):
+    fleet.answers[("/narwhal/engines/d0", "d0")] = (200, "not-json")
+
+    done = await remove(client, ["d0"], deadline_s=None, wait=False, timeout_s=1.0)
+
+    assert done["outcome"] == "ok"
+    assert done["changes"][0]["left"] is False
+
+
+@pytest.mark.parametrize(
+    ("setup", "outcome", "left", "waited_state", "cause"),
+    [
+        (lambda f: setattr(f, "leave_polls", 2), "ok", True, "left", None),
+        (
+            lambda f: (
+                f.membership["leaving"].append("d0"),
+                f.set(
+                    "d0",
+                    state="deadline_exceeded",
+                    error="requests still in flight",
+                    leaving=True,
+                ),
+                f.answers.__setitem__(("/narwhal/engines/d0", "d0"), (202, f.membership)),
+            ),
+            "degraded",
+            False,
+            "deadline_exceeded",
+            "passed its drain deadline",
+        ),
+        (
+            lambda f: (
+                f.membership["leaving"].append("d0"),
+                f.set("d0", state="blocked", error="identity capture failed", leaving=True),
+                f.answers.__setitem__(("/narwhal/engines/d0", "d0"), (202, f.membership)),
+            ),
+            "refused",
+            False,
+            "blocked",
+            "identity capture failed",
+        ),
+        (
+            lambda f: (
+                f.membership["leaving"].append("d0"),
+                f.set("d0", state="draining", leaving=True),
+                f.answers.__setitem__(("/narwhal/engines/d0", "d0"), (202, f.membership)),
+            ),
+            "failed",
+            False,
+            "draining",
+            "was draining after",
+        ),
+    ],
+    ids=["left", "deadline-exceeded", "blocked", "timeout"],
+)
+@pytest.mark.anyio
+async def test_remove_with_wait_follows_engine_until_left_or_terminal_state(
+    fleet, client, setup, outcome, left, waited_state, cause
+):
+    setup(fleet)
+
+    done = await remove(
+        client,
+        ["d0"],
+        deadline_s=30.0,
+        wait=True,
+        timeout_s=0.03,
+        poll_s=0.005,
+    )
+
+    change = done["changes"][0]
+    assert (done["outcome"], change["left"], change["waited"]["state"]) == (
+        outcome,
+        left,
+        waited_state,
+    )
+    assert cause is None or cause in (change["error"] or "")

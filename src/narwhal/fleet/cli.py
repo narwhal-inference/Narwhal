@@ -9,6 +9,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import sys
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -37,6 +38,7 @@ DESCRIPTIONS = {
     "request per engine. The router readmits an engine when its readmission checks pass.",
     "join": "Validate a running engine and add it to the router's membership from the fleet "
     "file or an engine entry file.",
+    "remove": "Drain one engine and remove it from the router's membership.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -94,8 +96,8 @@ def add_commands(commands: Any) -> None:
     """Add `narwhal fleet` and its actions to the parser."""
     fleet = commands.add_parser(
         "fleet",
-        help="Report, drain, readmit, join, reset and watch a deployed fleet at the router that "
-        "holds the lease",
+        help="Report, drain, readmit, join, remove, reset and watch a deployed fleet at the "
+        "router that holds the lease",
         description="Inspect and manage a deployed fleet through the lease-holding router "
         "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
         epilog=documentation("reference/cli/fleet.md"),
@@ -104,7 +106,7 @@ def add_commands(commands: Any) -> None:
     for name, description in DESCRIPTIONS.items():
         verb = verbs.add_parser(name, help=description, description=description)
         results.add_format(verb)
-        if name == "drain":
+        if name in ("drain", "remove"):
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="engine ID")
@@ -175,24 +177,37 @@ def add_commands(commands: Any) -> None:
             help="Kubernetes namespace of the fleet. Applies with --target kubernetes (default: "
             "the namespace of the fleet file or of the run directory)",
         )
-        if name == "drain":
+        if name in ("drain", "remove"):
             verb.add_argument(
                 "--deadline",
                 type=_deadline,
                 metavar="SECONDS",
                 help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
+            wait_help = (
+                "wait until the engine is drained or past its deadline. Applies on SSH hosts"
+                if name == "drain"
+                else "wait until the engine leaves the membership or passes its drain deadline. "
+                "Applies on SSH hosts"
+            )
             verb.add_argument(
                 "--wait",
                 action="store_true",
-                help="wait until the engine is drained or past its deadline. Applies on SSH hosts",
+                help=wait_help,
             )
+        wait_clause = (
+            ", for the drain to finish with --wait"
+            if name == "drain"
+            else ", for the removal to finish with --wait"
+            if name == "remove"
+            else ""
+        )
         verb.add_argument(
             "--timeout",
             type=positive_seconds,
             metavar="SECONDS",
             help="seconds allowed for each router request"
-            + (", for the drain to finish with --wait" if name == "drain" else "")
+            + wait_clause
             + " and for the response of the fleet controller "
             f"(default: {TIMEOUT_SECONDS:g})",
         )
@@ -228,8 +243,8 @@ def _check(args: argparse.Namespace) -> None:
             )
         if getattr(args, "wait", False):
             raise ValueError(
-                "--wait follows a drain on SSH hosts; on Kubernetes run narwhal fleet status "
-                "--target kubernetes"
+                "--wait follows a drain or removal on SSH hosts; on Kubernetes run narwhal fleet "
+                "status --target kubernetes"
             )
         if args.fleet is None and args.namespace is None and args.run is None:
             raise ValueError(
@@ -671,6 +686,115 @@ def relaunch_hint(document: Mapping[str, Any], engine: str) -> str:
 DRAIN_STATES = ("draining", "drained", "deadline_exceeded")
 
 
+def _recorded_containers(
+    directory: Path | None,
+    iid: str,
+    fleet_engines: Sequence[Mapping[str, Any]] | None,
+) -> tuple[str, str, str] | None:
+    """Host, engine container and sidecar container recorded in an SSH run for an engine."""
+    from ..deployment.pipeline import run_record
+
+    if directory is None:
+        return None
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        found = run_record.read(directory)
+        if found.get("target") != "ssh":
+            return None
+        match = re.fullmatch(r"n([1-9][0-9]*)", iid)
+        node: int | None = None
+        if fleet_engines is not None:
+            configured = [str(item.get("iid")) for item in fleet_engines]
+            if iid not in configured:
+                return None
+            node = int(match[1]) if match else configured.index(iid) + 1
+        elif match:
+            node = int(match[1])
+        if node is None:
+            return None
+        role = f"engine-{node}"
+        stages = found.get("stages") or {}
+        engine_entry = stages.get(run_record.key("engine-start", role))
+        if not isinstance(engine_entry, Mapping):
+            return None
+        processes = engine_entry.get("processes") or []
+        proc = processes[0] if processes and isinstance(processes[0], Mapping) else {}
+        identity = (engine_entry.get("products") or {}).get("engine_identity") or {}
+        host = str(proc.get("host") or identity.get("host") or "")
+        engine_container = str(
+            proc.get("container")
+            or str(proc.get("container_id") or identity.get("container_id") or "")[:12]
+        )
+        if not engine_container:
+            return None
+        sidecar_entry = stages.get(run_record.key("sidecar-start", role))
+        sidecar_container = ""
+        if isinstance(sidecar_entry, Mapping):
+            sprocs = sidecar_entry.get("processes") or []
+            sproc = sprocs[0] if sprocs and isinstance(sprocs[0], Mapping) else {}
+            sidentity = (sidecar_entry.get("products") or {}).get("sidecar_identity") or {}
+            sidecar_container = str(
+                sproc.get("container")
+                or str(sproc.get("container_id") or sidentity.get("container_id") or "")[:12]
+            )
+        if not sidecar_container and found.get("run_id"):
+            sidecar_container = f"narwhal-{found['run_id']}-sidecar-{node}"
+        if sidecar_container:
+            return host, engine_container, sidecar_container
+    return None
+
+
+def _annotate_remove(document: Mapping[str, Any], directory: Path | None) -> None:
+    """Attach post-leave container or pod instructions and fleet-file warnings to remove changes."""
+    if document.get("action") != "remove":
+        return
+    fleet_engines: list[dict[str, Any]] | None = None
+    if document.get("target") != "kubernetes" and directory is not None:
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            fleet_engines = run_engines(directory)
+    for change in document.get("changes") or []:
+        if not isinstance(change, dict) or change.get("action") != "remove":
+            continue
+        iid = str(change.get("engine") or "")
+        in_fleet_file = change.get("in_fleet_file")
+        if change.get("left") is True:
+            if document.get("target") == "kubernetes":
+                if in_fleet_file is True:
+                    change["stop_hint"] = (
+                        f"NarwhalFleet owns {iid}'s pod and sidecar. Do not delete the pod "
+                        "directly. Update NarwhalFleet to stop them permanently."
+                    )
+                else:
+                    namespace = document.get("namespace")
+                    ns_flag = f" --namespace {shlex.quote(str(namespace))}" if namespace else ""
+                    command = f"kubectl delete pod <engine-pod>{ns_flag}"
+                    change["stop_command"] = command
+                    change["stop_hint"] = f"Stop {iid}'s standalone pod and sidecar: {command}"
+            else:
+                recorded = (
+                    None
+                    if in_fleet_file is False
+                    else _recorded_containers(directory, iid, fleet_engines)
+                )
+                if recorded is not None:
+                    host, engine_container, sidecar_container = recorded
+                    pair = f"{shlex.quote(engine_container)} {shlex.quote(sidecar_container)}"
+                    command = f"docker stop {pair} && docker rm {pair}"
+                    where = f"on {host}" if host else "on the engine's host"
+                else:
+                    command = (
+                        "docker stop <engine-container> <sidecar-container> && "
+                        "docker rm <engine-container> <sidecar-container>"
+                    )
+                    where = "on the engine's host"
+                change["stop_command"] = command
+                change["stop_hint"] = f"Stop its engine and sidecar containers {where}: {command}"
+        if change.get("outcome") == actions.OK and in_fleet_file is True:
+            change["warning"] = (
+                f"Warning: the fleet file still lists {iid}. narwhal fleet reset and the next "
+                f"deployment add {iid} back."
+            )
+
+
 def _print(document: Mapping[str, Any]) -> None:
     """Print an action document as text."""
     if document["action"] == "status":
@@ -713,6 +837,10 @@ def _print(document: Mapping[str, Any]) -> None:
         if change.get("error"):
             line += f": {change['error']}"
         print(line)
+        if change.get("stop_hint"):
+            print(f"  {change['stop_hint']}")
+        if change.get("warning"):
+            print(f"  {change['warning']}")
     for row in document.get("differences") or []:
         print(f"  {row['engine']} still differs from the fleet file: {row['difference']}")
 
@@ -767,6 +895,7 @@ def run(args: argparse.Namespace) -> int:
         **document,
         "finished_at": datetime.now(UTC).isoformat(),
     }
+    _annotate_remove(document, None if args.run is None else args.run.resolve())
     if args.run is not None and args.action != "status":
         record.append(args.run.resolve(), document)
     _print(document)

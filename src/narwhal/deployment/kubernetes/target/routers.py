@@ -341,7 +341,7 @@ class Routers:
         }
         if entry is not None:
             request["entry"] = dict(entry)
-        if verb in ("status", "reset") or (verb == "join" and entry is None):
+        if verb in ("status", "remove", "reset") or (verb == "join" and entry is None):
             fleet_engines = placement.read_json(
                 self.deployment.recorded("fleet-limits") / "fleet.json"
             )["engines"]

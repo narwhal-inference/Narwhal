@@ -1,4 +1,4 @@
-"""Controller side of fleet requests: status, drain, readmit, join and reset through the routers."""
+"""Controller side of fleet requests: status, drain, readmit, join, remove and reset."""
 
 from __future__ import annotations
 
