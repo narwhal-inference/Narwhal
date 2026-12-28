@@ -44,7 +44,7 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 | `--router-overhead-s` | float | `0.05` | Router overhead deducted from the TTFT budget in seconds. |
 | `--rate-scale` | float | `1.0` | Multiplier applied to trace or shape arrival rates. |
 | `--window` | string | | Source time window in seconds or START..END range to clip arrivals. |
-| `--transport` | `ucx_rdma` or `ucx_tcp` | | Override the card's KV handoff transport. |
+| `--transport` | `ucx_rdma` or `ucx_tcp` | | KV handoff transport override for the card. |
 | `--gpu-hour-usd` | float | | Hourly cost of one GPU in USD to report USD / 1M goodput tokens. |
 | `--find-min-engines` | flag | | Find the smallest engine count meeting `--target-attainment`. |
 | `--max-engines` | integer | `16` | Maximum engine count searched by `--find-min-engines`. |
@@ -52,8 +52,8 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 | `--cliff` | flag | | Sweep arrival-rate multipliers and report the highest passing req/s per strategy. |
 | `--compare` | string | | Comma-separated card slugs or .card.json paths (or all) to compare on equal GPUs. |
 | `--total-gpus` | integer | `--engines` * card tp_size | Total GPU pool for `--compare`. |
-| `--html-out` | path | | Write a self-contained offline HTML report with inline SVG charts to this path. |
-| `--fleet-out` | path | | Write a schema-validated NarwhalFleet YAML manifest for the winning strategy. |
+| `--html-out` | path | | Output path for a self-contained offline HTML report with inline SVG charts. |
+| `--fleet-out` | path | | Output path for a schema-validated NarwhalFleet YAML manifest for the winning strategy. |
 | `--target` | `kubernetes` or `ssh` | `kubernetes` | Deployment target for `--fleet-out`. |
 | `--no-interactive` | flag | | Run headless without launching the interactive terminal studio. |
 
@@ -64,5 +64,6 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 - `--gpu-hour-usd` is finite and positive when set.
 - `--target-attainment` is above 0 and at most 1.
 - `--trace` names an existing file when set.
-- `--fleet-out` must not exist.
+- `--compare`, `--find-min-engines` and `--cliff` exclude each other.
+- `--fleet-out` must not exist and rejects `--compare` and `--cliff`. `--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.
 - `--list-cards`, `--no-interactive`, `--format json`, `--find-min-engines`, `--cliff`, `--compare`, `--html-out` and `--fleet-out` run without starting the interactive studio.

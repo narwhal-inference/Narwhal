@@ -592,7 +592,9 @@ PAGES: tuple[Page, ...] = (
                         "`--gpu-hour-usd` is finite and positive when set.",
                         "`--target-attainment` is above 0 and at most 1.",
                         "`--trace` names an existing file when set.",
-                        "`--fleet-out` must not exist.",
+                        "`--compare`, `--find-min-engines` and `--cliff` exclude each other.",
+                        "`--fleet-out` must not exist and rejects `--compare` and `--cliff`. "
+                        "`--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.",
                         "`--list-cards`, `--no-interactive`, `--format json`, "
                         "`--find-min-engines`, `--cliff`, `--compare`, `--html-out` and "
                         "`--fleet-out` run without starting the interactive studio.",

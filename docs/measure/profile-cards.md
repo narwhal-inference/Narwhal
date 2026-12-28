@@ -5,7 +5,7 @@ type: guide
 
 # Exporting and sharing profile cards
 
-A profile card (`.card.json`, schema `narwhal.profile-card`) packages one engine's measured service curves, KV handoff timing, hardware metadata, and sanitized raw samples for offline CPU simulation in [`narwhal what-if`](what-if.md). Use `narwhal-profile --export-card` to share reproducible performance curves without exposing private hostnames, IP addresses, paths, or process digests, and `narwhal-profile --verify-card` to check any card on CPU.
+A profile card (`.card.json`, schema `narwhal.profile-card`) packages an engine's service curves, handoff timing, hardware metadata, and sanitized samples for [`narwhal what-if`](what-if.md). Run `narwhal-profile --export-card` to export curves without private hostnames, IPs, paths, or digests, and `narwhal-profile --verify-card` to validate cards on CPU.
 
 !!! note
 
@@ -15,8 +15,8 @@ For live profiling sweep options, see [Profiling engines](profiling.md) and [`na
 
 ## Prerequisites
 
-- **To export a card:** A router fleet file, a measured non-colocated `profiles.json` store, and its matching `profiles.samples.json` sidecar from `narwhal-profile` or the `profile` stage of `narwhal deploy run`.
-- **To verify a card:** `narwhal-inference` installed on any CPU machine and the `.card.json` file. No GPU, fleet file, or running engine is needed.
+- Exporting a card requires a router fleet file, a measured non-colocated `profiles.json` store, and its `profiles.samples.json` sidecar.
+- Verifying a card requires only `narwhal-inference` on CPU and the `.card.json` file, with no GPU or fleet file.
 
 ## Export a profile card from a measured engine
 
@@ -28,7 +28,7 @@ For live profiling sweep options, see [Profiling engines](profiling.md) and [`na
 
     `--export-card` refuses nominal rows, profiles missing a `.samples.json` sidecar, and `--colocated` shared-device rows.
 
-2. Export one engine's profile and samples into a `.card.json` file. Substitute `<engine>` with the engine ID in `fleet.json` (you can omit `--only` when the store has a single engine) and `<slug>` with a lowercase kebab-case name:
+2. Export one engine's profile into a `.card.json` file. Substitute `<engine>` with the engine ID in `fleet.json` (optional for single-engine stores) and `<slug>` with a lowercase kebab-case name:
 
     ```bash
     narwhal-profile \
@@ -38,15 +38,15 @@ For live profiling sweep options, see [Profiling engines](profiling.md) and [`na
       --export-card <slug>.card.json
     ```
 
-    When `fleet.json` sits inside a deployment run directory with `discover` evidence, `narwhal-profile` reads the GPU model, memory capacity, driver version, tensor-parallel size, and KV bytes per token automatically. Outside a deployment run directory, pass `--gpu-model`, `--gpu-memory-gib`, `--driver-version`, or `--kv-bytes-per-token` to record hardware fields that `fleet.json` omits.
+    Inside a deployment run directory with `discover` evidence, `narwhal-profile` reads GPU model, memory, driver, tensor-parallel size, and KV byte width automatically. Outside a run directory, pass `--model`, `--gpu-model`, `--gpu-memory-gib`, `--driver-version`, or `--kv-bytes-per-token` to supply fields that `fleet.json` omits.
 
-    During export, `narwhal-profile` performs three steps before writing `<slug>.card.json`:
+    Before writing `<slug>.card.json`, `narwhal-profile` cleans and checks the document in three steps:
 
-    - Strips `iid`, `generation_digest`, `generation_evidence`, `limits_path`, raw `decode_intervals`, phase wall-clock `seconds`, URLs, IPv4 and IPv6 addresses, GPU UUIDs, credentials, and local filesystem checkpoint paths (normalizing model paths to `<org>/<model>` or `<model>` identifiers).
-    - Keeps only the numeric sweep samples (`prefill`, `prefill_queue`, `decode`, `cached_prefill`, and `prefill_share`) needed to refit every coefficient deterministically.
-    - Runs full `--verify-card` validation on the assembled document and exits with status `2` if any privacy, refit, or roofline check fails.
+    - Strips `iid`, `generation_digest`, `generation_evidence`, `limits_path`, raw `decode_intervals`, phase `seconds`, URLs, IP addresses, GPU UUIDs, and credentials.
+    - Normalizes local checkpoint paths in `model` to public `<org>/<model>` or `<model>` identifiers, or uses `--model` when provided.
+    - Keeps only numeric sweep samples (`prefill`, `prefill_queue`, `decode`, `cached_prefill`, and `prefill_share`) and runs full `--verify-card` checks before writing.
 
-    On success, the command prints `exported profile card to <slug>.card.json` and exits with status `0`.
+    On success, `narwhal-profile` prints `exported profile card to <slug>.card.json` and exits with status `0`.
 
 ## Verify a profile card on CPU
 
@@ -56,19 +56,21 @@ Run `narwhal-profile --verify-card` to audit a card downloaded from a colleague 
 narwhal-profile --verify-card <slug>.card.json
 ```
 
-Pass `--format json` before `--verify-card` when validating cards in CI pipelines. The command prints `verified profile card <slug>.card.json` and exits with status `0` only when all four checks pass:
+Pass `--format json` before `--verify-card` in CI pipelines. `narwhal-profile` prints `verified profile card <slug>.card.json` and exits `0` when all four checks in this table pass:
 
-1. **Contract and privacy scan:** The document matches `narwhal.profile-card` version `1`, contains only finite numbers and allowed keys, uses a public `<org>/<model>` or `<model>` identifier rather than a filesystem path, and contains zero URLs, IP addresses, `host:port` endpoints, GPU UUIDs, private keys, or credential tokens.
-2. **Deterministic sample refit:** Refitting cold prefill, burst queue overhead, decode plane, cached-prefix prefill, and prefill-share slowdown directly from `samples` reproduces every coefficient in `profile` within `1e-9`, with `decode_fit_mape` and `decode_cv_mape` at or below `0.20`.
-3. **Hardware roofline and memory bounds:** On recognized GPU SKUs (`B200`, `GB200`, `H200`, `GH200`, `H100`, `A100`, `L40S`, and `MI300X`), measured decode step bandwidth and prefill throughput stay within physical HBM bandwidth and peak FLOPs ceilings across `tp_size` GPUs. When `kv_bytes_per_token` is recorded, `kv_capacity_tokens * kv_bytes_per_token` must also fit inside `tp_size * gpu_memory_gib`.
-4. **Domain consistency:** Prompt, decode concurrency, KV batch, and cached-prefix `min` and `max` bounds are ordered and non-empty, and `decode_max_kv_tokens` does not exceed `kv_capacity_tokens`.
+| Check | Requirement |
+| --- | --- |
+| Contract and privacy | Matches `narwhal.profile-card` v1 with finite numbers, a public model identifier, and zero URLs, IPs, endpoints, GPU UUIDs, or secrets. |
+| Sample refit | Refitting prefill, queue, decode, cached-prefix, and slowdown curves from `samples` matches `profile` within `1e-9` (`MAPE <= 0.20`). |
+| Roofline and memory | Throughput stays within GPU HBM and FLOPs ceilings, and `kv_capacity_tokens * kv_bytes_per_token` fits inside `tp_size * gpu_memory_gib`. |
+| Domain bounds | Prompt, decode concurrency, KV batch, and cached-prefix bounds are ordered, with `decode_max_kv_tokens <= kv_capacity_tokens`. |
 
 ## Contribute a profile card to Narwhal
 
-Bundled cards live under [`src/narwhal/simulation/cards/`](https://github.com/narwhal-inference/Narwhal/tree/main/src/narwhal/simulation/cards) and ship inside the `narwhal-inference` wheel so operators can evaluate hardware and models offline immediately after installation.
+Bundled cards live under [`src/narwhal/simulation/cards/`](https://github.com/narwhal-inference/Narwhal/tree/main/src/narwhal/simulation/cards) and ship in the `narwhal-inference` wheel so operators can simulate hardware offline after installation.
 
-1. Name the file `<gpu>-tp<tp>-<backend>-<model>-<precision>.card.json` using lowercase ASCII letters, digits, and hyphens, such as `h200-tp2-vllm-qwen3-235b-a22b-fp8.card.json`.
-2. Measure an idle engine on dedicated GPUs with at least three distinct `--prefill-lens` values and two `--decode-concurrency` values, then export the card directly into `src/narwhal/simulation/cards/`.
+1. Name the file `<gpu>-tp<tp>-<backend>-<model>-<precision>.card.json` in lowercase kebab-case, such as `h200-tp2-vllm-qwen3-235b-a22b-fp8.card.json`.
+2. Measure an idle engine on dedicated GPUs across at least three `--prefill-lens` values and two `--decode-concurrency` values. Export the resulting card into `src/narwhal/simulation/cards/`.
 3. Verify the card and run the bundled catalog test suite on CPU:
 
     ```bash
@@ -76,7 +78,7 @@ Bundled cards live under [`src/narwhal/simulation/cards/`](https://github.com/na
     pytest tests/profiling/test_bundled_cards.py
     ```
 
-    `test_bundled_cards.py` verifies sample refits, privacy invariants, wheel and sdist packaging, and the `200 KB` catalog budget across all shipped cards.
+    `test_bundled_cards.py` verifies sample refits, privacy rules, wheel and sdist packaging, and the `200 KB` compressed wheel budget across shipped cards.
 
 4. Confirm that `narwhal what-if` lists and replays your new card cleanly:
 
@@ -85,4 +87,4 @@ Bundled cards live under [`src/narwhal/simulation/cards/`](https://github.com/na
     narwhal what-if --card <slug> --shape steady --no-interactive
     ```
 
-5. Open a pull request adding the `.card.json` file and include the GPU SKU, driver version, engine container image tag, and tensor-parallel size in the pull request description.
+5. Open a pull request with the `.card.json` file. List the GPU SKU, driver version, engine image tag, and tensor-parallel size in the pull request description.

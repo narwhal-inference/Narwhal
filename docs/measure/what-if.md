@@ -5,7 +5,7 @@ type: guide
 
 # Simulating fleets with what-if
 
-`narwhal what-if` replays request traces or synthetic workload shapes against sample-verified profile cards on CPU. Use it to size a GPU pool, compare adaptive role switching against fixed prefill and decode splits, and write a starter `narwhal-fleet.yaml` before reserving hardware.
+`narwhal what-if` replays request traces or synthetic workload shapes against sample-verified profile cards on CPU. Use it to size a GPU pool, compare adaptive role switching against fixed splits, and write `narwhal-fleet.yaml` before reserving GPUs.
 
 | Task | Select with | Output |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ For every command option and validation rule, see [`narwhal what-if`](../referen
     narwhal what-if --list-cards
     ```
 
-    The command prints each card's slug, GPU SKU, tensor-parallel size, backend, and model name.
+    `narwhal what-if` prints each card's slug, GPU SKU, tensor-parallel size, backend, and model name.
 
 2. Start `narwhal what-if` in an interactive terminal:
 
@@ -39,15 +39,15 @@ For every command option and validation rule, see [`narwhal what-if`](../referen
     narwhal what-if
     ```
 
-    Running `narwhal what-if` with no arguments opens the card and workload picker, scanning up to three directory levels for local `.card.json` files, router journals, and fleet manifests while skipping credential files. Type to filter cards by slug, model, or backend, press `Tab` to cycle synthetic presets, and press `Enter` to open the flight deck.
+    Running `narwhal what-if` with no arguments opens the card and workload picker. The picker scans three directory levels for `.card.json` files, router journals, and fleet manifests, and skips credential files. Type to filter cards by slug, model, or backend, press `Tab` to cycle presets, and press `Enter` to start.
 
-    To open the flight deck directly on a specific card and trace, pass `--card` and `--trace`:
+    Pass `--card` and `--trace` to open the flight deck directly on a specific card and trace:
 
     ```bash
     narwhal what-if --card b200-tp1-vllm-qwen4-35b-a3b-fp8 --trace router-journal.jsonl
     ```
 
-3. Adjust fleet parameters with single-key shortcuts while watching SLO attainment, role switches, and `2x4` Unicode Braille load curves update in place:
+3. Adjust fleet parameters with single-key shortcuts to update SLO attainment, role switches, and `2x4` Unicode Braille load curves in place:
 
     | Key | Action |
     | --- | --- |
@@ -75,21 +75,21 @@ For every command option and validation rule, see [`narwhal what-if`](../referen
     | `/html [<path>]` | Write a self-contained offline HTML report with inline SVG charts |
     | `/copy` | Copy the Markdown scorecard to the clipboard via OSC-52 |
 
-    Set `NO_COLOR=1` in the environment to disable ANSI color codes and render plain `P` and `D` role markers on the role ribbon.
+    Set `NO_COLOR=1` in the environment to disable ANSI colors and show plain `P` and `D` role markers.
 
 ## Replay traces and synthetic shapes headlessly
 
-Pass `--no-interactive` for plain text summaries in scripts, or `--format json` to emit a single `narwhal.command-result` document on stdout whose `data` payload matches the `narwhal.simulation-report` schema.
+Pass `--no-interactive` to print plain text summaries in scripts. Pass `--format json` to print one `narwhal.command-result` document whose `data` field follows `narwhal.simulation-report`.
 
 ### Replay a recorded trace
 
-Pass `--trace` with a path to a recorded workload. By default, `--trace-format auto` inspects the file extension and first non-empty record to select one of five formats:
+Pass `--trace` with a recorded workload file. By default, `--trace-format auto` checks the file extension and first record to choose one of five formats:
 
 | Format | Expected input | Prefix-cache keys |
 | --- | --- | --- |
-| `journal` | Router request journal JSONL (`arrived`, `input_len`, `output_len`) | `prefix_hashes` or `session_id` when present |
+| `journal` | Router request journal JSONL (`arrived`, `input_len`, `output_len`) | `hash_ids` or `prefix_hashes` when present |
 | `block-trace` | Block-hash trace JSONL (`timestamp`, `input_length`, `output_length`, `hash_ids`) | `hash_ids` block sequence |
-| `usage-jsonl` | OpenAI completion log JSONL (`usage.prompt_tokens`, `usage.completion_tokens`) | Synthetic unique blocks |
+| `usage-jsonl` | OpenAI completion log JSONL (`usage.prompt_tokens`, `usage.completion_tokens`) | Shared session blocks from `session_id` or `conversation_id` and `cached_tokens`, or unique blocks |
 | `azure-csv` | Azure LLM inference CSV (`TIMESTAMP`, `ContextTokens`, `GeneratedTokens`) | Synthetic unique blocks |
 | `burst-csv` | BurstGPT CSV (`Timestamp`, `Request tokens`, `Response tokens`) | Synthetic unique blocks |
 
@@ -107,7 +107,7 @@ narwhal what-if \
 
 ### Generate a synthetic workload shape
 
-When `--trace` is unset, `--shape` selects a built-in preset (`phase-shift`, `steady`, `prefill-heavy`, `decode-heavy`, `agentic`, or `burst`), a JSON shape file, or a semicolon-separated inline phase specification:
+When `--trace` is unset, `--shape` accepts a built-in preset, a JSON shape file, or an inline phase list. Built-in presets are `phase-shift`, `steady`, `prefill-heavy`, `decode-heavy`, `agentic`, and `burst`:
 
 ```bash
 narwhal what-if \
@@ -118,11 +118,11 @@ narwhal what-if \
   --no-interactive
 ```
 
-Add `prefix=<tokens>,sessions=<count>` to any inline phase to simulate shared system prompts or multi-turn agent sessions across the virtual LRU prefix caches.
+Add `prefix=<tokens>,sessions=<count>` to an inline phase to model shared system prompts or multi-turn sessions across virtual prefix caches.
 
 ## Size a fleet and compare hardware or models
 
-1. Find the smallest engine pool that meets your target SLO attainment (`0.95` by default) across `2` to `--max-engines` engines:
+1. Search `2` to `--max-engines` engines for the smallest pool meeting `--target-attainment` (`0.95` by default):
 
     ```bash
     narwhal what-if \
@@ -133,9 +133,9 @@ Add `prefix=<tokens>,sessions=<count>` to any inline phase to simulate shared sy
       --target-attainment 0.95
     ```
 
-    `narwhal what-if` prints the minimum passing engine count and total GPU count, or reports that no pool up to `--max-engines` reached the target.
+    `narwhal what-if` prints the minimum passing engine and GPU counts, or states that no pool up to `--max-engines` passed.
 
-2. Sweep arrival-rate multipliers with `--cliff` to see where each fixed split saturates compared with adaptive role switching:
+2. Sweep arrival-rate multipliers with `--cliff` to compare where fixed splits saturate against adaptive role switching:
 
     ```bash
     narwhal what-if \
@@ -153,21 +153,23 @@ Add `prefix=<tokens>,sessions=<count>` to any inline phase to simulate shared sy
       --gpu-hour-usd 6.25
     ```
 
-    For each card, `narwhal what-if` divides `--total-gpus` by `tp_size` (requiring at least two engines per pool) and ranks candidates by winning SLO attainment and goodput tokens per GPU-second.
+    `narwhal what-if` divides `--total-gpus` by each card's `tp_size` (requiring at least two engines) and ranks options by SLO attainment and goodput.
 
 ## Interpret split comparisons and domain warnings
 
 Each counterfactual run replays identical request arrivals against up to four strategy classes:
 
-- **`Narwhal Adaptive`**: Runs Narwhal's live role controller, predictive admission gate, and prefix-aware placement over virtual engine clocks.
-- **`Fixed Split (predictive)`**: Pins static prefill and decode engine counts (such as `2P+6D` or `4P+4D`) while keeping predictive admission enabled.
-- **`Fixed Split (unbounded)`**: Pins the same static engine splits without predictive admission refusals, showing queue buildup under phase shifts.
-- **`Aggregated`**: Runs every engine as a combined prefill-and-decode server when the card includes measured `decode_prefill_slowdown` and `decode_prefill_max_share` interference bounds.
+| Strategy | Behavior |
+| --- | --- |
+| `Narwhal Adaptive` | Runs Narwhal's live role controller, predictive admission gate, and prefix-aware placement over virtual engine clocks. |
+| `Fixed Split (predictive)` | Pins static prefill and decode engine counts (such as `2P/6D` or `4P/4D`) while keeping predictive admission enabled. |
+| `Fixed Split (unbounded)` | Pins the same static engine splits without predictive admission refusals to reveal queue buildup during phase shifts. |
+| `Aggregated` | Runs every engine for both prefill and decode when the card records `decode_prefill_slowdown` and `decode_prefill_max_share`. |
 
-Check two diagnostic fields in the summary before acting on a sizing result:
+Check `dominant_bottleneck` and the `domain` counters before acting on a sizing result:
 
-- **`dominant_bottleneck`**: Names the primary cause of missed SLOs: `none`, `prefill_saturation` (TTFT breaches), `decode_tpot_saturation` (TPOT breaches), `kv_capacity_eviction` (KV cache pressure), `handoff_bandwidth` (KV transfer delay), `slot_wait` (concurrency queueing), or `out_of_domain`.
-- **Domain warnings (`domain.out_of_domain_requests` and `above_measured_requests`)**: Flag prompts outside `[prefill_min_tokens, prefill_max_tokens]` or decode batches above `decode_max_requests`. Extrapolating far outside the card's measured sweep reduces accuracy. Reprofile the engine with wider `--prefill-lens` or `--decode-concurrency` bounds when your workload triggers domain warnings.
+- `dominant_bottleneck` identifies the main cause of missed SLOs: `none`, `prefill_saturation`, `decode_tpot_saturation`, `kv_capacity_eviction`, `handoff_bandwidth`, `slot_wait`, or `out_of_domain`.
+- `narwhal what-if` increments `domain.out_of_domain_requests` for prompts outside `[prefill_min_tokens, prefill_max_tokens]` and `above_measured_requests` above `decode_max_requests`. Reprofile the engine with wider `--prefill-lens` or `--decode-concurrency` bounds when your workload exceeds the card's measured range.
 
 ## Export a NarwhalFleet manifest and HTML report
 
@@ -185,8 +187,8 @@ narwhal what-if \
   --html-out what-if-report.html
 ```
 
-Pass `--target ssh` instead of `--target kubernetes` to emit an SSH `NarwhalFleet` template with `192.0.2.0/24` example host placeholders.
+Pass `--target ssh` instead of `--target kubernetes` to emit an SSH `NarwhalFleet` template with `example.com` host placeholders.
 
-`what-if-report.html` embeds inline SVG charts for strategy attainment, arrival-rate cliffs, adaptive split timelines, and TTFT/TPOT percentiles with zero external network requests.
+`what-if-report.html` embeds inline SVG charts for strategy attainment, arrival-rate cliffs, split timelines, and latency percentiles without external network links.
 
-Before deploying `narwhal-fleet.yaml`, replace any placeholder model checkpoint paths, container image digests, or SSH host entries with your cluster values, then run `narwhal deploy plan` and `narwhal deploy run`. `narwhal deploy run` still profiles and calibrates the live engines on your target hardware before serving client traffic. See [Deploying to Kubernetes](../deploy/kubernetes.md) and [Deploying to SSH hosts](../deploy/ssh.md).
+Replace placeholder checkpoint paths, image digests, or SSH host entries in `narwhal-fleet.yaml` with your cluster values. Then run `narwhal deploy plan` and `narwhal deploy run`. `narwhal deploy run` still profiles and calibrates the live engines on your target hardware before serving client traffic. See [Deploying to Kubernetes](../deploy/kubernetes.md) and [Deploying to SSH hosts](../deploy/ssh.md).
