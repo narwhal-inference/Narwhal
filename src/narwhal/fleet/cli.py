@@ -57,6 +57,8 @@ DESCRIPTIONS = {
     "from the state and metrics of its router. Each frame also shows the time to first "
     "token and the time per output token at the median and the 95th percentile, the throughput "
     "and the role switches. After a takeover, the view reads the router that holds the lease.",
+    "explain": "Show the controller split scoring, demand evidence, active guards, and recent "
+    "role flips from the router that holds the lease.",
 }
 OUTCOMES: dict[str, tuple[str, int, str | None]] = {
     actions.OK: ("success", 0, None),
@@ -807,7 +809,18 @@ def _watch(args: argparse.Namespace) -> int:
     }
     results.set_data(document)
     if once:
-        print(watch.render(shown, document["router"], "narwhal fleet watch"), end="")
+        watch.print_once(
+            shown,
+            watch.Context(
+                instance=args.run or args.fleet,
+                router=document["router"],
+                model=None,
+                slots=None,
+                interval=args.interval,
+            ),
+            "narwhal fleet watch",
+            json=results.json_mode(),
+        )
     return 0
 
 
@@ -1109,11 +1122,106 @@ def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
         console.print(Text("Every engine matches the fleet file.", style="" if muted else "green"))
 
 
+def _explain_namespace(args: argparse.Namespace) -> str:
+    from ..deployment.kubernetes import cli as kubernetes_cli
+    from ..deployment.kubernetes import cluster as cluster_client
+    from ..deployment.pipeline.runner.contract import check_directory
+    from ..deployment.spec import fleet_spec
+
+    env = fleet_spec.workstation(os.environ)
+    namespace = _loaded(args).get(cluster_client.NAMESPACE)
+    if args.namespace and namespace and args.namespace != namespace:
+        raise ValueError(
+            f"--namespace {args.namespace} differs from the fleet file's metadata.namespace; "
+            "give one of them"
+        )
+    namespace = namespace or args.namespace
+    if args.run is not None:
+        directory = args.run.resolve()
+        check_directory(directory)
+        followed = kubernetes_cli.Session(directory, {**env, cluster_client.NAMESPACE: ""})
+        bound = followed.binding()
+        if bound is not None:
+            namespace = namespace or str(bound.get("namespace") or "")
+    if not namespace:
+        raise ValueError(
+            "name the fleet with --fleet, --namespace or the --run directory that follows it"
+        )
+    return str(namespace)
+
+
+def _explain(args: argparse.Namespace) -> int:
+    """Run `narwhal fleet explain` and return its exit status."""
+    from ..deployment.kubernetes.target import deployment as kubernetes_target
+    from ..deployment.spec import fleet_spec
+    from . import explain
+
+    context = "fleet explain"
+    timeout = args.timeout or READ_SECONDS
+    try:
+        _check(args)
+        if args.target == "local":
+            config, token, _ = _local_state(args.run)
+            router, state = asyncio.run(explain.fetch_state([config["router_url"]], token, timeout))
+        elif args.target == "kubernetes":
+            namespace = _explain_namespace(args)
+            router, state = explain.fetch_kubernetes_state(namespace, timeout)
+        else:
+            loaded = _loaded(args)
+            token = _token(args, loaded)
+            urls = _urls(args, loaded)
+            directory = None if args.run is None else args.run.resolve()
+            if args.router:
+                router, state = asyncio.run(explain.fetch_state(urls, token, timeout))
+            else:
+                env = {**fleet_spec.workstation(os.environ), **loaded}
+                with forwarded(env, _logs(directory)) as reach:
+                    router, state = asyncio.run(
+                        explain.fetch_state(urls, token, timeout, sockets=reach.sockets)
+                    )
+    except Unreachable as error:
+        results.record_error("operation_failed", str(error), stage="explain")
+        results.set_status("error")
+        print(f"narwhal: {context}: {error}", file=sys.stderr)
+        return 4
+    except httpx.HTTPError as error:
+        code = "no_controller" if isinstance(error, NoController) else "operation_failed"
+        results.record_error(code, str(error), stage="explain")
+        results.set_status("error")
+        print(f"narwhal: {context}: {error}", file=sys.stderr)
+        return 4
+    except kubernetes_target.ClusterError as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+    except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 2)
+    except OSError as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+    document = explain.build_explanation(
+        state,
+        router=router,
+        target=args.target,
+        run=None if args.run is None else str(args.run.resolve()),
+    )
+    results.set_data(document)
+    if not results.json_mode():
+        explain.render_explanation(document)
+    results.set_status("success")
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     """Run the selected `narwhal fleet` action, log it and return its exit status."""
     results.set_operation("fleet " + args.action)
     if args.action == "watch":
         return _watch(args)
+    if args.action == "explain":
+        return _explain(args)
     context = f"fleet {args.action}"
     timeout = args.timeout or TIMEOUT_SECONDS
     started = datetime.now(UTC).isoformat()

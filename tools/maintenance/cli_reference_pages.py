@@ -628,13 +628,19 @@ PAGES: tuple[Page, ...] = (
                     "it reads `--run` (default `runs/dev`) and rejects `--namespace` and "
                     "`--router`. `--interval` is positive.",
                 ),
+                (
+                    "explain",
+                    FLEET_TARGETS.format(name="explain")
+                    + " On Kubernetes, `explain` reads router state over a short-lived "
+                    "`kubectl port-forward`. `--timeout` is positive.",
+                ),
             ),
         ),
         description="Commands and options for narwhal fleet, with types and defaults.",
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and changes engine placement or "
-                "membership with eight commands: "
+                "membership with nine commands: "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -644,9 +650,10 @@ PAGES: tuple[Page, ...] = (
                     "remove",
                     "restart",
                     "reset",
+                    "watch",
                 )
                 + ", and "
-                + _links("narwhal fleet", "watch")
+                + _links("narwhal fleet", "explain")
                 + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
                 "[Draining and readmitting engines](../../operate/drain.md), "
                 "[Restarting engines](../../operate/restart-engines.md), and "
