@@ -172,12 +172,13 @@ def first_run(args: argparse.Namespace) -> int | None:
     if not given:
         return None
     names = ", ".join("--" + option.replace("_", "-") for option in given)
-    if args.target != "ssh":
+    if args.target not in (None, "ssh"):
         invalid(
             args.action,
             [f"{names}: these write the fleet file of SSH hosts; use them with --target ssh"],
         )
         return 2
+    args.target = "ssh"
     out = args.fleet or Path(deploy_init.FLEET_FILE)
     if out.exists():
         invalid(
@@ -343,8 +344,9 @@ def tunnel_command(args: argparse.Namespace, hosts: list[Host], env: dict[str, s
     host = _role_host(hosts, args.role)
     if len({local for local, _ in args.forward}) != len(args.forward):
         raise ValueError("Select a distinct local port for each forward")
-    address = str(args.remote_address)
-    if args.remote_address.version == 6:
+    remote = args.remote_address or ipaddress.ip_address("127.0.0.1")
+    address = str(remote)
+    if remote.version == 6:
         address = f"[{address}]"
     forwards = [f"127.0.0.1:{local}:{address}:{remote}" for local, remote in args.forward]
     ssh = _ssh(env, access_logs())

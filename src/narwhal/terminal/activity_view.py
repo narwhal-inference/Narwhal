@@ -1,0 +1,336 @@
+"""Live Rich progress renderer driven by `ToolActivity` snapshots."""
+
+from __future__ import annotations
+
+import statistics
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any
+
+from rich import box
+from rich.console import Console, Group
+from rich.live import Live
+from rich.panel import Panel
+from rich.progress_bar import ProgressBar
+from rich.table import Table
+from rich.text import Text
+
+from .. import command_results as results
+from ..observability.tools import ToolActivity
+from .console import interactive_console
+
+MAX_MATRIX_ENGINES = 8
+MIN_COLUMN_WIDTH = 10
+
+
+def _clock(seconds: float) -> str:
+    """Format elapsed or ETA seconds as mm:ss or h:mm:ss."""
+    minutes, rest = divmod(max(int(seconds), 0), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
+
+
+def _progress_footer(snapshot: Mapping[str, Any], *, no_color: bool) -> Table:
+    """Build the bottom progress bar with step counts, elapsed time, and ETA."""
+    completed = int(snapshot.get("completed") or 0)
+    total = int(snapshot.get("total") or 0)
+    elapsed_s = float(snapshot.get("elapsed_s") or 0.0)
+    eta = ""
+    if 0 < completed < total and elapsed_s > 0:
+        remaining = elapsed_s * (total - completed) / completed
+        eta = f"  ETA {_clock(remaining)}"
+    bar = ProgressBar(
+        total=max(total, 1),
+        completed=min(completed, max(total, 1)),
+        width=28,
+        complete_style="" if no_color else "cyan",
+        finished_style="" if no_color else "green",
+    )
+    grid = Table.grid(padding=(0, 2), expand=True)
+    grid.add_column(no_wrap=True)
+    grid.add_column(ratio=1, no_wrap=True)
+    grid.add_column(no_wrap=True, justify="right")
+    label = f"{completed}/{total}" if total else str(completed)
+    grid.add_row(
+        bar,
+        Text(label, style="" if no_color else "bold"),
+        Text(f"elapsed {_clock(elapsed_s)}{eta}", style="" if no_color else "dim"),
+    )
+    return grid
+
+
+def _gate_strip(gates: list[Mapping[str, Any]], *, no_color: bool, ascii_only: bool) -> Text | None:
+    """Build a compact checklist strip of preflight gates."""
+    if not gates:
+        return None
+    marks = {
+        "ok": ("+" if ascii_only else "✓", "green"),
+        "warn": ("!" if ascii_only else "⚠", "yellow"),
+        "skip": ("-" if ascii_only else "·", "dim"),
+        "fail": ("x" if ascii_only else "✗", "red"),
+        "running": (">" if ascii_only else "●", "cyan"),
+        "pending": ("." if ascii_only else "·", "dim"),
+    }
+    text = Text()
+    for index, gate in enumerate(gates):
+        if index:
+            text.append("   ")
+        symbol, color = marks.get(str(gate.get("status") or "pending"), (".", "dim"))
+        text.append(f"{symbol} {gate['name']}", style="" if no_color else color)
+    return text
+
+
+def _pair_cell(row: Mapping[str, Any] | None, *, no_color: bool, ascii_only: bool) -> Text:
+    """Render one cell of the directed KV handoff matrix."""
+    if row is None:
+        return Text("." if ascii_only else "· wait", style="" if no_color else "dim")
+    status = str(row.get("status") or "wait")
+    if status == "ok":
+        latency = row.get("latency_ms")
+        mark = "+" if ascii_only else "✓"
+        label = f"{mark} {float(latency):.0f}ms" if latency is not None else f"{mark} ok"
+        return Text(label, style="" if no_color else "green")
+    if status == "active":
+        done = int(row.get("done") or 0)
+        total = int(row.get("total") or 0)
+        mark = ">" if ascii_only else "●"
+        label = f"{mark} {done}/{total}" if total else f"{mark} run"
+        return Text(label, style="" if no_color else "cyan")
+    if status == "fail":
+        mark = "x" if ascii_only else "✗"
+        return Text(f"{mark} fail", style="" if no_color else "red")
+    return Text("." if ascii_only else "· wait", style="" if no_color else "dim")
+
+
+def _kv_matrix(
+    engines: list[str],
+    pairs: list[Mapping[str, Any]],
+    *,
+    width: int,
+    no_color: bool,
+    ascii_only: bool,
+) -> Table | None:
+    """Render the N x N directed KV matrix or a compact producer summary on narrow screens."""
+    if not engines or not pairs:
+        return None
+    by_pair = {(str(row["producer"]), str(row["consumer"])): row for row in pairs}
+    needed_width = 14 + MIN_COLUMN_WIDTH * len(engines)
+    if len(engines) > MAX_MATRIX_ENGINES or width < needed_width:
+        summary = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
+        summary.add_column("Producer", no_wrap=True)
+        summary.add_column("Passed", justify="right", no_wrap=True)
+        summary.add_column("Active", justify="right", no_wrap=True)
+        summary.add_column("Waiting", justify="right", no_wrap=True)
+        summary.add_column("Failed", justify="right", no_wrap=True)
+        summary.add_column("Median ms", justify="right", no_wrap=True)
+        for src in engines:
+            rows = [by_pair[(src, dst)] for dst in engines if dst != src and (src, dst) in by_pair]
+            if not rows:
+                continue
+            passed = sum(row.get("status") == "ok" for row in rows)
+            active = sum(row.get("status") == "active" for row in rows)
+            waiting = sum(row.get("status") in ("wait", "pending") for row in rows)
+            failed = sum(row.get("status") == "fail" for row in rows)
+            latencies = [
+                float(row["latency_ms"])
+                for row in rows
+                if row.get("status") == "ok" and row.get("latency_ms") is not None
+            ]
+            median = f"{statistics.median(latencies):.0f}" if latencies else "-"
+            summary.add_row(
+                src,
+                Text(str(passed), style="" if no_color else "green"),
+                Text(str(active), style="" if no_color else "cyan"),
+                str(waiting),
+                Text(str(failed), style="" if no_color else ("red" if failed else "dim")),
+                median,
+            )
+        return summary
+
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    table.add_column("src \\ dst", no_wrap=True, style="" if no_color else "dim")
+    for dst in engines:
+        table.add_column(dst, no_wrap=True, justify="right")
+    dash = "-" if ascii_only else "—"
+    for src in engines:
+        cells: list[str | Text] = [Text(src, style="" if no_color else "bold")]
+        for dst in engines:
+            if src == dst:
+                cells.append(Text(dash, style="" if no_color else "dim"))
+            else:
+                cells.append(
+                    _pair_cell(by_pair.get((src, dst)), no_color=no_color, ascii_only=ascii_only)
+                )
+        table.add_row(*cells)
+    return table
+
+
+def _sweep_table(
+    engines: list[str],
+    sweeps: Mapping[str, Mapping[str, Any]],
+    *,
+    no_color: bool,
+) -> Table:
+    """Render per-engine profiling progress lanes with fit quality columns."""
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
+    table.add_column("Engine", no_wrap=True)
+    table.add_column("Stage", no_wrap=True)
+    table.add_column("Progress", no_wrap=True)
+    table.add_column("Prefill R2", justify="right", no_wrap=True)
+    table.add_column("Decode MAPE", justify="right", no_wrap=True)
+    ordered = engines or sorted(sweeps)
+    for iid in ordered:
+        row = sweeps.get(iid) or {}
+        stage = str(row.get("stage") or "queued")
+        done = int(row.get("completed") or 0)
+        total = max(int(row.get("total") or 1), 1)
+        bar = ProgressBar(
+            total=total,
+            completed=min(done, total),
+            width=12,
+            complete_style="" if no_color else ("green" if stage == "done" else "cyan"),
+            finished_style="" if no_color else "green",
+        )
+        r2 = row.get("prefill_r2")
+        mape = row.get("decode_mape")
+        table.add_row(
+            iid,
+            Text(stage, style="" if no_color else ("green" if stage == "done" else "cyan")),
+            bar,
+            "-" if r2 is None else f"{float(r2):.3f}",
+            "-" if mape is None else f"{float(mape) * 100:.1f}%",
+        )
+    return table
+
+
+def _trial_view(trial: Mapping[str, Any], *, no_color: bool) -> list[Any]:
+    """Render live capacity trial counters, latencies, and attainment bar."""
+    offered = int(trial.get("offered") or 0)
+    total = max(int(trial.get("total") or 1), 1)
+    completed = int(trial.get("completed") or 0)
+    within = int(trial.get("within_slo") or 0)
+    refused = int(trial.get("refused") or 0)
+    failed = int(trial.get("failed") or 0)
+    target = float(trial.get("required_attainment") or 0.95)
+    attainment = within / offered if offered > 0 else 0.0
+    counts = Text.assemble(
+        "offered ",
+        (f"{offered}/{total}", "" if no_color else "bold"),
+        "   completed ",
+        (str(completed), "" if no_color else "green"),
+        "   refused ",
+        (str(refused), "" if no_color else ("yellow" if refused else "dim")),
+        "   failed ",
+        (str(failed), "" if no_color else ("red" if failed else "dim")),
+    )
+    lat = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    lat.add_column("Metric", no_wrap=True)
+    lat.add_column("p50", justify="right", no_wrap=True)
+    lat.add_column("p95", justify="right", no_wrap=True)
+    for label, key, scale, unit in (
+        ("TTFT", "ttft", 1.0, "s"),
+        ("TPOT", "tpot", 1000.0, "ms"),
+    ):
+        p50 = trial.get(f"{key}_p50")
+        p95 = trial.get(f"{key}_p95")
+        lat.add_row(
+            label,
+            "-" if p50 is None else f"{float(p50) * scale:.2f}{unit}",
+            "-" if p95 is None else f"{float(p95) * scale:.2f}{unit}",
+        )
+    ok = attainment >= target
+    bar = ProgressBar(
+        total=100,
+        completed=min(100, attainment * 100),
+        width=28,
+        complete_style="" if no_color else ("green" if ok else "yellow"),
+        finished_style="" if no_color else "green",
+    )
+    att_row = Table.grid(padding=(0, 2))
+    att_row.add_column(no_wrap=True)
+    att_row.add_column(no_wrap=True)
+    att_row.add_row(
+        bar,
+        Text(
+            f"attainment {attainment * 100:.1f}%  (target {target * 100:.1f}%)",
+            style="" if no_color else ("green" if ok else "yellow"),
+        ),
+    )
+    return [counts, lat, att_row]
+
+
+def render_activity_frame(
+    snapshot: Mapping[str, Any],
+    *,
+    title: str,
+    width: int = 100,
+    no_color: bool = False,
+    ascii_only: bool = False,
+) -> Panel:
+    """Render one frame of a `ToolActivity` snapshot as a Rich panel."""
+    operation = str(snapshot.get("operation") or "")
+    engines = [str(iid) for iid in snapshot.get("engine_order") or []]
+    parts: list[Any] = []
+    if operation == "trial" and snapshot.get("trial") is not None:
+        parts.extend(_trial_view(snapshot["trial"], no_color=no_color))
+    elif operation == "profiling":
+        sweeps = snapshot.get("engine_sweeps") or {}
+        parts.append(_sweep_table(engines, sweeps, no_color=no_color))
+    else:
+        strip = _gate_strip(
+            list(snapshot.get("gates") or []), no_color=no_color, ascii_only=ascii_only
+        )
+        if strip is not None:
+            parts.append(strip)
+        matrix = _kv_matrix(
+            engines,
+            list(snapshot.get("pairs") or []),
+            width=width,
+            no_color=no_color,
+            ascii_only=ascii_only,
+        )
+        if matrix is not None:
+            parts.append(matrix)
+    parts.append(_progress_footer(snapshot, no_color=no_color))
+    return Panel(
+        Group(*parts),
+        title=title,
+        title_align="left",
+        border_style="" if no_color else "cyan",
+        padding=(0, 2),
+    )
+
+
+@contextmanager
+def live_activity(
+    activity: ToolActivity,
+    *,
+    title: str,
+    console: Console | None = None,
+    refresh_per_second: float = 8.0,
+) -> Iterator[None]:
+    """Show a live Rich view for `activity` on interactive TTYs, or do nothing on pipes."""
+    active = console if console is not None else interactive_console(json=results.json_mode())
+    if active is None:
+        yield
+        return
+
+    def render() -> Panel:
+        return render_activity_frame(
+            activity.snapshot(),
+            title=title,
+            width=active.width,
+            no_color=bool(active.no_color),
+            ascii_only=active.options.ascii_only,
+        )
+
+    with Live(
+        console=active,
+        get_renderable=render,
+        auto_refresh=refresh_per_second > 0,
+        refresh_per_second=max(refresh_per_second, 0.1),
+        transient=True,
+        redirect_stdout=True,
+        redirect_stderr=False,
+    ):
+        yield

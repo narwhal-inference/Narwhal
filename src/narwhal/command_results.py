@@ -21,6 +21,7 @@ import httpx
 
 from .contracts import COMMAND_RESULT, CONTRACTS, versioned
 from .redaction import Redactor
+from .terminal.console import COLOR_CHOICES, ColorMode, reset_color_mode, set_color_mode
 
 EXIT_CODES = {
     "success": 0,
@@ -64,9 +65,50 @@ def add_format(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_color(parser: argparse.ArgumentParser) -> None:
+    """Add the `--color` option that selects terminal color mode."""
+    parser.add_argument(
+        "--color",
+        choices=COLOR_CHOICES,
+        default="auto",
+        help="terminal color mode (default: %(default)s)",
+    )
+
+
+def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
+    """Arguments without valid `--color` options, and the selected color mode."""
+    stripped: list[str] = []
+    selected: ColorMode = "auto"
+    index = 0
+    while index < len(argv):
+        value = argv[index]
+        if value == "--":
+            stripped.extend(argv[index:])
+            break
+        if value.startswith("--color="):
+            choice = value.partition("=")[2]
+            if choice in COLOR_CHOICES:
+                selected = choice  # type: ignore[assignment]
+                index += 1
+                continue
+        elif value == "--color" and index + 1 < len(argv) and argv[index + 1] in COLOR_CHOICES:
+            selected = argv[index + 1]  # type: ignore[assignment]
+            index += 2
+            continue
+        stripped.append(value)
+        index += 1
+    return stripped, selected
+
+
 def protect_environment(name: str) -> None:
     """Mark the value of an environment variable as a secret to redact from the result."""
     if (result := _active.get()) is not None and name and (value := os.environ.get(name)):
+        result.secrets.add(value)
+
+
+def protect_value(value: str | None) -> None:
+    """Mark a secret value for redaction from the active command result."""
+    if (result := _active.get()) is not None and value:
         result.secrets.add(value)
 
 
@@ -245,9 +287,15 @@ def invoke(
     capture_child_stdout: bool = True,
 ) -> int:
     """Run a command and, when JSON output is requested, print its result as one JSON document."""
-    arguments, requested = output_arguments(list(sys.argv[1:] if argv is None else argv))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    without_format, requested = output_arguments(raw)
+    arguments, selected_color = color_arguments(without_format)
+    color_token = set_color_mode(selected_color)
     if not requested:
-        return callback(arguments)
+        try:
+            return callback(arguments)
+        finally:
+            reset_color_mode(color_token)
     result = _Result(command, operation)
     token = _active.set(result)
     stdout = sys.stdout
@@ -357,3 +405,4 @@ def invoke(
         return exit_code
     finally:
         _active.reset(token)
+        reset_color_mode(color_token)

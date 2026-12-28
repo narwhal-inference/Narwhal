@@ -25,9 +25,11 @@
 | Dev templates, the `narwhal deploy --target local` fleet, and `narwhal dev ask`, `watch`, and `demo` | `dev/` |
 | Engine launch plans and checks, stage runs, process supervision, attestation capture, and `narwhal deploy` | `deployment/` |
 | `narwhal fleet`: router pair client, fleet actions, and action log                  | `fleet/`                                              |
+| Shared Rich console, color mode, chip, key-reading, and Braille plotting helpers    | `terminal/`                                           |
+| Counterfactual trace replay, profile cards, and `narwhal what-if`                   | `simulation/`                                         |
 | Engine backend registry and backend implementations                                 | `backends/`, `backends/<name>/`                       |
 | Gateway API Inference Extension endpoint picker                                     | `gateway/`                                            |
-| `narwhal` root command, command results, shared options, and failure messages       | `command.py`, `command_results.py`, `cli_support.py` |
+| `narwhal` root command, completion, command results, shared options, and failure messages | `command.py`, `completion.py`, `command_results.py`, `cli_support.py` |
 | Credential redaction for command results, diagnostic bundles, and deploy messages   | `redaction.py`                                        |
 | Process identity from `/proc`, owner-only file writes, and file digests             | `processes.py`, `files.py`                            |
 | Serving entry point, versioned document contracts, Kubernetes API group, installed version and build identity, logo, example fleet file, and shared types | `cli.py`, `contracts.py`, `provenance.py`, `logo.py`, `fleet.example.json`, `types.py` |

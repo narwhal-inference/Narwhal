@@ -19,6 +19,7 @@ from ...observability.tools import ToolActivity, serve_tool_metrics
 from ...profiling.calibration import MIN_SAMPLES_PER_GROUP, write_build_evidence
 from ...profiling.probe.calibrate import calibrate
 from ...profiling.probe.drain import router_headers
+from ...terminal.activity_view import live_activity
 from .evidence import verify_directed_kv_evidence
 from .output import REQUESTS, OutputCheck
 from .preflight import run
@@ -259,7 +260,10 @@ def _main(argv: list[str]) -> int:
             results.add_artifact("first_token_calibration", calibration_out)
             lengths = tuple(int(part) for part in input_tokens.split(","))
             activity = ToolActivity("calibration")
-            with serve_tool_metrics(activity, metrics_url):
+            with (
+                serve_tool_metrics(activity, metrics_url),
+                live_activity(activity, title="narwhal check calibrate"),
+            ):
                 code = asyncio.run(
                     calibrate(
                         cfg,
@@ -294,7 +298,10 @@ def _main(argv: list[str]) -> int:
             print("directed KV evidence matches the current fleet, profiles, and processes")
             return 0
         activity = ToolActivity("preflight")
-        with serve_tool_metrics(activity, metrics_url):
+        with (
+            serve_tool_metrics(activity, metrics_url),
+            live_activity(activity, title="narwhal check preflight"),
+        ):
             return asyncio.run(
                 run(
                     cfg,

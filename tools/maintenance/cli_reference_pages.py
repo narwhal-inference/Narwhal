@@ -70,7 +70,8 @@ FLEET_TARGETS = (
     "With `--target ssh`, `{name}` needs `--fleet` or `--router`, `--run` needs `--fleet`, and "
     "`--namespace` is rejected. With `--target kubernetes`, `{name}` needs `--fleet`, "
     "`--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the "
-    "`metadata.namespace` of `--fleet` when both are given."
+    "`metadata.namespace` of `--fleet` when both are given. With `--target local`, `{name}` "
+    "reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`."
 )
 ENGINE_CHECK = (
     "`narwhal-engine check` invokes `_check` inside the engine image. Both positional arguments "
@@ -225,9 +226,19 @@ PAGES: tuple[Page, ...] = (
         Command(
             "narwhal",
             ROOT_PARSER,
-            only=("config", "diagnostics"),
+            only=("config", "completion", "card", "observe", "doctor", "diagnostics"),
             rules=(
-                ("", "`--format` is accepted before or after the subcommand."),
+                ("", "`--format` and `--color` are accepted before or after the subcommand."),
+                (
+                    "config inspect",
+                    "`--model` applies to SSH and Kubernetes `NarwhalFleet` YAML manifests only.",
+                ),
+                (
+                    "config diff",
+                    "Both files must have the same kind: router fleet JSON or `NarwhalFleet` "
+                    "YAML. Mismatched kinds exit with status 2. Secret values and references "
+                    "print as `[REDACTED]`.",
+                ),
                 (
                     "diagnostics collect",
                     "`--router` is an absolute `http` or `https` URL without credentials, a query "
@@ -243,15 +254,58 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to six command families. The root options and the options "
-                "of `narwhal config` and `narwhal diagnostics` are below. The other four "
-                "families have their own pages.",
+                "`narwhal` dispatches to fourteen command families. The root options and the "
+                "options of `narwhal config`, `narwhal completion`, `narwhal card`, "
+                "`narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. "
+                "The other eight families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
                     (
                         "`narwhal config`",
-                        "Validate and inspect a router fleet file.",
-                        _links("narwhal config", "validate", "inspect"),
+                        "Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML "
+                        "manifests offline.",
+                        _links("narwhal config", "validate", "inspect", "diff"),
+                    ),
+                    (
+                        "`narwhal completion`",
+                        "Print shell completion scripts for bash, zsh, or fish.",
+                        "[`narwhal completion`](#narwhal-completion)",
+                    ),
+                    (
+                        "`narwhal card`",
+                        "Export, verify, and list portable profile cards.",
+                        _links("narwhal card", "export", "verify", "list"),
+                    ),
+                    (
+                        "`narwhal observe`",
+                        "Start the monitoring stack and write Prometheus target files.",
+                        _links("narwhal observe", "up", "targets"),
+                    ),
+                    (
+                        "`narwhal journal`",
+                        "Summarize and tail router request journals.",
+                        "[`narwhal journal`](journal.md)",
+                    ),
+                    (
+                        "`narwhal profile`",
+                        "Measure, refit, merge, and copy engine performance profiles.",
+                        "[`narwhal profile`](profile.md)",
+                    ),
+                    (
+                        "`narwhal check`",
+                        "Run preflight gates, calibration, output, and KV evidence checks.",
+                        "[`narwhal check`](check.md)",
+                    ),
+                    (
+                        "`narwhal trial`",
+                        "Prepare workloads and run capacity trials against a router.",
+                        "[`narwhal trial`](trial.md)",
+                    ),
+                    (
+                        "`narwhal doctor`",
+                        "Check workstation prerequisites, manifests, permissions, and cluster "
+                        "readiness.",
+                        "[`narwhal doctor`](#narwhal-doctor)",
                     ),
                     (
                         "`narwhal diagnostics`",
@@ -265,8 +319,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleet`",
-                        "Report, drain, readmit, join, remove, restart, reset and watch a "
-                        "deployed fleet.",
+                        "Inspect, explain, query, stream logs, watch, drain, readmit, join, "
+                        "remove, restart, and reset a deployed fleet.",
                         "[`narwhal fleet`](fleet.md)",
                     ),
                     (
@@ -298,6 +352,8 @@ PAGES: tuple[Page, ...] = (
                     "init",
                     "With `--target ssh`:\n\n"
                     + _list(
+                        "With no options on an interactive terminal, `init` opens a guided setup "
+                        "wizard.",
                         "`init` needs `--hosts`, `--known-hosts` and `--model`, and rejects "
                         "`--run`, `--template`, `--engine-count`, `--port-base` and "
                         "`--accelerator`.",
@@ -423,10 +479,16 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "tunnel",
-                    SSH_ONLY.format(name="tunnel")
-                    + " `--role` is a role of the host inventory. Each port of `--forward` is "
-                    "from 1 to 65535, and each `--forward` uses a distinct local port. "
-                    "`tunnel` rejects `--format json`.",
+                    "Applies to SSH hosts and `--target kubernetes`, and rejects `--target local`. "
+                    "Pass `--service` (`router`, `grafana`, `prometheus`, `witness`, or `all`) "
+                    "or `--forward LOCAL_PORT:REMOTE_PORT`. Service presets pick a free loopback "
+                    "port when the default is busy. `tunnel` rejects `--format json`.",
+                ),
+                (
+                    "logs",
+                    "`--stage` and `--role` exclude each other. `--tail` is at least 1, and "
+                    "`--follow` rejects `--format json`. Narwhal redacts credentials from every "
+                    "emitted line.",
                 ),
             ),
         ),
@@ -450,10 +512,13 @@ PAGES: tuple[Page, ...] = (
                 "`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and "
                 "prints whether `run` would run or skip each stage. `run` runs the stages. "
                 "`status` prints the state of each stage and whether each started process still "
-                "runs. `down` stops what the run started. `--target` selects the target of each "
-                "of these subcommands: `ssh`, `kubernetes` or `local`, and the default is `ssh`. "
-                "`init` accepts `ssh` and `local`.",
-                "The remaining subcommands apply to SSH hosts only:",
+                "runs. `down` stops what the run started. `logs` streams deployment and role logs "
+                "across targets. `--target` selects the target of each of these subcommands: "
+                "`ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from "
+                "explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` "
+                "accepts `ssh` and `local`, and `tunnel` accepts `ssh` and `kubernetes`.",
+                "The remaining subcommands apply to SSH hosts only, except `tunnel` which also "
+                "supports `--target kubernetes`:",
                 _table(
                     ("Subcommand", "Purpose"),
                     (
@@ -474,6 +539,11 @@ PAGES: tuple[Page, ...] = (
                         "engine hosts.",
                     ),
                     (
+                        _links("narwhal deploy", "logs"),
+                        "Stream redacted stage or role logs across local, SSH, and Kubernetes "
+                        "targets.",
+                    ),
+                    (
                         _links("narwhal deploy", "roll"),
                         "Update a running fleet to `spec.engines.image` one engine at a time.",
                     ),
@@ -488,7 +558,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         _links("narwhal deploy", "tunnel"),
-                        "Forward loopback ports of the workstation to the host of a role.",
+                        "Forward workstation loopback ports to SSH hosts or Kubernetes services.",
                     ),
                 ),
                 "For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), "
@@ -561,7 +631,8 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "restart",
-                    "The target rules of `status` apply. With `--target ssh`, `restart` requires "
+                    "The target rules of `status` apply, except `restart` rejects "
+                    "`--target local`. With `--target ssh`, `restart` requires "
                     "a fleet file and a run directory. `--deadline` is positive and at most "
                     "86400. `--timeout` is positive.\n\n"
                     "`restart` checks the restart policy and host KV transport before draining. "
@@ -579,8 +650,31 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "watch",
-                    "`watch` rejects `--target kubernetes`. It needs `--fleet` or `--router`, and "
-                    "`--run` needs `--fleet`. `--interval` is positive.",
+                    "`watch` rejects `--target kubernetes`. With `--target ssh`, it needs "
+                    "`--fleet` or `--router`, and `--run` needs `--fleet`. With `--target local`, "
+                    "it reads `--run` (default `runs/dev`) and rejects `--namespace` and "
+                    "`--router`. `--interval` is positive.",
+                ),
+                (
+                    "explain",
+                    FLEET_TARGETS.format(name="explain")
+                    + " On Kubernetes, `explain` reads router state from the active router pod "
+                    "over `kubectl exec` and falls back to `kubectl port-forward`. `--timeout` "
+                    "is positive.",
+                ),
+                (
+                    "logs",
+                    "With `--target ssh`, `logs` needs `--run` (resolved from `--fleet` when "
+                    "omitted) and rejects `--router` without `--run`. With `--target kubernetes`, "
+                    "it needs `--fleet`, `--namespace`, or `--run`. With `--target local`, it "
+                    "reads `--run` (default `runs/dev`). `--tail` is at least 1, and `--follow` "
+                    "rejects `--format json`. Narwhal redacts credentials from every emitted line.",
+                ),
+                (
+                    "ask",
+                    FLEET_TARGETS.format(name="ask")
+                    + " Needs a prompt or `--repeat`. `--repeat`, `--concurrency`, and "
+                    "`--max-tokens` are positive.",
                 ),
             ),
         ),
@@ -588,7 +682,7 @@ PAGES: tuple[Page, ...] = (
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and changes engine placement or "
-                "membership with eight commands: "
+                "membership with eleven commands: "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -598,9 +692,12 @@ PAGES: tuple[Page, ...] = (
                     "remove",
                     "restart",
                     "reset",
+                    "watch",
+                    "explain",
+                    "logs",
                 )
                 + ", and "
-                + _links("narwhal fleet", "watch")
+                + _links("narwhal fleet", "ask")
                 + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
                 "[Draining and readmitting engines](../../operate/drain.md), "
                 "[Restarting engines](../../operate/restart-engines.md), and "
@@ -668,6 +765,64 @@ PAGES: tuple[Page, ...] = (
                 "For a first run, see "
                 "[Local quick start](../../get-started/local-quick-start.md).",
             )
+        ),
+    ),
+    command_page(
+        "reference/cli/profile.md",
+        Command("narwhal profile", ROOT_PARSER, subcommand=("profile",)),
+        description="Commands and options for narwhal profile, with types and defaults.",
+        intro=(
+            "`narwhal profile` wraps `narwhal-profile` as four subcommands: "
+            + _links("narwhal profile", "sweep", "refit", "merge", "copy")
+            + ". For the procedure, see [Profiling engines](../../measure/profiling.md)."
+        ),
+    ),
+    command_page(
+        "reference/cli/check.md",
+        Command("narwhal check", ROOT_PARSER, subcommand=("check",)),
+        description="Commands and options for narwhal check, with types and defaults.",
+        intro=(
+            "`narwhal check` wraps `narwhal-check` as four subcommands: "
+            + _links("narwhal check", "preflight", "calibrate", "output", "verify-evidence")
+            + ". For the procedure, see "
+            "[Running preflight and calibration](../../measure/preflight.md)."
+        ),
+    ),
+    command_page(
+        "reference/cli/trial.md",
+        Command("narwhal trial", ROOT_PARSER, subcommand=("trial",)),
+        description="Commands and options for narwhal trial, with types and defaults.",
+        intro=(
+            "`narwhal trial` wraps `python -m narwhal.deployment.load_trial` with "
+            "`--fleet` and `--run` auto-wiring: "
+            + _links("narwhal trial", "prepare", "run")
+            + ". For the task, see [Running a capacity trial](../../measure/capacity-trial.md)."
+        ),
+    ),
+    command_page(
+        "reference/cli/journal.md",
+        Command(
+            "narwhal journal",
+            ROOT_PARSER,
+            subcommand=("journal",),
+            rules=(
+                (
+                    "summary",
+                    "`--journal` and `--run` exclude each other. `--ttft-s` and `--tpot-s` are "
+                    "positive. `--strict` exits with status 1 on malformed JSON lines.",
+                ),
+                (
+                    "tail",
+                    "`--journal` and `--run` exclude each other. `--tail` is at least 1, "
+                    "`--slow-ms` is non-negative, and `--follow` rejects `--format json`.",
+                ),
+            ),
+        ),
+        description="Commands and options for narwhal journal, with types and defaults.",
+        intro=(
+            "`narwhal journal` summarizes and tails router request journals with two subcommands: "
+            + _links("narwhal journal", "summary", "tail")
+            + ". For the row schema, see [Request journal](../files/journal.md)."
         ),
     ),
     command_page(

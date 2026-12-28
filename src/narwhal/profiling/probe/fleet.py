@@ -205,6 +205,7 @@ def _lane_worker(
     observation_timeout_s: float | None,
     phases: Any,
     done: MutableSequence[str],
+    sweeps: Any = None,
 ) -> int:
     """Profile one lane in a worker process."""
     lane = run(
@@ -218,6 +219,7 @@ def _lane_worker(
         phases=phases,
         done=done,
         drain_checked=True,
+        sweeps=sweeps,
     )
     try:
         return asyncio.run(lane)
@@ -265,8 +267,20 @@ async def _run_lanes_apart(
                 manager.Barrier(len(lanes)) if len({len(lane) for lane in lanes}) == 1 else None
             )
             done = manager.list()
+            shared_sweeps = manager.dict()
+            for lane in lanes:
+                for spec in lane:
+                    shared_sweeps[spec.iid] = {
+                        "stage": "queued",
+                        "completed": 0,
+                        "total": 1,
+                        "prefill_r2": None,
+                        "decode_mape": None,
+                    }
             total = sum(len(lane) for lane in lanes)
+            activity.set_engines_order([spec.iid for lane in lanes for spec in lane])
             activity.plan(total, lambda: len(done))
+            activity.set_sweep_reader(lambda: dict(shared_sweeps))
             try:
                 futures = [
                     loop.run_in_executor(
@@ -279,6 +293,7 @@ async def _run_lanes_apart(
                         observation_timeout_s,
                         phases,
                         done,
+                        shared_sweeps,
                     )
                     for lane_cfg, lane in zip(lane_cfgs, lanes, strict=True)
                 ]
@@ -341,6 +356,7 @@ async def run(
     router_url: str | None = None,
     no_router: bool = False,
     drain_checked: bool = False,
+    sweeps: Any = None,
 ) -> int:
     """Profile the selected engines and write their profiles and the sample sidecar."""
     activity = activity or ToolActivity("profiling")
@@ -408,6 +424,7 @@ async def run(
             colocated=colocated,
         )
     activity.use(used)
+    activity.set_engines_order([spec.iid for spec in targets])
     if split_lanes and len(lanes) > 1:
         return await _run_lanes_apart(
             cfg,
@@ -422,6 +439,18 @@ async def run(
             observation_timeout_s=observation_timeout_s,
             activity=activity,
         )
+    if sweeps is None:
+        sweeps = {
+            spec.iid: {
+                "stage": "queued",
+                "completed": 0,
+                "total": 1,
+                "prefill_r2": None,
+                "decode_mape": None,
+            }
+            for spec in targets
+        }
+        activity.set_sweep_reader(lambda: dict(sweeps))
     if done is None:
         done = []
         activity.plan(len(targets), lambda: len(done))
@@ -491,6 +520,7 @@ async def run(
             evidence_rows=evidence_rows,
             overwrite=overwrite,
             done=done,
+            sweeps=sweeps,
         )
 
         async def profile_lane(lane: list[EngineSpec]) -> None:
@@ -623,6 +653,39 @@ def attested_limits(
     return bounded
 
 
+def _prefill_r2(profile: Profile, engine_evidence: Mapping[str, Any]) -> float | None:
+    """Compute prefill curve R^2 when measured prefill samples are present in evidence."""
+    samples = engine_evidence.get("prefill") or engine_evidence.get("prefill_samples")
+    if not isinstance(samples, list) or len(samples) < 2:
+        return None
+    observed: list[float] = []
+    predicted: list[float] = []
+    for row in samples:
+        if isinstance(row, Mapping):
+            tokens = row.get("input_tokens")
+            actual = row.get("median_s", row.get("ttft_s"))
+        elif isinstance(row, (list, tuple)) and len(row) == 2:
+            tokens, actual = row[0], row[1]
+        else:
+            continue
+        if (
+            isinstance(tokens, (int, float))
+            and not isinstance(tokens, bool)
+            and isinstance(actual, (int, float))
+            and not isinstance(actual, bool)
+        ):
+            observed.append(float(actual))
+            predicted.append(profile.prefill_time(int(tokens)))
+    if len(observed) < 2:
+        return None
+    mean = sum(observed) / len(observed)
+    total = sum((y - mean) ** 2 for y in observed)
+    if total <= 0:
+        return None
+    residual = sum((y - y_hat) ** 2 for y, y_hat in zip(observed, predicted, strict=True))
+    return max(0.0, min(1.0, 1.0 - residual / total))
+
+
 @dataclass
 class _Profiler:
     """State of one sweep and the steps that profile one engine."""
@@ -649,15 +712,28 @@ class _Profiler:
     evidence_rows: dict[str, object]
     overwrite: bool
     done: MutableSequence[str]
+    sweeps: Any = None
 
     async def profile_engine(self, spec: EngineSpec, lane: list[EngineSpec]) -> None:
         """Measure one engine and record its profile or its failure."""
+        if self.sweeps is not None:
+            self.sweeps[spec.iid] = {
+                "stage": "sweeping",
+                "completed": 0,
+                "total": 1,
+                "prefill_r2": None,
+                "decode_mape": None,
+            }
         rejected: list[str] = []
         kept: tuple[str, KeptPrefill] | None = None
         while True:
             try:
                 max_model_len, engine_sweep, engine_evidence = await self._engine_sweep(spec)
             except (ValueError, httpx.HTTPError) as exc:
+                if self.sweeps is not None:
+                    prev = dict(self.sweeps.get(spec.iid) or {})
+                    prev["stage"] = "failed"
+                    self.sweeps[spec.iid] = prev
                 if rejected:
                     earlier: dict[str, object] = {"rejected_measurements": list(rejected)}
                     await self._record_failure(spec, earlier, None, exc)
@@ -863,6 +939,10 @@ class _Profiler:
             engine_evidence["colocated_load"] = load.evidence()
         engine_evidence["error"] = f"{type(exc).__name__}: {exc}"
         self.evidence_rows[spec.iid] = engine_evidence
+        if self.sweeps is not None:
+            prev = dict(self.sweeps.get(spec.iid) or {})
+            prev["stage"] = "failed"
+            self.sweeps[spec.iid] = prev
         self.evidence_path.parent.mkdir(parents=True, exist_ok=True)
         mode = "x" if len(self.evidence_rows) == 1 and not self.overwrite else "w"
         with self.evidence_path.open(mode, encoding="utf-8") as output:
@@ -874,6 +954,14 @@ class _Profiler:
         engine_evidence["profile"] = asdict(profile)
         self.evidence_rows[spec.iid] = engine_evidence
         self.done.append(spec.iid)
+        if self.sweeps is not None:
+            self.sweeps[spec.iid] = {
+                "stage": "done",
+                "completed": 1,
+                "total": 1,
+                "prefill_r2": _prefill_r2(profile, engine_evidence),
+                "decode_mape": profile.decode_fit_mape,
+            }
         self.evidence_path.parent.mkdir(parents=True, exist_ok=True)
         first = len(self.evidence_rows) == 1
         if first and not self.overwrite:

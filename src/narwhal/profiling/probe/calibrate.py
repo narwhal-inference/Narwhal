@@ -369,6 +369,48 @@ def reusable_groups(
     return kept
 
 
+def _record_pair_samples(
+    activity: ToolActivity,
+    rows: Mapping[tuple[str, str, int, int], Mapping[str, Any]],
+    pair_done: dict[Pair, int],
+    pair_totals: Mapping[Pair, int],
+    pair_times: dict[Pair, list[float]],
+    pair_failed: set[Pair],
+    members: list[Pair],
+    target: int,
+    index: int,
+) -> None:
+    """Update directed pair activity state from lockstep calibration rows."""
+    for src, dst in members:
+        row = rows.get((src, dst, target, index)) or {}
+        pair_done[(src, dst)] += 1
+        done_count = pair_done[(src, dst)]
+        total_count = pair_totals[(src, dst)]
+        if row.get("status") not in ("completed", "ok", None):
+            pair_failed.add((src, dst))
+            activity.record_pair(src, dst, "fail", done=done_count, total=total_count)
+            continue
+        first_s = row.get("first_token_seconds")
+        if not isinstance(first_s, (int, float)):
+            first_s = row.get("first_token_s")
+        if isinstance(first_s, (int, float)):
+            pair_times[(src, dst)].append(float(first_s) * 1000.0)
+        if done_count >= total_count:
+            times = sorted(pair_times[(src, dst)])
+            latency = times[len(times) // 2] if times else None
+            final_state = "fail" if (src, dst) in pair_failed else "ok"
+            activity.record_pair(
+                src,
+                dst,
+                final_state,
+                latency_ms=latency,
+                done=done_count,
+                total=total_count,
+            )
+        else:
+            activity.record_pair(src, dst, "active", done=done_count, total=total_count)
+
+
 async def calibrate(
     cfg: FleetConfig,
     *,
@@ -466,6 +508,7 @@ async def calibrate(
             observation_timeout_s,
             action="measure",
         )
+    activity.set_engines_order(sorted(used))
     activity.use(used)
     activity.plan(
         sum(
@@ -474,6 +517,16 @@ async def calibrate(
             for phase, rounds in phases
         )
     )
+    pair_totals: dict[Pair, int] = {}
+    for src, dst, _ in needed:
+        pair_totals[(src, dst)] = pair_totals.get((src, dst), 0) + samples_per_group
+    pair_done: dict[Pair, int] = dict.fromkeys(pair_totals, 0)
+    pair_times: dict[Pair, list[float]] = {pair: [] for pair in pair_totals}
+    for src, dst, _ in groups:
+        if (src, dst) in pair_totals:
+            activity.record_pair(src, dst, "wait", done=0, total=pair_totals[(src, dst)])
+        elif (src, dst) not in {(s, d) for s, d, _ in unmeasured}:
+            activity.record_pair(src, dst, "ok")
     if base is not None:
         print(f"calibration base: {base}; reused groups: {len(reused)} of {len(groups)}")
     measured: dict[tuple[str, str, int, int], dict[str, Any]] = {}
@@ -542,6 +595,21 @@ async def calibrate(
                 )
                 first = 1
                 warmed_pairs: set[Pair] = set()
+                pair_failed: set[Pair] = set()
+
+                def _note_pairs(members: list[Pair], target: int, index: int) -> None:
+                    _record_pair_samples(
+                        activity,
+                        lockstep.rows,
+                        pair_done,
+                        pair_totals,
+                        pair_times,
+                        pair_failed,
+                        members,
+                        target,
+                        index,
+                    )
+
                 for targets, phases in schedule:
                     for phase, rounds in phases:
                         members_of = set(phase)
@@ -550,12 +618,21 @@ async def calibrate(
                                 if switcher.engine_held and (src, dst) not in warmed_pairs:
                                     await lockstep.step([(src, dst)], target, 0, None, record=False)
                                     warmed_pairs.add((src, dst))
+                                activity.record_pair(
+                                    src,
+                                    dst,
+                                    "active",
+                                    done=pair_done[(src, dst)],
+                                    total=pair_totals[(src, dst)],
+                                )
                                 await lockstep.step([(src, dst)], target, 1, None)
+                                _note_pairs([(src, dst)], target, 1)
                                 activity.advance()
                         for index in range(2, samples_per_group + 1):
                             for target in targets:
                                 for number, members in enumerate(rounds, first):
                                     await lockstep.step(members, target, index, number)
+                                    _note_pairs(members, target, index)
                                     activity.advance()
                         first += len(rounds)
                 measured = lockstep.rows

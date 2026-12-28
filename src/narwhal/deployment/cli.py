@@ -15,7 +15,7 @@ from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
 from ..dev import target as local_target
 from ..dev.deploy_commands import local_command
-from . import remote
+from . import remote, target_infer
 from .capacity import fabric
 from .kubernetes import cli as kubernetes_cli
 from .kubernetes.commands import CLUSTER_COMMANDS
@@ -103,6 +103,7 @@ DESCRIPTIONS = {
     "run record, open the shell in the host image, in the deployment directory of the run, "
     "with the role environment loaded.",
     "tunnel": "Forward loopback ports of the workstation to the host of a role until interrupted.",
+    "logs": "Stream redacted logs from deployment stages, remote containers, or Kubernetes pods.",
 }
 FILE_ACTIONS = tuple(name for name in DESCRIPTIONS if name not in ("init", "cache-groups"))
 STAGE_ACTIONS = ("plan", "run", "status", "down")
@@ -194,7 +195,7 @@ def add_commands(commands: Any) -> None:
                 help="namespace of the fleet to follow. Applies with --target kubernetes "
                 "(default: the namespace that the run directory follows)",
             )
-        if name not in ("plan", "run", "status", "down", "roll", *RECORDED_ACTIONS):
+        if name not in ("plan", "run", "status", "down", "roll", "logs", *RECORDED_ACTIONS):
             action.add_argument(
                 "--config",
                 type=Path,
@@ -203,6 +204,47 @@ def add_commands(commands: Any) -> None:
                 help="directory of the files that discover generates: hosts.local.json, "
                 "fleet.json, engine-launch.local.json and deployment.env (default: %(default)s)",
             )
+        if name == "logs":
+            action.add_argument(
+                "--target",
+                choices=("ssh", "kubernetes", "local"),
+                default=None,
+                help="target of the fleet (default: inferred from workspace files, or ssh)",
+            )
+            action.add_argument(
+                "--namespace",
+                metavar="NAME",
+                help="namespace of the Kubernetes fleet",
+            )
+            action.add_argument(
+                "--run",
+                type=Path,
+                help="run directory whose logs to inspect",
+            )
+            selector = action.add_mutually_exclusive_group()
+            selector.add_argument(
+                "--stage",
+                metavar="STAGE",
+                help="stage name whose logs to show",
+            )
+            selector.add_argument(
+                "--role",
+                metavar="ROLE",
+                help="role name whose logs to show",
+            )
+            action.add_argument(
+                "--tail",
+                type=_concurrency,
+                default=50,
+                metavar="N",
+                help="number of trailing lines to show (default: %(default)s)",
+            )
+            action.add_argument(
+                "--follow",
+                action="store_true",
+                help="stream appended log lines until interrupted",
+            )
+            continue
         if name in ("plan", "run", "status", "down", "roll"):
             if name == "roll":
                 action.add_argument(
@@ -214,8 +256,8 @@ def add_commands(commands: Any) -> None:
                 action.add_argument(
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
-                    default="ssh",
-                    help="target of the fleet (default: %(default)s)",
+                    default=None,
+                    help="target of the fleet (default: inferred from workspace files, or ssh)",
                 )
             else:
                 action.add_argument(
@@ -229,10 +271,10 @@ def add_commands(commands: Any) -> None:
                 action.add_argument(
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
-                    default="ssh",
+                    default=None,
                     help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
                     "cluster, local for this workstation with a dev template "
-                    "(default: %(default)s)",
+                    "(default: inferred from workspace files, or ssh)",
                 )
             if name == "roll":
                 action.add_argument(
@@ -433,6 +475,17 @@ def add_commands(commands: Any) -> None:
             )
         if name == "tunnel":
             action.add_argument(
+                "--target",
+                choices=("ssh", "kubernetes"),
+                default=None,
+                help="target of the fleet: ssh or kubernetes (default: inferred, or ssh)",
+            )
+            action.add_argument(
+                "--namespace",
+                metavar="NAME",
+                help="namespace of the Kubernetes fleet",
+            )
+            action.add_argument(
                 "--role",
                 default="router",
                 help="role whose host to forward to (default: %(default)s)",
@@ -444,10 +497,17 @@ def add_commands(commands: Any) -> None:
                 f"--hosts (default: {RUNS}/NAME, where NAME is spec.ssh.monitoring.fleetName)",
             )
             action.add_argument(
+                "--service",
+                action="append",
+                default=[],
+                metavar="NAME[,NAME...]",
+                help="service preset to forward: router, grafana, prometheus, witness, or all",
+            )
+            action.add_argument(
                 "--forward",
                 type=forward_ports,
                 action="append",
-                required=True,
+                default=[],
                 metavar="LOCAL_PORT:REMOTE_PORT",
                 help="workstation port on 127.0.0.1 and the host port that it forwards to. "
                 "Repeat for each forward",
@@ -455,8 +515,9 @@ def add_commands(commands: Any) -> None:
             action.add_argument(
                 "--remote-address",
                 type=ipaddress.ip_address,
-                default="127.0.0.1",
-                help="address that the forwards connect to from the host (default: %(default)s)",
+                default=None,
+                help="address that the forwards connect to from the host "
+                "(default: each service bind address, or 127.0.0.1)",
             )
 
 
@@ -690,6 +751,8 @@ def _init_options(action: argparse.ArgumentParser) -> None:
 
 
 def _check_options(args: argparse.Namespace) -> None:
+    if args.target is None:
+        args.target = target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
     if args.target == "local":
         for option in (
             "timeout",
@@ -746,7 +809,203 @@ def _check_options(args: argparse.Namespace) -> None:
                 )
 
 
+def _logs_command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    from . import logs as deploy_logs
+    from .kubernetes import cli as kubernetes_cli
+    from .spec import fleet_spec
+
+    if args.follow and results.json_mode():
+        raise ValueError("--follow streams continuously; run it without --format json")
+    target = args.target or target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
+    if target in ("ssh", "kubernetes") and args.fleet is None:
+        default_fleet = Path(deploy_init.FLEET_FILE)
+        if default_fleet.is_file():
+            args.fleet = default_fleet
+    loaded_env: dict[str, str] = {}
+    if args.fleet is not None and args.fleet.is_file():
+        loaded_env = dict(fleet_spec.load(args.fleet, target=target, environ=environ).env)
+    extra_secrets = (
+        deploy_logs.local_secrets(args.run or target_infer.LOCAL_RUN_DIR)
+        if target == "local"
+        else []
+    )
+    redactor = deploy_logs.build_redactor({**environ, **loaded_env}, extra_secrets=extra_secrets)
+    _, emitter = deploy_logs.make_emitter(json_mode=results.json_mode())
+    try:
+        if target == "local":
+            run_dir = args.run or target_infer.LOCAL_RUN_DIR
+            lines = deploy_logs.read_local_logs(
+                run_dir,
+                redactor,
+                stage=args.stage,
+                role=args.role,
+                tail=args.tail,
+                follow=args.follow,
+                on_line=emitter,
+            )
+        elif target == "kubernetes":
+            namespace = args.namespace or loaded_env.get("NARWHAL_KUBERNETES_NAMESPACE")
+            if not namespace and args.run is not None:
+                session = kubernetes_cli.Session(
+                    args.run.resolve(), {**environ, "NARWHAL_KUBERNETES_NAMESPACE": ""}
+                )
+                bound = session.binding()
+                namespace = str(bound.get("namespace") or "") if bound else ""
+            if not namespace:
+                raise ValueError(
+                    "name the fleet with --fleet, --namespace or the --run directory that follows "
+                    "it"
+                )
+            lines = deploy_logs.read_kubernetes_logs(
+                namespace,
+                redactor,
+                stage=args.stage,
+                role=args.role,
+                tail=args.tail,
+                follow=args.follow,
+                environ=environ,
+                on_line=emitter,
+            )
+        else:
+            run_dir = args.run or default_run(args)
+            if args.role and not args.stage:
+                entries = deploy_logs.resolve_ssh_entries(
+                    run_dir, {**environ, **loaded_env}, role=args.role
+                )
+                if entries:
+                    lines = deploy_logs.read_ssh_container_logs(
+                        entries,
+                        redactor,
+                        known_hosts=loaded_env.get("NARWHAL_SSH_KNOWN_HOSTS"),
+                        jump=loaded_env.get("NARWHAL_SSH_JUMP"),
+                        tail=args.tail,
+                        follow=args.follow,
+                        on_line=emitter,
+                    )
+                else:
+                    lines = deploy_logs.read_local_logs(
+                        run_dir,
+                        redactor,
+                        role=args.role,
+                        tail=args.tail,
+                        follow=args.follow,
+                        on_line=emitter,
+                    )
+            else:
+                lines = deploy_logs.read_local_logs(
+                    run_dir,
+                    redactor,
+                    stage=args.stage,
+                    role=args.role,
+                    tail=args.tail,
+                    follow=args.follow,
+                    on_line=emitter,
+                )
+    except KeyboardInterrupt:
+        if results.json_mode():
+            raise
+        return 130
+    results.set_data({"target": target, "lines": [line.as_dict() for line in lines]})
+    results.set_status("success")
+    return 0
+
+
+def _tunnel_dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    from . import tunnel_services
+    from .kubernetes import cli as kubernetes_cli
+    from .spec import fleet_spec
+    from .spec.hosts import SignalStop
+
+    if results.json_mode():
+        raise ValueError("deploy tunnel is interactive; run it without --format json")
+    target = args.target or target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
+    args.target = target
+    if target == "local":
+        raise ValueError(
+            "deploy tunnel does not apply to --target local; local services already bind loopback"
+        )
+    services = tunnel_services.parse_services(args.service, target=target)
+    if not services and not args.forward:
+        raise ValueError("give --service NAME or --forward LOCAL_PORT:REMOTE_PORT")
+    if target == "kubernetes":
+        loaded_env: dict[str, str] = {}
+        if args.fleet is not None and args.fleet.is_file():
+            loaded_env = dict(fleet_spec.load(args.fleet, target="kubernetes", environ=environ).env)
+        namespace = args.namespace or loaded_env.get("NARWHAL_KUBERNETES_NAMESPACE")
+        if not namespace and args.run is not None:
+            session = kubernetes_cli.Session(
+                args.run.resolve(), {**environ, "NARWHAL_KUBERNETES_NAMESPACE": ""}
+            )
+            bound = session.binding()
+            namespace = str(bound.get("namespace") or "") if bound else ""
+        if not namespace:
+            raise ValueError(
+                "name the fleet with --fleet, --namespace or the --run directory that follows it"
+            )
+        entries = tunnel_services.resolve_k8s_forwards(namespace, services, args.forward)
+        return tunnel_services.run_kubernetes_tunnels(namespace, entries)
+    if not services:
+        found = action_env.environment(args, environ)
+        if found is None:
+            return 2
+        env = found
+        if args.hosts is None and args.fleet is not None:
+            run_dir = args.run or default_run(args)
+            if (run_dir / run_record.RECORD).is_file():
+                args.run = run_dir
+                _, hosts = ssh_commands.recorded(args, env)
+                return tunnel_command(args, hosts, env)
+        hosts = fleet_hosts(args, env)
+        return tunnel_command(args, hosts, env)
+    found = action_env.environment(args, environ)
+    if found is None:
+        return 2
+    env = found
+    if args.hosts is None and args.fleet is not None:
+        run_dir = args.run or default_run(args)
+        if (run_dir / run_record.RECORD).is_file():
+            args.run = run_dir
+            _, hosts = ssh_commands.recorded(args, env)
+        else:
+            hosts = fleet_hosts(args, env)
+    else:
+        hosts = fleet_hosts(args, env)
+    address: str | None = None
+    if args.remote_address is not None:
+        address = str(args.remote_address)
+        if args.remote_address.version == 6:
+            address = f"[{address}]"
+    pairs = tunnel_services.resolve_ssh_forwards(
+        services,
+        args.forward,
+        hosts,
+        env,
+        default_role=args.role,
+        remote_address=address,
+    )
+    entries = [entry for _, entry in pairs]
+    tunnel_services.render_forwards(entries)
+    by_host: dict[str, tuple[Any, list[str]]] = {}
+    for host, entry in pairs:
+        spec = f"127.0.0.1:{entry.local_port}:{entry.remote_address}:{entry.remote_port}"
+        if host.id not in by_host:
+            by_host[host.id] = (host, [])
+        by_host[host.id][1].append(spec)
+    ssh = ssh_commands.SSH(env, ssh_commands.access_logs())
+    try:
+        ssh.tunnels([(host, forwards) for host, forwards in by_host.values()])
+    except SignalStop as stop:
+        return 128 + stop.signum
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
 def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    if args.action == "logs":
+        return _logs_command(args, environ)
+    if args.action == "tunnel":
+        return _tunnel_dispatch(args, environ)
     if args.action == "run" and (code := first_run(args)) is not None:
         return code
     if args.action in STAGE_COMMANDS:
@@ -757,9 +1016,12 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             return 2
     if getattr(args, "target", None) == "local" and args.action in (*STAGE_COMMANDS, "init"):
         return local_command(args)
-    if args.action == "roll" and getattr(args, "target", "ssh") != "ssh":
-        invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
-        return 2
+    if args.action == "roll":
+        if args.target is None:
+            args.target = target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
+        if args.target != "ssh":
+            invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
+            return 2
     found = action_env.environment(args, environ)
     if found is None:
         return 2
@@ -792,6 +1054,15 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.action in ("shell", "tunnel") and results.json_mode():
         raise ValueError(f"deploy {args.action} is interactive; run it without --format json")
     if args.action == "init":
+        from .spec import init_wizard
+
+        if (
+            init_wizard.wizard_eligible(getattr(args, "_raw_argv", None))
+            and not results.json_mode()
+            and sys.stdin.isatty()
+            and sys.stdout.isatty()
+        ):
+            return init_wizard.run_init_wizard()
         return init_command(args, env)
     if args.action == "discover":
         return discover_command(args, env)

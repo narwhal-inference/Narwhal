@@ -33,7 +33,7 @@ Every command accepts `--version`, which prints `narwhal-inference` and the inst
 
 `--format` accepts `text` or `json`, and defaults to `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document schema, see [Command results and contract versions](files/command-results.md).
 
-The `narwhal` command has six subcommands: `config`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), and [`what-if`](cli/what-if.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
+The `narwhal` command has subcommands for `config`, `completion`, `card`, `observe`, `doctor`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), [`profile`](cli/profile.md), [`check`](cli/check.md), [`trial`](cli/trial.md), [`journal`](cli/journal.md), and [`what-if`](cli/what-if.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
 
 ## Configuration files
 
@@ -55,7 +55,7 @@ The `narwhal` command has six subcommands: `config`, `diagnostics`, [`deploy`](c
 
     ---
 
-    Root options, `narwhal config validate` and `inspect`, and `narwhal diagnostics collect`.
+    Root options, `narwhal config {validate,inspect,diff}`, `card`, `observe`, `doctor`, `completion`, and `diagnostics collect`.
 
 -   [`narwhal deploy`](cli/deploy.md)
 
@@ -67,13 +67,37 @@ The `narwhal` command has six subcommands: `config`, `diagnostics`, [`deploy`](c
 
     ---
 
-    `status`, `drain`, `readmit`, `reset` and `watch`, with every option.
+    `status`, `drain`, `readmit`, `join`, `remove`, `restart`, `reset`, `watch`, `explain`, `logs`, and `ask`, with every option.
 
 -   [`narwhal dev`](cli/dev.md)
 
     ---
 
     `ask`, `watch` and `demo`, with every option.
+
+-   [`narwhal profile`](cli/profile.md)
+
+    ---
+
+    `sweep`, `refit`, `merge`, and `copy`, with every option.
+
+-   [`narwhal check`](cli/check.md)
+
+    ---
+
+    `preflight`, `calibrate`, `output`, and `verify-evidence`, with every option.
+
+-   [`narwhal trial`](cli/trial.md)
+
+    ---
+
+    `prepare` and `run`, with `--fleet` and `--run` auto-wiring.
+
+-   [`narwhal journal`](cli/journal.md)
+
+    ---
+
+    `summary` and `tail` for router request journals.
 
 -   [`narwhal what-if`](cli/what-if.md)
 

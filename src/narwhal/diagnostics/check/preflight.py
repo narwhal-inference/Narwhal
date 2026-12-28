@@ -79,46 +79,106 @@ async def run(
     switcher = load_backend(cfg.backend).role_switcher(cfg.connector)
     roles: dict[str, tuple[Role, Mapping[str, Any] | None]] = {}
     activity.plan(11 + (evidence_out is not None))
+    activity.set_engines_order([spec.iid for spec in cfg.engines])
     activity.use(spec.iid for spec in cfg.engines)
+    gate_names = (
+        "reach",
+        "calibration",
+        "contract",
+        "profile",
+        "profile generation",
+        "model",
+        "pace",
+        "tokenize",
+        "hca",
+        "produce",
+        "consume",
+        "slo",
+    )
+    for name in gate_names:
+        activity.record_gate(name, "pending")
+    if evidence_out is not None:
+        activity.record_gate("directed evidence", "pending")
     try:
+        activity.record_gate("reach", "running")
         live = await gate_reach(cfg, client, rep)
+        activity.record_gate("reach", "ok" if live else "fail")
         activity.use(live)
         activity.advance()
         if switcher.engine_held:
             roles = await _live_roles(cfg, live, switcher, key)
         if restart_risk := await colocated_restart_risk(cfg):
             rep.warn(restart_risk)
+        activity.record_gate("calibration", "running")
+        before = len(rep.failed)
         calibration = await gate_calibration(cfg, rep, key=key)
+        activity.record_gate("calibration", "fail" if len(rep.failed) > before else "ok")
         activity.advance()
+        activity.record_gate("contract", "running")
         incompatible = await gate_contract(cfg, live, rep, key=key)
+        activity.record_gate("contract", "fail" if incompatible else "ok")
         activity.advance()
+        activity.record_gate("profile", "running")
+        before = len(rep.failed)
         store = gate_profile(cfg, rep)
+        activity.record_gate("profile", "fail" if len(rep.failed) > before else "ok")
         activity.advance()
+        activity.record_gate("profile generation", "running")
         stale = await gate_profile_generation(cfg, store, live, rep, key=key)
+        activity.record_gate("profile generation", "fail" if stale else "ok")
         activity.advance()
         incompatible.update(stale)
-        incompatible.update(await gate_model(cfg, live, rep, key=key))
+        activity.record_gate("model", "running")
+        model_bad = await gate_model(cfg, live, rep, key=key)
+        incompatible.update(model_bad)
+        activity.record_gate("model", "fail" if model_bad else "ok")
         activity.advance()
         pace_store = store if not stale else None
+        activity.record_gate("pace", "running")
         slow = await gate_pace(cfg, live, rep, pace_store, key=key)
+        activity.record_gate("pace", "fail" if slow else "ok")
         activity.advance()
+        activity.record_gate("tokenize", "running")
+        before = len(rep.failed)
         await gate_tokenize(cfg, live, client, rep)
+        activity.record_gate("tokenize", "fail" if len(rep.failed) > before else "ok")
         activity.advance()
         if skip_kv:
             rep.skip("produce and consume: skipped by --no-kv")
+            for name in ("hca", "produce", "consume"):
+                activity.record_gate(name, "skip")
             activity.advance(2)
         elif slow or incompatible:
             blocked = slow | incompatible
             names = ", ".join(sorted(blocked))
             rep.skip(f"produce and consume: pre-transfer gate failed on {names}")
+            for name in ("hca", "produce", "consume"):
+                activity.record_gate(name, "skip")
             activity.advance(2)
         else:
+            activity.record_gate("hca", "running")
+            before = len(rep.failed)
             hca = await gate_hca(cfg, live, rep)
+            activity.record_gate("hca", "fail" if len(rep.failed) > before else "ok")
+            activity.record_gate("produce", "running")
+            before = len(rep.failed)
             handoffs = await gate_produce(cfg, live, client, rep)
+            activity.record_gate("produce", "fail" if len(rep.failed) > before else "ok")
             activity.advance()
+            activity.record_gate("consume", "running")
+            before = len(rep.failed)
             if evidence_out is None:
                 await gate_consume(
-                    cfg, live, handoffs, client, rep, mesh, repeats, hca=hca, key=key
+                    cfg,
+                    live,
+                    handoffs,
+                    client,
+                    rep,
+                    mesh,
+                    repeats,
+                    hca=hca,
+                    key=key,
+                    activity=activity,
                 )
             else:
                 await gate_consume(
@@ -132,14 +192,22 @@ async def run(
                     evidence=rep.pairs,
                     hca=hca,
                     key=key,
+                    activity=activity,
                 )
+            activity.record_gate("consume", "fail" if len(rep.failed) > before else "ok")
             activity.advance()
+        activity.record_gate("slo", "running")
+        before = len(rep.failed)
         gate_slo(cfg, store, rep, calibration)
+        activity.record_gate("slo", "fail" if len(rep.failed) > before else "ok")
         activity.advance()
         if evidence_out is not None:
+            activity.record_gate("directed evidence", "running")
+            before = len(rep.failed)
             await check_directed_evidence(
                 cfg, store, rep, repeats, fleet_path, fleet_hash, profile_hash, key=key
             )
+            activity.record_gate("directed evidence", "fail" if len(rep.failed) > before else "ok")
             activity.advance()
     finally:
         try:

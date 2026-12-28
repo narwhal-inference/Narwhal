@@ -4,22 +4,40 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextvars import ContextVar
 
 from . import command_results as results
 from .cli_support import add_version_argument, documentation
+
+_raw_arguments: ContextVar[tuple[str, ...] | None] = ContextVar(
+    "narwhal_raw_arguments", default=None
+)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the `narwhal` command and return its exit status."""
     arguments = list(sys.argv[1:] if argv is None else argv)
-    selected, _ = results.output_arguments(arguments)
-    return results.invoke(
-        "narwhal",
-        arguments,
-        _main,
-        operation="dev",
-        capture_child_stdout=selected[:1] not in (["config"], ["diagnostics"], ["what-if"]),
-    )
+    token = _raw_arguments.set(tuple(arguments))
+    try:
+        selected, _ = results.output_arguments(arguments)
+        selected, _ = results.color_arguments(selected)
+        return results.invoke(
+            "narwhal",
+            arguments,
+            _main,
+            operation="dev",
+            capture_child_stdout=selected[:1]
+            not in (
+                ["config"],
+                ["diagnostics"],
+                ["what-if"],
+                ["completion"],
+                ["journal"],
+                ["doctor"],
+            ),
+        )
+    finally:
+        _raw_arguments.reset(token)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,46 +67,88 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_version_argument(parser)
     results.add_format(parser)
+    results.add_color(parser)
     commands = parser.add_subparsers(dest="command", required=True)
+    from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
+    from .deployment import trial_cli
     from .dev import cli as dev_cli
-    from .diagnostics import bundle
+    from .diagnostics import bundle, doctor
+    from .diagnostics.check import subcommands as check_subcommands
     from .fleet import cli as fleet_cli
+    from .observability import journal_cli
+    from .observability.stack import cli as observe_cli
+    from .profiling import card_cli
+    from .profiling.probe import subcommands as profile_subcommands
     from .simulation import cli as simulation_cli
 
     config_cli.configure_parser(
         commands.add_parser("config", help=config_cli.DESCRIPTION.removesuffix("."))
     )
+    completion.add_commands(commands)
     bundle.add_commands(commands)
+    doctor.add_commands(commands)
     deploy_cli.add_commands(commands)
     fleet_cli.add_commands(commands)
     dev_cli.add_commands(commands)
+    profile_subcommands.add_commands(commands)
+    card_cli.add_commands(commands)
+    check_subcommands.add_commands(commands)
+    trial_cli.add_commands(commands)
+    observe_cli.add_commands(commands)
+    journal_cli.add_commands(commands)
     simulation_cli.add_commands(commands)
     return parser
 
 
 def _main(argv: list[str]) -> int:
     """Parse the arguments and run the selected subcommand."""
+    from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
+    from .deployment import trial_cli
     from .dev import cli as dev_cli
-    from .diagnostics import bundle
+    from .diagnostics import bundle, doctor
+    from .diagnostics.check import subcommands as check_subcommands
     from .fleet import cli as fleet_cli
+    from .observability import journal_cli
+    from .observability.stack import cli as observe_cli
+    from .profiling import card_cli
+    from .profiling.probe import subcommands as profile_subcommands
     from .simulation import cli as simulation_cli
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "deploy":
+        raw = _raw_arguments.get()
+        args._raw_argv = list(raw) if raw is not None else list(argv)
     if args.command == "dev":
         dev_cli.check_arguments(parser, args)
     if args.command == "config":
         return config_cli.run(args)
+    if args.command == "completion":
+        return completion.run(args, parser)
     if args.command == "diagnostics":
         return bundle.run(args)
+    if args.command == "doctor":
+        return doctor.run(args)
     if args.command == "deploy":
         return deploy_cli.run(args)
     if args.command == "fleet":
         return fleet_cli.run(args)
+    if args.command == "profile":
+        return profile_subcommands.run(args)
+    if args.command == "card":
+        return card_cli.run(args)
+    if args.command == "check":
+        return check_subcommands.run(args)
+    if args.command == "trial":
+        return trial_cli.run(args)
+    if args.command == "observe":
+        return observe_cli.run(args)
+    if args.command == "journal":
+        return journal_cli.run(args)
     if args.command == "what-if":
         return simulation_cli.run(args)
     return dev_cli.run(args)

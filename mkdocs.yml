@@ -339,6 +339,10 @@ nav:
       - "`narwhal deploy`": reference/cli/deploy.md
       - "`narwhal fleet`": reference/cli/fleet.md
       - "`narwhal dev`": reference/cli/dev.md
+      - "`narwhal profile`": reference/cli/profile.md
+      - "`narwhal check`": reference/cli/check.md
+      - "`narwhal trial`": reference/cli/trial.md
+      - "`narwhal journal`": reference/cli/journal.md
       - "`narwhal what-if`": reference/cli/what-if.md
       - "`narwhal-serve`": reference/cli/narwhal-serve.md
       - "`narwhal-engine`": reference/cli/narwhal-engine.md

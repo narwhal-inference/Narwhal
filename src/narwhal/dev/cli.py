@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import subprocess
 import sys
@@ -12,10 +11,18 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from rich import box
+from rich.console import Group, RenderableType
+from rich.padding import Padding
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
 
 from .. import command_results as results
 from ..cli_support import documentation, failure
 from ..deployment.spec.inputs import InputError
+from ..logo import SMALL, art
+from ..terminal.console import chip, render_console
 from . import ask, demo, lifecycle, watch
 from . import target as local_target
 
@@ -99,7 +106,9 @@ def add_commands(commands: Any) -> None:
             )
         if name == "watch":
             action.add_argument(
-                "--once", action="store_true", help="print one frame as JSON and exit"
+                "--once",
+                action="store_true",
+                help="print one frame from two readings one interval apart and exit",
             )
         if name == "ask":
             action.add_argument("prompt", nargs="?", help="one prompt to send")
@@ -167,25 +176,53 @@ def run(args: argparse.Namespace) -> int:
             once = args.once or results.json_mode()
             result = watch.run(root, interval=args.interval, once=once)
             results.set_data(result)
-            if once:
-                print(json.dumps(result, indent=2))
+            if once and not results.json_mode():
+                cfg = lifecycle.instance(root)
+                watch.print_once(
+                    result,
+                    watch.local_context(root, cfg, args.interval),
+                    "narwhal dev watch",
+                )
             return 0
         if args.action == "ask":
+            streamed = {"wrote": False, "ended_nl": False}
+
+            def emit_piece(piece: str) -> None:
+                streamed["wrote"] = True
+                streamed["ended_nl"] = piece.endswith("\n")
+                sys.stdout.write(piece)
+                sys.stdout.flush()
+
+            callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
             result = ask.run(
                 root,
                 prompt=args.prompt,
                 repeat=args.repeat,
                 concurrency=args.concurrency,
                 max_tokens=args.max_tokens,
+                on_text=callback,
             )
-        else:
-            result = _demo(root, args)
+            results.set_data(result)
+            failed = result.get("failed")
+            if failed:
+                results.set_status("failed_gate")
+                results.record_error(
+                    "gate_failed", f"{failed} of {result['requests']} requests failed"
+                )
+            if not results.json_mode():
+                if args.repeat is None:
+                    _print_ask_footer(result, streamed)
+                else:
+                    _print_repeat_summary(result)
+            return 1 if failed else 0
+        result = _demo(root, args)
         results.set_data(result)
         failed = result.get("failed")
         if failed:
             results.set_status("failed_gate")
             results.record_error("gate_failed", f"{failed} of {result['requests']} requests failed")
-        print(json.dumps(result, indent=2))
+        if not results.json_mode():
+            _print_demo_summary(result, root)
         return 1 if failed else 0
     except metadata.PackageNotFoundError as exc:
         results.record_error("runtime_package_missing", str(exc), stage="runtime-package")
@@ -214,6 +251,175 @@ def run(args: argparse.Namespace) -> int:
         if results.json_mode():
             raise
         return failure("narwhal", context, exc, 1)
+
+
+def _format_ms(value: float | None) -> str:
+    if value is None:
+        return "-"
+    if value < 1.0:
+        return f"{value * 1000:.1f} ms" if value < 0.1 else f"{value * 1000:.0f} ms"
+    return f"{value:.2f} s"
+
+
+def print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
+    """Print the engine attribution and timing footer after a streamed reply."""
+    _print_ask_footer(result, streamed)
+
+
+def print_repeat_summary(result: dict[str, Any]) -> None:
+    """Print a Rich latency and throughput table for repeated ask requests."""
+    _print_repeat_summary(result)
+
+
+def _print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
+    """Print the engine attribution and timing footer after a streamed reply."""
+    if not streamed["wrote"] and result.get("reply"):
+        reply = str(result["reply"])
+        sys.stdout.write(reply)
+        streamed["wrote"] = True
+        streamed["ended_nl"] = reply.endswith("\n")
+    if streamed["wrote"] and not streamed["ended_nl"]:
+        sys.stdout.write("\n")
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+    console = render_console()
+    muted = bool(console.no_color)
+    arrow = "->" if console.options.ascii_only else "→"
+    mark = "[ok]" if console.options.ascii_only else "✓"
+    engines = result.get("engines") or {}
+    prefill = str(engines.get("prefill") or "-")
+    decode = str(engines.get("decode") or "-")
+    tps = "-" if result.get("tokens_per_second") is None else f"{result['tokens_per_second']} tok/s"
+    tokens = result.get("output_tokens")
+    tok_label = "-" if tokens is None else f"{tokens} output tokens"
+    footer = Text.assemble(
+        (f"{mark} ", "" if muted else "bold green"),
+        ("prefill ", "" if muted else "dim"),
+        (prefill, "" if muted else "bold cyan"),
+        (f"  {arrow}  ", "" if muted else "dim"),
+        ("decode ", "" if muted else "dim"),
+        (decode, "" if muted else "bold magenta"),
+        ("  ·  TTFT ", "" if muted else "dim"),
+        (_format_ms(result.get("ttft_s")), "" if muted else "bold"),
+        ("  ·  ", "" if muted else "dim"),
+        (tps, "" if muted else "bold"),
+        (f"  ·  {tok_label}", "" if muted else "dim"),
+    )
+    console.print(footer)
+
+
+def _print_repeat_summary(result: dict[str, Any]) -> None:
+    """Print a Rich latency and throughput table for `narwhal dev ask --repeat`."""
+    console = render_console()
+    muted = bool(console.no_color)
+    total = int(result.get("requests", 0))
+    failed = int(result.get("failed", 0))
+    served = total - failed
+    ttft = result.get("ttft_s") or {}
+    tpot = result.get("tpot_s") or {}
+    rps = "-" if result.get("requests_per_second") is None else f"{result['requests_per_second']}"
+    tps = (
+        "-"
+        if result.get("output_tokens_per_second") is None
+        else f"{result['output_tokens_per_second']:,.1f}"
+    )
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    table.add_column("Metric", no_wrap=True)
+    table.add_column("p50", justify="right", no_wrap=True)
+    table.add_column("p95", justify="right", no_wrap=True)
+    table.add_column("Summary", no_wrap=True)
+    ok_style = "" if muted else ("red" if failed else "green")
+    table.add_row(
+        "time to first token",
+        _format_ms(ttft.get("p50")),
+        _format_ms(ttft.get("p95")),
+        Text(f"{served} / {total} served  ·  {failed} failed", style=ok_style),
+    )
+    table.add_row(
+        "time per output token",
+        _format_ms(tpot.get("p50")),
+        _format_ms(tpot.get("p95")),
+        Text(f"{rps} req/s  ·  {tps} output tok/s", style="" if muted else "bright_cyan"),
+    )
+    table.add_row(
+        "elapsed",
+        f"{result.get('seconds', 0):.2f} s",
+        "",
+        Text(f"concurrency {result.get('concurrency', 1)}", style="" if muted else "dim"),
+    )
+    console.print(table)
+    for error in result.get("errors") or []:
+        console.print(Text(f"  error: {error}", style="" if muted else "red"))
+
+
+def _print_demo_summary(result: dict[str, Any], root: Path) -> None:
+    """Print a Rich completion panel and next commands for `narwhal dev demo`."""
+    console = render_console()
+    muted = bool(console.no_color)
+    failed = int(result.get("failed", 0))
+    status = str(result.get("status", "completed"))
+    accent = (
+        "" if muted else ("red" if failed else ("yellow" if status == "interrupted" else "green"))
+    )
+    phases = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    phases.add_column("Phase", no_wrap=True)
+    phases.add_column("Sent", justify="right", no_wrap=True)
+    phases.add_column("Failed", justify="right", no_wrap=True)
+    for index, phase in enumerate(result.get("phases") or [], 1):
+        p_fail = int(phase.get("failed", 0))
+        phases.add_row(
+            f"{index}  {phase.get('name', '')} ({result.get('phase_seconds', 0):g}s)",
+            str(phase.get("requests", 0)),
+            Text(str(p_fail), style="" if muted else ("red" if p_fail else "green")),
+        )
+    split = result.get("split") or {}
+    heading = Text.assemble(
+        (f"demo {status}", f"bold {accent}".strip() if accent else "bold"),
+        (
+            f"  ·  {result.get('role_switches', 0)} role switches  ·  "
+            f"{result.get('requests', 0)} requests, {failed} failed",
+            "" if muted else "dim",
+        ),
+    )
+    split_line = Text.assemble(
+        ("Final split  ", "" if muted else "dim"),
+        chip(f"{split.get('prefill', 0)} prefill", "cyan", no_color=muted),
+        " ",
+        chip(f"{split.get('decode', 0)} decode", "magenta", no_color=muted),
+    )
+    summary: RenderableType = Group(heading, Text(""), phases, Text(""), split_line)
+    if console.width >= 80 and not console.options.ascii_only:
+        grid = Table.grid(padding=(0, 3))
+        grid.add_column(no_wrap=True, vertical="middle")
+        grid.add_column(ratio=1)
+        logo_art = art(SMALL)
+        if muted:
+            logo_art = Text(logo_art.plain, no_wrap=True)
+        grid.add_row(logo_art, summary)
+        body: RenderableType = grid
+    else:
+        body = summary
+    console.print(Panel(body, border_style=accent or "none", padding=(1, 2)))
+    run_flag = "" if root == local_target.DEFAULT_RUN.absolute() else f" --run {root}"
+    cmd_style = "" if muted else "bright_cyan"
+    dim_style = "" if muted else "dim"
+    console.print(
+        Padding(
+            Group(
+                Text.assemble(
+                    ("Next  ", dim_style),
+                    (f"narwhal dev watch{run_flag}", cmd_style),
+                    ("  # watch roles and latencies live", dim_style),
+                ),
+                Text.assemble(
+                    ("      ", dim_style),
+                    (f"narwhal deploy down --target local{run_flag} --delete", cmd_style),
+                    ("  # stop the fleet and remove its run directory", dim_style),
+                ),
+            ),
+            (0, 1),
+        )
+    )
 
 
 def _demo(root: Path, args: argparse.Namespace) -> dict:
