@@ -1,0 +1,258 @@
+"""Tests for target-agnostic `narwhal fleet ask`."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+import httpx
+
+from narwhal import command
+from narwhal.fleet import ask as fleet_ask
+
+
+def _sse_transport(chunks: list[str]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "demo-model"}]})
+        if request.url.path == "/v1/chat/completions":
+            body = "".join(
+                f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n\n"
+                for text in chunks
+            )
+            usage = json.dumps({"choices": [], "usage": {"completion_tokens": len(chunks)}})
+            body += f"data: {usage}\n\ndata: [DONE]\n\n"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=body,
+            )
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def test_ask_remote_streams_single_prompt_and_discovers_model():
+    streamed: list[str] = []
+    result = asyncio.run(
+        fleet_ask.ask_remote(
+            ["http://127.0.0.1:18000"],
+            prompt="Say hi",
+            transport=_sse_transport(["Hello", " world"]),
+            on_text=streamed.append,
+        )
+    )
+
+    assert streamed == ["Hello", " world"]
+    assert result["status"] == "answered"
+    assert result["model"] == "demo-model"
+    assert result["reply"] == "Hello world"
+    assert result["output_tokens"] == 2
+
+
+def test_ask_remote_repeat_returns_spread_summary():
+    result = asyncio.run(
+        fleet_ask.ask_remote(
+            ["http://127.0.0.1:18000"],
+            repeat=3,
+            concurrency=2,
+            model="demo-model",
+            transport=_sse_transport(["ok", "!", ""]),
+        )
+    )
+
+    assert result["status"] == "completed"
+    assert result["requests"] == 3
+    assert result["failed"] == 0
+    assert result["concurrency"] == 2
+
+
+def test_fleet_ask_ssh_json_and_text(monkeypatch, capsys):
+    async def fake_ask_remote(urls, **kwargs):
+        if kwargs.get("repeat") is None:
+            if kwargs.get("on_text"):
+                kwargs["on_text"]("Hi there")
+            return {
+                "status": "answered",
+                "router": urls[0],
+                "model": "demo-model",
+                "reply": "Hi there",
+                "ttft_s": 0.12,
+                "output_tokens": 2,
+                "tokens_per_second": 40.0,
+                "engines": {"prefill": "e1", "decode": "e2"},
+            }
+        return {
+            "status": "completed",
+            "router": urls[0],
+            "model": "demo-model",
+            "requests": kwargs["repeat"],
+            "failed": 0,
+            "concurrency": kwargs["concurrency"],
+            "seconds": 0.5,
+            "requests_per_second": 4.0,
+            "output_tokens_per_second": 80.0,
+            "ttft_s": {"p50": 0.1, "p95": 0.2},
+            "tpot_s": {"p50": 0.02, "p95": 0.03},
+            "errors": [],
+        }
+
+    monkeypatch.setattr(fleet_ask, "ask_remote", fake_ask_remote)
+    assert (
+        command.main(
+            [
+                "fleet",
+                "ask",
+                "hello",
+                "--target",
+                "ssh",
+                "--router",
+                "http://127.0.0.1:18000",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "Hi there" in out
+    assert "e1" in out
+
+    assert (
+        command.main(
+            [
+                "fleet",
+                "ask",
+                "--repeat",
+                "2",
+                "--target",
+                "ssh",
+                "--router",
+                "http://127.0.0.1:18000",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["data"]["requests"] == 2
+
+
+def test_fleet_ask_kubernetes_uses_port_forward():
+    seen: list[str] = []
+
+    @contextmanager
+    def fake_forward(namespace: str, pod: str, port: int):
+        seen.append(f"{namespace}/{pod}:{port}")
+        yield "http://127.0.0.1:19999"
+
+    result = fleet_ask.ask_kubernetes(
+        "demo",
+        prompt="hi",
+        forward=fake_forward,
+        runner=lambda url: {"status": "answered", "router": url, "reply": "ok"},
+    )
+    assert seen == ["demo/router-0:8000"]
+    assert result["router"] == "http://127.0.0.1:19999"
+
+
+def test_fleet_ask_local_delegates_to_dev_ask(tmp_path: Path, monkeypatch, capsys):
+    from narwhal.dev import ask as dev_ask
+
+    run_dir = tmp_path / "run-abc"
+    run_dir.mkdir()
+    (tmp_path / "instance.json").write_text(
+        json.dumps(
+            {
+                "schema": "narwhal.dev-instance",
+                "schema_version": 1,
+                "python_executable": sys.executable,
+                "router_url": "http://127.0.0.1:18000",
+                "engine_count": 2,
+                "start": "direct",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "lifecycle.json").write_text(
+        json.dumps({"schema_version": 1, "phase": "ready", "run": str(run_dir), "processes": []}),
+        encoding="utf-8",
+    )
+    token_path = tmp_path / "router-token"
+    token_path.write_text("a" * 64 + "\n", encoding="utf-8")
+    token_path.chmod(0o600)
+
+    monkeypatch.setattr(
+        dev_ask,
+        "run",
+        lambda root, **kw: {
+            "status": "answered",
+            "reply": "local-ok",
+            "ttft_s": 0.05,
+            "output_tokens": 1,
+            "tokens_per_second": 20.0,
+            "engines": {"prefill": "p1", "decode": "d1"},
+        },
+    )
+    code = command.main(["fleet", "ask", "hi", "--target", "local", "--run", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "local-ok" in out
+
+
+def test_fleet_ask_requires_prompt_or_repeat(capsys):
+    code = command.main(["fleet", "ask", "--target", "local"])
+    assert code == 2
+    assert "prompt" in capsys.readouterr().err
+
+
+def test_ask_remote_uses_control_headers_for_primary_discovery(monkeypatch):
+    seen_headers: list[dict[str, str]] = []
+
+    class _FakeRouterClient:
+        def __init__(self, urls, *, timeout_s, headers=None, sockets=None):
+            seen_headers.append(dict(headers or {}))
+            self.url = urls[1]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def read(self, path, deadline):
+            assert path == "/narwhal/state"
+            return httpx.Response(200, json={})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(fleet_ask, "RouterClient", _FakeRouterClient)
+    monkeypatch.setattr(
+        fleet_ask.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(
+            transport=_sse_transport(["ok"]),
+            timeout=kw.get("timeout"),
+            headers=kw.get("headers"),
+        ),
+    )
+
+    async def fake_many(url, bodies, concurrency, transport, on_text=None):
+        assert url == "http://127.0.0.1:18002"
+        return [
+            fleet_ask.dev_ask.Answer(True, text="ok", ttft_s=0.1, tpot_s=0.02, output_tokens=1)
+        ], 0.1
+
+    monkeypatch.setattr(fleet_ask.dev_ask, "_many", fake_many)
+    result = asyncio.run(
+        fleet_ask.ask_remote(
+            ["http://127.0.0.1:18001", "http://127.0.0.1:18002"],
+            prompt="hi",
+            model="demo-model",
+            api_headers={"Authorization": "Bearer api-key"},
+            control_headers={"Authorization": "Bearer ctrl-tok"},
+        )
+    )
+    assert seen_headers == [{"Authorization": "Bearer ctrl-tok"}]
+    assert result["router"] == "http://127.0.0.1:18002"

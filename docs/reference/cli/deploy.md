@@ -365,8 +365,9 @@ narwhal deploy shell [-h] [--fleet FILE] [--config DIR] [--hosts HOSTS] --role R
 Forward loopback ports of the workstation to the host of a role until interrupted.
 
 ```text
-narwhal deploy tunnel [-h] [--fleet FILE] [--config DIR] [--hosts HOSTS] [--role ROLE] [--run RUN]
-                      --forward LOCAL_PORT:REMOTE_PORT [--remote-address REMOTE_ADDRESS]
+narwhal deploy tunnel [-h] [--fleet FILE] [--config DIR] [--hosts HOSTS] [--target {ssh,kubernetes}]
+                      [--namespace NAME] [--role ROLE] [--run RUN] [--service NAME[,NAME...]]
+                      [--forward LOCAL_PORT:REMOTE_PORT] [--remote-address REMOTE_ADDRESS]
 ```
 
 | Option | Type | Default | Description |
@@ -374,12 +375,15 @@ narwhal deploy tunnel [-h] [--fleet FILE] [--config DIR] [--hosts HOSTS] [--role
 | `--fleet` | path | narwhal-fleet.yaml when it exists | Fleet file, a NarwhalFleet manifest in YAML. |
 | `--config` | path | `config` | Directory of the files that discover generates: hosts.local.json, fleet.json, engine-launch.local.json and deployment.env. |
 | `--hosts` | path | hosts.local.json in `--config` | Host inventory file. |
+| `--target` | `ssh` or `kubernetes` | inferred, or `ssh` | Target of the fleet: `ssh` or `kubernetes`. |
+| `--namespace` | string | | Namespace of the Kubernetes fleet. |
 | `--role` | string | `router` | Role whose host to forward to. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName | Run directory whose record has the host of the role. Applies without `--hosts`. |
-| `--forward` | `LOCAL_PORT:REMOTE_PORT`, repeatable | | Workstation port on 127.0.0.1 and the host port that it forwards to. Repeat for each forward. Required. |
+| `--service` | string, repeatable | | Service preset to forward: router, grafana, prometheus, witness, or all. |
+| `--forward` | `LOCAL_PORT:REMOTE_PORT`, repeatable | | Workstation port on 127.0.0.1 and the host port that it forwards to. Repeat for each forward. |
 | `--remote-address` | IP address | `127.0.0.1` | Address that the forwards connect to from the host. |
 
-`tunnel` applies to SSH hosts only. `--role` is a role of the host inventory. Each port of `--forward` is from 1 to 65535, and each `--forward` uses a distinct local port. `tunnel` rejects `--format json`.
+Applies to SSH hosts and `--target kubernetes`, and rejects `--target local`. Pass `--service` (`router`, `grafana`, `prometheus`, `witness`, or `all`) or `--forward LOCAL_PORT:REMOTE_PORT`. Service presets pick a free loopback port when the default is busy. `tunnel` rejects `--format json`.
 
 ## `narwhal deploy logs`
 

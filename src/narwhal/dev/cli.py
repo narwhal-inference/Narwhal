@@ -261,6 +261,16 @@ def _format_ms(value: float | None) -> str:
     return f"{value:.2f} s"
 
 
+def print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
+    """Print the engine attribution and timing footer after a streamed reply."""
+    _print_ask_footer(result, streamed)
+
+
+def print_repeat_summary(result: dict[str, Any]) -> None:
+    """Print a Rich latency and throughput table for repeated ask requests."""
+    _print_repeat_summary(result)
+
+
 def _print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
     """Print the engine attribution and timing footer after a streamed reply."""
     if not streamed["wrote"] and result.get("reply"):

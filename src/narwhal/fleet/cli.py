@@ -54,6 +54,7 @@ DESCRIPTIONS = {
     "explain": "Show the controller split scoring, demand evidence, active guards, and recent "
     "role flips from the router that holds the lease.",
     "logs": "Stream redacted, multiplexed logs from routers, engines, or all fleet roles.",
+    "ask": "Send one prompt or repeated requests through a fleet router across targets.",
 }
 OUTCOMES: dict[str, tuple[str, int, str | None]] = {
     actions.OK: ("success", 0, None),
@@ -132,6 +133,28 @@ def add_commands(commands: Any) -> None:
                 help="path to a JSON or YAML engine entry file",
             )
             verb._one_of = (("engine", "ENGINE"), ("entry", "--entry"))
+        if name == "ask":
+            verb.add_argument("prompt", nargs="?", help="one prompt to send")
+            verb.add_argument(
+                "--repeat",
+                type=int,
+                metavar="N",
+                help="number of requests to send using prompt or built-in prompts",
+            )
+            verb.add_argument(
+                "--concurrency",
+                type=int,
+                default=1,
+                metavar="N",
+                help="requests in flight at once with --repeat (default: %(default)s)",
+            )
+            verb.add_argument(
+                "--max-tokens",
+                type=int,
+                default=128,
+                metavar="N",
+                help="output token limit of each request (default: %(default)s)",
+            )
         if name == "logs":
             verb.add_argument(
                 "targets",
@@ -1249,6 +1272,129 @@ def _logs_action(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ask_action(args: argparse.Namespace) -> int:
+    """Run `narwhal fleet ask` and return its exit status."""
+    from ..deployment.kubernetes.target import deployment as kubernetes_target
+    from ..deployment.spec import fleet_spec
+    from ..dev import ask as dev_ask
+    from ..dev import cli as dev_cli
+    from . import ask as fleet_ask
+
+    context = "fleet ask"
+    streamed = {"wrote": False, "ended_nl": False}
+
+    def emit_piece(piece: str) -> None:
+        streamed["wrote"] = True
+        streamed["ended_nl"] = piece.endswith("\n")
+        sys.stdout.write(piece)
+        sys.stdout.flush()
+
+    callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
+    try:
+        if args.prompt is None and args.repeat is None:
+            raise ValueError("fleet ask takes a prompt, --repeat for the built-in prompts, or both")
+        if min(1 if args.repeat is None else args.repeat, args.concurrency, args.max_tokens) < 1:
+            raise ValueError("--repeat, --concurrency and --max-tokens must be positive")
+        _check(args)
+        timeout = args.timeout or fleet_ask.DEFAULT_TIMEOUT_S
+        if args.target == "local":
+            _local_state(args.run)
+            result = dev_ask.run(
+                args.run.resolve(),
+                prompt=args.prompt,
+                repeat=args.repeat,
+                concurrency=args.concurrency,
+                max_tokens=args.max_tokens,
+                on_text=callback,
+            )
+        elif args.target == "kubernetes":
+            namespace = _explain_namespace(args)
+            result = fleet_ask.ask_kubernetes(
+                namespace,
+                prompt=args.prompt,
+                repeat=args.repeat,
+                concurrency=args.concurrency,
+                max_tokens=args.max_tokens,
+                timeout_s=timeout,
+                api_headers=fleet_ask.api_headers_from(os.environ),
+                on_text=callback,
+            )
+        else:
+            loaded = _loaded(args)
+            merged = {**os.environ, **loaded}
+            balancer = loaded.get("NARWHAL_LOAD_BALANCER_URL")
+            urls = [balancer.rstrip("/")] if (balancer and not args.router) else _urls(args, loaded)
+            model = loaded.get("NARWHAL_ENGINE_MODEL_NAME")
+            headers_map = fleet_ask.api_headers_from(merged)
+            control_map: dict[str, str] = {}
+            with contextlib.suppress(ValueError):
+                control_map = headers(_token(args, loaded))
+            if args.router:
+                result = asyncio.run(
+                    fleet_ask.ask_remote(
+                        urls,
+                        prompt=args.prompt,
+                        repeat=args.repeat,
+                        concurrency=args.concurrency,
+                        max_tokens=args.max_tokens,
+                        model=model,
+                        timeout_s=timeout,
+                        api_headers=headers_map,
+                        control_headers=control_map,
+                        on_text=callback,
+                    )
+                )
+            else:
+                env = {**fleet_spec.workstation(os.environ), **loaded}
+                directory = None if args.run is None else args.run.resolve()
+                with forwarded(env, _logs(directory)) as reach:
+                    result = asyncio.run(
+                        fleet_ask.ask_remote(
+                            urls,
+                            prompt=args.prompt,
+                            repeat=args.repeat,
+                            concurrency=args.concurrency,
+                            max_tokens=args.max_tokens,
+                            model=model,
+                            timeout_s=timeout,
+                            api_headers=headers_map,
+                            control_headers=control_map,
+                            sockets=reach.sockets,
+                            on_text=callback,
+                        )
+                    )
+    except Unreachable as error:
+        results.record_error("operation_failed", str(error), stage="ask")
+        results.set_status("error")
+        print(f"narwhal: {context}: {error}", file=sys.stderr)
+        return 4
+    except kubernetes_target.ClusterError as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+    except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 2)
+    except (OSError, RuntimeError, httpx.HTTPError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+    results.set_data(result)
+    failed = result.get("failed")
+    if failed:
+        results.set_status("failed_gate")
+        results.record_error("gate_failed", f"{failed} of {result['requests']} requests failed")
+    else:
+        results.set_status("success")
+    if not results.json_mode():
+        if args.repeat is None:
+            dev_cli.print_ask_footer(result, streamed)
+        else:
+            dev_cli.print_repeat_summary(result)
+    return 1 if failed else 0
+
+
 def run(args: argparse.Namespace) -> int:
     """Run the selected `narwhal fleet` action, log it and return its exit status."""
     results.set_operation("fleet " + args.action)
@@ -1258,6 +1404,8 @@ def run(args: argparse.Namespace) -> int:
         return _explain(args)
     if args.action == "logs":
         return _logs_action(args)
+    if args.action == "ask":
+        return _ask_action(args)
     context = f"fleet {args.action}"
     timeout = args.timeout or TIMEOUT_SECONDS
     started = datetime.now(UTC).isoformat()
