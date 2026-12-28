@@ -112,17 +112,25 @@ class RawTerminal(contextlib.AbstractContextManager["RawTerminal"]):
     def __enter__(self) -> RawTerminal:
         if hasattr(self._stream, "isatty") and self._stream.isatty():
             fd = self._stream.fileno()
-            self._saved = termios.tcgetattr(fd)
+            saved = termios.tcgetattr(fd)
+            try:
+                tty.setcbreak(fd)
+            except BaseException:
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+                raise
+            self._saved = saved
             self._fd = fd
-            tty.setcbreak(fd)
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         _ = (exc_type, exc, tb)
         if self._fd is not None and self._saved is not None:
-            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
-            self._fd = None
-            self._saved = None
+            fd, saved = self._fd, self._saved
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+            finally:
+                self._fd = None
+                self._saved = None
 
 
 class PosixKeyReader:

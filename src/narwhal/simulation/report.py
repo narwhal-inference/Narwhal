@@ -188,12 +188,12 @@ def build_fleet_document(
                     "knownHosts": "known_hosts",
                     "secretsFile": "narwhal-fleet-secrets.yaml",
                     "hosts": [
-                        {"name": name, "destination": f"deploy@{name}.example"}
+                        {"name": name, "destination": f"deploy@{name}.example.com"}
                         for name in host_names
                     ],
                     "router": {
                         "host": host_names[0],
-                        "url": f"http://{host_names[0]}.example:8000",
+                        "url": f"http://{host_names[0]}.example.com:8000",
                     },
                     "modelDir": f"/srv/models/{_safe_model_dir_name(env.model)}",
                     "runDir": "/srv/narwhal/runs",
@@ -290,14 +290,14 @@ def render_markdown_summary(report: CounterfactualReport | Mapping[str, Any]) ->
     has_cost = doc.get("gpu_hour_usd") is not None
 
     lines = [
-        f"### Narwhal What-If — {card.get('model', 'model')} "
+        f"### Narwhal What-If: {card.get('model', 'model')} "
         f"({doc.get('num_engines', 0)}x TP{card.get('tp_size', 1)} {card.get('gpu_model', 'GPU')})",
         "",
-        f"- **SLO**: TTFT <= {slo.get('ttft_s')}s, TPOT <= {slo.get('tpot_s')}s "
-        f"(router overhead {slo.get('router_overhead_s')}s)",
-        f"- **Winner**: `{winner.get('label', '-')}` — "
-        f"{float(winner.get('attainment', 0.0)) * 100.0:.1f}% SLO attainment, "
-        f"{float(winner.get('goodput_tokens_per_s', 0.0)):.1f} goodput tok/s",
+        f"SLO targets: TTFT <= {slo.get('ttft_s')}s, TPOT <= {slo.get('tpot_s')}s "
+        f"(router overhead {slo.get('router_overhead_s')}s).",
+        f"Winning strategy: `{winner.get('label', '-')}` "
+        f"({float(winner.get('attainment', 0.0)) * 100.0:.1f}% SLO attainment, "
+        f"{float(winner.get('goodput_tokens_per_s', 0.0)):.1f} goodput tok/s).",
         "",
     ]
     if has_cost:

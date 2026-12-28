@@ -105,10 +105,8 @@ def test_html_report_is_self_contained_with_inline_svgs_and_escapes_html(
     assert "USD / 1M" in rendered
     assert "NarwhalFleet" in rendered
 
-    # Confirm zero external network URLs exist anywhere in the HTML report.
     assert EXTERNAL_URL_RE.search(rendered) is None
 
-    # Rendering from a serialized narwhal.simulation-report dict produces valid offline HTML too.
     from_doc = render_html_report(report.to_document())
     assert "<svg" in from_doc
     assert EXTERNAL_URL_RE.search(from_doc) is None
@@ -158,6 +156,7 @@ def test_fleet_yaml_passes_narwhal_schema_and_environment_checks(
             )
             assert len(loaded_doc["spec"]["engines"]["nodes"]) == 4
             assert len(loaded_doc["spec"]["ssh"]["hosts"]) == 4
+            assert loaded_doc["spec"]["ssh"]["hosts"][0]["destination"].endswith(".example.com")
 
         assert router_settings.problems(env, engines=4) == []
         expected_admission = "predictive" if strategy.admission == "predictive" else "open"

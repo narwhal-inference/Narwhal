@@ -865,8 +865,8 @@ PAGES: tuple[Page, ...] = (
                         "`--refit-samples` requires `--out` and rejects `--only`.",
                         "`--export-card` takes at most one `--only` engine and rejects `--out`, "
                         "`--overwrite`, `--limits`, `--colocated`, `--merge`, `--refit-samples` "
-                        "and `--copy-from`. `--gpu-model`, `--gpu-memory-gib`, `--driver-version` "
-                        "and `--kv-bytes-per-token` require `--export-card`.",
+                        "and `--copy-from`. `--model`, `--gpu-model`, `--gpu-memory-gib`, "
+                        "`--driver-version` and `--kv-bytes-per-token` require `--export-card`.",
                         "`--verify-card` runs on CPU without `--fleet` and rejects profiling and "
                         "export options.",
                         "The profile store and its sidecar must be other files than the fleet "

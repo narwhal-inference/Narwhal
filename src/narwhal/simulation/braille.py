@@ -175,7 +175,6 @@ class BraillePlot:
                 if not styles[cell_r][col] and ref_style:
                     styles[cell_r][col] = ref_style
 
-        # Draw each series using subpixel Bresenham interpolation.
         for item in self.series:
             pts = [
                 (float(px), float(py))

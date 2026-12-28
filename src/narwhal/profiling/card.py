@@ -499,7 +499,63 @@ def _validate_cached_samples(raw: Any) -> list[dict[str, Any]]:
     return cleaned
 
 
+def _normalize_exported_model(raw: str) -> str:
+    candidate = raw.strip()
+    if not candidate:
+        raise ValueError("model name is required to export a profile card")
+    try:
+        _check_string_leaks(candidate, field_path="environment.model", extra_secrets=set())
+    except ValueError:
+        pass
+    else:
+        return candidate
+
+    slashed = _WINDOWS_DRIVE.sub("", candidate.replace("\\", "/"))
+    parts = [part for part in slashed.split("/") if part and part not in (".", "..")]
+    if len(parts) >= 2 and parts[-1].lower().endswith(_FORBIDDEN_FILE_SUFFIXES):
+        parts.pop()
+    if not parts:
+        raise ValueError(f"cannot derive a public model identifier from {raw!r}")
+
+    under_user_home = len(parts) >= 3 and parts[-3].lower() in ("home", "users")
+    if not under_user_home and len(parts) >= 2:
+        org, repo = parts[-2], parts[-1]
+        pair = f"{org}/{repo}"
+        if (
+            org.lower() not in _FORBIDDEN_MODEL_PREFIXES
+            and not repo.lower().endswith(_FORBIDDEN_FILE_SUFFIXES)
+            and _MODEL_REPO.fullmatch(pair)
+        ):
+            _check_string_leaks(pair, field_path="environment.model", extra_secrets=set())
+            return pair
+
+    leaf = parts[-1]
+    if (
+        leaf.lower() not in _FORBIDDEN_MODEL_PREFIXES
+        and not leaf.lower().endswith(_FORBIDDEN_FILE_SUFFIXES)
+        and _MODEL_REPO.fullmatch(leaf)
+    ):
+        _check_string_leaks(leaf, field_path="environment.model", extra_secrets=set())
+        return leaf
+
+    raise ValueError(
+        f"cannot derive a public model identifier from {raw!r}; pass --model <org>/<model>"
+    )
+
+
 def _check_roofline(env: CardEnvironment, profile: Profile) -> None:
+    if (
+        profile.kv_capacity_tokens is not None
+        and env.kv_bytes_per_token > 0
+        and profile.kv_capacity_tokens * env.kv_bytes_per_token
+        > env.tp_size * env.gpu_memory_gib * (1024**3)
+    ):
+        kv_gib = (profile.kv_capacity_tokens * env.kv_bytes_per_token) / (1024**3)
+        total_gib = env.tp_size * env.gpu_memory_gib
+        raise ValueError(
+            f"profile card KV capacity ({kv_gib:.2f} GiB) exceeds total GPU memory "
+            f"({total_gib:.2f} GiB across TP{env.tp_size})"
+        )
     if profile.tpot_intercept <= 0.0:
         raise ValueError("profile card violates roofline lower bound: tpot_intercept must exceed 0")
     max_prefill = profile.prefill_max_tokens or 1
@@ -1282,13 +1338,19 @@ def export_profile_card(
             or 1
         )
 
-        model_name = (
-            env_overrides.get("model")
+        raw_model_override = env_overrides.get("model")
+        raw_model_name = (
+            raw_model_override
             or (cfg.model if cfg is not None else None)
             or sidecar_top.get("model")
         )
-        if not isinstance(model_name, str) or not model_name.strip():
+        if not isinstance(raw_model_name, str) or not raw_model_name.strip():
             raise ValueError("model name is required to export a profile card")
+        model_name = (
+            raw_model_name.strip()
+            if isinstance(raw_model_override, str) and raw_model_override.strip()
+            else _normalize_exported_model(raw_model_name)
+        )
 
         dtype = (
             env_overrides.get("dtype")

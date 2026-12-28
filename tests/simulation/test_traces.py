@@ -157,6 +157,25 @@ def test_read_csv_traces_parses_azure_and_burst_formats(tmp_path: Path, fmt, con
     assert [(a.at_s, a.input_tokens, a.output_tokens) for a in arrivals] == expected
 
 
+def test_read_journal_accepts_prefix_hashes_alias(tmp_path: Path) -> None:
+    journal = tmp_path / "journal-prefix.jsonl"
+    journal.write_text(
+        json.dumps(
+            {
+                "arrived": 5.0,
+                "rid": "r1",
+                "input_len": 256,
+                "output_len": 32,
+                "prefix_hashes": [11, 22, 33, 44],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    [item] = list(read_trace(journal, "journal"))
+    assert item.hash_ids == (11, 22, 33, 44)
+
+
 def test_generate_shape_supports_multiphase_specs_dsl_strings_and_session_prefixes():
     shape = parse_shape(
         "warmup=1024/256@4:5:uniform -> agent=2048/128@6:5:poisson:prefix=1024:sessions=2",
