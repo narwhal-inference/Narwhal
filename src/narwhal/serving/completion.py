@@ -13,6 +13,7 @@ from .media import DECODED_PIXELS, image_size, part_media, part_types
 
 _INTEGER_FIELDS = ("n", "best_of", "max_tokens", "max_completion_tokens")
 MAX_INTEGER = 2**63 - 1
+MAX_TOKEN_ID = 2**64 - 1
 MEDIA_FIELDS = ("image_url", "video_url", "audio_url")
 INLINE_AUDIO = "WAV, FLAC, Ogg or MP3 audio in base64"
 VIDEO_SOURCE = "video_url in messages must be a web URL from a host in serving.media_domains"
@@ -52,7 +53,11 @@ def one_prompt(prompt: list[Any]) -> bool:
     if len(prompt) == 1 and isinstance(prompt[0], str):
         return True
     token_ids = prompt[0] if len(prompt) == 1 and isinstance(prompt[0], list) else prompt
-    return set(map(type, token_ids)) == {int}
+    return bool(
+        set(map(type, token_ids)) == {int}
+        and min(token_ids) >= 0
+        and max(token_ids) <= MAX_TOKEN_ID
+    )
 
 
 def _media_allowed(url: Any, domains: Sequence[str]) -> bool:

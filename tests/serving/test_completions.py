@@ -1476,6 +1476,39 @@ async def test_an_array_without_exactly_one_prompt_answers_400_without_an_engine
     assert engines.requests == []
 
 
+@pytest.mark.parametrize("tokenize", [False, True], ids=["estimate", "tokenize"])
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+@pytest.mark.parametrize(
+    "prompt",
+    [[-1], [-1, 2], [[-1, 2]], [0, -1], [2**64], [[2**64]], [1, 2**65], [-(2**64)]],
+    ids=[
+        "negative",
+        "negative-first",
+        "nested-negative",
+        "negative-tail",
+        "at-2e64",
+        "nested-at-2e64",
+        "above-2e64",
+        "below-minus-2e64",
+    ],
+)
+async def test_out_of_range_prompt_token_id_answers_400(
+    build, connect, make_config, engines, prompt, stream, tokenize
+):
+    client = await connect(build(make_config(tokenize=tokenize)))
+    body = {"prompt": prompt, "stream": stream, "max_tokens": 4}
+
+    response = await client.post("/v1/completions", json=body)
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"], error["param"]) == (
+        400,
+        "invalid_request_error",
+        "prompt",
+    )
+    assert engines.requests == []
+
+
 @pytest.mark.parametrize(
     "fields",
     [{"prompt": "a", "prompt_embeds": "b"}, {"prompt_embeds": ["a", "b"]}],
@@ -1497,8 +1530,24 @@ async def test_prompt_embeds_with_an_empty_prompt_reach_the_engine(client, engin
 
 @pytest.mark.parametrize(
     ("prompt", "sent"),
-    [("hi", "hi"), (["hi"], "hi"), ([1, 2], [1, 2]), ([[1, 2]], [1, 2]), ([7], [7])],
-    ids=["string", "one-string", "token-ids", "one-token-array", "one-token-id"],
+    [
+        ("hi", "hi"),
+        (["hi"], "hi"),
+        ([1, 2], [1, 2]),
+        ([[1, 2]], [1, 2]),
+        ([7], [7]),
+        ([0, 2**64 - 1], [0, 2**64 - 1]),
+        ([[0, 2**64 - 1]], [0, 2**64 - 1]),
+    ],
+    ids=[
+        "string",
+        "one-string",
+        "token-ids",
+        "one-token-array",
+        "one-token-id",
+        "uint64-bounds",
+        "nested-uint64-bounds",
+    ],
 )
 async def test_one_prompt_reaches_the_engines(build, connect, make_config, engines, prompt, sent):
     client = await connect(build(make_config(tokenize=True)))
