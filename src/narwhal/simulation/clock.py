@@ -89,7 +89,15 @@ class EventLoop:
         if target < self.clock._now:
             raise ValueError("cannot schedule an event in the past")
         seq = next(self._sequence)
-        handle = EventHandle(at_s=target, sequence=seq, callback=callback, args=args)
+        handle = EventHandle(target, seq, callback, args)
+        heapq.heappush(self._heap, (target, seq, handle))
+        self._active_count += 1
+        return handle
+
+    def _at_fast(self, target: float, callback: Callable[..., Any], *args: Any) -> EventHandle:
+        """Schedule a callback at a pre-validated timestamp `>= clock.now`."""
+        seq = next(self._sequence)
+        handle = EventHandle(target, seq, callback, args)
         heapq.heappush(self._heap, (target, seq, handle))
         self._active_count += 1
         return handle
@@ -98,7 +106,7 @@ class EventLoop:
         """Schedule a callback after a nonnegative delay and return its handle."""
         if isinstance(delay_s, bool) or not math.isfinite(delay_s) or delay_s < 0.0:
             raise ValueError("event delay must be finite and nonnegative")
-        return self.at(self.clock._now + float(delay_s), callback, *args)
+        return self._at_fast(self.clock._now + float(delay_s), callback, *args)
 
     def cancel(self, handle: EventHandle | None) -> None:
         """Cancel a handle if present and decrement the active event count once."""
@@ -147,21 +155,27 @@ class EventLoop:
         """Execute pending events until the queue drains and return the executed count."""
         if max_events is not None and max_events < 0:
             raise ValueError("max_events must be nonnegative")
+        heap = self._heap
+        heappop = heapq.heappop
+        clock = self.clock
         ran = 0
-        while True:
-            self._discard_cancelled_head()
-            if not self._heap:
-                return ran
+        while heap:
+            when_s, _, handle = heappop(heap)
+            if handle.cancelled:
+                self._active_count = max(0, self._active_count - 1)
+                continue
             if max_events is not None and ran >= max_events:
+                heapq.heappush(heap, (when_s, handle.sequence, handle))
                 raise RuntimeError(f"event loop exceeded max_events={max_events}")
-            when_s, _, handle = heapq.heappop(self._heap)
-            self._active_count = max(0, self._active_count - 1)
-            self.clock._now = when_s
+            if self._active_count > 0:
+                self._active_count -= 1
+            clock._now = when_s
             self.executed_events += 1
             ran += 1
             args = handle.args
             handle.args = ()
             handle.callback(*args)
+        return ran
 
     def _discard_cancelled_head(self) -> None:
         while self._heap and self._heap[0][2].cancelled:
