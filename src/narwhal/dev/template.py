@@ -116,7 +116,7 @@ def _ipv4_addresses(interface: str) -> list[str]:
 
 
 def _address(interface: str) -> str:
-    """The single IPv4 address of the fabric interface."""
+    """IPv4 address of the fabric interface, or 127.0.0.1 on lo."""
     if not interface or not all(char.isalnum() or char in "_.-" for char in interface):
         raise ValueError("fabric interface must be a Linux network interface name")
     try:
@@ -127,6 +127,8 @@ def _address(interface: str) -> str:
         raise ValueError(
             f"fabric interface {interface!r} is unavailable; this host has: {names}"
         ) from exc
+    if interface == "lo" and "127.0.0.1" in addresses:
+        return "127.0.0.1"
     if len(addresses) != 1:
         raise ValueError(f"select an interface with one IPv4 address: {interface}")
     return addresses[0]

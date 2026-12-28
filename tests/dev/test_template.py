@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import errno
+import json
 import re
 import sys
 import tomllib
@@ -79,8 +81,19 @@ def gpus(fp):
 
 
 @pytest.fixture
-def materialize(tmp_path, launched_template, model_bytes, fp):
+def materialize(tmp_path, launched_template, model_bytes, fp, monkeypatch):
     """Write a launched-engine instance in the test run directory."""
+
+    def nametoindex(name: str) -> int:
+        if name != "lo":
+            raise OSError(errno.ENODEV, "No such device")
+        return 1
+
+    monkeypatch.setattr(template.socket, "if_nametoindex", nametoindex)
+    monkeypatch.setattr(template.socket, "if_nameindex", lambda: [(1, "lo")])
+    monkeypatch.setattr(
+        template, "_ipv4_addresses", lambda name: ["127.0.0.1"] if name == "lo" else []
+    )
     fp.register([sys.executable, "-c", fp.any()], occurrences=2)
     model = tmp_path / "model" / "tiny.gguf"
     model.parent.mkdir()
@@ -395,3 +408,51 @@ def test_materialize_refuses_a_fabric_interface_it_cannot_use(gpus, materialize,
 
     with pytest.raises(ValueError, match=named):
         materialize(fabric_interface=interface)
+
+
+@pytest.mark.parametrize(
+    ("interface", "addresses", "expected"),
+    [
+        ("eth0", ["192.0.2.10"], "192.0.2.10"),
+        ("lo", ["127.0.0.1"], "127.0.0.1"),
+        ("lo", ["127.0.0.2"], "127.0.0.2"),
+        ("lo", ["10.255.255.254", "127.0.0.1"], "127.0.0.1"),
+    ],
+    ids=["one-eth0", "one-lo", "one-lo-other", "multi-lo-with-loopback"],
+)
+def test_address_returns_single_ipv4_or_loopback_on_lo(monkeypatch, interface, addresses, expected):
+    monkeypatch.setattr(template.socket, "if_nametoindex", lambda name: 1)
+    monkeypatch.setattr(template, "_ipv4_addresses", lambda name: addresses)
+
+    assert template._address(interface) == expected
+
+
+@pytest.mark.parametrize(
+    ("interface", "addresses"),
+    [
+        ("eth0", []),
+        ("lo", []),
+        ("eth0", ["192.0.2.10", "192.0.2.11"]),
+        ("eth0", ["127.0.0.1", "192.0.2.10"]),
+        ("lo", ["127.0.0.2", "10.255.255.254"]),
+    ],
+    ids=["zero-eth0", "zero-lo", "multi-eth0", "multi-eth0-with-loopback", "multi-lo-no-loopback"],
+)
+def test_address_rejects_zero_or_multiple_ipv4_addresses(monkeypatch, interface, addresses):
+    monkeypatch.setattr(template.socket, "if_nametoindex", lambda name: 1)
+    monkeypatch.setattr(template, "_ipv4_addresses", lambda name: addresses)
+
+    with pytest.raises(ValueError, match=f"select an interface with one IPv4 address: {interface}"):
+        template._address(interface)
+
+
+def test_materialize_selects_127_0_0_1_on_multi_address_lo(
+    gpus, materialize, torch_build, monkeypatch
+):
+    gpus(CARD)
+    torch_build("2.13.0", "2.13.0")
+    monkeypatch.setattr(template, "_ipv4_addresses", lambda name: ["10.255.255.254", "127.0.0.1"])
+
+    root = materialize()
+
+    assert json.loads((root / "instance.json").read_text())["fabric_address"] == "127.0.0.1"
