@@ -22,11 +22,11 @@ Each operation also writes a sample sidecar beside the store, at the same path w
 
 ```text
 narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,json}] [--fleet FLEET]
-                [--export-card EXPORT_CARD] [--verify-card VERIFY_CARD] [--gpu-model GPU_MODEL]
-                [--gpu-memory-gib GPU_MEMORY_GIB] [--driver-version DRIVER_VERSION]
-                [--kv-bytes-per-token KV_BYTES_PER_TOKEN] [--only ONLY]
-                [--refit-samples REFIT_SAMPLES] [--merge MERGE] [--copy-from IID] [--out OUT]
-                [--limits LIMITS] [--router-url ROUTER_URL | --no-router]
+                [--export-card EXPORT_CARD] [--verify-card VERIFY_CARD] [--model MODEL]
+                [--gpu-model GPU_MODEL] [--gpu-memory-gib GPU_MEMORY_GIB]
+                [--driver-version DRIVER_VERSION] [--kv-bytes-per-token KV_BYTES_PER_TOKEN]
+                [--only ONLY] [--refit-samples REFIT_SAMPLES] [--merge MERGE] [--copy-from IID]
+                [--out OUT] [--limits LIMITS] [--router-url ROUTER_URL | --no-router]
                 [--observation-timeout-s OBSERVATION_TIMEOUT_S] [--overwrite]
                 [--prefill-lens PREFILL_LENS] [--decode-concurrency DECODE_CONCURRENCY]
                 [--decode-input-lens DECODE_INPUT_LENS] [--cached-prefix-lens CACHED_PREFIX_LENS]
@@ -48,6 +48,7 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 | `--fleet` | string | | Fleet config JSON file. Required unless `--verify-card` is given. |
 | `--export-card` | path | | Profile card path to write from one measured, non-colocated profile in profiles.path and its sample sidecar. The path must not exist. |
 | `--verify-card` | path | | Profile card file to verify from its raw samples on CPU without a fleet config. |
+| `--model` | string | normalized model of the fleet config | Public model identifier recorded by `--export-card`. |
 | `--gpu-model` | string | hardware.accelerator of the fleet config | GPU model name recorded by `--export-card`. |
 | `--gpu-memory-gib` | float | known size of the GPU model | Per-GPU memory in GiB recorded by `--export-card`. |
 | `--driver-version` | string | discovered host driver or unknown | GPU driver version recorded by `--export-card`. |
@@ -86,7 +87,7 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 - `--copy-from` requires `--out` and exactly one `--only`, and rejects `--merge`, `--refit-samples` and `--overwrite`.
 - `--merge` requires `--out` and rejects `--refit-samples`, `--only` and `--overwrite`.
 - `--refit-samples` requires `--out` and rejects `--only`.
-- `--export-card` takes at most one `--only` engine and rejects `--out`, `--overwrite`, `--limits`, `--colocated`, `--merge`, `--refit-samples` and `--copy-from`. `--gpu-model`, `--gpu-memory-gib`, `--driver-version` and `--kv-bytes-per-token` require `--export-card`.
+- `--export-card` takes at most one `--only` engine and rejects `--out`, `--overwrite`, `--limits`, `--colocated`, `--merge`, `--refit-samples` and `--copy-from`. `--model`, `--gpu-model`, `--gpu-memory-gib`, `--driver-version` and `--kv-bytes-per-token` require `--export-card`.
 - `--verify-card` runs on CPU without `--fleet` and rejects profiling and export options.
 - The profile store and its sidecar must be other files than the fleet file.
 - `--prefill-lens`, `--decode-input-lens`, `--decode-concurrency`, `--cached-prefix-lens` and `--cached-suffix-lens` are lists of positive integers.

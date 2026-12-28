@@ -662,3 +662,59 @@ def test_cli_export_succeeds_offline_with_unset_endpoint_env_vars(
     verified = verify_profile_card(offline_card)
     assert verified.profile.iid == "card"
     assert "offline-card-export" not in offline_card.read_text()
+
+
+def test_verify_card_rejects_kv_capacity_exceeding_gpu_memory_budget(
+    profiled_fleet: tuple[Path, Path], tmp_path: Path
+) -> None:
+    fleet_path, profiles_path = profiled_fleet
+    card_path = tmp_path / "l40s.card.json"
+    export_profile_card(
+        profiles_path,
+        card_path,
+        fleet=fleet_path,
+        gpu_model="NVIDIA L40S",
+        gpu_memory_gib=48.0,
+        kv_bytes_per_token=131_072,
+    )
+    doc = json.loads(card_path.read_text(encoding="utf-8"))
+    doc["profile"]["kv_capacity_tokens"] = 10_000_000
+    with pytest.raises(ValueError, match="exceeds total GPU memory"):
+        verify_profile_card(doc)
+
+
+def test_export_card_normalizes_local_checkpoint_paths_and_accepts_model_override(
+    profiled_fleet: tuple[Path, Path], tmp_path: Path
+) -> None:
+    fleet_path, _ = profiled_fleet
+    for idx, (local_model, expected_model) in enumerate(
+        (
+            ("/srv/weights/Qwen/Qwen3-32B-FP8", "Qwen/Qwen3-32B-FP8"),
+            ("/root/models/Qwen3.8-27B", "Qwen3.8-27B"),
+            ("/home/operator/Qwen3-14B", "Qwen3-14B"),
+        )
+    ):
+        raw_fleet = json.loads(fleet_path.read_text(encoding="utf-8"))
+        raw_fleet["model"] = local_model
+        local_fleet_path = tmp_path / f"local-fleet-{idx}.json"
+        local_fleet_path.write_text(json.dumps(raw_fleet), encoding="utf-8")
+        out_card = tmp_path / f"norm-{idx}.card.json"
+        assert main(["--fleet", str(local_fleet_path), "--export-card", str(out_card)]) == 0
+        verified = verify_profile_card(out_card)
+        assert verified.environment.model == expected_model
+
+    override_card = tmp_path / "override.card.json"
+    assert (
+        main(
+            [
+                "--fleet",
+                str(local_fleet_path),
+                "--model",
+                "CustomOrg/Qwen3-Custom",
+                "--export-card",
+                str(override_card),
+            ]
+        )
+        == 0
+    )
+    assert verify_profile_card(override_card).environment.model == "CustomOrg/Qwen3-Custom"
