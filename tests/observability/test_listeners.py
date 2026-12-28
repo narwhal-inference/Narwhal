@@ -12,7 +12,13 @@ from narwhal.observability.stack.start.listeners import (
     listener_available,
     listener_owner,
 )
-from narwhal.observability.stack.start.services import Listener, StartupError, configured_services
+from narwhal.observability.stack.start.services import (
+    GRAFANA_IMAGE,
+    RENDERER_IMAGE,
+    Listener,
+    StartupError,
+    configured_services,
+)
 
 PROMETHEUS = Listener("127.0.0.1", 9090)
 SERVICES = configured_services({})
@@ -72,7 +78,11 @@ def test_listener_owner_names_a_host_network_container(fp):
         {"HostConfig": {"NetworkMode": "bridge"}, "Config": {}},
         {
             "HostConfig": {"NetworkMode": "host"},
-            "Config": {"Image": "prom/prometheus", "Cmd": ["--web.listen-address=127.0.0.1:9090"]},
+            "Config": {
+                "Image": "prom/prometheus",
+                "Cmd": ["--web.listen-address=127.0.0.1:9090"],
+                "Labels": {"com.docker.compose.service": "prometheus"},
+            },
             "Name": "/old-prometheus",
             "Id": "b2" * 10,
         },
@@ -109,3 +119,95 @@ def test_check_listeners_rejects_a_listener_held_by_another_owner(stack, make_co
         check_listeners(
             SERVICES, stack, available=lambda listener: False, owner=lambda listener: "pid 7"
         )
+
+
+@pytest.mark.parametrize(
+    ("bind", "expected"),
+    [
+        ("127.0.0.1", "127.0.0.1:8081"),
+        ("10.0.0.5", "10.0.0.5:8081"),
+        ("0.0.0.0", "127.0.0.1:8081"),
+        ("::", r"\[::1\]:8081"),
+    ],
+    ids=["loopback", "host-ip", "wildcard-v4", "wildcard-v6"],
+)
+def test_check_listeners_rejects_occupied_renderer_listener(stack, bind, expected):
+    services = configured_services({"NARWHAL_GRAFANA_BIND_ADDRESS": bind})
+    stack.containers["renderer"] = [None]
+
+    with pytest.raises(StartupError, match=rf"renderer listener {expected} .* pid 9"):
+        check_listeners(
+            services,
+            stack,
+            available=lambda listener: listener.port != 8081,
+            owner=lambda listener: "pid 9",
+        )
+
+
+@pytest.mark.parametrize(
+    ("port", "name", "image", "cid"),
+    [
+        (3000, "old-grafana", GRAFANA_IMAGE, "a4"),
+        (8081, "old-renderer", RENDERER_IMAGE, "c3"),
+    ],
+)
+def test_listener_owner_names_a_host_network_grafana_or_renderer_container(
+    fp, port, name, image, cid
+):
+    target = Listener("127.0.0.1", port)
+    fp.register(["ss", "-H", "-ltnp", f"sport = :{port}"])
+    fp.register(SOCKETS)
+    fp.register(USER_SOCKETS)
+    fp.register(["docker", "ps", "--quiet"], stdout="b2\ne0\ng1\nr1\n")
+    inspection = [
+        {
+            "HostConfig": {"NetworkMode": "host"},
+            "Config": {
+                "Image": "prom/prometheus",
+                "Cmd": ["--web.listen-address=127.0.0.1:9090"],
+                "Labels": {"com.docker.compose.service": "prometheus"},
+            },
+            "Name": "/old-prometheus",
+            "Id": "b2" * 10,
+        },
+        {
+            "HostConfig": {"NetworkMode": "host"},
+            "Config": {"Image": "vllm/vllm-openai:latest"},
+            "Name": "/engine-0",
+            "Id": "e0" * 10,
+        },
+        {
+            "HostConfig": {"NetworkMode": "host"},
+            "Config": {"Image": GRAFANA_IMAGE},
+            "Name": "/old-grafana",
+            "Id": "a4" * 10,
+        },
+        {
+            "HostConfig": {"NetworkMode": "host"},
+            "Config": {"Image": RENDERER_IMAGE},
+            "Name": "/old-renderer",
+            "Id": "c3" * 10,
+        },
+    ]
+    fp.register(["docker", "inspect", "b2", "e0", "g1", "r1"], stdout=json.dumps(inspection))
+
+    assert listener_owner(target) == f"container {name} ({image}, {cid * 6})"
+
+
+@pytest.mark.parametrize("port", [3000, 8081])
+def test_listener_owner_skips_unrelated_host_network_containers(fp, port):
+    fp.register(["ss", "-H", "-ltnp", f"sport = :{port}"])
+    fp.register(SOCKETS)
+    fp.register(USER_SOCKETS)
+    fp.register(["docker", "ps", "--quiet"], stdout="b2\n")
+    inspection = [
+        {
+            "HostConfig": {"NetworkMode": "host"},
+            "Config": {"Image": "prom/prometheus", "Cmd": ["--web.listen-address=127.0.0.1:9090"]},
+            "Name": "/old-prometheus",
+            "Id": "b2" * 10,
+        }
+    ]
+    fp.register(["docker", "inspect", "b2"], stdout=json.dumps(inspection))
+
+    assert "old-prometheus" not in listener_owner(Listener("127.0.0.1", port))

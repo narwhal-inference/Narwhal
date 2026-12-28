@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 GRAFANA_PORT = 3000
+RENDERER_PORT = 8081
 COMMAND_TIMEOUT_S = 10.0
 PROMETHEUS_IMAGE = (
     "prom/prometheus:v3.16.0"
@@ -187,6 +188,34 @@ def configured_services(env: Mapping[str, str]) -> tuple[Service, Service]:
     )
 
 
+def renderer_listener(grafana: Listener) -> Listener:
+    """Listener of the image renderer paired with Grafana."""
+    host = Listener(grafana.host, RENDERER_PORT).authority.rpartition(":")[0].strip("[]")
+    return Listener(host, RENDERER_PORT)
+
+
+def renderer_service(grafana: Service) -> Service:
+    """Image renderer service paired with Grafana."""
+    return Service(
+        "renderer",
+        "Grafana image renderer",
+        renderer_listener(grafana.listener),
+        RENDERER_IMAGE,
+        "",
+    )
+
+
+def stack_services(services: Sequence[Service]) -> tuple[Service, ...]:
+    """Services and the image renderer paired with Grafana."""
+    names = {service.name for service in services}
+    extra = [
+        renderer_service(service)
+        for service in services
+        if service.name == "grafana" and "renderer" not in names
+    ]
+    return (*services, *extra)
+
+
 def configured_listener(config: Mapping[str, object], service: str) -> str:
     """Listener of a service in the configuration of a container, as host:port."""
     if service == "prometheus":
@@ -203,6 +232,12 @@ def configured_listener(config: Mapping[str, object], service: str) -> str:
         if "=" in str(item)
         for key, value in [str(item).split("=", 1)]
     }
+    if service == "renderer":
+        address = environment.get("SERVER_ADDR", f"127.0.0.1:{RENDERER_PORT}")
+        try:
+            return parse_prometheus_listener(address).display
+        except StartupError:
+            return ""
     host = environment.get("GF_SERVER_HTTP_ADDR", "127.0.0.1")
     try:
         port = int(environment.get("GF_SERVER_HTTP_PORT", GRAFANA_PORT))

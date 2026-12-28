@@ -231,21 +231,83 @@ def test_export_finished_reads_the_job_conditions(job, done):
 
 def test_fleet_request_parses_the_value_it_writes():
     request = fleet.Request(NONCE, "drain", ("n2",), 120.0)
+    join_entry = {
+        "iid": "n5",
+        "url": "http://n5:8000",
+        "role": "decode",
+        "attestation_url": "http://n5:8010/v1/attestation",
+    }
+    join_request = fleet.Request(NONCE, "join", entry=join_entry)
 
     assert fleet.Request.parse(request.value()) == request
+    assert "entry" not in json.loads(request.value())
+    assert fleet.Request.parse(join_request.value()) == join_request
+    assert fleet.Request.parse(fleet.Request(NONCE, "join", ("n5",)).value()) == fleet.Request(
+        NONCE, "join", ("n5",)
+    )
+
+
+def test_fleet_request_enforces_size_limit_on_join_entry():
+    huge = {
+        "iid": "n5",
+        "url": "http://" + "a" * fleet.REQUEST_MAX_BYTES + ":8000",
+        "role": "decode",
+    }
+
+    with pytest.raises(ValueError, match=f"{fleet.REQUEST_MAX_BYTES} bytes"):
+        fleet.Request(NONCE, "join", entry=huge)
+    with pytest.raises(ValueError, match=f"{fleet.REQUEST_MAX_BYTES} bytes"):
+        fleet.Request.parse("x" * (fleet.REQUEST_MAX_BYTES + 1))
 
 
 @pytest.mark.parametrize(
-    ("verb", "engines", "deadline", "cause"),
+    ("verb", "engines", "deadline", "entry", "cause"),
     [
-        ("restart", (), None, "verb must be one of"),
-        ("drain", (), None, "drain names at least one engine"),
-        ("status", ("n1",), None, "status names no engine"),
-        ("readmit", ("n 1",), None, "engine IDs"),
-        ("readmit", ("n1", "n1"), None, "each engine once"),
-        ("readmit", ("n1",), 10.0, "drain only"),
-        ("drain", ("n1",), 0.0, "positive seconds"),
-        ("drain", ("n1",), math.inf, "positive seconds"),
+        ("restart", (), None, None, "verb must be one of"),
+        ("drain", (), None, None, "drain names at least one engine"),
+        ("status", ("n1",), None, None, "status names no engine"),
+        ("readmit", ("n 1",), None, None, "engine IDs"),
+        ("readmit", ("n1", "n1"), None, None, "each engine once"),
+        ("readmit", ("n1",), 10.0, None, "drain only"),
+        ("drain", ("n1",), 0.0, None, "positive seconds"),
+        ("drain", ("n1",), math.inf, None, "positive seconds"),
+        ("join", (), None, None, "join names one engine or sets entry"),
+        ("join", ("n1", "n2"), None, None, "join names one engine or sets entry"),
+        (
+            "join",
+            ("n1",),
+            None,
+            {"iid": "n1", "url": "http://n1:8000"},
+            "not both",
+        ),
+        (
+            "drain",
+            ("n1",),
+            None,
+            {"iid": "n1", "url": "http://n1:8000"},
+            "join only",
+        ),
+        (
+            "join",
+            (),
+            None,
+            {"iid": "n1", "url": "${NODE_1_URL}"},
+            "environment variables",
+        ),
+        (
+            "join",
+            (),
+            None,
+            {"iid": "n1", "url": "https://n1:8000"},
+            "http://",
+        ),
+        (
+            "join",
+            (),
+            None,
+            {"iid": "n 1", "url": "http://n1:8000"},
+            "iid",
+        ),
     ],
     ids=[
         "verb",
@@ -256,11 +318,20 @@ def test_fleet_request_parses_the_value_it_writes():
         "deadline-verb",
         "zero",
         "inf",
+        "join-empty",
+        "join-two",
+        "join-both",
+        "entry-verb",
+        "entry-env",
+        "entry-scheme",
+        "entry-iid",
     ],
 )
-def test_fleet_request_refuses_a_request_the_router_cannot_run(verb, engines, deadline, cause):
+def test_fleet_request_refuses_a_request_the_router_cannot_run(
+    verb, engines, deadline, entry, cause
+):
     with pytest.raises(ValueError, match=cause):
-        fleet.Request(NONCE, verb, engines, deadline)
+        fleet.Request(NONCE, verb, engines, deadline, entry)
 
 
 @pytest.mark.parametrize(
@@ -275,8 +346,9 @@ def test_fleet_request_refuses_a_request_the_router_cannot_run(verb, engines, de
             "number",
         ),
         (json.dumps({"nonce": 5, "verb": "status"}), "nonce"),
+        (json.dumps({"nonce": NONCE, "verb": "join", "entry": ["n1"]}), "entry must be"),
     ],
-    ids=["type", "json", "field", "engines", "deadline", "nonce"],
+    ids=["type", "json", "field", "engines", "deadline", "nonce", "entry-type"],
 )
 def test_fleet_request_parse_refuses_a_malformed_annotation(text, cause):
     with pytest.raises(ValueError, match=cause):

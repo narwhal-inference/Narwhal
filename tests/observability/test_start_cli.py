@@ -42,7 +42,7 @@ def test_start_stages_the_targets_launches_the_stack_and_reports_each_service(
 
     assert stack.calls == ["retire_others", "up"]
     assert staged == [(single_router, "127.0.0.1:18030", TOKEN)]
-    assert set(launched) == {"prometheus", "grafana"}
+    assert set(launched) == {"prometheus", "grafana", "renderer"}
     out = capsys.readouterr().out
     assert "Prometheus ready at http://127.0.0.1:9090" in out
     assert "Grafana ready at http://127.0.0.1:3000" in out

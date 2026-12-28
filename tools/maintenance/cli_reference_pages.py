@@ -222,7 +222,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleet`",
-                        "Report, drain, readmit, reset and watch a deployed fleet.",
+                        "Report, drain, readmit, join, reset and watch a deployed fleet.",
                         "[`narwhal fleet`](fleet.md)",
                     ),
                     (
@@ -490,6 +490,18 @@ PAGES: tuple[Page, ...] = (
                     "not list every member.\n\n" + READMIT_OUTCOMES,
                 ),
                 (
+                    "join",
+                    "The target rules of `status` apply. Pass either `ENGINE` or `--entry FILE`, "
+                    "not both. With `--target ssh`, `join ENGINE` requires a run directory from "
+                    "`--run` or the default. `--entry FILE` reads one JSON or YAML engine entry, "
+                    "resolves `${VARIABLE}` URLs from the environment, and rejects unresolved "
+                    "variables. `--timeout` is positive.\n\n"
+                    "`join` sends `POST /narwhal/engines` and prints "
+                    "`join <engine> at <router>: <outcome>`. When the router refuses the request, "
+                    "the line includes the router's reason and any failed checks from "
+                    "`join.failures`.\n\n" + READMIT_OUTCOMES,
+                ),
+                (
                     "reset",
                     "The target rules of `status` apply. With `--target ssh`, `reset` needs a "
                     "run directory, from `--run` or the default. `--timeout` is positive.",
@@ -505,12 +517,13 @@ PAGES: tuple[Page, ...] = (
         intro="\n\n".join(
             (
                 "`narwhal fleet` reports the state of a deployed fleet and changes which engines "
-                "take requests, with five commands: "
-                + _links("narwhal fleet", "status", "drain", "readmit", "reset")
+                "take requests, with six commands: "
+                + _links("narwhal fleet", "status", "drain", "readmit", "join", "reset")
                 + " and "
                 + _links("narwhal fleet", "watch")
-                + ". For the tasks, see [Checking fleet state](../../operate/state.md) and "
-                "[Draining and readmitting engines](../../operate/drain.md).",
+                + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
+                "[Draining and readmitting engines](../../operate/drain.md), and "
+                "[Adding and removing engines](../../operate/membership.md).",
                 "Every command acts at the router that holds the lease. On SSH hosts, the "
                 "command connects to each router in the fleet file through an SSH forward to its "
                 "host, or calls each `--router` URL directly. It requests `/narwhal/state` from "
@@ -1128,9 +1141,17 @@ PAGES: tuple[Page, ...] = (
                 rules=(
                     (
                         "",
-                        ROUTER_ORIGINS + " `--router-url` and `--targets-url` are `http` origins "
-                        "with an explicit host and port and without credentials, a path, a query "
-                        "or a fragment.",
+                        _list(
+                            "The command needs `--router-url` or `NARWHAL_ROUTER_URL`.",
+                            ROUTER_ORIGINS,
+                            "Sidecar origins and GPU UUIDs must be distinct.",
+                            "`--router-url`, `--targets-url`, `--sidecar-url`, `--witness-url`, "
+                            "and `--engine-gpu` exporters are `http` origins with a non-zero port "
+                            "and no path, query, fragment, or credentials.",
+                            "`NARWHAL_TARGETS_URL` and `NARWHAL_WITNESS_URL` set the defaults for "
+                            "`--targets-url` and `--witness-url`. The table shows the defaults "
+                            "with those variables unset.",
+                        ),
                     ),
                 ),
             ),

@@ -13,7 +13,7 @@ These guides are for a fleet that already serves on SSH hosts or on Kubernetes. 
 
 `narwhal fleet` sends each request to the lease-holding router. Run commands from the directory containing the fleet file, or pass `--fleet FILE`. On SSH hosts, it connects to each router through an SSH forward and reads the control token from the secrets file. On Kubernetes, the fleet controller runs the request in a Job. For the options, see [`narwhal fleet`](../reference/cli/fleet.md).
 
-Three operations are HTTP-only and have no CLI command. Send them to the lease-holding router with the control token as a bearer token.
+Two operations are HTTP-only and have no CLI command. Send them to the lease-holding router with the control token as a bearer token.
 
 Inspect state without changing the fleet:
 
@@ -34,7 +34,7 @@ Change live router membership (leaving the fleet file unchanged):
 
 | Task | Command or route | Prerequisites |
 | --- | --- | --- |
-| Add one engine | `POST /narwhal/engines` | `individual` restart policy, a complete engine contract, no engine out of service, a profile for the new engine |
+| Add one engine | `narwhal fleet join` | `individual` restart policy, a complete engine contract, no engine out of service, a profile for the new engine |
 | Remove one engine | `DELETE /narwhal/engines/<engine>` | `individual` restart policy, a complete engine contract, no other engine out of service |
 | Return the fleet to its fleet file | `narwhal fleet reset` | The run directory of `narwhal deploy run` |
 

@@ -13,8 +13,8 @@ from typing import Protocol
 from narwhal.observability.stack.make_targets import TargetContract
 from narwhal.runtime.control_token import headers as token_headers
 
-from .services import Container, Listener, Service, StartupError
-from .stack import RENDERER_PORT, Stack
+from .services import Container, Listener, Service, StartupError, stack_services
+from .stack import Stack
 
 DASHBOARDS = "/apis/dashboard.grafana.app/v2beta1/namespaces/default/dashboards"
 DASHBOARD_PATH = f"{DASHBOARDS}/narwhal-router"
@@ -139,8 +139,8 @@ def _verify_grafana(
     verify_dashboard_contract(dashboard)
 
 
-def _verify_renderer(grafana: Service, get: HttpGet) -> None:
-    url = Listener(grafana.listener.host, RENDERER_PORT).url + "/healthz"
+def _verify_renderer(listener: Listener, get: HttpGet) -> None:
+    url = listener.url + "/healthz"
     status, body = get(url, 2.0)
     if status != 200 or body.strip() != "OK":
         raise StartupError(f"the image renderer's health check at {url} returned HTTP {status}")
@@ -212,6 +212,13 @@ def _verify_targets(
         raise StartupError(
             f"Prometheus engine targets use {actual_engines!r}; expected {expected_engines!r}"
         )
+    _verify_pool(active, "sidecars", "sidecar", contract.sidecars)
+    _verify_pool(
+        active,
+        "narwhal-witness",
+        "witness",
+        (contract.witness,) if contract.witness else (),
+    )
 
     query = 'narwhal_router_ready{job="narwhal-router"}'
     encoded = urllib.parse.urlencode({"query": query})
@@ -241,6 +248,26 @@ def _verify_targets(
             f"{len(serving)} routers report narwhal_router_ready 1; expected exactly 1{named}"
         )
     return warnings + _gpu_warnings(base, contract, active, get)
+
+
+def _verify_pool(active: list, pool: str, label: str, expected: Sequence[str]) -> None:
+    if not expected:
+        return
+    rows = [row for row in active if row.get("scrapePool") == pool]
+    expected_authorities = sorted(expected)
+    actual_authorities = sorted(_scrape_authority(row.get("scrapeUrl")) for row in rows)
+    if actual_authorities != expected_authorities:
+        raise StartupError(
+            f"Prometheus {label} targets use {actual_authorities!r}; "
+            f"expected {expected_authorities!r}"
+        )
+    for row in rows:
+        authority = _scrape_authority(row.get("scrapeUrl"))
+        if row.get("health") != "up":
+            raise StartupError(
+                f"Prometheus {label} target {authority} reports "
+                f"{row.get('health')}: {row.get('lastError', '')}"
+            )
 
 
 def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGet) -> list[str]:
@@ -346,10 +373,11 @@ def wait_ready(
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Container]:
     """Wait until every service passes its checks and return the launched containers."""
-    prometheus = next(service for service in services if service.name == "prometheus")
+    checked = stack_services(services)
+    prometheus = next(service for service in checked if service.name == "prometheus")
     prometheus_url = prometheus.listener.url
     launched: dict[str, Container] = {}
-    for service in services:
+    for service in checked:
         container = stack.container(service.name)
         if container is None:
             raise StartupError(f"Compose created zero containers for {service.name}")
@@ -364,7 +392,7 @@ def wait_ready(
     protected = False
     while clock() < deadline:
         all_ready = True
-        for service in services:
+        for service in checked:
             expected = launched[service.name]
             current = stack.container(service.name)
             if current is None:
@@ -374,22 +402,23 @@ def wait_ready(
                     f"{service.label} container changed from {expected.cid[:12]} "
                     f"to {current.cid[:12]} during readiness"
                 )
-            if current.status in {"dead", "exited", "removing"}:
-                raise StartupError(
-                    f"{service.label} container {current.cid[:12]} entered {current.status}"
-                )
-            if current.status != "running" or current.restarting:
+            state = "restarting" if current.restarting else current.status
+            if state in {"dead", "exited", "removing", "restarting"}:
+                raise StartupError(f"{service.label} container {current.cid[:12]} entered {state}")
+            if current.status != "running":
                 all_ready = False
                 last_error = f"{service.label} container state is {current.status}"
                 continue
             try:
-                _verify_http(service, get)
-                if service.name == "grafana":
-                    if not protected:
-                        stack.protect_grafana()
-                        protected = True
-                    _verify_grafana(service, get, prometheus_url, stack.grafana_headers())
-                    _verify_renderer(service, get)
+                if service.name == "renderer":
+                    _verify_renderer(service.listener, get)
+                else:
+                    _verify_http(service, get)
+                    if service.name == "grafana":
+                        if not protected:
+                            stack.protect_grafana()
+                            protected = True
+                        _verify_grafana(service, get, prometheus_url, stack.grafana_headers())
             except (StartupError, json.JSONDecodeError, urllib.error.URLError, OSError) as exc:
                 all_ready = False
                 last_error = f"{service.label}: {exc}"

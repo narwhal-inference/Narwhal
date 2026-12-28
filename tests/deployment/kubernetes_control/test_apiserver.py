@@ -253,3 +253,32 @@ def test_the_controller_role_lets_the_controller_start_a_prune_job(run_access, c
     assert [job["metadata"]["name"] for job in controller_client.list(JOB).items] == [
         "prune-" + hashlib.sha256(("ab" * 16).encode()).hexdigest()[:12]
     ]
+
+
+def test_crd_status_accepts_a_join_fleet_request_answer(client, fleet):
+    created = client.create(FLEET, copy.deepcopy(fleet))
+    nonce = "0" * 32
+    updated = client.patch(
+        FLEET,
+        created["metadata"]["name"],
+        [
+            {
+                "op": "add",
+                "path": "/status",
+                "value": {
+                    "fleetRequests": [
+                        {
+                            "nonce": nonce,
+                            "verb": "join",
+                            "job": "router-check-join",
+                            "outcome": "ok",
+                            "result": '{"action":"join","outcome":"ok"}',
+                        }
+                    ]
+                },
+            }
+        ],
+        status=True,
+    )
+
+    assert updated["status"]["fleetRequests"][0]["verb"] == "join"

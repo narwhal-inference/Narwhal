@@ -5,7 +5,7 @@ description: "Commands and options for narwhal fleet, with types and defaults."
 
 # `narwhal fleet`
 
-`narwhal fleet` reports the state of a deployed fleet and changes which engines take requests, with five commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`reset`](#narwhal-fleet-reset) and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md) and [Draining and readmitting engines](../../operate/drain.md).
+`narwhal fleet` reports the state of a deployed fleet and changes which engines take requests, with six commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`reset`](#narwhal-fleet-reset) and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), and [Adding and removing engines](../../operate/membership.md).
 
 Every command acts at the router that holds the lease. On SSH hosts, the command connects to each router in the fleet file through an SSH forward to its host, or calls each `--router` URL directly. It requests `/narwhal/state` from the routers in turn and uses the first that does not return HTTP 503, which a router returns when it does not control the fleet. With more than one router, it repeats the request before each change that it sends. When every router returns 503, the command retries and then reports `no router controls the fleet`. On Kubernetes, the fleet controller runs each request.
 
@@ -85,6 +85,33 @@ narwhal fleet readmit [-h] [--format {text,json}] [--target {ssh,kubernetes}] [-
 The target rules of `status` apply. `--timeout` is positive.
 
 `readmit` prints one line for each engine, as `readmit <engine> at <router>: <outcome>`. When a readmission check fails, the outcome is `refused` and the line lists the failed checks. After a request that the router does not accept, `readmit` sends no more and prints `not_sent` for each engine that remains. During a whole-wave restart, `readmit` sends the members of the wave in one request, and refuses without a request when the command does not list every member.
+
+| Outcome | Exit status | Cause |
+| --- | --- | --- |
+| `ok` | 0 | The router accepted every request with HTTP 200 or 202. |
+| `refused` | 1 | The router returned another status for a request. The line shows its reason. |
+| `failed` | 4 | No router controls the fleet or a router did not respond. |
+
+## `narwhal fleet join`
+
+Validate a running engine and add it to the router's membership from the fleet file or an engine entry file.
+
+```text
+narwhal fleet join [-h] [--format {text,json}] [--entry FILE] [--target {ssh,kubernetes}]
+                   [--fleet FILE] [--run RUN] [--router URL] [--namespace NAME] [--timeout SECONDS]
+                   [ENGINE]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ENGINE` | string | | Engine ID in the fleet file. |
+| `--entry` | path | | Path to a JSON or YAML engine entry file. |
+| `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
+| `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
+
+The target rules of `status` apply. Pass either `ENGINE` or `--entry FILE`, not both. With `--target ssh`, `join ENGINE` requires a run directory from `--run` or the default. `--entry FILE` reads one JSON or YAML engine entry, resolves `${VARIABLE}` URLs from the environment, and rejects unresolved variables. `--timeout` is positive.
+
+`join` sends `POST /narwhal/engines` and prints `join <engine> at <router>: <outcome>`. When the router refuses the request, the line includes the router's reason and any failed checks from `join.failures`.
 
 | Outcome | Exit status | Cause |
 | --- | --- | --- |

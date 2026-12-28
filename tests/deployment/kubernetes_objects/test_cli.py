@@ -367,6 +367,42 @@ def test_fleet_request_returns_the_controllers_result_document(session, kubectl,
     assert (request.verb, request.engines, document) == ("drain", ("n2",), {"outcome": "drained"})
 
 
+def test_fleet_request_carries_join_entry_to_the_controller(session, kubectl, fleet_document):
+    entry = {"iid": "n3", "url": "http://n3:8000", "role": "decode"}
+    serve_fleet_request(kubectl, fleet_document, result='{"outcome": "ok"}')
+
+    request, document = session.fleet_request("join", [], None, 60, entry=entry)
+
+    sent = json.loads(kubectl.patched[-1]["narwhal-inference.com/fleet-request"])
+    assert (request.verb, request.entry, document) == ("join", entry, {"outcome": "ok"})
+    assert sent["entry"] == entry
+
+
+@pytest.mark.parametrize(
+    ("error", "entry"),
+    [
+        (
+            "narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
+            {"iid": "n3", "url": "http://n3:8000"},
+        ),
+        (
+            "narwhal-inference.com/fleet-request: verb must be one of status, drain, readmit, "
+            "reset, not 'join'",
+            None,
+        ),
+    ],
+    ids=["entry-field-rejected", "join-verb-rejected"],
+)
+def test_fleet_request_names_required_controller_release_when_older_controller_rejects_join(
+    session, kubectl, fleet_document, error, entry
+):
+    serve_fleet_request(kubectl, fleet_document, error=error)
+    engines = [] if entry is not None else ["n3"]
+
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.66\.0 or newer"):
+        session.fleet_request("join", engines, None, 60, entry=entry)
+
+
 @pytest.mark.parametrize(
     ("answer", "cause"),
     [

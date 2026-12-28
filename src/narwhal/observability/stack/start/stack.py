@@ -21,16 +21,19 @@ from narwhal.observability.stack.make_targets import DEFAULT_FLEET
 from .services import (
     COMMAND_TIMEOUT_S,
     Container,
-    Listener,
     StartupError,
     configured_listener,
     configured_services,
     loopback,
+    renderer_listener,
+)
+from .services import (
+    RENDERER_PORT as _RENDERER_PORT,
 )
 
 BASE = Path(__file__).resolve().parents[1]
 COMPOSE_FILE = BASE / "compose.yml"
-RENDERER_PORT = 8081
+RENDERER_PORT = _RENDERER_PORT
 RENDERER_TOKEN = MOUNTS.parent / "renderer-token"
 ADMIN_PASSWORD = "grafana-admin-password"
 ADMIN_PASSWORD_MOUNT = Path("mounts") / "grafana-secrets"
@@ -118,9 +121,7 @@ class ComposeStack:
         self._compose_env["NARWHAL_GRAFANA_ANONYMOUS"] = (
             "true" if loopback(grafana.listener.host) else "false"
         )
-        self._compose_env["NARWHAL_RENDERER_ADDRESS"] = Listener(
-            grafana.listener.host, RENDERER_PORT
-        ).authority
+        self._compose_env["NARWHAL_RENDERER_ADDRESS"] = renderer_listener(grafana.listener).display
         self._compose_env["NARWHAL_RENDERER_TOKEN"] = renderer_token(token_path)
         self._password_path = token_path.parent / ADMIN_PASSWORD
         self._password_mount = token_path.parent / ADMIN_PASSWORD_MOUNT

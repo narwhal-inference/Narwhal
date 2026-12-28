@@ -8,8 +8,13 @@ import sys
 import pytest
 
 from narwhal.observability.stack.make_targets import (
+    ALERTMANAGER_ENV,
+    ENGINE_GPUS_ENV,
     FLEET_ENV,
+    ROUTER_URL_ENV,
+    SIDECAR_URLS_ENV,
     TARGETS_URL_ENV,
+    WITNESS_URL_ENV,
     EngineGpu,
     alertmanager_origin,
     engine_gpus,
@@ -25,6 +30,22 @@ B = "http://10.0.0.2:8000"
 LB = "http://10.0.0.9:8080"
 GPU_A = "GPU-00000000-0000-0000-0000-00000000000a"
 GPU_B = "GPU-00000000-0000-0000-0000-00000000000b"
+VARIABLES = (
+    ROUTER_URL_ENV,
+    TARGETS_URL_ENV,
+    SIDECAR_URLS_ENV,
+    WITNESS_URL_ENV,
+    ENGINE_GPUS_ENV,
+    FLEET_ENV,
+    ALERTMANAGER_ENV,
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    """Environment without target discovery variables."""
+    for name in VARIABLES:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.mark.parametrize(
@@ -35,9 +56,10 @@ GPU_B = "GPU-00000000-0000-0000-0000-00000000000b"
         ("http://u:p@10.0.0.1:8000", "credentials"),
         ("http://10.0.0.1:8000/metrics", "HTTP origin"),
         ("http://10.0.0.1:8000?q=1", "HTTP origin"),
+        ("http://10.0.0.1:0", "port"),
         ("http://10.0.0.1:99999", "invalid metrics URL"),
     ],
-    ids=["https", "no-port", "credentials", "path", "query", "port-out-of-range"],
+    ids=["https", "no-port", "credentials", "path", "query", "port-zero", "port-out-of-range"],
 )
 def test_metrics_authority_rejects_a_url_that_is_not_an_http_origin(url, cause):
     with pytest.raises(ValueError, match=cause):
@@ -96,8 +118,15 @@ def test_alertmanager_origin_splits_scheme_authority_and_path(url, origin):
 
 @pytest.mark.parametrize(
     "url",
-    ["ftp://am:9093", "http://am", "http://u:p@am:9093", "http://am:9093?x=1", "http://am:x"],
-    ids=["scheme", "no-port", "credentials", "query", "bad-port"],
+    [
+        "ftp://am:9093",
+        "http://am",
+        "http://am:0",
+        "http://u:p@am:9093",
+        "http://am:9093?x=1",
+        "http://am:x",
+    ],
+    ids=["scheme", "no-port", "port-zero", "credentials", "query", "bad-port"],
 )
 def test_alertmanager_origin_rejects_an_unusable_url(url):
     with pytest.raises(ValueError, match="NARWHAL_ALERTMANAGER_URL"):
@@ -194,3 +223,66 @@ def test_main_exits_with_status_2_for_an_invalid_router_set(tmp_path, monkeypatc
 
     assert excinfo.value.code == 2
     assert TARGETS_URL_ENV in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("sidecars", [[A, A], [f"{A},{A}"]], ids=["repeated", "comma-repeated"])
+def test_load_contract_rejects_repeated_sidecar_origins(sidecars):
+    with pytest.raises(ValueError, match="repeat a sidecar"):
+        load_contract([A], sidecars=sidecars)
+
+
+def test_main_writes_sidecar_witness_and_gpu_targets_from_flags(tmp_path, monkeypatch):
+    argv = [
+        "make_targets",
+        "--router-url",
+        A,
+        "--router-url",
+        B,
+        "--targets-url",
+        LB,
+        "--sidecar-url",
+        "http://10.0.1.1:9001",
+        "--sidecar-url",
+        "http://10.0.1.2:9001",
+        "--witness-url",
+        "http://10.0.0.9:8470",
+        "--engine-gpu",
+        f"n1={GPU_A}@http://10.0.1.1:9400",
+        "--output-dir",
+        str(tmp_path),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert main() == 0
+    assert read(tmp_path / "sidecars.json") == [{"targets": ["10.0.1.1:9001", "10.0.1.2:9001"]}]
+    assert read(tmp_path / "witness.json") == [{"targets": ["10.0.0.9:8470"]}]
+    assert read(tmp_path / "gpus.json") == [
+        {"targets": ["10.0.1.1:9400"], "labels": {"iid": "n1", "engine_gpu": GPU_A}}
+    ]
+
+
+def test_main_reads_narwhal_environment_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv(ROUTER_URL_ENV, f"{A},{B}")
+    monkeypatch.setenv(TARGETS_URL_ENV, LB)
+    monkeypatch.setenv(SIDECAR_URLS_ENV, "http://10.0.1.1:9001,http://10.0.1.2:9001")
+    monkeypatch.setenv(WITNESS_URL_ENV, "http://10.0.0.9:8470")
+    monkeypatch.setenv(ENGINE_GPUS_ENV, f"n1={GPU_A}@http://10.0.1.1:9400")
+    monkeypatch.setattr(sys, "argv", ["make_targets", "--output-dir", str(tmp_path)])
+
+    assert main() == 0
+    assert read(tmp_path / "router.json") == [{"targets": ["10.0.0.1:8000", "10.0.0.2:8000"]}]
+    assert read(tmp_path / "sidecars.json") == [{"targets": ["10.0.1.1:9001", "10.0.1.2:9001"]}]
+    assert read(tmp_path / "witness.json") == [{"targets": ["10.0.0.9:8470"]}]
+    assert read(tmp_path / "gpus.json") == [
+        {"targets": ["10.0.1.1:9400"], "labels": {"iid": "n1", "engine_gpu": GPU_A}}
+    ]
+
+
+def test_main_requires_router_url_or_environment_variable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["make_targets", "--output-dir", str(tmp_path)])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == 2
+    assert ROUTER_URL_ENV in capsys.readouterr().err

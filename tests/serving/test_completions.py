@@ -1476,6 +1476,39 @@ async def test_an_array_without_exactly_one_prompt_answers_400_without_an_engine
     assert engines.requests == []
 
 
+@pytest.mark.parametrize("tokenize", [False, True], ids=["estimate", "tokenize"])
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+@pytest.mark.parametrize(
+    "prompt",
+    [[-1], [-1, 2], [[-1, 2]], [0, -1], [2**64], [[2**64]], [1, 2**65], [-(2**64)]],
+    ids=[
+        "negative",
+        "negative-first",
+        "nested-negative",
+        "negative-tail",
+        "at-2e64",
+        "nested-at-2e64",
+        "above-2e64",
+        "below-minus-2e64",
+    ],
+)
+async def test_out_of_range_prompt_token_id_answers_400(
+    build, connect, make_config, engines, prompt, stream, tokenize
+):
+    client = await connect(build(make_config(tokenize=tokenize)))
+    body = {"prompt": prompt, "stream": stream, "max_tokens": 4}
+
+    response = await client.post("/v1/completions", json=body)
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"], error["param"]) == (
+        400,
+        "invalid_request_error",
+        "prompt",
+    )
+    assert engines.requests == []
+
+
 @pytest.mark.parametrize(
     "fields",
     [{"prompt": "a", "prompt_embeds": "b"}, {"prompt_embeds": ["a", "b"]}],
@@ -1497,8 +1530,24 @@ async def test_prompt_embeds_with_an_empty_prompt_reach_the_engine(client, engin
 
 @pytest.mark.parametrize(
     ("prompt", "sent"),
-    [("hi", "hi"), (["hi"], "hi"), ([1, 2], [1, 2]), ([[1, 2]], [1, 2]), ([7], [7])],
-    ids=["string", "one-string", "token-ids", "one-token-array", "one-token-id"],
+    [
+        ("hi", "hi"),
+        (["hi"], "hi"),
+        ([1, 2], [1, 2]),
+        ([[1, 2]], [1, 2]),
+        ([7], [7]),
+        ([0, 2**64 - 1], [0, 2**64 - 1]),
+        ([[0, 2**64 - 1]], [0, 2**64 - 1]),
+    ],
+    ids=[
+        "string",
+        "one-string",
+        "token-ids",
+        "one-token-array",
+        "one-token-id",
+        "uint64-bounds",
+        "nested-uint64-bounds",
+    ],
 )
 async def test_one_prompt_reaches_the_engines(build, connect, make_config, engines, prompt, sent):
     client = await connect(build(make_config(tokenize=True)))
@@ -1509,6 +1558,126 @@ async def test_one_prompt_reaches_the_engines(build, connect, make_config, engin
 
     assert response.status_code == 200
     assert all(body["prompt"] == sent for _, _, body in engines.requests)
+
+
+@pytest.mark.parametrize(
+    ("path", "base"),
+    [("/v1/completions", PROMPT), ("/v1/chat/completions", CHAT)],
+    ids=["completions", "chat"],
+)
+@pytest.mark.parametrize("field", ["n", "best_of", "max_tokens", "max_completion_tokens"])
+@pytest.mark.parametrize("value", [0, -1, -(2**63 - 1)], ids=["zero", "negative", "min-int64"])
+async def test_non_positive_count_field_answers_400(
+    build, connect, make_config, engines, path, base, field, value
+):
+    client = await connect(build(make_config(tokenize=True)))
+
+    response = await client.post(path, json={**base, field: value})
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"], error["param"], error["code"]) == (
+        400,
+        "invalid_request_error",
+        field,
+        None,
+    )
+    assert engines.requests == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"n": 1, "best_of": 1, "max_tokens": 1, "max_completion_tokens": 1},
+        {"n": None, "best_of": None, "max_tokens": None, "max_completion_tokens": None},
+    ],
+    ids=["ones", "nulls"],
+)
+async def test_positive_and_null_count_fields_reach_engines(client, engines, fields):
+    response = await client.post("/v1/completions", json={**PROMPT, **fields})
+
+    assert response.status_code == 200
+    assert len(engines.requests) == 2
+
+
+@pytest.mark.parametrize("field", ["n", "best_of"])
+async def test_sampling_width_above_one_omits_param(client, field):
+    response = await client.post("/v1/completions", json={**PROMPT, field: 2})
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"]) == (400, "invalid_request_error")
+    assert "param" not in error
+
+
+@pytest.mark.parametrize(
+    ("path", "base"),
+    [("/v1/completions", PROMPT), ("/v1/chat/completions", CHAT)],
+    ids=["completions", "chat"],
+)
+@pytest.mark.parametrize(
+    "fleet",
+    [{}, {"backend": "sglang", "connector": "mooncake"}],
+    ids=["vllm", "sglang"],
+)
+@pytest.mark.parametrize(
+    "stream_options",
+    [
+        "bad",
+        [],
+        True,
+        1,
+        {"include_usage": "yes"},
+        {"include_usage": 1},
+        {"continuous_usage_stats": "no"},
+        {"continuous_usage_stats": 0},
+    ],
+    ids=[
+        "string",
+        "array",
+        "boolean",
+        "integer",
+        "string-include-usage",
+        "int-include-usage",
+        "string-continuous-usage",
+        "int-continuous-usage",
+    ],
+)
+async def test_invalid_stream_options_answers_400(
+    build, connect, make_config, engines, path, base, fleet, stream_options
+):
+    client = await connect(build(make_config(tokenize=True, **fleet)))
+    body = {**base, "stream": True, "stream_options": stream_options}
+
+    response = await client.post(path, json=body)
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"], error["param"], error["code"]) == (
+        400,
+        "invalid_request_error",
+        "stream_options",
+        None,
+    )
+    assert engines.requests == []
+
+
+@pytest.mark.parametrize(
+    "stream_options",
+    [
+        None,
+        {},
+        {"include_usage": True},
+        {"include_usage": False, "continuous_usage_stats": True},
+        {"include_usage": None, "continuous_usage_stats": None, "include_obfuscation": True},
+    ],
+    ids=["null", "empty", "include-usage", "continuous-usage", "null-flags-and-extra"],
+)
+async def test_valid_stream_options_reach_decode_engine(client, engines, stream_options):
+    body = {**PROMPT, "stream": True, "stream_options": stream_options}
+
+    response = await client.post("/v1/completions", json=body)
+
+    assert response.status_code == 200
+    [decode] = engines.legs("d0")
+    assert decode["stream_options"] == stream_options
 
 
 async def test_token_counts_come_from_the_engine_when_tokenize_is_on(

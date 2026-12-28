@@ -35,6 +35,8 @@ DESCRIPTIONS = {
     "the fleet. The router drains one engine at a time.",
     "readmit": "Return each named engine that is drained or blocked to placement with one "
     "request per engine. The router readmits an engine when its readmission checks pass.",
+    "join": "Validate a running engine and add it to the router's membership from the fleet "
+    "file or an engine entry file.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -66,17 +68,39 @@ def _router(value: str) -> str:
     return value.rstrip("/")
 
 
+class _ActionParser(argparse.ArgumentParser):
+    """Subcommand parser supporting mutual exclusion between a positional and an option."""
+
+    _one_of: tuple[tuple[str, str], tuple[str, str]] | None = None
+
+    def parse_known_args(  # type: ignore[override]
+        self,
+        args: Sequence[str] | None = None,
+        namespace: argparse.Namespace | None = None,
+    ) -> tuple[argparse.Namespace, list[str]]:
+        parsed, remaining = super().parse_known_args(args, namespace)
+        if self._one_of is not None:
+            (first_attr, first_label), (second_attr, second_label) = self._one_of
+            has_first = bool(getattr(parsed, first_attr, None))
+            has_second = bool(getattr(parsed, second_attr, None))
+            if has_first and has_second:
+                self.error(f"argument {second_label}: not allowed with argument {first_label}")
+            if not has_first and not has_second:
+                self.error(f"one of the arguments {first_label} {second_label} is required")
+        return parsed, remaining
+
+
 def add_commands(commands: Any) -> None:
     """Add `narwhal fleet` and its actions to the parser."""
     fleet = commands.add_parser(
         "fleet",
-        help="Report, drain, readmit, reset and watch a deployed fleet at the router that holds "
-        "the lease",
+        help="Report, drain, readmit, join, reset and watch a deployed fleet at the router that "
+        "holds the lease",
         description="Inspect and manage a deployed fleet through the lease-holding router "
         "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
         epilog=documentation("reference/cli/fleet.md"),
     )
-    verbs = fleet.add_subparsers(dest="action", required=True)
+    verbs = fleet.add_subparsers(dest="action", required=True, parser_class=_ActionParser)
     for name, description in DESCRIPTIONS.items():
         verb = verbs.add_parser(name, help=description, description=description)
         results.add_format(verb)
@@ -84,6 +108,20 @@ def add_commands(commands: Any) -> None:
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="engine ID")
+        if name == "join":
+            verb.add_argument(
+                "engine",
+                nargs="?",
+                metavar="ENGINE",
+                help="engine ID in the fleet file",
+            )
+            verb.add_argument(
+                "--entry",
+                type=Path,
+                metavar="FILE",
+                help="path to a JSON or YAML engine entry file",
+            )
+            verb._one_of = (("engine", "ENGINE"), ("entry", "--entry"))
         verb.add_argument(
             "--target",
             choices=("ssh", "kubernetes"),
@@ -208,6 +246,40 @@ def _check(args: argparse.Namespace) -> None:
         raise ValueError("--run goes with --fleet, the fleet file the run deployed")
     if args.action == "reset" and args.run is None:
         raise ValueError("reset needs --run, whose fleet file the routers loaded")
+    if args.action == "join" and getattr(args, "entry", None) is None and args.run is None:
+        raise ValueError(
+            "join ENGINE needs --run, whose fleet file the routers loaded, or --entry FILE"
+        )
+
+
+def read_entry(path: Path, env: Mapping[str, str]) -> dict[str, Any]:
+    """Validated engine entry read from a JSON or YAML file."""
+    import yaml
+
+    if path.is_dir():
+        raise ValueError(f"{path} is a directory, not an engine entry file")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} is not a UTF-8 text file") from None
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        problem = getattr(error, "problem", None)
+        raise ValueError(
+            f"{path} is not valid JSON or YAML{where}" + (f": {problem}" if problem else "")
+        ) from None
+    if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
+        raise ValueError(f"{path} must hold one engine entry object")
+    try:
+        return actions.validate_entry(raw, env, str(path))
+    except ValueError as error:
+        message = str(error)
+        raise ValueError(
+            message if message.startswith(f"{path}") else f"{path}: {message}"
+        ) from None
 
 
 def _json(path: Path) -> Any:
@@ -378,16 +450,25 @@ async def _perform(
     timeout: float,
     env: Mapping[str, str],
     sockets: Mapping[str, Path] | None = None,
+    entry: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the action through a router client."""
+    engines = (
+        []
+        if entry is not None
+        else [args.engine]
+        if getattr(args, "engine", None) is not None
+        else list(getattr(args, "engines", []))
+    )
     async with RouterClient(
         urls, timeout_s=timeout, headers=headers(token), sockets=sockets
     ) as client:
         return await actions.perform(
             args.action,
             client,
-            engines=list(getattr(args, "engines", [])),
+            engines=engines,
             fleet_engines=fleet_engines,
+            entry=entry,
             deadline_s=getattr(args, "deadline", None),
             wait=bool(getattr(args, "wait", False)),
             timeout_s=timeout,
@@ -408,14 +489,25 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
     env: Mapping[str, str] = (
         os.environ if directory is None else {**os.environ, **loaded, **run_variables(directory)}
     )
+    entry = (
+        read_entry(args.entry, env)
+        if getattr(args, "entry", None) is not None
+        else actions.join_entry(
+            engines=[args.engine] if getattr(args, "engine", None) is not None else (),
+            fleet_engines=engines,
+            env=env,
+        )
+        if args.action == "join"
+        else None
+    )
 
     def perform() -> dict[str, Any]:
         if args.router:
-            return asyncio.run(_perform(args, urls, engines, token, timeout, env))
+            return asyncio.run(_perform(args, urls, engines, token, timeout, env, entry=entry))
         logs = _logs(directory)
         with forwarded({**fleet_spec.workstation(os.environ), **loaded}, logs) as reach:
             document = asyncio.run(
-                _perform(args, urls, engines, token, timeout, env, reach.sockets)
+                _perform(args, urls, engines, token, timeout, env, reach.sockets, entry=entry)
             )
             if document.get("outcome") == actions.FAILED:
                 reach.check()
@@ -462,11 +554,18 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         session = kubernetes_cli.Session(
             Path("runs"), {**env, cluster_client.NAMESPACE: str(namespace)}, logs=logs.resolve()
         )
+    entry = read_entry(args.entry, os.environ) if getattr(args, "entry", None) is not None else None
+    engines = (
+        [args.engine]
+        if getattr(args, "engine", None) is not None
+        else list(getattr(args, "engines", []))
+    )
     request, document = session.fleet_request(
         args.action,
-        list(getattr(args, "engines", [])),
+        engines,
         getattr(args, "deadline", None),
         timeout,
+        entry=entry,
     )
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
