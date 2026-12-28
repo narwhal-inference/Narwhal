@@ -13,7 +13,7 @@ from ... import command_results as results
 from ..capacity import feasibility
 from ..capacity.estimate import UNDERIVED, config_path, estimate, estimate_field, workstation_config
 from ..capacity.estimate import priced as price_env
-from ..pipeline import run_record
+from ..pipeline import progress, run_record
 from ..pipeline.command_rows import (
     access_logs,
     decision_rows,
@@ -26,7 +26,7 @@ from ..pipeline.command_rows import (
     until,
 )
 from ..pipeline.run_record import RunLocked
-from ..pipeline.runner.contract import check_directory
+from ..pipeline.runner.contract import Decision, check_directory
 from ..spec import fleet_env as spec_fleet_env
 from ..spec import inputs as deploy_inputs
 from ..spec import topology
@@ -187,6 +187,50 @@ def _cluster_plan(args: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
+def _sync_cluster_view(view: progress.View, fleet: Mapping[str, Any]) -> None:
+    """Update a live progress view from a NarwhalFleet status snapshot."""
+    from ..provision.reuse import Check as ReuseCheck
+
+    status = fleet.get("status") or {}
+    found = kubernetes_cli.conditions(fleet)
+    counts = status.get("stages") or {}
+    reuse_id = str((fleet.get("spec") or {}).get("reuseFrom") or "earlier")
+    for stage in fleet_resource.STAGES:
+        condition = found.get(fleet_resource.stage_condition(stage))
+        if condition is None:
+            continue
+        count = counts.get(stage) or {}
+        total = max(int(count.get("total") or 0), 1)
+        passed = int(count.get("passed") or 0)
+        instances = [f"i{idx}" for idx in range(1, total + 1)]
+        view.stage(stage, instances)
+        reason = str(condition.get("reason") or "")
+        if reason == "Reused":
+            for inst in instances:
+                view.decided(
+                    Decision(
+                        f"{stage}[{inst}]",
+                        False,
+                        (),
+                        reuse=ReuseCheck(run_id=reuse_id, run=reuse_id),
+                    )
+                )
+        elif reason in ("Passed", "Succeeded"):
+            for inst in instances:
+                view.passed(stage, inst)
+        elif reason in ("Failed", "Timeout"):
+            for inst in instances[: max(0, passed)]:
+                view.passed(stage, inst)
+            view.ended(stage, instances[min(passed, len(instances) - 1)], reason.lower())
+        elif condition.get("status") == "False" or reason == "Running":
+            for inst in instances[: max(0, passed)]:
+                view.passed(stage, inst)
+            view.started(stage, instances[min(passed, len(instances) - 1)], 1)
+    stage_name = status.get("stage") or "reconciling"
+    engines = status.get("engines") or "0/0"
+    view.activity(f"stage {stage_name}  engines {engines}")
+
+
 def _cluster_run(args: argparse.Namespace, env: dict[str, str]) -> int:
     """Apply the fleet and follow the controller until the fleet is ready or stalled."""
     built = _cluster_fleet(args, env)
@@ -197,7 +241,24 @@ def _cluster_run(args: argparse.Namespace, env: dict[str, str]) -> int:
     directory.mkdir(mode=0o700, exist_ok=True)
     check_directory(directory)
     results.add_artifact("run_record", directory / run_record.RECORD)
-    session = kubernetes_cli.Session(directory, env)
+    console = progress.terminal(results.json_mode())
+    namespace = env.get(cluster_client.NAMESPACE) or "default"
+    view: progress.View | None = None
+    if console is not None:
+        view = progress.View(
+            console,
+            title="narwhal deploy run",
+            heading=progress.Heading(
+                fleet=namespace,
+                release="kubernetes",
+                hosts=namespace,
+                chips=("kubernetes", namespace),
+            ),
+        )
+        view.begin(list(KUBERNETES_GRAPH.stages.values()), {}, {})
+    session = kubernetes_cli.Session(
+        directory, env, announce=view.activity if view is not None else None
+    )
     session.check_target()
     timeout = args.timeout or kubernetes_cli.FOLLOW_SECONDS
     with kubernetes_cli.locked(directory):
@@ -232,11 +293,29 @@ def _cluster_run(args: argparse.Namespace, env: dict[str, str]) -> int:
         data: dict[str, Any] = {"run": str(directory), "applied": not managers}
         data["managers"] = managers
         try:
-            followed = session.follow(uid=uid, stopped=False, timeout_s=timeout, stale_stall=stale)
+            if view is not None:
+                with view.shown():
+                    followed = session.follow(
+                        uid=uid,
+                        stopped=False,
+                        timeout_s=timeout,
+                        stale_stall=stale,
+                        on_update=lambda item: _sync_cluster_view(view, item),
+                    )
+            else:
+                followed = session.follow(
+                    uid=uid, stopped=False, timeout_s=timeout, stale_stall=stale
+                )
         except KeyboardInterrupt:
             results.set_data({**data, "fleet": kubernetes_cli.summary(live)})
             results.record_error("interrupted", "stopped following the fleet", stage="follow")
             results.set_status("interrupted")
+            if view is not None:
+                view.interrupted(
+                    "Stopped following; the controller keeps running the fleet.",
+                    f"narwhal deploy status --target kubernetes --run {directory}",
+                )
+                return 130
             print(
                 "narwhal: deploy run: stopped following; the controller keeps running the fleet",
                 file=sys.stderr,
@@ -247,7 +326,7 @@ def _cluster_run(args: argparse.Namespace, env: dict[str, str]) -> int:
     data["fleet"] = kubernetes_cli.summary(fleet)
     if (directory / run_record.RECORD).is_file():
         data["run_id"] = run_record.read(directory)["run_id"]
-    return _followed(followed, data, directory, timeout)
+    return _followed(followed, data, directory, timeout, view=view)
 
 
 def _reused(directory: Path) -> dict[str, str]:
@@ -259,7 +338,12 @@ def _reused(directory: Path) -> dict[str, str]:
 
 
 def _followed(
-    followed: kubernetes_cli.Followed, data: dict[str, Any], directory: Path, timeout: float
+    followed: kubernetes_cli.Followed,
+    data: dict[str, Any],
+    directory: Path,
+    timeout: float,
+    *,
+    view: progress.View | None = None,
 ) -> int:
     """Report the outcome of following a fleet and return the exit code."""
     fleet = data["fleet"]
@@ -267,9 +351,20 @@ def _followed(
         reused = _reused(directory)
         if reused:
             data["reused"] = reused
+        results.set_data(data)
+        if view is not None:
+            view.succeeded(
+                "Kubernetes fleet is ready",
+                [
+                    ("Namespace", str(fleet["namespace"])),
+                    ("Stage", str(fleet["stage"])),
+                    ("Engines", str(fleet["engines"])),
+                ],
+                (f"narwhal fleet status --target kubernetes --run {directory}  # inspect fleet",),
+            )
+            return 0
         for stage, run_id in reused.items():
             print(f"{stage}: reuses run {run_id}'s evidence")
-        results.set_data(data)
         print(
             f"The fleet is ready: every stage up to {fleet['stage']} passed, engines "
             f"{fleet['engines']}."
@@ -290,17 +385,41 @@ def _followed(
                 stage=name,
                 context={**failure["context"], "recovery": recovery, "status": entry["status"]},
             )
-            print(
-                f"narwhal: deploy run: {name} {entry['status']}: {failure['message']}",
-                file=sys.stderr,
-            )
-            print(f"Recovery: {recovery}", file=sys.stderr)
-            print(f"Evidence: {directory / entry['directory']}", file=sys.stderr)
+            if view is not None:
+                view.failed(
+                    progress.Failure(
+                        key=name,
+                        status=str(entry["status"]),
+                        cause=str(failure["message"]),
+                        log="",
+                        evidence=str(directory / entry["directory"]),
+                        recovery=recovery,
+                    )
+                )
+            else:
+                print(
+                    f"narwhal: deploy run: {name} {entry['status']}: {failure['message']}",
+                    file=sys.stderr,
+                )
+                print(f"Recovery: {recovery}", file=sys.stderr)
+                print(f"Evidence: {directory / entry['directory']}", file=sys.stderr)
         else:
             message = f"the fleet is stalled: {stall.get('reason')}: {stall.get('message')}"
             data["failed_stage"] = fleet["stage"]
             results.record_error(code, message, stage=fleet["stage"] or "fleet")
-            print(f"narwhal: deploy run: {message}", file=sys.stderr)
+            if view is not None:
+                view.failed(
+                    progress.Failure(
+                        key=str(fleet["stage"] or "fleet"),
+                        status=status,
+                        cause=message,
+                        log="",
+                        evidence=str(directory),
+                        recovery="",
+                    )
+                )
+            else:
+                print(f"narwhal: deploy run: {message}", file=sys.stderr)
         results.set_data(data)
         results.set_status(status)
         return exit_code

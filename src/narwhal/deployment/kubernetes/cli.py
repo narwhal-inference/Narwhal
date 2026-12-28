@@ -580,6 +580,7 @@ class Session:
         stopped: bool,
         timeout_s: float,
         stale_stall: str | None = None,
+        on_update: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> Followed:
         """Poll the fleet until it is ready, stopped, stalled or gone, or the timeout passes."""
         deadline = self.clock() + timeout_s
@@ -601,6 +602,8 @@ class Session:
             unreachable = None
             if live is None or (live.get("metadata") or {}).get("uid") != uid:
                 return Followed("gone", live)
+            if on_update is not None:
+                on_update(live)
             status = live.get("status") or {}
             found = conditions(live)
             self._progress(status, found, shown)

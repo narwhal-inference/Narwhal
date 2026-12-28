@@ -527,12 +527,17 @@ def plan(fleet: Fleet, root: Path) -> Planned:
 
 
 def run(
-    fleet: Fleet, root: Path, *, alongside: bool = False, get: downloads.Fetch = downloads.fetch
+    fleet: Fleet,
+    root: Path,
+    *,
+    alongside: bool = False,
+    get: downloads.Fetch = downloads.fetch,
+    observer: Any = None,
 ) -> dict[str, Any]:
     """Prepare the instance and start the fleet."""
     lifecycle.check_alone(root, alongside)
     found = prepare(fleet, root, get)
-    result = lifecycle.up(root, alongside=alongside)
+    result = lifecycle.up(root, alongside=alongside, observer=observer)
     return {**result, "instance": found["instance"], "downloaded": found["downloaded"]}
 
 

@@ -237,7 +237,15 @@ class _Launch:
     """Stage actions and live probes of one start of a workstation fleet."""
 
     def __init__(
-        self, root: Path, run: Path, config: dict, spec: dict, state: dict, resuming: bool
+        self,
+        root: Path,
+        run: Path,
+        config: dict,
+        spec: dict,
+        state: dict,
+        resuming: bool,
+        *,
+        observer: Any = None,
     ) -> None:
         self.root = root
         self.run = run
@@ -245,6 +253,7 @@ class _Launch:
         self.spec = spec
         self.state = state
         self.resuming = resuming
+        self.observer = observer
         self.direct = starts_directly(config)
         self.engines = tuple(f"engine-{number}" for number in range(1, config["engine_count"] + 1))
 
@@ -295,6 +304,7 @@ class _Launch:
             actions={name: self._announced(action) for name, action in actions.items()},
             topology=StaticTopology({ENGINE: self.engines}),
             probes=probes,
+            observer=self.observer,
         )
 
     def execute(self) -> None:
@@ -825,9 +835,18 @@ class _Launch:
             )
 
 
-def run(root: Path, run: Path, config: dict, spec: dict, state: dict, resuming: bool) -> None:
+def run(
+    root: Path,
+    run: Path,
+    config: dict,
+    spec: dict,
+    state: dict,
+    resuming: bool,
+    *,
+    observer: Any = None,
+) -> None:
     """Run the launch stages of a fleet."""
-    _Launch(root, run, config, spec, state, resuming).execute()
+    _Launch(root, run, config, spec, state, resuming, observer=observer).execute()
 
 
 def planned(root: Path, run: Path, config: dict, spec: dict, state: dict) -> RunResult:

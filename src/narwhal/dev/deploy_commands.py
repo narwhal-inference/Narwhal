@@ -8,8 +8,14 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from rich.live import Live
+from rich.progress_bar import ProgressBar
+from rich.spinner import Spinner
+from rich.table import Table
+from rich.text import Text
+
 from .. import command_results as results
-from ..deployment.pipeline import run_record, stages
+from ..deployment.pipeline import progress, run_record, stages
 from ..deployment.pipeline.command_rows import (
     decision_rows,
     invalid,
@@ -18,6 +24,7 @@ from ..deployment.pipeline.command_rows import (
     stopped_stages,
 )
 from ..deployment.spec import inputs as deploy_inputs
+from . import downloads
 from . import target as local_target
 
 
@@ -43,6 +50,34 @@ def local_command(args: argparse.Namespace) -> int:
         results.set_status("invalid_input")
         print(f"narwhal: deploy {args.action}: runtime package missing: {error}", file=sys.stderr)
         return 2
+
+
+def _init_download_row(name: str, done: int, total: int, rate_bps: float) -> Table:
+    """Compact live progress row for one local asset download."""
+    grid = Table.grid(padding=(0, 1))
+    grid.add_column(no_wrap=True)
+    if total > 0:
+        grid.add_column(no_wrap=True)
+        grid.add_column(no_wrap=True)
+        safe_total = max(total, 1)
+        grid.add_row(
+            Spinner("dots", style="cyan"),
+            ProgressBar(
+                total=safe_total,
+                completed=min(done, safe_total),
+                width=20,
+                complete_style="bright_cyan",
+                finished_style="green",
+            ),
+            Text(downloads.format_download_progress(name, done, total, rate_bps)),
+        )
+    else:
+        grid.add_column(no_wrap=True)
+        grid.add_row(
+            Spinner("dots", style="cyan"),
+            Text(downloads.format_download_progress(name, done, total, rate_bps)),
+        )
+    return grid
 
 
 def _local_init(args: argparse.Namespace, directory: Path) -> int:
@@ -85,7 +120,26 @@ def _local_init(args: argparse.Namespace, directory: Path) -> int:
     if template is not None and "/" in template:
         template = str(Path(template).expanduser().absolute())
     results.add_artifact("fleet", directory / local_target.FLEET_FILE)
-    written = local_target.init(directory, template_name=template, local=fields)
+    console = progress.terminal(results.json_mode())
+    if console is not None:
+        with (
+            Live(
+                Text("Preparing local fleet...", style="dim"),
+                console=console,
+                transient=True,
+                refresh_per_second=progress.REFRESH_PER_SECOND,
+                redirect_stdout=False,
+                redirect_stderr=False,
+            ) as live,
+            downloads.watch_downloads(
+                lambda name, done, total, rate: live.update(
+                    _init_download_row(name, done, total, rate), refresh=True
+                )
+            ),
+        ):
+            written = local_target.init(directory, template_name=template, local=fields)
+    else:
+        written = local_target.init(directory, template_name=template, local=fields)
     results.set_data(written)
     verb = "Wrote" if written["status"] == "written" else "Kept"
     print(f"{verb} {written['fleet']}: template {written['template']}")
@@ -139,12 +193,48 @@ def _local_plan(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
 
 
 def _local_run(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
+    console = progress.terminal(results.json_mode())
+    view: progress.View | None = None
+    if console is not None:
+        served = str((fleet.template.get("model") or {}).get("served_name") or "local")
+        port = (fleet.local or {}).get("portBase") or (fleet.template.get("ports") or {}).get(
+            "router", 18000
+        )
+        view = progress.View(
+            console,
+            title="narwhal deploy run",
+            heading=progress.Heading(
+                fleet=str(fleet.path),
+                release="local",
+                hosts="127.0.0.1",
+                chips=("local", served),
+                address=f"http://127.0.0.1:{port}",
+            ),
+        )
+        view.begin(list(fleet.graph.stages.values()), {}, {})
     try:
-        result = local_target.run(fleet, directory, alongside=args.alongside)
+        if view is not None:
+            with (
+                view.shown(),
+                downloads.watch_downloads(
+                    lambda name, done, total, rate: view.activity(
+                        downloads.format_download_progress(name, done, total, rate)
+                    )
+                ),
+            ):
+                result = local_target.run(fleet, directory, alongside=args.alongside, observer=view)
+        else:
+            result = local_target.run(fleet, directory, alongside=args.alongside)
     except KeyboardInterrupt:
         results.set_data({"run": str(directory)})
         results.record_error("interrupted", "interrupted", stage="run")
         results.set_status("interrupted")
+        if view is not None:
+            view.interrupted(
+                "Deployment interrupted.",
+                f"narwhal deploy run --target local --run {directory}",
+            )
+            return 130
         print(
             "narwhal: deploy run: interrupted; run narwhal deploy run --target local to resume, "
             "or narwhal deploy down --target local to stop the fleet",
@@ -163,6 +253,19 @@ def _local_run(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
         results.set_data({"run": str(directory), "failed_stage": stage})
         results.record_error(code, str(error) or type(error).__name__, stage=stage, context=context)
         results.set_status(status)
+        if view is not None:
+            view.failed(
+                progress.Failure(
+                    key=stage,
+                    status=status,
+                    cause=str(error) or type(error).__name__,
+                    log="",
+                    evidence=str(directory),
+                    recovery="Repair the cause and run the command again.",
+                    resume=f"narwhal deploy run --target local --run {directory}",
+                )
+            )
+            return 1 if gate else 4
         print(f"narwhal: deploy run: {stage} failed: {error}", file=sys.stderr)
         print(
             "Recovery: repair the cause and run again; run resumes at that stage",
@@ -173,6 +276,22 @@ def _local_run(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
         "run_record", Path(result["run"]) / local_target.launch.RECORD / run_record.RECORD
     )
     results.set_data({**result, "fleet": str(fleet.path)})
+    if view is not None:
+        facts = [
+            ("Router", str(result["router"])),
+            ("Run", str(result["run"])),
+        ]
+        if result["downloaded"]:
+            facts.append(("Downloaded", ", ".join(result["downloaded"])))
+        view.succeeded(
+            "Local fleet is ready",
+            facts,
+            (
+                f'narwhal dev ask --run {directory} "Hello"  # send a test prompt',
+                f"narwhal fleet watch --target local --run {directory}  # watch roles and load",
+            ),
+        )
+        return 0
     for name in result["downloaded"]:
         print(f"downloaded {name}")
     print(f"The fleet is ready at {result['router']}; run {result['run']}.")
