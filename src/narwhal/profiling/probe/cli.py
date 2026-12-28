@@ -53,6 +53,7 @@ def _main(argv: list[str]) -> int:
     card_overrides = {
         key: value
         for key, value in (
+            ("model", args.model),
             ("gpu_model", args.gpu_model),
             ("gpu_memory_gib", args.gpu_memory_gib),
             ("driver_version", args.driver_version),
@@ -242,6 +243,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify-card",
         type=Path,
         help="profile card file to verify from its raw samples on CPU without a fleet config",
+    )
+    ap.add_argument(
+        "--model",
+        help="public model identifier recorded by --export-card "
+        "(default: normalized model of the fleet config)",
     )
     ap.add_argument(
         "--gpu-model",
