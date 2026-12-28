@@ -1560,6 +1560,54 @@ async def test_one_prompt_reaches_the_engines(build, connect, make_config, engin
     assert all(body["prompt"] == sent for _, _, body in engines.requests)
 
 
+@pytest.mark.parametrize(
+    ("path", "base"),
+    [("/v1/completions", PROMPT), ("/v1/chat/completions", CHAT)],
+    ids=["completions", "chat"],
+)
+@pytest.mark.parametrize("field", ["n", "best_of", "max_tokens", "max_completion_tokens"])
+@pytest.mark.parametrize("value", [0, -1, -(2**63 - 1)], ids=["zero", "negative", "min-int64"])
+async def test_non_positive_count_field_answers_400(
+    build, connect, make_config, engines, path, base, field, value
+):
+    client = await connect(build(make_config(tokenize=True)))
+
+    response = await client.post(path, json={**base, field: value})
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"], error["param"], error["code"]) == (
+        400,
+        "invalid_request_error",
+        field,
+        None,
+    )
+    assert engines.requests == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"n": 1, "best_of": 1, "max_tokens": 1, "max_completion_tokens": 1},
+        {"n": None, "best_of": None, "max_tokens": None, "max_completion_tokens": None},
+    ],
+    ids=["ones", "nulls"],
+)
+async def test_positive_and_null_count_fields_reach_engines(client, engines, fields):
+    response = await client.post("/v1/completions", json={**PROMPT, **fields})
+
+    assert response.status_code == 200
+    assert len(engines.requests) == 2
+
+
+@pytest.mark.parametrize("field", ["n", "best_of"])
+async def test_sampling_width_above_one_omits_param(client, field):
+    response = await client.post("/v1/completions", json={**PROMPT, field: 2})
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"]) == (400, "invalid_request_error")
+    assert "param" not in error
+
+
 async def test_token_counts_come_from_the_engine_when_tokenize_is_on(
     build, connect, make_config, engines, journal
 ):
