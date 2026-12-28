@@ -26,8 +26,9 @@ The router checks these rules before it places a request, and returns HTTP 400 w
 
 - The body is a JSON object.
 - Each number is finite, all text is valid Unicode, and values are nested at most 500 levels deep.
-- `model` is a string, `stream` is a boolean, and `n`, `best_of`, `max_tokens` and `max_completion_tokens` are 64-bit integers.
-- `prompt` contains one prompt: a string, an array of token IDs, or a single-element array wrapping one of those.
+- `model` is a string, `stream` is a boolean, and `n`, `best_of`, `max_tokens` and `max_completion_tokens` are positive 64-bit integers.
+- `stream_options` is an object whose `include_usage` and `continuous_usage_stats` fields, when set, are booleans.
+- `prompt` contains one prompt: a string, an array of non-negative 64-bit token IDs, or a single-element array wrapping one of those.
 - `prompt_embeds` contains one prompt. When set, `prompt` must be absent or empty.
 - `messages` is an array of objects.
 - Every media part in `messages` uses a media type tested on the backend, every content part's `type` is a supported text type or tested media part type, and no content part sets `uuid`. See [Media types](../backends.md#media-types).
