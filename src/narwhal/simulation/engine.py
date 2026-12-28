@@ -15,7 +15,7 @@ from ..backends import DEFAULT_BACKEND, EngineBackend
 from ..backends import load as load_backend
 from ..engines.connector import KvHandoff
 from ..engines.role_switch import RoleSwitcher
-from ..profiling.fitting import prefill_share
+from ..profiling.fitting import cached_features, prefill_share, split_step
 from ..profiling.model import Profile
 from ..profiling.store import ProfileStore
 from ..scheduling.control import SLO, Flip, Thresholds
@@ -149,11 +149,12 @@ class SimulationConfig:
         """Build a simulation configuration from a profile card and optional overrides."""
         env = getattr(card, "environment", None)
         handoff = getattr(card, "handoff", None)
+        samples = getattr(card, "samples", None)
         handoff_base = 0.0
         handoff_per_tok = 0.0
         bandwidth_gb_s = 0.0
         if handoff is not None:
-            for attr in ("base_s", "handoff_s", "median_s", "overhead_s"):
+            for attr in ("fixed_s", "base_s", "handoff_s", "median_s", "overhead_s"):
                 val = getattr(handoff, attr, None)
                 if isinstance(val, int | float) and not isinstance(val, bool):
                     handoff_base = float(val)
@@ -161,13 +162,23 @@ class SimulationConfig:
             per_tok = getattr(handoff, "per_token_s", None)
             if isinstance(per_tok, int | float) and not isinstance(per_tok, bool):
                 handoff_per_tok = float(per_tok)
-            bw = getattr(handoff, "bandwidth_gb_s", None)
-            if isinstance(bw, int | float) and not isinstance(bw, bool):
-                bandwidth_gb_s = float(bw)
-            else:
-                bw_gbps = getattr(handoff, "bandwidth_gbps", None)
-                if isinstance(bw_gbps, int | float) and not isinstance(bw_gbps, bool):
-                    bandwidth_gb_s = float(bw_gbps) / 8.0
+            if handoff_per_tok <= 0.0:
+                bw = getattr(handoff, "bandwidth_gb_s", None)
+                if isinstance(bw, int | float) and not isinstance(bw, bool):
+                    bandwidth_gb_s = float(bw)
+                else:
+                    bw_gbps = getattr(handoff, "bandwidth_gbps", None)
+                    if isinstance(bw_gbps, int | float) and not isinstance(bw_gbps, bool):
+                        bandwidth_gb_s = float(bw_gbps) / 8.0
+                    else:
+                        bps = getattr(handoff, "bytes_per_s", None)
+                        if isinstance(bps, int | float) and not isinstance(bps, bool) and bps > 0:
+                            bandwidth_gb_s = float(bps) / 1.0e9
+        block_size = int(getattr(env, "block_size", 64)) if env else 64
+        if isinstance(samples, Mapping):
+            prefill_block = samples.get("prefill_block_tokens")
+            if isinstance(prefill_block, int) and not isinstance(prefill_block, bool):
+                block_size = max(block_size, prefill_block)
         params: dict[str, Any] = {
             "profile": card.profile,
             "slo": slo,
@@ -175,7 +186,7 @@ class SimulationConfig:
             "backend": getattr(env, "backend", DEFAULT_BACKEND) if env else DEFAULT_BACKEND,
             "connector": getattr(env, "connector", "") if env else "",
             "max_num_seqs": int(getattr(env, "max_num_seqs", 128)) if env else 128,
-            "block_size": int(getattr(env, "block_size", 64)) if env else 64,
+            "block_size": block_size,
             "kv_bytes_per_token": int(getattr(env, "kv_bytes_per_token", 0) or 0) if env else 0,
             "handoff_base_s": handoff_base,
             "handoff_per_token_s": handoff_per_tok,
@@ -446,6 +457,158 @@ class _SimInstance(Instance):
         return self._token_map.get(self.iid, 0)
 
 
+@dataclass(frozen=True)
+class _CachedProfile(Profile):
+    """Profile subclass with per-instance memoization of pure prefill and decode curves."""
+
+    _prefill_cache: dict[int, float] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _cached_prefill_cache: dict[tuple[int, int], float | None] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _max_tokens_cache: dict[tuple[float, float], float] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+    _decode_rps_cache: dict[tuple[float, float, float, float, float], float] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
+
+    def prefill_time(self, input_len: int) -> float:
+        """Predicted cold prefill time of a prompt in seconds."""
+        found = self._prefill_cache.get(input_len)
+        if found is None:
+            found = super().prefill_time(input_len)
+            if len(self._prefill_cache) < 4096:
+                self._prefill_cache[input_len] = found
+        return found
+
+    def cached_prefill_time(self, prefix_tokens: int, suffix_tokens: int) -> float | None:
+        """Predicted prefill time of a prompt with a cached prefix, or None outside the warm fit."""
+        key = (prefix_tokens, suffix_tokens)
+        if key in self._cached_prefill_cache:
+            return self._cached_prefill_cache[key]
+        found = super().cached_prefill_time(prefix_tokens, suffix_tokens)
+        if len(self._cached_prefill_cache) < 8192:
+            self._cached_prefill_cache[key] = found
+        return found
+
+    def max_tokens(self, tpot_slo_s: float, batch_requests: float = 0.0) -> float:
+        """Largest KV token batch that keeps the token interval within the TPOT target."""
+        key = (tpot_slo_s, batch_requests)
+        found = self._max_tokens_cache.get(key)
+        if found is None:
+            found = super().max_tokens(tpot_slo_s, batch_requests)
+            if len(self._max_tokens_cache) < 4096:
+                self._max_tokens_cache[key] = found
+        return found
+
+    def decode_rps(
+        self,
+        tpot_slo_s: float,
+        context_tokens: float,
+        output_tokens: float,
+        *,
+        correction: float = 1.0,
+        first_token_wait_s: float = 0.0,
+    ) -> float:
+        """Predicted single-engine decode request rate at a context and output length."""
+        key = (tpot_slo_s, context_tokens, output_tokens, correction, first_token_wait_s)
+        found = self._decode_rps_cache.get(key)
+        if found is None:
+            found = super().decode_rps(
+                tpot_slo_s,
+                context_tokens,
+                output_tokens,
+                correction=correction,
+                first_token_wait_s=first_token_wait_s,
+            )
+            if len(self._decode_rps_cache) < 4096:
+                self._decode_rps_cache[key] = found
+        return found
+
+
+class _SimScheduler(GlobalScheduler):
+    """GlobalScheduler caching resident prefill queue totals per engine between queue mutations."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._res_cache: dict[tuple[str, bool], tuple[int, str, str, float, float]] = {}
+
+    def invalidate_prefill(self, iid: str | None = None) -> None:
+        """Drop cached resident prefill totals for one engine or the whole pool."""
+        if iid is None:
+            self._res_cache.clear()
+        else:
+            self._res_cache.pop((iid, True), None)
+            self._res_cache.pop((iid, False), None)
+
+    def _resident_totals(
+        self, profile: Profile, inst: Instance, *, warm: bool
+    ) -> tuple[float, float]:
+        q_len = len(inst.prefill)
+        if q_len == 0:
+            return (0.0, 0.0)
+        it = iter(inst.prefill)
+        first_rid = next(it)
+        last_rid = next(reversed(inst.prefill))
+        key = (inst.iid, warm)
+        cached = self._res_cache.get(key)
+        if (
+            cached is not None
+            and cached[0] == q_len
+            and cached[1] == first_rid
+            and cached[2] == last_rid
+        ):
+            return (cached[3], cached[4])
+        total = constant = 0.0
+        has_prev = False
+        for req in inst.prefill.values():
+            batched, own = prefill_terms(profile, req, warm=warm)
+            total += batched + (queue_seconds(profile, req, warm=warm) if has_prev else 0.0)
+            if own > constant:
+                constant = own
+            has_prev = True
+        self._res_cache[key] = (q_len, first_rid, last_rid, total, constant)
+        return (total, constant)
+
+    def cost(
+        self,
+        request: Request,
+        inst: Instance,
+        *,
+        warm: bool = True,
+        probation: Any = None,
+    ) -> tuple[float, float]:
+        """Placement cost of a request on an engine for its phase."""
+        if request.phase is not Phase.PREFILL:
+            return super().cost(request, inst, warm=warm, probation=probation)
+        profile = self.profiles.get(inst.iid)
+        if profile is None:
+            raise KeyError(f"no profile for instance {inst.iid}; profile before scheduling")
+        penalty = (
+            self.health.penalty_s
+            if self.health is not None
+            and inst.iid in (self.health.probation_set() if probation is None else probation)
+            else 0.0
+        )
+        own = prefill_seconds(profile, request) if warm else profile.prefill_time(request.input_len)
+        if not inst.prefill:
+            appended = own
+        else:
+            res_total, res_const = self._resident_totals(profile, inst, warm=warm)
+            alone = (res_total + res_const) + own
+            if profile.ttft_queue_c is None:
+                appended = alone
+            else:
+                batched, own_c = prefill_terms(profile, request, warm=warm)
+                q_s = queue_seconds(profile, request, warm=warm)
+                queued = res_total + batched + q_s + max(res_const, own_c)
+                appended = alone if alone >= queued else queued
+        prefill_s = appended * self.monitor.prefill_correction(inst.iid)
+        return (float(inst.decode_tokens()), prefill_s + penalty)
+
+
 @dataclass(slots=True)
 class _ReqContext:
     """Mutable execution state of one simulated request across prefill, handoff, and decode."""
@@ -583,7 +746,7 @@ class VirtualEnginePool:
         self.monitor.sequence_limit = lambda iid: self._max_num_seqs.get(iid, 0)
 
         min_prefill, min_decode, pinned = self._role_bounds(engine_iids)
-        self.scheduler = GlobalScheduler(
+        self.scheduler: GlobalScheduler = _SimScheduler(
             self.monitor,
             self.profiles,
             self.slo,
@@ -774,19 +937,27 @@ class VirtualEnginePool:
         self._schedule_next_from_stream()
         self._handle_arrival(req_index, arrival)
 
+    @staticmethod
+    def _wrap_cached_profile(prof: Profile, iid: str) -> Profile:
+        from dataclasses import fields as dc_fields
+
+        values = {f.name: getattr(prof, f.name) for f in dc_fields(Profile)}
+        values["iid"] = iid
+        return _CachedProfile(**values)
+
     def _build_profiles(
         self,
         raw: Profile | Mapping[str, Profile],
         engine_iids: tuple[str, ...],
     ) -> dict[str, Profile]:
         if isinstance(raw, Profile):
-            return {iid: replace(raw, iid=iid) for iid in engine_iids}
+            return {iid: self._wrap_cached_profile(raw, iid) for iid in engine_iids}
         built: dict[str, Profile] = {}
         for iid in engine_iids:
             prof = raw.get(iid)
             if prof is None:
                 raise ValueError(f"missing profile for engine {iid!r}")
-            built[iid] = prof if prof.iid == iid else replace(prof, iid=iid)
+            built[iid] = self._wrap_cached_profile(prof, iid)
         return built
 
     @staticmethod
@@ -976,6 +1147,8 @@ class VirtualEnginePool:
         self.cache.update_request(request, hashes)
         request.cache_checked_at = now
         if request.cached_tokens != before:
+            if isinstance(self.scheduler, _SimScheduler):
+                self.scheduler.invalidate_prefill()
             self.controller.demand.reprice_arrival(request)
 
     def _notify_queues(self) -> None:
@@ -1074,11 +1247,13 @@ class VirtualEnginePool:
         decode_req = replace(request, phase=Phase.DECODE)
         probation = self.scheduler.health.probation_set() if self.scheduler.health else None
         for inst in engines:
+            rt = self._runtimes[inst.iid]
+            unsynced = rt.scheduled_steps * len(rt.active_streams)
             price = self.scheduler.decode_price(
                 decode_req,
                 inst.iid,
                 len(inst.decode),
-                inst.decode_tokens(),
+                inst.decode_tokens() + unsynced,
                 probation=probation,
             )
             if self.scheduler.meets_slo(decode_req, (0.0, price)):
@@ -1086,7 +1261,6 @@ class VirtualEnginePool:
         return None
 
     def _slot_wait_s(self, request: Request, ready_s: float) -> float:
-        self._sync_all_cohorts()
         prefill = request.prefill_instance
         stale = (
             frozenset()
@@ -1096,6 +1270,7 @@ class VirtualEnginePool:
         fast = self._fast_decode_admits(request, stale)
         if fast is not None:
             return 0.0
+        self._sync_all_cohorts()
         return decode_check(
             self.scheduler,
             request,
@@ -1197,9 +1372,24 @@ class VirtualEnginePool:
             self._begin_placement(ctx)
             return
 
+        if self.config.mode == "adaptive" and not self._idle_prefill_covers(req):
+            self.monitor.waiting[req.rid] = req
+            if self.controller.note_prefill_risk(req, at=now):
+                self._arm_urgent_control()
+            self.monitor.waiting.pop(req.rid, None)
+
+        if (
+            self.config.queue_capacity == 0
+            and not self.admission_queue._sim_waiters
+            and now < ctx.deadline_s
+            and self._inflight < self.config.max_concurrent
+        ):
+            ctx.admitted = True
+            self._inflight += 1
+            self._begin_placement(ctx)
+            return
+
         self.monitor.waiting[req.rid] = req
-        if self.controller.note_prefill_risk(req, at=now):
-            self._arm_urgent_control()
 
         def reserve() -> bool | None:
             if self._inflight >= self.config.max_concurrent:
@@ -1272,6 +1462,23 @@ class VirtualEnginePool:
         ):
             raise PlacementRefused(priced_s, cause=self._ttft_refusal_cause(req, priced_s))
 
+    def _idle_prefill_covers(self, req: Request) -> bool:
+        if self.monitor.waiting:
+            return False
+        probation = self.scheduler.health.probation_set() if self.scheduler.health else ()
+        handoff_s = 0.0 if req.single_leg else self.scheduler.handoff_s()
+        limit_s = self.slo.ttft_s
+        for inst in self.scheduler.live_instances(Role.PREFILL):
+            if inst.prefill or inst.iid in probation:
+                continue
+            prof = self.profiles.get(inst.iid)
+            if prof is None:
+                continue
+            solo = prefill_seconds(prof, req) * self.monitor.prefill_correction(inst.iid)
+            if solo + handoff_s < limit_s:
+                return True
+        return False
+
     def _decode_slot_check(
         self,
         ctx: _ReqContext,
@@ -1279,7 +1486,6 @@ class VirtualEnginePool:
         priced_s: float,
         own_prefill_s: float | None,
     ) -> DecodeCheck:
-        self._sync_all_cohorts()
         req = ctx.request
         leg = replace(req, phase=Phase.DECODE, prefill_instance=prefill_inst.iid)
         stale = self.scheduler.stale_decode_engines(leg)
@@ -1287,6 +1493,7 @@ class VirtualEnginePool:
         if fast is not None:
             ctx.decode_seat_at_s = None
             return fast
+        self._sync_all_cohorts()
         headroom = self.scheduler.slot_headroom.seconds(_SLOT_HEADROOM_SHARE * self.slo.ttft_s)
         ready_s = self.scheduler.prefill_ready_s(req, prefill_inst)
         check = decode_check(
@@ -1611,17 +1818,15 @@ class VirtualEnginePool:
         else:
             req.cached_tokens.pop(prefill_iid, None)
         ctx.placed_cached_tokens = matched if warm else 0
+        if isinstance(self.scheduler, _SimScheduler):
+            self.scheduler.invalidate_prefill(prefill_iid)
 
         self.monitor.prefill_sent(prefill_iid, req.rid)
 
         profile = rt.profile
-        correction = self.monitor.prefill_correction(prefill_iid)
-        solo_s = (
-            prefill_seconds(profile, req) if warm else profile.prefill_time(req.input_len)
-        ) * correction
-        batched_s, own_c = prefill_terms(profile, req, warm=warm)
-        batched_s *= correction
-        own_c *= correction
+        solo_s, batched_s, own_c, q_s = self._physical_prefill_terms(
+            profile, req.input_len, matched if warm else 0
+        )
 
         prev_busy = rt.prefill_busy_until
         if prev_busy <= now:
@@ -1630,7 +1835,6 @@ class VirtualEnginePool:
             added_stall_s = solo_s
         else:
             if profile.ttft_queue_c is not None:
-                q_s = queue_seconds(profile, req, warm=warm) * correction
                 extra_c = max(0.0, own_c - rt.prefill_batch_constant)
                 rt.prefill_batch_constant = max(rt.prefill_batch_constant, own_c)
                 marginal_s = batched_s + q_s + extra_c
@@ -1644,6 +1848,51 @@ class VirtualEnginePool:
         self._apply_prefill_slowdown(rt, now, end_s, added_stall_s)
         served_s = max(0.0, end_s - now)
         self.loop.at(end_s, self._on_prefill_complete, ctx, prefill_iid, served_s)
+
+    @staticmethod
+    def _physical_prefill_terms(
+        profile: Profile,
+        input_len: int,
+        matched: int,
+    ) -> tuple[float, float, float, float]:
+        cold_s = profile.prefill_time(input_len)
+        warm_s: float | None = None
+        if 0 < matched < input_len:
+            suffix_len = input_len - matched
+            warm_s = profile.cached_prefill_time(matched, suffix_len)
+            if (
+                warm_s is None
+                and profile.cached_ttft_a is not None
+                and profile.cached_ttft_b is not None
+                and profile.cached_ttft_c is not None
+                and profile.cached_ttft_d is not None
+            ):
+                att, suf_f, _, pre_f = cached_features(float(matched), float(suffix_len))
+                raw = max(
+                    0.0,
+                    profile.cached_ttft_a * att
+                    + profile.cached_ttft_b * suf_f
+                    + profile.cached_ttft_d * pre_f
+                    + profile.cached_ttft_c
+                    + split_step(suffix_len, profile.ttft_split, profile.ttft_block_tokens),
+                )
+                warm_s = min(cold_s, raw)
+        if warm_s is not None and profile.cached_ttft_c is not None:
+            solo_s = warm_s
+            own_c = min(warm_s, profile.cached_ttft_c)
+            batched_s = max(0.0, warm_s - profile.cached_ttft_c)
+            uncached = input_len - matched
+        else:
+            solo_s = cold_s
+            own_c = min(cold_s, profile.ttft_c)
+            batched_s = max(0.0, cold_s - profile.ttft_c)
+            uncached = input_len
+        q_s = (
+            profile.ttft_queue_c + (profile.ttft_queue_b or 0.0) * uncached
+            if profile.ttft_queue_c is not None
+            else 0.0
+        )
+        return (solo_s, batched_s, own_c, q_s)
 
     def _apply_prefill_slowdown(
         self,
