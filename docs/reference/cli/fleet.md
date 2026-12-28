@@ -5,7 +5,7 @@ description: "Commands and options for narwhal fleet, with types and defaults."
 
 # `narwhal fleet`
 
-`narwhal fleet` inspects a deployed fleet and changes engine placement or membership with seven commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`reset`](#narwhal-fleet-reset), and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), and [Adding and removing engines](../../operate/membership.md).
+`narwhal fleet` inspects a deployed fleet and changes engine placement or membership with eight commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`reset`](#narwhal-fleet-reset), [`watch`](#narwhal-fleet-watch), and [`explain`](#narwhal-fleet-explain). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), and [Adding and removing engines](../../operate/membership.md).
 
 Every command acts at the router that holds the lease. On SSH hosts, the command connects to each router in the fleet file through an SSH forward to its host, or calls each `--router` URL directly. It requests `/narwhal/state` from the routers in turn and uses the first that does not return HTTP 503, which a router returns when it does not control the fleet. With more than one router, it repeats the request before each change that it sends. When every router returns 503, the command retries and then reports `no router controls the fleet`. On Kubernetes, the fleet controller runs each request.
 
@@ -97,7 +97,7 @@ The target rules of `status` apply. `--timeout` is positive.
 Validate a running engine and add it to the router's membership from the fleet file or an engine entry file.
 
 ```text
-narwhal fleet join [-h] [--format {text,json}] [--entry FILE] [--target {ssh,kubernetes}]
+narwhal fleet join [-h] [--format {text,json}] [--entry FILE] [--target {ssh,kubernetes,local}]
                    [--fleet FILE] [--run RUN] [--router URL] [--namespace NAME] [--timeout SECONDS]
                    [ENGINE]
 ```
@@ -124,7 +124,7 @@ The target rules of `status` apply. Pass either `ENGINE` or `--entry FILE`, not 
 Drain one engine and remove it from the router's membership.
 
 ```text
-narwhal fleet remove [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--fleet FILE]
+narwhal fleet remove [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
                      [--run RUN] [--router URL] [--namespace NAME] [--deadline SECONDS] [--wait]
                      [--timeout SECONDS] ENGINE
 ```
@@ -179,3 +179,19 @@ narwhal fleet watch [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--once` | flag | | Print one frame from two readings one interval apart and exit. |
 
 `watch` rejects `--target kubernetes`. With `--target ssh`, it needs `--fleet` or `--router`, and `--run` needs `--fleet`. With `--target local`, it reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. `--interval` is positive.
+
+## `narwhal fleet explain`
+
+Show the controller split scoring, demand evidence, active guards, and recent role flips from the router that holds the lease.
+
+```text
+narwhal fleet explain [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
+                      [--run RUN] [--router URL] [--namespace NAME] [--timeout SECONDS]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
+| `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
+
+With `--target ssh`, `explain` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `explain` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. With `--target local`, `explain` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. On Kubernetes, `explain` reads router state over a short-lived `kubectl port-forward`. `--timeout` is positive.

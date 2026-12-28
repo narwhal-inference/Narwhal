@@ -26,20 +26,26 @@ from narwhal.observability.metrics import families
 from narwhal.runtime import control_token
 
 from ..logo import SMALL, art
-from ..terminal.console import no_color_active
+from ..terminal.console import interactive_console, no_color_active
+from ..terminal.keys import KeyReader, PosixKeyReader, RawTerminal
 from . import lifecycle
 from .ask import PHASES
 
 FETCH_TIMEOUT_S = 5.0
 WINDOW_S = 30.0
+WINDOW_CHOICES = (10.0, 30.0, 300.0)
+MAX_WINDOW_S = max(WINDOW_CHOICES)
+KEY_POLL_S = 0.1
 RECENT_SWITCHES = 5
-SERVED, TOKENS, FAILED = (
+SERVED, TOKENS, FAILED, SLO_MET, OFFERED = (
     "narwhal_served_total",
     "narwhal_output_tokens_total",
     "narwhal_failed_total",
+    "narwhal_slo_met_total",
+    "narwhal_offered_total",
 )
 UNSERVED = ("narwhal_refused_total", "narwhal_rejected_total", "narwhal_expired_total")
-COUNTERS = (SERVED, TOKENS, FAILED, *UNSERVED)
+COUNTERS = (SERVED, TOKENS, FAILED, SLO_MET, OFFERED, *UNSERVED)
 TREND_FRAMES = 240
 TICKS = "▁▂▃▄▅▆▇█"
 ROLE_STYLES = {"prefill": "cyan", "decode": "magenta"}
@@ -120,14 +126,59 @@ def _rate(old: Sample | None, new: Sample, name: str) -> float | None:
     return max(0.0, new.counters.get(name, 0.0) - old.counters.get(name, 0.0)) / (new.at - old.at)
 
 
+def _slo_attainment(old: Sample | None, new: Sample) -> float | None:
+    """Fraction of served requests meeting SLO over the window or router lifetime."""
+    if old is not None:
+        delta_served = new.counters.get(SERVED, 0.0) - old.counters.get(SERVED, 0.0)
+        if delta_served > 0 and (SLO_MET in new.counters or SLO_MET in old.counters):
+            delta_met = max(0.0, new.counters.get(SLO_MET, 0.0) - old.counters.get(SLO_MET, 0.0))
+            return min(1.0, delta_met / delta_served)
+    served = new.state.get("served")
+    slo_met = new.state.get("slo_met")
+    if isinstance(served, int | float) and served > 0 and isinstance(slo_met, int | float):
+        return min(1.0, max(0.0, float(slo_met) / float(served)))
+    return None
+
+
+def _cached_entries(value: Any) -> int | None:
+    """Count of prefix-cache entries reported for one engine, or None when absent."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, dict | list | tuple | set):
+        return len(value)
+    return None
+
+
+def _window_label(seconds: float) -> str:
+    """Compact label for a rolling watch window in seconds."""
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{int(seconds // 60)}m"
+    return f"{int(seconds)}s"
+
+
+def _baseline(window: deque[Sample], current: Sample, active_window_s: float) -> Sample | None:
+    """Oldest retained sample within the selected rolling window before current."""
+    if len(window) < 2:
+        return None
+    for candidate in window:
+        if candidate is current:
+            break
+        if current.at - candidate.at <= active_window_s:
+            return candidate
+    return window[-2]
+
+
 def view(old: Sample | None, new: Sample) -> dict[str, Any]:
     """Figures of one frame: engines, latency spread, throughput and role switches."""
     state = new.state
     pools = state.get("pools") or {}
     roles = {iid: role for role, members in pools.items() for iid in members}
     resident = state.get("resident") or {}
+    load = state.get("load") or {}
+    residency = state.get("residency") or {}
     ejected, draining = set(state.get("ejected") or []), set(state.get("draining") or [])
     quarantined = set(state.get("quarantined") or [])
+    engine_ids = sorted(set(roles) | set(resident))
     engines = [
         {
             "iid": iid,
@@ -141,14 +192,53 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
             if iid in draining
             else "live",
         }
-        for iid in sorted(set(roles) | set(resident))
+        for iid in engine_ids
     ]
+    engine_detail = {
+        iid: {
+            "prefill_requests": int((resident.get(iid) or {}).get("prefill", 0)),
+            "decode_requests": int((resident.get(iid) or {}).get("decode", 0)),
+            "load": load.get(iid) if isinstance(load, dict) else None,
+            "cached_entries": _cached_entries(
+                residency.get(iid) if isinstance(residency, dict) else None
+            ),
+        }
+        for iid in engine_ids
+    }
     flips = state.get("flips") or []
-    counted = (state.get("control") or {}).get("flips")
+    control = state.get("control")
+    counted = control.get("flips") if isinstance(control, dict) else None
     switches = sum(counted.values()) if isinstance(counted, dict) else len(flips)
+    ha_raw = state.get("ha")
+    ha = (
+        {
+            "role": ha_raw.get("role"),
+            "epoch": ha_raw.get("epoch"),
+            "holder": ha_raw.get("holder"),
+            "standby_healthy": not bool(ha_raw.get("blocked")),
+        }
+        if isinstance(ha_raw, dict)
+        else None
+    )
+    last_raw = control.get("last_decision") if isinstance(control, dict) else None
+    controller_detail = (
+        {
+            "advisory": control.get("advisory"),
+            "decisions": control.get("decisions"),
+            "flips_refused": control.get("flips_refused"),
+            "flip_inflight": control.get("flip_inflight"),
+            "min_prefill": state.get("min_prefill"),
+            "min_decode": state.get("min_decode"),
+            "demand_evidence": state.get("demand_evidence"),
+            "last_decision": dict(last_raw) if isinstance(last_raw, dict) else None,
+        }
+        if isinstance(control, dict)
+        else None
+    )
     return {
         "status": "observed",
         "engines": engines,
+        "engine_detail": engine_detail,
         "ttft_s": _spread(old, new, "ttft"),
         "tpot_s": _spread(old, new, "tpot"),
         "requests_per_second": _rate(old, new, SERVED),
@@ -156,11 +246,14 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
         "served": int(new.counters.get(SERVED, 0)),
         "failed": int(new.counters.get(FAILED, 0)),
         "unserved": int(sum(new.counters.get(name, 0) for name in UNSERVED)),
+        "slo_attainment": _slo_attainment(old, new),
+        "ha": ha,
         "role_switches": switches,
         "recent_switches": [
             {"iid": flip.get("iid"), "to": flip.get("to")} for flip in flips[-RECENT_SWITCHES:]
         ],
         "controller": _decision(state),
+        "controller_detail": controller_detail,
         "window_s": None if old is None else new.at - old.at,
     }
 
@@ -336,6 +429,85 @@ def _number(value: float | None, unit: str = "") -> str:
     return "-" if value is None else f"{value:,.1f}{unit}"
 
 
+def _ratio(value: Any) -> str:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return f"{value * 100:.1f}%"
+    return "-"
+
+
+def _metric_s(value: Any) -> str:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return _seconds(float(value)).strip()
+    return "-"
+
+
+def _guard(value: Any) -> str:
+    if value is True:
+        return "ok"
+    if value is False:
+        return "blocked"
+    return "-"
+
+
+def _controller_drawer(detail: dict[str, Any] | None) -> Table:
+    """Compact Rich table summarizing controller split scoring, evidence, and guards."""
+    table = Table(
+        title="Controller & Split Scoring",
+        title_justify="left",
+        box=box.SIMPLE_HEAD,
+        pad_edge=False,
+        expand=True,
+    )
+    table.add_column("Field", no_wrap=True, style="dim")
+    table.add_column("Value", overflow="ellipsis")
+    if not detail:
+        table.add_row("state", "no controller telemetry")
+        return table
+    last = detail.get("last_decision")
+    if not isinstance(last, dict):
+        table.add_row("state", "no decision recorded yet")
+        return table
+    current = (
+        _split(last.get("current_prefill"), last.get("current_decode"))
+        if last.get("current_prefill") is not None and last.get("current_decode") is not None
+        else "-"
+    )
+    candidate = (
+        _split(last.get("prefill"), last.get("decode"))
+        if last.get("prefill") is not None and last.get("decode") is not None
+        else "-"
+    )
+    table.add_row(
+        "split",
+        f"{current} -> {candidate} ({last.get('result') or '-'}, by {last.get('by') or '-'})",
+    )
+    if last.get("reason"):
+        table.add_row("reason", str(last["reason"]))
+    table.add_row(
+        "ttft proj",
+        f"{_metric_s(last.get('projected_ttft_s'))} -> "
+        f"{_metric_s(last.get('candidate_projected_ttft_s'))}",
+    )
+    table.add_row(
+        "decode util",
+        f"{_ratio(last.get('current_decode_ratio'))} -> "
+        f"{_ratio(last.get('candidate_decode_ratio'))}",
+    )
+    arrivals = last.get("evidence_arrivals")
+    span = last.get("evidence_span_s")
+    span_txt = f"{span:.1f}s" if isinstance(span, int | float) else "-"
+    arrivals_txt = "-" if arrivals is None else str(arrivals)
+    table.add_row("evidence", f"arrivals={arrivals_txt} span={span_txt}")
+    guards = (
+        f"decode={_guard(last.get('decode_capacity_safe'))} "
+        f"floors={_guard(last.get('role_floors_safe'))} "
+        f"source={_guard(last.get('source_pressure_safe'))} "
+        f"gate={last.get('evidence_blocked_gate') or 'open'}"
+    )
+    table.add_row("guards", guards)
+    return table
+
+
 def panel(
     shown: dict[str, Any],
     context: Context,
@@ -345,6 +517,13 @@ def panel(
     emblem: bool = False,
     note: str | None = None,
     title: str = "narwhal dev watch",
+    *,
+    show_controller: bool = False,
+    show_engine_detail: bool = False,
+    paused: bool = False,
+    active_window_s: float = WINDOW_S,
+    interactive: bool = False,
+    once: bool = False,
 ) -> Panel:
     """Rich panel of one frame of the live view."""
     switched = switched or set()
@@ -358,6 +537,7 @@ def panel(
     split = Text.assemble(
         (f" {counts['prefill']} prefill ", f"bold black on {ROLE_STYLES['prefill']}"),
         (f" {counts['decode']} decode ", f"bold black on {ROLE_STYLES['decode']}"),
+        *((" ", (" PAUSED ", "bold black on yellow")) if paused else ()),
         ("" if not context.slots else f"   {context.slots} slots per engine", "dim"),
         ("" if window is None else f"   figures cover the last {window:.0f} s", "dim"),
     )
@@ -365,9 +545,14 @@ def panel(
         line.no_wrap, line.overflow = True, "ellipsis"
     frames = [*history, shown]
     scale = max([context.slots or 1, *(engine["requests"] for engine in shown["engines"])])
+    details = shown.get("engine_detail") or {}
     engines = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
     for name in ("engine", "role", "requests", "state"):
         engines.add_column(name, no_wrap=True)
+    if show_engine_detail:
+        engines.add_column("P/D", justify="right", no_wrap=True)
+        engines.add_column("cache", justify="right", no_wrap=True)
+        engines.add_column("load", justify="right", no_wrap=True)
     engines.add_column(HistoryHeading(context.interval), ratio=1, no_wrap=True)
     for engine in shown["engines"]:
         role = engine["role"] or "-"
@@ -390,13 +575,21 @@ def panel(
             next((e["role"] for e in frame["engines"] if e["iid"] == engine["iid"]), None)
             for frame in frames
         ]
-        engines.add_row(
+        row: list[Any] = [
             engine["iid"],
             Text(role, style=style),
             load,
             Text(engine["state"], style=STATE_STYLES.get(engine["state"], "")),
-            Tail(history_cells(roles), ("─", "bright_black")),
-        )
+        ]
+        if show_engine_detail:
+            info = details.get(engine["iid"]) or {}
+            legs = f"{info.get('prefill_requests', 0)}/{info.get('decode_requests', 0)}"
+            cached = info.get("cached_entries")
+            eng_load = info.get("load")
+            load_txt = f"{eng_load:.2f}" if isinstance(eng_load, int | float) else "-"
+            row.extend([legs, "-" if cached is None else str(cached), load_txt])
+        row.append(Tail(history_cells(roles), ("─", "bright_black")))
+        engines.add_row(*row)
     figures = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
     figures.add_column("", no_wrap=True)
     figures.add_column("median", justify="right", no_wrap=True)
@@ -418,14 +611,21 @@ def panel(
         ("output tokens per second", "output_tokens_per_second"),
     ):
         figures.add_row(label, _number(shown[key]), "", ticks([frame[key] for frame in frames]))
-    totals = Text.assemble(
+    slo = shown.get("slo_attainment")
+    ha = shown.get("ha")
+    totals_parts: list[Any] = [
         "served ",
         (f"{shown['served']:,}", "bold green"),
         "   failed ",
         (f"{shown['failed']:,}", "bold red" if shown["failed"] else "bold"),
         "   refused, rejected or expired ",
         (f"{shown['unserved']:,}", "bold yellow" if shown["unserved"] else "bold"),
-    )
+    ]
+    if isinstance(slo, int | float):
+        totals_parts.extend(["   SLO ", (f"{slo * 100:.1f}%", "bold cyan")])
+    if isinstance(ha, dict) and ha.get("epoch") is not None:
+        totals_parts.extend(["   lease ", (f"epoch {ha['epoch']}", "dim")])
+    totals = Text.assemble(*totals_parts, no_wrap=True, overflow="ellipsis")
     recent = shown["recent_switches"]
     ages = ages or [None] * len(recent)
     switches = Text.assemble(
@@ -442,22 +642,35 @@ def panel(
         top.add_column(vertical="middle")
         top.add_row(logo(), Group(Text("Narwhal", style="bold bright_cyan"), heading, split))
     lines: list[Any] = [top, engines, figures, totals, switches]
-    decision = decision_text(shown.get("controller"))
-    if decision is not None:
-        lines.append(
-            Text.assemble(("controller  ", "dim"), decision, no_wrap=True, overflow="ellipsis")
-        )
+    if show_controller:
+        lines.append(_controller_drawer(shown.get("controller_detail")))
+    else:
+        decision = decision_text(shown.get("controller"))
+        if decision is not None:
+            lines.append(
+                Text.assemble(("controller  ", "dim"), decision, no_wrap=True, overflow="ellipsis")
+            )
     if note:
         lines.append(Text.assemble(("load        ", "dim"), (note, "bold yellow"), no_wrap=True))
+    subtitle: Any
+    if interactive:
+        label = _window_label(active_window_s)
+        pause_key = "[p] run" if paused else "[p] pause"
+        prefix = "PAUSED | " if paused else ""
+        subtitle = Text(f"{prefix}[w] win {label}  [c] ctrl  [e] eng  {pause_key}  [q] quit")
+    elif once:
+        subtitle = None
+    else:
+        subtitle = Text("Ctrl+C to exit")
     return Panel(
         Group(*lines),
         title=title,
-        subtitle="Ctrl+C to exit",
-        border_style="blue",
+        subtitle=subtitle,
+        border_style="yellow" if paused else "blue",
     )
 
 
-def _context(root: Path, config: dict[str, Any], interval: float = 1.0) -> Context:
+def local_context(root: Path, config: dict[str, Any], interval: float = 1.0) -> Context:
     """Heading details of the fleet in a run directory."""
     try:
         spec = lifecycle.read(root / "template.json")
@@ -470,6 +683,27 @@ def _context(root: Path, config: dict[str, Any], interval: float = 1.0) -> Conte
         slots=(spec.get("runtime") or {}).get("slots"),
         interval=interval,
     )
+
+
+_context = local_context
+
+
+def print_once(
+    shown: dict[str, Any],
+    context: Context,
+    title: str = "narwhal dev watch",
+    *,
+    json: bool = False,
+    file: TextIO | None = None,
+) -> None:
+    """Print one watch frame as a Rich panel on terminals or plain text on pipes."""
+    console = interactive_console(json=json, file=file)
+    if console is not None:
+        emblem = console.width >= 80 and not console.options.ascii_only
+        console.print(panel(shown, context, [], emblem=emblem, title=title, once=True))
+        return
+    stream = sys.stdout if file is None else file
+    stream.write(render(shown, context.router, title))
 
 
 def http_fetch(url: str, token: str) -> tuple[dict[str, Any], str]:
@@ -494,6 +728,8 @@ def run(
     out: TextIO | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    keys: KeyReader | None = None,
+    interactive: bool | None = None,
 ) -> dict:
     """Show the live view of the fleet in a run directory and return the last frame."""
     if not (math.isfinite(interval) and interval > 0):
@@ -513,6 +749,8 @@ def run(
         out=out,
         clock=clock,
         sleep=sleep,
+        keys=keys,
+        interactive=interactive,
     )
 
 
@@ -536,6 +774,8 @@ def follow(
     sleep: Callable[[float], None] = time.sleep,
     title: str = "narwhal dev watch",
     source: Callable[[], str] | None = None,
+    keys: KeyReader | None = None,
+    interactive: bool | None = None,
 ) -> dict:
     """Redraw the view of a router until interrupted and return the last frame."""
     interval = context.interval
@@ -551,9 +791,20 @@ def follow(
         second = read()
         return view(None if restarted(first, second) else first, second)
     out = out or sys.stdout
-    if out.isatty():
+    if out.isatty() or keys is not None:
         return _live(
-            url, context, interval, frames, fetch, out, clock, sleep, title=title, source=source
+            url,
+            context,
+            interval,
+            frames,
+            fetch,
+            out,
+            clock,
+            sleep,
+            title=title,
+            source=source,
+            keys=keys,
+            interactive=interactive,
         )
     window: deque[Sample] = deque()
     shown: dict[str, Any] = {"status": "observed", "engines": []}
@@ -581,6 +832,24 @@ def follow(
     return shown
 
 
+def _apply_key(
+    key: str,
+    state: dict[str, Any],
+) -> bool:
+    """Apply one interactive watch keybinding; return True when the caller should exit."""
+    if key in ("q", "\x03"):
+        return True
+    if key == "w":
+        state["window_index"] = (state["window_index"] + 1) % len(WINDOW_CHOICES)
+    elif key == "c":
+        state["show_controller"] = not state["show_controller"]
+    elif key == "e":
+        state["show_engine_detail"] = not state["show_engine_detail"]
+    elif key in ("p", " "):
+        state["paused"] = not state["paused"]
+    return False
+
+
 def _live(
     url: str,
     context: Context,
@@ -595,16 +864,31 @@ def _live(
     note: Callable[[], str | None] | None = None,
     title: str | None = None,
     source: Callable[[], str] | None = None,
+    keys: KeyReader | None = None,
+    interactive: bool | None = None,
 ) -> dict:
     """Redraw the view as a full-screen panel and return the last frame."""
     name = title or "narwhal dev watch"
     title = title or ("narwhal dev demo" if note else "narwhal dev watch")
+    use_keys = keys is not None or (
+        interactive is not False and note is None and sys.stdin.isatty() and out.isatty()
+    )
+    retention_s = MAX_WINDOW_S if use_keys else WINDOW_S
+    ui: dict[str, Any] = {
+        "window_index": WINDOW_CHOICES.index(WINDOW_S),
+        "show_controller": False,
+        "show_engine_detail": False,
+        "paused": False,
+    }
     window: deque[Sample] = deque()
     history: deque[dict[str, Any]] = deque(maxlen=TREND_FRAMES - 1)
     shown: dict[str, Any] = {"status": "observed", "engines": []}
     roles: dict[str, str | None] = {}
     seen: deque[float] = deque(maxlen=RECENT_SWITCHES)
     counted: int | None = None
+    switched: set[str] = set()
+    ages: list[float | None] = []
+    current_router = context.router
     drawn = 0
     muted = no_color_active()
     console = Console(
@@ -613,55 +897,141 @@ def _live(
         no_color=muted,
         color_system=None if muted else "auto",
     )
-    with Live(console=console, screen=True, auto_refresh=False) as live:
-        try:
-            while (frames is None or drawn < frames) and not (stop and stop()):
-                try:
-                    at = clock()
-                    state, metrics = fetch(url)
-                    sample = parse(at, state, metrics, source() if source else url)
-                    if window and restarted(window[-1], sample):
-                        window.clear()
-                        history.clear()
-                        seen.clear()
-                        counted = None
-                        shown = {"status": "observed", "engines": []}
-                    window.append(sample)
-                    while len(window) > 2 and sample.at - window[0].at > WINDOW_S:
-                        window.popleft()
-                    if shown.get("engines"):
-                        history.append(shown)
-                    shown = view(window[0] if len(window) > 1 else None, sample)
-                    now = {engine["iid"]: engine["role"] for engine in shown["engines"]}
-                    switched = {iid for iid, role in now.items() if roles.get(iid, role) != role}
-                    roles = now
-                    total = shown["role_switches"]
-                    if counted is not None and total > counted:
-                        seen.extend([sample.at] * min(total - counted, RECENT_SWITCHES))
-                    counted = total
-                    recent = len(shown["recent_switches"])
-                    known = [sample.at - at for at in list(seen)[-recent:]] if recent else []
-                    ages: list[float | None] = [None] * (recent - len(known)) + list(known)
+
+    def render_current(line: str | None) -> None:
+        reached = dataclasses.replace(context, router=current_router)
+        active_window_s = WINDOW_CHOICES[ui["window_index"]]
+        frame = panel(
+            shown,
+            reached,
+            list(history),
+            switched,
+            ages,
+            True,
+            line,
+            title,
+            show_controller=ui["show_controller"],
+            show_engine_detail=ui["show_engine_detail"],
+            paused=ui["paused"],
+            active_window_s=active_window_s,
+            interactive=use_keys,
+        )
+        if len(console.render_lines(frame, pad=False)) > console.height:
+            frame = panel(
+                shown,
+                reached,
+                list(history),
+                switched,
+                ages,
+                False,
+                line,
+                title,
+                show_controller=ui["show_controller"],
+                show_engine_detail=ui["show_engine_detail"],
+                paused=ui["paused"],
+                active_window_s=active_window_s,
+                interactive=use_keys,
+            )
+        live.update(frame, refresh=True)
+
+    raw_ctx = RawTerminal(sys.stdin) if (use_keys and keys is None) else None
+    active_keys: KeyReader | None = (
+        keys if keys is not None else (PosixKeyReader(sys.stdin) if use_keys else None)
+    )
+    if raw_ctx is not None:
+        raw_ctx.__enter__()
+    try:
+        with Live(console=console, screen=True, auto_refresh=False) as live:
+            try:
+                while (frames is None or drawn < frames) and not (stop and stop()):
                     line = note() if note else None
-                    reached = dataclasses.replace(context, router=sample.router)
-                    frame = panel(shown, reached, list(history), switched, ages, True, line, title)
-                    if len(console.render_lines(frame, pad=False)) > console.height:
-                        frame = panel(
-                            shown, reached, list(history), switched, ages, False, line, title
-                        )
-                    live.update(frame, refresh=True)
-                except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
-                    live.update(
-                        Panel(
-                            Text(f"router unreachable: {exc}", style="red"),
-                            title=f"{name}  {source() if source else url}",
-                            border_style="red",
-                        ),
-                        refresh=True,
-                    )
-                drawn += 1
-                if frames is None or drawn < frames:
-                    sleep(interval)
-        except KeyboardInterrupt:
-            pass
+                    active_window_s = WINDOW_CHOICES[ui["window_index"]]
+                    if ui["paused"] and window:
+                        shown = view(_baseline(window, window[-1], active_window_s), window[-1])
+                        render_current(line)
+                    else:
+                        try:
+                            at = clock()
+                            state, metrics = fetch(url)
+                            sample = parse(at, state, metrics, source() if source else url)
+                            current_router = sample.router
+                            if window and restarted(window[-1], sample):
+                                window.clear()
+                                history.clear()
+                                seen.clear()
+                                counted = None
+                                shown = {"status": "observed", "engines": []}
+                            window.append(sample)
+                            while len(window) > 2 and sample.at - window[0].at > retention_s:
+                                window.popleft()
+                            if shown.get("engines"):
+                                history.append(shown)
+                            shown = view(_baseline(window, sample, active_window_s), sample)
+                            now = {engine["iid"]: engine["role"] for engine in shown["engines"]}
+                            switched = {
+                                iid for iid, role in now.items() if roles.get(iid, role) != role
+                            }
+                            roles = now
+                            total = shown["role_switches"]
+                            if counted is not None and total > counted:
+                                seen.extend([sample.at] * min(total - counted, RECENT_SWITCHES))
+                            counted = total
+                            recent = len(shown["recent_switches"])
+                            known = (
+                                [sample.at - stamp for stamp in list(seen)[-recent:]]
+                                if recent
+                                else []
+                            )
+                            ages = [None] * (recent - len(known)) + list(known)
+                            render_current(line)
+                        except (
+                            httpx.HTTPError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            AttributeError,
+                        ) as exc:
+                            live.update(
+                                Panel(
+                                    Text(f"router unreachable: {exc}", style="red"),
+                                    title=f"{name}  {source() if source else url}",
+                                    border_style="red",
+                                ),
+                                refresh=True,
+                            )
+                    drawn += 1
+                    if frames is not None and drawn >= frames:
+                        break
+                    if active_keys is None:
+                        sleep(interval)
+                    elif keys is not None:
+                        pressed = active_keys.read_key(0.0)
+                        if pressed is not None and _apply_key(pressed, ui):
+                            break
+                    else:
+                        remaining = interval
+                        quit_requested = False
+                        while remaining > 0:
+                            slice_s = min(KEY_POLL_S, remaining)
+                            pressed = active_keys.read_key(slice_s)
+                            if pressed is not None:
+                                if _apply_key(pressed, ui):
+                                    quit_requested = True
+                                    break
+                                if window:
+                                    shown = view(
+                                        _baseline(
+                                            window, window[-1], WINDOW_CHOICES[ui["window_index"]]
+                                        ),
+                                        window[-1],
+                                    )
+                                    render_current(line)
+                            remaining -= slice_s
+                        if quit_requested:
+                            break
+            except KeyboardInterrupt:
+                pass
+    finally:
+        if raw_ctx is not None:
+            raw_ctx.__exit__(None, None, None)
     return shown

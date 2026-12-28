@@ -177,8 +177,12 @@ def run(args: argparse.Namespace) -> int:
             result = watch.run(root, interval=args.interval, once=once)
             results.set_data(result)
             if once and not results.json_mode():
-                router_url = str(lifecycle.instance(root)["router_url"])
-                print(watch.render(result, router_url, "narwhal dev watch"), end="")
+                cfg = lifecycle.instance(root)
+                watch.print_once(
+                    result,
+                    watch.local_context(root, cfg, args.interval),
+                    "narwhal dev watch",
+                )
             return 0
         if args.action == "ask":
             streamed = {"wrote": False, "ended_nl": False}
