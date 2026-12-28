@@ -390,6 +390,7 @@ def test_pages_cover_the_layout():
         "narwhal-profile",
         "narwhal-serve",
         "narwhal-witness",
+        "what-if",
     ]
 
 

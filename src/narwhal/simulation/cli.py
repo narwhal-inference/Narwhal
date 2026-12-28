@@ -31,7 +31,7 @@ def add_commands(commands: Any) -> argparse.ArgumentParser:
         "what-if",
         help="Replay traces against profile cards and compare adaptive vs. fixed fleet splits",
         description=DESCRIPTION,
-        epilog=documentation("reference/cli/narwhal.md"),
+        epilog=documentation("reference/cli/what-if.md"),
     )
     configure_parser(parser)
     return parser

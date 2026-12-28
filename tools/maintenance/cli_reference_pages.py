@@ -200,8 +200,8 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to five command families. The root options and the options "
-                "of `narwhal config` and `narwhal diagnostics` are below. The other three "
+                "`narwhal` dispatches to six command families. The root options and the options "
+                "of `narwhal config` and `narwhal diagnostics` are below. The other four "
                 "families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
@@ -230,8 +230,15 @@ PAGES: tuple[Page, ...] = (
                         "Send requests to a local fleet and watch its engines.",
                         "[`narwhal dev`](dev.md)",
                     ),
+                    (
+                        "`narwhal what-if`",
+                        "Replay traces against profile cards and compare adaptive vs. fixed fleet "
+                        "splits.",
+                        "[`narwhal what-if`](what-if.md)",
+                    ),
                 ),
-                "For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md) and "
+                "For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), "
+                "[Simulating fleets with what-if](../../measure/what-if.md), and "
                 "[Collecting diagnostics](../../operate/diagnostics.md).",
             )
         ),
@@ -566,6 +573,56 @@ PAGES: tuple[Page, ...] = (
                 "`no fleet here; start one with narwhal deploy run --target local --run <run>`. "
                 "For a first run, see "
                 "[Local quick start](../../get-started/local-quick-start.md).",
+            )
+        ),
+    ),
+    command_page(
+        "reference/cli/what-if.md",
+        Command(
+            "narwhal what-if",
+            ROOT_PARSER,
+            subcommand=("what-if",),
+            rules=(
+                (
+                    "",
+                    _list(
+                        "`--engines` and `--max-engines` are from 2 to 64.",
+                        "`--ttft-s`, `--tpot-s` and `--rate-scale` are finite and positive. "
+                        "`--router-overhead-s` is finite and zero or greater.",
+                        "`--gpu-hour-usd` is finite and positive when set.",
+                        "`--target-attainment` is above 0 and at most 1.",
+                        "`--trace` names an existing file when set.",
+                        "`--fleet-out` must not exist.",
+                        "`--list-cards`, `--no-interactive`, `--format json`, "
+                        "`--find-min-engines`, `--cliff`, `--compare`, `--html-out` and "
+                        "`--fleet-out` run without starting the interactive studio.",
+                    ),
+                ),
+            ),
+        ),
+        description=(
+            "Options, types, defaults, and validation rules for narwhal what-if counterfactual "
+            "fleet simulation."
+        ),
+        intro="\n\n".join(
+            (
+                "`narwhal what-if` replays recorded request traces or synthetic workload shapes "
+                "against sample-verified `narwhal.profile-card` files on CPU. In an interactive "
+                "terminal without batch flags, it opens the terminal studio (`WhatIfStudio`). "
+                "With `--no-interactive`, `--format json`, or any sweep or export option, it "
+                "prints the evaluation result and exits:",
+                "```bash\n"
+                "narwhal what-if \\\n"
+                "  --card b200-tp1-vllm-qwen4-35b-a3b-fp8 \\\n"
+                "  --shape phase-shift \\\n"
+                "  --engines 8 \\\n"
+                "  --no-interactive\n"
+                "```",
+                "For interactive keyboard shortcuts, trace formats, domain warnings, and "
+                "generating `narwhal-fleet.yaml`, see "
+                "[Simulating fleets with what-if](../../measure/what-if.md). To export or verify "
+                "a `.card.json` file, see "
+                "[Exporting and sharing profile cards](../../measure/profile-cards.md).",
             )
         ),
     ),

@@ -158,6 +158,7 @@ def test_the_recovery_url_of_a_page_is_its_site_url(page):
         ("narwhal deploy", "reference/cli/deploy.md"),
         ("narwhal fleet", "reference/cli/fleet.md"),
         ("narwhal dev", "reference/cli/dev.md"),
+        ("narwhal what-if", "reference/cli/what-if.md"),
     ],
 )
 def test_each_command_group_names_its_cli_reference_page(command, page):
