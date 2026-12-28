@@ -336,3 +336,34 @@ def test_a_remove_request_logs_the_action_and_the_next_pass_keeps_the_engine_rem
 
     assert ("engine-start", "engine-2") in ran_stages
     assert ("router-start", "") in ran_stages
+
+
+def test_a_wave_drain_request_passes_wave_to_the_router_job_and_logs_the_action(
+    ran, api, run_directory
+):
+    add_stage(run_directory, "router-start")
+    captured = []
+
+    def run_job(job):
+        captured.append(job["spec"]["template"]["spec"]["containers"][0]["command"][-1])
+        result = json.dumps(
+            {"action": "drain", "wave": True, "outcome": "ok", "engines": ["n1", "n2"]}
+        ).encode()
+        return "Complete", gate_log({"result.json": result})
+
+    api.run_job = run_job
+    request(
+        api,
+        ran,
+        kubernetes_fleet.Request(NONCE, "drain", deadline_s=600.0, wave=True).value(),
+    )
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("drain", "ok")
+    assert '"wave": true' in captured[0]
+    assert '"deadline_s": 600.0' in captured[0]
+    [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
+    logged = json.loads(line)
+    assert (logged["action"], logged["wave"]) == ("drain", True)

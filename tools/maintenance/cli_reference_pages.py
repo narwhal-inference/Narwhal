@@ -94,12 +94,17 @@ NO_ROUTER = "No router controls the fleet or a router did not respond."
 DRAIN_OUTCOMES = _table(
     FLEET_OUTCOME_HEADER,
     *FLEET_OUTCOME_ROWS,
-    ("`degraded`", "3", "With `--wait`, an engine was `deadline_exceeded` when the wait ended."),
+    (
+        "`degraded`",
+        "3",
+        "With `--wait`, an engine was `deadline_exceeded` (or `blocked` during `--wave`) when "
+        "the wait ended.",
+    ),
     (
         "`failed`",
         "4",
-        NO_ROUTER + " With `--wait`, an engine was neither `drained` nor `deadline_exceeded` "
-        "when the wait ended.",
+        NO_ROUTER + " With `--wait`, the engine was not `drained` (or `wave.ready_to_stop` was "
+        "false) when the wait ended.",
     ),
 )
 READMIT_OUTCOMES = _table(FLEET_OUTCOME_HEADER, *FLEET_OUTCOME_ROWS, ("`failed`", "4", NO_ROUTER))
@@ -485,20 +490,21 @@ PAGES: tuple[Page, ...] = (
                 (
                     "status",
                     FLEET_TARGETS.format(name="status")
-                    + " On SSH hosts, `status` compares the fleet with the fleet file only when a "
-                    "run directory is set. `--timeout` is positive.",
+                    + " `status` also reports any active whole-wave restart, its members, and "
+                    "whether it is ready to stop. On SSH hosts, `status` compares the fleet with "
+                    "the fleet file only when a run directory is set. `--timeout` is positive.",
                 ),
                 (
                     "drain",
-                    "The target rules of `status` apply. `--deadline` is positive and at most "
-                    "86400. `--wait` is rejected with `--target kubernetes`. `--timeout` is "
-                    "positive.\n\n"
-                    "`drain` accepts one engine, because the router refuses a drain while "
-                    "another engine is out of `active`. It prints one line, as "
-                    "`drain <engine> at <router>: <outcome>`, with the reason of the router "
-                    "after an outcome other than `ok`. The line omits ` at <router>` after a "
-                    "failure before the router that controls the fleet was found.\n\n"
-                    + DRAIN_OUTCOMES,
+                    "The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not "
+                    "both. `--deadline` is positive and at most 86400. `--wait` is rejected with "
+                    "`--target kubernetes`. `--timeout` is positive.\n\n"
+                    "With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it "
+                    "prints an HTTP 503 warning on stderr and drains every member engine as one "
+                    "whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` "
+                    "for each target engine, adding the router's reason when the outcome is not "
+                    "`ok`. If `drain` fails before finding the controlling router, it omits "
+                    "` at <router>`.\n\n" + DRAIN_OUTCOMES,
                 ),
                 (
                     "readmit",

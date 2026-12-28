@@ -29,11 +29,15 @@ from .routers import NoController, RouterClient
 from .watch import READ_SECONDS, Reader
 
 TIMEOUT_SECONDS = 600.0
+WAVE_WARNING = (
+    "narwhal: fleet drain: warning: during a wave, the router returns HTTP 503 for completion "
+    "requests until every engine rejoins placement."
+)
 DESCRIPTIONS = {
     "status": "Print the readiness of each router, the router that holds the lease, the "
     "membership and every engine that differs from the fleet file.",
-    "drain": "Take one engine out of placement with a drain request to the router that controls "
-    "the fleet. The router drains one engine at a time.",
+    "drain": "Take one engine or the whole fleet out of placement with a drain request to the "
+    "router that controls the fleet.",
     "readmit": "Return each named engine that is drained or blocked to placement with one "
     "request per engine. The router readmits an engine when its readmission checks pass.",
     "join": "Validate a running engine and add it to the router's membership from the fleet "
@@ -83,8 +87,10 @@ class _ActionParser(argparse.ArgumentParser):
         parsed, remaining = super().parse_known_args(args, namespace)
         if self._one_of is not None:
             (first_attr, first_label), (second_attr, second_label) = self._one_of
-            has_first = bool(getattr(parsed, first_attr, None))
-            has_second = bool(getattr(parsed, second_attr, None))
+            first_val = getattr(parsed, first_attr, None)
+            second_val = getattr(parsed, second_attr, None)
+            has_first = first_val is not None and first_val is not False
+            has_second = second_val is not None and second_val is not False
             if has_first and has_second:
                 self.error(f"argument {second_label}: not allowed with argument {first_label}")
             if not has_first and not has_second:
@@ -106,7 +112,15 @@ def add_commands(commands: Any) -> None:
     for name, description in DESCRIPTIONS.items():
         verb = verbs.add_parser(name, help=description, description=description)
         results.add_format(verb)
-        if name in ("drain", "remove"):
+        if name == "drain":
+            verb.add_argument("engine", nargs="?", metavar="ENGINE", help="engine ID")
+            verb.add_argument(
+                "--wave",
+                action="store_true",
+                help="drain every member engine together as one whole-wave restart",
+            )
+            verb._one_of = (("engine", "ENGINE"), ("wave", "--wave"))
+        if name == "remove":
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="engine ID")
@@ -185,7 +199,8 @@ def add_commands(commands: Any) -> None:
                 help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
             wait_help = (
-                "wait until the engine is drained or past its deadline. Applies on SSH hosts"
+                "wait until the engine is drained, the wave is ready to stop, or the drain "
+                "deadline passes. Applies on SSH hosts"
                 if name == "drain"
                 else "wait until the engine leaves the membership or passes its drain deadline. "
                 "Applies on SSH hosts"
@@ -484,6 +499,7 @@ async def _perform(
             engines=engines,
             fleet_engines=fleet_engines,
             entry=entry,
+            wave=bool(getattr(args, "wave", False)),
             deadline_s=getattr(args, "deadline", None),
             wait=bool(getattr(args, "wait", False)),
             timeout_s=timeout,
@@ -517,6 +533,8 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
     )
 
     def perform() -> dict[str, Any]:
+        if getattr(args, "wave", False):
+            print(WAVE_WARNING, file=sys.stderr)
         if args.router:
             return asyncio.run(_perform(args, urls, engines, token, timeout, env, entry=entry))
         logs = _logs(directory)
@@ -575,12 +593,16 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         if getattr(args, "engine", None) is not None
         else list(getattr(args, "engines", []))
     )
+    wave = bool(getattr(args, "wave", False))
+    if wave:
+        print(WAVE_WARNING, file=sys.stderr)
     request, document = session.fleet_request(
         args.action,
         engines,
         getattr(args, "deadline", None),
         timeout,
         entry=entry,
+        **({"wave": True} if wave else {}),
     )
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
@@ -807,6 +829,12 @@ def _print(document: Mapping[str, Any]) -> None:
             lease = document.get("lease") or {}
             generation = membership["generation"]
             print(f"Lease epoch {lease.get('epoch')}; membership generation {generation}")
+            wave = document.get("wave") or {}
+            if wave.get("active"):
+                wave_id = f" {wave['id']}" if wave.get("id") else ""
+                ready = "ready to stop" if wave.get("ready_to_stop") else "not ready to stop"
+                members = ", ".join(wave.get("members") or []) or "none"
+                print(f"Wave{wave_id}: active, {ready}; members: {members}")
             for row in membership["engines"]:
                 flags = [
                     name

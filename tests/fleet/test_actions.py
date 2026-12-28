@@ -122,6 +122,164 @@ async def test_drain_with_wait_follows_each_engine_until_it_is_drained(
 
 
 @pytest.mark.anyio
+async def test_drain_wave_starts_a_new_wave_and_sends_wave_true_with_deadline(fleet, client):
+    done = await perform(
+        "drain",
+        client,
+        wave=True,
+        deadline_s=600.0,
+        wait=False,
+        timeout_s=1.0,
+        env={},
+    )
+
+    assert (done["outcome"], done["router"], done["wave"], done["error"]) == (
+        "ok",
+        HOLDER,
+        True,
+        None,
+    )
+    assert [body for _, body, _ in fleet.sent] == [{"wave": True, "deadline_s": 600.0}]
+    assert outcomes(done) == [("drain", "d0", "ok"), ("drain", "p0", "ok")]
+    assert done["changes"][0]["after"]["state"] == "drained"
+
+
+@pytest.mark.anyio
+async def test_drain_wave_confirms_a_router_started_wave_so_readmit_can_complete_it(fleet, client):
+    fleet.wave("p0", "d0", state="blocked")
+
+    drained = await drain(client, [], wave=True, deadline_s=300.0, wait=False, timeout_s=1.0)
+    readmitted = await readmit(client, ["p0", "d0"], timeout_s=1.0)
+
+    assert outcomes(drained) == [("drain", "d0", "ok"), ("drain", "p0", "ok")]
+    assert (
+        drained["changes"][0]["before"]["state"],
+        drained["changes"][0]["after"]["state"],
+    ) == ("blocked", "drained")
+    assert outcomes(readmitted) == [("readmit", "d0", "ok"), ("readmit", "p0", "ok")]
+    assert [body for _, body, _ in fleet.sent] == [
+        {"wave": True, "deadline_s": 300.0},
+        {"wave": True, "engines": ["d0", "p0"]},
+    ]
+
+
+@pytest.mark.anyio
+async def test_drain_wave_rejects_engine_ids_without_sending(fleet, client):
+    with pytest.raises(ValueError, match="no engine"):
+        await drain(client, ["p0"], wave=True, deadline_s=None, wait=False, timeout_s=1.0)
+
+    assert fleet.sent == []
+
+
+@pytest.mark.parametrize(
+    ("polls", "reached", "outcome", "cause"),
+    [
+        (2, "drained", "ok", None),
+        (1, "deadline_exceeded", "degraded", "passed its drain deadline"),
+        (10, "draining", "failed", "was draining after"),
+    ],
+    ids=["ready-to-stop", "deadline-exceeded", "timeout"],
+)
+@pytest.mark.anyio
+async def test_drain_wave_with_wait_polls_until_ready_to_stop_or_deadline_exceeded(
+    fleet, client, polls, reached, outcome, cause
+):
+    fleet.wave_polls = polls
+    fleet.drains_to = reached
+
+    done = await drain(
+        client,
+        [],
+        wave=True,
+        deadline_s=30.0,
+        wait=True,
+        timeout_s=0.03,
+        poll_s=0.005,
+    )
+
+    assert done["outcome"] == outcome
+    assert cause is None or cause in (done["error"] or "")
+
+
+@pytest.mark.parametrize("late_state", ["deadline_exceeded", "blocked"])
+@pytest.mark.anyio
+async def test_drain_wave_mixed_drained_and_late_engine_is_degraded(fleet, client, late_state):
+    from .conftest import STANDBY, TOKEN
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/narwhal/lifecycle/drain":
+            fleet.wave("p0", "d0", state="draining")
+            fleet.set("p0", state="drained", wave_id="w1")
+            fleet.set("d0", state=late_state, error="still busy", wave_id="w1")
+            return httpx.Response(200, json=fleet.lifecycle)
+        return fleet.handle(request)
+
+    from narwhal.fleet.routers import RouterClient
+
+    tracked = RouterClient(
+        [HOLDER, STANDBY],
+        timeout_s=1.0,
+        transport=httpx.MockTransport(handle),
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        retry_s=0,
+    )
+    done = await drain(
+        tracked, [], wave=True, deadline_s=30.0, wait=True, timeout_s=0.1, poll_s=0.005
+    )
+
+    assert done["outcome"] == "degraded"
+    by_engine = {row["engine"]: row["outcome"] for row in done["changes"]}
+    assert by_engine == {"d0": "degraded", "p0": "ok"}
+
+
+@pytest.mark.anyio
+async def test_drain_wave_recovers_members_when_initial_view_fails(fleet, client):
+    from narwhal.fleet.routers import RouterClient
+
+    from .conftest import STANDBY, TOKEN
+
+    failed_once = False
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal failed_once
+        if not failed_once and request.method == "GET" and request.url.path == "/narwhal/engines":
+            failed_once = True
+            return httpx.Response(500, json={"error": "reloading"})
+        if request.method == "POST" and request.url.path == "/narwhal/lifecycle/drain":
+            fleet.wave("p0", "d0", state="deadline_exceeded")
+            fleet.set("d0", state="deadline_exceeded", error="still busy", wave_id="w1")
+            return httpx.Response(200, json=fleet.lifecycle)
+        return fleet.handle(request)
+
+    tracked = RouterClient(
+        [HOLDER, STANDBY],
+        timeout_s=1.0,
+        transport=httpx.MockTransport(handle),
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        retry_s=0,
+    )
+    done = await drain(
+        tracked, [], wave=True, deadline_s=30.0, wait=True, timeout_s=0.1, poll_s=0.005
+    )
+
+    assert done["outcome"] == "degraded"
+    assert sorted(row["engine"] for row in done["changes"]) == ["d0", "p0"]
+
+
+@pytest.mark.anyio
+async def test_drain_wave_refused_with_409_and_503(fleet, client):
+    fleet.answers[("/narwhal/lifecycle/drain", "wave")] = (409, {"error": "already draining"})
+    refused = await drain(client, [], wave=True, deadline_s=None, wait=False, timeout_s=1.0)
+    assert refused["outcome"] == "refused"
+    assert "already draining" in (refused["error"] or "")
+
+    fleet.answers[("/narwhal/lifecycle/drain", "wave")] = (503, {"error": "standby"})
+    lost = await drain(client, [], wave=True, deadline_s=None, wait=False, timeout_s=1.0)
+    assert lost["outcome"] == "refused"
+    assert "no longer controls the fleet" in (lost["error"] or "")
+
+
+@pytest.mark.anyio
 async def test_readmit_sends_one_readmission_per_engine(fleet, client):
     fleet.set("p0", state="drained")
     fleet.set("d0", state="blocked")

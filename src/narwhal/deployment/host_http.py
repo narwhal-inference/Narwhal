@@ -502,6 +502,7 @@ def fleet(request: dict[str, Any], bases: list[str]) -> int:
                 engines=[str(iid) for iid in request.get("engines") or []],
                 fleet_engines=request.get("fleet_engines"),
                 entry=request.get("entry"),
+                wave=bool(request.get("wave", False)),
                 deadline_s=request.get("deadline_s"),
                 timeout_s=timeout,
                 env=os.environ,

@@ -162,6 +162,7 @@ class FleetRequests:
                     request.engines,
                     request.deadline_s,
                     request.entry,
+                    wave=request.wave,
                 )
             except (
                 InputError,

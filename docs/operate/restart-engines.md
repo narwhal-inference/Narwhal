@@ -100,7 +100,7 @@ If `status` reports the engine needs a relaunch, peers' KV transfers to it are f
 
 ## Restart the entire fleet under `whole_wave`
 
-Use this procedure for engines on SSH hosts or under a site supervisor.
+Use this procedure for engines on SSH hosts, on Kubernetes, or under a site supervisor.
 
 Under the `whole_wave` policy, the router changes engines only as one wave. A wave starts in one of two ways:
 
@@ -113,37 +113,43 @@ During an active wave, `/health` reports `maintenance`, `/ready` returns HTTP 50
 
 ### Request the wave drain
 
-`narwhal fleet drain` targets one engine per request and can't start a wave. Send the request to the lease-holding router with the control token as a bearer token. On SSH hosts, forward the router port first (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)).
-
-Passing `"wave": true` without an `engines` list drains every member engine. This request uses a 300-second deadline:
+`narwhal fleet drain --wave` drains every member engine together as one whole-wave restart. Run it on SSH hosts with `--wait` to return once the wave can stop:
 
 !!! warning
 
-    While the wave is active, the router answers completion requests with HTTP 503 until every engine restarts and rejoins placement.
+    During an active wave, the router returns HTTP 503 for completion requests until every engine restarts and rejoins placement.
 
 ```bash
-curl -s -X POST http://127.0.0.1:18000/narwhal/lifecycle/drain \
-  -H "Authorization: Bearer $NARWHAL_ROUTER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"wave": true, "deadline_s": 300}'
+narwhal fleet drain --wave --wait
 ```
 
-Send the same request even if the router triggered the wave automatically. It records each engine's process identity, and the router refuses readmission without it.
+Pass `--deadline SECONDS` to change the wave's 300-second drain limit (up to `86400` seconds). If an engine passes its drain deadline during `--wait`, `drain` reports `degraded` and exits with status 3.
+
+Run the same command even when the router started the wave automatically. The router records each engine's pre-restart process identity before allowing readmission.
+
+On Kubernetes, `--wait` is not supported, so start the wave drain with `--target kubernetes`:
+
+```bash
+narwhal fleet drain --wave --target kubernetes
+```
 
 For the request fields and the lifecycle document, see [Control routes](../reference/http-api/control.md).
 
 ### Wait until the wave can stop
 
-Read the lifecycle document until `wave.ready_to_stop` is `true`. Every engine is then `drained`. The route needs the control token.
+When you run `drain --wave` without `--wait`, check `narwhal fleet status` until the `Wave` line reports `ready to stop`:
 
 ```bash
-curl -s http://127.0.0.1:18000/narwhal/lifecycle \
-  -H "Authorization: Bearer $NARWHAL_ROUTER_TOKEN"
+narwhal fleet status
 ```
+
+On Kubernetes, add `--target kubernetes`. With `--format json`, check until `data.wave.ready_to_stop` is `true`.
 
 ### Restart every engine
 
 On SSH hosts, stop every engine container (see [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts)), then run `narwhal deploy run` to restart them and readmit the wave.
+
+On Kubernetes, delete the engine pods once `status` reports `ready to stop`. The fleet controller starts the replacement pods and readmits the wave on its next pass.
 
 For engines under a site supervisor, stop every engine process tree through the supervisor, and check that only the intended processes use accelerator memory. Launch every engine from the same immutable image, and start a new attestation sidecar for each engine.
 

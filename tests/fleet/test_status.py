@@ -143,3 +143,35 @@ async def test_status_fails_when_no_router_controls_the_fleet(fleet, client, out
     assert (found["outcome"], found["router"]) == ("failed", None)
     assert cause in found["error"]
     assert len(found["routers"]) == 2
+
+
+@pytest.mark.anyio
+async def test_status_reports_wave_state_members_and_stop_readiness(fleet, client):
+    idle = await status(client, None, timeout_s=1.0)
+    assert idle["wave"] == {"id": "", "active": False, "members": [], "ready_to_stop": False}
+
+    fleet.wave("p0", "d0", state="draining")
+    fleet.ready[HOLDER] = (503, {"reason": "whole-wave drain w1"})
+    draining = await status(client, None, timeout_s=1.0)
+
+    fleet.wave("p0", "d0", state="drained")
+    ready = await status(client, None, timeout_s=1.0)
+
+    fleet.ready[HOLDER] = (200, {"ready": True, "controls_fleet": True})
+    wave_while_ready = await status(client, None, timeout_s=1.0)
+
+    assert draining["outcome"] == "degraded"
+    assert draining["wave"] == {
+        "id": "w1",
+        "active": True,
+        "members": ["d0", "p0"],
+        "ready_to_stop": False,
+    }
+    assert ready["wave"] == {
+        "id": "w1",
+        "active": True,
+        "members": ["d0", "p0"],
+        "ready_to_stop": True,
+    }
+    assert wave_while_ready["outcome"] == "degraded"
+    assert "whole-wave restart w1 is active" in (wave_while_ready["error"] or "")

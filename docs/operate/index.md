@@ -13,8 +13,6 @@ These guides are for a fleet that already serves on SSH hosts or on Kubernetes. 
 
 `narwhal fleet` sends each request to the lease-holding router. Run commands from the directory containing the fleet file, or pass `--fleet FILE`. On SSH hosts, it connects to each router through an SSH forward and reads the control token from the secrets file. On Kubernetes, the fleet controller runs the request in a Job. For the options, see [`narwhal fleet`](../reference/cli/fleet.md).
 
-One operation is HTTP-only and has no CLI command. Send it to the lease-holding router with the control token as a bearer token.
-
 Inspect state without changing the fleet:
 
 | Task | Command | Prerequisites |
@@ -24,15 +22,15 @@ Inspect state without changing the fleet:
 
 Take an engine out of placement and return it (keeping membership):
 
-| Task | Command or route | Prerequisites |
+| Task | Command | Prerequisites |
 | --- | --- | --- |
 | Drain one engine, readmit it | `narwhal fleet drain`, `narwhal fleet readmit` | `individual` restart policy, a complete engine contract, no other engine out of service |
-| Drain every engine as one wave | `POST /narwhal/lifecycle/drain` | A complete engine contract |
+| Drain every engine as one wave | `narwhal fleet drain --wave` | A complete engine contract |
 | Readmit a wave | `narwhal fleet readmit` with every engine of the wave | A drained or blocked wave whose engines run new processes |
 
 Change live router membership (leaving the fleet file unchanged):
 
-| Task | Command or route | Prerequisites |
+| Task | Command | Prerequisites |
 | --- | --- | --- |
 | Add one engine | `narwhal fleet join` | `individual` restart policy, a complete engine contract, no engine out of service, a profile for the new engine |
 | Remove one engine | `narwhal fleet remove` | `individual` restart policy, a complete engine contract, no other engine out of service |
