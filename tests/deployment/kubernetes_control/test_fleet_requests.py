@@ -210,8 +210,19 @@ def test_a_remove_request_logs_the_action_and_the_next_pass_keeps_the_engine_rem
     api.put(FLEET, fleet, event="ADDED")
     for name in ("engine-1", "engine-2"):
         api.put(POD, _pod_with_containers(name, "engine", "attestation"))
+    router_parent = api.put(
+        STATEFUL_SET, {"metadata": {"name": "routers", "ownerReferences": [OWNER]}}
+    )
+    router_sts_ref = {
+        "kind": "StatefulSet",
+        "name": "routers",
+        "uid": router_parent["metadata"]["uid"],
+        "controller": True,
+    }
     for name in ("router-0", "router-1"):
-        api.put(POD, _pod_with_containers(name, "router"))
+        rpod = _pod_with_containers(name, "router")
+        rpod["metadata"]["ownerReferences"] = [router_sts_ref]
+        api.put(POD, rpod)
 
     monkeypatch.setattr(
         Topology,
@@ -422,8 +433,19 @@ def test_a_restart_request_drains_deletes_pod_reconciles_and_reports_readmission
         pod = _pod_with_containers(name, "engine", "attestation")
         pod["metadata"]["ownerReferences"] = [sts_ref]
         api.put(POD, pod)
+    router_parent = api.put(
+        STATEFUL_SET, {"metadata": {"name": "routers", "ownerReferences": [OWNER]}}
+    )
+    router_sts_ref = {
+        "kind": "StatefulSet",
+        "name": "routers",
+        "uid": router_parent["metadata"]["uid"],
+        "controller": True,
+    }
     for name in ("router-0", "router-1"):
-        api.put(POD, _pod_with_containers(name, "router"))
+        rpod = _pod_with_containers(name, "router")
+        rpod["metadata"]["ownerReferences"] = [router_sts_ref]
+        api.put(POD, rpod)
 
     monkeypatch.setattr(
         Topology,
@@ -831,3 +853,218 @@ def test_a_restart_request_waits_for_terminating_pod_and_concurrent_worker(
     assert get_after_delete >= 2
     assert ("engine-start", "engine-2") in ran_stages
     assert '"timeout_s": 660' in captured_scripts[0]
+
+
+@pytest.mark.parametrize(
+    ("role", "pod_name"), [("router", "router-0"), ("standby-router", "router-1")]
+)
+def test_a_router_restart_request_deletes_router_pod_reconciles_and_reports_lease_and_shadowing(
+    controller, api, fleet, run_directory, monkeypatch, role, pod_name
+):
+    del fleet["spec"]["until"]
+    api.put(FLEET, fleet, event="ADDED")
+    parent = api.put(STATEFUL_SET, {"metadata": {"name": "engines", "ownerReferences": [OWNER]}})
+    sts_ref = {
+        "kind": "StatefulSet",
+        "name": "engines",
+        "uid": parent["metadata"]["uid"],
+        "controller": True,
+    }
+    for name in ("engine-1", "engine-2"):
+        pod = _pod_with_containers(name, "engine", "attestation")
+        pod["metadata"]["ownerReferences"] = [sts_ref]
+        api.put(POD, pod)
+    router_parent = api.put(
+        STATEFUL_SET, {"metadata": {"name": "routers", "ownerReferences": [OWNER]}}
+    )
+    router_sts_ref = {
+        "kind": "StatefulSet",
+        "name": "routers",
+        "uid": router_parent["metadata"]["uid"],
+        "controller": True,
+    }
+    for name in ("router-0", "router-1"):
+        rpod = _pod_with_containers(name, "router")
+        rpod["metadata"]["ownerReferences"] = [router_sts_ref]
+        api.put(POD, rpod)
+
+    monkeypatch.setattr(
+        Topology,
+        "instances",
+        lambda self, scope: (
+            ["engine-1", "engine-2"]
+            if scope == ENGINE
+            else ["group-1"]
+            if scope == GROUP
+            else ["gpu-a--gpu-b", "gpu-b--gpu-a"]
+            if scope == EDGE
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        Topology,
+        "related",
+        lambda self, relation, instance: (
+            ["group-1"]
+            if relation == "group"
+            else ["gpu-a--gpu-b" if instance == "engine-1" else "gpu-b--gpu-a"]
+        ),
+    )
+    ran_stages: list[tuple[str, str]] = []
+    build_runner = KubernetesDeployment.runner
+
+    def stubbed_runner(self):
+        runner = build_runner(self)
+
+        def make_action(stage_name):
+            def run_stage(context):
+                ran_stages.append((stage_name, context.instance))
+                if stage_name == "fleet-limits":
+                    (context.directory / "fleet.json").write_text(
+                        json.dumps(
+                            {
+                                "engines": [
+                                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                                ],
+                                "recovery": {"engine_restart_policy": "individual"},
+                            }
+                        )
+                    )
+                products = {}
+                for fact in KUBERNETES_GRAPH.stages[stage_name].produces:
+                    if fact in ("engine_identity", "sidecar_identity"):
+                        products[fact] = {
+                            "pod": context.instance,
+                            **_container_identity(api, context.instance),
+                        }
+                    elif fact == "router_identity":
+                        products[fact] = {
+                            name: _container_identity(api, name)
+                            for name in ("router-0", "router-1")
+                        }
+                    elif fact == "link":
+                        products[fact] = {"bandwidth": "fp-" + context.instance}
+                    else:
+                        products[fact] = {"stage": stage_name, "instance": context.instance}
+                return Outcome(products)
+
+            return run_stage
+
+        for name, wrapped in runner.actions.items():
+            wrapped.action = make_action(name)  # type: ignore[attr-defined]
+        return runner
+
+    monkeypatch.setattr(KubernetesDeployment, "runner", stubbed_runner)
+    controller.pump()
+    controller.work_once()
+    assert status(api)["stage"] == "router-start"
+
+    deleted_pods: list[str] = []
+    delete_pod = api.delete
+    restarted = False
+
+    def delete_and_recreate(kind, name, **kwargs):
+        nonlocal restarted
+        existed = delete_pod(kind, name, **kwargs)
+        if kind == POD and name == pod_name:
+            deleted_pods.append(name)
+            restarted = True
+            replacement = _pod_with_containers(name, "router", container_id="containerd://r-new")
+            replacement["metadata"]["ownerReferences"] = [router_sts_ref]
+            api.put(POD, replacement)
+        return existed
+
+    monkeypatch.setattr(api, "delete", delete_and_recreate)
+    ran_stages.clear()
+
+    url0 = f"http://router-0.routers.{controller.namespace}.svc.cluster.local:8000"
+    url1 = f"http://router-1.routers.{controller.namespace}.svc.cluster.local:8000"
+
+    def run_router_job(job):
+        holder = url1 if (role == "router" and restarted) else url0
+        standby = url0 if holder == url1 else url1
+        epoch = 4 if holder == url1 else 3
+        payload = {
+            "action": "status",
+            "router": holder,
+            "outcome": "ok",
+            "lease": {
+                "router": holder,
+                "epoch": epoch,
+                "holder": "router-1" if holder == url1 else "router-0",
+            },
+            "routers": [
+                {"url": holder, "answered": True, "ready": True, "reason": None},
+                {"url": standby, "answered": True, "ready": False, "reason": "shadowing"},
+            ],
+            "membership": {
+                "generation": 1,
+                "engines": [
+                    {"engine": "n1", "state": "active", "accepts_new": True},
+                    {"engine": "n2", "state": "active", "accepts_new": True},
+                ],
+            },
+        }
+        return "Complete", gate_log({"result.json": json.dumps(payload).encode()})
+
+    api.run_job = run_router_job
+    request(api, controller, kubernetes_fleet.Request(NONCE, "restart", role=role).value())
+
+    assert controller.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "ok")
+    doc = json.loads(found["result"])
+    assert deleted_pods == [pod_name]
+    assert ("router-start", "") in ran_stages
+    assert doc["role"] == role
+    assert [step["step"] for step in doc["steps"]] == ["stop", "start", "verify"]
+    expected_holder = url1 if role == "router" else url0
+    expected_shadow = url0 if role == "router" else url1
+    assert (doc["router"], doc["shadowing"]) == (expected_holder, expected_shadow)
+
+
+def test_a_router_restart_request_refuses_when_other_router_is_not_ready(ran, api, run_directory):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(json.dumps({"engines": [{"iid": "n1"}]}))
+    router_parent = api.put(
+        STATEFUL_SET, {"metadata": {"name": "routers", "ownerReferences": [OWNER]}}
+    )
+    router_sts_ref = {
+        "kind": "StatefulSet",
+        "name": "routers",
+        "uid": router_parent["metadata"]["uid"],
+        "controller": True,
+    }
+    for name in ("router-0", "router-1"):
+        rpod = _pod_with_containers(name, "router")
+        rpod["metadata"]["ownerReferences"] = [router_sts_ref]
+        api.put(POD, rpod)
+    url0 = f"http://router-0.routers.{ran.namespace}.svc.cluster.local:8000"
+    url1 = f"http://router-1.routers.{ran.namespace}.svc.cluster.local:8000"
+
+    def run_router_job(_job):
+        payload = {
+            "action": "status",
+            "router": url0,
+            "outcome": "degraded",
+            "lease": {"router": url0, "epoch": 3, "holder": "router-0"},
+            "routers": [
+                {"url": url0, "answered": True, "ready": True, "reason": None},
+                {"url": url1, "answered": False, "ready": False, "reason": "no answer"},
+            ],
+            "membership": {"generation": 1, "engines": []},
+        }
+        return "Complete", gate_log({"result.json": json.dumps(payload).encode()})
+
+    api.run_job = run_router_job
+    request(api, ran, kubernetes_fleet.Request(NONCE, "restart", role="router").value())
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "refused")
+    assert api.get(POD, "router-0") is not None
+    assert api.get(POD, "router-1") is not None
