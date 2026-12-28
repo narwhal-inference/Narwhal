@@ -31,7 +31,7 @@ def reset_color_mode(token: Token[ColorMode]) -> None:
 
 
 def no_color_active(mode: ColorMode | None = None) -> bool:
-    """Whether color output is disabled by the active mode or NO_COLOR."""
+    """Whether the active color mode or `NO_COLOR` disables ANSI color output."""
     effective = _color_mode.get() if mode is None else mode
     if effective == "never":
         return True
@@ -69,7 +69,7 @@ def interactive_console(*, json: bool = False, file: TextIO | None = None) -> Co
 
 
 def render_console(*, file: TextIO | None = None, width: int | None = None) -> Console:
-    """Rich console for text output honoring --color and NO_COLOR."""
+    """Rich console for text output that respects `--color` and `NO_COLOR`."""
     stream = sys.stdout if file is None else file
     mode = _color_mode.get()
     if no_color_active(mode):

@@ -1,4 +1,4 @@
-"""Headless Console tests for Kubernetes `progress.View` stage synchronization."""
+"""Tests for stage synchronization of Kubernetes `progress.View` in a headless console."""
 
 from __future__ import annotations
 

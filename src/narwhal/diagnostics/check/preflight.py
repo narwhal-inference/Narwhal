@@ -1,4 +1,4 @@
-"""Preflight run of every gate against a fleet."""
+"""Preflight gate runner for a live fleet and its profiles."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from .transfer import gate_consume, gate_hca, gate_produce
 async def _live_roles(
     cfg: FleetConfig, live: set[str], switcher: RoleSwitcher, key: EngineKey
 ) -> dict[str, tuple[Role, Mapping[str, Any] | None]]:
-    """Current role and attested launch of each live engine."""
+    """Current role and attested startup metadata for each live engine."""
     specs = [spec for spec in cfg.engines if spec.iid in live]
     launches = await attested_launches(specs, timeout_s=cfg.health_timeout_s)
     async with key.client(timeout=cfg.health_timeout_s) as control:
@@ -56,7 +56,7 @@ async def run(
     fleet_path: Path | None = None,
     activity: ToolActivity | None = None,
 ) -> int:
-    """Run the preflight gates on a fleet, restore the engine roles and return the exit status."""
+    """Run all preflight gates on a fleet, restore engine roles, and return the exit code."""
     activity = activity or ToolActivity("preflight")
     if evidence_out is not None:
         if not mesh or skip_kv or cfg.engine_contract is None or fleet_path is None:

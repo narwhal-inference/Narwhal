@@ -1,4 +1,4 @@
-"""Command line of narwhal-check for preflight, calibration, KV evidence and output checks."""
+"""CLI entry point of `narwhal-check` for preflight, calibration, KV evidence, and output checks."""
 
 from __future__ import annotations
 
@@ -26,63 +26,60 @@ from .preflight import run
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run narwhal-check and return its exit status."""
+    """Run `narwhal-check` and return its exit status."""
     return results.invoke("narwhal-check", argv, _main, operation="check")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Parser of narwhal-check."""
+    """Argument parser for `narwhal-check`."""
     ap = argparse.ArgumentParser(
         description="Run the preflight gates on the running engines of a fleet and on their "
-        "measured profiles. The consume gate probes a KV handoff across every directed engine "
-        "pair. With --evidence-out, write those pair results as directed KV evidence. With "
-        "--verify-evidence, check saved evidence against the current fleet, profiles and engine "
-        "processes. With --calibrate-first-token, measure the first-token time of every "
-        "directed pair. With --check-output, check responses from requests split between two "
-        "engines.",
+        "measured profiles. By default, the consume gate probes KV handoffs across every "
+        "directed engine pair. Optional flags write or check saved KV evidence, measure "
+        "first-token latency per pair, or check routed responses across two engines.",
     )
     add_version_argument(ap)
     results.add_format(ap)
     ap.add_argument(
         "--fleet",
-        help="fleet config JSON file. Required unless --print-example-config or "
-        "--print-contract-versions is set",
+        help="JSON file for the fleet config, required unless you pass --print-example-config or "
+        "--print-contract-versions",
     )
     ap.add_argument(
         "--ring",
         action="store_true",
-        help="probe a ring of directed pairs that covers every engine as producer and as consumer. "
-        "Without it, the check probes every directed pair",
+        help="probe a ring of directed pairs covering each engine as producer and consumer "
+        "instead of the full mesh",
     )
     ap.add_argument(
         "--calibrate-first-token",
         action="store_true",
-        help="measure the first-token time of every directed engine pair and write it to "
+        help="measure first-token latency across every directed engine pair and write results to "
         "--calibration-out",
     )
     ap.add_argument(
         "--input-tokens",
-        help="comma-separated input token counts of the calibration probes. Each count plus two "
-        "output tokens must fit within the live context limit of every measured engine",
+        help="comma-separated counts of input tokens for calibration probes. Each count plus 2 "
+        "output tokens must fit every engine's context limit",
     )
     ap.add_argument(
         "--samples",
         type=int,
         default=MIN_SAMPLES_PER_GROUP,
-        help="KV handoffs measured per pair and input token count. A complete calibration "
-        f"requires at least {MIN_SAMPLES_PER_GROUP} "
-        "(default: %(default)s)",
+        help="number of KV handoffs per pair and input length. A complete calibration "
+        f"requires at least {MIN_SAMPLES_PER_GROUP} (default: %(default)s)",
     )
     ap.add_argument(
         "--observation-timeout-s",
         type=float,
-        help="first-token time limit of a calibration probe in seconds, above "
+        help="first-token timeout in seconds for each calibration probe, above "
         "engine.first_token_timeout_s and at most serving.request_timeout_s",
     )
     ap.add_argument(
         "--calibration-out",
         type=Path,
-        help="JSON path of the first-token calibration file to write. The path must not exist",
+        help="output JSON path for the first-token calibration file. The target path must not "
+        "exist",
     )
     ap.add_argument(
         "--calibration-base",
@@ -94,71 +91,69 @@ def build_parser() -> argparse.ArgumentParser:
         "--calibration-builds-into",
         type=Path,
         metavar="FILE",
-        help="existing calibration file to update under builds, keyed by contract fingerprint",
+        help="existing calibration file to update under the builds key, indexed by contract "
+        "fingerprint",
     )
     ap.add_argument(
         "--pairs-with",
         metavar="IID",
-        help="engine ID. The calibration measures only the groups that include this engine and "
-        "lists the other groups as unmeasured. Pass the file to a later run as --calibration-base",
+        help="engine ID for partial calibration. Calibration measures only pairs with this "
+        "engine and marks other pairs unmeasured for a later --calibration-base run",
     )
     ap.add_argument(
         "--router-url",
-        help="router URL, authenticated with NARWHAL_ROUTER_TOKEN. Calibration checks that "
-        "measured engines are drained or outside the fleet, and --check-output sends test "
-        "prompts to this router",
+        help="router URL using NARWHAL_ROUTER_TOKEN. Calibration checks that target engines "
+        "sit drained or outside the fleet. --check-output sends prompts here",
     )
     ap.add_argument(
         "--check-output",
         action="store_true",
-        help=f"send {REQUESTS} prompts with random codes to one engine, then send {REQUESTS} "
-        "prompts through the router to pairs of engines. The check fails if a response does not "
-        "contain its code. Requires --router-url, --journal and a first-token calibration",
+        help=f"send {REQUESTS} coded prompts to one engine and {REQUESTS} through the router "
+        "across engine pairs, checking every reply for its code. This mode requires "
+        "--router-url, --journal, and first-token calibration",
     )
     ap.add_argument(
         "--journal",
         type=Path,
-        help="request journal of the router at --router-url. --check-output uses it to find "
-        "the engines that served each request",
+        help="JSONL request journal for the router at --router-url. --check-output reads it to "
+        "check which engines served each request",
     )
     ap.add_argument(
         "--repeats",
         type=int,
         default=1,
-        help="KV transfer probes per pair. A value below 1 counts as 1. With "
-        "--calibrate-first-token, any value other than 1 is an error (default: %(default)s)",
+        help="number of KV transfer probes per pair. Values below 1 count as 1. "
+        "--calibrate-first-token requires 1 (default: %(default)s)",
     )
     ap.add_argument(
         "--no-kv",
         action="store_true",
-        help="skip the hca, produce and consume gates",
+        help="skip the hca, produce, and consume gates",
     )
     ap.add_argument(
         "--evidence-out",
         type=Path,
-        help="JSON path of the directed KV evidence file to write from a full-mesh preflight. "
-        "The path must not exist. Requires engine_contract in the fleet config (default: no "
-        "evidence file)",
+        help="output JSON path for directed KV evidence from a full-mesh preflight. The path "
+        "must not exist, and the fleet config must define engine_contract (default: none)",
     )
     ap.add_argument(
         "--verify-evidence",
         type=Path,
-        help="directed KV evidence file to check against the current fleet, profiles and engine "
-        "processes. Requires engine_contract in the fleet config. --ring, --no-kv and --repeats "
-        "have no effect with it",
+        help="JSON file of directed KV evidence to check against the fleet, profiles, and "
+        "engine processes. The fleet config must define engine_contract. This mode ignores "
+        "--ring, --no-kv, and --repeats",
     )
     add_tool_metrics_argument(ap)
     ap.add_argument(
         "--print-example-config",
         action="store_true",
-        help="print the annotated example fleet config and exit. Takes precedence over "
+        help="print the example fleet config with comments and exit. This flag overrides "
         "--print-contract-versions",
     )
     ap.add_argument(
         "--print-contract-versions",
         action="store_true",
-        help="print the versions of every contract that this build writes and reads, as JSON, "
-        "and exit",
+        help="print JSON versions for every contract that this build reads and writes, and exit",
     )
     return ap
 

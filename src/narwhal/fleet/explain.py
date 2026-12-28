@@ -1,4 +1,4 @@
-"""Explain controller split scoring, demand evidence, and guards for a fleet."""
+"""Split scoring, demand evidence, guards, and role-flip rendering for `narwhal fleet explain`."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def read_k8s_router_token(
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     environ: Mapping[str, str] = os.environ,
 ) -> str:
-    """Read the router control token from a Kubernetes secret or environment fallback."""
+    """Router control token read from `environ` or a Kubernetes Secret in `namespace`."""
     env_token = environ.get(ROUTER_TOKEN_ENV, "").strip()
     if env_token:
         return env_token
@@ -151,7 +151,7 @@ async def fetch_state(
     sockets: Mapping[str, Path] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Fetch /narwhal/state from the lease-holding router among urls."""
+    """Read `/narwhal/state` from the primary router among `urls` and return its URL and payload."""
     async with RouterClient(
         urls,
         timeout_s=timeout_s,
@@ -177,7 +177,7 @@ def _exec_k8s_state(
     kubectl: str = "kubectl",
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, Any]:
-    """Fetch /narwhal/state from inside one Kubernetes router pod using its pod IP."""
+    """Read `/narwhal/state` inside one Kubernetes router pod over its pod IP."""
     token_path = f"{credential_files.MOUNT}/{ROUTER_TOKEN_ENV}"
     proc = run_cmd(
         [
@@ -226,7 +226,7 @@ def fetch_kubernetes_state(
     fetcher: Callable[[Sequence[str], str, float], tuple[str, dict[str, Any]]] | None = None,
     exec_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Fetch /narwhal/state from the active Kubernetes router pod via exec or port-forward."""
+    """Read `/narwhal/state` from the primary router pod in `namespace` via exec or port-forward."""
     from ..deployment.kubernetes.target import deployment as kubernetes_target
 
     binary = kubectl or environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl")
@@ -288,7 +288,7 @@ def build_explanation(
     target: str,
     run: str | None = None,
 ) -> dict[str, Any]:
-    """Extract controller split scoring, demand evidence, guards, and recent flips."""
+    """Explanation dictionary of split scoring, demand evidence, guards, and recent flips."""
     pools = _mapping(state.get("pools"))
     prefill = len(pools.get("prefill") or ())
     decode = len(pools.get("decode") or ())

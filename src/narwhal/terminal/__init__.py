@@ -1,4 +1,4 @@
-"""Shared Rich console, color, chip, key-reading, and Braille plotting helpers."""
+"""Shared Rich console, color-mode, status-badge, key-reader, and Braille plotting helpers."""
 
 from .braille import BraillePlot, BrailleSeries, ReferenceLine
 from .console import (

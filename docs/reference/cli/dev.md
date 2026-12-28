@@ -21,7 +21,7 @@ Every `narwhal dev` subcommand accepts these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--run` | path | `runs/dev` | Run directory of the fleet. |
 
 ## `narwhal dev ask`
@@ -35,10 +35,10 @@ narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--repeat REPEAT]
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `prompt` | string | | One prompt to send. |
-| `--repeat` | integer | | Number of requests to send. Uses the positional prompt when set, or built-in prompts otherwise. |
-| `--concurrency` | integer | `1` | Requests in flight at once with `--repeat`. |
-| `--max-tokens` | integer | `128` | Output token limit of each request. |
+| `prompt` | string | | Prompt text to send to the router. |
+| `--repeat` | integer | | Number of requests to send, repeating the prompt argument or cycling through built-in prompts. |
+| `--concurrency` | integer | `1` | Number of concurrent requests in flight with `--repeat`. |
+| `--max-tokens` | integer | `128` | Maximum output tokens per request. |
 
 `ask` needs a prompt or `--repeat`. `--repeat`, `--concurrency` and `--max-tokens` are positive.
 
@@ -53,7 +53,7 @@ narwhal dev watch [-h] [--format {text,json}] [--run RUN] [--interval INTERVAL] 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--interval` | float | `1.0` | Seconds between redraws. |
-| `--once` | flag | | Print one frame from two readings one interval apart and exit. |
+| `--once` | flag | | Print one frame from two samples one interval apart and exit. |
 
 `--interval` is positive.
 
@@ -70,12 +70,12 @@ narwhal dev demo [-h] [--format {text,json}] [--run RUN] [--concurrency CONCURRE
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--concurrency` | integer | `8` | Requests in flight at once. |
-| `--phase-seconds` | float | `30.0` | Seconds of the long-reply phase and of the long-prompt phase. |
-| `--model-name` | string | the model of the default template | Served name of the model, from an installed template whose engines start directly. Applies when demo writes the fleet file. |
-| `--accelerator` | string | auto | Engine build: auto, none (CPU only), or a pinned build name from the template. Used when demo writes the fleet file. |
-| `--engine-count` | integer | the template's count, 4 | Number of engines, from 2 to 8. Applies when demo writes the fleet file. |
-| `--port-base` | integer | the template's ports, router 18000 and engines from 18101 | TCP port of the router. Engine ports start one above it. Applies when demo writes the fleet file. |
+| `--concurrency` | integer | `8` | Number of concurrent requests in flight. |
+| `--phase-seconds` | float | `30.0` | Duration in seconds for each demo phase. |
+| `--model-name` | string | model from the default template | Served model name from an installed direct-start template when demo writes fleet.yaml. |
+| `--accelerator` | string | auto | Engine build name (auto, none for CPU only, or a template build) when demo writes fleet.yaml. |
+| `--engine-count` | integer | template count, 4 | Number of engines, from 2 to 8, when demo writes fleet.yaml. |
+| `--port-base` | integer | router 18000, engines from 18101 | TCP port for the router when demo writes fleet.yaml. Engine ports start at port-base + 1. |
 | `--interval` | float | `1.0` | Seconds between redraws. |
 
 `--concurrency`, `--phase-seconds` and `--interval` are positive. `demo` rejects `--model-name`, `--accelerator`, `--engine-count` and `--port-base` when the run directory already has a fleet file.

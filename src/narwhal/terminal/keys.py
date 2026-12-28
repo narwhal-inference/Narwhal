@@ -1,4 +1,4 @@
-"""Non-blocking terminal raw mode and normalized key readers."""
+"""Cbreak terminal context manager and non-blocking keystroke readers."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class KeyReader(Protocol):
     """Source of normalized single-keystroke events."""
 
     def read_key(self, timeout_s: float = 0.25) -> str | None:
-        """Return the next normalized key token, or None on timeout."""
+        """Read one keystroke and return its normalized token, or None on timeout."""
 
 
 class KeyStream:
@@ -27,7 +27,7 @@ class KeyStream:
         self._index = 0
 
     def read_key(self, timeout_s: float = 0.25) -> str | None:
-        """Return the next scripted key token, or 'q' once exhausted."""
+        """Read the next scripted key token, or return `'q'` when no tokens remain."""
         _ = timeout_s
         if self._index >= len(self._keys):
             return "q"
@@ -37,7 +37,7 @@ class KeyStream:
 
 
 class RawTerminal(contextlib.AbstractContextManager["RawTerminal"]):
-    """Context manager placing a TTY descriptor in cbreak mode with restore."""
+    """Context manager that puts a TTY stream into cbreak mode and restores it on exit."""
 
     def __init__(self, stream: TextIO | None = None) -> None:
         self._stream = sys.stdin if stream is None else stream
@@ -69,13 +69,13 @@ class RawTerminal(contextlib.AbstractContextManager["RawTerminal"]):
 
 
 class PosixKeyReader:
-    """Non-blocking POSIX key reader decoding arrow and editing escapes."""
+    """Non-blocking POSIX key reader that decodes arrow and editing escape sequences."""
 
     def __init__(self, stream: TextIO | None = None) -> None:
         self._stream = sys.stdin if stream is None else stream
 
     def read_key(self, timeout_s: float = 0.25) -> str | None:
-        """Read and normalize one keystroke from the cbreak terminal descriptor."""
+        """Read one cbreak keystroke and return its normalized token, or None on timeout."""
         fd = self._stream.fileno()
         ready, _, _ = select.select([fd], [], [], max(0.0, timeout_s))
         if not ready:

@@ -1,4 +1,4 @@
-"""Entry point and parser of the `narwhal` command."""
+"""CLI entry point and top-level parser for `narwhal`."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _raw_arguments: ContextVar[tuple[str, ...] | None] = ContextVar(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the `narwhal` command and return its exit status."""
+    """Run the `narwhal` CLI and return its exit code."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     token = _raw_arguments.set(tuple(arguments))
     try:
@@ -41,12 +41,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Parser of the `narwhal` command with every subcommand."""
+    """Top-level argument parser for `narwhal` with all subcommands registered."""
     parser = argparse.ArgumentParser(
         prog="narwhal",
-        description="Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. Act on "
-        "a deployed fleet, exercise a workstation's fleet, validate router fleet files and "
-        "collect diagnostics.",
+        description="Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. "
+        "Manage a running fleet, validate fleet configs, and collect diagnostics.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             documentation("reference/cli/narwhal.md") + "\n\n"
@@ -103,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _main(argv: list[str]) -> int:
-    """Parse the arguments and run the selected subcommand."""
+    """Parse CLI arguments and dispatch the selected subcommand."""
     from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli

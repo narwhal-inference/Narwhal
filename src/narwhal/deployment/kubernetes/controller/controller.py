@@ -1,4 +1,4 @@
-"""Fleet controller: leader election, the fleet informer and the worker loops."""
+"""Kubernetes fleet controller with leader election, fleet informer, and worker loops."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ ENGINES_STOPPED = "EnginesStopped"
 
 
 class Controller:
-    """Controller that reconciles the fleet of its namespace while it holds the Lease."""
+    """Namespace fleet controller that reconciles `NarwhalFleet` while holding the Lease."""
 
     def __init__(
         self,
@@ -113,7 +113,7 @@ class Controller:
         self.grafana = grafana.GrafanaAdmin(self)
 
     def elect(self) -> bool:
-        """Claim or renew the controller Lease and return whether it is valid."""
+        """Acquire or renew the controller Lease and return whether leadership remains valid."""
         try:
             if self.lease.owned and self.stuck():
                 return self.lease.valid()
@@ -124,7 +124,7 @@ class Controller:
         return self.lease.valid()
 
     def renew(self) -> None:
-        """Renew the controller Lease unless the pass is stuck."""
+        """Renew the controller Lease unless the active pass exceeds the progress timeout."""
         if self.stuck():
             return
         try:
@@ -133,12 +133,12 @@ class Controller:
             log.warning("controller Lease renewal: %s", exc)
 
     def progress(self) -> None:
-        """Record that the pass in progress made progress."""
+        """Update the progress timestamp for the active reconciliation pass."""
         if self.progress_at is not None:
             self.progress_at = self.monotonic()
 
     def stuck(self) -> bool:
-        """Whether the pass has shown no progress for longer than the limit."""
+        """Whether the active pass exceeds the progress timeout without advancing."""
         since = self.progress_at
         if since is None or self.monotonic() - since <= PROGRESS_SECONDS:
             return False
@@ -152,17 +152,17 @@ class Controller:
         return True
 
     def fence(self) -> None:
-        """Exit the process when the controller Lease is lost."""
+        """Exit the process immediately if the controller loses its Lease."""
         if not self.lease.valid():
             log.error("the controller Lease is lost; stopping without touching any Job")
             self._exit(1)
 
     def pump(self) -> None:
-        """Deliver the pending fleet events of the informer."""
+        """Dispatch pending watch events from the fleet informer."""
         self.informer.pump()
 
     def _handle(self, event: WatchEvent) -> None:
-        """Queue the fleet of an event and drop the state of a deleted or replaced fleet."""
+        """Enqueue changed fleets from watch events and purge state for deleted or replaced UIDs."""
         fleet = event.object
         object_key = kubernetes_api.key(fleet)
         uid, generation, requested = (
@@ -207,7 +207,7 @@ class Controller:
         self.queue.add(object_key)
 
     def interrupt(self, running: passes.Pass, fleet: Mapping[str, Any]) -> None:
-        """Cancel the stages of a running pass that an edit of the fleet reruns."""
+        """Cancel running stages invalidated by a newer fleet generation."""
         if fleets.spec(fleet).get("stopped"):
             running.stop.cancel(*STAGES)
             return
@@ -234,7 +234,7 @@ class Controller:
             running.stop.request()
 
     def env(self, fleet: Mapping[str, Any]) -> dict[str, str]:
-        """Run environment of a fleet under the controller settings."""
+        """Deployment environment derived from a fleet manifest and controller settings."""
         return kubernetes_rollout.settings_env(fleet, self.settings.values)
 
     def _digests(self, fleet: Mapping[str, Any]) -> dict[str, str]:
@@ -242,7 +242,7 @@ class Controller:
         return {name: value.digest for name, value in found.items()}
 
     def work_once(self, timeout_s: float = 0.0) -> bool:
-        """Reconcile the next queued fleet and return whether one was taken."""
+        """Reconcile the next queued fleet and return whether the worker processed one."""
         if not self.lease.valid():
             return False
         object_key = self.queue.get(timeout_s)
@@ -258,7 +258,7 @@ class Controller:
         return True
 
     def answer(self, fleet: Mapping[str, Any], answer: dict[str, Any]) -> None:
-        """Write an export answer to the fleet status."""
+        """Patch an evidence export answer into `status.exports` on the fleet."""
         uid = fleets.uid(fleet)
         with self.status_lock:
             status = fleet.get("status") if isinstance(fleet.get("status"), dict) else {}
@@ -298,12 +298,12 @@ class Controller:
         return (passes.outcome_line(outcome)[1], *self.notes.notes)
 
     def changed(self, uid: str, outcome: passes.Outcome) -> bool:
-        """Whether the outcome of a pass differs from the last one logged for the fleet."""
+        """Whether the pass outcome differs from the previous log entry for this fleet."""
         said = self._said.get(uid)
         return said is None or said.lines != self._lines(outcome)
 
     def log_pass(self, fleet: Mapping[str, Any], outcome: passes.Outcome) -> None:
-        """Log the outcome of a pass, or a count of passes while the outcome repeats."""
+        """Log a changed pass outcome immediately, or emit periodic heartbeat counts for repeats."""
         uid, now = fleets.uid(fleet), self.monotonic()
         lines = self._lines(outcome)
         said = self._said.get(uid)
@@ -328,7 +328,7 @@ class Controller:
             said.at, said.quiet = now, 0
 
     def serve(self) -> None:
-        """Wait for the Lease, start the worker threads and exit when the Lease is lost."""
+        """Acquire the Lease, start worker threads, and exit if leadership expires."""
         while not self.elect():
             time.sleep(RETRY_SECONDS)
         log.info("holding the controller Lease")
@@ -339,7 +339,7 @@ class Controller:
             self.fence()
 
     def threads(self, stop: threading.Event) -> list[threading.Thread]:
-        """Worker threads of the controller, not yet started."""
+        """Unstarted daemon threads for informer, Lease, reconciliation, exports, and requests."""
         return [
             threading.Thread(target=target, args=(stop,), name=name, daemon=True)
             for name, target in (

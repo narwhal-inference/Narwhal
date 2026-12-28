@@ -13,8 +13,8 @@ Every `narwhal check` subcommand accepts these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Path of the router fleet JSON file. Required. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
+| `--fleet` | string | | JSON file path for the router fleet. Required. |
 
 ## `narwhal check preflight`
 
@@ -28,14 +28,14 @@ narwhal check preflight [-h] [--format {text,json}] [--metrics-url METRICS_URL] 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
-| `--ring` | flag | | Probe a ring instead of full mesh. |
-| `--no-kv` | flag | | Skip hca, produce, consume gates. |
-| `--repeats` | integer | `1` | KV probes per directed pair. |
-| `--evidence-out` | string | | Destination directed KV evidence JSON path. |
+| `--ring` | flag | | Probe a ring of engine pairs instead of the full mesh. |
+| `--no-kv` | flag | | Skip the hca, produce, and consume gates. |
+| `--repeats` | integer | `1` | Number of KV probes per directed pair. |
+| `--evidence-out` | string | | Output JSON path for directed KV evidence. |
 
 ## `narwhal check calibrate`
 
-Measure KV handoff first-token latency and write a calibration file.
+Measure first-token latency for KV handoffs and write a calibration file.
 
 ```text
 narwhal check calibrate [-h] [--format {text,json}] [--metrics-url METRICS_URL] --fleet FLEET
@@ -47,18 +47,18 @@ narwhal check calibrate [-h] [--format {text,json}] [--metrics-url METRICS_URL] 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
-| `--input-tokens` | string | | Comma-separated calibration input token counts. Required. |
-| `--observation-timeout-s` | float | | First-token probe timeout in seconds. Required. |
-| `--out`, `--calibration-out` | string | | Output JSON path. Required. |
-| `--base`, `--calibration-base` | string | | Earlier calibration. |
-| `--builds-into`, `--calibration-builds-into` | string | | Calibration file updated under builds. |
-| `--pairs-with` | string | | Engine ID for partial calibration pairs. |
-| `--samples` | integer | `10` | KV handoffs per pair and input length. |
-| `--router-url` | string | | Router URL for checking drained state. |
+| `--input-tokens` | string | | Comma-separated counts of input tokens for calibration. Required. |
+| `--observation-timeout-s` | float | | Timeout in seconds for each first-token probe. Required. |
+| `--out`, `--calibration-out` | string | | Output JSON path for the calibration file. Required. |
+| `--base`, `--calibration-base` | string | | JSON file from an earlier calibration run. |
+| `--builds-into`, `--calibration-builds-into` | string | | Existing calibration file to update under the builds key. |
+| `--pairs-with` | string | | Engine ID to measure in partial calibration. |
+| `--samples` | integer | `10` | Number of KV handoffs per pair and input length. |
+| `--router-url` | string | | Router URL to check engine drain state. |
 
 ## `narwhal check output`
 
-Send prompts with random codes through the router and verify responses.
+Send coded prompts through the router and check each response.
 
 ```text
 narwhal check output [-h] [--format {text,json}] --fleet FLEET --router-url ROUTER_URL --journal
@@ -67,12 +67,12 @@ narwhal check output [-h] [--format {text,json}] --fleet FLEET --router-url ROUT
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--router-url` | string | | Router URL to send test prompts to. Required. |
-| `--journal` | string | | Request journal JSONL path. Required. |
+| `--router-url` | string | | Router URL that receives test prompts. Required. |
+| `--journal` | string | | JSONL file path of the request journal. Required. |
 
 ## `narwhal check verify-evidence`
 
-Check directed KV evidence against the fleet, profiles, and running processes.
+Check directed KV evidence against the fleet, profiles, and live processes.
 
 ```text
 narwhal check verify-evidence [-h] [--format {text,json}] --fleet FLEET --evidence EVIDENCE
@@ -80,4 +80,4 @@ narwhal check verify-evidence [-h] [--format {text,json}] --fleet FLEET --eviden
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--evidence` | string | | Directed KV evidence JSON path. Required. |
+| `--evidence` | string | | JSON file path of the directed KV evidence. Required. |

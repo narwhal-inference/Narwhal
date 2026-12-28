@@ -1,4 +1,4 @@
-"""Unicode 2x4 subpixel Braille multi-series line charts for Rich views."""
+"""Multi-series line charts rendered with 2x4 Unicode Braille cells for Rich."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ _NO_COLOR_GLYPHS = ("*", "+", "~", "#")
 
 @dataclass(frozen=True)
 class BrailleSeries:
-    """One `(x, y)` data series rendered onto a `BraillePlot`."""
+    """Labeled `(x, y)` point series for a `BraillePlot`."""
 
     label: str
     points: Sequence[tuple[float, float]]
@@ -31,7 +31,7 @@ class BrailleSeries:
 
 @dataclass(frozen=True)
 class ReferenceLine:
-    """Horizontal threshold or SLO reference line rendered across a `BraillePlot`."""
+    """Horizontal reference line drawn across a `BraillePlot`."""
 
     value: float
     label: str = ""
@@ -89,7 +89,7 @@ def _draw_line(
 
 
 class BraillePlot:
-    """Multi-series 2x4 subpixel Unicode Braille line plot adaptable to console width."""
+    """Multi-series line plot in 2x4 Unicode Braille that scales to the console width."""
 
     def __init__(
         self,
@@ -163,7 +163,7 @@ class BraillePlot:
             sy_i = (sub_h - 1) - round(ny * (sub_h - 1))
             return sx_i, sy_i
 
-        # Draw horizontal SLO/threshold reference lines first so data curves sit on top.
+        # Draw reference lines first so data series override the style of shared cells.
         for ref in self.references:
             if not (y_lo <= ref.value <= y_hi):
                 continue

@@ -1,4 +1,4 @@
-"""Re-exports of shared Braille plotting helpers from `narwhal.terminal.braille`."""
+"""Shared Braille plotting classes re-exported from `narwhal.terminal.braille`."""
 
 from ..terminal.braille import BraillePlot, BrailleSeries, ReferenceLine
 

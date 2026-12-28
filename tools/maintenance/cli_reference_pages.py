@@ -70,8 +70,9 @@ FLEET_TARGETS = (
     "With `--target ssh`, `{name}` requires `--fleet` or `--router`, `--run` requires `--fleet`, "
     "and `{name}` rejects `--namespace`. With `--target kubernetes`, `{name}` requires `--fleet`, "
     "`--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and "
-    "`--namespace`, they must match `metadata.namespace`. With `--target local`, `{name}` "
-    "reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`."
+    "`--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With "
+    "`--target local`, `{name}` reads `--run` (default `runs/dev`) and rejects `--namespace` and "
+    "`--router`."
 )
 ENGINE_CHECK = (
     "`narwhal-engine check` invokes `_check` inside the engine image. Both positional arguments "
@@ -137,8 +138,8 @@ RESTART_OUTCOMES = _table(
     (
         "`refused`",
         "1",
-        "`restart` or the router refused the request before draining, naming `narwhal fleet "
-        "drain --wave` when a wave is required.",
+        "`restart` or the primary router refused the request before draining, and prints "
+        "`narwhal fleet drain --wave` when the fleet requires a wave.",
     ),
     (
         "`failed`",
@@ -228,7 +229,7 @@ PAGES: tuple[Page, ...] = (
             ROOT_PARSER,
             only=("config", "completion", "card", "observe", "doctor", "diagnostics"),
             rules=(
-                ("", "`--format` and `--color` are accepted before or after the subcommand."),
+                ("", "`narwhal` accepts `--format` and `--color` before or after the subcommand."),
                 (
                     "config inspect",
                     "`--model` applies to SSH and Kubernetes `NarwhalFleet` YAML manifests only.",
@@ -273,7 +274,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal card`",
-                        "Export, verify, and list portable profile cards.",
+                        "Export, check, and list portable profile cards.",
                         _links("narwhal card", "export", "verify", "list"),
                     ),
                     (
@@ -303,7 +304,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal doctor`",
-                        "Check workstation prerequisites, manifests, permissions, and cluster "
+                        "Inspect workstation prerequisites, manifests, permissions, and cluster "
                         "readiness.",
                         "[`narwhal doctor`](#narwhal-doctor)",
                     ),
@@ -409,19 +410,20 @@ PAGES: tuple[Page, ...] = (
                         "`--transport`, `--name`, `--router-pair`, `--model-token-env`, "
                         "`--gpus-per-engine` and `--interface`.",
                         "`run` rejects the options of a first run when the fleet file exists. "
-                        "When any of them is given, `run` needs `--hosts`, `--known-hosts` and "
-                        "`--model`, and the `init` rules for `--target ssh` apply to them.",
+                        "When you pass any first-run option, `run` requires `--hosts`, "
+                        "`--known-hosts`, and `--model`, and applies the `init` rules for "
+                        "`--target ssh`.",
                     ),
                 ),
                 (
                     "status",
                     _list(
-                        "With `--target ssh`, the fleet file must exist, and `--namespace` is "
-                        "rejected.",
-                        "With `--target kubernetes` and no `--fleet`, `status` needs `--run`, and "
-                        "it needs `--namespace` when the run directory follows no fleet.",
-                        "`--namespace` must equal the `metadata.namespace` of `--fleet` when both "
-                        "are given.",
+                        "With `--target ssh`, the fleet file must exist, and `status` rejects "
+                        "`--namespace`.",
+                        "With `--target kubernetes` and no `--fleet`, `status` requires `--run`, "
+                        "and requires `--namespace` when the run directory binds no fleet.",
+                        "When you pass both `--fleet` and `--namespace`, `--namespace` must match "
+                        "`metadata.namespace` in `--fleet`.",
                         "With `--target local`, `status` reads only `--run` and rejects "
                         "`--namespace`.",
                     ),
@@ -579,7 +581,7 @@ PAGES: tuple[Page, ...] = (
                     FLEET_TARGETS.format(name="status")
                     + " `status` also reports any active whole-wave restart, its members, and "
                     "whether it is ready to stop. On SSH hosts, `status` compares the fleet with "
-                    "the fleet file only when a run directory is set. `--timeout` is positive.",
+                    "the fleet file only with a run directory. `--timeout` is positive.",
                 ),
                 (
                     "drain",
@@ -600,9 +602,9 @@ PAGES: tuple[Page, ...] = (
                     "<outcome>`. When a readmission check fails, the outcome is `refused` and "
                     "the line lists the failed checks. After a request that the router does not "
                     "accept, `readmit` sends no more and prints `not_sent` for each engine that "
-                    "remains. During a whole-wave restart, `readmit` sends the members of the "
-                    "wave in one request, and refuses without a request when the command does "
-                    "not list every member.\n\n" + READMIT_OUTCOMES,
+                    "remains. During a whole-wave restart, `readmit` sends all wave members in "
+                    "one request. It refuses before sending when the command omits any "
+                    "member.\n\n" + READMIT_OUTCOMES,
                 ),
                 (
                     "join",
@@ -650,10 +652,10 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "watch",
-                    "`watch` rejects `--target kubernetes`. With `--target ssh`, it needs "
-                    "`--fleet` or `--router`, and `--run` needs `--fleet`. With `--target local`, "
-                    "it reads `--run` (default `runs/dev`) and rejects `--namespace` and "
-                    "`--router`. `--interval` is positive.",
+                    "`watch` rejects `--target kubernetes`. With `--target ssh`, it requires "
+                    "`--fleet` or `--router`, and `--run` requires `--fleet`. With `--target "
+                    "local`, it reads `--run` (default `runs/dev`) and rejects `--router`. "
+                    "`--interval` is positive.",
                 ),
                 (
                     "explain",
@@ -705,8 +707,8 @@ PAGES: tuple[Page, ...] = (
                 "Every command acts at the primary router. On SSH hosts, the command connects "
                 "through an SSH forward to each router in the fleet file, or calls each `--router` "
                 "URL directly. It requests `/narwhal/state` from each router in turn and uses the "
-                "first router that does not return HTTP 503. With two routers, it repeats that "
-                "check before each mutating request. When every router returns HTTP 503, the "
+                "first router that does not return HTTP 503. With more than one router, it repeats "
+                "that check before each mutating request. When every router returns HTTP 503, the "
                 "command retries and reports `no router controls the fleet`. On Kubernetes, the "
                 "fleet controller runs each request.",
             )
@@ -1322,7 +1324,7 @@ PAGES: tuple[Page, ...] = (
                             "`--attainment` is above 0 and at most 1. `--output-tokens` is at "
                             "least 1.",
                             "`--seed`, `--families` and `--run-seed` are zero or greater.",
-                            "`--prefix-tokens` and `--families` are given together. "
+                            "Pass `--prefix-tokens` and `--families` together. "
                             "`--prefix-tokens` is at least 1 and less than `--input-tokens`.",
                             "`--base` and `--state-base` are `http` or `https` URLs without "
                             "credentials, a query or a fragment.",

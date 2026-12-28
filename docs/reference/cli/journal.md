@@ -13,10 +13,10 @@ Every `narwhal journal` subcommand accepts these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--journal` | path | | Request journal JSON Lines file. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
+| `--journal` | path | | JSON Lines file for the request journal. |
 | `--run` | path | | Run directory containing journal.jsonl or lifecycle.json. |
-| `--strict` | flag | | Fail with exit status 1 when the journal holds malformed JSON lines. |
+| `--strict` | flag | | Fail with exit status 1 when the journal contains malformed JSON lines. |
 
 ## `narwhal journal summary`
 
@@ -36,7 +36,7 @@ narwhal journal summary [-h] [--format {text,json}] [--journal PATH | --run DIR]
 
 ## `narwhal journal tail`
 
-Show the newest matching request rows from a journal, optionally following appended and rotated rows.
+Print the newest matching request rows from a journal, or follow appended and rotated rows.
 
 ```text
 narwhal journal tail [-h] [--format {text,json}] [--journal PATH | --run DIR] [--tail N] [--follow]
@@ -48,8 +48,8 @@ narwhal journal tail [-h] [--format {text,json}] [--journal PATH | --run DIR] [-
 | `--tail` | integer | `20` | Number of matching rows to print. |
 | `--follow` | flag | | Stream appended and rotated request rows until interrupted. |
 | `--slow-ms` | float | | Minimum TTFT or total duration in milliseconds. |
-| `--failed` | flag | | Show only rows whose terminal outcome is not completed. |
-| `--retries` | flag | | Show only rows with multiple attempts or attempt failures. |
-| `--lending` | flag | | Show only rows where a decode engine ran prefill. |
+| `--failed` | flag | | Print only rows whose terminal outcome is not completed. |
+| `--retries` | flag | | Print only rows with multiple attempts or failed attempts. |
+| `--lending` | flag | | Print only rows where a decode engine ran prefill. |
 
 `--journal` and `--run` exclude each other. `--tail` is at least 1, `--slow-ms` is non-negative, and `--follow` rejects `--format json`.

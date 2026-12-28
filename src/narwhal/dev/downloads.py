@@ -1,4 +1,4 @@
-"""Downloads of the engine builds and model files pinned by a dev template."""
+"""Downloader for engine builds and model files that a dev template pins."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ _progress_sink: ContextVar[ProgressSink | None] = ContextVar("narwhal_download_s
 
 @contextmanager
 def watch_downloads(sink: ProgressSink | None) -> Iterator[None]:
-    """Route download byte progress into a live view callback while active."""
+    """Send byte counts from active downloads to a progress callback."""
     token = _progress_sink.set(sink)
     try:
         yield
@@ -41,7 +41,7 @@ def watch_downloads(sink: ProgressSink | None) -> Iterator[None]:
 
 
 def format_download_progress(name: str, done: int, total: int, rate_bps: float) -> str:
-    """Format one download progress line with MiB counts, throughput, and ETA."""
+    """Progress line with MiB counts, transfer rate, and estimated time remaining."""
     done_mib = done / (1024 * 1024)
     rate_mib = max(rate_bps, 0.0) / (1024 * 1024)
     if total > 0:
@@ -57,7 +57,7 @@ def format_download_progress(name: str, done: int, total: int, rate_bps: float) 
 
 
 def templates() -> dict[str, dict]:
-    """Installed direct-start templates by lower-case model name, with the default first."""
+    """Installed direct-start templates keyed by lowercase model name, default first."""
     found = {}
     for entry in resources.files("narwhal.dev").iterdir():
         if entry.name.endswith(".json"):
@@ -72,7 +72,7 @@ def templates() -> dict[str, dict]:
 
 
 def fetch(url: str, path: Path) -> None:
-    """Download an HTTPS URL to a file and print the progress to stderr."""
+    """Download a file over HTTPS and report progress to a callback or stderr."""
     if not url.startswith("https://"):
         raise ValueError(f"narwhal downloads pinned files over https only: {url}")
     request = urllib.request.Request(  # noqa: S310
@@ -111,7 +111,7 @@ def fetch(url: str, path: Path) -> None:
 
 
 def _asset(url: str, path: Path, sha256: str, get: Fetch) -> bool:
-    """Download a file unless its copy matches the pinned digest, and return whether it did."""
+    """Download a file if the local digest differs, and return True when downloaded."""
     if path.is_file() and digest(path) == sha256:
         return False
     if _progress_sink.get() is None:
@@ -128,7 +128,7 @@ def _asset(url: str, path: Path, sha256: str, get: Fetch) -> bool:
 
 
 def _build(engine: dict, accelerator: str) -> str:
-    """Name of the engine build for an accelerator, detected from the host for `auto`."""
+    """Engine build name for the accelerator, or the host match for `auto`."""
     known = engine["builds"]
     if accelerator == AUTO:
         detected = [
@@ -145,7 +145,7 @@ def _build(engine: dict, accelerator: str) -> str:
 
 
 def _engine(engine: dict, name: str, assets: Path, get: Fetch) -> tuple[Path, list[str]]:
-    """Download and unpack an engine build, and return its binary and the archives downloaded."""
+    """Download and unpack an engine build, and return its binary path and archive names."""
     machine = platform.machine()
     archives = engine["builds"][name].get(machine)
     if not archives:
@@ -201,7 +201,7 @@ def hub_snapshot(repository: str, revision: str) -> Path:
 def pinned_tree(
     repository: str, revision: str, files: dict[str, str], assets: Path, get: Fetch
 ) -> tuple[Path, list[str]]:
-    """Directory that holds the pinned files of a model revision, and the files downloaded."""
+    """Directory of pinned files for a model revision, and names of new downloads."""
     cached = hub_snapshot(repository, revision)
     if all(
         (cached / name).is_file() and digest(cached / name) == sha for name, sha in files.items()
@@ -220,7 +220,7 @@ def pinned_tree(
 def direct_engine(
     spec: dict, accelerator: str | None, assets: Path, get: Fetch = fetch
 ) -> tuple[str, Path, list[str]]:
-    """Engine build name, binary path and downloaded archives of a direct-start template."""
+    """Build name, binary path, and new archive downloads for a direct-start template."""
     if not sys.platform.startswith(("linux", "darwin")):
         raise ValueError("the local target runs on Linux, macOS, and Windows under WSL2")
     if not hasattr(tarfile, "data_filter"):
@@ -231,7 +231,7 @@ def direct_engine(
 
 
 def direct_model(spec: dict, assets: Path, get: Fetch = fetch) -> tuple[Path, list[str]]:
-    """Model file path of the template, and the file name when the file was downloaded."""
+    """Path to the pinned model file, and names of new downloads."""
     pinned = spec["model"]
     path = assets / pinned["filename"]
     return path, [pinned["filename"]] if _asset(

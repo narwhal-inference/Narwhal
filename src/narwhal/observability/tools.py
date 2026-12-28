@@ -1,4 +1,4 @@
-"""Progress metrics served by a Narwhal tool while its operation runs."""
+"""In-memory activity tracker and Prometheus `/metrics` server for running Narwhal tools."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ SweepReader = Callable[[], Mapping[str, Mapping[str, Any]]]
 
 
 class ToolActivity:
-    """Operation, engines in use and step progress of a running Narwhal tool."""
+    """Thread-safe progress and step state for a running Narwhal tool."""
 
     def __init__(self, operation: str) -> None:
         self.operation = operation
@@ -40,7 +40,7 @@ class ToolActivity:
         self._trial: dict[str, Any] | None = None
 
     def use(self, iids: Iterable[str]) -> None:
-        """Set the engines that receive the requests of the operation."""
+        """Record the engine IDs that receive requests during the operation."""
         items = tuple(iids)
         with self._lock:
             self._engines = frozenset(items)
@@ -53,7 +53,7 @@ class ToolActivity:
             self._engine_order = tuple(iids)
 
     def plan(self, total: int, count: Callable[[], int] | None = None) -> None:
-        """Set the number of planned steps and reset the completed steps."""
+        """Set the planned step total and reset the completed step counter."""
         with self._lock:
             self._total = total
             self._completed = 0
@@ -61,12 +61,12 @@ class ToolActivity:
             self._count = count
 
     def advance(self, steps: int = 1) -> None:
-        """Add completed steps to the progress."""
+        """Increment the completed step count."""
         with self._lock:
             self._completed += steps
 
     def set_sweep_reader(self, reader: SweepReader | None) -> None:
-        """Register a callback returning per-engine sweep state from worker processes."""
+        """Set the callback that reads per-engine sweep state from worker processes."""
         with self._lock:
             self._sweep_reader = reader
 
@@ -85,7 +85,7 @@ class ToolActivity:
         done: int = 0,
         total: int = 0,
     ) -> None:
-        """Record the state of one directed KV handoff pair."""
+        """Record the status and latency of one directed KV-handoff pair."""
         with self._lock:
             self._pairs[(producer, consumer)] = {
                 "producer": producer,
@@ -132,7 +132,7 @@ class ToolActivity:
         tpot_p50: float | None = None,
         tpot_p95: float | None = None,
     ) -> None:
-        """Record live capacity trial counters and rolling latency percentiles."""
+        """Record request counters and rolling latency percentiles for a capacity trial."""
         with self._lock:
             self._completed = completed + refused + failed
             self._total = total
@@ -151,7 +151,7 @@ class ToolActivity:
             }
 
     def freeze(self) -> None:
-        """Fix the completed steps and sweep state at the latest shared readings."""
+        """Capture final worker readings and detach live progress callbacks."""
         completed, _ = self._progress()
         reader = None
         with self._lock:
@@ -167,7 +167,7 @@ class ToolActivity:
             self._completed = completed
 
     def snapshot(self, now: float | None = None) -> dict[str, Any]:
-        """Return a thread-safe snapshot of operation progress and structured state."""
+        """Thread-safe snapshot of operation progress, gates, pairs, sweeps, and trial metrics."""
         completed, total = self._progress()
         with self._lock:
             reader = self._sweep_reader
@@ -206,7 +206,7 @@ class ToolActivity:
         return completed, total
 
     def render(self) -> Iterator[Metric]:
-        """Metric families of the operation, its engines and its progress."""
+        """Prometheus gauge metrics for the active operation, target engines, and step counts."""
         with self._lock:
             engines = sorted(self._engines)
         completed, total = self._progress()
@@ -259,7 +259,7 @@ class _Server6(_Server):
 
 @contextlib.contextmanager
 def serve_tool_metrics(activity: ToolActivity, url: str | None) -> Iterator[None]:
-    """Serve the activity at /metrics on the URL while the block runs."""
+    """Serve tool activity metrics at /metrics on `url` while the block runs."""
     if not url:
         yield
         return

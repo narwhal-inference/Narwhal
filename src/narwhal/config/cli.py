@@ -1,4 +1,4 @@
-"""The `narwhal config` command, which validates and inspects fleet files offline."""
+"""CLI subcommands that validate, inspect, and compare fleet configuration files offline."""
 
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ DESCRIPTION = "Validate, inspect, and diff router fleet files and NarwhalFleet Y
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run `narwhal config` and return its exit status."""
+    """Run `narwhal config` and return its exit code."""
     return invoke("narwhal", argv, _main, operation="config", capture_child_stdout=False)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Parser of the `narwhal config` command."""
+    """Argument parser for `narwhal config`."""
     parser = argparse.ArgumentParser(prog="narwhal config")
     configure_parser(parser)
     return parser
@@ -44,54 +44,58 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="action", required=True)
     validate = actions.add_parser(
         "validate",
-        help="Validate a router fleet JSON file or NarwhalFleet YAML manifest offline.",
+        help="Validate a JSON router-fleet file or YAML NarwhalFleet manifest offline",
         description=(
-            "Validate schema version, fields, endpoint references, and cross-field limits of a "
-            "router fleet file or NarwhalFleet YAML manifest offline."
+            "Validate schema version, fields, endpoints, and cross-field limits in a fleet "
+            "file or NarwhalFleet manifest offline."
         ),
     )
     validate.add_argument(
         "--fleet",
         required=True,
-        help="path of the router fleet JSON or NarwhalFleet YAML file",
+        help="path to the JSON router-fleet file or YAML NarwhalFleet manifest",
     )
     add_format(validate)
 
     inspect = actions.add_parser(
         "inspect",
-        help="Inspect a router fleet JSON file or NarwhalFleet YAML manifest offline.",
+        help="Inspect a JSON router-fleet file or YAML NarwhalFleet manifest offline",
         description=(
-            "Validate a router fleet file or NarwhalFleet YAML manifest offline and print its "
-            "effective settings, topology, SLO targets, and optional TTFT feasibility."
+            "Validate a fleet file or NarwhalFleet manifest offline and print effective "
+            "settings, topology, SLO targets, and TTFT budget."
         ),
     )
     inspect.add_argument(
         "--fleet",
         required=True,
-        help="path of the router fleet JSON or NarwhalFleet YAML file",
+        help="path to the JSON router-fleet file or YAML NarwhalFleet manifest",
     )
     inspect.add_argument(
         "--model",
         metavar="PATH",
-        help="model directory or config.json for offline TTFT budget estimation",
+        help="local model directory or config.json used to estimate the TTFT budget",
     )
     add_format(inspect)
 
     diff = actions.add_parser(
         "diff",
-        help="Compare two router fleet JSON files or two NarwhalFleet YAML manifests offline.",
+        help="Compare two JSON router-fleet files or two YAML NarwhalFleet manifests offline",
         description=(
-            "Compare two router fleet JSON files or two NarwhalFleet YAML manifests offline and "
-            "print field differences with secret values and references redacted."
+            "Compare two fleet files or two NarwhalFleet manifests offline and print field "
+            "differences with secrets redacted."
         ),
     )
-    diff.add_argument("--left", required=True, type=Path, help="path of the first config file")
-    diff.add_argument("--right", required=True, type=Path, help="path of the second config file")
+    diff.add_argument(
+        "--left", required=True, type=Path, help="path to the left configuration file"
+    )
+    diff.add_argument(
+        "--right", required=True, type=Path, help="path to the right configuration file"
+    )
     add_format(diff)
 
 
 def run(args: argparse.Namespace) -> int:
-    """Validate, inspect, or diff fleet configuration files offline."""
+    """Validate, inspect, or compare fleet configuration files offline."""
     set_operation(f"config {args.action}")
     if args.action == "diff":
         return _run_diff(args)
@@ -136,7 +140,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run_diff(args: argparse.Namespace) -> int:
-    """Diff two fleet configuration files and print redacted field differences."""
+    """Compare two fleet configuration files and print redacted field differences."""
     from . import manifest
 
     try:
@@ -170,7 +174,7 @@ def _run_diff(args: argparse.Namespace) -> int:
 
 
 def _slo_line(slo: dict[str, Any]) -> str:
-    """Format SLO targets as one summary line."""
+    """One-line summary of TTFT, TPOT, and router-overhead SLO targets."""
     ttft = slo.get("ttft_s")
     tpot = slo.get("tpot_s")
     overhead = slo.get("router_overhead_s")
@@ -185,7 +189,7 @@ def _slo_line(slo: dict[str, Any]) -> str:
 
 
 def _print_manifest(result: dict[str, Any]) -> None:
-    """Print a validated NarwhalFleet YAML summary panel."""
+    """Print a summary panel for a validated NarwhalFleet manifest."""
     console = render_console()
     muted = bool(console.no_color)
     grid = Table.grid(padding=(0, 3))
@@ -226,7 +230,7 @@ def _print_manifest(result: dict[str, Any]) -> None:
 
 
 def _print_effective(result: dict[str, Any]) -> None:
-    """Print an effective fleet configuration as a Rich summary panel."""
+    """Print a summary panel for a validated router-fleet configuration."""
     console = render_console()
     muted = bool(console.no_color)
     settings = result["settings"]

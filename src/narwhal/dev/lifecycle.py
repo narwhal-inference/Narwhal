@@ -1,4 +1,4 @@
-"""Lifecycle of a workstation fleet: start, status, stop and removal."""
+"""Lifecycle operations for a local workstation fleet: start, status, stop, and deletion."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class LifecycleOperationError(RuntimeError):
 
 
 def read(path: Path) -> dict:
-    """JSON object read from a file."""
+    """JSON object parsed from `path`."""
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
         raise ValueError(f"expected a JSON object: {path}")
@@ -81,7 +81,7 @@ def _read_identity(path: Path) -> dict:
 
 
 def read_state(root: Path) -> dict:
-    """Lifecycle state of the instance, with its fields checked."""
+    """Lifecycle state dictionary from `lifecycle.json` after schema checks."""
     path = root / "lifecycle.json"
     try:
         state = read(path)
@@ -114,12 +114,12 @@ _read_state = read_state
 
 
 def write(path: Path, value: dict) -> None:
-    """Replace a file with a JSON document."""
+    """Atomically write a JSON object to `path` with private permissions."""
     replace_private(path, json.dumps(value, indent=2) + "\n")
 
 
 def instance(root: Path) -> dict:
-    """Instance settings of a run directory, checked against the Python environment in use."""
+    """Instance settings from `instance.json`, checked against the active Python executable."""
     value = read(root / "instance.json")
     if value.get("schema") != "narwhal.dev-instance" or value.get("schema_version") != 1:
         raise ValueError("instance requires narwhal.dev-instance schema version 1")
@@ -137,7 +137,7 @@ def instance(root: Path) -> dict:
 
 @contextlib.contextmanager
 def locked(root: Path) -> Iterator[None]:
-    """Hold the lifecycle lock of the instance, and fail when another command holds it."""
+    """Acquire an exclusive lock on the instance or raise if another process holds it."""
     with (root / "lifecycle.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -156,7 +156,7 @@ def _busy(root: Path) -> bool:
 
 
 def _run(root: Path, module: str, args: list[str], log: str, default_timeout: float = 300) -> None:
-    """Run a module as a recorded stage and raise with the last line of its log when it fails."""
+    """Run a Python module as a stage and raise `LifecycleOperationError` on non-zero exit."""
     command = [sys.executable, "-u", "-m", module, *args]
     write(root / f"{log}.command.json", {"argv": command})
     result = stages.run(
@@ -176,7 +176,7 @@ def _run(root: Path, module: str, args: list[str], log: str, default_timeout: fl
 
 @contextlib.contextmanager
 def memory_samples(run: Path, gpus: list[str], name: str) -> Iterator[None]:
-    """Sample the memory of the GPUs into a JSONL file while the block runs."""
+    """Record GPU memory usage to a JSONL file in the background while active."""
     stopped = threading.Event()
 
     def sample() -> None:
@@ -203,7 +203,7 @@ def memory_samples(run: Path, gpus: list[str], name: str) -> Iterator[None]:
 
 
 def _helper_records(run: Path) -> list[tuple[Path, dict]]:
-    """Stage records of the helpers that still run, need recovery or left processes behind."""
+    """Stage records for helpers that still run, need recovery, or left surviving processes."""
     records = []
     for path in sorted(run.rglob("*.stage.json")):
         record = read(path)
@@ -215,7 +215,7 @@ def _helper_records(run: Path) -> list[tuple[Path, dict]]:
 
 
 def _engine_records(run: Path, *, every_attempt: bool) -> list[dict]:
-    """Process identities of the engines, from the last launch attempt or from every attempt."""
+    """Engine process identities from the latest startup attempt or from all attempts."""
     from . import launch
 
     records = []
@@ -233,7 +233,7 @@ def _engine_records(run: Path, *, every_attempt: bool) -> list[dict]:
 
 
 def _stop(root: Path, state: dict) -> None:
-    """Stop the helpers and the processes of the fleet and record the teardown."""
+    """Stop all helper and fleet processes and write the teardown record."""
     from . import launch
 
     errors = []
@@ -266,12 +266,12 @@ def _stop(root: Path, state: dict) -> None:
 
 
 def _mark(root: Path) -> str:
-    """Name of the marker that lists this run directory among the started fleets."""
+    """Marker file name for this run directory in the host fleet registry."""
     return f"fleet-{hashlib.sha256(str(root).encode()).hexdigest()[:16]}"
 
 
 def _started_elsewhere(root: Path, record: bool) -> list[Path]:
-    """Run directories of the other fleets that are up on this host."""
+    """Run directories of other active fleets on this host."""
     try:
         directory = host_process._records()
     except (OSError, ValueError):
@@ -305,7 +305,7 @@ def _started_elsewhere(root: Path, record: bool) -> list[Path]:
 
 
 def _fleet_up(root: Path) -> bool:
-    """Whether the fleet of a run directory is starting or has a live process."""
+    """Whether the fleet in `root` is starting or owns a live process."""
     if not root.is_dir():
         return False
     if _busy(root):
@@ -317,7 +317,7 @@ def _fleet_up(root: Path) -> bool:
 
 
 def check_alone(root: Path, alongside: bool = False) -> None:
-    """Refuse to start beside a fleet that is up elsewhere, unless `alongside` allows it."""
+    """Raise an error if another local fleet is active and `alongside` is False."""
     others = _started_elsewhere(root, record=False)
     if others and not alongside:
         raise ValueError(
@@ -327,7 +327,7 @@ def check_alone(root: Path, alongside: bool = False) -> None:
 
 
 def up(root: Path, alongside: bool = False, *, observer: Any = None) -> dict:
-    """Start or resume the fleet and return its run and router URL once it is ready."""
+    """Start or resume the local fleet and return its run path and router URL."""
     config = instance(root)
     check_alone(root, alongside)
     _started_elsewhere(root, record=True)

@@ -1,4 +1,4 @@
-"""Fleet requests sent to the controller and the answers kept in the fleet status."""
+"""Request schema and bounded status-answer helpers for Kubernetes fleet operations."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ MAX_DEADLINE_SECONDS = 86400.0
 
 @dataclass(frozen=True)
 class Request:
-    """Fleet request with a nonce, verb, engines, drain deadline, join entry and wave flag."""
+    """Fleet request carrying nonce, verb, target engines, deadline, join entry, and wave flag."""
 
     nonce: str
     verb: str
@@ -55,7 +55,7 @@ class Request:
             raise ValueError(f"{FLEET_REQUEST}: " + "; ".join(problems))
 
     def value(self) -> str:
-        """JSON text of the request."""
+        """Compact canonical JSON string encoding this request."""
         payload: dict[str, Any] = {
             "nonce": self.nonce,
             "verb": self.verb,
@@ -70,7 +70,7 @@ class Request:
 
     @classmethod
     def parse(cls, text: object) -> Request:
-        """Request parsed from its JSON text."""
+        """Validated `Request` parsed from a JSON annotation string."""
         if not isinstance(text, str) or len(text.encode()) > REQUEST_MAX_BYTES:
             raise ValueError(f"{FLEET_REQUEST} must be JSON of at most {REQUEST_MAX_BYTES} bytes")
         try:
@@ -122,7 +122,7 @@ def check(
     entry: Mapping[str, Any] | None = None,
     wave: bool = False,
 ) -> list[str]:
-    """Problems with the verb, engines, deadline, join entry and wave flag of a fleet request."""
+    """Validation error messages for fleet request arguments."""
     return _check_request(verb, engines, deadline_s, entry, wave)[0]
 
 
@@ -201,7 +201,7 @@ def _check_request(
 
 
 def stale_controller_error(verb: str, error: str, *, wave: bool = False) -> bool:
-    """Whether a refusal comes from an earlier controller release."""
+    """Whether a request refusal comes from an older controller release."""
     if verb in ("join", "remove", "restart"):
         return "holds only nonce, verb, engines and deadlineS" in error or (
             "verb must be one of" in error and f"not {verb!r}" in error
@@ -215,12 +215,12 @@ def stale_controller_error(verb: str, error: str, *, wave: bool = False) -> bool
 
 
 def in_flight(answer: Mapping[str, Any]) -> bool:
-    """Whether an answer has neither a result nor an error."""
+    """Whether a status answer entry has neither a result nor an error."""
     return "result" not in answer and not answer.get("error")
 
 
 def kept(answers: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Answers that fit the kept count, with the oldest finished ones dropped first."""
+    """Bounded status answer list that evicts the oldest completed entries first."""
     found = [dict(answer) for answer in answers]
     while len(found) > KEPT_ANSWERS:
         index = next((n for n, answer in enumerate(found) if not in_flight(answer)), 0)
@@ -229,7 +229,7 @@ def kept(answers: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def answer(request: Request, document: Mapping[str, Any], job: str) -> dict[str, Any]:
-    """Answer to a request, built from the result document of its Job."""
+    """Status answer entry built from a fleet request and its Job result document."""
     text = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
     found: dict[str, Any] = {"nonce": request.nonce, "verb": request.verb, "job": job}
     if len(text.encode()) > RESULT_MAX_BYTES:
@@ -242,6 +242,6 @@ def answer(request: Request, document: Mapping[str, Any], job: str) -> dict[str,
 
 
 def refused(nonce: str, verb: str, message: str) -> dict[str, Any]:
-    """Answer that refuses a request with an error message."""
+    """Status answer entry recording a refused request and its truncated error message."""
     found = {"nonce": nonce, "error": message[:ERROR_MAX_BYTES]}
     return {**found, "verb": verb} if verb in VERBS else found

@@ -48,7 +48,7 @@ Pair = tuple[str, str]
 
 
 def calibration_rounds(pairs: list[Pair], slots: Mapping[str, str]) -> list[list[Pair]]:
-    """Rounds of engine pairs in which each device produces once and consumes once at most."""
+    """Rounds of engine pairs where each device produces at most once and consumes at most once."""
     produced: dict[str, dict[int, Pair]] = {}
     consumed: dict[str, dict[int, Pair]] = {}
     color: dict[Pair, int] = {}
@@ -82,7 +82,7 @@ def calibration_rounds(pairs: list[Pair], slots: Mapping[str, str]) -> list[list
 
 
 def role_phases(pairs: list[Pair]) -> list[list[Pair]]:
-    """Groups of engine pairs in which each engine holds one role."""
+    """Groups of engine pairs where each engine serves a single role."""
     index = {iid: n for n, iid in enumerate(sorted({iid for pair in pairs for iid in pair}))}
     phases: dict[tuple[int, int], list[Pair]] = {}
     for src, dst in pairs:
@@ -92,7 +92,7 @@ def role_phases(pairs: list[Pair]) -> list[list[Pair]]:
 
 
 def exclusive_rounds(pairs: list[Pair], slots: Mapping[str, str]) -> list[list[Pair]]:
-    """Rounds of engine pairs in which each device appears at most once."""
+    """Rounds of engine pairs where each device appears at most once."""
     rounds: list[tuple[set[str], list[Pair]]] = []
     for pair in pairs:
         used = {slots[pair[0]], slots[pair[1]]}
@@ -149,7 +149,7 @@ class _Attempt:
 
 
 class _Lockstep:
-    """Runner that prefills the pairs of a round together and then decodes them together."""
+    """Runner that prefills all pairs in a round concurrently and then decodes them concurrently."""
 
     def __init__(
         self,
@@ -190,7 +190,7 @@ class _Lockstep:
         *,
         record: bool = True,
     ) -> None:
-        """Run one attempt of each pair at an input length."""
+        """Run one calibration attempt for each pair at the target input length."""
         attempts = []
         for src, dst in pairs:
             context_limit = min(self.context_limits[src], self.context_limits[dst])
@@ -326,7 +326,7 @@ def reusable_groups(
     generations: Mapping[str, str],
     process_starts: Mapping[str, float],
 ) -> dict[Group, tuple[list[dict[str, Any]], float]]:
-    """Groups of a base calibration kept by this run, with their attempts and capture times."""
+    """Reusable base-calibration groups mapped to completed attempts and capture times."""
     if base.get("schema") != SCHEMA or base.get("schema_version") != 1:
         raise ValueError("calibration base has an unknown schema or version")
     contract = cfg.engine_contract.fingerprint() if cfg.engine_contract else None
@@ -380,7 +380,7 @@ def _record_pair_samples(
     target: int,
     index: int,
 ) -> None:
-    """Update directed pair activity state from lockstep calibration rows."""
+    """Update pair progress and median latency in `activity` from completed calibration rows."""
     for src, dst in members:
         row = rows.get((src, dst, target, index)) or {}
         pair_done[(src, dst)] += 1

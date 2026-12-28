@@ -1,4 +1,4 @@
-"""The `narwhal dev` command: `ask`, `watch` and `demo` on the fleet of a workstation."""
+"""CLI subcommands `ask`, `watch`, and `demo` for a local workstation fleet."""
 
 from __future__ import annotations
 
@@ -28,11 +28,11 @@ from . import target as local_target
 
 
 def add_commands(commands: Any) -> None:
-    """Add `narwhal dev` and its `ask`, `watch` and `demo` commands to the parser."""
+    """Register `narwhal dev` and its `ask`, `watch`, and `demo` subcommands on the parser."""
     dev = commands.add_parser(
         "dev",
-        help="Exercise a fleet that narwhal deploy runs on this workstation",
-        description="Exercise a local fleet started by narwhal deploy run --target local.",
+        help="Send prompts, watch live metrics, or run a role-switch demo on a local fleet",
+        description="Send prompts, watch live metrics, or run a role-switch demo on a local fleet.",
         epilog=documentation("reference/cli/dev.md"),
     )
     actions = dev.add_subparsers(dest="action", required=True)
@@ -64,38 +64,35 @@ def add_commands(commands: Any) -> None:
                 "--concurrency",
                 type=int,
                 default=demo.CONCURRENCY,
-                help="requests in flight at once (default: %(default)s)",
+                help="number of concurrent requests in flight (default: %(default)s)",
             )
             action.add_argument(
                 "--phase-seconds",
                 type=float,
                 default=demo.PHASE_SECONDS,
-                help="seconds of the long-reply phase and of the long-prompt phase "
-                "(default: %(default)s)",
+                help="duration in seconds for each demo phase (default: %(default)s)",
             )
             action.add_argument(
                 "--model-name",
-                help="served name of the model, from an installed template whose engines start "
-                "directly. Applies when demo writes the fleet file (default: the model of the "
-                "default template)",
+                help="served model name from an installed direct-start template when demo writes "
+                "fleet.yaml (default: model from the default template)",
             )
             action.add_argument(
                 "--accelerator",
-                help="engine build: auto, none (CPU only), or a pinned build name from the "
-                "template. Used when demo writes the fleet file (default: auto)",
+                help="engine build name (auto, none for CPU only, or a template build) when demo "
+                "writes fleet.yaml (default: auto)",
             )
             action.add_argument(
                 "--engine-count",
                 type=int,
-                help="number of engines, from 2 to 8. Applies when demo writes the fleet file "
-                "(default: the template's count, 4)",
+                help="number of engines, from 2 to 8, when demo writes fleet.yaml "
+                "(default: template count, 4)",
             )
             action.add_argument(
                 "--port-base",
                 type=int,
-                help="TCP port of the router. Engine ports start one above it. Applies when demo "
-                "writes the fleet file (default: the template's ports, router 18000 and engines "
-                "from 18101)",
+                help="TCP port for the router when demo writes fleet.yaml. Engine ports start at "
+                "port-base + 1 (default: router 18000, engines from 18101)",
             )
         if name in ("watch", "demo"):
             action.add_argument(
@@ -108,32 +105,32 @@ def add_commands(commands: Any) -> None:
             action.add_argument(
                 "--once",
                 action="store_true",
-                help="print one frame from two readings one interval apart and exit",
+                help="print one frame from two samples one interval apart and exit",
             )
         if name == "ask":
-            action.add_argument("prompt", nargs="?", help="one prompt to send")
+            action.add_argument("prompt", nargs="?", help="prompt text to send to the router")
             action.add_argument(
                 "--repeat",
                 type=int,
-                help="number of requests to send. Uses the positional prompt when set, or "
-                "built-in prompts otherwise",
+                help="number of requests to send, repeating the prompt argument or cycling through "
+                "built-in prompts",
             )
             action.add_argument(
                 "--concurrency",
                 type=int,
                 default=1,
-                help="requests in flight at once with --repeat (default: %(default)s)",
+                help="number of concurrent requests in flight with --repeat (default: %(default)s)",
             )
             action.add_argument(
                 "--max-tokens",
                 type=int,
                 default=128,
-                help="output token limit of each request (default: %(default)s)",
+                help="maximum output tokens per request (default: %(default)s)",
             )
 
 
 def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject `narwhal dev` arguments that are out of range."""
+    """Check `narwhal dev` arguments and reject invalid combinations or values."""
     if args.action in ("watch", "demo") and not (
         math.isfinite(args.interval) and args.interval > 0
     ):
@@ -262,17 +259,17 @@ def _format_ms(value: float | None) -> str:
 
 
 def print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
-    """Print the engine attribution and timing footer after a streamed reply."""
+    """Print the footer with engine IDs and latency after a streamed reply."""
     _print_ask_footer(result, streamed)
 
 
 def print_repeat_summary(result: dict[str, Any]) -> None:
-    """Print a Rich latency and throughput table for repeated ask requests."""
+    """Print a Rich table of latency and throughput for repeated requests."""
     _print_repeat_summary(result)
 
 
 def _print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
-    """Print the engine attribution and timing footer after a streamed reply."""
+    """Print the footer with engine IDs and latency after a streamed reply."""
     if not streamed["wrote"] and result.get("reply"):
         reply = str(result["reply"])
         sys.stdout.write(reply)
@@ -309,7 +306,7 @@ def _print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None
 
 
 def _print_repeat_summary(result: dict[str, Any]) -> None:
-    """Print a Rich latency and throughput table for `narwhal dev ask --repeat`."""
+    """Print a Rich table of latency and throughput for `narwhal dev ask --repeat`."""
     console = render_console()
     muted = bool(console.no_color)
     total = int(result.get("requests", 0))
@@ -353,7 +350,7 @@ def _print_repeat_summary(result: dict[str, Any]) -> None:
 
 
 def _print_demo_summary(result: dict[str, Any], root: Path) -> None:
-    """Print a Rich completion panel and next commands for `narwhal dev demo`."""
+    """Print a Rich summary panel and next commands for `narwhal dev demo`."""
     console = render_console()
     muted = bool(console.no_color)
     failed = int(result.get("failed", 0))
@@ -423,7 +420,7 @@ def _print_demo_summary(result: dict[str, Any], root: Path) -> None:
 
 
 def _demo(root: Path, args: argparse.Namespace) -> dict:
-    """Write the fleet file and start the fleet when needed, then run the demo."""
+    """Initialize and start the local fleet if absent, then run the demo."""
     path = root / local_target.FLEET_FILE
     fields = {
         field: value

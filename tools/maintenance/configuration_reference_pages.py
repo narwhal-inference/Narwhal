@@ -972,7 +972,7 @@ PAGES: tuple[Page, ...] = (
         "Status fields, condition types, condition reasons, and printer columns for a "
         "NarwhalFleet.",
         "The Kubernetes controller updates NarwhalFleet status after each pass, and "
-        "`kubectl get narwhalfleets` displays its printer columns. For operational usage, see "
+        "`kubectl get narwhalfleets` shows its printer columns. For operational usage, see "
         "[Checking fleet state](../../operate/state.md).",
         (
             Section(

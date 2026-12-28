@@ -1,4 +1,4 @@
-"""Unified `narwhal card` subcommand group for profile cards."""
+"""`narwhal card` subcommands for exporting, verifying, and listing profile cards."""
 
 from __future__ import annotations
 
@@ -30,8 +30,10 @@ def add_commands(commands: Any) -> None:
         description="Write a redacted, verified profile card from a fleet profile store.",
     )
     results.add_format(export)
-    export.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
-    export.add_argument("--out", type=Path, required=True, help="destination .card.json path")
+    export.add_argument("--fleet", required=True, help="path to the fleet JSON file")
+    export.add_argument(
+        "--out", type=Path, required=True, help="output path for the .card.json file"
+    )
     export.add_argument("--only", help="engine ID to export")
     export.add_argument("--model", help="public model identifier")
     export.add_argument("--gpu-model", help="GPU model name")
@@ -42,15 +44,15 @@ def add_commands(commands: Any) -> None:
     verify = verbs.add_parser(
         "verify",
         help="Verify a profile card from its raw samples on CPU",
-        description="Refit curve samples and check GPU roofline bounds without a fleet or GPU.",
+        description="Refit curve samples and verify GPU roofline bounds on CPU without a fleet.",
     )
     results.add_format(verify)
-    verify.add_argument("--card", type=Path, required=True, help="path of the .card.json file")
+    verify.add_argument("--card", type=Path, required=True, help="path to the .card.json file")
 
     listing = verbs.add_parser(
         "list",
         help="List bundled profile cards shipped with Narwhal",
-        description="Print bundled profile cards with hardware, backend, model, and token bounds.",
+        description="List bundled profile cards with hardware, backend, model, and token limits.",
     )
     results.add_format(listing)
 
@@ -147,7 +149,7 @@ def _list() -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run the selected `narwhal card` subcommand."""
+    """Run `narwhal card` and return the exit status."""
     action = args.card_action
     results.set_operation(f"card {action}")
     if action == "export":

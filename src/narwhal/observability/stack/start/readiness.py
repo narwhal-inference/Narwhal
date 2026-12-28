@@ -1,4 +1,4 @@
-"""Readiness checks for the stack services and their target collection."""
+"""Readiness and target-scrape checks for monitoring stack services."""
 
 from __future__ import annotations
 
@@ -25,19 +25,19 @@ GPU_SERIES_QUERY = (
 
 
 class HttpGet(Protocol):
-    """HTTP GET callable that returns the status and the body."""
+    """Callable that performs an HTTP GET and returns the status code and body."""
 
     def __call__(
         self, url: str, timeout_s: float, *, headers: Mapping[str, str] | None = None
     ) -> tuple[int, str]:
-        """Status and body from a GET request to a URL."""
+        """HTTP status code and decoded response body for a URL."""
         ...
 
 
 def http_get(
     url: str, timeout_s: float, *, headers: Mapping[str, str] | None = None
 ) -> tuple[int, str]:
-    """Status and body of an HTTP GET."""
+    """HTTP status code and decoded response body for a URL."""
     sent = {"User-Agent": "narwhal-observe/1", **(headers or {})}
     request = urllib.request.Request(url, headers=sent)
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
@@ -45,7 +45,7 @@ def http_get(
 
 
 def _expressions(value: object) -> list[str]:
-    """Every query expression in a dashboard value."""
+    """All PromQL query expressions inside a Grafana dashboard structure."""
     if isinstance(value, dict):
         found = [value["expr"]] if isinstance(value.get("expr"), str) else []
         for child in value.values():
@@ -271,7 +271,7 @@ def _verify_pool(active: list, pool: str, label: str, expected: Sequence[str]) -
 
 
 def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGet) -> list[str]:
-    """Warnings for engine GPU targets that are down or missing a utilization series."""
+    """Warnings for GPU targets that fail health checks or omit utilization metrics."""
     if not contract.gpus:
         return []
     rows = {
@@ -315,7 +315,7 @@ def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGe
 
 
 def _refusal(body: str) -> str:
-    """Message and reason of a router refusal body, as a suffix for an error."""
+    """Error suffix formatted from the message and reason of a router refusal response."""
     try:
         error = json.loads(body)["error"]
         message, reason = error["message"], error.get("reason")

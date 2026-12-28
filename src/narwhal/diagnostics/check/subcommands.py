@@ -1,4 +1,4 @@
-"""Unified `narwhal check` subcommand group delegating to `narwhal-check`."""
+"""CLI subcommands for `narwhal check` backed by the `narwhal-check` runner."""
 
 from __future__ import annotations
 
@@ -22,75 +22,95 @@ def add_commands(commands: Any) -> None:
 
     preflight = verbs.add_parser(
         "preflight",
-        help="Run preflight gates on running engines and measured profiles",
+        help="Run preflight gates on live engines and profiles",
         description="Check reachability, contracts, profiles, model, pace, and KV handoffs.",
     )
     results.add_format(preflight)
     add_tool_metrics_argument(preflight)
-    preflight.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
-    preflight.add_argument("--ring", action="store_true", help="probe a ring instead of full mesh")
-    preflight.add_argument("--no-kv", action="store_true", help="skip hca, produce, consume gates")
+    preflight.add_argument("--fleet", required=True, help="JSON file path for the router fleet")
     preflight.add_argument(
-        "--repeats", type=int, default=1, help="KV probes per directed pair (default: %(default)s)"
+        "--ring",
+        action="store_true",
+        help="probe a ring of engine pairs instead of the full mesh",
     )
-    preflight.add_argument("--evidence-out", help="destination directed KV evidence JSON path")
+    preflight.add_argument(
+        "--no-kv", action="store_true", help="skip the hca, produce, and consume gates"
+    )
+    preflight.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="number of KV probes per directed pair (default: %(default)s)",
+    )
+    preflight.add_argument("--evidence-out", help="output JSON path for directed KV evidence")
 
     calibrate = verbs.add_parser(
         "calibrate",
-        help="Measure first-token time across every directed engine pair",
-        description="Measure KV handoff first-token latency and write a calibration file.",
+        help="Measure first-token latency across every directed engine pair",
+        description="Measure first-token latency for KV handoffs and write a calibration file.",
     )
     results.add_format(calibrate)
     add_tool_metrics_argument(calibrate)
-    calibrate.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
+    calibrate.add_argument("--fleet", required=True, help="JSON file path for the router fleet")
     calibrate.add_argument(
-        "--input-tokens", required=True, help="comma-separated calibration input token counts"
+        "--input-tokens",
+        required=True,
+        help="comma-separated counts of input tokens for calibration",
     )
     calibrate.add_argument(
         "--observation-timeout-s",
         type=float,
         required=True,
-        help="first-token probe timeout in seconds",
+        help="timeout in seconds for each first-token probe",
     )
     calibrate.add_argument(
-        "--out", "--calibration-out", dest="calibration_out", required=True, help="output JSON path"
+        "--out",
+        "--calibration-out",
+        dest="calibration_out",
+        required=True,
+        help="output JSON path for the calibration file",
     )
-    calibrate.add_argument("--base", "--calibration-base", dest="base", help="earlier calibration")
+    calibrate.add_argument(
+        "--base",
+        "--calibration-base",
+        dest="base",
+        help="JSON file from an earlier calibration run",
+    )
     calibrate.add_argument(
         "--builds-into",
         "--calibration-builds-into",
         dest="builds_into",
-        help="calibration file updated under builds",
+        help="existing calibration file to update under the builds key",
     )
-    calibrate.add_argument("--pairs-with", help="engine ID for partial calibration pairs")
+    calibrate.add_argument("--pairs-with", help="engine ID to measure in partial calibration")
     calibrate.add_argument(
         "--samples",
         type=int,
         default=MIN_SAMPLES_PER_GROUP,
-        help="KV handoffs per pair and input length (default: %(default)s)",
+        help="number of KV handoffs per pair and input length (default: %(default)s)",
     )
-    calibrate.add_argument("--router-url", help="router URL for checking drained state")
+    calibrate.add_argument("--router-url", help="router URL to check engine drain state")
 
     output = verbs.add_parser(
         "output",
-        help="Check responses from requests split across two engines",
-        description="Send prompts with random codes through the router and verify responses.",
+        help="Check responses for requests split across two engines",
+        description="Send coded prompts through the router and check each response.",
     )
     results.add_format(output)
-    output.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
-    output.add_argument("--router-url", required=True, help="router URL to send test prompts to")
-    output.add_argument("--journal", required=True, help="request journal JSONL path")
+    output.add_argument("--fleet", required=True, help="JSON file path for the router fleet")
+    output.add_argument("--router-url", required=True, help="router URL that receives test prompts")
+    output.add_argument("--journal", required=True, help="JSONL file path of the request journal")
 
     verify = verbs.add_parser(
         "verify-evidence",
-        help="Verify saved directed KV evidence against the live fleet",
-        description=(
-            "Check directed KV evidence against the fleet, profiles, and running processes."
-        ),
+        help="Check saved directed KV evidence against the live fleet",
+        description=("Check directed KV evidence against the fleet, profiles, and live processes."),
     )
     results.add_format(verify)
-    verify.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
-    verify.add_argument("--evidence", required=True, help="directed KV evidence JSON path")
+    verify.add_argument("--fleet", required=True, help="JSON file path for the router fleet")
+    verify.add_argument(
+        "--evidence", required=True, help="JSON file path of the directed KV evidence"
+    )
 
 
 def run(args: argparse.Namespace) -> int:

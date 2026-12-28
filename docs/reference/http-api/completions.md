@@ -25,13 +25,13 @@ Serves a chat completion request. The prompt is the `messages` array. Without `s
 The router checks these rules before it places a request, and returns HTTP 400 with `invalid_request_error` for the first rule that fails.
 
 - The body is a JSON object.
-- Each number is finite, all text is valid Unicode, and values are nested at most 500 levels deep.
+- Each number is finite, all text is valid Unicode, and values nest at most 500 levels deep.
 - `model` is a string, `stream` is a boolean, and `n`, `best_of`, `max_tokens` and `max_completion_tokens` are positive 64-bit integers.
 - `stream_options` is an object whose `include_usage` and `continuous_usage_stats` fields, when set, are booleans.
 - `prompt` contains one prompt: a string, an array of non-negative 64-bit token IDs, or a single-element array wrapping one of those.
 - `prompt_embeds` contains one prompt. When set, `prompt` must be absent or empty.
 - `messages` is an array of objects.
-- Every media part in `messages` uses a media type tested on the backend, every content part's `type` is a supported text type or tested media part type, and no content part sets `uuid`. See [Media types](../backends.md#media-types).
+- Every media part in `messages` uses a tested backend media type, and no content part sets `uuid`. Every content part's `type` is a supported text or tested media type. See [Media types](../backends.md#media-types).
 - Each image in a `data:` URL in `messages` has at most 178,956,970 pixels, the maximum that Pillow decodes on the engines.
 - Each `image_url` and `audio_url` in `messages` is a `data:` URL, or an HTTP or HTTPS URL whose host is in `serving.media_domains`. Each `video_url` is an HTTP or HTTPS URL on such a host.
 - Inline audio, in an `audio_url` `data:` URL or an `input_audio` part, is WAV, FLAC, Ogg, or MP3 in base64. See [Media URLs](../../concepts/security.md#media-urls).
@@ -43,7 +43,7 @@ The router checks these rules before it places a request, and returns HTTP 400 w
 
 The router returns HTTP 413 if the request body exceeds `serving.max_request_bytes`, and HTTP 404 (`model_not_found`) if `model` does not match the served model.
 
-Media in a `data:` URL counts toward `serving.max_request_bytes` in base64, which takes 4 bytes for every 3 bytes of the file. With the default limit of 4 MiB (4,194,304 bytes), a request carries at most 3 MiB (3,145,728 bytes) of inline media, minus three-quarters of the remaining body size. To accept larger media, raise `serving.max_request_bytes`.
+Media in a `data:` URL counts toward `serving.max_request_bytes` in base64, which takes 4 bytes for every 3 bytes of the file. With the default 4 MiB limit (4,194,304 bytes), a request carries at most 3 MiB (3,145,728 bytes) of inline media. Other JSON fields reduce that budget by three-quarters of their byte size. To accept larger media, raise `serving.max_request_bytes`.
 
 ## Backend fields
 

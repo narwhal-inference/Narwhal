@@ -1,4 +1,4 @@
-"""Kubernetes router stages: preflight, start, fleet requests, and probes."""
+"""Kubernetes deployment stages for router preflight, rollout, fleet requests, and fabric probes."""
 
 from __future__ import annotations
 
@@ -65,13 +65,13 @@ _COMPLETION_PROMPT = "Return one sentence about narwhals."
 
 
 class Routers:
-    """Stages and checks that involve the router pair."""
+    """Stage handlers and health probes for the Kubernetes router pair and HAProxy."""
 
     def __init__(self, deployment: KubernetesDeployment) -> None:
         self.deployment = deployment
 
     def preflight(self, context: StageContext) -> None:
-        """Run narwhal-check on the fleet file in a Job."""
+        """Run `narwhal-check` against the generated fleet configuration in a gate Job."""
         work = self.deployment.state_dir(context)
         self.deployment.gates.narwhal_gate(
             context,
@@ -111,7 +111,7 @@ class Routers:
         return found
 
     def _rolled_routers(self, cluster: Cluster) -> tuple[dict[str, dict] | None, str]:
-        """Identities of the rolled-out router pair, or None with the reason to wait."""
+        """Container identities for a rolled-out router pair, or `None` with the wait reason."""
         pods = {name: cluster.get(POD, name) for name in ROUTERS}
         statefulset = cluster.get(STATEFUL_SET, kubernetes_objects.ROUTER_SET)
         if why := rollout.statefulset_rolled(statefulset, pods):
@@ -128,7 +128,7 @@ class Routers:
         return routers, ""
 
     def router_objects(self, fleet_file: str, files: Mapping[str, bytes]) -> list[dict[str, Any]]:
-        """Objects of the router pair and HAProxy for a fleet file and its companion files."""
+        """Kubernetes manifests for the router StatefulSet, HAProxy Deployment, and ConfigMaps."""
         fleet = self.deployment.fleet()
         settings = kubernetes_objects.Routers.of(
             _object(self.deployment.env, ROUTERS_ENV), fleet_file, files
@@ -136,7 +136,7 @@ class Routers:
         return [*kubernetes_objects.routers(fleet, settings), *kubernetes_objects.haproxy(fleet)]
 
     def router_start(self, context: StageContext) -> Outcome:
-        """Apply the router pair and HAProxy, wait for the rollout and check the responses."""
+        """Apply router and HAProxy manifests, wait for rollout, and verify router responses."""
         cluster = self.deployment.cluster(context)
         fleet_path = self.deployment.measurement.limits_file(context)
         limits = context.outputs("fleet-limits")
@@ -206,7 +206,7 @@ class Routers:
         )
 
     def _prune_router_files(self, cluster: Cluster, objects: Sequence[Mapping[str, Any]]) -> None:
-        """Delete the ConfigMaps of router files that are no longer desired or mounted."""
+        """Delete obsolete router ConfigMaps that no live router pod mounts."""
         prefix = f"{kubernetes_objects.ROUTER_FLEET_MAP}-"
         component = {kubernetes_objects.COMPONENT_LABEL: kubernetes_objects.ROUTER}
         desired = [
@@ -255,7 +255,7 @@ class Routers:
         )
 
     def publish_deployment_status(self, fleet_name: str) -> dict[str, Any] | None:
-        """Write the deployment status to the run directory and its ConfigMap and return it."""
+        """Write the deployment status locally and to its ConfigMap, and return the snapshot."""
         if not (self.deployment.directory / run_record.RECORD).is_file():
             return None
         record = run_record.read(self.deployment.directory)
@@ -287,7 +287,7 @@ class Routers:
         return status
 
     def publish_sidecar_targets(self) -> list[str] | None:
-        """Write the sidecar addresses to their ConfigMap and return them."""
+        """Apply the sidecar target ConfigMap for all engines and return the target addresses."""
         urls = [self.deployment.attestation_url(role) for role in self.deployment.engines()]
         if not urls or not all(urls):
             return None
@@ -300,7 +300,7 @@ class Routers:
         return addresses
 
     def router_urls(self) -> list[str]:
-        """URL of each router pod."""
+        """In-cluster HTTP base URLs for each router pod."""
         fleet = self.deployment.fleet()
         domain = f"{kubernetes_objects.ROUTER_SERVICE}.{self.deployment.env[NAMESPACE]}.svc"
         return [
@@ -309,7 +309,7 @@ class Routers:
         ]
 
     def _host_http(self, context: StageContext, into: str, action: str, *args: str) -> None:
-        """Run a host_http action against the routers in a Job and write the files it returns."""
+        """Execute a `host_http` router probe in a gate Job and write its output files."""
         tool = "python -m narwhal.deployment.host_http"
         script = (
             f"base=$({tool} control {CONTROL_SECONDS} {shlex.join(self.router_urls())}) || exit 1\n"
@@ -333,7 +333,7 @@ class Routers:
         wait: bool = False,
         restart: bool = False,
     ) -> dict[str, Any]:
-        """Send a fleet request to the routers in a Job and return the result document."""
+        """Execute a fleet request against the routers in a gate Job and return the result."""
         from ....fleet import actions as fleet_actions
 
         self.deployment.recorded("router-start")
@@ -405,11 +405,11 @@ class Routers:
         )
 
     def routers_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded router identities while the same router containers run, or None."""
+        """Recorded router identities if the same router containers remain ready, or `None`."""
         return recorded if self._routers(self.deployment.cluster()) == recorded else None
 
     def link_now(self, instance: str, recorded: Any) -> Any:
-        """Live fingerprints of a fabric edge, or the recorded ones while it cannot be observed."""
+        """Live fabric edge fingerprints, or wrapped recorded fingerprints when unobservable."""
         if self.deployment.dry:
             return Unobserved(recorded)
         plan = self.deployment.measurement.fabric_plan()

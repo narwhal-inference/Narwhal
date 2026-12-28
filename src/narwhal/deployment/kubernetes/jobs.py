@@ -1,4 +1,4 @@
-"""Gate Jobs: their specification, returned files and failure causes."""
+"""Specifications, output extraction, and failure diagnosis for Kubernetes gate Jobs."""
 
 from __future__ import annotations
 
@@ -65,31 +65,31 @@ DISRUPTIONS = ("Evicted", "Terminated", "Shutdown", "NodeShutdown", "Preempting"
 
 
 class GateFailed(remote.StepFailed):
-    """Step failure of a gate Job."""
+    """Exception raised when a Kubernetes gate Job fails."""
 
     pass
 
 
 class GateOutputError(ValueError):
-    """Gate Job output that cannot be trusted, such as files that differ from the manifest."""
+    """Exception raised when gate Job output fails manifest verification."""
 
     pass
 
 
 class JobReplaced(ValueError):
-    """Gate Job replaced under its name by another client."""
+    """Exception raised when another client replaces a gate Job under the same name."""
 
     pass
 
 
 def transient(error: GateFailed) -> bool:
-    """Whether a gate failed on its time limit or lost its Job before it finished."""
+    """Whether a gate failure reflects a timeout or a prematurely deleted Job."""
     status = getattr(error, "context", {}).get("exit_status")
     return status == 124 or "the Job is gone before it finished" in str(error)
 
 
 def stage_seconds(env: Mapping[str, str], stage: str) -> float | None:
-    """Time limit of a stage from the environment, or None."""
+    """Stage timeout in seconds configured in `env`, or `None`."""
     for name in (
         "NARWHAL_STAGE_" + re.sub(r"[^A-Z0-9]", "_", stage.upper()) + "_TIMEOUT_SECONDS",
         fleet_resource.TIMEOUT_ENV,
@@ -102,7 +102,7 @@ def stage_seconds(env: Mapping[str, str], stage: str) -> float | None:
 
 @dataclass(frozen=True)
 class Limit:
-    """Time limit of the stage attempt in progress."""
+    """Timeout budget and monotonic deadline for an active stage attempt."""
 
     where: str
     seconds: float
@@ -120,7 +120,7 @@ STOP_ORDER = (
 
 
 def kind_of(document: Mapping[str, Any]) -> Kind:
-    """API kind of a fleet object document."""
+    """Kubernetes API `Kind` matching a fleet manifest document."""
     found = KINDS.get(str(document.get("kind")))
     if found is None or document.get("apiVersion") != found.api_version:
         raise ValueError(f"{document.get('apiVersion')} {document.get('kind')} is no fleet object")
@@ -129,7 +129,7 @@ def kind_of(document: Mapping[str, Any]) -> Kind:
 
 @dataclass(frozen=True)
 class Gate:
-    """Request for one gate Job: its command, node, input files and mounts."""
+    """Gate Job specification with command, target node, input files, and volume mounts."""
 
     kind: str
     label: str
@@ -152,7 +152,7 @@ class Gate:
 
 @dataclass(frozen=True)
 class GateResult:
-    """Log, output, returned files and pod of a finished gate Job."""
+    """Log path, stdout text, extracted files, and pod snapshot from a completed gate Job."""
 
     name: str
     log: Path
@@ -165,14 +165,14 @@ TAIL_LINES = 5
 
 
 def output_tail(output: str) -> str:
-    """Last lines printed by a Job, without the lines that carry files."""
+    """Trailing non-empty log lines from a Job after stripping file-transfer protocol lines."""
     protocol = (kubernetes_gate.FILE, kubernetes_gate.FILE_GZ, kubernetes_gate.MANIFEST)
     lines = [line for line in output.splitlines() if line.strip() and not line.startswith(protocol)]
     return " | ".join(lines[-TAIL_LINES:]) or "the Job printed nothing else"
 
 
 def gate_json(result: GateResult, data: bytes | str, what: str, where: str = "cluster") -> Any:
-    """JSON parsed from the output of a gate Job."""
+    """Parsed JSON value from gate Job output, raising `GateFailed` on invalid JSON."""
     try:
         return json.loads(data)
     except ValueError as error:
@@ -186,7 +186,7 @@ def gate_json(result: GateResult, data: bytes | str, what: str, where: str = "cl
 
 
 def gate_files(output: str) -> dict[str, bytes]:
-    """Files returned in a Job log, verified against its manifest."""
+    """Extracted output files from a Job log verified against the embedded SHA-256 manifest."""
     manifests = [line for line in output.splitlines() if line.startswith(kubernetes_gate.MANIFEST)]
     if not manifests:
         raise GateOutputError(
@@ -214,7 +214,7 @@ def gate_files(output: str) -> dict[str, bytes]:
 
 
 def gate_command(*, inputs: bool, returns: Mapping[str, str], command: Sequence[str]) -> list[str]:
-    """Command line of the gate wrapper that runs a command and returns files."""
+    """Argument vector for `kubernetes_gate` to unpack inputs, run `command`, and emit files."""
     argv = ["python", "-m", "narwhal.deployment.kubernetes_gate", "run"]
     if inputs:
         argv += ["--inputs", f"{INPUT}/{kubernetes_gate.INPUTS}", "--into", "/tmp/narwhal-in"]
@@ -224,14 +224,14 @@ def gate_command(*, inputs: bool, returns: Mapping[str, str], command: Sequence[
 
 
 def on_state(path: str) -> str:
-    """Path relative to the root of the state volume."""
+    """Relative path inside the state volume stripped of its mount prefix."""
     if not path.startswith(f"{STATE}/"):
         raise ValueError(f"{path} is not on the state volume")
     return path.removeprefix(f"{STATE}/")
 
 
 def shell(script: str) -> list[str]:
-    """Command that runs a script under sh and stops at the first error."""
+    """`sh -c` command vector that runs `script` with `set -eu`."""
     return ["sh", "-c", "set -eu\n" + script]
 
 
@@ -251,7 +251,7 @@ TOOL_LINE_CHARS = 300
 
 
 def failure_cause(output: str) -> str | None:
-    """Most specific failure cause in the output of a Job, or None."""
+    """Most specific error message extracted from Job output lines, or `None`."""
     lines = output.splitlines()
     causes = [found[1] for line in lines if (found := CAUSE.fullmatch(line))]
     named = [cause for cause in causes if not EXITED.fullmatch(cause)]
@@ -283,12 +283,12 @@ def _tool_line(line: str) -> str:
 
 
 def status_conditions(obj: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Status conditions of an object by type."""
+    """Kubernetes status conditions of `obj` indexed by condition type."""
     return {c.get("type"): c for c in (obj.get("status") or {}).get("conditions") or []}
 
 
 def disrupted(pod: Mapping[str, Any]) -> str | None:
-    """Description of the disruption that ended a pod, or None."""
+    """Summary of a cluster eviction or node disruption that terminated `pod`, or `None`."""
     status = pod.get("status") or {}
     condition = status_conditions(pod).get("DisruptionTarget") or {}
     if condition.get("status") == "True":
@@ -303,12 +303,12 @@ def disrupted(pod: Mapping[str, Any]) -> str | None:
 
 
 def other_pod(uid: str, pod: Mapping[str, Any]) -> bool:
-    """Whether a pod has a UID other than the given one."""
+    """Whether the pod UID differs from `uid`."""
     return (pod.get("metadata") or {}).get("uid") != uid
 
 
 def never_runs(pod: Mapping[str, Any], *, scheduled: bool) -> str | None:
-    """Reason a pod can never start, or None."""
+    """Fatal kubelet, container-config, or scheduling reason preventing pod startup, or `None`."""
     status = pod.get("status") or {}
     if status.get("phase") == "Failed" and status.get("reason") and not disrupted(pod):
         node = (pod.get("spec") or {}).get("nodeName") or "its node"
@@ -331,7 +331,7 @@ def never_runs(pod: Mapping[str, Any], *, scheduled: bool) -> str | None:
 
 
 def refused_check(pod: Mapping[str, Any]) -> str | None:
-    """Refusal printed by the runtime check of an engine pod, or None."""
+    """Failure message from the `runtime-check` init container of an engine pod, or `None`."""
     for container in (pod.get("status") or {}).get("initContainerStatuses") or []:
         if container.get("name") != RUNTIME_CHECK_CONTAINER:
             continue
@@ -346,7 +346,7 @@ def refused_check(pod: Mapping[str, Any]) -> str | None:
 
 
 def unschedulable(pod: Mapping[str, Any]) -> str | None:
-    """Reason no node can schedule a pod, or None."""
+    """Scheduler refusal message when no node can place `pod`, or `None`."""
     placed = status_conditions(pod).get("PodScheduled") or {}
     if placed.get("status") != "False" or placed.get("reason") != "Unschedulable":
         return None
@@ -403,7 +403,7 @@ print(
 
 
 def same_gate(live: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
-    """Whether a live Job carries the specification digest of the desired Job."""
+    """Whether a live Job matches the specification digest of the desired Job."""
 
     def digest(job: Mapping[str, Any]) -> str | None:
         return (job["metadata"].get("annotations") or {}).get(SPEC_ANNOTATION)
@@ -412,7 +412,7 @@ def same_gate(live: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
 
 
 def finished(job: Mapping[str, Any] | None) -> bool:
-    """Whether a Job completed, failed or no longer exists."""
+    """Whether a Job is complete, failed, or absent."""
     if job is None:
         return True
     return any(
@@ -422,12 +422,12 @@ def finished(job: Mapping[str, Any] | None) -> bool:
 
 
 def fresh(work: str, *names: str) -> str:
-    """Shell line that removes the named files from a work directory."""
+    """Shell `rm -f` line removing the named files from `work`."""
     return "rm -f -- " + " ".join(shlex.quote(f"{work}/{name}") for name in names) + "\n"
 
 
 def empty(directory: Path, keep: str) -> None:
-    """Delete everything in a directory except one entry."""
+    """Delete every entry in `directory` except `keep`."""
     for path in directory.iterdir():
         if path.name == keep:
             continue
@@ -438,7 +438,7 @@ def empty(directory: Path, keep: str) -> None:
 
 
 def name_fields(error: BaseException) -> None:
-    """Rewrite the message of an error in the field names of the fleet file."""
+    """Translate environment variable names in an error message into fleet field paths."""
     if error.args and isinstance(error.args[0], str):
         named = fleet_env.fleet_terms(error.args[0])
         if named != error.args[0]:
@@ -446,7 +446,7 @@ def name_fields(error: BaseException) -> None:
 
 
 def stamp(job: dict[str, Any], inputs: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Annotate a Job with the digest of its labels, specification and inputs."""
+    """Annotate a Job manifest with the canonical digest of its labels, spec, and inputs."""
     content = (inputs or {}).get("binaryData") or {}, (inputs or {}).get("data") or {}
     digest = canonical_digest(
         {

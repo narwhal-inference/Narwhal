@@ -13,8 +13,8 @@ Every `narwhal profile` subcommand accepts these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Path of the router fleet JSON file. Required. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
+| `--fleet` | string | | Path to the fleet JSON file. Required. |
 
 ## `narwhal profile sweep`
 
@@ -42,27 +42,27 @@ narwhal profile sweep [-h] [--format {text,json}] [--metrics-url METRICS_URL] --
 | --- | --- | --- | --- |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
 | `--only` | string, repeatable | | Engine ID to profile. |
-| `--out` | string | | Output profile store path. |
-| `--limits` | string | | Profiling limits file listing max_num_seqs. |
+| `--out` | string | | Output path for the profile store. |
+| `--limits` | string | | Profiling limits file listing max_num_seqs per engine. |
 | `--router-url` | string | | Router URL for checking drained state. |
-| `--no-router` | flag | | Declare no router serves engines. |
-| `--observation-timeout-s` | float | | HTTP timeout in seconds per probe. |
-| `--overwrite` | flag | | Replace existing profile store and sidecar. |
-| `--prefill-lens` | string | `1024,1300,2300,4096,4300,8192,8300,12300` | Comma-separated input token counts for prefill sweep. |
-| `--decode-concurrency` | string | `1,4,16,48` | Comma-separated decode concurrency steps. |
-| `--decode-input-lens` | string | `512,4096,8192` | Comma-separated input token counts for decode sweep. |
-| `--cached-prefix-lens` | string | `2048,4096,8192` | Comma-separated cached prefix token counts. |
-| `--cached-suffix-lens` | string | `700,1300,2600` | Comma-separated uncached suffix token counts. |
+| `--no-router` | flag | | Declare that no router serves the fleet engines. |
+| `--observation-timeout-s` | float | | HTTP timeout in seconds for each sweep request. |
+| `--overwrite` | flag | | Replace the existing profile store and sample sidecar. |
+| `--prefill-lens` | string | `1024,1300,2300,4096,4300,8192,8300,12300` | Comma-separated counts of input tokens for the prefill sweep. |
+| `--decode-concurrency` | string | `1,4,16,48` | Comma-separated counts of concurrent decode streams. |
+| `--decode-input-lens` | string | `512,4096,8192` | Comma-separated counts of input tokens for the decode sweep. |
+| `--cached-prefix-lens` | string | `2048,4096,8192` | Comma-separated counts of cached prefix tokens. |
+| `--cached-suffix-lens` | string | `700,1300,2600` | Comma-separated counts of uncached suffix tokens. |
 | `--decode-tokens` | integer | `64` | Output tokens per decode stream. |
 | `--decode-repeats` | integer | `3` | Repetitions per decode sweep point. |
 | `--warmup-requests` | integer | `0` | Discarded warmup requests per role. |
 | `--prefill-repeats` | integer | `3` | Repetitions per prefill length. |
 | `--colocated` | flag | | Send load to colocated peer engines. |
-| `--neighbour-prefill-rps` | float | | Prefill neighbour requests per second. |
-| `--neighbour-decode-rps` | float | | Decode neighbour requests per second. |
-| `--neighbour-prefill-tokens` | integer | | Prefill neighbour input tokens. |
-| `--neighbour-decode-input-tokens` | integer | | Decode neighbour input tokens. |
-| `--neighbour-decode-output-tokens` | integer | | Decode neighbour output tokens. |
+| `--neighbour-prefill-rps` | float | | Requests per second to each prefill neighbour. |
+| `--neighbour-decode-rps` | float | | Requests per second to each decode neighbour. |
+| `--neighbour-prefill-tokens` | integer | | Input tokens per request to a prefill neighbour. |
+| `--neighbour-decode-input-tokens` | integer | | Input tokens per request to a decode neighbour. |
+| `--neighbour-decode-output-tokens` | integer | | Output tokens per request to a decode neighbour. |
 
 ## `narwhal profile refit`
 
@@ -74,12 +74,12 @@ narwhal profile refit [-h] [--format {text,json}] --fleet FLEET --samples SAMPLE
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--samples`, `--refit-samples` | string | | Sample sidecar path. Required. |
-| `--out` | string | | Output profile store path. Required. |
+| `--samples`, `--refit-samples` | string | | Path to the sample sidecar. Required. |
+| `--out` | string | | Output path for the profile store. Required. |
 
 ## `narwhal profile merge`
 
-Combine measured profile stores and keep rows for the configured fleet.
+Merge measured profile stores and keep rows for the configured fleet.
 
 ```text
 narwhal profile merge [-h] [--format {text,json}] --fleet FLEET --store STORES --out OUT
@@ -87,8 +87,8 @@ narwhal profile merge [-h] [--format {text,json}] --fleet FLEET --store STORES -
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--store`, `--merge` | string, repeatable | | Measured profile store path. Required. |
-| `--out` | string | | Output profile store path. Required. |
+| `--store`, `--merge` | string, repeatable | | Path to a measured profile store. Required. |
+| `--out` | string | | Output path for the profile store. Required. |
 
 ## `narwhal profile copy`
 
@@ -100,6 +100,6 @@ narwhal profile copy [-h] [--format {text,json}] --fleet FLEET --from IID --to I
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--from` | string | | Source ID. Required. |
-| `--to` | string | | Target ID. Required. |
-| `--out` | string | | Output profile store path. Required. |
+| `--from` | string | | Source engine ID. Required. |
+| `--to` | string | | Target engine ID. Required. |
+| `--out` | string | | Output path for the profile store. Required. |

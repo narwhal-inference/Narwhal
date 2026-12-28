@@ -1,4 +1,4 @@
-"""HTTP checks made on a host by `narwhal deploy run`, from the host image."""
+"""Host-side HTTP checks run inside the host image during `narwhal deploy run`."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _emit(name: str, content: bytes) -> None:
 
 
 def trusting(ca: str) -> ssl.SSLContext:
-    """TLS context that trusts the system's authorities and the certificates of a PEM file."""
+    """TLS context that trusts system root CAs plus certificates from `ca`."""
     context = ssl.create_default_context()
     context.load_verify_locations(cafile=ca)
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
@@ -100,7 +100,7 @@ def _request(
 
 
 class _Redirected(http.client.HTTPSConnection):
-    """HTTPS connection to another address than the URL's, verified against the URL's host."""
+    """HTTPS connection to an override address that checks TLS against the URL hostname."""
 
     def __init__(self, url: str, address: str, context: ssl.SSLContext) -> None:
         parts = urlsplit(url)
@@ -110,7 +110,7 @@ class _Redirected(http.client.HTTPSConnection):
         self.tls = context
 
     def connect(self) -> None:
-        """Open the TCP connection to the address and verify the URL's host on it."""
+        """Open a TCP socket to the override address and check TLS for the URL hostname."""
         raw = socket.create_connection(self.address, self.timeout)
         self.sock = self.tls.wrap_socket(raw, server_hostname=self.host)
 
@@ -125,7 +125,7 @@ def _redirected_status(url: str, address: str, context: ssl.SSLContext) -> int:
 
 
 def wait(url: str, seconds: float, ca: str | None = None, connect: str | None = None) -> int:
-    """Wait for HTTP 200 on a route, with optional PEM TLS and host override."""
+    """Poll `url` until it returns HTTP 200, with optional CA bundle and connect override."""
     context = trusting(ca) if ca else None
     deadline = time.monotonic() + seconds
     problem = ""
@@ -144,7 +144,7 @@ def wait(url: str, seconds: float, ca: str | None = None, connect: str | None = 
 
 
 def status(url: str) -> int:
-    """Print the HTTP status of a route."""
+    """Print the HTTP status code from `url`, or `0` on transport failure."""
     print(_answer(url))
     return 0
 
@@ -153,7 +153,7 @@ READY = "/ready"
 
 
 def witness(base: str) -> int:
-    """Print the lease held by narwhal-witness."""
+    """Fetch `/lease` from `narwhal-witness`, check its HMAC signature, and print the lease JSON."""
     token = read_token()
     sent = signed_headers(token, "GET", "/lease", b"")
     request = urllib.request.Request(base + "/lease", headers=sent)
@@ -195,7 +195,7 @@ def _answer(url: str) -> int:
 
 
 def _controls(base: str) -> tuple[bool, str]:
-    """Whether a router reports controls_fleet in /ready, with the status it returned."""
+    """Pair of `(controls_fleet, status_label)` read from `/ready` on `base`."""
     try:
         code, content = _request(base + READY, timeout=5)
     except OSError:
@@ -244,7 +244,7 @@ def _metrics(base: str, token: str) -> list[Sample]:
 
 
 def overhead_terms(before: list[Sample], after: list[Sample]) -> dict[str, float]:
-    """Router overhead per first token between two metric scrapes, with its counter deltas."""
+    """Per-request router overhead and counter deltas between two `/metrics` scrapes."""
 
     def delta(name: str, **labels: str) -> float:
         return sum(families.values(after, name, labels)) - sum(
@@ -272,7 +272,7 @@ def overhead_terms(before: list[Sample], after: list[Sample]) -> dict[str, float
 
 
 class CounterReset(ValueError):
-    """Error for router counters that went back during a measurement window."""
+    """Exception raised when router metric counters decrease during a measurement window."""
 
     pass
 
@@ -290,7 +290,7 @@ def overhead(
     rounds: int,
     warmup: int,
 ) -> int:
-    """Measure the time added by the router before the first token and emit overhead.json."""
+    """Measure median router latency overhead before the first token and emit `overhead.json`."""
     body = completion.encode()
     token = read_token()
 
@@ -372,7 +372,7 @@ def overhead(
 
 
 def responses(base: str, completion: str | None, *, serving: bool = False) -> int:
-    """Emit the health, readiness, state, metrics and lifecycle answers of a router."""
+    """Fetch router health, readiness, state, metrics, and lifecycle routes and emit files."""
     routes: list[tuple[str, str, bytes | None]] = [
         (n, p, None) for n, p in ROUTES if not serving or p in SERVING
     ]
@@ -389,7 +389,7 @@ def responses(base: str, completion: str | None, *, serving: bool = False) -> in
 
 
 def readmit(base: str, engines: list[str], seconds: float) -> int:
-    """Wait until the router serves the new process of each restarted engine."""
+    """Readmit restarted engines at `base` and wait until each new process enters placement."""
     from narwhal.fleet import actions
     from narwhal.fleet.routers import RouterClient
 
@@ -486,7 +486,7 @@ def readmit(base: str, engines: list[str], seconds: float) -> int:
 
 
 def fleet(request: dict[str, Any], bases: list[str]) -> int:
-    """Run one `narwhal fleet` request at the routers and emit its result."""
+    """Execute one `narwhal fleet` action against `bases` and emit `result.json`."""
     from narwhal.fleet import actions
     from narwhal.fleet.routers import RouterClient
 
@@ -515,7 +515,7 @@ def fleet(request: dict[str, Any], bases: list[str]) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the host HTTP checks."""
+    """Argument parser for the host HTTP check CLI."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -526,16 +526,19 @@ def build_parser() -> argparse.ArgumentParser:
     waiting.add_argument("url", help="URL to request")
     waiting.add_argument("seconds", type=float, help="seconds to wait")
     waiting.add_argument(
-        "--ca", help="PEM file of certificates to trust for an https URL, beside the system's"
+        "--ca",
+        help="PEM CA bundle trusted alongside system root certificates for HTTPS URLs",
     )
     waiting.add_argument(
-        "--connect", help="HOST:PORT to connect to for an https URL, verified against its host"
+        "--connect",
+        help="override HOST:PORT for an HTTPS connection, with TLS checked against the URL "
+        "hostname",
     )
     kept = add("responses")
-    kept.add_argument("base", help="base URL of the router")
+    kept.add_argument("base", help="router base URL")
     kept.add_argument(
         "--completion",
-        help="JSON body of one completion request to send and return as completion.json",
+        help="JSON completion request body sent once and emitted as completion.json",
     )
     kept.add_argument(
         "--serving", action="store_true", help="return only the /health and /ready responses"
@@ -543,46 +546,46 @@ def build_parser() -> argparse.ArgumentParser:
     answered = add("status")
     answered.add_argument("url", help="URL to request")
     controlled = add("controls")
-    controlled.add_argument("base", help="base URL of the router")
+    controlled.add_argument("base", help="router base URL")
     controlling = add("control")
     controlling.add_argument("seconds", type=float, help="seconds to wait")
-    controlling.add_argument("bases", nargs="+", metavar="BASE", help="base URL of each router")
+    controlling.add_argument("bases", nargs="+", metavar="BASE", help="base URL for each router")
     measured = add("overhead")
-    measured.add_argument("base", help="base URL of the router")
+    measured.add_argument("base", help="router base URL")
     measured.add_argument(
-        "--completion", required=True, help="JSON body of the completion request to send"
+        "--completion", required=True, help="JSON completion request body sent in each round"
     )
-    measured.add_argument("--requests", type=int, required=True, help="requests in each round")
+    measured.add_argument("--requests", type=int, required=True, help="requests per round")
     measured.add_argument(
-        "--concurrency", type=int, required=True, help="requests in flight at once"
+        "--concurrency", type=int, required=True, help="concurrent requests in flight"
     )
     measured.add_argument(
-        "--limit", type=float, required=True, help="limit of the median overhead, in seconds"
+        "--limit", type=float, required=True, help="maximum median router overhead in seconds"
     )
-    measured.add_argument("--rounds", type=int, required=True, help="number of measured rounds")
+    measured.add_argument("--rounds", type=int, required=True, help="number of measurement rounds")
     measured.add_argument(
-        "--warmup", type=int, required=True, help="requests to send before the first round"
+        "--warmup", type=int, required=True, help="warmup requests sent before the first round"
     )
     witnessed = add("witness")
-    witnessed.add_argument("base", help="base URL of the witness")
+    witnessed.add_argument("base", help="witness base URL")
     readmitted = add("readmit")
-    readmitted.add_argument("base", help="base URL of the router that controls the fleet")
+    readmitted.add_argument("base", help="base URL for the controlling router")
     readmitted.add_argument("seconds", type=float, help="seconds to wait")
     readmitted.add_argument(
         "engines",
         nargs="*",
         metavar="IID[=START]",
-        help="ID of a restarted engine, with the process start that the engine had before its "
-        "restart when one is known",
+        help="restarted engine ID, optionally paired with its prior process-start timestamp as "
+        "IID=START",
     )
     requested = add("fleet")
-    requested.add_argument("--request", required=True, help="fleet request, as JSON")
-    requested.add_argument("bases", nargs="+", metavar="BASE", help="base URL of each router")
+    requested.add_argument("--request", required=True, help="fleet action payload in JSON")
+    requested.add_argument("bases", nargs="+", metavar="BASE", help="base URL for each router")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the host HTTP check named on the command line."""
+    """Parse CLI arguments and run the selected host HTTP check."""
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

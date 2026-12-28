@@ -1,4 +1,4 @@
-"""OpenAPI schema and printer columns of the NarwhalFleet."""
+"""OpenAPI v3 schema and `kubectl` printer columns for the `NarwhalFleet` resource."""
 
 from __future__ import annotations
 
