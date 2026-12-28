@@ -1,1 +1,0 @@
-**Sample-verified profile cards:** `narwhal-profile` exports redacted profile cards and checks their sample curves against GPU roofline bounds on CPU. Narwhal bundles 10 NVIDIA B200 cards for offline simulation.
