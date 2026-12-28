@@ -122,6 +122,7 @@ class SimulationConfig:
     reactive_demand_rise_tolerance: float = 0.25
     reactive_decode_recovery: bool = False
     decode_stepping: DecodeStepping = "cohort"
+    retain_outcomes: bool = True
 
     def __post_init__(self) -> None:
         if self.instances is not None:
@@ -2176,6 +2177,15 @@ class VirtualEnginePool:
         self.out_of_domain_requests = 0
         self.out_of_domain_reasons: Counter[str] = Counter()
         self._refusal_reasons: Counter[str] = Counter()
+        self._retain_outcomes = bool(config.retain_outcomes)
+        self._sum_completed = 0
+        self._sum_refused = 0
+        self._sum_expired = 0
+        self._sum_within_slo = 0
+        self._sum_completed_tokens = 0
+        self._sum_goodput_tokens = 0
+        self._sum_cache_hits = 0
+        self._sum_cached_prefix_tokens = 0
         self._outcomes_list: list[RequestOutcome | None] = []
         self._outcomes_extra: dict[int, RequestOutcome] = {}
         self._outcomes_win = self.scheduler.outcomes
@@ -2379,41 +2389,54 @@ class VirtualEnginePool:
         """Compiled summary, timeline, and ordered outcomes of the simulation."""
         if self._lite_monitor:
             self._flush_lite_counters()
-        if not self._outcomes_extra:
-            out_l = self._outcomes_list
-            if len(out_l) == self._offered and None not in out_l:
-                ordered: tuple[RequestOutcome, ...] = tuple(out_l)  # type: ignore[arg-type]
-            else:
-                ordered = tuple(item for item in out_l if item is not None)
+        if not self._retain_outcomes:
+            ordered: tuple[RequestOutcome, ...] = ()
+            completed = self._sum_completed
+            refused = self._sum_refused
+            expired = self._sum_expired
+            within_slo = self._sum_within_slo
+            completed_tokens = self._sum_completed_tokens
+            goodput_tokens = self._sum_goodput_tokens
+            cache_hits = self._sum_cache_hits
+            cached_prefix_tokens = self._sum_cached_prefix_tokens
         else:
-            dense = {idx: item for idx, item in enumerate(self._outcomes_list) if item is not None}
-            merged = {**self._outcomes_extra, **dense}
-            ordered = tuple(merged[idx] for idx in sorted(merged))
-        completed = 0
-        refused = 0
-        expired = 0
-        within_slo = 0
-        completed_tokens = 0
-        goodput_tokens = 0
-        cache_hits = 0
-        cached_prefix_tokens = 0
-        for item in ordered:
-            c_tok = item[9]
-            if c_tok > 0:
-                cache_hits += 1
-                cached_prefix_tokens += c_tok
-            term = item[11]
-            if term == "completed":
-                completed += 1
-                out_t = item[7]
-                completed_tokens += out_t
-                if item[19]:
-                    within_slo += 1
-                    goodput_tokens += out_t
-            elif term == "refused":
-                refused += 1
-            elif term == "expired":
-                expired += 1
+            if not self._outcomes_extra:
+                out_l = self._outcomes_list
+                if len(out_l) == self._offered and None not in out_l:
+                    ordered = tuple(out_l)  # type: ignore[arg-type]
+                else:
+                    ordered = tuple(item for item in out_l if item is not None)
+            else:
+                dense = {
+                    idx: item for idx, item in enumerate(self._outcomes_list) if item is not None
+                }
+                merged = {**self._outcomes_extra, **dense}
+                ordered = tuple(merged[idx] for idx in sorted(merged))
+            completed = 0
+            refused = 0
+            expired = 0
+            within_slo = 0
+            completed_tokens = 0
+            goodput_tokens = 0
+            cache_hits = 0
+            cached_prefix_tokens = 0
+            for item in ordered:
+                c_tok = item[9]
+                if c_tok > 0:
+                    cache_hits += 1
+                    cached_prefix_tokens += c_tok
+                term = item[11]
+                if term == "completed":
+                    completed += 1
+                    out_t = item[7]
+                    completed_tokens += out_t
+                    if item[19]:
+                        within_slo += 1
+                        goodput_tokens += out_t
+                elif term == "refused":
+                    refused += 1
+                elif term == "expired":
+                    expired += 1
         attainment = within_slo / self._offered if self._offered > 0 else 0.0
         start_s = 0.0 if self._first_arrival_s is None else self._first_arrival_s
         duration_s = max(0.0, self._last_finish_s - start_s)
@@ -3555,7 +3578,7 @@ class VirtualEnginePool:
         self._offered += 1
         if self._first_arrival_s is None:
             self._first_arrival_s = now
-        if req_index == len(self._outcomes_list):
+        if self._retain_outcomes and req_index == len(self._outcomes_list):
             self._outcomes_list.append(None)
         req_id = arrival.request_id or f"sim-{req_index}"
         pool = self._ctx_pool
@@ -3969,34 +3992,35 @@ class VirtualEnginePool:
                 self.out_of_domain_reasons[violation] += 1
                 if now > self._last_finish_s:
                     self._last_finish_s = now
-                self._store_outcome(
-                    req_index,
-                    RequestOutcome(
+                if self._retain_outcomes:
+                    self._store_outcome(
                         req_index,
-                        req_id,
-                        arrival.phase,
-                        arrival.session_id,
-                        now,
-                        now,
-                        in_tok,
-                        0,
-                        out_tok,
-                        0,
-                        None,
-                        "out_of_domain",
-                        violation,
-                        None,
-                        None,
-                        None,
-                        None,
-                        False,
-                        False,
-                        False,
-                        None,
-                        None,
-                        0.0,
-                    ),
-                )
+                        RequestOutcome(
+                            req_index,
+                            req_id,
+                            arrival.phase,
+                            arrival.session_id,
+                            now,
+                            now,
+                            in_tok,
+                            0,
+                            out_tok,
+                            0,
+                            None,
+                            "out_of_domain",
+                            violation,
+                            None,
+                            None,
+                            None,
+                            None,
+                            False,
+                            False,
+                            False,
+                            None,
+                            None,
+                            0.0,
+                        ),
+                    )
                 return
 
         single = self._is_aggregated or (0 < out_tok < self._single_leg_min_out)
@@ -6138,42 +6162,53 @@ class VirtualEnginePool:
 
         ttft_ok = ttft_s <= slo_ttft
         tpot_ok = tpot_s is None or tpot_s <= slo_tpot
+        within_ok = ttft_ok and tpot_ok
         if now > self._last_finish_s:
             self._last_finish_s = now
-        idx_c = ctx.index
-        out_item: RequestOutcome = _TUPLE_NEW(
-            RequestOutcome,
-            (
-                idx_c,
-                req.rid,
-                arr.phase,
-                arr.session_id,
-                arrived,
-                now,
-                req.input_len,
-                delivered,
-                delivered,
-                ctx.placed_cached_tokens,
-                200,
-                "completed",
-                None,
-                ttft_s,
-                prefill_ttft_s,
-                tpot_s,
-                router_tpot_s,
-                ttft_ok,
-                tpot_ok,
-                ttft_ok and tpot_ok,
-                ctx.prefill_iid,
-                decode_iid,
-                ctx.queue_wait_s,
-            ),
-        )
-        out_list = self._outcomes_list
-        if 0 <= idx_c < len(out_list):
-            out_list[idx_c] = out_item
-        else:
-            self._store_outcome(idx_c, out_item)
+        placed_cached = ctx.placed_cached_tokens
+        if placed_cached > 0:
+            self._sum_cache_hits += 1
+            self._sum_cached_prefix_tokens += placed_cached
+        self._sum_completed += 1
+        self._sum_completed_tokens += delivered
+        if within_ok:
+            self._sum_within_slo += 1
+            self._sum_goodput_tokens += delivered
+        if self._retain_outcomes:
+            idx_c = ctx.index
+            out_item: RequestOutcome = _TUPLE_NEW(
+                RequestOutcome,
+                (
+                    idx_c,
+                    req.rid,
+                    arr.phase,
+                    arr.session_id,
+                    arrived,
+                    now,
+                    req.input_len,
+                    delivered,
+                    delivered,
+                    placed_cached,
+                    200,
+                    "completed",
+                    None,
+                    ttft_s,
+                    prefill_ttft_s,
+                    tpot_s,
+                    router_tpot_s,
+                    ttft_ok,
+                    tpot_ok,
+                    within_ok,
+                    ctx.prefill_iid,
+                    decode_iid,
+                    ctx.queue_wait_s,
+                ),
+            )
+            out_list = self._outcomes_list
+            if 0 <= idx_c < len(out_list):
+                out_list[idx_c] = out_item
+            else:
+                self._store_outcome(idx_c, out_item)
 
         if (
             self._in_fast_run
@@ -6188,18 +6223,45 @@ class VirtualEnginePool:
             if req.cached_tokens is not _EMPTY_INT_DICT:
                 req.cached_tokens = _EMPTY_INT_DICT
                 req.cache_checked_at = None
+            if req.cache_sequences is not _EMPTY_SEQ_DICT:
+                req.cache_sequences = _EMPTY_SEQ_DICT
+            if req.cache_identities is not _EMPTY_ID_DICT:
+                req.cache_identities = _EMPTY_ID_DICT
+            req.cache_placement = None
             req.demand_arrival = None
+            req.borrowed = False
+            req.single_leg = False
+            ctx.queue_wait_s = 0.0
             ctx.prefill_iid = None
             ctx.decode_iid = None
             ctx.placed_cached_tokens = 0
             ctx.prefilled_at_s = None
             ctx.first_token_at_s = None
-            if ctx.decode_seat_at_s is not None:
-                ctx.decode_seat_at_s = None
+            ctx.slot_wait_first_s = None
+            ctx.decode_seat_at_s = None
             ctx.decode_seated = False
             ctx.prefill_started = False
+            ctx.prefill_cache_held = False
+            ctx.decode_cache_held = False
+            ctx.prefill_tail_held = 0
+            ctx.decode_tail_held = 0
+            ctx.prefill_priced_s = 0.0
+            ctx.prefill_sent_on_rt = False
+            ctx.decode_placed_iid = ""
+            ctx.decode_placed_at_s = 0.0
+            ctx.decode_seated_at_s = -1.0
+            ctx.leg_began_iid = ""
+            ctx.leg_began_at_s = -1.0
+            ctx.first_token_due_s = 0.0
+            ctx.calibrated_due_s = 0.0
+            ctx.decode_started_on = ""
+            ctx.last_token_at_s = 0.0
+            ctx.served_prefill_s = 0.0
             ctx.prefill_rt = None
             ctx.decode_rt = None
+            ctx.join_cursor = 0
+            ctx.finish_cursor = -1
+            ctx.base_output_len = 0
             self._ctx_pool.append(ctx)
 
         if rt.waiting_seats:
@@ -6248,37 +6310,42 @@ class VirtualEnginePool:
             reason = "no_schedulable_engines"
 
         self._refusal_reasons[reason] += 1
+        self._sum_refused += 1
+        if ctx.placed_cached_tokens > 0:
+            self._sum_cache_hits += 1
+            self._sum_cached_prefix_tokens += ctx.placed_cached_tokens
         self._outcomes_win.note_outcome(False, True, at=now)
         if now > self._last_finish_s:
             self._last_finish_s = now
-        self._store_outcome(
-            ctx.index,
-            RequestOutcome(
+        if self._retain_outcomes:
+            self._store_outcome(
                 ctx.index,
-                req.rid,
-                ctx.arrival.phase,
-                ctx.arrival.session_id,
-                ctx.arrival.at_s,
-                now,
-                req.input_len,
-                0,
-                ctx.arrival.output_tokens,
-                ctx.placed_cached_tokens,
-                status,
-                terminal,
-                reason,
-                None,
-                None,
-                None,
-                None,
-                False,
-                True,
-                False,
-                ctx.prefill_iid,
-                ctx.decode_iid,
-                ctx.queue_wait_s,
-            ),
-        )
+                RequestOutcome(
+                    ctx.index,
+                    req.rid,
+                    ctx.arrival.phase,
+                    ctx.arrival.session_id,
+                    ctx.arrival.at_s,
+                    now,
+                    req.input_len,
+                    0,
+                    ctx.arrival.output_tokens,
+                    ctx.placed_cached_tokens,
+                    status,
+                    terminal,
+                    reason,
+                    None,
+                    None,
+                    None,
+                    None,
+                    False,
+                    True,
+                    False,
+                    ctx.prefill_iid,
+                    ctx.decode_iid,
+                    ctx.queue_wait_s,
+                ),
+            )
         if self._any_queue_waiters() or not self._has_active_work():
             self._notify_queues()
 
@@ -6289,37 +6356,42 @@ class VirtualEnginePool:
         now = self.clock._now
         req = ctx.request
         self._cleanup_failed_context(ctx)
+        self._sum_expired += 1
+        if ctx.placed_cached_tokens > 0:
+            self._sum_cache_hits += 1
+            self._sum_cached_prefix_tokens += ctx.placed_cached_tokens
         self._outcomes_win.note_outcome(False, True, at=now)
         if now > self._last_finish_s:
             self._last_finish_s = now
-        self._store_outcome(
-            ctx.index,
-            RequestOutcome(
+        if self._retain_outcomes:
+            self._store_outcome(
                 ctx.index,
-                req.rid,
-                ctx.arrival.phase,
-                ctx.arrival.session_id,
-                ctx.arrival.at_s,
-                now,
-                req.input_len,
-                0,
-                ctx.arrival.output_tokens,
-                ctx.placed_cached_tokens,
-                504,
-                "expired",
-                reason,
-                None,
-                None,
-                None,
-                None,
-                False,
-                True,
-                False,
-                ctx.prefill_iid,
-                ctx.decode_iid,
-                ctx.queue_wait_s,
-            ),
-        )
+                RequestOutcome(
+                    ctx.index,
+                    req.rid,
+                    ctx.arrival.phase,
+                    ctx.arrival.session_id,
+                    ctx.arrival.at_s,
+                    now,
+                    req.input_len,
+                    0,
+                    ctx.arrival.output_tokens,
+                    ctx.placed_cached_tokens,
+                    504,
+                    "expired",
+                    reason,
+                    None,
+                    None,
+                    None,
+                    None,
+                    False,
+                    True,
+                    False,
+                    ctx.prefill_iid,
+                    ctx.decode_iid,
+                    ctx.queue_wait_s,
+                ),
+            )
         if self._any_queue_waiters() or not self._has_active_work():
             self._notify_queues()
 

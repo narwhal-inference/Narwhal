@@ -510,7 +510,8 @@ def _read_journal(path: Path) -> Iterator[TraceArrival]:
                 out_tokens = raw_wanted
             else:
                 continue
-            hash_ids = _optional_hash_ids(row.get("hash_ids"), where)
+            raw_hashes = row.get("hash_ids") if "hash_ids" in row else row.get("prefix_hashes")
+            hash_ids = _optional_hash_ids(raw_hashes, where)
             req_id = (
                 str(row["client_rid"])
                 if isinstance(row.get("client_rid"), str) and row["client_rid"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from narwhal import backends
@@ -873,3 +875,28 @@ def test_adaptive_cached_multiturn_and_lite_monitor_queries(make_sim_profile):
     assert fast_pool.controller.demand.arrivals.count() == 0
     fast_pool.monitor.remove("e3")
     assert "e3" not in fast_pool.monitor.instances
+
+    recycled_pool = VirtualEnginePool(replace(pool.config, retain_outcomes=False))
+    recycled_res = recycled_pool.run(arrivals)
+    assert recycled_res.outcomes == ()
+    assert recycled_res.completed == res.completed
+    assert recycled_res.within_slo == res.within_slo
+    assert recycled_res.goodput_output_tokens == res.goodput_output_tokens
+    assert recycled_res.cache_hits == res.cache_hits
+    assert recycled_pool._ctx_pool
+    for pooled_ctx in recycled_pool._ctx_pool:
+        assert pooled_ctx.last_token_at_s == 0.0
+        assert pooled_ctx.served_prefill_s == 0.0
+        assert pooled_ctx.prefill_priced_s == 0.0
+        assert pooled_ctx.decode_placed_iid == ""
+        assert pooled_ctx.decode_placed_at_s == 0.0
+        assert pooled_ctx.decode_seated_at_s == -1.0
+        assert pooled_ctx.leg_began_iid == ""
+        assert pooled_ctx.leg_began_at_s == -1.0
+        assert pooled_ctx.decode_started_on == ""
+        assert pooled_ctx.join_cursor == 0
+        assert pooled_ctx.finish_cursor == -1
+        assert pooled_ctx.base_output_len == 0
+        assert pooled_ctx.request.cache_placement is None
+        assert not pooled_ctx.request.borrowed
+        assert not pooled_ctx.request.single_leg
