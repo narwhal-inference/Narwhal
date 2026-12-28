@@ -20,7 +20,7 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md) and [Collecting
 ## Options
 
 ```text
-narwhal [-h] [--version] [--format {text,json}] {config,diagnostics,deploy,fleet,dev} ...
+narwhal [-h] [--version] [--format {text,json}] {config,diagnostics,deploy,fleet,dev,what-if} ...
 ```
 
 | Option | Type | Default | Description |

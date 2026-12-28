@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .braille import BraillePlot, BrailleSeries, ReferenceLine
 from .cache import SimulatedPrefixCache
 from .clock import EventHandle, EventLoop, VirtualClock
 from .engine import (
@@ -60,6 +61,8 @@ from .traces import (
 __all__ = [
     "BOTTLENECKS",
     "TRACE_FORMATS",
+    "BraillePlot",
+    "BrailleSeries",
     "CardComparisonEntry",
     "CardComparisonResult",
     "CounterfactualReport",
@@ -72,6 +75,7 @@ __all__ = [
     "PhaseSpec",
     "RateCliffPoint",
     "RateCliffResult",
+    "ReferenceLine",
     "RequestOutcome",
     "SimAdmissionQueue",
     "SimulatedPrefixCache",
