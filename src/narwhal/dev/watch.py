@@ -26,6 +26,7 @@ from narwhal.observability.metrics import families
 from narwhal.runtime import control_token
 
 from ..logo import SMALL, art
+from ..terminal.console import no_color_active
 from . import lifecycle
 from .ask import PHASES
 
@@ -605,7 +606,13 @@ def _live(
     seen: deque[float] = deque(maxlen=RECENT_SWITCHES)
     counted: int | None = None
     drawn = 0
-    console = Console(file=out, force_terminal=True)
+    muted = no_color_active()
+    console = Console(
+        file=out,
+        force_terminal=True,
+        no_color=muted,
+        color_system=None if muted else "auto",
+    )
     with Live(console=console, screen=True, auto_refresh=False) as live:
         try:
             while (frames is None or drawn < frames) and not (stop and stop()):

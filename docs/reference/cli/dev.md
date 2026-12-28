@@ -53,7 +53,7 @@ narwhal dev watch [-h] [--format {text,json}] [--run RUN] [--interval INTERVAL] 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--interval` | float | `1.0` | Seconds between redraws. |
-| `--once` | flag | | Print one frame as JSON and exit. |
+| `--once` | flag | | Print one frame from two readings one interval apart and exit. |
 
 `--interval` is positive.
 

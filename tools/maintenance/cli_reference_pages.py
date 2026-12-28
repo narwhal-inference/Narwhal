@@ -206,7 +206,7 @@ PAGES: tuple[Page, ...] = (
             ROOT_PARSER,
             only=("config", "diagnostics"),
             rules=(
-                ("", "`--format` is accepted before or after the subcommand."),
+                ("", "`--format` and `--color` are accepted before or after the subcommand."),
                 (
                     "diagnostics collect",
                     "`--router` is an absolute `http` or `https` URL without credentials, a query "

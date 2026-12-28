@@ -19,11 +19,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from rich import box
+from rich.table import Table
+from rich.text import Text
 
 from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
+from ..terminal.console import chip, interactive_console
 from . import actions, record
 from .routers import NoController, RouterClient
 from .watch import READ_SECONDS, Reader
@@ -42,8 +46,8 @@ DESCRIPTIONS = {
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
-    "watch": "Display each engine's role and in-flight requests on an SSH fleet, "
-    "hosts, from the state and metrics of its router. Each frame also shows the time to first "
+    "watch": "Display each engine's role and in-flight requests on an SSH fleet "
+    "from the state and metrics of its router. Each frame also shows the time to first "
     "token and the time per output token at the median and the 95th percentile, the throughput "
     "and the role switches. After a takeover, the view reads the router that holds the lease.",
 }
@@ -796,8 +800,12 @@ def _annotate_remove(document: Mapping[str, Any], directory: Path | None) -> Non
 
 
 def _print(document: Mapping[str, Any]) -> None:
-    """Print an action document as text."""
+    """Print an action document as Rich tables on terminals or plain text on pipes."""
     if document["action"] == "status":
+        console = interactive_console(json=results.json_mode())
+        if console is not None:
+            _print_status_rich(console, document)
+            return
         for router in document.get("routers") or []:
             state = "ready" if router["ready"] else f"not ready ({router['reason'] or 'no reason'})"
             holder = " holds the lease," if router["url"] == document.get("router") else ""
@@ -843,6 +851,93 @@ def _print(document: Mapping[str, Any]) -> None:
             print(f"  {change['warning']}")
     for row in document.get("differences") or []:
         print(f"  {row['engine']} still differs from the fleet file: {row['difference']}")
+
+
+def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
+    """Print `narwhal fleet status` as Rich router and engine membership tables."""
+    muted = bool(console.no_color)
+    routers = document.get("routers") or []
+    lease = document.get("lease") or {}
+    membership = document.get("membership")
+    if routers:
+        r_table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+        r_table.add_column("Router", no_wrap=True)
+        r_table.add_column("Role", no_wrap=True)
+        r_table.add_column("State", no_wrap=True)
+        r_table.add_column("Lease / Detail", no_wrap=True)
+        for router in routers:
+            is_holder = router["url"] == document.get("router")
+            badge = (
+                chip("PRIMARY", "green", no_color=muted)
+                if is_holder
+                else chip("STANDBY", "cyan", no_color=muted)
+            )
+            state_label = "ready" if router["ready"] else (router["reason"] or "not ready")
+            state_style = "" if muted else ("green" if router["ready"] else "yellow")
+            detail_parts = []
+            if is_holder and lease.get("epoch") is not None:
+                detail_parts.append(f"epoch {lease['epoch']}")
+            if is_holder and membership is not None:
+                detail_parts.append(f"membership gen {membership['generation']}")
+            if not is_holder and not router["ready"] and router["reason"] == "shadowing":
+                detail_parts.append("ready for takeover")
+            r_table.add_row(
+                router["url"],
+                Text(*badge),
+                Text(state_label, style=state_style),
+                Text("  ·  ".join(detail_parts), style="" if muted else "dim"),
+            )
+        console.print(r_table)
+    if membership is not None:
+        e_table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+        e_table.add_column("Engine", no_wrap=True)
+        e_table.add_column("Role", no_wrap=True)
+        e_table.add_column("State", no_wrap=True)
+        e_table.add_column("Placement", no_wrap=True)
+        e_table.add_column("Flags", no_wrap=True)
+        for row in membership["engines"]:
+            role = str(row["role"] or "-")
+            role_color = "cyan" if role == "prefill" else "magenta"
+            role_cell = (
+                Text(*chip(role, role_color, no_color=muted))
+                if role in ("prefill", "decode")
+                else Text(role)
+            )
+            state = str(row["state"])
+            state_style = "" if muted else ("green" if state == "active" else "yellow")
+            placed = "in placement" if row["accepts_new"] else "out of placement"
+            placed_style = "" if muted else ("dim" if row["accepts_new"] else "yellow")
+            flags = [
+                name
+                for name in ("ejected", "draining", "quarantined", "leaving")
+                if row[name] and not (name == "draining" and state in DRAIN_STATES)
+            ]
+            if row.get("build") == "next":
+                flags.append("next build")
+            e_table.add_row(
+                row["engine"],
+                role_cell,
+                Text(state, style=state_style),
+                Text(placed, style=placed_style),
+                Text(", ".join(flags), style="" if muted else ("yellow" if flags else "dim")),
+            )
+        console.print(e_table)
+    found = document.get("differences")
+    if found:
+        warn_mark = "!" if console.options.ascii_only else "⚠"
+        console.print(
+            Text(
+                f"{warn_mark} Differs from the fleet file:",
+                style="" if muted else "bold yellow",
+            )
+        )
+        for row in found:
+            detail = f": {row['error']}" if row.get("error") else ""
+            console.print(Text(f"  {row['engine']}: {row['difference'].replace('_', ' ')}{detail}"))
+            if row.get("relaunch"):
+                console.print(Text(f"    {relaunch_hint(document, row['engine'])}"))
+    elif found is not None and membership is not None:
+        console.print(Text("Every engine matches the fleet file.", style="" if muted else "green"))
 
 
 def run(args: argparse.Namespace) -> int:

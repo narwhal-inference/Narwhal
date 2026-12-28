@@ -827,3 +827,29 @@ def test_an_argument_error_exits_2_with_a_usage_message(capsys, argv):
 
     assert exited.value.code == 2
     assert "usage:" in capsys.readouterr().err
+
+
+def test_status_with_color_always_renders_rich_tables(narwhal_fleet, fleet, monkeypatch, capsys):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    fleet.state["ejected"].append("d0")
+
+    status = narwhal_fleet("--color", "always", "status")
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "PRIMARY" in out
+    assert "STANDBY" in out
+    assert "prefill" in out
+    assert "decode" in out
+    assert "\x1b[" in out
+
+
+def test_status_with_color_never_keeps_plain_lines(narwhal_fleet, fleet, monkeypatch, capsys):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+
+    status = narwhal_fleet("--color", "never", "status")
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "\x1b[" not in out
+    assert f"Router {HOLDER}: holds the lease, ready" in out

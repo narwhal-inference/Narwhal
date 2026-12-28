@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -77,7 +78,11 @@ def _piece(chunk: dict[str, Any]) -> tuple[str, bool]:
 
 
 async def ask(
-    client: httpx.AsyncClient, url: str, body: dict[str, Any], clock: Any = time.monotonic
+    client: httpx.AsyncClient,
+    url: str,
+    body: dict[str, Any],
+    clock: Any = time.monotonic,
+    on_text: Callable[[str], None] | None = None,
 ) -> Answer:
     """Send one streamed chat completion and time its first token and its token interval."""
     started = clock()
@@ -97,6 +102,8 @@ async def ask(
                     return Answer(False, error=json.dumps(chunk["error"])[:200])
                 piece, output = _piece(chunk)
                 text += piece
+                if piece and on_text is not None:
+                    on_text(piece)
                 if output:
                     last = clock()
                     if first is None:
@@ -175,7 +182,11 @@ def _legs(journal: Path, request_id: str | None) -> dict[str, Any]:
 
 
 async def _many(
-    url: str, bodies: list[dict[str, Any]], concurrency: int, transport: Any
+    url: str,
+    bodies: list[dict[str, Any]],
+    concurrency: int,
+    transport: Any,
+    on_text: Callable[[str], None] | None = None,
 ) -> tuple[list[Answer], float]:
     """Send requests at the given concurrency; return answers and elapsed seconds."""
     gate = asyncio.Semaphore(concurrency)
@@ -188,7 +199,7 @@ async def _many(
 
         async def one(body: dict[str, Any]) -> Answer:
             async with gate:
-                return await ask(client, url, body)
+                return await ask(client, url, body, on_text=on_text)
 
         started = time.monotonic()
         answers = await asyncio.gather(*(one(body) for body in bodies))
@@ -203,6 +214,7 @@ def run(
     concurrency: int = 1,
     max_tokens: int = 128,
     transport: Any = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> dict:
     """Send one prompt and report its reply, or send repeated requests and report their spread."""
     if prompt is None and repeat is None:
@@ -226,7 +238,8 @@ def run(
     if repeat is None:
         extra = {"temperature": 0, **extra}
     bodies = [_body(model, text, max_tokens, extra) for text in prompts]
-    answers, seconds = asyncio.run(_many(url, bodies, concurrency, transport))
+    callback = on_text if repeat is None else None
+    answers, seconds = asyncio.run(_many(url, bodies, concurrency, transport, on_text=callback))
     if repeat is None:
         answer = answers[0]
         if not answer.ok:

@@ -13,6 +13,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the `narwhal` command and return its exit status."""
     arguments = list(sys.argv[1:] if argv is None else argv)
     selected, _ = results.output_arguments(arguments)
+    selected, _ = results.color_arguments(selected)
     return results.invoke(
         "narwhal",
         arguments,
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_version_argument(parser)
     results.add_format(parser)
+    results.add_color(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
