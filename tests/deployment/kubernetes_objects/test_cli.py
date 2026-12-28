@@ -427,7 +427,7 @@ def test_fleet_request_carries_remove_and_names_release_on_older_controller(
             "reset, not 'remove'"
         ),
     )
-    with pytest.raises(cli.FleetRequestError, match=r"release 0\.65\.0 or newer"):
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.66\.0 or newer"):
         session.fleet_request("remove", ["n2"], 120.0, 60)
 
 
