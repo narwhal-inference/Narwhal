@@ -89,11 +89,12 @@ def test_listen_address_reads_the_host_and_port(url, address):
     [
         "https://127.0.0.1:18030",
         "http://127.0.0.1",
+        "http://127.0.0.1:0",
         "http://u:p@127.0.0.1:18030",
         "http://127.0.0.1:18030/metrics",
         "http://127.0.0.1:port",
     ],
-    ids=["https", "no-port", "credentials", "path", "bad-port"],
+    ids=["https", "no-port", "port-zero", "credentials", "path", "bad-port"],
 )
 def test_listen_address_rejects_a_url_that_is_not_an_http_origin(url):
     with pytest.raises(ValueError, match=METRICS_URL_ENV):
