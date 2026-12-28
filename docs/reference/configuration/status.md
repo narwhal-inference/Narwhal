@@ -61,12 +61,13 @@ State the controller observed. Per-instance detail stays in the run record.
 | `exports[].error` | Text, at most 1024 characters | Reason the export failed. |
 | `fleetRequests` | List of up to 4, unique by `nonce` | The controller's responses to the latest narwhal-inference.com/fleet-request values. |
 | `fleetRequests[].nonce` | 32 lower-case hex digits | The request's nonce. Required. |
-| `fleetRequests[].verb` | `status`, `drain`, `readmit` or `reset` | The request's verb. |
+| `fleetRequests[].verb` | One of the listed values | The request's verb. |
 | `fleetRequests[].job` | Text, at most 63 characters | The router-check Job's name. |
 | `fleetRequests[].outcome` | `ok`, `degraded`, `refused` or `failed` | The result's outcome. |
 | `fleetRequests[].result` | Text, at most 32768 characters | The result document, as JSON. |
 | `fleetRequests[].error` | Text, at most 1024 characters | Reason the request failed. |
 
+- `fleetRequests[].verb` is one of `status`, `drain`, `readmit`, `join` and `reset`.
 - `<stage>` is one of `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight` and `router-start`.
 
 ## Conditions

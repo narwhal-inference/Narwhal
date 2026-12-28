@@ -1,4 +1,4 @@
-"""The status, drain, readmit and reset actions of `narwhal fleet` at the router in control."""
+"""Status, drain, readmit, join and reset actions of `narwhal fleet` at the controlling router."""
 
 from __future__ import annotations
 
@@ -8,12 +8,17 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
+from ..config.loading import read_engine_spec
+from ..config.serialization import engine_row
+from ..redaction import credential_name
 from .routers import STATE_PATH, NoController, RouterClient, refusal
 
-VERBS = ("status", "drain", "readmit", "reset")
+VERBS = ("status", "drain", "readmit", "join", "reset")
+IID = re.compile(r"[A-Za-z0-9._-]+")
 LIFECYCLE_PATH = "/narwhal/lifecycle"
 DRAIN_PATH = "/narwhal/lifecycle/drain"
 READMIT_PATH = "/narwhal/lifecycle/readmit"
@@ -66,7 +71,10 @@ def router_error(response: httpx.Response, iid: str | None = None) -> str:
             parts.append("passed checks: " + ", ".join(map(str, engine["checks"])))
     join = document.get("join")
     if isinstance(join, dict) and join.get("failures"):
-        parts.append("failed checks: " + ", ".join(map(str, join["failures"])))
+        failures = [str(item) for item in join["failures"]]
+        if parts == ["; ".join(failures)]:
+            parts = []
+        parts.append("failed checks: " + ", ".join(failures))
     pair = document.get("pair")
     if isinstance(pair, list):
         for entry in pair:
@@ -670,11 +678,93 @@ def resolve(entry: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
         if not isinstance(value, str) or "${" not in value:
             continue
         match = REFERENCE.fullmatch(value)
+        if match and credential_name(match[1]):
+            raise ValueError(f"{name} {value} references a credential variable")
         found = env.get(match[1], "") if match else ""
         if not found.strip() or "${" in found:
             raise ValueError(f"{name} {value} does not resolve in this environment")
         resolved[name] = found
     return resolved
+
+
+def validate_entry(raw: object, env: Mapping[str, str], label: str = "engine") -> dict[str, Any]:
+    """Validated engine entry with `${VARIABLE}` URLs resolved from the environment."""
+    if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
+        raise ValueError(f"{label} must be an object")
+    resolved = resolve(raw, env)
+    active = {key: value for key, value in resolved.items() if not key.startswith("_")}
+    if "${" in json.dumps(active):
+        raise ValueError(f"{label} cannot reference environment variables outside url fields")
+    for name, schemes in (("url", ("http",)), ("attestation_url", ("http", "https"))):
+        original = raw.get(name)
+        if not isinstance(original, str) or "${" not in original:
+            continue
+        value = str(resolved.get(name, ""))
+        try:
+            parts = urlsplit(value)
+            valid = parts.scheme in schemes and bool(parts.hostname) and parts.port != 0
+        except ValueError:
+            valid = False
+        if not valid:
+            starts = " or ".join(f"{scheme}://" for scheme in schemes)
+            raise ValueError(
+                f"{label}.{name} {original} must resolve to an {starts} URL with a host and port"
+            )
+    spec = read_engine_spec(dict(resolved), label)
+    if not IID.fullmatch(spec.iid):
+        raise ValueError(f"{label}.iid must hold only letters, digits, '.', '_' and '-'")
+    return engine_row(spec)
+
+
+def configured_entry(
+    iid: str,
+    fleet_engines: Sequence[Mapping[str, Any]],
+    env: Mapping[str, str],
+) -> dict[str, Any]:
+    """Validated engine entry of one engine named in the fleet file."""
+    configured = {str(item.get("iid")): item for item in fleet_engines}
+    found = configured.get(iid)
+    if found is None:
+        known = ", ".join(configured) or "none"
+        raise ValueError(f"the fleet file has no engine {iid}; its engines are {known}")
+    return validate_entry(found, env, f"engine {iid}")
+
+
+def join_entry(
+    *,
+    engines: Sequence[str] = (),
+    fleet_engines: Sequence[Mapping[str, Any]] | None = None,
+    entry: Mapping[str, Any] | None = None,
+    env: Mapping[str, str],
+) -> dict[str, Any]:
+    """Validated engine entry for a `join` action, from `--entry` or the fleet file."""
+    if entry is not None and engines:
+        raise ValueError("join takes either one engine ID or an engine entry, not both")
+    if entry is not None:
+        return validate_entry(entry, env)
+    if len(engines) != 1:
+        raise ValueError("join needs one engine ID or an engine entry")
+    if fleet_engines is None:
+        raise ValueError("join needs the fleet file")
+    return configured_entry(engines[0], fleet_engines, env)
+
+
+async def join(
+    client: RouterClient,
+    entry: Mapping[str, Any],
+    *,
+    timeout_s: float,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Validate one engine entry and add the engine to the router's membership."""
+    body = validate_entry(entry, {} if env is None else env)
+    iid = str(body["iid"])
+    read = time.monotonic() + min(timeout_s, READ_SECONDS)
+    before = await _try_view(client, read)
+    change = await _send(client, "POST", MEMBERSHIP_PATH, body, timeout_s=timeout_s, iid=iid)
+    changes = [{"action": "join", **change, "before": _engine_state(before, iid)}]
+    document, _ = await _finish(client, "join", [iid], changes, timeout_s)
+    return document
 
 
 async def reset(
@@ -800,6 +890,7 @@ async def perform(
     *,
     engines: Sequence[str] = (),
     fleet_engines: Sequence[Mapping[str, Any]] | None = None,
+    entry: Mapping[str, Any] | None = None,
     deadline_s: float | None = None,
     wait: bool = False,
     timeout_s: float,
@@ -815,6 +906,11 @@ async def perform(
             )
         elif verb == "readmit":
             document = await readmit(client, engines, timeout_s=timeout_s)
+        elif verb == "join":
+            selected = join_entry(
+                engines=engines, fleet_engines=fleet_engines, entry=entry, env=env
+            )
+            document = await join(client, selected, timeout_s=timeout_s, env=env)
         elif verb == "reset":
             if fleet_engines is None:
                 raise ValueError("reset needs the fleet file")

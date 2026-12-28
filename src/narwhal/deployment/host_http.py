@@ -501,6 +501,7 @@ def fleet(request: dict[str, Any], bases: list[str]) -> int:
                 client,
                 engines=[str(iid) for iid in request.get("engines") or []],
                 fleet_engines=request.get("fleet_engines"),
+                entry=request.get("entry"),
                 deadline_s=request.get("deadline_s"),
                 timeout_s=timeout,
                 env=os.environ,

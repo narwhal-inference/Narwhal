@@ -1,4 +1,4 @@
-"""Tests for the drain, readmit and reset actions and their outcomes."""
+"""Tests for the drain, readmit, join and reset actions and their outcomes."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from narwhal.fleet.actions import (
     accept_build,
     drain,
     engine_builds,
+    join,
     join_engine,
     join_pair,
     leave_engine,
@@ -18,6 +19,7 @@ from narwhal.fleet.actions import (
     reset,
     resolve,
     router_error,
+    validate_entry,
     withdraw_build,
 )
 
@@ -172,6 +174,151 @@ async def test_a_refused_wave_gives_each_member_its_own_reason(fleet, client):
         ("d0", "health"),
         ("d1", "attestation"),
     ]
+
+
+@pytest.mark.anyio
+async def test_join_resolves_configured_engine_and_records_member(fleet, client, configured):
+    configured.append(
+        {
+            "iid": "d1",
+            "url": "${NODE_2_URL}",
+            "attestation_url": "${NODE_2_ATTESTATION_URL}",
+            "role": "decode",
+        }
+    )
+
+    done = await perform(
+        "join",
+        client,
+        engines=["d1"],
+        fleet_engines=configured,
+        timeout_s=1.0,
+        env={
+            "NODE_2_URL": "http://n2:8000/",
+            "NODE_2_ATTESTATION_URL": "http://n2:8010/v1/attestation",
+        },
+    )
+
+    assert outcomes(done) == [("join", "d1", "ok")]
+    assert (done["outcome"], done["router"], done["error"]) == ("ok", HOLDER, None)
+    assert fleet.sent[0][:2] == (
+        JOIN,
+        {
+            "iid": "d1",
+            "url": "http://n2:8000",
+            "attestation_url": "http://n2:8010/v1/attestation",
+            "role": "decode",
+        },
+    )
+    change = done["changes"][0]
+    assert change["before"] is None
+    assert change["after"]["engine"] == "d1"
+
+
+@pytest.mark.anyio
+async def test_join_from_entry_sends_entry_without_fleet_file(fleet, client):
+    entry = {
+        "iid": "d1",
+        "url": "http://n2:8000",
+        "attestation_url": "http://n2:8010/v1/attestation",
+        "role": "decode",
+    }
+
+    done = await perform("join", client, entry=entry, timeout_s=1.0, env={})
+
+    assert outcomes(done) == [("join", "d1", "ok")]
+    assert fleet.sent[0][:2] == (JOIN, entry)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            {
+                "error": "validation failed",
+                "join": {
+                    "iid": "d1",
+                    "joined": False,
+                    "checks": ["health"],
+                    "failures": ["attestation mismatch", "consume p0->d1"],
+                },
+            },
+            "validation failed; failed checks: attestation mismatch, consume p0->d1",
+        ),
+        (
+            {
+                "error": "attestation mismatch; consume p0->d1",
+                "join": {
+                    "iid": "d1",
+                    "joined": False,
+                    "checks": ["health"],
+                    "failures": ["attestation mismatch", "consume p0->d1"],
+                },
+            },
+            "failed checks: attestation mismatch, consume p0->d1",
+        ),
+    ],
+    ids=["reason-and-failures", "deduplicated-failures"],
+)
+@pytest.mark.anyio
+async def test_join_refusal_reports_reason_and_failed_checks(fleet, client, body, expected):
+    fleet.answers[JOIN, "d1"] = (409, body)
+
+    done = await join(client, {"iid": "d1", "url": "http://n2:8000"}, timeout_s=1.0)
+
+    assert (done["outcome"], done["router"]) == ("refused", HOLDER)
+    assert done["changes"][0]["error"] == expected
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "cause"),
+    [
+        ({"engines": ["n9"]}, "no engine n9"),
+        ({"entry": {"iid": "d1", "url": "${NODE_2_URL}"}}, r"url \$\{NODE_2_URL\}"),
+        (
+            {
+                "entry": {"iid": "d1", "url": "${NARWHAL_ROUTER_TOKEN}"},
+                "env": {"NARWHAL_ROUTER_TOKEN": "http://secret-token:8000"},
+            },
+            "credential",
+        ),
+        ({"entry": {"iid": "d1"}}, "missing 'url'"),
+        ({"entry": {"iid": "d1", "url": "http://n2:8000", "extra": 1}}, "unknown"),
+        ({"entry": {"iid": "d1", "url": "http://n2:8000", "role": "worker"}}, "role"),
+        ({"entry": {"iid": "d 1", "url": "http://n2:8000"}}, "iid"),
+        ({"engines": ["d0"], "entry": {"iid": "d0", "url": "http://d0:8000"}}, "not both"),
+        ({}, "one engine ID"),
+    ],
+    ids=[
+        "missing-engine",
+        "unresolved-url",
+        "credential-url",
+        "missing-url",
+        "unknown-key",
+        "bad-role",
+        "bad-iid",
+        "both",
+        "neither",
+    ],
+)
+@pytest.mark.anyio
+async def test_join_rejects_invalid_engine_or_entry_without_sending(
+    fleet, client, configured, kwargs, cause
+):
+    options = {"fleet_engines": configured, "env": {}, **kwargs}
+
+    with pytest.raises(ValueError, match=cause) as raised:
+        await perform("join", client, timeout_s=1.0, **options)
+
+    assert "secret-token" not in str(raised.value)
+    assert fleet.sent == []
+
+
+def test_join_never_echoes_non_url_environment_value_on_error():
+    with pytest.raises(ValueError, match=r"\$\{NODE_2_URL\}") as raised:
+        validate_entry({"iid": "d1", "url": "${NODE_2_URL}"}, {"NODE_2_URL": "opaque-secret-value"})
+
+    assert "opaque-secret-value" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
