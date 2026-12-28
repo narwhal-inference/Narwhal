@@ -50,6 +50,7 @@ class ForwardEntry:
     remote_port: int
     remote_target: str
     reassigned: bool
+    remote_address: str = "127.0.0.1"
 
     @property
     def local_url(self) -> str:
@@ -97,11 +98,78 @@ def pick_local_port(preferred: int) -> tuple[int, bool]:
         return int(sock.getsockname()[1]), True
 
 
-def _url_port(value: str | None) -> int | None:
+def _format_ssh_host(host: str) -> str:
+    """Normalize a bind address into the host token expected by `ssh -L`."""
+    raw = host.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1].strip()
+    lower = raw.lower()
+    if lower in ("localhost", "0.0.0.0"):
+        return "127.0.0.1"
+    if lower == "::":
+        return "[::1]"
+    if ":" in raw:
+        return f"[{raw}]"
+    return raw
+
+
+def _parse_url_endpoint(value: str | None) -> tuple[str | None, int | None]:
     if not value:
-        return None
-    parsed = urlsplit(value)
-    return parsed.port
+        return None, None
+    parsed = urlsplit(value.strip())
+    host = _format_ssh_host(parsed.hostname) if parsed.hostname else None
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return host, port
+
+
+def _parse_host_port(value: str | None) -> tuple[str | None, int | None]:
+    if not value:
+        return None, None
+    raw = value.strip()
+    if not raw:
+        return None, None
+    host_part = raw
+    port_text = ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end > 0:
+            host_part = raw[1:end]
+            rest = raw[end + 1 :]
+            if rest.startswith(":"):
+                port_text = rest[1:]
+    elif raw.count(":") == 1:
+        host_part, port_text = raw.split(":", 1)
+    host = _format_ssh_host(host_part) if host_part.strip() else None
+    port: int | None = None
+    if port_text:
+        try:
+            parsed_port = int(port_text)
+        except ValueError:
+            parsed_port = 0
+        if 1 <= parsed_port <= 65535:
+            port = parsed_port
+    return host, port
+
+
+def _ssh_service_endpoint(svc: str, env: Mapping[str, str]) -> tuple[str, int]:
+    """Return the bind host token and port for an SSH service preset."""
+    if svc == "router":
+        url = env.get("NARWHAL_LOAD_BALANCER_URL") or env.get("NARWHAL_ROUTER_URL")
+        host, port = _parse_url_endpoint(url)
+        return host or "127.0.0.1", port or DEFAULT_PORTS["router"]
+    if svc == "witness":
+        host, port = _parse_url_endpoint(env.get("NARWHAL_WITNESS_URL"))
+        return host or "127.0.0.1", port or DEFAULT_PORTS["witness"]
+    if svc == "grafana":
+        raw = (env.get("NARWHAL_GRAFANA_BIND_ADDRESS") or "").strip()
+        return (_format_ssh_host(raw) if raw else "127.0.0.1"), DEFAULT_PORTS["grafana"]
+    if svc == "prometheus":
+        host, port = _parse_host_port(env.get("NARWHAL_PROMETHEUS_LISTEN_ADDRESS"))
+        return host or "127.0.0.1", port or DEFAULT_PORTS["prometheus"]
+    return "127.0.0.1", DEFAULT_PORTS[svc]
 
 
 def resolve_ssh_forwards(
@@ -111,7 +179,7 @@ def resolve_ssh_forwards(
     env: Mapping[str, str],
     *,
     default_role: str = "router",
-    remote_address: str = "127.0.0.1",
+    remote_address: str | None = None,
     port_picker: Callable[[int], tuple[int, bool]] = pick_local_port,
 ) -> list[tuple[Any, ForwardEntry]]:
     """Resolve service presets and explicit forwards to (Host, ForwardEntry) pairs."""
@@ -120,17 +188,9 @@ def resolve_ssh_forwards(
     for svc in services:
         host = next((by_role[r] for r in SSH_ROLES[svc] if r in by_role), None)
         if host is None:
-            if svc == "witness" and "witness" not in by_role:
-                continue
             continue
-        if svc == "router":
-            remote_port = (
-                _url_port(env.get("NARWHAL_LOAD_BALANCER_URL"))
-                or _url_port(env.get("NARWHAL_ROUTER_URL"))
-                or DEFAULT_PORTS["router"]
-            )
-        else:
-            remote_port = DEFAULT_PORTS[svc]
+        default_addr, remote_port = _ssh_service_endpoint(svc, env)
+        target_addr = remote_address if remote_address is not None else default_addr
         local_port, reassigned = port_picker(remote_port)
         resolved.append(
             (
@@ -140,8 +200,9 @@ def resolve_ssh_forwards(
                     local_port=local_port,
                     preferred_port=remote_port,
                     remote_port=remote_port,
-                    remote_target=f"{host.id}:{remote_address}:{remote_port}",
+                    remote_target=f"{host.id}:{target_addr}:{remote_port}",
                     reassigned=reassigned,
+                    remote_address=target_addr,
                 ),
             )
         )
@@ -149,6 +210,7 @@ def resolve_ssh_forwards(
         if default_role not in by_role:
             raise ValueError(f"Select a role from the inventory, not {default_role}")
         host = by_role[default_role]
+        explicit_addr = remote_address if remote_address is not None else "127.0.0.1"
         for local_port, remote_port in explicit:
             resolved.append(
                 (
@@ -158,8 +220,9 @@ def resolve_ssh_forwards(
                         local_port=local_port,
                         preferred_port=local_port,
                         remote_port=remote_port,
-                        remote_target=f"{host.id}:{remote_address}:{remote_port}",
+                        remote_target=f"{host.id}:{explicit_addr}:{remote_port}",
                         reassigned=False,
+                        remote_address=explicit_addr,
                     ),
                 )
             )

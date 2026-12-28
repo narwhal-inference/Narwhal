@@ -515,8 +515,9 @@ def add_commands(commands: Any) -> None:
             action.add_argument(
                 "--remote-address",
                 type=ipaddress.ip_address,
-                default="127.0.0.1",
-                help="address that the forwards connect to from the host (default: %(default)s)",
+                default=None,
+                help="address that the forwards connect to from the host "
+                "(default: each service bind address, or 127.0.0.1)",
             )
 
 
@@ -969,9 +970,11 @@ def _tunnel_dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> in
             hosts = fleet_hosts(args, env)
     else:
         hosts = fleet_hosts(args, env)
-    address = str(args.remote_address)
-    if args.remote_address.version == 6:
-        address = f"[{address}]"
+    address: str | None = None
+    if args.remote_address is not None:
+        address = str(args.remote_address)
+        if args.remote_address.version == 6:
+            address = f"[{address}]"
     pairs = tunnel_services.resolve_ssh_forwards(
         services,
         args.forward,
@@ -984,7 +987,7 @@ def _tunnel_dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> in
     tunnel_services.render_forwards(entries)
     by_host: dict[str, tuple[Any, list[str]]] = {}
     for host, entry in pairs:
-        spec = f"127.0.0.1:{entry.local_port}:{address}:{entry.remote_port}"
+        spec = f"127.0.0.1:{entry.local_port}:{entry.remote_address}:{entry.remote_port}"
         if host.id not in by_host:
             by_host[host.id] = (host, [])
         by_host[host.id][1].append(spec)

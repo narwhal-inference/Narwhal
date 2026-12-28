@@ -72,6 +72,105 @@ def test_resolve_ssh_forwards_and_render_panel(capsys):
     assert "http://127.0.0.1:8180" in out
 
 
+def test_resolve_ssh_forwards_uses_per_service_bind_addresses_and_override():
+    hosts = [
+        SimpleNamespace(id="h1", roles=("router",)),
+        SimpleNamespace(id="h2", roles=("witness",)),
+    ]
+    env = {
+        "NARWHAL_ROUTER_URL": "http://10.0.0.10:8000",
+        "NARWHAL_GRAFANA_BIND_ADDRESS": "127.0.0.1",
+        "NARWHAL_PROMETHEUS_LISTEN_ADDRESS": "10.0.0.10:9091",
+        "NARWHAL_WITNESS_URL": "http://10.0.0.20:8471",
+    }
+    pairs = tunnel_services.resolve_ssh_forwards(
+        ["router", "grafana", "prometheus", "witness"],
+        [(19000, 9000)],
+        hosts,
+        env,
+        port_picker=lambda port: (port, False),
+    )
+    entries = {entry.service: entry for _, entry in pairs}
+    assert entries["router"].remote_address == "10.0.0.10"
+    assert entries["router"].remote_target == "h1:10.0.0.10:8000"
+    assert entries["grafana"].remote_address == "127.0.0.1"
+    assert entries["grafana"].remote_target == "h1:127.0.0.1:3000"
+    assert entries["prometheus"].remote_address == "10.0.0.10"
+    assert entries["prometheus"].remote_port == 9091
+    assert entries["prometheus"].remote_target == "h1:10.0.0.10:9091"
+    assert entries["witness"].remote_address == "10.0.0.20"
+    assert entries["witness"].remote_port == 8471
+    assert entries["witness"].remote_target == "h2:10.0.0.20:8471"
+    assert entries["router:9000"].remote_address == "127.0.0.1"
+
+    overridden = tunnel_services.resolve_ssh_forwards(
+        ["router", "grafana"],
+        [],
+        hosts,
+        env,
+        remote_address="192.0.2.50",
+        port_picker=lambda port: (port, False),
+    )
+    assert [entry.remote_address for _, entry in overridden] == ["192.0.2.50", "192.0.2.50"]
+
+
+def test_resolve_ssh_forwards_formats_ipv6_and_wildcards():
+    hosts = [SimpleNamespace(id="h1", roles=("router",))]
+    env = {
+        "NARWHAL_ROUTER_URL": "http://[2001:db8::1]:8000",
+        "NARWHAL_GRAFANA_BIND_ADDRESS": "0.0.0.0",
+        "NARWHAL_PROMETHEUS_LISTEN_ADDRESS": "[::]:9090",
+    }
+    pairs = tunnel_services.resolve_ssh_forwards(
+        ["router", "grafana", "prometheus"],
+        [],
+        hosts,
+        env,
+        port_picker=lambda port: (port, False),
+    )
+    entries = {entry.service: entry for _, entry in pairs}
+    assert entries["router"].remote_address == "[2001:db8::1]"
+    assert entries["grafana"].remote_address == "127.0.0.1"
+    assert entries["prometheus"].remote_address == "[::1]"
+
+
+def test_deploy_tunnel_service_router_passes_router_bind_address_to_ssh(tmp_path, monkeypatch):
+    from narwhal.deployment.spec import hosts as hosts_mod
+
+    known = tmp_path / "known_hosts"
+    known.write_text("", encoding="utf-8")
+    h1 = hosts_mod.Host("node-1", "NARWHAL_NODE_1_SSH", None, ("router",))
+    env = {
+        "NARWHAL_SSH_KNOWN_HOSTS": str(known),
+        "NARWHAL_NODE_1_SSH": "deploy@host-a.example.com",
+        "NARWHAL_ROUTER_URL": "http://10.0.0.15:8000",
+        "NARWHAL_GRAFANA_BIND_ADDRESS": "127.0.0.1",
+    }
+    captured: list[list[tuple[str, list[str]]]] = []
+
+    monkeypatch.setattr(
+        "narwhal.deployment.cli.action_env.environment",
+        lambda args, environ: dict(env),
+    )
+    monkeypatch.setattr("narwhal.deployment.cli.fleet_hosts", lambda args, e: [h1])
+    monkeypatch.setattr(
+        tunnel_services,
+        "pick_local_port",
+        lambda port: (port, False),
+    )
+    monkeypatch.setattr(
+        hosts_mod.SSH,
+        "tunnels",
+        lambda self, specs: captured.append([(h.id, list(fwds)) for h, fwds in specs]),
+    )
+
+    code = command.main(["deploy", "tunnel", "--target", "ssh", "--service", "router,grafana"])
+    assert code == 0
+    assert captured == [
+        [("node-1", ["127.0.0.1:8000:10.0.0.15:8000", "127.0.0.1:3000:127.0.0.1:3000"])]
+    ]
+
+
 def test_run_kubernetes_tunnels_assembles_port_forward_argv():
     seen: list[list[str]] = []
 

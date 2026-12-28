@@ -383,7 +383,7 @@ narwhal deploy tunnel [-h] [--fleet FILE] [--config DIR] [--hosts HOSTS] [--targ
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName | Run directory whose record has the host of the role. Applies without `--hosts`. |
 | `--service` | string, repeatable | | Service preset to forward: router, grafana, prometheus, witness, or all. |
 | `--forward` | `LOCAL_PORT:REMOTE_PORT`, repeatable | | Workstation port on 127.0.0.1 and the host port that it forwards to. Repeat for each forward. |
-| `--remote-address` | IP address | `127.0.0.1` | Address that the forwards connect to from the host. |
+| `--remote-address` | IP address | each service bind address, or 127.0.0.1 | Address that the forwards connect to from the host. |
 
 Applies to SSH hosts and `--target kubernetes`, and rejects `--target local`. Pass `--service` (`router`, `grafana`, `prometheus`, `witness`, or `all`) or `--forward LOCAL_PORT:REMOTE_PORT`. Service presets pick a free loopback port when the default is busy. `tunnel` rejects `--format json`.
 
