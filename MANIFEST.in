@@ -43,6 +43,7 @@ include deploy/layouts/ssh/fleet.yaml
 include deploy/vllm-gguf/Dockerfile deploy/vllm-gguf/requirements.txt
 include deploy/vllm-gguf/check_packages.py deploy/vllm-gguf/install_plugin_sources.py
 include src/narwhal/observability/stack/README.md
+recursive-include src/narwhal/simulation/cards *.card.json
 recursive-include tools *.py
 recursive-include tools/fuzzing/seeds *.json
 recursive-include tests *.py

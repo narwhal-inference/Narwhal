@@ -38,6 +38,10 @@ def package(tmp_path):
             "profiling/probe/engine.py": "class Probe:\n    pass\nLIMIT: int = 1\n",
             "deployment/b.py": "from narwhal.profiling.probe.engine import LIMIT, Probe\n",
         },
+        {
+            "simulation/runner.py": "from narwhal.profiling.card import ProfileCard\n",
+            "command.py": "def run():\n    import narwhal.simulation.runner\n",
+        },
     ],
     ids=[
         "empty",
@@ -48,6 +52,7 @@ def package(tmp_path):
         "call-time-import",
         "standalone-stdlib",
         "defined-names",
+        "simulation-from-command",
     ],
 )
 def test_violations_accepts_code_inside_the_boundaries(package, modules):
@@ -98,6 +103,26 @@ def test_violations_accepts_code_inside_the_boundaries(package, modules):
             },
             "imports Missing from narwhal.profiling.probe.engine",
         ),
+        (
+            {"cli.py": "import narwhal.simulation\n"},
+            "narwhal.cli imports narwhal.simulation",
+        ),
+        (
+            {"serving/a.py": "from narwhal.simulation import runner\n"},
+            "narwhal.serving.a imports narwhal.simulation",
+        ),
+        (
+            {"runtime/a.py": "def f():\n    import narwhal.simulation.clock\n"},
+            "narwhal.runtime.a imports narwhal.simulation.clock",
+        ),
+        (
+            {"engines/a.py": "import narwhal.simulation\n"},
+            "narwhal.engines.a imports narwhal.simulation",
+        ),
+        (
+            {"deployment/a.py": "import narwhal.simulation\n"},
+            "narwhal.deployment.a imports narwhal.simulation",
+        ),
     ],
     ids=[
         "engine-string",
@@ -110,6 +135,11 @@ def test_violations_accepts_code_inside_the_boundaries(package, modules):
         "standalone-third-party",
         "standalone-relative",
         "undefined-name",
+        "cli-imports-simulation",
+        "serving-imports-simulation",
+        "runtime-imports-simulation",
+        "engines-imports-simulation",
+        "deployment-imports-simulation",
     ],
 )
 def test_violations_names_each_broken_boundary(package, modules, expected):

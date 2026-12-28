@@ -109,6 +109,8 @@ plugins:
           - measure/preflight.md: Calibrate first-token timeouts and verify KV handoff ring before serving.
           - measure/capacity-trial.md: Run SLO attainment capacity trials with narwhal deploy run --trial and load_trial.
           - measure/comparing-with-dynamo.md: Reproduce 8-GPU B200 benchmarks against NVIDIA Dynamo across vLLM, SGLang, coding traces, and unit economics.
+          - measure/what-if.md: Replay traces and workload shapes against profile cards to size fleets on CPU.
+          - measure/profile-cards.md: Export, verify, and contribute redacted profile cards for narwhal what-if.
         Observe:
           - observe/index.md: Live terminal views, Prometheus metrics, and Grafana dashboards.
           - observe/monitoring.md: Deploy and connect Prometheus, Grafana, and alert rules.
@@ -288,6 +290,8 @@ nav:
     - Running preflight and calibration: measure/preflight.md
     - Running a capacity trial: measure/capacity-trial.md
     - Comparing Narwhal with NVIDIA Dynamo: measure/comparing-with-dynamo.md
+    - Simulating fleets with what-if: measure/what-if.md
+    - Exporting and sharing profile cards: measure/profile-cards.md
   - Observe:
     - observe/index.md
     - Setting up monitoring: observe/monitoring.md
@@ -335,6 +339,7 @@ nav:
       - "`narwhal deploy`": reference/cli/deploy.md
       - "`narwhal fleet`": reference/cli/fleet.md
       - "`narwhal dev`": reference/cli/dev.md
+      - "`narwhal what-if`": reference/cli/what-if.md
       - "`narwhal-serve`": reference/cli/narwhal-serve.md
       - "`narwhal-engine`": reference/cli/narwhal-engine.md
       - "`narwhal-check`": reference/cli/narwhal-check.md

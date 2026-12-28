@@ -59,4 +59,16 @@ Later runs repeat a measurement only when one of its inputs changes. See [Rerunn
 
     Reproduce the 8-GPU B200 benchmarks across workload shifts, coding traces, overload spikes, fault recovery, and unit economics.
 
+-   [Simulating fleets with what-if](what-if.md)
+
+    ---
+
+    Replay traces or synthetic workload shapes against profile cards on CPU, compare adaptive role switching with fixed splits, and write `narwhal-fleet.yaml`.
+
+-   [Exporting and sharing profile cards](profile-cards.md)
+
+    ---
+
+    Export redacted `.card.json` files with `narwhal-profile --export-card`, verify sample refits and roofline bounds on CPU, and contribute bundled cards.
+
 </div>

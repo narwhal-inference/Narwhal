@@ -298,6 +298,8 @@ CONTRACT_HOMES = {
     "fleet": ("Router fleet file", "../configuration/router-fleet-file.md"),
     "effective_config": ("Router fleet file", "../configuration/router-fleet-file.md"),
     "profiles": ("Profile and calibration files", "profiles.md"),
+    "profile_card": ("Exporting and sharing profile cards", "../../measure/profile-cards.md"),
+    "simulation_report": ("Simulating fleets with what-if", "../../measure/what-if.md"),
     "handoff": ("Router state files", "router-state.md"),
     "lease": ("Router state files", "router-state.md"),
     "lease_fence": ("Router state files", "router-state.md"),

@@ -5,7 +5,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 # `narwhal`
 
-`narwhal` dispatches to five command families. The root options and the options of `narwhal config` and `narwhal diagnostics` are below. The other three families have their own pages.
+`narwhal` dispatches to six command families. The root options and the options of `narwhal config` and `narwhal diagnostics` are below. The other four families have their own pages.
 
 | Command | Purpose | Options |
 | --- | --- | --- |
@@ -14,13 +14,14 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
 | `narwhal fleet` | Report, drain, readmit, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
 | `narwhal dev` | Send requests to a local fleet and watch its engines. | [`narwhal dev`](dev.md) |
+| `narwhal what-if` | Replay traces against profile cards and compare adaptive vs. fixed fleet splits. | [`narwhal what-if`](what-if.md) |
 
-For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md) and [Collecting diagnostics](../../operate/diagnostics.md).
+For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fleets with what-if](../../measure/what-if.md), and [Collecting diagnostics](../../operate/diagnostics.md).
 
 ## Options
 
 ```text
-narwhal [-h] [--version] [--format {text,json}] {config,diagnostics,deploy,fleet,dev} ...
+narwhal [-h] [--version] [--format {text,json}] {config,diagnostics,deploy,fleet,dev,what-if} ...
 ```
 
 | Option | Type | Default | Description |

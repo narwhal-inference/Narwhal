@@ -114,9 +114,11 @@ Each `narwhal fleet` action other than `status` and `watch` appends one line to 
 | `lifecycle` | `narwhal.lifecycle` | 1 | 1 | [Router state files](router-state.md) |
 | `membership` | `narwhal.membership` | 1 | 1 | [Router state files](router-state.md) |
 | `metrics` | `narwhal.metrics` | 4 | 4 | [Traffic metrics](../telemetry/traffic-metrics.md) |
+| `profile_card` | `narwhal.profile-card` | 1 | 1 | [Exporting and sharing profile cards](../../measure/profile-cards.md) |
 | `profiles` | `narwhal.profiles` | 1 | 1 | [Profile and calibration files](profiles.md) |
 | `release_manifest` | `narwhal.release-manifest` | 1 | 1 | [Release manifest](release-manifest.md) |
 | `residency_state` | `narwhal.residency-state` | 1 | 1 | [Router state files](router-state.md) |
+| `simulation_report` | `narwhal.simulation-report` | 1 | 1 | [Simulating fleets with what-if](../../measure/what-if.md) |
 | `state` | `narwhal.state` | 1 | 1 | [State route](../http-api/state.md) |
 | `trial` | `narwhal.capacity-trial` | 1 | 1 | [Capacity trial files](capacity-trial.md) |
 | `witness` | `narwhal.witness-lease` | 1 | 1 | [Router state files](router-state.md) |

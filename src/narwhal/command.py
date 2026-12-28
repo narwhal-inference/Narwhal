@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> int:
         arguments,
         _main,
         operation="dev",
-        capture_child_stdout=selected[:1] not in (["config"], ["diagnostics"]),
+        capture_child_stdout=selected[:1] not in (["config"], ["diagnostics"], ["what-if"]),
     )
 
 
@@ -55,6 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .dev import cli as dev_cli
     from .diagnostics import bundle
     from .fleet import cli as fleet_cli
+    from .simulation import cli as simulation_cli
 
     config_cli.configure_parser(
         commands.add_parser("config", help=config_cli.DESCRIPTION.removesuffix("."))
@@ -63,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     deploy_cli.add_commands(commands)
     fleet_cli.add_commands(commands)
     dev_cli.add_commands(commands)
+    simulation_cli.add_commands(commands)
     return parser
 
 
@@ -73,6 +75,7 @@ def _main(argv: list[str]) -> int:
     from .dev import cli as dev_cli
     from .diagnostics import bundle
     from .fleet import cli as fleet_cli
+    from .simulation import cli as simulation_cli
 
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -86,6 +89,8 @@ def _main(argv: list[str]) -> int:
         return deploy_cli.run(args)
     if args.command == "fleet":
         return fleet_cli.run(args)
+    if args.command == "what-if":
+        return simulation_cli.run(args)
     return dev_cli.run(args)
 
 

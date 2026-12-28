@@ -13,7 +13,14 @@ from narwhal import command, provenance
 @pytest.fixture(scope="module", autouse=True)
 def subcommand_packages() -> None:
     """Subcommand packages, imported once for the module."""
-    for name in ("config.cli", "deployment.cli", "dev.cli", "diagnostics.bundle", "fleet.cli"):
+    for name in (
+        "config.cli",
+        "deployment.cli",
+        "dev.cli",
+        "diagnostics.bundle",
+        "fleet.cli",
+        "simulation.cli",
+    ):
         importlib.import_module(f"narwhal.{name}")
 
 
@@ -48,8 +55,9 @@ def test_json_format_reports_a_missing_subcommand_as_invalid_arguments(capsys):
         (["deploy", "status", "--run", "{tmp}/run"], "deploy status"),
         (["fleet", "status", "--run", "{tmp}/run"], "fleet status"),
         (["dev", "ask", "--run", "{tmp}/run", "hello"], "dev ask"),
+        (["what-if", "--no-interactive", "--engines", "1"], "what-if"),
     ],
-    ids=["diagnostics", "deploy", "fleet", "dev"],
+    ids=["diagnostics", "deploy", "fleet", "dev", "what-if"],
 )
 def test_each_subcommand_runs_in_the_package_that_owns_it(
     tmp_path, monkeypatch, capsys, argv, named

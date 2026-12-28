@@ -21,7 +21,7 @@ The `narwhal-inference` package installs seven commands:
 
 | Command | Purpose | `--format` |
 | --- | --- | --- |
-| [`narwhal`](cli/narwhal.md) | Deploy and act on a fleet, send requests to a local fleet and watch it, validate router fleet files and collect diagnostics. | Yes |
+| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, simulate workloads on profile cards, test local fleets, validate configs, and collect diagnostics. | Yes |
 | [`narwhal-serve`](cli/narwhal-serve.md) | Run a router. | No |
 | [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch checked engine processes. | Yes |
 | [`narwhal-check`](cli/narwhal-check.md) | Run the deployment preflight gates. | Yes |
@@ -33,7 +33,7 @@ Every command accepts `--version`, which prints `narwhal-inference` and the inst
 
 `--format` accepts `text` or `json`, and defaults to `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document schema, see [Command results and contract versions](files/command-results.md).
 
-The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), and [`dev`](cli/dev.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
+The `narwhal` command has six subcommands: `config`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), and [`what-if`](cli/what-if.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
 
 ## Configuration files
 
@@ -74,6 +74,12 @@ The `narwhal` command has five subcommands: `config`, `diagnostics`, [`deploy`](
     ---
 
     `ask`, `watch` and `demo`, with every option.
+
+-   [`narwhal what-if`](cli/what-if.md)
+
+    ---
+
+    Counterfactual trace replay, workload shapes, rate-cliff and sizing sweeps, and `NarwhalFleet` export options.
 
 -   [`narwhal-serve`](cli/narwhal-serve.md)
 
