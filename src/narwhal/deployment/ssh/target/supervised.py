@@ -11,19 +11,22 @@ from typing import TYPE_CHECKING, Any
 from ....runtime.lease import holder_router
 from ... import remote
 from ...pipeline import supervision
+from ...pipeline.commands import RemoteError, RemoteTimeout
 from ...pipeline.deploy_graph import (
     ENGINE,
     ROUTER,
 )
+from ...pipeline.run_record import PASSED
 from ...pipeline.run_record import key as run_key
 from ...pipeline.runner.context import StageContext
 from ...provision import images
 from ...remote import ImageShell
 from ...spec.hosts import ROUTER_ROLES, SSH, Host
 from ...spec.inputs import node_number
-from ...spec.role_env import credential_names
+from ...spec.role_env import credential_names, read_environment
 from ..inputs import paired
 from . import deployment as ssh_target
+from . import membership
 
 if TYPE_CHECKING:
     from .deployment import Deployment
@@ -219,7 +222,7 @@ class Supervised:
                     context.forget(stage, instance)
 
     def stop_former_engines(self, context: StageContext, ssh: SSH) -> None:
-        """Stop all engines if the fleet file excludes one."""
+        """Stop all engines before a full restart when the fleet file removes one."""
         from ...pipeline import run_record
 
         record = run_record.read(self.deployment.directory)
@@ -239,6 +242,17 @@ class Supervised:
         }
         current = self.deployment.engines()
         former = [role for role in used if role not in current and used[role] <= hosts.keys()]
+        router_passed = any(
+            entry["stage"] == "router-start"
+            and (
+                entry["status"] == PASSED
+                or membership.usable_router_previous(self.deployment, str(entry["instance"]), entry)
+                is not None
+            )
+            for entry in record["stages"].values()
+        )
+        if router_passed and len(context.held_instances("engine-inspect")) >= 2:
+            return
         remote_dir = images.remote_dir(context.run_id)
         present = any(
             self.deployment.teardown.remove_launched(
@@ -258,6 +272,110 @@ class Supervised:
             for host in (hosts[name] for name in sorted(used[role] & hosts.keys())):
                 self._stop_engine(context, ssh, host, record, role, why)
         for role in former:
+            for entry in stages[role]:
+                context.forget(entry["stage"], role)
+
+    def _recorded_hosts(self) -> tuple[dict[str, Host], dict[str, str]]:
+        discover_root = self.deployment.directory / "stages" / "discover"
+        found_hosts: dict[str, Host] = {}
+        merged_env: dict[str, str] = {}
+        if discover_root.is_dir():
+            attempts = sorted(
+                (
+                    (int(path.name.removeprefix("attempt-")), path)
+                    for path in discover_root.glob("attempt-*")
+                    if path.name.removeprefix("attempt-").isdecimal()
+                ),
+                reverse=True,
+            )
+            for _, directory in attempts:
+                env_file = directory / "config" / "deployment.env"
+                if env_file.is_file():
+                    for k, v in read_environment(env_file).items():
+                        merged_env.setdefault(k, v)
+                hosts_file = directory / "config" / "hosts.local.json"
+                if hosts_file.is_file():
+                    raw = ssh_target.read_json(hosts_file)
+                    for item in raw.get("hosts", []) if isinstance(raw, Mapping) else []:
+                        if isinstance(item, Mapping) and item.get("id") not in found_hosts:
+                            found_hosts[str(item["id"])] = Host(
+                                str(item["id"]),
+                                str(item["ssh_env"]),
+                                item.get("password_env"),
+                                tuple(item.get("roles") or ()),
+                            )
+        merged_env.update(self.deployment.env)
+        return found_hosts, merged_env
+
+    def _announce_stranded_role(
+        self,
+        context: StageContext,
+        entries: Sequence[Mapping[str, Any]],
+        host_id: str,
+    ) -> None:
+        for entry in entries:
+            for process in entry.get("processes", []):
+                if str(process.get("host", "")) == host_id:
+                    self.deployment.announce(
+                        f"{context.stage}: {stranded_note(process, context.run_id)}"
+                    )
+
+    def stop_removed_engines(self, context: StageContext, ssh: SSH) -> None:
+        """Stop and forget engines removed from the fleet file without stopping kept engines."""
+        from ...pipeline import run_record
+
+        record = run_record.read(self.deployment.directory)
+        hosts = {host.id: host for host in self.deployment.hosts()}
+        stages: dict[str, list[dict[str, Any]]] = {}
+        for entry in record["stages"].values():
+            if entry["scope"] == ENGINE:
+                stages.setdefault(entry["instance"], []).append(entry)
+        used = {
+            role: {
+                str(found["host"])
+                for entry in entries
+                for found in (*entry["processes"], entry["products"].get("launch"))
+                if found
+            }
+            for role, entries in stages.items()
+        }
+        current = set(self.deployment.engines())
+        former = [role for role in used if role not in current]
+        if not former:
+            return
+        recorded_hosts: dict[str, Host] = {}
+        merged_env: dict[str, str] = {}
+        if any(not (used[role] <= hosts.keys()) for role in former):
+            recorded_hosts, merged_env = self._recorded_hosts()
+        for role in sorted(former, key=node_number):
+            why = f"because {role} is not in the fleet file"
+            for name in sorted(used[role]):
+                if name in hosts:
+                    self._stop_engine(context, ssh, hosts[name], record, role, why)
+                    continue
+                former_host = recorded_hosts.get(name)
+                can_reach = (
+                    former_host is not None
+                    and bool(merged_env.get(former_host.ssh_env))
+                    and (
+                        former_host.password_env is None
+                        or bool(merged_env.get(former_host.password_env))
+                    )
+                )
+                if not can_reach or former_host is None:
+                    self._announce_stranded_role(context, stages[role], name)
+                    continue
+                try:
+                    former_ssh = self.deployment.ssh(context, merged_env)
+                    self._stop_engine(context, former_ssh, former_host, record, role, why)
+                except (
+                    RemoteError,
+                    RemoteTimeout,
+                    supervision.SupervisionError,
+                    OSError,
+                    ValueError,
+                ):
+                    self._announce_stranded_role(context, stages[role], name)
             for entry in stages[role]:
                 context.forget(entry["stage"], role)
 

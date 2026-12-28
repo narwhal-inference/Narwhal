@@ -517,6 +517,7 @@ def build_records(
             launches[role] = {
                 "accelerator": product,
                 "gpu_ids": ids,
+                "host_gpu_ids": [str(g["id"]) for g in observed["gpus"] if g["name"] == product],
                 "tensor_parallel_size": tp,
                 "gpu_visibility_env": "ROCR_VISIBLE_DEVICES"
                 if observed["runtime"] == "rocm"
@@ -889,7 +890,8 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         write_private(path, (json.dumps(document, indent=2) + "\n").encode())
-    write_environment(derived_path, {**found.written(), **derived})
+    host_destinations = {h.ssh_env: env[h.ssh_env] for h in hosts if env.get(h.ssh_env)}
+    write_environment(derived_path, {**host_destinations, **found.written(), **derived})
     manifest = {
         "files": {str(p): file_digest(p) for p in [*outputs, trust]},
         "roles": list(launches["engines"]),

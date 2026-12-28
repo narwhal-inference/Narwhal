@@ -88,3 +88,16 @@ class StageContext:
         if stage not in self._run.graph.upstream(self.stage):
             raise ValueError(f"{self.stage} does not run after {stage}")
         return self._run.directory / self._run.record["stages"][key(stage, instance)]["directory"]
+
+    def input_digest(self, name: str) -> str:
+        """Keyed digest of a run input for this stage instance."""
+        spec = self._run.graph.stages[self.stage]
+        return self._run.keyed_digest(self._run.inputs[name].digest_for(spec.scope, self.instance))
+
+    def held_instances(self, stage: str) -> tuple[str, ...]:
+        """Instances of a stage whose recorded results held in this run."""
+        return tuple(
+            decision.key.partition("[")[2].rstrip("]")
+            for decision in self._run.decisions
+            if not decision.ran and decision.key.partition("[")[0] == stage
+        )

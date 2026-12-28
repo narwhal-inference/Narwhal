@@ -131,7 +131,20 @@ class Preparation:
         hosts: dict[str, dict[str, str]] = {}
         for (host, directory), status in parallel(ssh, stage, self.model_targets(), 4):
             hosts.setdefault(host.id, {})[directory] = status
-        staged = {"tree_sha256": expected, "hosts": hosts}
+        engines = {
+            role: {
+                "directory": directory,
+                "status_sha256": hosts[owner.id][directory],
+            }
+            for role in self.deployment.engines()
+            for owner, directory in [
+                (
+                    self.deployment.owner(role),
+                    discovery.value(self.deployment.env, node_number(role), "MODEL_DIR"),
+                )
+            ]
+        }
+        staged = {"tree_sha256": expected, "hosts": hosts, "engines": engines}
         ssh_target.write_json(context.directory / "staged.json", staged)
         return Outcome({"staged_model": staged})
 
