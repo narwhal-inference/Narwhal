@@ -12,7 +12,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal config` | Validate and inspect a router fleet file. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
-| `narwhal fleet` | Report, drain, readmit, join, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
+| `narwhal fleet` | Report, drain, readmit, join, remove, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
 | `narwhal dev` | Send requests to a local fleet and watch its engines. | [`narwhal dev`](dev.md) |
 | `narwhal what-if` | Replay traces against profile cards and compare adaptive vs. fixed fleet splits. | [`narwhal what-if`](what-if.md) |
 

@@ -282,3 +282,32 @@ def test_crd_status_accepts_a_join_fleet_request_answer(client, fleet):
     )
 
     assert updated["status"]["fleetRequests"][0]["verb"] == "join"
+
+
+def test_crd_status_accepts_a_remove_fleet_request_answer(client, fleet):
+    created = client.create(FLEET, copy.deepcopy(fleet))
+    nonce = "1" * 32
+    updated = client.patch(
+        FLEET,
+        created["metadata"]["name"],
+        [
+            {
+                "op": "add",
+                "path": "/status",
+                "value": {
+                    "fleetRequests": [
+                        {
+                            "nonce": nonce,
+                            "verb": "remove",
+                            "job": "router-check-remove",
+                            "outcome": "ok",
+                            "result": '{"action":"remove","outcome":"ok"}',
+                        }
+                    ]
+                },
+            }
+        ],
+        status=True,
+    )
+
+    assert updated["status"]["fleetRequests"][0]["verb"] == "remove"

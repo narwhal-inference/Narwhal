@@ -103,6 +103,17 @@ DRAIN_OUTCOMES = _table(
     ),
 )
 READMIT_OUTCOMES = _table(FLEET_OUTCOME_HEADER, *FLEET_OUTCOME_ROWS, ("`failed`", "4", NO_ROUTER))
+REMOVE_OUTCOMES = _table(
+    FLEET_OUTCOME_HEADER,
+    *FLEET_OUTCOME_ROWS,
+    ("`degraded`", "3", "With `--wait`, the engine was `deadline_exceeded` before leaving."),
+    (
+        "`failed`",
+        "4",
+        NO_ROUTER + " The router returned HTTP 503, or `--timeout` expired during `--wait` "
+        "before the engine left.",
+    ),
+)
 
 GATE_ROWS = (
     (
@@ -222,7 +233,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleet`",
-                        "Report, drain, readmit, join, reset and watch a deployed fleet.",
+                        "Report, drain, readmit, join, remove, reset and watch a deployed fleet.",
                         "[`narwhal fleet`](fleet.md)",
                     ),
                     (
@@ -502,6 +513,17 @@ PAGES: tuple[Page, ...] = (
                     "`join.failures`.\n\n" + READMIT_OUTCOMES,
                 ),
                 (
+                    "remove",
+                    "The target rules of `status` apply. `--deadline` is positive and at most "
+                    "86400. `--wait` is rejected with `--target kubernetes`. `--timeout` is "
+                    "positive.\n\n"
+                    "`remove` sends `DELETE /narwhal/engines/<engine>` and prints "
+                    "`remove <engine> at <router>: <outcome>`. Without `--wait`, a `202` answer "
+                    "prints `ok (leaving)`. Once the engine leaves, `remove` prints the step that "
+                    "stops its engine and sidecar, and warns when the fleet file still lists the "
+                    "engine.\n\n" + REMOVE_OUTCOMES,
+                ),
+                (
                     "reset",
                     "The target rules of `status` apply. With `--target ssh`, `reset` needs a "
                     "run directory, from `--run` or the default. `--timeout` is positive.",
@@ -517,8 +539,8 @@ PAGES: tuple[Page, ...] = (
         intro="\n\n".join(
             (
                 "`narwhal fleet` reports the state of a deployed fleet and changes which engines "
-                "take requests, with six commands: "
-                + _links("narwhal fleet", "status", "drain", "readmit", "join", "reset")
+                "take requests, with seven commands: "
+                + _links("narwhal fleet", "status", "drain", "readmit", "join", "remove", "reset")
                 + " and "
                 + _links("narwhal fleet", "watch")
                 + ". For the tasks, see [Checking fleet state](../../operate/state.md), "

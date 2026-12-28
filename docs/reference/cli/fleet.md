@@ -5,7 +5,7 @@ description: "Commands and options for narwhal fleet, with types and defaults."
 
 # `narwhal fleet`
 
-`narwhal fleet` reports the state of a deployed fleet and changes which engines take requests, with six commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`reset`](#narwhal-fleet-reset) and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), and [Adding and removing engines](../../operate/membership.md).
+`narwhal fleet` reports the state of a deployed fleet and changes which engines take requests, with seven commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`reset`](#narwhal-fleet-reset) and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), and [Adding and removing engines](../../operate/membership.md).
 
 Every command acts at the router that holds the lease. On SSH hosts, the command connects to each router in the fleet file through an SSH forward to its host, or calls each `--router` URL directly. It requests `/narwhal/state` from the routers in turn and uses the first that does not return HTTP 503, which a router returns when it does not control the fleet. With more than one router, it repeats the request before each change that it sends. When every router returns 503, the command retries and then reports `no router controls the fleet`. On Kubernetes, the fleet controller runs each request.
 
@@ -118,6 +118,35 @@ The target rules of `status` apply. Pass either `ENGINE` or `--entry FILE`, not 
 | `ok` | 0 | The router accepted every request with HTTP 200 or 202. |
 | `refused` | 1 | The router returned another status for a request. The line shows its reason. |
 | `failed` | 4 | No router controls the fleet or a router did not respond. |
+
+## `narwhal fleet remove`
+
+Drain one engine and remove it from the router's membership.
+
+```text
+narwhal fleet remove [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--fleet FILE]
+                     [--run RUN] [--router URL] [--namespace NAME] [--deadline SECONDS] [--wait]
+                     [--timeout SECONDS] ENGINE
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ENGINE` | string | | Engine ID. |
+| `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
+| `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
+| `--wait` | flag | | Wait until the engine leaves the membership or passes its drain deadline. Applies on SSH hosts. |
+| `--timeout` | float | 600 | Seconds allowed for each router request, for the removal to finish with `--wait` and for the response of the fleet controller. |
+
+The target rules of `status` apply. `--deadline` is positive and at most 86400. `--wait` is rejected with `--target kubernetes`. `--timeout` is positive.
+
+`remove` sends `DELETE /narwhal/engines/<engine>` and prints `remove <engine> at <router>: <outcome>`. Without `--wait`, a `202` answer prints `ok (leaving)`. Once the engine leaves, `remove` prints the step that stops its engine and sidecar, and warns when the fleet file still lists the engine.
+
+| Outcome | Exit status | Cause |
+| --- | --- | --- |
+| `ok` | 0 | The router accepted every request with HTTP 200 or 202. |
+| `refused` | 1 | The router returned another status for a request. The line shows its reason. |
+| `degraded` | 3 | With `--wait`, the engine was `deadline_exceeded` before leaving. |
+| `failed` | 4 | No router controls the fleet or a router did not respond. The router returned HTTP 503, or `--timeout` expired during `--wait` before the engine left. |
 
 ## `narwhal fleet reset`
 

@@ -403,6 +403,34 @@ def test_fleet_request_names_required_controller_release_when_older_controller_r
         session.fleet_request("join", engines, None, 60, entry=entry)
 
 
+def test_fleet_request_carries_remove_and_names_release_on_older_controller(
+    session, kubectl, fleet_document
+):
+    serve_fleet_request(kubectl, fleet_document, result='{"outcome": "ok"}')
+
+    request, document = session.fleet_request("remove", ["n2"], 120.0, 60)
+
+    sent = json.loads(kubectl.patched[-1]["narwhal-inference.com/fleet-request"])
+    assert (request.verb, request.engines, request.deadline_s, document) == (
+        "remove",
+        ("n2",),
+        120.0,
+        {"outcome": "ok"},
+    )
+    assert (sent["verb"], sent["engines"], sent["deadlineS"]) == ("remove", ["n2"], 120.0)
+
+    serve_fleet_request(
+        kubectl,
+        fleet_document,
+        error=(
+            "narwhal-inference.com/fleet-request: verb must be one of status, drain, readmit, "
+            "reset, not 'remove'"
+        ),
+    )
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.65\.0 or newer"):
+        session.fleet_request("remove", ["n2"], 120.0, 60)
+
+
 @pytest.mark.parametrize(
     ("answer", "cause"),
     [

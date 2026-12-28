@@ -230,16 +230,21 @@ def _passed_stage(stage: str) -> dict:
     }
 
 
-def _ssh_run(tmp_path, engines, deployment_env=""):
+def _ssh_run(tmp_path, engines, deployment_env="", extra_stages=None):
     """Create a minimal SSH run directory with `fleet-limits` and `discover` evidence."""
     run_dir = tmp_path / "run"
-    run_dir.mkdir(mode=0o700)
+    run_dir.mkdir(mode=0o700, exist_ok=True)
     limits = run_dir / "stages/fleet-limits/attempt-1"
-    limits.mkdir(parents=True)
+    limits.mkdir(parents=True, exist_ok=True)
     (limits / "fleet.json").write_text(json.dumps({"engines": engines}))
     discover = run_dir / "stages/discover/attempt-1/config"
-    discover.mkdir(parents=True)
+    discover.mkdir(parents=True, exist_ok=True)
     (discover / "deployment.env").write_text(deployment_env)
+    stages = {
+        "discover": _passed_stage("discover"),
+        "fleet-limits": _passed_stage("fleet-limits"),
+        **(extra_stages or {}),
+    }
     run_record.write(
         run_dir,
         {
@@ -254,10 +259,7 @@ def _ssh_run(tmp_path, engines, deployment_env=""):
             "stale_locks": [],
             "inputs": {},
             "until": None,
-            "stages": {
-                "discover": _passed_stage("discover"),
-                "fleet-limits": _passed_stage("fleet-limits"),
-            },
+            "stages": stages,
         },
     )
     fleet_file = tmp_path / "narwhal-fleet.yaml"
@@ -459,6 +461,274 @@ def test_kubernetes_join_sends_entry_and_surfaces_stale_controller_release(
     assert "no engine n9" in missing_err
 
 
+@pytest.mark.parametrize(
+    ("setup", "argv", "expected_code", "in_out", "not_in_out"),
+    [
+        (
+            lambda f: None,
+            ["remove", "d0"],
+            0,
+            f"remove d0 at {HOLDER}: ok",
+            "Warning:",
+        ),
+        (
+            lambda f: setattr(f, "leave_polls", 2),
+            ["remove", "d0"],
+            0,
+            f"remove d0 at {HOLDER}: ok (leaving)",
+            "docker stop",
+        ),
+        (
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/n9", "n9"), (404, {"error": "unknown engine: n9"})
+            ),
+            ["remove", "n9"],
+            1,
+            f"remove n9 at {HOLDER}: refused",
+            "docker stop",
+        ),
+        (
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/p0", "p0"), (409, {"error": "last prefill"})
+            ),
+            ["remove", "p0"],
+            1,
+            f"remove p0 at {HOLDER}: refused: last prefill",
+            "docker stop",
+        ),
+        (
+            lambda f: f.answers.__setitem__(
+                ("/narwhal/engines/d0", "d0"), (503, {"error": "service unavailable"})
+            ),
+            ["remove", "d0"],
+            4,
+            f"remove d0 at {HOLDER}: failed",
+            "docker stop",
+        ),
+        (
+            lambda f: setattr(f, "holder", None),
+            ["remove", "d0", "--timeout", "0.02"],
+            4,
+            "remove d0: failed",
+            "docker stop",
+        ),
+    ],
+    ids=["200", "202-leaving", "404", "409", "503", "no-holder"],
+)
+def test_remove_maps_each_router_status_to_exit_code_and_output(
+    narwhal_fleet, fleet, monkeypatch, capsys, setup, argv, expected_code, in_out, not_in_out
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    setup(fleet)
+
+    code = narwhal_fleet(*argv)
+
+    out = capsys.readouterr().out
+    assert code == expected_code
+    assert in_out in out
+    assert not_in_out not in out
+
+
+def test_remove_wait_exits_0_when_left_and_3_when_past_deadline(
+    narwhal_fleet, fleet, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setattr(cli.actions, "POLL_SECONDS", 0.005)
+    fleet.leave_polls = 2
+
+    ok_code = narwhal_fleet("remove", "d0", "--wait", "--deadline", "60")
+    ok_out = capsys.readouterr().out
+
+    fleet.set("p0", state="deadline_exceeded", error="requests still in flight", leaving=True)
+    fleet.membership["leaving"] = ["p0"]
+    fleet.answers["/narwhal/engines/p0", "p0"] = (202, fleet.membership)
+
+    degraded_code = narwhal_fleet("remove", "p0", "--wait", "--format", "json")
+    degraded_result = json.loads(capsys.readouterr().out)
+
+    assert ok_code == 0
+    assert "docker stop <engine-container> <sidecar-container>" in ok_out
+    assert (
+        degraded_code,
+        degraded_result["status"],
+        degraded_result["exit_code"],
+        degraded_result["errors"][0]["code"],
+    ) == (3, "degraded", 3, "fleet_differs")
+
+
+def test_ssh_remove_prints_recorded_containers_warns_when_configured_and_logs_action(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    fleet.membership["engines"] = [
+        {"iid": "n1", "role": "prefill"},
+        {"iid": "n2", "role": "decode"},
+        {"iid": "x9", "role": "decode"},
+    ]
+    engine_stage = {
+        **_passed_stage("engine-start"),
+        "scope": "engine",
+        "instance": "engine-2",
+        "directory": "stages/engine-start/engine-2/attempt-1",
+        "processes": [
+            {
+                "name": "engine-2",
+                "host": "host-b",
+                "container_id": "c0ffee123456" + "0" * 52,
+                "started_at": "2026-01-01T00:00:00Z",
+            }
+        ],
+    }
+    sidecar_name = "narwhal-" + "a" * 32 + "-sidecar-2"
+    sidecar_stage = {
+        **_passed_stage("sidecar-start"),
+        "scope": "engine",
+        "instance": "engine-2",
+        "directory": "stages/sidecar-start/engine-2/attempt-1",
+        "processes": [
+            {
+                "name": "sidecar-2",
+                "host": "host-b",
+                "kind": "container",
+                "container": sidecar_name,
+            }
+        ],
+    }
+    fleet_file, run_dir = _ssh_run(
+        tmp_path,
+        [
+            {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+            {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+        ],
+        extra_stages={
+            "engine-start[engine-2]": engine_stage,
+            "sidecar-start[engine-2]": sidecar_stage,
+        },
+    )
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+
+    configured_code = command.main(
+        [
+            "fleet",
+            "remove",
+            "n2",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    configured_out = capsys.readouterr().out
+
+    extra_code = command.main(
+        [
+            "fleet",
+            "remove",
+            "x9",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--format",
+            "json",
+        ]
+    )
+    extra_result = json.loads(capsys.readouterr().out)
+
+    assert configured_code == 0
+    assert (
+        f"docker stop c0ffee123456 {sidecar_name} && docker rm c0ffee123456 {sidecar_name}"
+        in configured_out
+    )
+    assert "on host-b" in configured_out
+    assert "narwhal fleet reset and the next deployment add n2 back." in configured_out
+    assert (extra_code, extra_result["status"], extra_result["exit_code"]) == (0, "success", 0)
+    extra_change = extra_result["data"]["changes"][0]
+    assert extra_change["in_fleet_file"] is False
+    assert "warning" not in extra_change
+    assert "<engine-container> <sidecar-container>" in extra_change["stop_hint"]
+    logged = [
+        json.loads(line) for line in (run_dir / "fleet/actions.jsonl").read_text().splitlines()
+    ]
+    assert [(row["action"], row["engines"]) for row in logged] == [
+        ("remove", ["n2"]),
+        ("remove", ["x9"]),
+    ]
+
+
+def test_kubernetes_remove_prints_pod_guidance_and_surfaces_stale_controller_release(
+    monkeypatch, capsys
+):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
+
+    answers = iter(
+        [
+            (True, True),
+            (True, False),
+        ]
+    )
+
+    def fake_request(self, verb, engines, deadline_s, timeout_s, entry=None):
+        left, in_fleet_file = next(answers)
+        req = kubernetes_fleet.Request("0" * 32, verb, tuple(engines), deadline_s, entry)
+        doc = {
+            "action": "remove",
+            "engines": list(engines),
+            "router": HOLDER,
+            "outcome": "ok",
+            "changes": [
+                {
+                    "action": "remove",
+                    "engine": engines[0],
+                    "router": HOLDER,
+                    "outcome": "ok",
+                    "left": left,
+                    "in_fleet_file": in_fleet_file,
+                }
+            ],
+            "error": None,
+        }
+        return req, doc
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", fake_request)
+
+    owned_code = command.main(
+        ["fleet", "remove", "n2", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    owned_out = capsys.readouterr().out
+
+    standalone_code = command.main(
+        ["fleet", "remove", "n5", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    standalone_out = capsys.readouterr().out
+
+    def stale_request(self, verb, engines, deadline_s, timeout_s, entry=None):
+        raise kubernetes_cli.FleetRequestError(
+            "the fleet controller does not support remove; upgrade the narwhal chart and its CRD "
+            f"to release {kubernetes_fleet.JOIN_RELEASE} or newer"
+        )
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", stale_request)
+    stale_code = command.main(
+        ["fleet", "remove", "n2", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    stale_err = capsys.readouterr().err
+
+    assert owned_code == 0
+    assert "NarwhalFleet owns n2's pod and sidecar." in owned_out
+    assert "Do not delete the pod directly." in owned_out
+    assert "narwhal fleet reset and the next deployment add n2 back." in owned_out
+    assert standalone_code == 0
+    assert "kubectl delete pod <engine-pod> --namespace ns" in standalone_out
+    assert "Warning:" not in standalone_out
+    assert stale_code == 4
+    assert "release 0.66.0 or newer" in stale_err
+
+
 @pytest.mark.parametrize("argv", [["drain", "d0"], ["status"], ["watch", "--once"]])
 def test_an_action_without_a_control_token_is_invalid_input(narwhal_fleet, fleet, capsys, argv):
     status = narwhal_fleet(*argv)
@@ -491,6 +761,7 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
     [
         (["status", "--target", "kubernetes", "--router", HOLDER], "--router"),
         (["drain", "d0", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
+        (["remove", "d0", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
         (["status", "--target", "kubernetes"], "--namespace"),
         (["watch", "--target", "kubernetes"], "Grafana"),
         (["status", "--namespace", "n"], "--target kubernetes"),
@@ -502,6 +773,7 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
     ids=[
         "kubernetes-router",
         "kubernetes-wait",
+        "kubernetes-remove-wait",
         "kubernetes-unnamed",
         "kubernetes-watch",
         "ssh-namespace",
@@ -532,6 +804,9 @@ def test_options_that_do_not_go_together_are_invalid_input(
         ["drain", "d0", "d1"],
         ["join", "--router", HOLDER],
         ["join", "d0", "--entry", "e.json", "--router", HOLDER],
+        ["remove", "--router", HOLDER],
+        ["remove", "d0", "d1"],
+        ["remove", "d0", "--deadline", "86401"],
     ],
     ids=[
         "router-without-scheme",
@@ -541,6 +816,9 @@ def test_options_that_do_not_go_together_are_invalid_input(
         "two-engines",
         "join-neither",
         "join-both",
+        "remove-no-engine",
+        "remove-two-engines",
+        "remove-deadline-over-a-day",
     ],
 )
 def test_an_argument_error_exits_2_with_a_usage_message(capsys, argv):
