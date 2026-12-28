@@ -226,7 +226,7 @@ PAGES: tuple[Page, ...] = (
         Command(
             "narwhal",
             ROOT_PARSER,
-            only=("config", "completion", "diagnostics"),
+            only=("config", "completion", "card", "observe", "diagnostics"),
             rules=(
                 ("", "`--format` and `--color` are accepted before or after the subcommand."),
                 (
@@ -254,9 +254,10 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to seven command families. The root options and the options "
-                "of `narwhal config`, `narwhal completion` and `narwhal diagnostics` are below. "
-                "The other four families have their own pages.",
+                "`narwhal` dispatches to twelve command families. The root options and the "
+                "options of `narwhal config`, `narwhal completion`, `narwhal card`, "
+                "`narwhal observe` and `narwhal diagnostics` are below. The other seven "
+                "families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
                     (
@@ -269,6 +270,31 @@ PAGES: tuple[Page, ...] = (
                         "`narwhal completion`",
                         "Print shell completion scripts for bash, zsh, or fish.",
                         "[`narwhal completion`](#narwhal-completion)",
+                    ),
+                    (
+                        "`narwhal card`",
+                        "Export, verify, and list portable profile cards.",
+                        _links("narwhal card", "export", "verify", "list"),
+                    ),
+                    (
+                        "`narwhal observe`",
+                        "Start the monitoring stack and write Prometheus target files.",
+                        _links("narwhal observe", "up", "targets"),
+                    ),
+                    (
+                        "`narwhal profile`",
+                        "Measure, refit, merge, and copy engine performance profiles.",
+                        "[`narwhal profile`](profile.md)",
+                    ),
+                    (
+                        "`narwhal check`",
+                        "Run preflight gates, calibration, output, and KV evidence checks.",
+                        "[`narwhal check`](check.md)",
+                    ),
+                    (
+                        "`narwhal trial`",
+                        "Prepare workloads and run capacity trials against a router.",
+                        "[`narwhal trial`](trial.md)",
                     ),
                     (
                         "`narwhal diagnostics`",
@@ -688,6 +714,38 @@ PAGES: tuple[Page, ...] = (
                 "For a first run, see "
                 "[Local quick start](../../get-started/local-quick-start.md).",
             )
+        ),
+    ),
+    command_page(
+        "reference/cli/profile.md",
+        Command("narwhal profile", ROOT_PARSER, subcommand=("profile",)),
+        description="Commands and options for narwhal profile, with types and defaults.",
+        intro=(
+            "`narwhal profile` wraps `narwhal-profile` as four subcommands: "
+            + _links("narwhal profile", "sweep", "refit", "merge", "copy")
+            + ". For the procedure, see [Profiling engines](../../measure/profiling.md)."
+        ),
+    ),
+    command_page(
+        "reference/cli/check.md",
+        Command("narwhal check", ROOT_PARSER, subcommand=("check",)),
+        description="Commands and options for narwhal check, with types and defaults.",
+        intro=(
+            "`narwhal check` wraps `narwhal-check` as four subcommands: "
+            + _links("narwhal check", "preflight", "calibrate", "output", "verify-evidence")
+            + ". For the procedure, see "
+            "[Running preflight and calibration](../../measure/preflight.md)."
+        ),
+    ),
+    command_page(
+        "reference/cli/trial.md",
+        Command("narwhal trial", ROOT_PARSER, subcommand=("trial",)),
+        description="Commands and options for narwhal trial, with types and defaults.",
+        intro=(
+            "`narwhal trial` wraps `python -m narwhal.deployment.load_trial` with "
+            "`--fleet` and `--run` auto-wiring: "
+            + _links("narwhal trial", "prepare", "run")
+            + ". For the task, see [Running a capacity trial](../../measure/capacity-trial.md)."
         ),
     ),
     command_page(

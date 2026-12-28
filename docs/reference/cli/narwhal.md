@@ -5,12 +5,17 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 # `narwhal`
 
-`narwhal` dispatches to seven command families. The root options and the options of `narwhal config`, `narwhal completion` and `narwhal diagnostics` are below. The other four families have their own pages.
+`narwhal` dispatches to twelve command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal observe` and `narwhal diagnostics` are below. The other seven families have their own pages.
 
 | Command | Purpose | Options |
 | --- | --- | --- |
 | `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
 | `narwhal completion` | Print shell completion scripts for bash, zsh, or fish. | [`narwhal completion`](#narwhal-completion) |
+| `narwhal card` | Export, verify, and list portable profile cards. | [`export`](#narwhal-card-export), [`verify`](#narwhal-card-verify), [`list`](#narwhal-card-list) |
+| `narwhal observe` | Start the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`targets`](#narwhal-observe-targets) |
+| `narwhal profile` | Measure, refit, merge, and copy engine performance profiles. | [`narwhal profile`](profile.md) |
+| `narwhal check` | Run preflight gates, calibration, output, and KV evidence checks. | [`narwhal check`](check.md) |
+| `narwhal trial` | Prepare workloads and run capacity trials against a router. | [`narwhal trial`](trial.md) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
 | `narwhal fleet` | Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
@@ -23,7 +28,8 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 
 ```text
 narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
-        {config,completion,diagnostics,deploy,fleet,dev,what-if} ...
+        {config,completion,diagnostics,deploy,fleet,dev,profile,card,check,trial,observe,what-if}
+        ...
 ```
 
 | Option | Type | Default | Description |
@@ -36,7 +42,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## Shared options
 
-`config validate`, `config inspect`, `config diff`, `completion` and `diagnostics collect` accept these options:
+`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `card export`, `card verify`, `card list`, `observe up` and `observe targets` accept these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -121,3 +127,81 @@ narwhal diagnostics collect [-h] [--format {text,json}] --router ROUTER --out OU
 | `--max-source-bytes` | integer | `8388608` | Byte limit of each source. The bundle keeps the first bytes of a longer source. |
 
 `--router` is an absolute `http` or `https` URL without credentials, a query or a fragment, and its port is from 1 to 65535. `--instance` and `--run` exclude each other. `--source-timeout` and `--timeout` are finite and positive. `--max-source-bytes` is at least 1. `--out` must not exist.
+
+## `narwhal card export`
+
+Write a redacted, verified profile card from a fleet profile store.
+
+```text
+narwhal card export [-h] [--format {text,json}] --fleet FLEET --out OUT [--only ONLY]
+                    [--model MODEL] [--gpu-model GPU_MODEL] [--gpu-memory-gib GPU_MEMORY_GIB]
+                    [--driver-version DRIVER_VERSION] [--kv-bytes-per-token KV_BYTES_PER_TOKEN]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--fleet` | string | | Path of the router fleet JSON file. Required. |
+| `--out` | path | | Destination .card.json path. Required. |
+| `--only` | string | | Engine ID to export. |
+| `--model` | string | | Public model identifier. |
+| `--gpu-model` | string | | GPU model name. |
+| `--gpu-memory-gib` | float | | Per-GPU memory in GiB. |
+| `--driver-version` | string | | GPU driver version. |
+| `--kv-bytes-per-token` | integer | | KV cache bytes per token. |
+
+## `narwhal card verify`
+
+Refit curve samples and check GPU roofline bounds without a fleet or GPU.
+
+```text
+narwhal card verify [-h] [--format {text,json}] --card CARD
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--card` | path | | Path of the .card.json file. Required. |
+
+## `narwhal card list`
+
+Print bundled profile cards with hardware, backend, model, and token bounds.
+
+```text
+narwhal card list [-h] [--format {text,json}]
+```
+
+## `narwhal observe up`
+
+Start Prometheus and Grafana with Docker Compose and check target scraping.
+
+```text
+narwhal observe up [-h] [--format {text,json}] [--ready-timeout READY_TIMEOUT]
+                   [--router-url ROUTER_URL] [--targets-url TARGETS_URL] [--sidecar-url SIDECAR_URL]
+                   [--witness-url WITNESS_URL] [--engine-gpu ENGINE_GPU] [--fleet-name FLEET_NAME]
+                   [--alertmanager-url ALERTMANAGER_URL]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--ready-timeout` | float | `60.0` | Seconds to wait for readiness and collection. |
+| `--router-url` | string, repeatable | | Router HTTP origin for Prometheus to scrape. |
+| `--targets-url` | string | | Origin serving engine discovery targets. |
+| `--sidecar-url` | string, repeatable | | Attestation sidecar origin to scrape. |
+| `--witness-url` | string | | Lease witness origin to scrape. |
+| `--engine-gpu` | string, repeatable | | Engine GPU exporter entry as IID=UUID@ORIGIN. |
+| `--fleet-name` | string | `default` | Fleet label on scraped metric series. |
+| `--alertmanager-url` | string | | Alertmanager HTTP origin. |
+
+## `narwhal observe targets`
+
+Write Prometheus target JSON files for routers and engine discovery.
+
+```text
+narwhal observe targets [-h] [--format {text,json}] --router-url ROUTER_URL
+                        [--targets-url TARGETS_URL] [--output-dir OUTPUT_DIR]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--router-url` | string, repeatable | | Router HTTP origin. Required. |
+| `--targets-url` | string | | Load balancer origin reaching the primary router. |
+| `--output-dir` | path | `runs/observability/mounts/prometheus/targets` | Directory receiving target JSON files. |
