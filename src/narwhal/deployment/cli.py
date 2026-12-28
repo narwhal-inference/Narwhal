@@ -816,10 +816,19 @@ def _logs_command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.follow and results.json_mode():
         raise ValueError("--follow streams continuously; run it without --format json")
     target = args.target or target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
+    if target in ("ssh", "kubernetes") and args.fleet is None:
+        default_fleet = Path(deploy_init.FLEET_FILE)
+        if default_fleet.is_file():
+            args.fleet = default_fleet
     loaded_env: dict[str, str] = {}
     if args.fleet is not None and args.fleet.is_file():
         loaded_env = dict(fleet_spec.load(args.fleet, target=target, environ=environ).env)
-    redactor = deploy_logs.build_redactor({**environ, **loaded_env})
+    extra_secrets = (
+        deploy_logs.local_secrets(args.run or target_infer.LOCAL_RUN_DIR)
+        if target == "local"
+        else []
+    )
+    redactor = deploy_logs.build_redactor({**environ, **loaded_env}, extra_secrets=extra_secrets)
     _, emitter = deploy_logs.make_emitter(json_mode=results.json_mode())
     try:
         if target == "local":

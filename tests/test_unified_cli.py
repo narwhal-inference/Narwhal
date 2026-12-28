@@ -243,3 +243,88 @@ def test_legacy_entrypoints_still_parse():
     assert probe_cli.build_parser() is not None
     assert check_cli.build_parser() is not None
     assert load_trial.build_parser() is not None
+
+
+def test_trial_rejects_url_credentials_before_writing_manifest(tmp_path, capsys):
+    out_dir = tmp_path / "trial-creds"
+    code = command.main(
+        [
+            "trial",
+            "prepare",
+            "--base",
+            "http://user:secret@127.0.0.1:8000",
+            "--out",
+            str(out_dir),
+        ]
+    )
+    assert code == 2
+    assert not out_dir.exists()
+    assert "secret" not in capsys.readouterr().err
+
+
+def test_trial_ssh_autowire_uses_ready_socket_and_api_key_without_unforwarded_state_base(
+    tmp_path, monkeypatch
+):
+    import contextlib
+    from types import SimpleNamespace
+
+    from narwhal.deployment import trial_cli
+    from narwhal.deployment.spec import fleet_spec
+    from narwhal.fleet import cli as fleet_cli
+
+    fleet_yaml = tmp_path / "narwhal-fleet.yaml"
+    fleet_yaml.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\nspec:\n  ssh: {}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        fleet_spec,
+        "load",
+        lambda path, **kw: SimpleNamespace(
+            env={
+                "NARWHAL_ROUTER_URL": "http://192.0.2.11:8000",
+                "NARWHAL_STANDBY_ROUTER_URL": "http://192.0.2.12:8000",
+                "NARWHAL_API_KEY": "ssh_api_key_secret",
+                "NARWHAL_ROUTER_TOKEN": "ssh_router_tok_secret",
+            }
+        ),
+    )
+
+    @contextlib.contextmanager
+    def fake_forwarded(env, logs):
+        yield SimpleNamespace(
+            sockets={
+                "http://192.0.2.11:8000": tmp_path / "r0.sock",
+                "http://192.0.2.12:8000": tmp_path / "r1.sock",
+            }
+        )
+
+    monkeypatch.setattr(fleet_cli, "forwarded", fake_forwarded)
+    monkeypatch.setattr(
+        trial_cli,
+        "_pick_ready_socket",
+        lambda sockets, timeout: "http://192.0.2.12:8000",
+    )
+    args = SimpleNamespace(
+        trial_action="run",
+        base=None,
+        unix_socket=None,
+        state_base=None,
+        state_socket=None,
+        fleet=fleet_yaml,
+        run=None,
+        backend=None,
+        api_key_env=None,
+        router_token_env=None,
+        timeout=30.0,
+    )
+    with contextlib.ExitStack() as stack:
+        base, unix_socket, state_base, state_socket, api_headers, router_headers, _ = (
+            trial_cli._resolve_connection(args, stack)
+        )
+    assert base == "http://192.0.2.12:8000"
+    assert unix_socket == tmp_path / "r1.sock"
+    assert state_base is None
+    assert state_socket is None
+    assert api_headers == {"authorization": "Bearer ssh_api_key_secret"}
+    assert router_headers == {"authorization": "Bearer ssh_router_tok_secret"}

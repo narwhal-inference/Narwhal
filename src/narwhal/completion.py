@@ -14,6 +14,8 @@ SERVICE_PRESETS = ("router", "grafana", "prometheus", "witness", "all")
 ENGINE_ID_COMMANDS = (
     ("fleet", "drain"),
     ("fleet", "readmit"),
+    ("fleet", "join"),
+    ("fleet", "remove"),
     ("fleet", "restart"),
     ("fleet", "logs"),
 )
@@ -26,6 +28,7 @@ class _Node:
 
     options: list[str] = field(default_factory=list)
     choices: dict[str, list[str]] = field(default_factory=dict)
+    positionals: list[list[str]] = field(default_factory=list)
     subcommands: dict[str, _Node] = field(default_factory=dict)
 
 
@@ -39,6 +42,10 @@ def _walk(parser: argparse.ArgumentParser) -> _Node:
             for name, child in action.choices.items():
                 if name not in node.subcommands:
                     node.subcommands[name] = _walk(child)
+            continue
+        if not action.option_strings:
+            if action.choices is not None:
+                node.positionals.append([str(choice) for choice in action.choices])
             continue
         for option in action.option_strings:
             if option not in node.options:
@@ -100,7 +107,8 @@ def _render_bash(root: _Node) -> str:
     cases: list[str] = []
     for path, node in _flatten(root):
         key = "_".join(path) or "root"
-        words = " ".join(sorted({*node.subcommands.keys(), *node.options}))
+        pos_words = [val for vals in node.positionals for val in vals]
+        words = " ".join(sorted({*node.subcommands.keys(), *node.options, *pos_words}))
         choice_lines = []
         for option, values in sorted(node.choices.items()):
             joined = " ".join(shlex.quote(val) for val in values)
@@ -180,7 +188,10 @@ def _render_zsh(root: _Node) -> str:
     cases: list[str] = []
     for path, node in _flatten(root):
         key = " ".join(path) or "root"
-        words = " ".join(shlex.quote(w) for w in sorted({*node.subcommands.keys(), *node.options}))
+        pos_words = [val for vals in node.positionals for val in vals]
+        words = " ".join(
+            shlex.quote(w) for w in sorted({*node.subcommands.keys(), *node.options, *pos_words})
+        )
         choice_lines = []
         for option, values in sorted(node.choices.items()):
             joined = " ".join(shlex.quote(v) for v in values)
@@ -191,9 +202,11 @@ def _render_zsh(root: _Node) -> str:
             block.extend(choice_lines)
             block.append("      esac")
         if path in ENGINE_ID_COMMANDS:
+            block.append('      if [[ "$cur" != -* ]]; then')
             if path == ("fleet", "logs"):
-                block.append("      compadd -- routers engines all")
-            block.append("      _narwhal_local_engines && return 0")
+                block.append("        compadd -- routers engines all")
+            block.append("        _narwhal_local_engines && return 0")
+            block.append("      fi")
         block.append(f"      compadd -- {words}")
         cases.append(f"    {shlex.quote(key)})\n" + "\n".join(block) + "\n      ;;")
 
@@ -239,11 +252,14 @@ def _render_zsh(root: _Node) -> str:
     )
 
 
-def _fish_cond(path: tuple[str, ...]) -> str:
+def _fish_cond(path: tuple[str, ...], exclude: tuple[str, ...] = ()) -> str:
     if not path:
         return "__fish_use_subcommand"
     checks = [f"__fish_seen_subcommand_from {shlex.quote(part)}" for part in path]
-    return " and ".join(checks)
+    if exclude:
+        joined = " ".join(shlex.quote(child) for child in sorted(exclude))
+        checks.append(f"not __fish_seen_subcommand_from {joined}")
+    return "; and ".join(checks)
 
 
 def _render_fish(root: _Node) -> str:
@@ -259,11 +275,16 @@ def _render_fish(root: _Node) -> str:
         "end",
     ]
     for path, node in _flatten(root):
-        cond = _fish_cond(path)
+        cond = _fish_cond(path, exclude=tuple(node.subcommands))
         lines.extend(
             f"complete -c narwhal -n {shlex.quote(cond)} -f -a {shlex.quote(sub)}"
             for sub in sorted(node.subcommands)
         )
+        for choices in node.positionals:
+            lines.extend(
+                f"complete -c narwhal -n {shlex.quote(cond)} -f -a {shlex.quote(val)}"
+                for val in choices
+            )
         for opt in sorted(node.options):
             if opt.startswith("--"):
                 flag = opt.removeprefix("--")

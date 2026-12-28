@@ -25,6 +25,7 @@ from .. import command_results as results
 from ..cli_support import documentation, failure
 from ..config import manifest as fleet_manifest
 from ..deployment import target_infer
+from ..redaction import Redactor
 from ..terminal.console import chip, render_console
 
 MIN_PYTHON = (3, 11, 4)
@@ -205,18 +206,22 @@ def _check_manifest(manifest_path: Path | None, target: str) -> tuple[CheckResul
             CheckResult(
                 "manifest",
                 "fail",
-                f"{manifest_path}: {exc}",
+                Redactor().text(f"{manifest_path}: {exc}"),
                 fix=f"narwhal config validate --fleet {manifest_path}",
             ),
             {},
         )
     spec = _read_manifest_spec(manifest_path)
     local_spec = _mapping(spec.get("local"))
+    metadata = _mapping(_mapping(report.get("settings")).get("metadata"))
     enriched = dict(report)
     if isinstance(local_spec.get("portBase"), int):
         enriched["port_base"] = local_spec["portBase"]
     if isinstance(local_spec.get("template"), str):
         enriched["local_template"] = local_spec["template"]
+    ns_value = metadata.get("namespace")
+    if isinstance(ns_value, str) and ns_value.strip():
+        enriched["namespace"] = ns_value.strip()
     return (
         CheckResult("manifest", "pass", f"valid {report.get('target', target)} manifest"),
         enriched,
@@ -424,7 +429,9 @@ def _check_kubernetes(
     if proc.returncode == 0:
         checks.append(CheckResult("cluster_crd", "pass", f"CRD {CRD_NAME} installed"))
     else:
-        detail = (proc.stderr or proc.stdout or "cluster unavailable").strip().splitlines()[0]
+        detail = Redactor().text(
+            (proc.stderr or proc.stdout or "cluster unavailable").strip().splitlines()[0]
+        )
         checks.append(
             CheckResult(
                 "cluster_crd",
@@ -444,7 +451,7 @@ def _check_kubernetes(
                 )
             )
         else:
-            detail = (
+            detail = Redactor().text(
                 (ns_proc.stderr or ns_proc.stdout or "namespace check failed")
                 .strip()
                 .splitlines()[0]
@@ -513,11 +520,13 @@ def render_report(
     table.add_column("Status", no_wrap=True)
     table.add_column("Detail", overflow="fold")
     colors = {"pass": "green", "warn": "yellow", "fail": "red"}
+    redactor = Redactor()
     for item in checks:
-        detail = Text(item.detail)
+        detail_text = item.detail if item.name == "credentials_env" else redactor.text(item.detail)
+        detail = Text(detail_text)
         if item.fix:
             detail.append("\nFix: ", style="" if muted else "bold yellow")
-            detail.append(item.fix, style="" if muted else "bright_cyan")
+            detail.append(redactor.text(item.fix), style="" if muted else "bright_cyan")
         table.add_row(
             item.name,
             Text(*chip(item.status.upper(), colors[item.status], no_color=muted)),

@@ -487,7 +487,8 @@ PAGES: tuple[Page, ...] = (
                 (
                     "logs",
                     "`--stage` and `--role` exclude each other. `--tail` is at least 1, and "
-                    "`--follow` rejects `--format json`. Every emitted line is redacted.",
+                    "`--follow` rejects `--format json`. Narwhal redacts credentials from every "
+                    "emitted line.",
                 ),
             ),
         ),
@@ -511,11 +512,13 @@ PAGES: tuple[Page, ...] = (
                 "`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and "
                 "prints whether `run` would run or skip each stage. `run` runs the stages. "
                 "`status` prints the state of each stage and whether each started process still "
-                "runs. `down` stops what the run started. `--target` selects the target of each "
-                "of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal "
-                "infers the target from explicit inputs or a single workspace manifest, and "
-                "defaults to `ssh`. `init` accepts `ssh` and `local`.",
-                "The remaining subcommands apply to SSH hosts only:",
+                "runs. `down` stops what the run started. `logs` streams deployment and role logs "
+                "across targets. `--target` selects the target of each of these subcommands: "
+                "`ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from "
+                "explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` "
+                "accepts `ssh` and `local`, and `tunnel` accepts `ssh` and `kubernetes`.",
+                "The remaining subcommands apply to SSH hosts only, except `tunnel` which also "
+                "supports `--target kubernetes`:",
                 _table(
                     ("Subcommand", "Purpose"),
                     (
@@ -536,6 +539,11 @@ PAGES: tuple[Page, ...] = (
                         "engine hosts.",
                     ),
                     (
+                        _links("narwhal deploy", "logs"),
+                        "Stream redacted stage or role logs across local, SSH, and Kubernetes "
+                        "targets.",
+                    ),
+                    (
                         _links("narwhal deploy", "roll"),
                         "Update a running fleet to `spec.engines.image` one engine at a time.",
                     ),
@@ -550,7 +558,7 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         _links("narwhal deploy", "tunnel"),
-                        "Forward loopback ports of the workstation to the host of a role.",
+                        "Forward workstation loopback ports to SSH hosts or Kubernetes services.",
                     ),
                 ),
                 "For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), "
@@ -655,9 +663,11 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "logs",
-                    FLEET_TARGETS.format(name="logs")
-                    + " `--tail` is at least 1, and `--follow` rejects `--format json`. Every "
-                    "emitted line is redacted.",
+                    "With `--target ssh`, `logs` needs `--run` (resolved from `--fleet` when "
+                    "omitted) and rejects `--router` without `--run`. With `--target kubernetes`, "
+                    "it needs `--fleet`, `--namespace`, or `--run`. With `--target local`, it "
+                    "reads `--run` (default `runs/dev`). `--tail` is at least 1, and `--follow` "
+                    "rejects `--format json`. Narwhal redacts credentials from every emitted line.",
                 ),
                 (
                     "ask",

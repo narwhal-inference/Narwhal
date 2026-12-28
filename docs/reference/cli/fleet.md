@@ -194,7 +194,7 @@ The target rules of `status` apply. With `--target ssh`, `reset` needs a run dir
 
 ## `narwhal fleet watch`
 
-Display each engine's role and in-flight requests on an SSH fleet from the state and metrics of its router.
+Display each engine's role and in-flight requests on an SSH or local fleet from the state and metrics of its router.
 
 ```text
 narwhal fleet watch [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
@@ -241,7 +241,7 @@ narwhal fleet logs [-h] [--format {text,json}] [--target {ssh,kubernetes,local}]
 | `--tail` | integer | `50` | Number of trailing lines to show. |
 | `--follow` | flag | | Stream appended log lines until interrupted. |
 
-With `--target ssh`, `logs` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `logs` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. With `--target local`, `logs` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. `--tail` is at least 1, and `--follow` rejects `--format json`. Every emitted line is redacted.
+With `--target ssh`, `logs` needs `--run` (resolved from `--fleet` when omitted) and rejects `--router` without `--run`. With `--target kubernetes`, it needs `--fleet`, `--namespace`, or `--run`. With `--target local`, it reads `--run` (default `runs/dev`). `--tail` is at least 1, and `--follow` rejects `--format json`. Narwhal redacts credentials from every emitted line.
 
 ## `narwhal fleet ask`
 

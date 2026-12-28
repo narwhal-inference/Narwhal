@@ -55,7 +55,7 @@ The `narwhal` command has subcommands for `config`, `completion`, `card`, `obser
 
     ---
 
-    Root options, `narwhal config validate` and `inspect`, and `narwhal diagnostics collect`.
+    Root options, `narwhal config {validate,inspect,diff}`, `card`, `observe`, `doctor`, `completion`, and `diagnostics collect`.
 
 -   [`narwhal deploy`](cli/deploy.md)
 
@@ -67,7 +67,7 @@ The `narwhal` command has subcommands for `config`, `completion`, `card`, `obser
 
     ---
 
-    `status`, `drain`, `readmit`, `reset` and `watch`, with every option.
+    `status`, `drain`, `readmit`, `join`, `remove`, `restart`, `reset`, `watch`, `explain`, `logs`, and `ask`, with every option.
 
 -   [`narwhal dev`](cli/dev.md)
 

@@ -19,6 +19,7 @@ from rich.text import Text
 
 from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
+from ..redaction import Redactor
 from ..terminal.console import chip, interactive_console, render_console
 from .journal import journal_files
 
@@ -463,12 +464,14 @@ def render_summary(data: Mapping[str, Any], *, file: TextIO | None = None) -> No
         f"Retries: {retries['requests']}   Single-leg: {data['single_leg']}",
     ]
     if retries["causes"]:
-        lines.append(f"Failure causes: {json.dumps(retries['causes'])}")
+        redactor = Redactor()
+        clean_causes = {redactor.text(str(k)): v for k, v in retries["causes"].items()}
+        lines.append(f"Failure causes: {json.dumps(clean_causes)}")
     if data["handoffs"]:
         lines.append("Handoffs:")
         lines.extend(f"  {edge}: {count}" for edge, count in data["handoffs"].items())
     lines.append(f"Replay: {data['what_if_command']}")
-    text = "\n".join(lines) + "\n"
+    text = Redactor().text("\n".join(lines) + "\n")
     if file is not None:
         file.write(text)
     else:
@@ -520,9 +523,10 @@ def _render_summary_rich(console: Any, data: Mapping[str, Any]) -> None:
     detail.add_row("Decode lending", f"{lending['requests']} ({_fmt_pct(lending['rate'])})")
     detail.add_row("Retries", f"{retries['requests']}   single-leg {data['single_leg']}")
     if retries["causes"]:
+        redactor = Redactor()
         detail.add_row(
             "Failure causes",
-            ", ".join(f"{k}={v}" for k, v in retries["causes"].items()),
+            ", ".join(f"{redactor.text(str(k))}={v}" for k, v in retries["causes"].items()),
         )
     if data["handoffs"]:
         detail.add_row(
@@ -534,10 +538,11 @@ def _render_summary_rich(console: Any, data: Mapping[str, Any]) -> None:
 
 
 def _format_tail_row(row: Mapping[str, Any], *, no_color: bool) -> Text:
-    terminal = str(row.get("terminal") or "unknown")
+    redactor = Redactor()
+    terminal = redactor.text(str(row.get("terminal") or "unknown"))
     color = "green" if terminal == "completed" else "red"
-    prefill = str(row.get("prefill_iid") or "-")
-    decode = str(row.get("decode_iid") or "-")
+    prefill = redactor.text(str(row.get("prefill_iid") or "-"))
+    decode = redactor.text(str(row.get("decode_iid") or "-"))
     flags = []
     if _is_lending(row):
         flags.append("lent")
@@ -551,7 +556,7 @@ def _format_tail_row(row: Mapping[str, Any], *, no_color: bool) -> Text:
     return Text.assemble(
         badge,
         " ",
-        (str(row.get("rid") or "-")[:8], "" if no_color else "dim"),
+        (redactor.text(str(row.get("rid") or "-"))[:8], "" if no_color else "dim"),
         f"  in={row.get('input_len', 0)} out={row.get('output_len', '-')}",
         f"  ttft={_fmt_ms(row.get('ttft_s'))} tpot={_fmt_ms(row.get('tpot_s'))}",
         f"  {prefill}->{decode}",

@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -187,11 +187,15 @@ async def _many(
     concurrency: int,
     transport: Any,
     on_text: Callable[[str], None] | None = None,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout_s: float = REQUEST_TIMEOUT_S,
 ) -> tuple[list[Answer], float]:
     """Send requests at the given concurrency; return answers and elapsed seconds."""
     gate = asyncio.Semaphore(concurrency)
     async with httpx.AsyncClient(
-        timeout=REQUEST_TIMEOUT_S,
+        timeout=timeout_s,
+        headers=dict(headers or {}),
         trust_env=False,
         transport=transport,
         limits=httpx.Limits(max_connections=concurrency),

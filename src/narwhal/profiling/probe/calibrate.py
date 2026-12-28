@@ -369,6 +369,48 @@ def reusable_groups(
     return kept
 
 
+def _record_pair_samples(
+    activity: ToolActivity,
+    rows: Mapping[tuple[str, str, int, int], Mapping[str, Any]],
+    pair_done: dict[Pair, int],
+    pair_totals: Mapping[Pair, int],
+    pair_times: dict[Pair, list[float]],
+    pair_failed: set[Pair],
+    members: list[Pair],
+    target: int,
+    index: int,
+) -> None:
+    """Update directed pair activity state from lockstep calibration rows."""
+    for src, dst in members:
+        row = rows.get((src, dst, target, index)) or {}
+        pair_done[(src, dst)] += 1
+        done_count = pair_done[(src, dst)]
+        total_count = pair_totals[(src, dst)]
+        if row.get("status") not in ("completed", "ok", None):
+            pair_failed.add((src, dst))
+            activity.record_pair(src, dst, "fail", done=done_count, total=total_count)
+            continue
+        first_s = row.get("first_token_seconds")
+        if not isinstance(first_s, (int, float)):
+            first_s = row.get("first_token_s")
+        if isinstance(first_s, (int, float)):
+            pair_times[(src, dst)].append(float(first_s) * 1000.0)
+        if done_count >= total_count:
+            times = sorted(pair_times[(src, dst)])
+            latency = times[len(times) // 2] if times else None
+            final_state = "fail" if (src, dst) in pair_failed else "ok"
+            activity.record_pair(
+                src,
+                dst,
+                final_state,
+                latency_ms=latency,
+                done=done_count,
+                total=total_count,
+            )
+        else:
+            activity.record_pair(src, dst, "active", done=done_count, total=total_count)
+
+
 async def calibrate(
     cfg: FleetConfig,
     *,
@@ -556,37 +598,17 @@ async def calibrate(
                 pair_failed: set[Pair] = set()
 
                 def _note_pairs(members: list[Pair], target: int, index: int) -> None:
-                    for src, dst in members:
-                        key_row = (src, dst, target, index)
-                        row = lockstep.rows.get(key_row) or {}
-                        pair_done[(src, dst)] += 1
-                        done_count = pair_done[(src, dst)]
-                        total_count = pair_totals[(src, dst)]
-                        if row.get("status") not in ("ok", None):
-                            pair_failed.add((src, dst))
-                            activity.record_pair(
-                                src, dst, "fail", done=done_count, total=total_count
-                            )
-                            continue
-                        first_s = row.get("first_token_s")
-                        if isinstance(first_s, (int, float)):
-                            pair_times[(src, dst)].append(float(first_s) * 1000.0)
-                        if done_count >= total_count:
-                            times = sorted(pair_times[(src, dst)])
-                            latency = times[len(times) // 2] if times else None
-                            final_state = "fail" if (src, dst) in pair_failed else "ok"
-                            activity.record_pair(
-                                src,
-                                dst,
-                                final_state,
-                                latency_ms=latency,
-                                done=done_count,
-                                total=total_count,
-                            )
-                        else:
-                            activity.record_pair(
-                                src, dst, "active", done=done_count, total=total_count
-                            )
+                    _record_pair_samples(
+                        activity,
+                        lockstep.rows,
+                        pair_done,
+                        pair_totals,
+                        pair_times,
+                        pair_failed,
+                        members,
+                        target,
+                        index,
+                    )
 
                 for targets, phases in schedule:
                     for phase, rounds in phases:

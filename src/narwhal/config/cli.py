@@ -13,6 +13,7 @@ from rich.table import Table
 from rich.text import Text
 
 from ..command_results import add_format, invoke, json_mode, set_data, set_operation
+from ..redaction import Redactor
 from ..terminal.console import render_console
 from .inspection import inspect_config
 from .model import FleetConfig
@@ -121,7 +122,7 @@ def run(args: argparse.Namespace) -> int:
         cause = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
         if not cause.startswith(f"{args.fleet}: "):
             cause = f"{args.fleet}: {cause}"
-        print(f"narwhal: config {args.action}: {cause}", file=sys.stderr)
+        print(f"narwhal: config {args.action}: {Redactor().text(cause)}", file=sys.stderr)
         return 2
     result = inspect_config(config, args.fleet)
     set_data(result)
@@ -144,7 +145,7 @@ def _run_diff(args: argparse.Namespace) -> int:
         if json_mode():
             raise
         cause = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
-        print(f"narwhal: config diff: {cause}", file=sys.stderr)
+        print(f"narwhal: config diff: {Redactor().text(cause)}", file=sys.stderr)
         return 2
     set_data(diff_result)
     if json_mode():

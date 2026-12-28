@@ -17,9 +17,9 @@ narwhal deploy run
 narwhal deploy status
 ```
 
-`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and prints whether `run` would run or skip each stage. `run` runs the stages. `status` prints the state of each stage and whether each started process still runs. `down` stops what the run started. `--target` selects the target of each of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` accepts `ssh` and `local`.
+`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and prints whether `run` would run or skip each stage. `run` runs the stages. `status` prints the state of each stage and whether each started process still runs. `down` stops what the run started. `logs` streams deployment and role logs across targets. `--target` selects the target of each of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` accepts `ssh` and `local`, and `tunnel` accepts `ssh` and `kubernetes`.
 
-The remaining subcommands apply to SSH hosts only:
+The remaining subcommands apply to SSH hosts only, except `tunnel` which also supports `--target kubernetes`:
 
 | Subcommand | Purpose |
 | --- | --- |
@@ -27,10 +27,11 @@ The remaining subcommands apply to SSH hosts only:
 | [`cache-groups`](#narwhal-deploy-cache-groups) | Group the engine roles into cache-equivalence groups. |
 | [`discover`](#narwhal-deploy-discover) | Inspect GPUs, engine image, and checkpoint across all hosts. |
 | [`fabric`](#narwhal-deploy-fabric) | Size the KV budget of each cache group and qualify the edges between engine hosts. |
+| [`logs`](#narwhal-deploy-logs) | Stream redacted stage or role logs across local, SSH, and Kubernetes targets. |
 | [`roll`](#narwhal-deploy-roll) | Update a running fleet to `spec.engines.image` one engine at a time. |
 | [`shell`](#narwhal-deploy-shell) | Open an interactive shell on the host of a role. |
 | [`transfer-measure`](#narwhal-deploy-transfer-measure) | Measure the KV handoffs of the engines whose backend sizes its fabric budget from them. |
-| [`tunnel`](#narwhal-deploy-tunnel) | Forward loopback ports of the workstation to the host of a role. |
+| [`tunnel`](#narwhal-deploy-tunnel) | Forward workstation loopback ports to SSH hosts or Kubernetes services. |
 
 For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Deploying to Kubernetes](../../deploy/kubernetes.md) and [Running a local fleet](../../deploy/local.md).
 
@@ -408,4 +409,4 @@ narwhal deploy logs [-h] [--format {text,json}] [--fleet FILE] [--target {ssh,ku
 | `--tail` | integer | `50` | Number of trailing lines to show. |
 | `--follow` | flag | | Stream appended log lines until interrupted. |
 
-`--stage` and `--role` exclude each other. `--tail` is at least 1, and `--follow` rejects `--format json`. Every emitted line is redacted.
+`--stage` and `--role` exclude each other. `--tail` is at least 1, and `--follow` rejects `--format json`. Narwhal redacts credentials from every emitted line.

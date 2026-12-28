@@ -283,3 +283,31 @@ def test_journal_tail_follow_waits_for_complete_newline(tmp_path: Path):
     assert malformed == 0
     assert seen == ["half-1"]
     assert [row["rid"] for row in rows] == ["half-1"]
+
+
+def test_journal_summary_text_redacts_failure_reason_credentials(tmp_path: Path):
+    import io
+
+    journal = tmp_path / "journal.jsonl"
+    _write_lines(
+        journal,
+        [
+            {
+                "rid": "r1",
+                "terminal": "failed",
+                "ttft_s": None,
+                "duration_s": 0.2,
+                "attempts": 1,
+                "attempt_failures": [
+                    {"reason": "upstream https://user:secretpass@host/api?token=xyz"}
+                ],
+            }
+        ],
+    )
+    summary = journal_cli.summarize(journal)
+    buf = io.StringIO()
+    journal_cli.render_summary(summary, file=buf)
+    rendered = buf.getvalue()
+    assert "secretpass" not in rendered
+    assert "token=xyz" not in rendered
+    assert "[REDACTED]" in rendered

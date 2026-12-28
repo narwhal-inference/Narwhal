@@ -155,3 +155,59 @@ def test_doctor_kubernetes_checks_narwhal_inference_crd():
         disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
     )
     assert {c.name: c for c in checks_missing}["cluster_crd"].status == "warn"
+
+
+def test_doctor_kubernetes_uses_manifest_namespace_and_redacts_stderr(tmp_path: Path):
+    fleet = tmp_path / "narwhal-fleet.yaml"
+    fleet.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "  namespace: staging-ns\n"
+        "spec:\n"
+        "  engines:\n"
+        f"    image: registry.example.com/engine@sha256:{'b' * 64}\n"
+        "    model:\n"
+        "      name: demo-model\n"
+        "    modelVolume:\n"
+        "      nfs:\n"
+        "        server: 192.0.2.20\n"
+        "        path: /models\n"
+        "    nodeCount: 2\n"
+        "  controlTokenSecret:\n"
+        "    name: router-token\n"
+        "    key: token\n"
+        "  slo:\n"
+        "    ttftS: '2.0'\n"
+        "    tpotS: '0.05'\n",
+        encoding="utf-8",
+    )
+    seen: list[list[str]] = []
+
+    def fake_run(argv):
+        seen.append(list(argv))
+        if "-n" in argv:
+            return subprocess.CompletedProcess(
+                argv,
+                1,
+                stdout="",
+                stderr="error: connect https://user:superpass@cluster.local/api?token=abc",
+            )
+        return _fake_ok(argv)
+
+    checks = doctor.run_checks(
+        target="kubernetes",
+        fleet=fleet,
+        cwd=tmp_path,
+        which=lambda name: "/usr/bin/kubectl" if name == "kubectl" else None,
+        run_cmd=fake_run,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    by_name = {item.name: item for item in checks}
+    assert by_name["manifest"].status == "pass"
+    assert ["-n", "staging-ns", "get", "narwhalfleets"] in [cmd[1:] for cmd in seen]
+    assert "cluster_namespace" in by_name
+    assert "superpass" not in by_name["cluster_namespace"].detail
+    assert "token=abc" not in by_name["cluster_namespace"].detail

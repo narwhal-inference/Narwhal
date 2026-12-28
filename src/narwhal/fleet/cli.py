@@ -53,7 +53,7 @@ DESCRIPTIONS = {
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
-    "watch": "Display each engine's role and in-flight requests on an SSH fleet "
+    "watch": "Display each engine's role and in-flight requests on an SSH or local fleet "
     "from the state and metrics of its router. Each frame also shows the time to first "
     "token and the time per output token at the median and the 95th percentile, the throughput "
     "and the role switches. After a takeover, the view reads the router that holds the lease.",
@@ -1295,7 +1295,8 @@ def _logs_action(args: argparse.Namespace) -> int:
             raise ValueError("--tail must be at least 1")
         _check(args)
         loaded = _loaded(args) if args.target != "local" else {}
-        redactor = deploy_logs.build_redactor({**os.environ, **loaded})
+        extra_secrets = deploy_logs.local_secrets(args.run) if args.target == "local" else []
+        redactor = deploy_logs.build_redactor({**os.environ, **loaded}, extra_secrets=extra_secrets)
         _, emitter = deploy_logs.make_emitter(json_mode=results.json_mode())
         if args.target == "local":
             lines = deploy_logs.read_local_logs(
@@ -1412,8 +1413,7 @@ def _ask_action(args: argparse.Namespace) -> int:
         else:
             loaded = _loaded(args)
             merged = {**os.environ, **loaded}
-            balancer = loaded.get("NARWHAL_LOAD_BALANCER_URL")
-            urls = [balancer.rstrip("/")] if (balancer and not args.router) else _urls(args, loaded)
+            urls = _urls(args, loaded)
             model = loaded.get("NARWHAL_ENGINE_MODEL_NAME")
             headers_map = fleet_ask.api_headers_from(merged)
             control_map: dict[str, str] = {}

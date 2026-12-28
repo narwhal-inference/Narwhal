@@ -56,6 +56,29 @@ class LogLine:
         }
 
 
+def local_secrets(run_dir: Path) -> list[str]:
+    """Read local router token files near a local run directory for redaction."""
+    candidates: list[Path] = [run_dir / "router-token", run_dir.parent / "router-token"]
+    lifecycle = run_dir / "lifecycle.json"
+    if lifecycle.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            inner = json.loads(lifecycle.read_text(encoding="utf-8")).get("run")
+            if isinstance(inner, str) and inner:
+                candidates.append(Path(inner) / "router-token")
+    found: list[str] = []
+    seen: set[Path] = set()
+    for token_path in candidates:
+        resolved = token_path.resolve()
+        if resolved in seen or not token_path.is_file():
+            continue
+        seen.add(resolved)
+        with contextlib.suppress(OSError):
+            token = token_path.read_text(encoding="utf-8").strip()
+            if token:
+                found.append(token)
+    return found
+
+
 def build_redactor(
     env: Mapping[str, str] | None = None,
     extra_secrets: Iterable[str] = (),
@@ -459,16 +482,42 @@ def ssh_log_argv(
     follow: bool = False,
 ) -> list[str]:
     """Build the ssh command argv to stream docker logs for one remote container."""
-    argv = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
+    from .spec import hosts as ssh_hosts
+
+    dest = ssh_hosts.destination(destination, "destination")
+    jump_dest = ssh_hosts.destination(jump, "jump") if jump else None
     if known_hosts:
-        argv.extend(["-o", f"UserKnownHostsFile={known_hosts}"])
-    if jump:
-        argv.extend(["-J", jump])
+        options = list(ssh_hosts.trust_options(Path(known_hosts)))
+    else:
+        options = [
+            item
+            for idx, item in enumerate(ssh_hosts.trust_options(Path("/dev/null")))
+            if item != "UserKnownHostsFile=/dev/null"
+            and not (
+                item == "-o"
+                and idx + 1 < len(ssh_hosts.trust_options(Path("/dev/null")))
+                and ssh_hosts.trust_options(Path("/dev/null"))[idx + 1]
+                == "UserKnownHostsFile=/dev/null"
+            )
+        ]
+    if jump_dest is not None:
+        options = [
+            f"ProxyJump={jump_dest}" if item == "ProxyJump=none" else item for item in options
+        ]
+    argv = [
+        "ssh",
+        "-T",
+        *options,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ClearAllForwardings=yes",
+    ]
     remote_cmd = ["docker", "logs", "--timestamps", "--tail", str(tail)]
     if follow:
         remote_cmd.append("-f")
     remote_cmd.append(container)
-    argv.extend([destination, shlex.join(remote_cmd)])
+    argv.extend(["--", dest, shlex.join(remote_cmd)])
     return argv
 
 

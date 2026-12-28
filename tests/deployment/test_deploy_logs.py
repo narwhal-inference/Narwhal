@@ -135,14 +135,74 @@ def test_deploy_logs_kubernetes_multiplexes_and_redacts():
 
 
 def test_ssh_log_argv_enforces_strict_host_keys():
+    import pytest
+
     argv = logs.ssh_log_argv(
         "deploy@host-a.example.com",
         "narwhal-router",
         known_hosts="/tmp/known_hosts",
+        jump="bastion@jump.example.com",
         tail=25,
         follow=True,
     )
+    assert "-T" in argv
     assert "BatchMode=yes" in argv
     assert "StrictHostKeyChecking=yes" in argv
     assert "UserKnownHostsFile=/tmp/known_hosts" in argv
+    assert "GlobalKnownHostsFile=/dev/null" in argv
+    assert "ForwardAgent=no" in argv
+    assert "PermitLocalCommand=no" in argv
+    assert "ClearAllForwardings=yes" in argv
+    assert "ProxyJump=bastion@jump.example.com" in argv
+    assert "--" in argv
+    assert argv[argv.index("--") + 1] == "deploy@host-a.example.com"
     assert "docker logs --timestamps --tail 25 -f narwhal-router" in argv[-1]
+
+    with pytest.raises(ValueError, match="SSH alias"):
+        logs.ssh_log_argv("-oProxyCommand=evil", "narwhal-router")
+
+
+def test_deploy_logs_loads_default_fleet_secrets_and_local_router_token(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    from narwhal.deployment.spec import fleet_spec
+
+    local_dir = tmp_path / "local-run"
+    local_dir.mkdir()
+    (local_dir / "router-token").write_text("local_bare_token_9999\n", encoding="utf-8")
+    (local_dir / "router.log").write_text(
+        "2026-12-28T10:00:01Z bare token local_bare_token_9999\n", encoding="utf-8"
+    )
+    assert (
+        command.main(
+            ["deploy", "logs", "--target", "local", "--run", str(local_dir), "--format", "json"]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "local_bare_token_9999" not in out
+    assert "[REDACTED]" in out
+
+    ssh_ws = tmp_path / "ssh-ws"
+    ssh_ws.mkdir()
+    (ssh_ws / "narwhal-fleet.yaml").write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\nspec:\n  ssh: {}\n",
+        encoding="utf-8",
+    )
+    ssh_run = ssh_ws / "run1"
+    ssh_run.mkdir()
+    (ssh_run / "stage.log").write_text(
+        "2026-12-28T10:00:01Z leaked bare_fleet_secret_7777\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(ssh_ws)
+    monkeypatch.setattr(
+        fleet_spec,
+        "load",
+        lambda path, **kw: SimpleNamespace(env={"NARWHAL_ROUTER_TOKEN": "bare_fleet_secret_7777"}),
+    )
+    assert command.main(["deploy", "logs", "--run", str(ssh_run), "--format", "json"]) == 0
+    ssh_out = capsys.readouterr().out
+    assert "bare_fleet_secret_7777" not in ssh_out
+    assert "[REDACTED]" in ssh_out

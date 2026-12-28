@@ -149,3 +149,26 @@ def test_prefill_r2_reads_probe_prefill_tuples():
     r2 = probe_fleet._prefill_r2(profile, evidence)
     assert r2 is not None
     assert r2 == 1.0
+
+
+def test_calibrate_pair_samples_record_completed_status_and_first_token_seconds():
+    from narwhal.profiling.probe import calibrate as probe_calibrate
+
+    activity = ToolActivity("calibrate")
+    pair = ("e1", "e2")
+    rows = {(pair[0], pair[1], 128, 1): {"status": "completed", "first_token_seconds": 0.042}}
+    pair_done = {pair: 0}
+    pair_totals = {pair: 1}
+    pair_times: dict[tuple[str, str], list[float]] = {pair: []}
+    pair_failed: set[tuple[str, str]] = set()
+
+    probe_calibrate._record_pair_samples(
+        activity, rows, pair_done, pair_totals, pair_times, pair_failed, [pair], 128, 1
+    )
+    snap = activity.snapshot()
+    cell = snap["pairs"][0]
+    assert cell["producer"] == "e1"
+    assert cell["consumer"] == "e2"
+    assert cell["status"] == "ok"
+    assert cell["latency_ms"] == 42.0
+    assert not pair_failed

@@ -106,6 +106,12 @@ def protect_environment(name: str) -> None:
         result.secrets.add(value)
 
 
+def protect_value(value: str | None) -> None:
+    """Mark a secret value for redaction from the active command result."""
+    if (result := _active.get()) is not None and value:
+        result.secrets.add(value)
+
+
 def set_operation(operation: str) -> None:
     """Set the operation named in the command result."""
     if (result := _active.get()) is not None:

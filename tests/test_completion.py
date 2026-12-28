@@ -17,10 +17,26 @@ def test_completion_emits_scripts_covering_commands_and_choices(capsys, shell):
     out = capsys.readouterr().out
     assert status == 0
     flag = "-l color" if shell == "fish" else "--color"
-    for expected in ("config", "deploy", "fleet", "dev", "what-if", "completion", "restart", flag):
+    for expected in (
+        "config",
+        "deploy",
+        "fleet",
+        "dev",
+        "what-if",
+        "completion",
+        "restart",
+        "bash",
+        flag,
+    ):
         assert expected in out
     if shell == "bash" and shutil.which("bash"):
         subprocess.run(["bash", "-n"], input=out, text=True, check=True)
+    if shell == "zsh":
+        assert 'if [[ "$cur" != -* ]]; then' in out
+    if shell == "fish":
+        assert "; and " in out
+        assert "not __fish_seen_subcommand_from" in out
+        assert " fleet and __fish_seen_subcommand_from" not in out
 
 
 def test_completion_supports_json_output(capsys):

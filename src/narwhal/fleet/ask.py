@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ async def ask_remote(
     sockets: Mapping[str, Path] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     on_text: Callable[[str], None] | None = None,
+    require_ready: bool = False,
 ) -> dict[str, Any]:
     """Send one prompt or repeated requests to a remote router URL or Unix socket."""
     if prompt is None and repeat is None:
@@ -61,15 +63,17 @@ async def ask_remote(
     active_url = urls[0].rstrip("/")
     headers = dict(api_headers or {})
     if len(urls) > 1 and transport is None:
+        probe_timeout = min(timeout_s, 10.0)
         async with RouterClient(
             urls,
-            timeout_s=min(timeout_s, 10.0),
-            headers=dict(control_headers or {}),
+            timeout_s=probe_timeout,
+            headers={},
             sockets=sockets,
         ) as router:
-            response = await router.read("/narwhal/state", asyncio.get_running_loop().time() + 10.0)
-            if response.is_success:
-                active_url = router.url
+            response = await router.read("/ready", time.monotonic() + probe_timeout)
+            if response.status_code != 200:
+                raise NoController(f"no router is ready (HTTP {response.status_code})")
+            active_url = router.url
     client_transport = transport
     if client_transport is None and sockets and active_url in sockets:
         client_transport = httpx.AsyncHTTPTransport(uds=os.fspath(sockets[active_url]))
@@ -81,6 +85,10 @@ async def ask_remote(
         trust_env=False,
         limits=httpx.Limits(max_connections=max(1, concurrency)),
     ) as client:
+        if require_ready:
+            ready = await client.get(active_url + "/ready", timeout=min(timeout_s, 10.0))
+            if ready.status_code != 200:
+                raise NoController(f"{active_url} is not ready (HTTP {ready.status_code})")
         if not resolved_model:
             resolved_model = await _discover_model(client, active_url)
     extra: dict[str, Any] = {"temperature": 0} if repeat is None else {}
@@ -92,7 +100,13 @@ async def ask_remote(
     bodies = [dev_ask._body(resolved_model, text, max_tokens, extra) for text in prompts]
     callback = on_text if repeat is None else None
     answers, seconds = await dev_ask._many(
-        active_url, bodies, concurrency, client_transport, on_text=callback
+        active_url,
+        bodies,
+        concurrency,
+        client_transport,
+        on_text=callback,
+        headers=headers,
+        timeout_s=timeout_s,
     )
     if repeat is None:
         answer = answers[0]
@@ -162,6 +176,7 @@ def ask_kubernetes(
                         timeout_s=timeout_s,
                         api_headers=api_headers,
                         on_text=on_text,
+                        require_ready=True,
                     )
                 )
         except (NoController, OSError, TimeoutError) as exc:

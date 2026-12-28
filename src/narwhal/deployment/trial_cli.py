@@ -10,8 +10,10 @@ import math
 import os
 import sys
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from rich.panel import Panel
@@ -23,10 +25,28 @@ from .. import command_results as results
 from ..cli_support import documentation, failure
 from ..files import digest as file_digest
 from ..observability.tools import ToolActivity
+from ..redaction import credential_field, credential_name
 from ..terminal.activity_view import live_activity
 from ..terminal.console import render_console
 from . import load_trial, target_infer
 from .spec import fleet_spec
+
+
+def _pick_ready_socket(sockets: Mapping[str, Path], timeout_s: float) -> str:
+    """Return the first forwarded router URL answering HTTP 200 on /ready, or the first URL."""
+    probe_timeout = min(timeout_s, 10.0)
+    urls = list(sockets)
+    for url in urls:
+        transport = httpx.HTTPTransport(uds=os.fspath(sockets[url]))
+        try:
+            with httpx.Client(
+                transport=transport, timeout=probe_timeout, trust_env=False
+            ) as probe_client:
+                if probe_client.get(url.rstrip("/") + "/ready").status_code == 200:
+                    return url
+        except httpx.HTTPError:
+            continue
+    return urls[0]
 
 
 def add_commands(commands: Any) -> None:
@@ -188,12 +208,18 @@ def _resolve_connection(
             elif target == "ssh":
                 loaded = fleet_spec.load(args.fleet, target="ssh", environ=os.environ)
                 env = loaded.env
+                for key, value in env.items():
+                    if value and (credential_name(key) or credential_field(key)):
+                        results.protect_value(value)
                 base = (
-                    env.get("NARWHAL_LOAD_BALANCER_URL") or env.get("NARWHAL_ROUTER_URL") or ""
+                    env.get("NARWHAL_ROUTER_URL") or env.get("NARWHAL_LOAD_BALANCER_URL") or ""
                 ).rstrip("/")
                 if not base:
                     raise ValueError(f"{args.fleet}: no router or load balancer URL configured")
                 backend = args.backend or env.get("NARWHAL_ENGINE_BACKEND") or backend
+                api_key = env.get("NARWHAL_API_KEY")
+                if api_key and not api_headers:
+                    api_headers = {"authorization": "Bearer " + api_key}
                 router_token = env.get("NARWHAL_ROUTER_TOKEN")
                 if router_token and router_headers is None:
                     router_headers = {"authorization": "Bearer " + router_token}
@@ -205,12 +231,10 @@ def _resolve_connection(
                         (args.run or Path("runs") / "trial") / "live" / "trial",
                     )
                 )
-                primary = env.get("NARWHAL_ROUTER_URL", "").rstrip("/")
-                if primary in reach.sockets and unix_socket is None:
-                    base = primary
-                    unix_socket = reach.sockets[primary]
-                if primary and state_base is None and args.trial_action == "run":
-                    state_base = primary
+                if reach.sockets and unix_socket is None:
+                    active = _pick_ready_socket(reach.sockets, args.timeout)
+                    base = active.rstrip("/")
+                    unix_socket = reach.sockets[active]
             else:
                 raise ValueError("--base is required for Kubernetes fleets")
         elif target_infer.resolve_target(None) == "local":
@@ -227,6 +251,25 @@ def _resolve_connection(
 def _validate(args: argparse.Namespace) -> None:
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--timeout must be finite and positive")
+    for option, value in (
+        ("--base", getattr(args, "base", None)),
+        ("--state-base", getattr(args, "state_base", None)),
+    ):
+        if value is None:
+            continue
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                f"{option} requires an HTTP origin/path with credentials supplied through "
+                "--api-key-env"
+            )
     if args.trial_action == "prepare":
         if args.input_tokens <= 0 or args.output_tokens <= 0 or args.seed < 0:
             raise ValueError("--input-tokens and --output-tokens must be positive, --seed >= 0")
