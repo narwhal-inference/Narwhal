@@ -20,73 +20,37 @@ See [Engine recovery](../reference/configuration/recovery.md) for the setting, a
 
 - Get engine IDs and the lease-holding router from `narwhal fleet status`. See [Checking fleet state](state.md).
 - Run `narwhal fleet` from the fleet file's directory (see [Commands and routes](index.md#commands-and-routes)).
-- On SSH hosts, install `curl` and set `NARWHAL_ROUTER_TOKEN` to the `routerToken` value in the secrets file. For a manually started router, use its control token.
+- On SSH hosts, run `narwhal fleet restart` and `narwhal deploy run` with the fleet's run directory.
 - On Kubernetes, add `--target kubernetes` to each `narwhal fleet` command and omit `--wait`.
 
 ## Restart one engine
 
-These steps apply under the `individual` policy.
+Under the `individual` policy, `narwhal fleet restart` drains one engine, stops its process, starts a replacement, and verifies that it returns to placement.
 
-### Drain the engine
-
-Drain the engine and wait until its requests finish:
+On SSH hosts, run:
 
 ```bash
-narwhal fleet drain n1 --wait
+narwhal fleet restart n1
 ```
 
-Other engines may still be pulling KV cache from the drained engine. Before stopping it, check that `engines.n1.ready_to_stop` is `true`. On SSH hosts, [forward the router port](diagnostics.md#forward-a-router-port) and query `/narwhal/lifecycle`:
+The command waits until `n1` finishes draining and peers finish pulling KV cache from it. It then removes the engine container over SSH, runs the deployment stages that start and readmit `n1`, and verifies placement.
+
+On Kubernetes, run:
 
 ```bash
-curl -s http://127.0.0.1:18000/narwhal/lifecycle \
-  -H "Authorization: Bearer $NARWHAL_ROUTER_TOKEN"
+narwhal fleet restart n1 --target kubernetes
 ```
 
-On Kubernetes, see [Call a control route on Kubernetes](state.md#call-a-control-route-on-kubernetes).
+The fleet controller drains `n1`, deletes its pod, reconciles the replacement pod through readmission, and verifies placement.
 
-For the deadline and the result of the wait, see [Draining and readmitting engines](drain.md).
+Pass `--deadline SECONDS` to change the 300-second single-engine drain limit (up to `86400` seconds). `narwhal fleet restart` prints one line per step (`drain`, `stop`, `start`, and `readmit`) and exits with status 0 once `n1` returns to placement. If a step fails, the command exits with status 4 and prints `Continue with:` followed by the recovery command.
 
-### Restart the engine on SSH hosts
+Before draining, `narwhal fleet restart` checks the restart policy and host KV transport. It refuses with exit status 1 and names `narwhal fleet drain --wave` in two cases:
 
-1. Find the container on the engine host. This example selects engine `n1`:
+- `recovery.engine_restart_policy` is `whole_wave`, or a whole-wave restart is already active.
+- Colocated vLLM engines on the host exchange KV over CUDA IPC without releasing a stopped peer's GPU memory.
 
-    ```bash
-    docker ps --filter name=narwhal-engine-1-
-    ```
-
-2. Stop the container. Replace `<container>` with the name from the previous step:
-
-    ```bash
-    docker stop <container>
-    ```
-
-3. Run the deployment from the workstation:
-
-    ```bash
-    narwhal deploy run
-    ```
-
-`run` detects that the recorded engine stopped, restarts it, reruns stages dependent on its process, and then runs `router-start`. If the router is still up, the deployment requests readmission instead of restarting the router, printing `router-start: readmitting <engines>` and waiting until the router places requests on the new process.
-
-!!! note
-
-    When vLLM engines on one host pass KV over CUDA IPC, the GPU memory of a stopped engine stays allocated while another engine on the host maps it. To release the memory, also stop the containers of the other engines on the host before `narwhal deploy run`.
-
-### Restart the engine on Kubernetes
-
-Delete the engine's pod. The fleet controller restarts and readmits it on the next pass.
-
-```bash
-kubectl delete pod --namespace <namespace> <engine pod>
-```
-
-### Check the engine
-
-`narwhal fleet status` shows the engine as `active` and `in placement`:
-
-```bash
-narwhal fleet status
-```
+Check `narwhal fleet status` at any time to confirm that `n1` is `active` and `in placement`.
 
 ## Recover an unexpectedly stopped engine
 
@@ -94,9 +58,9 @@ Under the `individual` policy, the router ejects an engine whose health or proce
 
 When the checks fail, the router leaves the engine `blocked`. Failed readmission checks are retried after 5, 10, 20 and 40 seconds, then every 60 seconds. `narwhal fleet status` shows the engine with the failed check.
 
-If the engine process exited, restart it as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
+If the engine process exited, run `narwhal fleet restart <engine>` (add `--target kubernetes` on Kubernetes) as in [Restart one engine](#restart-one-engine).
 
-If `status` reports the engine needs a relaunch, peers' KV transfers to it are failing (as after a long freeze). Because its health check still passes, stop its container or delete its pod and restart it as in [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts) or [Restart the engine on Kubernetes](#restart-the-engine-on-kubernetes).
+If `status` reports the engine needs a relaunch, peers' KV transfers to it are failing (as after a long freeze). Because its health check still passes, run `narwhal fleet restart <engine>` to drain, stop, start, and readmit a fresh process.
 
 ## Restart the entire fleet under `whole_wave`
 
@@ -147,7 +111,7 @@ On Kubernetes, add `--target kubernetes`. With `--format json`, check until `dat
 
 ### Restart every engine
 
-On SSH hosts, stop every engine container (see [Restart the engine on SSH hosts](#restart-the-engine-on-ssh-hosts)), then run `narwhal deploy run` to restart them and readmit the wave.
+On SSH hosts, stop the engine containers on each host, then run `narwhal deploy run` to start replacements and readmit the wave.
 
 On Kubernetes, delete the engine pods once `status` reports `ready to stop`. The fleet controller starts the replacement pods and readmits the wave on its next pass.
 

@@ -347,3 +347,32 @@ def test_crd_accepts_a_wave_drain_request_annotation_and_answer(client, fleet):
     )
 
     assert json.loads(updated["status"]["fleetRequests"][0]["result"])["wave"] is True
+
+
+def test_crd_status_accepts_a_restart_fleet_request_answer(client, fleet):
+    created = client.create(FLEET, copy.deepcopy(fleet))
+    nonce = "3" * 32
+    updated = client.patch(
+        FLEET,
+        created["metadata"]["name"],
+        [
+            {
+                "op": "add",
+                "path": "/status",
+                "value": {
+                    "fleetRequests": [
+                        {
+                            "nonce": nonce,
+                            "verb": "restart",
+                            "job": "router-check-restart",
+                            "outcome": "ok",
+                            "result": '{"action":"restart","outcome":"ok"}',
+                        }
+                    ]
+                },
+            }
+        ],
+        status=True,
+    )
+
+    assert updated["status"]["fleetRequests"][0]["verb"] == "restart"

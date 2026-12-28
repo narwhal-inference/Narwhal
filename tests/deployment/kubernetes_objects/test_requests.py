@@ -251,6 +251,8 @@ def test_fleet_request_parses_the_value_it_writes():
     assert fleet.Request.parse(wave_request.value()) == wave_request
     assert json.loads(wave_request.value())["wave"] is True
     assert "wave" not in json.loads(request.value())
+    restart_request = fleet.Request(NONCE, "restart", ("n2",), 120.0)
+    assert fleet.Request.parse(restart_request.value()) == restart_request
 
 
 def test_fleet_request_enforces_size_limit_on_join_entry():
@@ -269,12 +271,12 @@ def test_fleet_request_enforces_size_limit_on_join_entry():
 @pytest.mark.parametrize(
     ("verb", "engines", "deadline", "entry", "cause"),
     [
-        ("restart", (), None, None, "verb must be one of"),
+        ("explode", (), None, None, "verb must be one of"),
         ("drain", (), None, None, "drain names at least one engine"),
         ("status", ("n1",), None, None, "status names no engine"),
         ("readmit", ("n 1",), None, None, "engine IDs"),
         ("readmit", ("n1", "n1"), None, None, "each engine once"),
-        ("readmit", ("n1",), 10.0, None, "drain or remove only"),
+        ("readmit", ("n1",), 10.0, None, "drain, remove or restart only"),
         ("drain", ("n1",), 0.0, None, "positive seconds"),
         ("drain", ("n1",), math.inf, None, "positive seconds"),
         ("remove", (), None, None, "remove names one engine"),
@@ -282,6 +284,16 @@ def test_fleet_request_enforces_size_limit_on_join_entry():
         ("remove", ("n1:0",), None, None, "remove engine ID"),
         ("remove", (".",), None, None, "engine ID"),
         ("remove", ("..",), None, None, "engine ID"),
+        ("restart", (), None, None, "restart names one engine"),
+        ("restart", ("n1", "n2"), None, None, "restart names one engine"),
+        ("restart", ("n1:0",), None, None, "restart engine ID"),
+        (
+            "restart",
+            ("n1",),
+            None,
+            {"iid": "n1", "url": "http://n1:8000"},
+            "join only",
+        ),
         (
             "remove",
             ("n1",),
@@ -341,6 +353,10 @@ def test_fleet_request_enforces_size_limit_on_join_entry():
         "remove-colon",
         "remove-dot",
         "remove-dotdot",
+        "restart-empty",
+        "restart-two",
+        "restart-colon",
+        "restart-entry",
         "remove-entry",
         "join-empty",
         "join-two",
@@ -363,9 +379,10 @@ def test_fleet_request_refuses_a_request_the_router_cannot_run(
     [
         ("status", (), "drain only"),
         ("readmit", ("n1",), "drain only"),
+        ("restart", ("n1",), "drain only"),
         ("drain", ("n1",), "no engine"),
     ],
-    ids=["status-wave", "readmit-wave", "drain-wave-with-engine"],
+    ids=["status-wave", "readmit-wave", "restart-wave", "drain-wave-with-engine"],
 )
 def test_fleet_request_refuses_an_invalid_wave_combination(verb, engines, cause):
     with pytest.raises(ValueError, match=cause):

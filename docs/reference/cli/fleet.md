@@ -5,7 +5,7 @@ description: "Commands and options for narwhal fleet, with types and defaults."
 
 # `narwhal fleet`
 
-`narwhal fleet` inspects a deployed fleet and changes engine placement or membership with seven commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`reset`](#narwhal-fleet-reset), and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), and [Adding and removing engines](../../operate/membership.md).
+`narwhal fleet` inspects a deployed fleet and changes engine placement or membership with eight commands: [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`restart`](#narwhal-fleet-restart), [`reset`](#narwhal-fleet-reset), and [`watch`](#narwhal-fleet-watch). For the tasks, see [Checking fleet state](../../operate/state.md), [Draining and readmitting engines](../../operate/drain.md), [Restarting engines](../../operate/restart-engines.md), and [Adding and removing engines](../../operate/membership.md).
 
 Every command acts at the router that holds the lease. On SSH hosts, the command connects to each router in the fleet file through an SSH forward to its host, or calls each `--router` URL directly. It requests `/narwhal/state` from the routers in turn and uses the first that does not return HTTP 503, which a router returns when it does not control the fleet. With more than one router, it repeats the request before each change that it sends. When every router returns 503, the command retries and then reports `no router controls the fleet`. On Kubernetes, the fleet controller runs each request.
 
@@ -148,6 +148,33 @@ The target rules of `status` apply. `--deadline` is positive and at most 86400. 
 | `refused` | 1 | The router refused the request with HTTP 404 or 409, or the engine entered `blocked` during `--wait`. |
 | `degraded` | 3 | With `--wait`, the engine reached `deadline_exceeded` before leaving. |
 | `failed` | 4 | No router controls the fleet or a router did not respond. The router returned HTTP 503, or `--timeout` expired during `--wait` before the engine left. |
+
+## `narwhal fleet restart`
+
+Drain one engine, stop its process, start it again and verify that it rejoins placement.
+
+```text
+narwhal fleet restart [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--fleet FILE]
+                      [--run RUN] [--router URL] [--namespace NAME] [--deadline SECONDS]
+                      [--timeout SECONDS] ENGINE
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ENGINE` | string | | Engine ID. |
+| `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
+| `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
+| `--timeout` | float | 600 | Seconds allowed for each router request, for the restart to finish and for the response of the fleet controller. |
+
+The target rules of `status` apply. With `--target ssh`, `restart` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--timeout` is positive.
+
+`restart` checks the restart policy and host KV transport before draining. It refuses before the drain under `whole_wave` or host CUDA IPC KV sharing without peer memory release, naming `narwhal fleet drain --wave`. Otherwise it runs `drain`, `stop`, `start`, and `readmit`, printing `restart <engine> <step> ...: <outcome>` for each step. When a step fails, `restart` exits with status 4 and prints `Continue with: <command>`.
+
+| Outcome | Exit status | Cause |
+| --- | --- | --- |
+| `ok` | 0 | The engine drained, restarted, and returned to placement as `active`. |
+| `refused` | 1 | The pre-drain check refused the request and named `narwhal fleet drain --wave` when needed. |
+| `failed` | 4 | No router controls the fleet or a router did not respond. A step (`drain`, `stop`, `start`, or `readmit`) failed. The output names the recovery command. |
 
 ## `narwhal fleet reset`
 

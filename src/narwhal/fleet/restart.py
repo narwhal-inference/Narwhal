@@ -1,0 +1,590 @@
+"""Step-by-step single-engine restart (`narwhal fleet restart`) and pre-drain safety checks."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import re
+import shlex
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from .. import command_results as results
+from ..backends import DEFAULT_BACKEND
+from ..deployment.launch_engine.backend import launcher
+from ..deployment.launch_engine.plan import ipc_cache_off
+from ..deployment.pipeline import run_record
+from ..deployment.spec import deploy_init, fleet_spec
+from . import actions
+from .routers import RouterClient
+
+VERIFY_SECONDS = 30.0
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def engine_role(
+    iid: str, fleet_engines: Sequence[Mapping[str, Any]]
+) -> tuple[str, dict[str, Any]] | None:
+    """Deployment role `engine-<n>` and fleet entry for a configured engine ID, or None."""
+    configured = [str(entry.get("iid")) for entry in fleet_engines]
+    if iid not in configured:
+        return None
+    index = configured.index(iid)
+    match = re.fullmatch(r"n([1-9][0-9]*)", iid)
+    node = int(match[1]) if match else index + 1
+    return f"engine-{node}", dict(fleet_engines[index])
+
+
+def _recorded_host(stages: Mapping[str, Any], role: str) -> str:
+    for stage_name, product_key in (
+        ("engine-start", "engine_identity"),
+        ("engine-prepare", "launch"),
+    ):
+        entry = stages.get(run_record.key(stage_name, role))
+        if not isinstance(entry, Mapping):
+            continue
+        processes = entry.get("processes") or []
+        if processes and isinstance(processes[0], Mapping) and processes[0].get("host"):
+            return str(processes[0]["host"])
+        product = (entry.get("products") or {}).get(product_key)
+        if isinstance(product, Mapping):
+            if product.get("host"):
+                return str(product["host"])
+            if product.get("node"):
+                return str(product["node"])
+    return ""
+
+
+def _ipc_message(iid: str, host_id: str) -> str:
+    where = f" on {host_id}" if host_id else ""
+    return (
+        f"{iid} shares KV over CUDA IPC{where}, so peers keep a stopped engine's GPU memory "
+        "mapped; restart the fleet as one wave with narwhal fleet drain --wave"
+    )
+
+
+def _colocated_launch_refusal(
+    directory: Path, stages: Mapping[str, Any], iid: str, role: str
+) -> str:
+    candidates: list[Path] = []
+    discover_entry = stages.get("discover")
+    if isinstance(discover_entry, Mapping) and discover_entry.get("directory"):
+        candidates.append(directory / str(discover_entry["directory"]) / "package")
+    for name, entry in stages.items():
+        if name.startswith("roles[") and isinstance(entry, Mapping) and entry.get("directory"):
+            candidates.append(directory / str(entry["directory"]) / "roles")
+            break
+    for root in candidates:
+        if not root.is_dir():
+            continue
+        for host_dir in sorted(root.iterdir()):
+            if not host_dir.is_dir():
+                continue
+            launch_path = host_dir / f"engine-launch.{role}.json"
+            if not launch_path.is_file():
+                continue
+            record = _read_json(launch_path)
+            if not isinstance(record, Mapping):
+                continue
+            siblings = list(host_dir.glob("engine-launch.engine-*.json"))
+            colocated = len(siblings) > 1 or record.get("shared_device") is not None
+            if not colocated:
+                continue
+            runtime = record.get("runtime") or {}
+            backend_name = str(runtime.get("backend") or DEFAULT_BACKEND)
+            with contextlib.suppress(ValueError):
+                if launcher(backend_name).colocated_roll_problem(host_dir.name, record):
+                    return _ipc_message(iid, host_dir.name)
+            merged_env = {**(runtime.get("environment") or {}), **(record.get("environment") or {})}
+            gpu_tls = (record.get("transfer") or {}).get("gpu_tls")
+            if gpu_tls == "cuda" and not ipc_cache_off(merged_env.get("UCX_CUDA_IPC_CACHE")):
+                return _ipc_message(iid, host_dir.name)
+    return ""
+
+
+def cuda_ipc_refusal(
+    directory: Path,
+    iid: str,
+    role: str,
+    engine_entry: Mapping[str, Any] | None = None,
+) -> str:
+    """Refusal reason when peers on the engine's host retain CUDA IPC memory, or empty string."""
+    record = run_record.read(directory)
+    stages = record.get("stages") or {}
+    host_id = _recorded_host(stages, role)
+    check_entry = stages.get(run_record.key("engine-check", role))
+    peer_release: bool | None = None
+    if isinstance(check_entry, Mapping) and check_entry.get("directory"):
+        checked = _read_json(directory / str(check_entry["directory"]) / "checked.json")
+        if isinstance(checked, Mapping) and isinstance(checked.get("peer_release"), bool):
+            peer_release = checked["peer_release"]
+    if peer_release is False:
+        return _ipc_message(iid, host_id)
+    if peer_release is True:
+        return ""
+    if (engine_entry or {}).get("shared_device") is not None:
+        return _ipc_message(iid, host_id)
+    prep_entry = stages.get(run_record.key("engine-prepare", role))
+    if isinstance(prep_entry, Mapping) and prep_entry.get("directory"):
+        prep_dir = directory / str(prep_entry["directory"])
+        for rel in ("launch.json", "launch/launch.json"):
+            plan = _read_json(prep_dir / rel)
+            if isinstance(plan, Mapping) and plan.get("cuda_ipc_peers") is True:
+                return _ipc_message(iid, host_id)
+    return _colocated_launch_refusal(directory, stages, iid, role)
+
+
+def precheck_run(
+    directory: Path,
+    iid: str,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str, bool]:
+    """Role, refusal message and whether a wave drain is needed, checked before draining."""
+    found = run_record.read(directory)
+    limits_entry = (found.get("stages") or {}).get("fleet-limits")
+    if not isinstance(limits_entry, Mapping) or limits_entry.get("status") != run_record.PASSED:
+        raise ValueError(
+            f"{directory} records no fleet file the routers loaded; run narwhal deploy run "
+            f"--run {directory}"
+        )
+    fleet_doc = _read_json(directory / str(limits_entry["directory"]) / "fleet.json")
+    if not isinstance(fleet_doc, Mapping) or not isinstance(fleet_doc.get("engines"), list):
+        raise ValueError(f"{directory} holds an unreadable fleet.json")
+    fleet_engines = fleet_doc["engines"]
+    mapped = engine_role(iid, fleet_engines)
+    if mapped is None:
+        known = ", ".join(str(item.get("iid")) for item in fleet_engines) or "none"
+        return "", f"the fleet file has no engine {iid}; its engines are {known}", False
+    role, engine_entry = mapped
+    values = env or {}
+    policy = (
+        (fleet_doc.get("recovery") or {}).get("engine_restart_policy")
+        or (fleet_doc.get("engine") or {}).get("restart_policy")
+        or values.get("NARWHAL_ENGINE_RESTART_POLICY")
+    )
+    if policy == "whole_wave":
+        return (
+            role,
+            "recovery.engine_restart_policy is whole_wave; restart the fleet as one wave with "
+            "narwhal fleet drain --wave",
+            True,
+        )
+    if ipc_problem := cuda_ipc_refusal(directory, iid, role, engine_entry):
+        return role, ipc_problem, True
+    return role, "", False
+
+
+def format_step(step: Mapping[str, Any]) -> list[str]:
+    """Text lines printed for one step of `narwhal fleet restart`."""
+    where = ""
+    if step.get("router"):
+        where = f" at {step['router']}"
+    elif step.get("host"):
+        where = f" on {step['host']}"
+    elif step.get("pod"):
+        where = f" ({step['pod']})"
+    line = f"restart {step['engine']} {step['step']}{where}: {step['outcome']}"
+    if step.get("reason"):
+        line += f" ({step['reason']})"
+    if step.get("error"):
+        line += f": {step['error']}"
+    lines = [line]
+    if step.get("continue_with"):
+        lines.append(f"  Continue with: {step['continue_with']}")
+    return lines
+
+
+def build_document(
+    iid: str,
+    steps: Sequence[Mapping[str, Any]],
+    *,
+    outcome: str,
+    router: str | None = None,
+    error: str | None = None,
+    continue_with: str | None = None,
+) -> dict[str, Any]:
+    """Action document for `narwhal fleet restart`."""
+    copied = [dict(step) for step in steps]
+    cleaned = [{k: v for k, v in step.items() if k != "printed"} for step in copied]
+    found_router = router or next(
+        (str(step["router"]) for step in reversed(cleaned) if step.get("router")), None
+    )
+    return {
+        "action": "restart",
+        "engines": [iid],
+        "router": found_router,
+        "outcome": outcome,
+        "steps": copied,
+        "changes": [{"action": "restart", **step} for step in cleaned],
+        "continue_with": continue_with,
+        "error": error,
+    }
+
+
+def _ssh_scope(fleet_file: Path | None, directory: Path | None) -> str:
+    parts: list[str] = []
+    if fleet_file is not None and fleet_file != Path(deploy_init.FLEET_FILE):
+        parts.append(f"--fleet {shlex.quote(str(fleet_file))}")
+    if directory is not None:
+        parts.append(f"--run {shlex.quote(str(directory))}")
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def kubernetes_command(subcommand: str, namespace: str | None = None) -> str:
+    """`narwhal` command string scoped to a Kubernetes namespace."""
+    ns = f" --namespace {shlex.quote(namespace)}" if namespace else ""
+    return f"narwhal {subcommand} --target kubernetes{ns}"
+
+
+async def drain_for_restart(
+    client: RouterClient,
+    iid: str,
+    *,
+    deadline_s: float | None,
+    timeout_s: float,
+) -> tuple[str, str | None, str | None, str | None]:
+    """Check live router policy and drain one engine until it reaches `drained`."""
+    read = time.monotonic() + min(timeout_s, actions.READ_SECONDS)
+    before = await actions._try_view(client, read)
+    if before is not None:
+        lifecycle = before["lifecycle"]
+        if lifecycle.get("engine_restart_policy") == "whole_wave":
+            return (
+                actions.REFUSED,
+                str(before["router"]),
+                "recovery.engine_restart_policy is whole_wave; restart the fleet as one wave "
+                "with narwhal fleet drain --wave",
+                None,
+            )
+        if (lifecycle.get("wave") or {}).get("active"):
+            return (
+                actions.REFUSED,
+                str(before["router"]),
+                "a whole-wave restart is active; finish it with narwhal fleet drain --wave",
+                None,
+            )
+        rows = actions.engine_rows(before)
+        row = next((item for item in rows if item["engine"] == iid), None)
+        if row is None:
+            known = ", ".join(item["engine"] for item in rows) or "none"
+            return (
+                actions.REFUSED,
+                str(before["router"]),
+                f"unknown engine {iid}; the fleet's engines are {known}",
+                None,
+            )
+    drained = await actions.drain(
+        client, [iid], restart=True, deadline_s=deadline_s, wait=True, timeout_s=timeout_s
+    )
+    router = drained.get("router")
+    change = (drained.get("changes") or [{}])[0]
+    if drained["outcome"] == actions.OK:
+        return actions.OK, router, None, change.get("reason")
+    cause = str(change.get("error") or drained.get("error") or "drain failed")
+    if "whole_wave" in cause or "whole-wave" in cause:
+        return actions.REFUSED, router, cause, None
+    return actions.FAILED, router, cause, None
+
+
+async def verify_in_placement(
+    client: RouterClient,
+    iid: str,
+    *,
+    timeout_s: float,
+    poll_s: float | None = None,
+) -> tuple[str, str | None, str | None]:
+    """Poll the controlling router until the engine is `active` and `accepts_new`."""
+    interval_s = actions.POLL_SECONDS if poll_s is None else poll_s
+    limit_s = min(timeout_s, VERIFY_SECONDS)
+    end = time.monotonic() + limit_s
+    last_router: str | None = None
+    last_error = f"{iid} did not return to placement"
+    while True:
+        step_end = min(end, time.monotonic() + actions.READ_SECONDS)
+        found = await actions._try_view(client, step_end)
+        if found is not None:
+            last_router = str(found["router"])
+            row = next((item for item in actions.engine_rows(found) if item["engine"] == iid), None)
+            if row is not None and row["state"] == "active" and row["accepts_new"]:
+                return actions.OK, last_router, None
+            if row is not None and row["state"] == "blocked":
+                detail = f": {row['error']}" if row.get("error") else ""
+                return actions.FAILED, last_router, f"{iid} is blocked after restart{detail}"
+            if row is None:
+                last_error = f"{iid} is not in router membership"
+            else:
+                placed = "in placement" if row["accepts_new"] else "out of placement"
+                last_error = f"{iid} is {row['state']} ({placed})"
+        if time.monotonic() >= end:
+            return actions.FAILED, last_router, last_error
+        await asyncio.sleep(min(interval_s, max(end - time.monotonic(), 0.0)))
+
+
+def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
+    """SSH `Deployment` loaded from the fleet file and run directory."""
+    from ..deployment.ssh.target import deployment as stage_run
+
+    try:
+        loaded = fleet_spec.load(
+            fleet_file, target="ssh", environ=os.environ, manifest=True, signed=False
+        )
+    except ValueError:
+        loaded = fleet_spec.load(fleet_file, target="ssh", environ=os.environ)
+    env = {**fleet_spec.workstation(os.environ), **loaded.env}
+    return stage_run.Deployment(directory, env, release=loaded.release)
+
+
+def stop_ssh_engine(directory: Path, fleet_file: Path, role: str) -> tuple[str, str | None]:
+    """Remove the recorded engine container on its SSH host and return `(host_id, reason)`."""
+    from ..deployment.ssh.target import engines as ssh_engines
+
+    record = run_record.read(directory)
+    entry = (record.get("stages") or {}).get(run_record.key("engine-start", role))
+    if not isinstance(entry, Mapping):
+        raise RuntimeError(f"{directory} has no engine-start[{role}] stage record")
+    processes = entry.get("processes") or []
+    proc = processes[0] if processes and isinstance(processes[0], Mapping) else {}
+    product = (entry.get("products") or {}).get("engine_identity") or {}
+    identity = product if isinstance(product, Mapping) and product.get("container_id") else proc
+    if not isinstance(identity, Mapping) or not identity.get("container_id"):
+        raise RuntimeError(f"{directory} records no container_id for {role}")
+    deployment = _load_ssh_deployment(directory, fleet_file)
+    host_id = str(identity.get("host") or "")
+    host = deployment.host(host_id) if host_id else deployment.owner(role)
+    removed = ssh_engines.Engines.remove_container(
+        deployment.live_ssh(role), host, "fleet-restart", identity, role
+    )
+    return host.id, None if removed is not None else "already stopped"
+
+
+def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:
+    """Run the SSH deployment stages that start and readmit the stopped engine."""
+    from ..deployment.pipeline import progress
+    from ..deployment.pipeline.deploy_graph import DEPLOY_GRAPH
+    from ..deployment.pipeline.runner.contract import StageFailed
+    from ..deployment.ssh.target import deployment as stage_run
+
+    deployment = _load_ssh_deployment(directory, fleet_file)
+    deployment.announce = lambda _line: None
+    deployment.reporter = progress.Reporter(lambda _line: None)
+    recorded_until = run_record.read(directory).get("until")
+    until = (
+        str(recorded_until)
+        if isinstance(recorded_until, str) and recorded_until in DEPLOY_GRAPH.stages
+        else stage_run.LAST_STAGE
+    )
+    inputs = stage_run.inputs(deployment.env)
+    reuse_from = stage_run.newest_earlier_run(directory, deployment.env)
+    try:
+        deployment.runner().run(inputs, until=until, reuse_from=reuse_from)
+    except StageFailed as error:
+        message = (error.record.get("failure") or {}).get("message") or str(error)
+        raise RuntimeError(f"{error.key} {error.record.get('status')}: {message}") from None
+    stages = run_record.read(directory).get("stages") or {}
+    return _recorded_host(stages, role) or deployment.owner(role).id
+
+
+def ssh_restart(
+    args: argparse.Namespace,
+    *,
+    urls: Sequence[str],
+    token: str,
+    loaded: Mapping[str, str],
+    directory: Path,
+    timeout_s: float,
+    open_client: Callable[[], Any],
+) -> dict[str, Any]:
+    """Drain, stop, start and verify one engine on SSH hosts."""
+    iid = str(args.engines[0])
+    fleet_file = Path(args.fleet)
+    scope = _ssh_scope(fleet_file, directory)
+    wave_cmd = f"narwhal fleet drain --wave{scope}"
+    restart_cmd = f"narwhal fleet restart {shlex.quote(iid)}{scope}"
+    deploy_cmd = f"narwhal deploy run{scope}"
+    readmit_cmd = f"narwhal fleet readmit {shlex.quote(iid)}{scope}"
+    steps: list[dict[str, Any]] = []
+
+    def emit(step: dict[str, Any]) -> None:
+        if not results.json_mode():
+            for line in format_step(step):
+                print(line, flush=True)
+            step["printed"] = True
+        steps.append(step)
+
+    with run_record.locked(directory):
+        role, refusal_message, needs_wave = precheck_run(directory, iid, loaded)
+        if refusal_message:
+            cont = wave_cmd if needs_wave else None
+            step: dict[str, Any] = {
+                "step": "precheck",
+                "engine": iid,
+                "outcome": actions.REFUSED,
+                "error": refusal_message,
+                **({"continue_with": cont} if cont else {}),
+            }
+            emit(step)
+            return build_document(
+                iid,
+                steps,
+                outcome=actions.REFUSED,
+                error=f"restart {iid} precheck: {refusal_message}",
+                continue_with=cont,
+            )
+
+        async def run_drain() -> tuple[str, str | None, str | None, str | None]:
+            with open_client() as client_cm:
+                async with client_cm as client:
+                    return await drain_for_restart(
+                        client,
+                        iid,
+                        deadline_s=getattr(args, "deadline", None),
+                        timeout_s=timeout_s,
+                    )
+
+        drain_outcome, router, drain_error, drain_reason = asyncio.run(run_drain())
+        if drain_outcome == actions.REFUSED:
+            cont = wave_cmd if "wave" in (drain_error or "") else None
+            step = {
+                "step": "precheck",
+                "engine": iid,
+                **({"router": router} if router else {}),
+                "outcome": actions.REFUSED,
+                "error": drain_error,
+                **({"continue_with": cont} if cont else {}),
+            }
+            emit(step)
+            return build_document(
+                iid,
+                steps,
+                outcome=actions.REFUSED,
+                router=router,
+                error=f"restart {iid} precheck: {drain_error}",
+                continue_with=cont,
+            )
+        if drain_outcome != actions.OK:
+            step = {
+                "step": "drain",
+                "engine": iid,
+                **({"router": router} if router else {}),
+                "outcome": actions.FAILED,
+                "error": drain_error,
+                "continue_with": restart_cmd,
+            }
+            emit(step)
+            return build_document(
+                iid,
+                steps,
+                outcome=actions.FAILED,
+                router=router,
+                error=f"restart {iid} drain: {drain_error}; continue with: {restart_cmd}",
+                continue_with=restart_cmd,
+            )
+        emit(
+            {
+                "step": "drain",
+                "engine": iid,
+                **({"router": router} if router else {}),
+                "outcome": actions.OK,
+                **({"reason": drain_reason} if drain_reason else {}),
+            }
+        )
+
+        recorded_host = _recorded_host(run_record.read(directory).get("stages") or {}, role)
+        try:
+            host_id, stop_reason = stop_ssh_engine(directory, fleet_file, role)
+        except Exception as error:
+            step = {
+                "step": "stop",
+                "engine": iid,
+                **({"host": recorded_host} if recorded_host else {}),
+                "outcome": actions.FAILED,
+                "error": str(error),
+                "continue_with": restart_cmd,
+            }
+            emit(step)
+            return build_document(
+                iid,
+                steps,
+                outcome=actions.FAILED,
+                router=router,
+                error=f"restart {iid} stop: {error}; continue with: {restart_cmd}",
+                continue_with=restart_cmd,
+            )
+        emit(
+            {
+                "step": "stop",
+                "engine": iid,
+                "host": host_id,
+                "outcome": actions.OK,
+                **({"reason": stop_reason} if stop_reason else {}),
+            }
+        )
+
+    try:
+        started_host = start_ssh_engine(directory, fleet_file, role)
+    except Exception as error:
+        step = {
+            "step": "start",
+            "engine": iid,
+            "host": host_id,
+            "outcome": actions.FAILED,
+            "error": str(error),
+            "continue_with": deploy_cmd,
+        }
+        emit(step)
+        return build_document(
+            iid,
+            steps,
+            outcome=actions.FAILED,
+            router=router,
+            error=f"restart {iid} start: {error}; continue with: {deploy_cmd}",
+            continue_with=deploy_cmd,
+        )
+    emit({"step": "start", "engine": iid, "host": started_host or host_id, "outcome": actions.OK})
+
+    async def run_verify() -> tuple[str, str | None, str | None]:
+        with open_client() as client_cm:
+            async with client_cm as client:
+                return await verify_in_placement(client, iid, timeout_s=timeout_s)
+
+    verify_outcome, verified_router, verify_error = asyncio.run(run_verify())
+    final_router = verified_router or router
+    if verify_outcome != actions.OK:
+        step = {
+            "step": "readmit",
+            "engine": iid,
+            **({"router": final_router} if final_router else {}),
+            "outcome": actions.FAILED,
+            "error": verify_error,
+            "continue_with": readmit_cmd,
+        }
+        emit(step)
+        return build_document(
+            iid,
+            steps,
+            outcome=actions.FAILED,
+            router=final_router,
+            error=f"restart {iid} readmit: {verify_error}; continue with: {readmit_cmd}",
+            continue_with=readmit_cmd,
+        )
+    emit(
+        {
+            "step": "readmit",
+            "engine": iid,
+            **({"router": final_router} if final_router else {}),
+            "outcome": actions.OK,
+        }
+    )
+    _ = (urls, token)
+    return build_document(iid, steps, outcome=actions.OK, router=final_router)

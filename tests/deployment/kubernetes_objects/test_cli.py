@@ -473,6 +473,34 @@ def test_fleet_request_wave_drain_names_release_on_older_controller(
         session.fleet_request("drain", [], 600.0, 60, wave=True)
 
 
+def test_fleet_request_carries_restart_and_names_release_on_older_controller(
+    session, kubectl, fleet_document
+):
+    serve_fleet_request(kubectl, fleet_document, result='{"outcome": "ok"}')
+
+    request, document = session.fleet_request("restart", ["n2"], 120.0, 60)
+
+    sent = json.loads(kubectl.patched[-1]["narwhal-inference.com/fleet-request"])
+    assert (request.verb, request.engines, request.deadline_s, document) == (
+        "restart",
+        ("n2",),
+        120.0,
+        {"outcome": "ok"},
+    )
+    assert (sent["verb"], sent["engines"], sent["deadlineS"]) == ("restart", ["n2"], 120.0)
+
+    serve_fleet_request(
+        kubectl,
+        fleet_document,
+        error=(
+            "narwhal-inference.com/fleet-request: verb must be one of status, drain, readmit, "
+            "reset, not 'restart'"
+        ),
+    )
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.66\.0 or newer"):
+        session.fleet_request("restart", ["n2"], 120.0, 60)
+
+
 @pytest.mark.parametrize(
     ("answer", "cause"),
     [

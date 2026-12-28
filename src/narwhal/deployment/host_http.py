@@ -503,7 +503,9 @@ def fleet(request: dict[str, Any], bases: list[str]) -> int:
                 fleet_engines=request.get("fleet_engines"),
                 entry=request.get("entry"),
                 wave=bool(request.get("wave", False)),
+                restart=bool(request.get("restart", False)),
                 deadline_s=request.get("deadline_s"),
+                wait=bool(request.get("wait", False)),
                 timeout_s=timeout,
                 env=os.environ,
             )

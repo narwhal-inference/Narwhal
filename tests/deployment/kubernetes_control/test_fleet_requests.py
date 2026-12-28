@@ -11,9 +11,9 @@ from narwhal.deployment.kubernetes.graph import KUBERNETES_GRAPH
 from narwhal.deployment.kubernetes.target.deployment import FLEET, KubernetesDeployment, Topology
 from narwhal.deployment.pipeline.deploy_graph import EDGE, ENGINE, GROUP
 from narwhal.deployment.pipeline.runner.contract import Outcome
-from narwhal.runtime.kubernetes_api import POD
+from narwhal.runtime.kubernetes_api import POD, STATEFUL_SET
 
-from .conftest import add_stage, gate_log, status
+from .conftest import OWNER, add_stage, gate_log, status
 
 NONCE = "0" * 32
 STATUS = kubernetes_fleet.Request(NONCE, "status").value()
@@ -367,3 +367,186 @@ def test_a_wave_drain_request_passes_wave_to_the_router_job_and_logs_the_action(
     [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
     logged = json.loads(line)
     assert (logged["action"], logged["wave"]) == ("drain", True)
+
+
+@pytest.mark.parametrize("refusal_kind", ["whole-wave", "cuda-ipc"])
+def test_a_restart_request_refuses_whole_wave_and_cuda_ipc_before_draining(
+    ran, api, run_directory, refusal_kind
+):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    policy = "whole_wave" if refusal_kind == "whole-wave" else "individual"
+    (limits / "fleet.json").write_text(
+        json.dumps(
+            {
+                "engines": [
+                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                ],
+                "recovery": {"engine_restart_policy": policy},
+            }
+        )
+    )
+    if refusal_kind == "cuda-ipc":
+        checked = add_stage(run_directory, "engine-check", "engine-2")
+        (checked / "checked.json").write_text(json.dumps({"peer_release": False}))
+    api.put(POD, _pod_with_containers("engine-2", "engine", "attestation"))
+    jobs_ran = []
+    api.run_job = lambda job: (jobs_ran.append(job), ("Complete", gate_log({})))[1]
+    request(api, ran, kubernetes_fleet.Request(NONCE, "restart", ("n2",), 60.0).value())
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "refused")
+    doc = json.loads(found["result"])
+    assert doc["outcome"] == "refused"
+    assert "narwhal fleet drain --wave" in doc["error"]
+    assert jobs_ran == []
+    assert api.get(POD, "engine-2") is not None
+
+
+def test_a_restart_request_drains_deletes_pod_reconciles_and_reports_readmission(
+    controller, api, fleet, run_directory, monkeypatch
+):
+    del fleet["spec"]["until"]
+    api.put(FLEET, fleet, event="ADDED")
+    parent = api.put(STATEFUL_SET, {"metadata": {"name": "engines", "ownerReferences": [OWNER]}})
+    sts_ref = {
+        "kind": "StatefulSet",
+        "name": "engines",
+        "uid": parent["metadata"]["uid"],
+        "controller": True,
+    }
+    for name in ("engine-1", "engine-2"):
+        pod = _pod_with_containers(name, "engine", "attestation")
+        pod["metadata"]["ownerReferences"] = [sts_ref]
+        api.put(POD, pod)
+    for name in ("router-0", "router-1"):
+        api.put(POD, _pod_with_containers(name, "router"))
+
+    monkeypatch.setattr(
+        Topology,
+        "instances",
+        lambda self, scope: (
+            ["engine-1", "engine-2"]
+            if scope == ENGINE
+            else ["group-1"]
+            if scope == GROUP
+            else ["gpu-a--gpu-b", "gpu-b--gpu-a"]
+            if scope == EDGE
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        Topology,
+        "related",
+        lambda self, relation, instance: (
+            ["group-1"]
+            if relation == "group"
+            else ["gpu-a--gpu-b" if instance == "engine-1" else "gpu-b--gpu-a"]
+        ),
+    )
+    ran_stages: list[tuple[str, str]] = []
+    build_runner = KubernetesDeployment.runner
+
+    def stubbed_runner(self):
+        runner = build_runner(self)
+
+        def make_action(stage_name):
+            def run_stage(context):
+                ran_stages.append((stage_name, context.instance))
+                if stage_name == "fleet-limits":
+                    (context.directory / "fleet.json").write_text(
+                        json.dumps(
+                            {
+                                "engines": [
+                                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                                ],
+                                "recovery": {"engine_restart_policy": "individual"},
+                            }
+                        )
+                    )
+                products = {}
+                for fact in KUBERNETES_GRAPH.stages[stage_name].produces:
+                    if fact in ("engine_identity", "sidecar_identity"):
+                        products[fact] = {
+                            "pod": context.instance,
+                            **_container_identity(api, context.instance),
+                        }
+                    elif fact == "router_identity":
+                        products[fact] = {
+                            name: _container_identity(api, name)
+                            for name in ("router-0", "router-1")
+                        }
+                    elif fact == "link":
+                        products[fact] = {"bandwidth": "fp-" + context.instance}
+                    else:
+                        products[fact] = {"stage": stage_name, "instance": context.instance}
+                return Outcome(products)
+
+            return run_stage
+
+        for name, wrapped in runner.actions.items():
+            wrapped.action = make_action(name)  # type: ignore[attr-defined]
+        return runner
+
+    monkeypatch.setattr(KubernetesDeployment, "runner", stubbed_runner)
+
+    controller.pump()
+    controller.work_once()
+    assert status(api)["stage"] == "router-start"
+
+    delete_pod = api.delete
+
+    def delete_and_recreate(kind, name, **kwargs):
+        existed = delete_pod(kind, name, **kwargs)
+        if kind == POD and name == "engine-2":
+            replacement = _pod_with_containers(
+                "engine-2", "engine", "attestation", container_id="containerd://c2"
+            )
+            replacement["metadata"]["ownerReferences"] = [sts_ref]
+            api.put(POD, replacement)
+        return existed
+
+    monkeypatch.setattr(api, "delete", delete_and_recreate)
+    ran_stages.clear()
+
+    def run_router_job(job):
+        script = job["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+        if '"verb": "status"' in script:
+            payload = {
+                "action": "status",
+                "router": "http://router-0:8000",
+                "outcome": "ok",
+                "membership": {
+                    "generation": 1,
+                    "engines": [
+                        {"engine": "n1", "state": "active", "accepts_new": True},
+                        {"engine": "n2", "state": "active", "accepts_new": True},
+                    ],
+                },
+            }
+        else:
+            payload = {
+                "action": "drain",
+                "router": "http://router-0:8000",
+                "outcome": "ok",
+                "changes": [{"action": "drain", "engine": "n2", "outcome": "ok"}],
+            }
+        return "Complete", gate_log({"result.json": json.dumps(payload).encode()})
+
+    api.run_job = run_router_job
+    request(api, controller, kubernetes_fleet.Request(NONCE, "restart", ("n2",), 120.0).value())
+
+    assert controller.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "ok")
+    doc = json.loads(found["result"])
+    assert [step["step"] for step in doc["steps"]] == ["drain", "stop", "start", "readmit"]
+    assert ("engine-start", "engine-2") in ran_stages
+    assert ("router-start", "") in ran_stages
+    [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
+    assert json.loads(line)["action"] == "restart"

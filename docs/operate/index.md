@@ -40,6 +40,7 @@ Restart, upgrade, and collect diagnostics:
 
 | Task | Command | Prerequisites |
 | --- | --- | --- |
+| Restart one engine | `narwhal fleet restart` | `individual` restart policy, a complete engine contract, no CUDA IPC KV peers on the host |
 | Restart engines, start a stopped router, upgrade | `narwhal deploy run` | The run directory of `narwhal deploy run` |
 | Collect a diagnostic bundle | `narwhal diagnostics collect` | A router reachable from your workstation |
 

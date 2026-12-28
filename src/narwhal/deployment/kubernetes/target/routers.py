@@ -330,6 +330,8 @@ class Routers:
         entry: Mapping[str, Any] | None = None,
         *,
         wave: bool = False,
+        wait: bool = False,
+        restart: bool = False,
     ) -> dict[str, Any]:
         """Send a fleet request to the routers in a Job and return the result document."""
         from ....fleet import actions as fleet_actions
@@ -343,6 +345,10 @@ class Routers:
         }
         if wave:
             request["wave"] = True
+        if wait:
+            request["wait"] = True
+        if restart:
+            request["restart"] = True
         if entry is not None:
             request["entry"] = dict(entry)
         if verb in ("status", "remove", "reset") or (verb == "join" and entry is None):

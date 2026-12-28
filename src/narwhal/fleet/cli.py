@@ -24,7 +24,7 @@ from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
-from . import actions, record
+from . import actions, record, restart
 from .routers import NoController, RouterClient
 from .watch import READ_SECONDS, Reader
 
@@ -43,6 +43,8 @@ DESCRIPTIONS = {
     "join": "Validate a running engine and add it to the router's membership from the fleet "
     "file or an engine entry file.",
     "remove": "Drain one engine and remove it from the router's membership.",
+    "restart": "Drain one engine, stop its process, start it again and verify that it rejoins "
+    "placement.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -102,8 +104,8 @@ def add_commands(commands: Any) -> None:
     """Add `narwhal fleet` and its actions to the parser."""
     fleet = commands.add_parser(
         "fleet",
-        help="Report, drain, readmit, join, remove, reset and watch a deployed fleet at the "
-        "router that holds the lease",
+        help="Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet at "
+        "the router that holds the lease",
         description="Inspect and manage a deployed fleet through the lease-holding router "
         "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
         epilog=documentation("reference/cli/fleet.md"),
@@ -120,7 +122,7 @@ def add_commands(commands: Any) -> None:
                 help="drain every member engine together as one whole-wave restart",
             )
             verb._one_of = (("engine", "ENGINE"), ("wave", "--wave"))
-        if name == "remove":
+        if name in ("remove", "restart"):
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="engine ID")
@@ -191,13 +193,14 @@ def add_commands(commands: Any) -> None:
             help="Kubernetes namespace of the fleet. Applies with --target kubernetes (default: "
             "the namespace of the fleet file or of the run directory)",
         )
-        if name in ("drain", "remove"):
+        if name in ("drain", "remove", "restart"):
             verb.add_argument(
                 "--deadline",
                 type=_deadline,
                 metavar="SECONDS",
                 help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
+        if name in ("drain", "remove"):
             wait_help = (
                 "wait until the engine is drained, the wave is ready to stop, or the drain "
                 "deadline passes. Applies on SSH hosts"
@@ -215,6 +218,8 @@ def add_commands(commands: Any) -> None:
             if name == "drain"
             else ", for the removal to finish with --wait"
             if name == "remove"
+            else ", for the restart to finish"
+            if name == "restart"
             else ""
         )
         verb.add_argument(
@@ -279,6 +284,10 @@ def _check(args: argparse.Namespace) -> None:
     if args.action == "join" and getattr(args, "entry", None) is None and args.run is None:
         raise ValueError(
             "join ENGINE needs --run, whose fleet file the routers loaded, or --entry FILE"
+        )
+    if args.action == "restart" and (args.fleet is None or args.run is None):
+        raise ValueError(
+            "restart needs --fleet and --run, the fleet file and run directory of narwhal deploy"
         )
 
 
@@ -532,6 +541,30 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         else None
     )
 
+    if args.action == "restart":
+        if directory is None:
+            raise ValueError("restart needs the run directory of narwhal deploy run")
+
+        @contextlib.contextmanager
+        def open_client() -> Iterator[RouterClient]:
+            if args.router:
+                yield RouterClient(urls, timeout_s=timeout, headers=headers(token))
+                return
+            with forwarded({**fleet_spec.workstation(os.environ), **loaded}, _logs(directory)) as r:
+                yield RouterClient(
+                    urls, timeout_s=timeout, headers=headers(token), sockets=r.sockets
+                )
+
+        return restart.ssh_restart(
+            args,
+            urls=urls,
+            token=token,
+            loaded=loaded,
+            directory=directory,
+            timeout_s=timeout,
+            open_client=open_client,
+        )
+
     def perform() -> dict[str, Any]:
         if getattr(args, "wave", False):
             print(WAVE_WARNING, file=sys.stderr)
@@ -692,15 +725,17 @@ def _failed(code: str, error: Exception) -> int:
 def relaunch_hint(document: Mapping[str, Any], engine: str) -> str:
     """Instruction to relaunch an engine whose peers cannot transfer KV to it."""
     if document.get("target") == "kubernetes":
+        namespace = document.get("namespace")
+        scope = f" --namespace {shlex.quote(str(namespace))}" if namespace else ""
         return (
             f"{engine} needs a relaunch: its peers' KV transfers to its process fail, as after "
-            "a long freeze. Delete its engine pod; the controller's next pass starts it "
-            "again and readmits it."
+            f"a long freeze. Run narwhal fleet restart {engine} --target kubernetes{scope}."
         )
-    run = document.get("run") or "<run>"
+    run = document.get("run")
+    scope = f" --run {shlex.quote(str(run))}" if run else ""
     return (
         f"{engine} needs a relaunch: its peers' KV transfers to its process fail, as after a "
-        f"long freeze. Stop its container on its host, then run narwhal deploy run --run {run}."
+        f"long freeze. Run narwhal fleet restart {engine}{scope}."
     )
 
 
@@ -857,6 +892,12 @@ def _print(document: Mapping[str, Any]) -> None:
         elif found is not None and membership is not None:
             print("Every engine matches the fleet file.")
         return
+    if document["action"] == "restart":
+        for step in document.get("steps") or []:
+            if not step.get("printed"):
+                for line in restart.format_step(step):
+                    print(line)
+        return
     for change in document.get("changes") or []:
         where = f" at {change['router']}" if change.get("router") else ""
         line = f"{change['action']} {change['engine']}{where}: {change['outcome']}"
@@ -924,9 +965,13 @@ def run(args: argparse.Namespace) -> int:
         "finished_at": datetime.now(UTC).isoformat(),
     }
     _annotate_remove(document, None if args.run is None else args.run.resolve())
+    _print(document)
+    if args.action == "restart" and isinstance(document.get("steps"), list):
+        document["steps"] = [
+            {k: v for k, v in step.items() if k != "printed"} for step in document["steps"]
+        ]
     if args.run is not None and args.action != "status":
         record.append(args.run.resolve(), document)
-    _print(document)
     results.set_data(document)
     status, code, error_code = OUTCOMES[str(document.get("outcome"))]
     if error_code is not None:

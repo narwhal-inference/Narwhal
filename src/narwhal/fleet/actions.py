@@ -348,6 +348,7 @@ async def drain(
     engines: Sequence[str],
     *,
     wave: bool = False,
+    restart: bool = False,
     deadline_s: float | None,
     wait: bool,
     timeout_s: float,
@@ -369,17 +370,48 @@ async def drain(
         )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
-    body: dict[str, Any] = {"restart": False}
+    body: dict[str, Any] = {"restart": restart}
     if deadline_s is not None:
         body["deadline_s"] = deadline_s
     changes = []
+    rows = engine_rows(before) if before is not None else []
+    lifecycle_engines = (before["lifecycle"].get("engines") or {}) if before is not None else {}
     for iid in engines:
-        change = await _send(
-            client, "POST", DRAIN_PATH, {"engines": [iid], **body}, timeout_s=timeout_s, iid=iid
-        )
-        change = _name_members(
-            {"action": "drain", **change, "before": _engine_state(before, iid)}, before
-        )
+        prior = _engine_state(before, iid)
+        prior_rec = lifecycle_engines.get(iid) or {}
+        others_busy = any(item["engine"] != iid and item["state"] != "active" for item in rows)
+        if (
+            restart
+            and before is not None
+            and prior is not None
+            and not others_busy
+            and (
+                prior["state"] == "drained"
+                or (prior["state"] == "draining" and prior_rec.get("old_process_start") is not None)
+            )
+        ):
+            change: dict[str, Any] = {
+                "action": "drain",
+                "engine": iid,
+                "path": DRAIN_PATH,
+                "body": {"engines": [iid], **body},
+                "router": before["router"],
+                "status": 200,
+                "outcome": OK,
+                "error": None,
+                "before": prior,
+                **({"reason": "already drained"} if prior["state"] == "drained" else {}),
+            }
+        else:
+            change = await _send(
+                client,
+                "POST",
+                DRAIN_PATH,
+                {"engines": [iid], **body},
+                timeout_s=timeout_s,
+                iid=iid,
+            )
+            change = _name_members({"action": "drain", **change, "before": prior}, before)
         changes.append(change)
         if change["outcome"] != OK:
             break
@@ -389,7 +421,7 @@ async def drain(
     ]
     drained = [c["engine"] for c in changes if c["outcome"] == OK]
     if wait and drained:
-        waited = await _wait_drained(client, drained, timeout_s, interval_s)
+        waited = await _wait_drained(client, drained, timeout_s, interval_s, ready_to_stop=restart)
         for change in changes:
             last = waited.get(change["engine"])
             if last is None:
@@ -398,6 +430,11 @@ async def drain(
             if last["state"] == "deadline_exceeded":
                 change["outcome"] = DEGRADED
                 change["error"] = f"{change['engine']} passed its drain deadline: {last['error']}"
+            elif last["state"] == "drained" and restart and not last.get("ready_to_stop", True):
+                change["outcome"] = FAILED
+                change["error"] = (
+                    f"{change['engine']} was drained but not ready to stop after {timeout_s:g} s"
+                )
             elif last["state"] != "drained":
                 change["outcome"] = FAILED
                 change["error"] = (
@@ -531,6 +568,8 @@ async def _wait_drained(
     engines: Sequence[str],
     timeout_s: float,
     poll_s: float = POLL_SECONDS,
+    *,
+    ready_to_stop: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Last lifecycle state of each engine once all are drained or the wait ends."""
     started = time.monotonic()
@@ -548,10 +587,22 @@ async def _wait_drained(
             record = (lifecycle.get("engines") or {}).get(iid) or {}
             last[iid] = {
                 "state": record.get("state"),
+                "ready_to_stop": bool(record.get("ready_to_stop", True)),
                 "waited_s": round(time.monotonic() - started, 3),
                 "error": record.get("error") or reason or None,
             }
-        if all(last[iid]["state"] in DRAINED for iid in engines) or time.monotonic() >= end:
+        if (
+            all(
+                last[iid]["state"] == "deadline_exceeded"
+                or last[iid]["state"] == "blocked"
+                or (
+                    last[iid]["state"] == "drained"
+                    and (not ready_to_stop or bool(last[iid]["ready_to_stop"]))
+                )
+                for iid in engines
+            )
+            or time.monotonic() >= end
+        ):
             return last
         await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
 
@@ -1225,6 +1276,7 @@ async def perform(
     fleet_engines: Sequence[Mapping[str, Any]] | None = None,
     entry: Mapping[str, Any] | None = None,
     wave: bool = False,
+    restart: bool = False,
     deadline_s: float | None = None,
     wait: bool = False,
     timeout_s: float,
@@ -1239,6 +1291,7 @@ async def perform(
                 client,
                 engines,
                 wave=wave,
+                restart=restart,
                 deadline_s=deadline_s,
                 wait=wait,
                 timeout_s=timeout_s,
