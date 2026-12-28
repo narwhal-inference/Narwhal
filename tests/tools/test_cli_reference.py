@@ -379,6 +379,7 @@ def test_main_refuses_backends_other_than_the_shipped_ones(generate, tmp_path, m
 
 def test_pages_cover_the_layout():
     assert sorted(Path(page.path).stem for page in cli_reference.PAGES) == [
+        "check",
         "deploy",
         "dev",
         "fleet",
@@ -390,6 +391,8 @@ def test_pages_cover_the_layout():
         "narwhal-profile",
         "narwhal-serve",
         "narwhal-witness",
+        "profile",
+        "trial",
         "what-if",
     ]
 
