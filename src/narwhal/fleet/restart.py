@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import os
 import re
@@ -74,9 +73,26 @@ def _ipc_message(iid: str, host_id: str) -> str:
     )
 
 
+def _peer_memory_message(iid: str, problem: str) -> str:
+    detail = problem.split(";", 1)[0].strip()
+    return f"{iid}: {detail}; restart the fleet as one wave with narwhal fleet drain --wave"
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    except OSError:
+        return {}
+    return values
+
+
 def _colocated_launch_refusal(
     directory: Path, stages: Mapping[str, Any], iid: str, role: str
-) -> str:
+) -> tuple[bool, str]:
     candidates: list[Path] = []
     discover_entry = stages.get("discover")
     if isinstance(discover_entry, Mapping) and discover_entry.get("directory"):
@@ -100,17 +116,24 @@ def _colocated_launch_refusal(
             siblings = list(host_dir.glob("engine-launch.engine-*.json"))
             colocated = len(siblings) > 1 or record.get("shared_device") is not None
             if not colocated:
-                continue
+                return True, ""
             runtime = record.get("runtime") or {}
             backend_name = str(runtime.get("backend") or DEFAULT_BACKEND)
-            with contextlib.suppress(ValueError):
-                if launcher(backend_name).colocated_roll_problem(host_dir.name, record):
-                    return _ipc_message(iid, host_dir.name)
-            merged_env = {**(runtime.get("environment") or {}), **(record.get("environment") or {})}
-            gpu_tls = (record.get("transfer") or {}).get("gpu_tls")
-            if gpu_tls == "cuda" and not ipc_cache_off(merged_env.get("UCX_CUDA_IPC_CACHE")):
-                return _ipc_message(iid, host_dir.name)
-    return ""
+            try:
+                engine_launcher = launcher(backend_name)
+            except ValueError:
+                merged_env = {
+                    **(runtime.get("environment") or {}),
+                    **(record.get("environment") or {}),
+                }
+                gpu_tls = (record.get("transfer") or {}).get("gpu_tls")
+                if gpu_tls == "cuda" and not ipc_cache_off(merged_env.get("UCX_CUDA_IPC_CACHE")):
+                    return True, _ipc_message(iid, host_dir.name)
+                return True, ""
+            if problem := engine_launcher.colocated_roll_problem(host_dir.name, record):
+                return True, _peer_memory_message(iid, problem)
+            return True, ""
+    return False, ""
 
 
 def cuda_ipc_refusal(
@@ -135,14 +158,22 @@ def cuda_ipc_refusal(
         return ""
     if (engine_entry or {}).get("shared_device") is not None:
         return _ipc_message(iid, host_id)
+    found_launch, launch_problem = _colocated_launch_refusal(directory, stages, iid, role)
+    if found_launch:
+        return launch_problem
     prep_entry = stages.get(run_record.key("engine-prepare", role))
     if isinstance(prep_entry, Mapping) and prep_entry.get("directory"):
         prep_dir = directory / str(prep_entry["directory"])
-        for rel in ("launch.json", "launch/launch.json"):
+        for rel, env_rel in (
+            ("launch.json", "container.env"),
+            ("launch/launch.json", "launch/container.env"),
+        ):
             plan = _read_json(prep_dir / rel)
             if isinstance(plan, Mapping) and plan.get("cuda_ipc_peers") is True:
-                return _ipc_message(iid, host_id)
-    return _colocated_launch_refusal(directory, stages, iid, role)
+                env_map = _read_env_file(prep_dir / env_rel)
+                if not ipc_cache_off(env_map.get("UCX_CUDA_IPC_CACHE")):
+                    return _ipc_message(iid, host_id)
+    return ""
 
 
 def precheck_run(
@@ -160,7 +191,7 @@ def precheck_run(
         )
     fleet_doc = _read_json(directory / str(limits_entry["directory"]) / "fleet.json")
     if not isinstance(fleet_doc, Mapping) or not isinstance(fleet_doc.get("engines"), list):
-        raise ValueError(f"{directory} holds an unreadable fleet.json")
+        raise ValueError(f"{directory} has an unreadable fleet.json")
     fleet_engines = fleet_doc["engines"]
     mapped = engine_role(iid, fleet_engines)
     if mapped is None:
@@ -234,7 +265,9 @@ def build_document(
 
 def _ssh_scope(fleet_file: Path | None, directory: Path | None) -> str:
     parts: list[str] = []
-    if fleet_file is not None and fleet_file != Path(deploy_init.FLEET_FILE):
+    if fleet_file is not None and (
+        directory is not None or fleet_file != Path(deploy_init.FLEET_FILE)
+    ):
         parts.append(f"--fleet {shlex.quote(str(fleet_file))}")
     if directory is not None:
         parts.append(f"--run {shlex.quote(str(directory))}")
@@ -292,7 +325,7 @@ async def drain_for_restart(
     if drained["outcome"] == actions.OK:
         return actions.OK, router, None, change.get("reason")
     cause = str(change.get("error") or drained.get("error") or "drain failed")
-    if "whole_wave" in cause or "whole-wave" in cause:
+    if drained["outcome"] == actions.REFUSED or "whole_wave" in cause or "whole-wave" in cause:
         return actions.REFUSED, router, cause, None
     return actions.FAILED, router, cause, None
 
@@ -398,8 +431,6 @@ def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:
 def ssh_restart(
     args: argparse.Namespace,
     *,
-    urls: Sequence[str],
-    token: str,
     loaded: Mapping[str, str],
     directory: Path,
     timeout_s: float,
@@ -558,7 +589,10 @@ def ssh_restart(
             async with client_cm as client:
                 return await verify_in_placement(client, iid, timeout_s=timeout_s)
 
-    verify_outcome, verified_router, verify_error = asyncio.run(run_verify())
+    try:
+        verify_outcome, verified_router, verify_error = asyncio.run(run_verify())
+    except Exception as error:
+        verify_outcome, verified_router, verify_error = actions.FAILED, None, str(error)
     final_router = verified_router or router
     if verify_outcome != actions.OK:
         step = {
@@ -586,5 +620,4 @@ def ssh_restart(
             "outcome": actions.OK,
         }
     )
-    _ = (urls, token)
     return build_document(iid, steps, outcome=actions.OK, router=final_router)

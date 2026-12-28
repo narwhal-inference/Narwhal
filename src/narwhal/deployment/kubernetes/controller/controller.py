@@ -87,6 +87,10 @@ class Controller:
         )
         self.lock = threading.Lock()
         self.current_pass: passes.Pass | None = None
+        self._pass_seq = 0
+        self._pass_finished: dict[str, tuple[int, passes.Outcome | None]] = {}
+        self._reconciling: set[str] = set()
+        self._worker_threads = 0
         self._seen: dict[str, tuple[str, int, str]] = {}
         self.written: dict[str, dict[str, Any] | None] = {}
         self.ready: dict[str, int] = {}
@@ -353,9 +357,15 @@ class Controller:
             self.renew()
 
     def _work(self, stop: threading.Event) -> None:
-        while not stop.is_set():
-            try:
-                self.work_once(WORK_WAIT_SECONDS)
-            except Exception:
-                log.exception("controller worker failed")
-                time.sleep(RETRY_SECONDS)
+        with self.lock:
+            self._worker_threads += 1
+        try:
+            while not stop.is_set():
+                try:
+                    self.work_once(WORK_WAIT_SECONDS)
+                except Exception:
+                    log.exception("controller worker failed")
+                    time.sleep(RETRY_SECONDS)
+        finally:
+            with self.lock:
+                self._worker_threads -= 1

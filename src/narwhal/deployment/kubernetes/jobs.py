@@ -147,6 +147,7 @@ class Gate:
     state: Mapping[str, bool] = field(default_factory=dict)
     tcp: bool = False
     model_writes: bool = False
+    seconds: int | None = None
 
 
 @dataclass(frozen=True)

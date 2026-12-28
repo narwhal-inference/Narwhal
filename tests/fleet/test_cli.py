@@ -59,14 +59,24 @@ def test_status_prints_next_build_for_engines_on_an_accepted_next_build(
 
 
 @pytest.mark.parametrize(
-    ("target", "named"),
+    ("doc", "named"),
     [
-        ("ssh", "narwhal fleet restart d0 --run /runs/r1"),
-        ("kubernetes", "narwhal fleet restart d0 --target kubernetes"),
+        (
+            {"target": "ssh", "fleet": "narwhal-fleet.yaml", "run": "/runs/r1"},
+            "narwhal fleet restart d0 --fleet narwhal-fleet.yaml --run /runs/r1",
+        ),
+        (
+            {"target": "ssh", "run": "/runs/r1"},
+            "narwhal fleet restart d0.",
+        ),
+        (
+            {"target": "kubernetes", "run": "/runs/r1"},
+            "narwhal fleet restart d0 --target kubernetes",
+        ),
     ],
 )
-def test_relaunch_hint_names_what_restarts_the_engine_on_each_target(target, named):
-    assert named in relaunch_hint({"target": target, "run": "/runs/r1"}, "d0")
+def test_relaunch_hint_names_what_restarts_the_engine_on_each_target(doc, named):
+    assert named in relaunch_hint(doc, "d0")
 
 
 @pytest.mark.parametrize(

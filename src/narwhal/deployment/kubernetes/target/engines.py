@@ -469,7 +469,11 @@ class Engines:
     def engine_running(self, instance: str, recorded: Any) -> Any:
         """Recorded engine identity while the same pod and container run, or None."""
         pod = self.deployment.cluster().get(POD, recorded["pod"])
-        if pod is None or pod["metadata"].get("uid") != recorded["pod_uid"]:
+        if (
+            pod is None
+            or pod["metadata"].get("uid") != recorded["pod_uid"]
+            or pod["metadata"].get("deletionTimestamp")
+        ):
             return None
         identity = rollout.container_identity(pod, ENGINE_CONTAINER)
         if identity is None or any(identity[k] != recorded[k] for k in identity):
@@ -542,7 +546,11 @@ class Engines:
     def sidecar_running(self, instance: str, recorded: Any) -> Any:
         """Recorded sidecar identity while the same pod and container run, or None."""
         pod = self.deployment.cluster().get(POD, recorded["pod"])
-        if pod is None or pod["metadata"].get("uid") != recorded["pod_uid"]:
+        if (
+            pod is None
+            or pod["metadata"].get("uid") != recorded["pod_uid"]
+            or pod["metadata"].get("deletionTimestamp")
+        ):
             return None
         identity = rollout.container_identity(pod, SIDECAR_CONTAINER)
         if identity is None or any(identity[k] != recorded[k] for k in identity):

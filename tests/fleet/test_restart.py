@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from narwhal import command
+from narwhal.deployment.pipeline import run_record
 from narwhal.fleet import actions, cli
 from narwhal.fleet import restart as fleet_restart
 from narwhal.fleet.routers import RouterClient
@@ -98,7 +99,8 @@ def test_ssh_restart_drains_stops_starts_and_verifies_engine_in_placement(
         return "host-b", None
 
     def fake_start(directory, fleet_path, role):
-        events.append(f"start:{role}")
+        with run_record.locked(directory):
+            events.append(f"start:{role}")
         fleet.set("n2", state="active", accepts_new=True)
         return "host-b"
 
@@ -363,6 +365,7 @@ def test_ssh_restart_refuses_cuda_ipc_shared_kv_host_before_drain(
 
 
 def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeypatch):
+    from narwhal.deployment.spec import fleet_spec
     from narwhal.deployment.ssh.target import deployment as stage_run
     from narwhal.deployment.ssh.target import engines as ssh_engines
 
@@ -371,9 +374,14 @@ def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeyp
     fake_host = SimpleNamespace(id="host-b", roles=("engine-2",))
 
     monkeypatch.setattr(
-        fleet_restart,
-        "_load_ssh_deployment",
-        lambda directory, path: SimpleNamespace(
+        fleet_spec,
+        "load",
+        lambda *args, **kwargs: SimpleNamespace(env={}, release=None),
+    )
+    monkeypatch.setattr(
+        stage_run,
+        "Deployment",
+        lambda directory, env, release=None: SimpleNamespace(
             host=lambda host_id: fake_host,
             owner=lambda role: fake_host,
             live_ssh=lambda role: "fake-ssh",
@@ -391,4 +399,247 @@ def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeyp
 
     assert (host_id, reason) == ("host-b", None)
     assert removed == [("host-b", "engine-2")]
-    _ = stage_run
+
+
+def test_default_fleet_file_continue_with_command_runs_without_usage_error(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    import shlex
+
+    fleet.membership["engines"] = [
+        {"iid": "n1", "role": "prefill"},
+        {"iid": "n2", "role": "decode"},
+    ]
+    _, run_dir = _restart_run(tmp_path, policy="whole_wave")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "n2",
+            "--fleet",
+            "narwhal-fleet.yaml",
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--format",
+            "json",
+        ]
+    )
+    doc = json.loads(capsys.readouterr().out)
+    cont = doc["data"]["continue_with"]
+    assert code == 1
+    assert "--fleet" in cont
+
+    fleet.wave("n1", "n2", state="drained")
+    cont_argv = [*shlex.split(cont)[1:], "--router", HOLDER]
+    cont_code = command.main(cont_argv)
+    capsys.readouterr()
+    assert cont_code == 0
+
+
+@pytest.mark.parametrize(
+    ("backend", "env_vars", "expect_refused"),
+    [
+        ("sglang", {"MOONCAKE_PROTOCOL": "tcp"}, False),
+        ("sglang", {"MOONCAKE_PROTOCOL": "nvlink_intra"}, True),
+        ("trtllm", {"UCX_CUDA_IPC_CACHE": "n"}, False),
+        ("trtllm", {"UCX_CUDA_IPC_CACHE": "y"}, True),
+    ],
+)
+def test_colocated_sglang_and_trtllm_launch_records_check_backend_roll_policy(
+    tmp_path, backend, env_vars, expect_refused
+):
+    _, run_dir = _restart_run(
+        tmp_path,
+        launch_plan={"engine": backend, "cuda_ipc_peers": True},
+    )
+    record = run_record.read(run_dir)
+    record["stages"]["roles[node-1]"] = {
+        **_passed_stage("roles"),
+        "scope": "host",
+        "instance": "node-1",
+        "directory": "stages/roles/node-1/attempt-1",
+    }
+    run_record.write(run_dir, record)
+    host_dir = run_dir / "stages/roles/node-1/attempt-1/roles/node-1"
+    host_dir.mkdir(parents=True, exist_ok=True)
+    for idx in (1, 2):
+        (host_dir / f"engine-launch.engine-{idx}.json").write_text(
+            json.dumps(
+                {
+                    "gpu_ids": [f"GPU-{idx}"],
+                    "environment": {"CUDA_VISIBLE_DEVICES": "GPU-1,GPU-2"},
+                    "runtime": {"backend": backend, "environment": env_vars},
+                    "transfer": {"gpu_tls": "cuda"},
+                }
+            )
+        )
+
+    _, refusal, needs_wave = fleet_restart.precheck_run(run_dir, "n2")
+
+    if expect_refused:
+        assert refusal != ""
+        assert "narwhal fleet drain --wave" in refusal
+        assert needs_wave is True
+    else:
+        assert (refusal, needs_wave) == ("", False)
+
+
+@pytest.mark.parametrize("prior_kind", ["relaunch-blocked", "retry-blocked", "deadline-exceeded"])
+def test_ssh_restart_recovers_blocked_and_deadline_exceeded_engines_without_409(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys, prior_kind
+):
+    fleet.membership["engines"] = [
+        {"iid": "n1", "role": "prefill"},
+        {"iid": "n2", "role": "decode"},
+    ]
+    fleet.state["pools"] = {"prefill": ["n1"], "decode": []}
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    monkeypatch.setattr(actions, "POLL_SECONDS", 0.01)
+    fleet.answers[("/narwhal/lifecycle/drain", "n2")] = (
+        409,
+        {"error": {"message": "lifecycle action already active for n2"}},
+    )
+    if prior_kind == "relaunch-blocked":
+        fleet.set(
+            "n2",
+            state="blocked",
+            accepts_new=False,
+            restart_required=False,
+            old_process_start=None,
+            relaunch=True,
+            resident={"prefill": 0, "decode": 1},
+            pending_handoffs=0,
+        )
+    elif prior_kind == "retry-blocked":
+        fleet.set(
+            "n2",
+            state="blocked",
+            accepts_new=False,
+            restart_required=True,
+            old_process_start=100.0,
+            resident={"prefill": 0, "decode": 0},
+            pending_handoffs=0,
+        )
+    else:
+        fleet.set(
+            "n2",
+            state="deadline_exceeded",
+            accepts_new=False,
+            restart_required=True,
+            old_process_start=100.0,
+            ready_to_stop=False,
+            resident={"prefill": 0, "decode": 1},
+            pending_handoffs=0,
+        )
+
+    polls = 0
+    original_handle = fleet.handle
+
+    def handle_progress(request):
+        nonlocal polls
+        if request.method == "GET" and request.url.path == "/narwhal/lifecycle":
+            polls += 1
+            if polls == 3:
+                if prior_kind == "deadline-exceeded":
+                    fleet.set(
+                        "n2",
+                        state="drained",
+                        accepts_new=False,
+                        restart_required=True,
+                        old_process_start=100.0,
+                        ready_to_stop=True,
+                        resident={"prefill": 0, "decode": 0},
+                        pending_handoffs=0,
+                    )
+                else:
+                    fleet.lifecycle["engines"]["n2"]["resident"] = {"prefill": 0, "decode": 0}
+        return original_handle(request)
+
+    transport = httpx.MockTransport(handle_progress)
+    monkeypatch.setattr(
+        cli, "RouterClient", functools.partial(RouterClient, transport=transport, retry_s=0)
+    )
+    monkeypatch.setattr(fleet_restart, "stop_ssh_engine", lambda d, f, r: ("host-b", None))
+    monkeypatch.setattr(
+        fleet_restart,
+        "start_ssh_engine",
+        lambda d, f, r: (fleet.set("n2", state="active", accepts_new=True), "host-b")[1],
+    )
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "n2",
+            "--deadline",
+            "30",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+
+    out, err = capsys.readouterr()
+    assert (code, err) == (0, "")
+    assert fleet.sent == []
+    assert f"restart n2 readmit at {HOLDER}: ok" in out
+
+
+def test_ssh_restart_logs_failed_readmit_when_post_start_tunnel_raises_oserror(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    import contextlib
+
+    fleet.membership["engines"] = [
+        {"iid": "n1", "role": "prefill"},
+        {"iid": "n2", "role": "decode"},
+    ]
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(
+        cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN, "NARWHAL_ROUTER_URL": HOLDER}
+    )
+    monkeypatch.setattr(fleet_restart, "stop_ssh_engine", lambda d, f, r: ("host-b", None))
+    monkeypatch.setattr(fleet_restart, "start_ssh_engine", lambda d, f, r: "host-b")
+
+    calls = 0
+
+    @contextlib.contextmanager
+    def flaky_forwarded(env, logs):
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise OSError("ssh control socket closed")
+        yield SimpleNamespace(sockets=None, check=lambda: None)
+
+    monkeypatch.setattr(cli, "forwarded", flaky_forwarded)
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "n2",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--format",
+            "json",
+        ]
+    )
+
+    doc = json.loads(capsys.readouterr().out)
+    assert code == 4
+    assert doc["data"]["outcome"] == "failed"
+    assert doc["data"]["steps"][-1]["step"] == "readmit"
+    assert "narwhal fleet readmit n2" in doc["data"]["continue_with"]
+    [logged] = (run_dir / "fleet/actions.jsonl").read_text().splitlines()
+    assert json.loads(logged)["action"] == "restart"

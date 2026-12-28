@@ -550,3 +550,284 @@ def test_a_restart_request_drains_deletes_pod_reconciles_and_reports_readmission
     assert ("router-start", "") in ran_stages
     [line] = (run_directory / "fleet" / "actions.jsonl").read_text().splitlines()
     assert json.loads(line)["action"] == "restart"
+
+
+def test_a_restart_request_fails_stop_when_pod_is_not_controlled_by_fleet(ran, api, run_directory):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(
+        json.dumps(
+            {
+                "engines": [
+                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                ],
+                "recovery": {"engine_restart_policy": "individual"},
+            }
+        )
+    )
+    api.put(POD, _pod_with_containers("engine-2", "engine", "attestation"))
+    drain_ok = json.dumps(
+        {
+            "action": "drain",
+            "router": "http://router-0:8000",
+            "outcome": "ok",
+            "changes": [{"action": "drain", "engine": "n2", "outcome": "ok"}],
+        }
+    ).encode()
+    api.run_job = lambda job: ("Complete", gate_log({"result.json": drain_ok}))
+    request(api, ran, kubernetes_fleet.Request(NONCE, "restart", ("n2",), 120.0).value())
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "failed")
+    doc = json.loads(found["result"])
+    assert doc["steps"][-1]["step"] == "stop"
+    assert "kubectl delete pod engine-2" in doc["continue_with"]
+
+
+def test_a_restart_request_preserves_router_pre_drain_refusal_for_active_wave(
+    ran, api, run_directory
+):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(
+        json.dumps(
+            {
+                "engines": [
+                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                ],
+                "recovery": {"engine_restart_policy": "individual"},
+            }
+        )
+    )
+    drain_refused = json.dumps(
+        {
+            "action": "drain",
+            "router": "http://router-0:8000",
+            "outcome": "refused",
+            "error": "lifecycle action already active for n1, n2",
+            "changes": [
+                {
+                    "action": "drain",
+                    "engine": "n2",
+                    "outcome": "refused",
+                    "error": "lifecycle action already active for n1, n2",
+                }
+            ],
+        }
+    ).encode()
+    api.run_job = lambda job: ("Complete", gate_log({"result.json": drain_refused}))
+    request(api, ran, kubernetes_fleet.Request(NONCE, "restart", ("n2",), 120.0).value())
+
+    assert ran.fleet_requests.fleet_once() == 1
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "refused")
+    doc = json.loads(found["result"])
+    assert doc["outcome"] == "refused"
+    assert doc["steps"][0]["step"] == "precheck"
+
+
+def test_a_restart_request_waits_for_terminating_pod_and_concurrent_worker(
+    controller, api, fleet, run_directory, monkeypatch
+):
+    import threading
+
+    from narwhal.deployment.kubernetes.target.engines import Engines
+
+    stop = threading.Event()
+    waiter = threading.Event()
+
+    del fleet["spec"]["until"]
+    api.put(FLEET, fleet, event="ADDED")
+    parent = api.put(STATEFUL_SET, {"metadata": {"name": "engines", "ownerReferences": [OWNER]}})
+    sts_ref = {
+        "kind": "StatefulSet",
+        "name": "engines",
+        "uid": parent["metadata"]["uid"],
+        "controller": True,
+    }
+    for name in ("engine-1", "engine-2"):
+        pod = _pod_with_containers(name, "engine", "attestation")
+        pod["metadata"]["ownerReferences"] = [sts_ref]
+        api.put(POD, pod)
+    for name in ("router-0", "router-1"):
+        api.put(POD, _pod_with_containers(name, "router"))
+
+    monkeypatch.setattr(
+        Topology,
+        "instances",
+        lambda self, scope: (
+            ["engine-1", "engine-2"]
+            if scope == ENGINE
+            else ["group-1"]
+            if scope == GROUP
+            else ["gpu-a--gpu-b", "gpu-b--gpu-a"]
+            if scope == EDGE
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        Topology,
+        "related",
+        lambda self, relation, instance: (
+            ["group-1"]
+            if relation == "group"
+            else ["gpu-a--gpu-b" if instance == "engine-1" else "gpu-b--gpu-a"]
+        ),
+    )
+    ran_stages: list[tuple[str, str]] = []
+    build_runner = KubernetesDeployment.runner
+
+    def stubbed_runner(self):
+        runner = build_runner(self)
+
+        def make_action(stage_name):
+            def run_stage(context):
+                if stage_name == "engine-start":
+                    waiter.wait(0.02)
+                ran_stages.append((stage_name, context.instance))
+                if stage_name == "fleet-limits":
+                    (context.directory / "fleet.json").write_text(
+                        json.dumps(
+                            {
+                                "engines": [
+                                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                                ],
+                                "recovery": {"engine_restart_policy": "individual"},
+                            }
+                        )
+                    )
+                products = {}
+                for fact in KUBERNETES_GRAPH.stages[stage_name].produces:
+                    if fact in ("engine_identity", "sidecar_identity"):
+                        products[fact] = {
+                            "pod": context.instance,
+                            **_container_identity(api, context.instance),
+                        }
+                    elif fact == "router_identity":
+                        products[fact] = {
+                            name: _container_identity(api, name)
+                            for name in ("router-0", "router-1")
+                        }
+                    elif fact == "link":
+                        products[fact] = {"bandwidth": "fp-" + context.instance}
+                    else:
+                        products[fact] = {"stage": stage_name, "instance": context.instance}
+                return Outcome(products)
+
+            return run_stage
+
+        for name, wrapped in runner.actions.items():
+            wrapped.action = make_action(name)  # type: ignore[attr-defined]
+        return runner
+
+    monkeypatch.setattr(KubernetesDeployment, "runner", stubbed_runner)
+    orig_deployment = controller.reconciler.deployment
+
+    def fast_deployment(directory, env):
+        dep = orig_deployment(directory, env)
+        dep.sleep = lambda s: waiter.wait(0.005)
+        return dep
+
+    monkeypatch.setattr(controller.reconciler, "deployment", fast_deployment)
+    controller.pump()
+    controller.work_once()
+
+    deployment = controller.reconciler.deployment(run_directory, controller.env(fleet))
+    old_pod = api.get(POD, "engine-2")
+    terminating = {
+        **old_pod,
+        "metadata": {**old_pod["metadata"], "deletionTimestamp": "2026-01-01T00:00:01Z"},
+    }
+    api.put(POD, terminating)
+    recorded = {"pod": "engine-2", **_container_identity(api, "engine-2")}
+    engines_target = Engines(deployment)
+    assert engines_target.engine_running("engine-2", recorded) is None
+    assert engines_target.sidecar_running("engine-2", recorded) is None
+    api.put(POD, old_pod)
+
+    get_after_delete = 0
+    orig_delete = api.delete
+    orig_get = api.get
+    deleted_flag = False
+
+    def delayed_delete(kind, name, **kwargs):
+        nonlocal deleted_flag
+        if kind == POD and name == "engine-2":
+            deleted_flag = True
+            cur = orig_get(POD, "engine-2")
+            cur["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:01Z"
+            api.put(POD, cur)
+            return True
+        return orig_delete(kind, name, **kwargs)
+
+    def delayed_get(kind, name):
+        nonlocal get_after_delete
+        if deleted_flag and kind == POD and name == "engine-2":
+            get_after_delete += 1
+            if get_after_delete >= 2:
+                orig_delete(POD, "engine-2")
+                replacement = _pod_with_containers(
+                    "engine-2", "engine", "attestation", container_id="containerd://c2"
+                )
+                replacement["metadata"]["ownerReferences"] = [sts_ref]
+                api.put(POD, replacement)
+        return orig_get(kind, name)
+
+    monkeypatch.setattr(api, "delete", delayed_delete)
+    monkeypatch.setattr(api, "get", delayed_get)
+    ran_stages.clear()
+
+    captured_scripts: list[str] = []
+
+    def run_router_job(job):
+        script = job["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+        captured_scripts.append(script)
+        if '"verb": "status"' in script:
+            payload = {
+                "action": "status",
+                "router": "http://router-0:8000",
+                "outcome": "ok",
+                "membership": {
+                    "generation": 1,
+                    "engines": [
+                        {"engine": "n1", "state": "active", "accepts_new": True},
+                        {"engine": "n2", "state": "active", "accepts_new": True},
+                    ],
+                },
+            }
+        else:
+            payload = {
+                "action": "drain",
+                "router": "http://router-0:8000",
+                "outcome": "ok",
+                "changes": [{"action": "drain", "engine": "n2", "outcome": "ok"}],
+            }
+        return "Complete", gate_log({"result.json": json.dumps(payload).encode()})
+
+    from narwhal.deployment.kubernetes.controller import controller as controller_module
+
+    monkeypatch.setattr(controller_module, "WORK_WAIT_SECONDS", 0.02)
+    api.run_job = run_router_job
+    worker = threading.Thread(target=controller._work, args=(stop,), daemon=True)
+    worker.start()
+    try:
+        while controller._worker_threads == 0:
+            waiter.wait(0.005)
+        request(api, controller, kubernetes_fleet.Request(NONCE, "restart", ("n2",), 600.0).value())
+        assert controller.fleet_requests.fleet_once() == 1
+    finally:
+        stop.set()
+        controller.queue.add("__stop__")
+        worker.join(timeout=5)
+
+    found = answer(api)
+    assert (found["verb"], found["outcome"]) == ("restart", "ok")
+    assert get_after_delete >= 2
+    assert ("engine-start", "engine-2") in ran_stages
+    assert '"timeout_s": 660' in captured_scripts[0]

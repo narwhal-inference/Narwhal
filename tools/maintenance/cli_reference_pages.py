@@ -136,14 +136,14 @@ RESTART_OUTCOMES = _table(
     (
         "`refused`",
         "1",
-        "The pre-drain check refused the request and named `narwhal fleet drain --wave` when "
-        "needed.",
+        "`restart` or the router refused the request before draining, naming `narwhal fleet "
+        "drain --wave` when a wave is required.",
     ),
     (
         "`failed`",
         "4",
-        NO_ROUTER + " A step (`drain`, `stop`, `start`, or `readmit`) failed. The output names "
-        "the recovery command.",
+        NO_ROUTER + " A step (`drain`, `stop`, `start`, or `readmit`) failed. `restart` prints "
+        "`Continue with: <command>`.",
     ),
 )
 

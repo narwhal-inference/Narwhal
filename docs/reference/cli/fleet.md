@@ -173,8 +173,8 @@ The target rules of `status` apply. With `--target ssh`, `restart` requires a fl
 | Outcome | Exit status | Cause |
 | --- | --- | --- |
 | `ok` | 0 | The engine drained, restarted, and returned to placement as `active`. |
-| `refused` | 1 | The pre-drain check refused the request and named `narwhal fleet drain --wave` when needed. |
-| `failed` | 4 | No router controls the fleet or a router did not respond. A step (`drain`, `stop`, `start`, or `readmit`) failed. The output names the recovery command. |
+| `refused` | 1 | `restart` or the router refused the request before draining, naming `narwhal fleet drain --wave` when a wave is required. |
+| `failed` | 4 | No router controls the fleet or a router did not respond. A step (`drain`, `stop`, `start`, or `readmit`) failed. `restart` prints `Continue with: <command>`. |
 
 ## `narwhal fleet reset`
 

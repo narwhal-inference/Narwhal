@@ -373,9 +373,29 @@ async def drain(
     body: dict[str, Any] = {"restart": restart}
     if deadline_s is not None:
         body["deadline_s"] = deadline_s
+    if restart and before is not None and (before["lifecycle"].get("wave") or {}).get("active"):
+        cause = "a whole-wave restart is active; finish it with narwhal fleet drain --wave"
+        changes = [
+            {
+                "action": "drain",
+                "engine": iid,
+                "path": DRAIN_PATH,
+                "body": {"engines": [iid], **body},
+                "router": before["router"],
+                "status": 409,
+                "outcome": REFUSED,
+                "error": cause,
+                "before": _engine_state(before, iid),
+            }
+            for iid in engines
+        ]
+        document, _ = await _finish(client, "drain", engines, changes, timeout_s)
+        return document
     changes = []
     rows = engine_rows(before) if before is not None else []
     lifecycle_engines = (before["lifecycle"].get("engines") or {}) if before is not None else {}
+    blocked_wait: list[str] = []
+    retry_deadline_engines: set[str] = set()
     for iid in engines:
         prior = _engine_state(before, iid)
         prior_rec = lifecycle_engines.get(iid) or {}
@@ -385,9 +405,10 @@ async def drain(
             and before is not None
             and prior is not None
             and not others_busy
+            and prior["state"] == "blocked"
             and (
-                prior["state"] == "drained"
-                or (prior["state"] == "draining" and prior_rec.get("old_process_start") is not None)
+                prior_rec.get("old_process_start") is not None
+                or not prior_rec.get("restart_required")
             )
         ):
             change: dict[str, Any] = {
@@ -400,8 +421,36 @@ async def drain(
                 "outcome": OK,
                 "error": None,
                 "before": prior,
+                "reason": "already blocked",
+            }
+            blocked_wait.append(iid)
+        elif (
+            restart
+            and before is not None
+            and prior is not None
+            and not others_busy
+            and (
+                prior["state"] == "drained"
+                or (
+                    prior["state"] in ("draining", "deadline_exceeded")
+                    and prior_rec.get("old_process_start") is not None
+                )
+            )
+        ):
+            change = {
+                "action": "drain",
+                "engine": iid,
+                "path": DRAIN_PATH,
+                "body": {"engines": [iid], **body},
+                "router": before["router"],
+                "status": 200,
+                "outcome": OK,
+                "error": None,
+                "before": prior,
                 **({"reason": "already drained"} if prior["state"] == "drained" else {}),
             }
+            if prior["state"] == "deadline_exceeded":
+                retry_deadline_engines.add(iid)
         else:
             change = await _send(
                 client,
@@ -419,9 +468,37 @@ async def drain(
         {"action": "drain", "engine": iid, "outcome": "not_sent", "error": None}
         for iid in engines[len(changes) :]
     ]
-    drained = [c["engine"] for c in changes if c["outcome"] == OK]
+    drained = [
+        c["engine"] for c in changes if c["outcome"] == OK and c["engine"] not in blocked_wait
+    ]
+    if wait and blocked_wait:
+        wait_limit = min(timeout_s, deadline_s if deadline_s is not None else 300.0)
+        quiesced = await _wait_quiescent(client, blocked_wait, wait_limit, interval_s)
+        for change in changes:
+            last = quiesced.get(change["engine"])
+            if last is None:
+                continue
+            change["waited"] = last
+            if not last.get("quiescent"):
+                change["outcome"] = FAILED
+                change["error"] = (
+                    f"{change['engine']} still has resident requests or pending handoffs "
+                    f"after {wait_limit:g} s" + (f": {last['error']}" if last.get("error") else "")
+                )
     if wait and drained:
-        waited = await _wait_drained(client, drained, timeout_s, interval_s, ready_to_stop=restart)
+        retry_window = (
+            min(timeout_s, deadline_s if deadline_s is not None else 300.0)
+            if retry_deadline_engines
+            else None
+        )
+        waited = await _wait_drained(
+            client,
+            drained,
+            timeout_s,
+            interval_s,
+            ready_to_stop=restart,
+            retry_deadline_s=retry_window,
+        )
         for change in changes:
             last = waited.get(change["engine"])
             if last is None:
@@ -563,6 +640,40 @@ async def _wait_wave(
         await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
 
 
+async def _wait_quiescent(
+    client: RouterClient,
+    engines: Sequence[str],
+    timeout_s: float,
+    poll_s: float = POLL_SECONDS,
+) -> dict[str, dict[str, Any]]:
+    """Last resident and handoff state once blocked engines have no active work or wait ends."""
+    started = time.monotonic()
+    end = started + timeout_s
+    last: dict[str, dict[str, Any]] = {}
+    while True:
+        reason = ""
+        try:
+            lifecycle = await _read(
+                client, LIFECYCLE_PATH, min(end, time.monotonic() + READ_SECONDS)
+            )
+        except FleetError as error:
+            lifecycle, reason = {}, str(error)
+        for iid in engines:
+            record = (lifecycle.get("engines") or {}).get(iid) or {}
+            resident = record.get("resident") or {}
+            active = int(resident.get("prefill") or 0) + int(resident.get("decode") or 0)
+            pending = int(record.get("pending_handoffs") or 0)
+            last[iid] = {
+                "state": record.get("state"),
+                "quiescent": not reason and active == 0 and pending == 0,
+                "waited_s": round(time.monotonic() - started, 3),
+                "error": record.get("error") or reason or None,
+            }
+        if all(last[iid]["quiescent"] for iid in engines) or time.monotonic() >= end:
+            return last
+        await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
+
+
 async def _wait_drained(
     client: RouterClient,
     engines: Sequence[str],
@@ -570,10 +681,12 @@ async def _wait_drained(
     poll_s: float = POLL_SECONDS,
     *,
     ready_to_stop: bool = False,
+    retry_deadline_s: float | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Last lifecycle state of each engine once all are drained or the wait ends."""
     started = time.monotonic()
     end = started + timeout_s
+    retry_end = started + retry_deadline_s if retry_deadline_s is not None else None
     last: dict[str, dict[str, Any]] = {}
     while True:
         reason = ""
@@ -591,9 +704,11 @@ async def _wait_drained(
                 "waited_s": round(time.monotonic() - started, 3),
                 "error": record.get("error") or reason or None,
             }
+        now = time.monotonic()
+        allow_overdue_wait = retry_end is not None and now < retry_end
         if (
             all(
-                last[iid]["state"] == "deadline_exceeded"
+                (not allow_overdue_wait and last[iid]["state"] == "deadline_exceeded")
                 or last[iid]["state"] == "blocked"
                 or (
                     last[iid]["state"] == "drained"
@@ -601,10 +716,10 @@ async def _wait_drained(
                 )
                 for iid in engines
             )
-            or time.monotonic() >= end
+            or now >= end
         ):
             return last
-        await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
+        await asyncio.sleep(min(poll_s, max(end - now, 0.0)))
 
 
 def wave_status(lifecycle: Mapping[str, Any]) -> dict[str, Any]:

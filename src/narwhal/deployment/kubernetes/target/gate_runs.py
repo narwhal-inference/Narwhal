@@ -264,7 +264,7 @@ class GateRuns:
 
     def _gate_job(self, context: StageContext, gate: jobs.Gate, name: str) -> GateJob:
         keep = self.deployment.state_dir(context).removeprefix(f"{STATE}/") + f"/jobs/{name}"
-        seconds = int(self.deployment.limited(jobs.JOB_SECONDS[gate.kind]))
+        seconds = int(self.deployment.limited(gate.seconds or jobs.JOB_SECONDS[gate.kind]))
         return self.gate_job_at(gate, name, keep, context.run_id, seconds)
 
     @staticmethod
@@ -276,7 +276,7 @@ class GateRuns:
             name=name,
             kind=gate.kind,
             command=["sh", "-c", _KEEP, "sh", *gate.command],
-            deadline_seconds=seconds or jobs.JOB_SECONDS[gate.kind],
+            deadline_seconds=seconds or gate.seconds or jobs.JOB_SECONDS[gate.kind],
             keep=keep,
             node=gate.node,
             env=dict(gate.env),
@@ -404,7 +404,7 @@ class GateRuns:
         """Wait for a gate Job to finish and return its result, or raise its failure."""
         cluster = self.deployment.cluster(context)
         here = where or gate.node or "cluster"
-        limit = self.deployment.limited(jobs.JOB_SECONDS[gate.kind]) + GRACE_SECONDS
+        limit = self.deployment.limited(gate.seconds or jobs.JOB_SECONDS[gate.kind]) + GRACE_SECONDS
         deadline = self.deployment.clock() + limit
         while True:
             if getattr(context, "cancelled", False):

@@ -557,8 +557,6 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
 
         return restart.ssh_restart(
             args,
-            urls=urls,
-            token=token,
             loaded=loaded,
             directory=directory,
             timeout_s=timeout,
@@ -724,18 +722,25 @@ def _failed(code: str, error: Exception) -> int:
 
 def relaunch_hint(document: Mapping[str, Any], engine: str) -> str:
     """Instruction to relaunch an engine whose peers cannot transfer KV to it."""
+    quoted = shlex.quote(engine)
     if document.get("target") == "kubernetes":
         namespace = document.get("namespace")
         scope = f" --namespace {shlex.quote(str(namespace))}" if namespace else ""
         return (
             f"{engine} needs a relaunch: its peers' KV transfers to its process fail, as after "
-            f"a long freeze. Run narwhal fleet restart {engine} --target kubernetes{scope}."
+            f"a long freeze. Run narwhal fleet restart {quoted} --target kubernetes{scope}."
         )
+    fleet_path = document.get("fleet")
     run = document.get("run")
-    scope = f" --run {shlex.quote(str(run))}" if run else ""
+    parts: list[str] = []
+    if fleet_path and run:
+        parts.extend(["--fleet", shlex.quote(str(fleet_path)), "--run", shlex.quote(str(run))])
+    elif fleet_path:
+        parts.extend(["--fleet", shlex.quote(str(fleet_path))])
+    scope = (" " + " ".join(parts)) if parts else ""
     return (
         f"{engine} needs a relaunch: its peers' KV transfers to its process fail, as after a "
-        f"long freeze. Run narwhal fleet restart {engine}{scope}."
+        f"long freeze. Run narwhal fleet restart {quoted}{scope}."
     )
 
 
@@ -959,6 +964,7 @@ def run(args: argparse.Namespace) -> int:
         return failure("narwhal", context, error, 4)
     document = {
         "target": args.target,
+        **({"fleet": str(args.fleet)} if args.fleet is not None else {}),
         "run": None if args.run is None else str(args.run.resolve()),
         "at": started,
         **document,

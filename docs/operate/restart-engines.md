@@ -45,10 +45,11 @@ The fleet controller drains `n1`, deletes its pod, reconciles the replacement po
 
 Pass `--deadline SECONDS` to change the 300-second single-engine drain limit (up to `86400` seconds). `narwhal fleet restart` prints one line per step (`drain`, `stop`, `start`, and `readmit`) and exits with status 0 once `n1` returns to placement. If a step fails, the command exits with status 4 and prints `Continue with:` followed by the recovery command.
 
-Before draining, `narwhal fleet restart` checks the restart policy and host KV transport. It refuses with exit status 1 and names `narwhal fleet drain --wave` in two cases:
+Before draining, `narwhal fleet restart` checks the restart policy and host KV transport. It refuses with exit status 1 and names `narwhal fleet drain --wave` in three cases:
 
 - `recovery.engine_restart_policy` is `whole_wave`, or a whole-wave restart is already active.
-- Colocated vLLM engines on the host exchange KV over CUDA IPC without releasing a stopped peer's GPU memory.
+- The named engine is the last schedulable engine in the fleet.
+- Colocated engines on the host share KV over CUDA IPC or Mooncake `nvlink_intra` without releasing a stopped peer's GPU memory.
 
 Check `narwhal fleet status` at any time to confirm that `n1` is `active` and `in placement`.
 
@@ -58,7 +59,7 @@ Under the `individual` policy, the router ejects an engine whose health or proce
 
 When the checks fail, the router leaves the engine `blocked`. Failed readmission checks are retried after 5, 10, 20 and 40 seconds, then every 60 seconds. `narwhal fleet status` shows the engine with the failed check.
 
-If the engine process exited, run `narwhal fleet restart <engine>` (add `--target kubernetes` on Kubernetes) as in [Restart one engine](#restart-one-engine).
+If the engine process exited, run `narwhal fleet restart <engine>` (replacing `<engine>` with the engine ID, and adding `--target kubernetes` on Kubernetes) as in [Restart one engine](#restart-one-engine).
 
 If `status` reports the engine needs a relaunch, peers' KV transfers to it are failing (as after a long freeze). Because its health check still passes, run `narwhal fleet restart <engine>` to drain, stop, start, and readmit a fresh process.
 
