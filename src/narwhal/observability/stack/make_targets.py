@@ -1,4 +1,4 @@
-"""Prometheus discovery targets for the routers, sidecars, witness and GPUs of a deployment."""
+"""Prometheus discovery targets for the routers, sidecars, witness, and GPUs of a deployment."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ class EngineGpu:
 
 @dataclass(frozen=True)
 class TargetContract:
-    """Origins that Prometheus scrapes for one fleet, with its Alertmanager."""
+    """Scrape origins and Alertmanager endpoint for one monitored fleet."""
 
     routers: tuple[str, ...]
     targets: str
@@ -56,7 +56,7 @@ class TargetContract:
 
 
 def metrics_authority(url: str) -> str:
-    """Host and port of a metrics URL that is a bare HTTP origin."""
+    """Host and port parsed from a bare HTTP origin URL."""
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -93,12 +93,12 @@ def _write_json(path: Path, value: object) -> None:
 
 
 def router_urls(values: Sequence[str]) -> list[str]:
-    """URLs split from repeated option values with commas between the URLs."""
+    """Trimmed URLs split from repeated or comma-separated option values."""
     return [url.strip() for value in values for url in value.split(",") if url.strip()]
 
 
 def alertmanager_origin(url: str) -> tuple[str, str, str]:
-    """Scheme, authority and path of an Alertmanager URL."""
+    """Scheme, host-port authority, and normalized path of an Alertmanager URL."""
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -112,7 +112,7 @@ def alertmanager_origin(url: str) -> tuple[str, str, str]:
 
 
 def engine_gpus(values: Sequence[str]) -> tuple[EngineGpu, ...]:
-    """Engine GPUs parsed from IID=UUID@ORIGIN values, with commas between the entries."""
+    """Engine GPU entries parsed from repeated or comma-separated IID=UUID@ORIGIN values."""
     found = []
     for entry in router_urls(values):
         iid, _, rest = entry.partition("=")
@@ -140,7 +140,7 @@ def load_contract(
     witness: str | None = None,
     gpus: Sequence[str] = (),
 ) -> TargetContract:
-    """Target contract validated from the URLs of a deployment."""
+    """Target contract built and checked from deployment scrape URLs."""
     routers = tuple(metrics_authority(url) for url in router_urls(urls))
     if not routers:
         raise ValueError(f"--router-url or {ROUTER_URL_ENV} requires at least one router origin")
@@ -185,7 +185,7 @@ def write_contract(
     contract: TargetContract,
     targets_dir: Path = DEFAULT_TARGETS_DIR,
 ) -> None:
-    """Write the router, sidecar, witness and engine GPU target files of a contract."""
+    """Write Prometheus target files for the routers, sidecars, witness, and GPUs of a contract."""
     _write_json(targets_dir / "router.json", [{"targets": list(contract.routers)}])
     _write_json(
         targets_dir / "sidecars.json",
@@ -213,7 +213,7 @@ def write_targets(
     witness: str | None = None,
     gpus: Sequence[str] = (),
 ) -> TargetContract:
-    """Validate the target URLs and write their discovery files."""
+    """Check target URLs and write their Prometheus discovery files."""
     contract = load_contract(
         urls,
         targets_url,
@@ -226,51 +226,49 @@ def write_targets(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the command that writes the discovery target files."""
+    """Argument parser for writing Prometheus target files."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument(
         "--router-url",
         action="append",
-        help="router HTTP origin that Prometheus scrapes. Repeat the option for each router of a "
-        f"pair (default: {ROUTER_URL_ENV}, with commas between the origins of a pair)",
+        help="router HTTP origin that Prometheus scrapes. Repeat this option for each router in a "
+        f"pair (default: comma-separated {ROUTER_URL_ENV})",
     )
     parser.add_argument(
         "--targets-url",
         default=os.environ.get(TARGETS_URL_ENV) or None,
-        help="origin that Prometheus reads the engine targets from. A router pair requires the "
-        "origin of the load balancer that reaches the primary (default: "
-        f"{TARGETS_URL_ENV}, else the router)",
+        help="HTTP origin that serves engine targets to Prometheus. A router pair requires the "
+        f"load-balancer origin for the primary router (default: {TARGETS_URL_ENV} or --router-url)",
     )
     parser.add_argument(
         "--sidecar-url",
         action="append",
-        help="attestation sidecar origin that Prometheus scrapes. Repeat the option for each "
-        f"engine (default: {SIDECAR_URLS_ENV}, with commas between the origins)",
+        help="HTTP origin of an attestation sidecar that Prometheus scrapes. Repeat this option "
+        f"for each engine (default: comma-separated {SIDECAR_URLS_ENV})",
     )
     parser.add_argument(
         "--witness-url",
         default=os.environ.get(WITNESS_URL_ENV) or None,
-        help="narwhal-witness origin that Prometheus scrapes for the lease of a router pair "
+        help="HTTP origin of narwhal-witness that Prometheus scrapes for router-pair lease metrics "
         f"(default: {WITNESS_URL_ENV})",
     )
     parser.add_argument(
         "--engine-gpu",
         action="append",
-        help="engine GPU scraped from its host DCGM exporter, formatted as IID=UUID@ORIGIN. "
-        "Repeat the option for each engine GPU (default: "
-        f"{ENGINE_GPUS_ENV}, with commas between the entries)",
+        help="DCGM exporter entry for an engine GPU as IID=UUID@ORIGIN. Repeat this option for "
+        f"each engine GPU (default: comma-separated {ENGINE_GPUS_ENV})",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=DEFAULT_TARGETS_DIR,
-        help="directory to write the target files to (default: %(default)s)",
+        help="output directory for JSON target files (default: %(default)s)",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command that writes the discovery target files."""
+    """Parse arguments, write Prometheus target files, and return the exit status."""
     parser = build_parser()
     args = parser.parse_args(argv)
     routers = args.router_url or [os.environ.get(ROUTER_URL_ENV, "")]

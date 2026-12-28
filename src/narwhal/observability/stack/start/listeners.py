@@ -1,4 +1,4 @@
-"""Availability checks and owner lookup for the listeners of the stack services."""
+"""Availability checks and owner lookup for monitoring stack listeners."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def listener_available(listener: Listener) -> bool:
 
 
 def listener_owner(listener: Listener, runner: Runner = subprocess.run) -> str:
-    """Description of the process, socket unit or container that holds a listener."""
+    """Process, systemd socket unit, or container that binds a listener."""
     try:
         result = runner(
             ["ss", "-H", "-ltnp", f"sport = :{listener.port}"],
@@ -122,7 +122,7 @@ def _line_mentions_listener(line: str, listener: Listener) -> bool:
 
 
 def _listener_hosts(listener: Listener) -> set[str]:
-    """Host of a listener and the addresses that it resolves to."""
+    """Configured host of a listener and its resolved IP addresses."""
     host = listener.host.strip("[]")
     hosts = {host}
     try:
@@ -190,7 +190,7 @@ def _container_listeners(config: Mapping[str, object]) -> set[str]:
 
 
 def _docker_listener_owner(listener: Listener, runner: Runner) -> str:
-    """Description of the host-network container configured with a listener, or an empty string."""
+    """Host-network container configured for a listener, or an empty string."""
     try:
         listed = runner(
             ["docker", "ps", "--quiet"],
@@ -244,7 +244,7 @@ def check_listeners(
     available: Callable[[Listener], bool] = listener_available,
     owner: Callable[[Listener], str] = listener_owner,
 ) -> None:
-    """Fail the startup when a listener is held outside the container of this Compose project."""
+    """Raise StartupError when a process outside this Compose project binds a service listener."""
     for service in stack_services(services):
         if available(service.listener):
             continue

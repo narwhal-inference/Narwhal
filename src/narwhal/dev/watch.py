@@ -1,4 +1,4 @@
-"""The `narwhal dev watch` live view of the roles, load and latency of a fleet."""
+"""Live terminal view of engine roles, request load, and latency (`narwhal dev watch`)."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ Fetch = Callable[[str], tuple[dict[str, Any], str]]
 
 @dataclass(frozen=True)
 class Sample:
-    """Router state and metric counts read at one time."""
+    """Snapshot of router state, histogram buckets, and metric counters at one timestamp."""
 
     at: float
     state: dict[str, Any]
@@ -65,7 +65,7 @@ class Sample:
 
 
 def parse(at: float, state: dict[str, Any], metrics: str, router: str = "") -> Sample:
-    """Sample of a router state and its metrics text."""
+    """Parsed `Sample` from a router state payload and Prometheus metrics text."""
     buckets: dict[str, dict[float, float]] = {"ttft": {}, "tpot": {}}
     counters: dict[str, float] = {}
     for found in families.samples(metrics):
@@ -80,7 +80,7 @@ def parse(at: float, state: dict[str, Any], metrics: str, router: str = "") -> S
 
 
 def quantile(counts: dict[float, float], fraction: float) -> float | None:
-    """Quantile of cumulative histogram buckets, or None without observations."""
+    """Estimated quantile from cumulative histogram buckets, or None when total count is zero."""
     bounds = sorted(counts)
     total = counts[bounds[-1]] if bounds else 0.0
     if total <= 0:
@@ -120,14 +120,14 @@ def _spread(old: Sample | None, new: Sample, key: str) -> dict[str, float | None
 
 
 def _rate(old: Sample | None, new: Sample, name: str) -> float | None:
-    """Rate of a counter per second between two samples."""
+    """Per-second rate of counter `name` between two samples, or None."""
     if old is None or new.at <= old.at:
         return None
     return max(0.0, new.counters.get(name, 0.0) - old.counters.get(name, 0.0)) / (new.at - old.at)
 
 
 def _slo_attainment(old: Sample | None, new: Sample) -> float | None:
-    """Fraction of served requests meeting SLO over the window or router lifetime."""
+    """Fraction of served requests that met the SLO over the window or router lifetime."""
     if old is not None:
         delta_served = new.counters.get(SERVED, 0.0) - old.counters.get(SERVED, 0.0)
         if delta_served > 0 and (SLO_MET in new.counters or SLO_MET in old.counters):
@@ -141,7 +141,7 @@ def _slo_attainment(old: Sample | None, new: Sample) -> float | None:
 
 
 def _cached_entries(value: Any) -> int | None:
-    """Count of prefix-cache entries reported for one engine, or None when absent."""
+    """Number of prefix-cache entries for one engine, or None when absent."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, dict | list | tuple | set):
@@ -150,14 +150,14 @@ def _cached_entries(value: Any) -> int | None:
 
 
 def _window_label(seconds: float) -> str:
-    """Compact label for a rolling watch window in seconds."""
+    """Short duration label (such as `30s` or `5m`) for a rolling window."""
     if seconds >= 60 and seconds % 60 == 0:
         return f"{int(seconds // 60)}m"
     return f"{int(seconds)}s"
 
 
 def _baseline(window: deque[Sample], current: Sample, active_window_s: float) -> Sample | None:
-    """Oldest retained sample within the selected rolling window before current."""
+    """Oldest sample in `window` within `active_window_s` before `current`, or None."""
     if len(window) < 2:
         return None
     for candidate in window:
@@ -169,7 +169,7 @@ def _baseline(window: deque[Sample], current: Sample, active_window_s: float) ->
 
 
 def view(old: Sample | None, new: Sample) -> dict[str, Any]:
-    """Figures of one frame: engines, latency spread, throughput and role switches."""
+    """Metrics dictionary for one watch frame: engines, latency, throughput, and role switches."""
     state = new.state
     pools = state.get("pools") or {}
     roles = {iid: role for role, members in pools.items() for iid in members}
@@ -259,7 +259,7 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
 
 
 def _decision(state: dict[str, Any]) -> dict[str, Any] | None:
-    """Fields of the last controller decision shown in the view."""
+    """Summary fields from the latest controller decision, or None when absent."""
     decision = (state.get("control") or {}).get("last_decision")
     if not isinstance(decision, dict):
         return None
@@ -274,7 +274,7 @@ def _split(prefill: Any, decode: Any) -> str:
 
 
 def decision_text(decision: dict[str, Any] | None) -> str | None:
-    """Line that describes the last controller decision, or None without one."""
+    """Formatted one-line summary of a controller decision, or None when absent."""
     if not decision or not decision.get("result"):
         return None
     target = _split(decision.get("prefill"), decision.get("decode"))
@@ -305,7 +305,7 @@ def _per_second(value: float | None) -> str:
 
 
 def render(shown: dict[str, Any], router: str, title: str = "narwhal dev watch") -> str:
-    """Plain-text frame of a view."""
+    """Plain-text rendering of one watch frame for non-TTY output."""
     counts = {
         role: sum(e["role"] == role for e in shown["engines"]) for role in ("prefill", "decode")
     }
@@ -362,7 +362,7 @@ def trend(values: list[float | None]) -> str:
 
 @dataclass(frozen=True)
 class Context:
-    """Fleet details shown in the heading of the live view."""
+    """Fleet metadata for the heading of the live watch view."""
 
     instance: Path | None
     router: str
@@ -372,7 +372,7 @@ class Context:
 
 
 class Tail:
-    """Renderable that shows the newest cells that fit the width, padded on the left."""
+    """Rich renderable that right-aligns the newest cells within the available width."""
 
     def __init__(self, cells: list[tuple[str, str]], empty: tuple[str, str]) -> None:
         self.cells = cells
@@ -389,7 +389,7 @@ class Tail:
 
 
 class HistoryHeading:
-    """Heading of the role history column, with the seconds that the column covers."""
+    """Column heading for role history showing the covered time span in seconds."""
 
     def __init__(self, interval: float) -> None:
         self.interval = interval
@@ -408,7 +408,7 @@ def logo() -> Text:
 
 
 def history_cells(roles: list[str | None]) -> list[tuple[str, str]]:
-    """Styled cells of the role history of one engine, with a marker at each role change."""
+    """Styled character cells for one engine's role history, marking each role switch."""
     cells = []
     for at, role in enumerate(roles):
         before = roles[at - 1] if at else None
@@ -450,7 +450,7 @@ def _guard(value: Any) -> str:
 
 
 def _controller_drawer(detail: dict[str, Any] | None) -> Table:
-    """Compact Rich table summarizing controller split scoring, evidence, and guards."""
+    """Rich table of controller split scoring, demand evidence, and safety guards."""
     table = Table(
         title="Controller & Split Scoring",
         title_justify="left",
@@ -525,7 +525,7 @@ def panel(
     interactive: bool = False,
     once: bool = False,
 ) -> Panel:
-    """Rich panel of one frame of the live view."""
+    """Rich panel for one frame of the live watch view."""
     switched = switched or set()
     counts = {role: sum(e["role"] == role for e in shown["engines"]) for role in ROLE_STYLES}
     window = shown.get("window_s")
@@ -671,7 +671,7 @@ def panel(
 
 
 def local_context(root: Path, config: dict[str, Any], interval: float = 1.0) -> Context:
-    """Heading details of the fleet in a run directory."""
+    """Watch heading `Context` built from a local run directory."""
     try:
         spec = lifecycle.read(root / "template.json")
     except (OSError, ValueError):
@@ -707,7 +707,7 @@ def print_once(
 
 
 def http_fetch(url: str, token: str) -> tuple[dict[str, Any], str]:
-    """State and metrics text fetched from the router with its control token."""
+    """Router state dictionary and Prometheus metrics text read over HTTP."""
     with httpx.Client(
         timeout=FETCH_TIMEOUT_S, trust_env=False, headers=control_token.headers(token)
     ) as client:
@@ -755,7 +755,7 @@ def run(
 
 
 def local_fetch(root: Path) -> Fetch:
-    """Fetch of the local fleet in a run directory, with the control token of its router."""
+    """Router `Fetch` callable authenticated with the control token in `root`."""
     from .launch import router_token
 
     token = router_token(root)
@@ -777,7 +777,7 @@ def follow(
     keys: KeyReader | None = None,
     interactive: bool | None = None,
 ) -> dict:
-    """Redraw the view of a router until interrupted and return the last frame."""
+    """Poll a router and redraw the watch view until stopped, returning the last frame."""
     interval = context.interval
 
     def read() -> Sample:
@@ -836,7 +836,7 @@ def _apply_key(
     key: str,
     state: dict[str, Any],
 ) -> bool:
-    """Apply one interactive watch keybinding; return True when the caller should exit."""
+    """Update UI toggles for one key press, and return True when the user quits."""
     if key in ("q", "\x03"):
         return True
     if key == "w":
@@ -867,7 +867,7 @@ def _live(
     keys: KeyReader | None = None,
     interactive: bool | None = None,
 ) -> dict:
-    """Redraw the view as a full-screen panel and return the last frame."""
+    """Run the full-screen Rich watch loop and return the last observed frame."""
     name = title or "narwhal dev watch"
     title = title or ("narwhal dev demo" if note else "narwhal dev watch")
     use_keys = keys is not None or (

@@ -1,4 +1,4 @@
-"""Reconcile pass of a fleet: admission checks, generated Secrets and the stage run."""
+"""Fleet reconciliation pass covering admission checks, generated Secrets, and stage execution."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ NAME_REFUSED = "NameRefused"
 
 
 def _stage_failed(message: str) -> passes.Outcome:
-    """Stalled outcome for a failed stage, marked when the failure left the engines stopped."""
+    """Stalled pass outcome for a failed stage, flagging whether engines stopped."""
     down = kubernetes_placement.ENGINES_STOPPED in message
     return passes.Outcome(
         stalled=(STAGE_FAILED, message),
@@ -107,7 +107,7 @@ def _stage_failed(message: str) -> passes.Outcome:
 
 
 class Reconciler:
-    """Reconciler that runs one pass of a fleet and publishes its outcome."""
+    """Fleet reconciler that executes stage passes and publishes status updates."""
 
     def __init__(
         self, controller: Controller, cluster: Callable[[Mapping[str, str], Path], Cluster]
@@ -117,11 +117,11 @@ class Reconciler:
         self._key_refused: dict[str, tuple[int, str, str]] = {}
 
     def forget(self, uid: str) -> None:
-        """Drop the refused key recorded for a fleet."""
+        """Clear any cached credential refusal recorded for a fleet UID."""
         self._key_refused.pop(uid, None)
 
     def reconcile(self, object_key: str) -> None:
-        """Run one pass of a fleet, publish its outcome and queue a retry when needed."""
+        """Execute one reconciliation pass, publish fleet status, and schedule needed retries."""
         with self.controller.lock:
             self.controller._pass_seq += 1
             seq = self.controller._pass_seq
@@ -174,7 +174,7 @@ class Reconciler:
                 self.controller._pass_finished[object_key] = (seq, outcome)
 
     def _read_nodes(self, fleet: Mapping[str, Any]) -> None:
-        """Read the engine nodes and the engines held by the routers, and log what changed."""
+        """Inspect engine nodes and router-held engines, and log any availability changes."""
         uid = fleets.uid(fleet)
         try:
             env = self.controller.env(fleet)
@@ -224,7 +224,7 @@ class Reconciler:
             self.controller.held[uid] = held
 
     def _blocked(self, fleet: Mapping[str, Any]) -> tuple[str, str] | None:
-        """Stall reason and message when the fleet may not be deployed, or None."""
+        """Stall reason and message when admission or input checks block deployment, or `None`."""
         if (fleet.get("metadata") or {}).get("name") != NAME:
             return NAME_REFUSED, f"a namespace holds one {KIND}, and it is named {NAME}"
         crd = self.controller.client.get(CUSTOM_RESOURCE_DEFINITION, fleet_resource.CRD_NAME)
@@ -264,7 +264,7 @@ class Reconciler:
         return None
 
     def _policy_missing(self, name: str) -> str | None:
-        """Message when an admission policy or its denying binding is missing, or None."""
+        """Error message when a required admission policy or deny binding is missing, or `None`."""
         policy = self.controller.client.get(VALIDATING_ADMISSION_POLICY, name)
         binding = self.controller.client.get(VALIDATING_ADMISSION_POLICY_BINDING, name)
         bound = (binding or {}).get("spec") or {}
@@ -282,7 +282,7 @@ class Reconciler:
     def _generate_secrets(
         self, fleet: Mapping[str, Any], env: Mapping[str, str]
     ) -> passes.Outcome | None:
-        """Create the generated Secrets, and return an outcome when the pass must wait."""
+        """Create fleet-owned Secrets when absent and return a wait or stall outcome on conflict."""
         wanted = kubernetes_rollout.generated_secrets(env)
         if not wanted:
             return None
@@ -341,7 +341,7 @@ class Reconciler:
         return None
 
     def _reconcile(self, fleet: dict[str, Any]) -> passes.Outcome:
-        """Outcome of one pass: a stop, a stall or a stage run."""
+        """Stop workloads, report a stall, or execute deployment stages for one pass."""
         uid, generation = fleets.uid(fleet), fleets.generation(fleet)
         spec = fleets.spec(fleet)
         directory = runs.run_directory(self.controller.state, self.controller.namespace, uid)
@@ -386,7 +386,7 @@ class Reconciler:
         return self._run(fleet, directory, env)
 
     def _prune_tree(self, directory: Path, fleet: Mapping[str, Any]) -> Callable[[str], bool]:
-        """Function that starts the removal of a run's work tree from the fleet's volume."""
+        """Callback that prunes an expired run work tree from the state volume."""
 
         def prune(run_id: str) -> bool:
             try:
@@ -399,7 +399,7 @@ class Reconciler:
         return prune
 
     def _reuse_source(self, spec: Mapping[str, Any], uid: str) -> Path | None:
-        """Run directory of the fleet named by spec.reuseFrom, or None."""
+        """Existing run directory for the fleet UID in `spec.reuseFrom`, or `None`."""
         source = spec.get("reuseFrom")
         if not source or source == uid:
             return None
@@ -412,13 +412,13 @@ class Reconciler:
         return directory
 
     def deployment(self, directory: Path, env: Mapping[str, str]) -> KubernetesDeployment:
-        """Deployment of a fleet on the state volume, with the cluster access of the controller."""
+        """`KubernetesDeployment` bound to the state volume and controller cluster client."""
         deployment = KubernetesDeployment(directory, env, cluster=self._cluster, max_age=MAX_AGE)
         deployment.announce = log.log.info
         return deployment
 
     def _key_check_due(self, directory: Path, fleet: Mapping[str, Any]) -> bool:
-        """Whether a key check is due for this generation and request of the fleet."""
+        """Whether the fleet needs a credential key check for this generation."""
         if not directory.exists():
             return True
         check_directory(directory)
@@ -434,7 +434,7 @@ class Reconciler:
         return self.controller.clock() - at >= self.controller.settings.key_check_period
 
     def _stop(self, directory: Path, uid: str) -> None:
-        """Delete the workloads of a stopped fleet."""
+        """Delete all cluster workloads that belong to a stopped fleet."""
         runs.private_dirs(directory)
         env = {
             cluster_client.NAMESPACE: self.controller.namespace,
@@ -449,7 +449,7 @@ class Reconciler:
             log.log.info("stopped the fleet: deleted %d objects", len(deleted))
 
     def _run(self, fleet: dict[str, Any], directory: Path, env: dict[str, str]) -> passes.Outcome:
-        """Run the stages of the fleet and return the outcome of the pass."""
+        """Execute the deployment stage graph for the fleet and return the pass outcome."""
         uid, generation = fleets.uid(fleet), fleets.generation(fleet)
         spec = fleets.spec(fleet)
         inputs = k8s_inputs.inputs(env, policy=self.controller.settings.policy)

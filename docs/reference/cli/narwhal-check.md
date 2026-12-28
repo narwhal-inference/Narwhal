@@ -33,27 +33,27 @@ narwhal-check [-h] [--version] [--format {text,json}] [--fleet FLEET] [--ring]
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Fleet config JSON file. Required unless `--print-example-config` or `--print-contract-versions` is given. |
-| `--ring` | flag | | Probe a ring of directed pairs that covers every engine as producer and as consumer. Without it, the check probes every directed pair. |
-| `--calibrate-first-token` | flag | | Measure the first-token time of every directed engine pair and write it to `--calibration-out`. |
-| `--input-tokens` | string | | Comma-separated input token counts of the calibration probes. Each count plus two output tokens must fit within the live context limit of every measured engine. |
-| `--samples` | integer | `10` | KV handoffs measured per pair and input token count. A complete calibration requires at least 10. |
-| `--observation-timeout-s` | float | | First-token time limit of a calibration probe in seconds, above engine.first_token_timeout_s and at most serving.request_timeout_s. |
-| `--calibration-out` | path | | JSON path of the first-token calibration file to write. The path must not exist. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
+| `--fleet` | string | | JSON file for the fleet config, required unless you pass `--print-example-config` or `--print-contract-versions`. |
+| `--ring` | flag | | Probe a ring of directed pairs covering each engine as producer and consumer instead of the full mesh. |
+| `--calibrate-first-token` | flag | | Measure first-token latency across every directed engine pair and write results to `--calibration-out`. |
+| `--input-tokens` | string | | Comma-separated counts of input tokens for calibration probes. Each count plus 2 output tokens must fit every engine's context limit. |
+| `--samples` | integer | `10` | Number of KV handoffs per pair and input length. A complete calibration requires at least 10. |
+| `--observation-timeout-s` | float | | First-token timeout in seconds for each calibration probe, above engine.first_token_timeout_s and at most serving.request_timeout_s. |
+| `--calibration-out` | path | | Output JSON path for the first-token calibration file. The target path must not exist. |
 | `--calibration-base` | path | | Calibration file from an earlier run. narwhal-check reuses complete groups for unchanged engines and measures the rest. |
-| `--calibration-builds-into` | path | | Existing calibration file to update under builds, keyed by contract fingerprint. |
-| `--pairs-with` | string | | Engine ID. The calibration measures only the groups that include this engine and lists the other groups as unmeasured. Pass the file to a later run as `--calibration-base`. |
-| `--router-url` | string | | Router URL, authenticated with `NARWHAL_ROUTER_TOKEN`. Calibration checks that measured engines are drained or outside the fleet, and `--check-output` sends test prompts to this router. |
-| `--check-output` | flag | | Send 300 prompts with random codes to one engine, then send 300 prompts through the router to pairs of engines. The check fails if a response does not contain its code. Requires `--router-url`, `--journal` and a first-token calibration. |
-| `--journal` | path | | Request journal of the router at `--router-url`. `--check-output` uses it to find the engines that served each request. |
-| `--repeats` | integer | `1` | KV transfer probes per pair. A value below 1 counts as 1. With `--calibrate-first-token`, any value other than 1 is an error. |
-| `--no-kv` | flag | | Skip the hca, produce and consume gates. |
-| `--evidence-out` | path | no evidence file | JSON path of the directed KV evidence file to write from a full-mesh preflight. The path must not exist. Requires engine_contract in the fleet config. |
-| `--verify-evidence` | path | | Directed KV evidence file to check against the current fleet, profiles and engine processes. Requires engine_contract in the fleet config. `--ring`, `--no-kv` and `--repeats` have no effect with it. |
+| `--calibration-builds-into` | path | | Existing calibration file to update under the builds key, indexed by contract fingerprint. |
+| `--pairs-with` | string | | Engine ID for partial calibration. Calibration measures only pairs with this engine and marks other pairs unmeasured for a later `--calibration-base` run. |
+| `--router-url` | string | | Router URL using `NARWHAL_ROUTER_TOKEN`. Calibration checks that target engines remain drained or outside the fleet. `--check-output` sends prompts here. |
+| `--check-output` | flag | | Send 300 coded prompts to one engine and 300 through the router across engine pairs, checking every reply for its code. This mode requires `--router-url`, `--journal`, and first-token calibration. |
+| `--journal` | path | | JSONL request journal for the router at `--router-url`. `--check-output` reads it to check which engines served each request. |
+| `--repeats` | integer | `1` | Number of KV transfer probes per pair. Values below 1 count as 1. `--calibrate-first-token` requires 1. |
+| `--no-kv` | flag | | Skip the hca, produce, and consume gates. |
+| `--evidence-out` | path | none | Output JSON path for directed KV evidence from a full-mesh preflight. The path must not exist, and the fleet config must define engine_contract. |
+| `--verify-evidence` | path | | JSON file of directed KV evidence to check against the fleet, profiles, and engine processes. The fleet config must define engine_contract. This mode ignores `--ring`, `--no-kv`, and `--repeats`. |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
-| `--print-example-config` | flag | | Print the annotated example fleet config and exit. Takes precedence over `--print-contract-versions`. |
-| `--print-contract-versions` | flag | | Print the versions of every contract that this build writes and reads, as JSON, and exit. |
+| `--print-example-config` | flag | | Print the example fleet config with comments and exit. This flag overrides `--print-contract-versions`. |
+| `--print-contract-versions` | flag | | Print JSON versions for every contract that this build reads and writes, and exit. |
 
 - `--fleet` is required unless `--print-example-config` or `--print-contract-versions` is given.
 - `--calibrate-first-token` requires `--input-tokens`, `--observation-timeout-s` and `--calibration-out`.

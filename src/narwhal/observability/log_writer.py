@@ -12,7 +12,7 @@ STOP_TIMEOUT_S = 5.0
 
 
 class DeferredHandler(logging.Handler):
-    """Handler that passes each record to another handler on the writer thread."""
+    """Log handler that queues each record for a target handler on the writer thread."""
 
     def __init__(self, target: logging.Handler, writer: LogWriter) -> None:
         super().__init__(target.level)
@@ -42,7 +42,7 @@ class LogWriter:
         self._records.put((handler, record))
 
     def stop(self) -> None:
-        """Restore the original handlers and ask the writer to drain queued records."""
+        """Restore the original handlers and wait for the writer thread to drain queued records."""
         for logger in self._loggers:
             logger.handlers = [
                 handler.target if isinstance(handler, DeferredHandler) else handler
@@ -63,5 +63,5 @@ class LogWriter:
 
 
 def defer_handlers(loggers: Iterable[logging.Logger]) -> LogWriter:
-    """Write the records of every handler of the loggers from one thread, until `stop`."""
+    """Wrap each logger's handlers so one background thread writes their records until `stop`."""
     return LogWriter(loggers)

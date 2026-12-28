@@ -1,4 +1,4 @@
-"""Send prompts through a local fleet's router (`narwhal dev ask`)."""
+"""Prompt client for the router of a local fleet (`narwhal dev ask`)."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ PROMPTS = (
 
 @dataclass(frozen=True)
 class Answer:
-    """Outcome of one streamed request: the reply, its timings and its token count."""
+    """Reply text, token timings, and token count from one streamed request."""
 
     ok: bool
     text: str = ""
@@ -51,7 +51,7 @@ class Answer:
 
 
 def _body(model: str, prompt: str, max_tokens: int, extra: dict[str, Any]) -> dict[str, Any]:
-    """Streaming chat completion request for one prompt."""
+    """Request payload for one streamed chat completion."""
     return {
         **extra,
         "model": model,
@@ -63,7 +63,7 @@ def _body(model: str, prompt: str, max_tokens: int, extra: dict[str, Any]) -> di
 
 
 def _piece(chunk: dict[str, Any]) -> tuple[str, bool]:
-    """Reply text of a stream chunk, and whether the chunk carries output."""
+    """Reply text from one stream chunk, and whether the chunk carries output."""
     text, output = "", False
     choices = chunk.get("choices")
     for choice in choices if isinstance(choices, list) else []:
@@ -84,7 +84,7 @@ async def ask(
     clock: Any = time.monotonic,
     on_text: Callable[[str], None] | None = None,
 ) -> Answer:
-    """Send one streamed chat completion and time its first token and its token interval."""
+    """Send one streamed chat request and measure first-token and inter-token latency."""
     started = clock()
     first = last = None
     text, tokens, request_id = "", None, None
@@ -131,7 +131,7 @@ async def ask(
 
 
 def percentile(values: list[float], fraction: float) -> float | None:
-    """Nearest-rank percentile of the values, or None without values."""
+    """Nearest-rank percentile of the values, or None when the list is empty."""
     if not values:
         return None
     ordered = sorted(values)
@@ -148,7 +148,7 @@ def _spread(values: list[float]) -> dict[str, float | None]:
 
 
 def _rows(journal: Path) -> list[dict]:
-    """Rows at the tail of the journal, newest first."""
+    """Parsed JSON objects from the tail of the journal, newest first."""
     try:
         with journal.open("rb") as stream:
             stream.seek(0, 2)
@@ -168,7 +168,7 @@ def _rows(journal: Path) -> list[dict]:
 
 
 def _legs(journal: Path, request_id: str | None) -> dict[str, Any]:
-    """Engines that served the prefill and the decode of a request, read from the journal."""
+    """Prefill and decode engine IDs for one request from the journal."""
     deadline = time.monotonic() + JOURNAL_WAIT_S
     while request_id is not None:
         for file in reversed(journal_files(journal)):
@@ -191,7 +191,7 @@ async def _many(
     headers: Mapping[str, str] | None = None,
     timeout_s: float = REQUEST_TIMEOUT_S,
 ) -> tuple[list[Answer], float]:
-    """Send requests at the given concurrency; return answers and elapsed seconds."""
+    """Send requests up to the concurrency limit and return answers with elapsed time."""
     gate = asyncio.Semaphore(concurrency)
     async with httpx.AsyncClient(
         timeout=timeout_s,
@@ -220,7 +220,7 @@ def run(
     transport: Any = None,
     on_text: Callable[[str], None] | None = None,
 ) -> dict:
-    """Send one prompt and report its reply, or send repeated requests and report their spread."""
+    """Send one prompt or a repeated batch to the router and return the summary."""
     if prompt is None and repeat is None:
         raise ValueError("give a prompt, --repeat for the built-in prompts, or both")
     if (repeat is not None and repeat < 1) or concurrency < 1 or max_tokens < 1:

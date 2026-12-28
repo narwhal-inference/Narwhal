@@ -1,4 +1,4 @@
-"""The `narwhal doctor` preflight diagnostics command."""
+"""Preflight environment and manifest checks for `narwhal doctor`."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ Status = Literal["pass", "warn", "fail"]
 
 @dataclass(frozen=True)
 class CheckResult:
-    """One preflight diagnostic check outcome."""
+    """Outcome of one diagnostic check in `narwhal doctor`."""
 
     name: str
     status: Status
@@ -50,7 +50,7 @@ class CheckResult:
     fix: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        """Serializable JSON dict for one check result."""
+        """JSON-serializable dictionary for this check result."""
         return {
             "name": self.name,
             "status": self.status,
@@ -60,7 +60,7 @@ class CheckResult:
 
 
 def add_commands(commands: Any) -> None:
-    """Add `narwhal doctor` to the root parser."""
+    """Register `narwhal doctor` on the root parser."""
     doctor = commands.add_parser(
         "doctor",
         help="Check workstation prerequisites, manifests, permissions, and cluster readiness",
@@ -72,13 +72,13 @@ def add_commands(commands: Any) -> None:
         "--target",
         choices=("ssh", "kubernetes", "local"),
         default=None,
-        help="target to diagnose: ssh, kubernetes, or local (default: inferred)",
+        help="deployment target to check: ssh, kubernetes, or local (default: inferred)",
     )
     doctor.add_argument(
         "--fleet",
         type=Path,
         metavar="FILE",
-        help="NarwhalFleet YAML manifest to validate offline",
+        help="NarwhalFleet YAML manifest to check offline",
     )
     doctor.add_argument(
         "--run",
@@ -89,7 +89,7 @@ def add_commands(commands: Any) -> None:
     doctor.add_argument(
         "--namespace",
         metavar="NAME",
-        help="Kubernetes namespace to inspect with --target kubernetes",
+        help="Kubernetes namespace to check with --target kubernetes",
     )
 
 
@@ -164,7 +164,7 @@ def _check_disk(path: Path, disk_usage: Callable[[Path], tuple[int, int, int]]) 
 
 
 def _check_credentials(environ: Mapping[str, str]) -> CheckResult:
-    # Record presence only. Never inspect, format, or measure credential values.
+    # Report variable presence only, and never inspect or log credential values.
     hf_state = "set" if bool(environ.get(HF_TOKEN_ENV)) else "unset"
     rt_state = "set" if bool(environ.get(ROUTER_TOKEN_ENV)) else "unset"
     return CheckResult(
@@ -480,7 +480,7 @@ def run_checks(
     disk_usage: Callable[[Path], tuple[int, int, int]] = shutil.disk_usage,
     port_free: Callable[[int], bool] = _default_port_free,
 ) -> list[CheckResult]:
-    """Execute preflight checks for one target and return ordered CheckResult items."""
+    """Run diagnostic checks for `target` and return ordered `CheckResult` items."""
     base = Path.cwd() if cwd is None else cwd
     manifest_path = _find_manifest(target, fleet, run_dir, base)
     manifest_check, report = _check_manifest(manifest_path, target)
@@ -505,7 +505,7 @@ def run_checks(
 def render_report(
     target: str, checks: Sequence[CheckResult], *, file: TextIO | None = None
 ) -> None:
-    """Render doctor checks as a Rich table with Fix commands."""
+    """Print diagnostic check results and fix commands as a Rich table."""
     console = render_console(file=file)
     muted = bool(console.no_color)
     table = Table(

@@ -1,4 +1,4 @@
-"""Terminal progress views and printed summaries of the deploy commands."""
+"""Terminal progress views and summary panels for `narwhal deploy`."""
 
 from __future__ import annotations
 
@@ -85,15 +85,15 @@ class Reporter(Observer):
         self.emit = emit
 
     def started(self, stage: str, instance: str, attempt: int) -> None:
-        """Emit the attempt number of a stage instance."""
+        """Emit the attempt number for a stage instance."""
         self.emit(f"{key(stage, instance)}: attempt {attempt}")
 
     def passed(self, stage: str, instance: str) -> None:
-        """Emit that a stage instance passed."""
+        """Emit a pass line for a stage instance."""
         self.emit(f"{key(stage, instance)}: passed")
 
     def stopped(self, name: str, host: str) -> None:
-        """Note that a process was stopped on a host."""
+        """Record a stopped process on a host."""
         pass
 
 
@@ -103,35 +103,35 @@ def terminal(json: bool) -> Console | None:
 
 
 def gate(stage: Stage) -> tuple[int, str]:
-    """Gate number and title of a stage, or 0 and no title for a stage outside every gate."""
+    """Gate `(number, title)` for `stage`, or `(0, '')` for an ungated stage."""
     return (stage.gate.number, stage.gate.title) if stage.gate else (0, "")
 
 
 def split(name: str) -> tuple[str, str]:
-    """Stage or fact name and instance of a record key."""
+    """Pair of `(name, instance)` parsed from a `stage[instance]` record key."""
     found = _KEY.fullmatch(name)
     return (found[1], found[2] or "") if found else (name, "")
 
 
 def clock(seconds: float) -> str:
-    """Duration as minutes and seconds, with hours when needed."""
+    """Elapsed duration formatted as `M:SS` or `H:MM:SS`."""
     minutes, rest = divmod(max(int(seconds), 0), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
 def counted(count: int, noun: str) -> str:
-    """Count with its noun in the singular or plural."""
+    """Count and `noun` inflected for singular or plural."""
     return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
 def generic(text: str, instance: str) -> str:
-    """Text with the instance replaced by `*`."""
+    """Copy of `text` with `[instance]` replaced by `[*]`."""
     return text.replace(f"[{instance}]", "[*]") if instance else text
 
 
 def brief(reasons: Sequence[str]) -> list[str]:
-    """Reasons shortened for display, without repeats."""
+    """Deduplicated stage-run reasons shortened for terminal rows."""
     gone = {reason.removesuffix(" is gone") for reason in reasons if reason.endswith(" is gone")}
     found: list[str] = []
     for reason in reasons:
@@ -252,7 +252,7 @@ class Heading:
 
 @dataclass(frozen=True)
 class Failure:
-    """Details of a stopped stage for the failure summary."""
+    """Stopped-stage details rendered in the failure summary."""
 
     key: str
     status: str
@@ -265,7 +265,7 @@ class Failure:
 
 
 class View(Reporter):
-    """Live view of a run, with a row for each gate and stage."""
+    """Live terminal view for a deployment run, grouped by gate and stage."""
 
     def __init__(
         self,
@@ -316,7 +316,7 @@ class View(Reporter):
         record: Mapping[str, Any],
         instances: Mapping[str, Sequence[str]],
     ) -> None:
-        """Add a row for each stage and take the durations of earlier attempts."""
+        """Initialize stage rows and load prior pass durations from `record`."""
         with self._lock:
             self.run_id = str(record.get("run_id", ""))
             for stage in stages:
@@ -343,7 +343,7 @@ class View(Reporter):
         self.refresh()
 
     def decided(self, decision: Decision) -> None:
-        """Show whether a stage instance runs, holds or reuses evidence."""
+        """Record whether a stage instance runs, holds, or reuses prior evidence."""
         name, instance = split(decision.key)
         with self._lock:
             row = self.rows[name]
@@ -382,7 +382,7 @@ class View(Reporter):
         self.refresh()
 
     def note(self, line: str) -> None:
-        """Keep a line as a finding, counted once with the lines that differ only in numbers."""
+        """Record a finding line, grouping lines that differ only in digits."""
         line = line.rstrip()
         if not line or line.endswith(self.hidden):
             return
@@ -410,7 +410,7 @@ class View(Reporter):
         self.activity(f"{host}: {operation or stage}" + (f" ({stage})" if operation else ""))
 
     def progress(self) -> tuple[float, int, int]:
-        """Stages done as a fraction, stages settled and stages shown."""
+        """Tuple of `(fractional_done, settled_stages, shown_stages)` across visible rows."""
         rows = [row for row in self.rows.values() if row.shown]
         done = 0.0
         settled = 0
@@ -430,7 +430,7 @@ class View(Reporter):
         return [match for _, match in found if match is not None]
 
     def mark(self, state: str, *, live: bool = False) -> RenderableType:
-        """Mark of a state, or the spinner for a running row of the live view."""
+        """Status glyph for `state`, or an animated spinner for an active live row."""
         if live and self.animated and state == ACTIVE:
             return self._spinner
         return _mark(self.console, state)
@@ -563,7 +563,7 @@ class View(Reporter):
         )
 
     def table(self, *, final: bool = False) -> Table:
-        """Table of the gates and stages, for the live view or the final summary."""
+        """Rich grid of gates and stages for the live frame or final summary."""
         now = self.now()
         grid = _grid(ellipsis=True)
         gates: dict[tuple[int, str], list[_Row]] = {}
@@ -591,7 +591,7 @@ class View(Reporter):
         return lines
 
     def frame(self) -> RenderableType:
-        """Current frame of the live view."""
+        """Current renderable frame for the live terminal view."""
         with self._lock:
             latest = (
                 [
@@ -703,7 +703,7 @@ class View(Reporter):
         return head
 
     def refresh(self) -> None:
-        """Redraw the view when it does not refresh on a timer."""
+        """Redraw the live view immediately when timer refresh is off."""
         if self._shown and not self._timed:
             self._live.refresh()
 
@@ -765,7 +765,7 @@ class View(Reporter):
         self._noted()
 
     def failed(self, failure: Failure) -> None:
-        """Print the final summary and the details of the failure."""
+        """Print the final stage summary and the failure details panel."""
         self._summary()
         cause = Text(failure.cause)
         if failure.others:
@@ -829,7 +829,7 @@ def print_written(
     notes: Sequence[str],
     warnings: Sequence[str],
 ) -> None:
-    """Print the path, values, notes and warnings of a written file."""
+    """Print the output path, recorded facts, notes, and warnings for a written file."""
     console.print(Text.assemble(_mark(console, DONE), " ", (f"Wrote {out}", "bold")))
     console.print(Padding(_pairs(facts), (0, 0, 0, 2)))
     console.print(Text(f"  Each value's source is a comment in {out}.", style="dim"))
@@ -840,7 +840,7 @@ def print_written(
 
 
 def checked(hosts: Sequence[str]) -> str:
-    """Line that names the hosts with a reachable Docker and free fleet ports."""
+    """Summary line naming hosts with a reachable Docker daemon and free fleet ports."""
     return f"checked {', '.join(hosts)}: Docker answers, and the fleet's ports are free"
 
 
@@ -869,7 +869,7 @@ def _count(found: Sequence[Mapping[str, Any]], counted: Sequence[Any]) -> str:
 def print_plan(
     console: Console, stages: Sequence[Stage], rows: Sequence[Mapping[str, Any]]
 ) -> None:
-    """Print the plan by gate, with why each stage runs, reuses or holds."""
+    """Print the stage plan by gate with the reason each stage runs, reuses, or holds."""
     grid = _grid()
     for heading, found in _by_gate(stages, rows):
         runs = any(row["runs"] for _, group in found for row in group)
@@ -901,7 +901,7 @@ def print_plan(
 def print_status(
     console: Console, stages: Sequence[Stage], rows: Sequence[Mapping[str, Any]]
 ) -> None:
-    """Print the recorded state of each stage by gate, with the details of each stopped stage."""
+    """Print recorded stage states by gate, followed by details for any stopped stage."""
     grid = _grid()
     trouble: list[Mapping[str, Any]] = []
     for heading, found in _by_gate(stages, rows):
@@ -966,7 +966,7 @@ def print_live(console: Console, live: Sequence[Mapping[str, Any]], fine: Sequen
 
 
 class Checking:
-    """Live view of the checks on what a run started."""
+    """Live terminal view for liveness checks on processes from a run."""
 
     def __init__(self, console: Console) -> None:
         self.console = console
@@ -984,14 +984,14 @@ class Checking:
         )
 
     def planned(self, keys: Sequence[str]) -> None:
-        """Show the planned checks as running."""
+        """Mark all planned liveness checks as running."""
         with self._lock:
             for name in keys:
                 fact, instance = split(name)
                 self.kinds.setdefault(fact, {})[instance] = ACTIVE
 
     def checked(self, name: str) -> None:
-        """Show one check as done."""
+        """Mark one liveness check as completed."""
         fact, instance = split(name)
         with self._lock:
             self.kinds.setdefault(fact, {})[instance] = DONE
@@ -1033,7 +1033,7 @@ class Checking:
         return grid
 
     def frame(self) -> RenderableType:
-        """Current frame of the live view."""
+        """Current renderable frame for the liveness-check view."""
         with self._lock:
             title = Text("Checking what the run started", style="bold")
             latest = (
@@ -1062,7 +1062,7 @@ class Checking:
             hosts.watch(None)
 
     def finish(self, live: Sequence[Mapping[str, Any]], fine: Sequence[str]) -> None:
-        """Print the final state of each kind of check and the checks that do not hold."""
+        """Print final liveness counts by check kind and list any failing checks."""
         with self._lock:
             for check in live:
                 fact, instance = split(check["key"])
@@ -1076,7 +1076,7 @@ class Checking:
 
 
 def stopped_lines(processes: Sequence[Mapping[str, Any]]) -> list[str]:
-    """One line for each host, with the processes and containers stopped or removed there."""
+    """Per-host summary lines listing processes stopped and containers removed during teardown."""
     hosts: dict[str, list[Mapping[str, Any]]] = {}
     for process in processes:
         hosts.setdefault(str(process["host"]), []).append(process)

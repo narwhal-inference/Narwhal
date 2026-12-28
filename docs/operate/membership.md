@@ -5,120 +5,205 @@ type: guide
 
 # Adding and removing engines
 
-Adding or removing an engine modifies the running fleet without changing its configuration file. The router keeps serving during the change. Until the fleet file and membership agree, `narwhal fleet status` reports `not in fleet file` or `not a member`.
+Use `narwhal fleet join`, `remove`, and `reset` to change engine membership on the primary router (the lease holder). The primary router continues to serve requests while membership changes.
 
-`narwhal fleet reset` adds missing configured engines and readmits engines in the `drained` or `blocked` state. It does not remove engines absent from the fleet file. Update the fleet file and rerun the deployment to persist membership changes.
+| Task | Command | Effect on live membership |
+| --- | --- | --- |
+| Add a configured engine | `narwhal fleet join <engine>` | Admits an engine from the router fleet file. |
+| Add an unconfigured engine | `narwhal fleet join --entry <file>` | Admits an engine from a standalone YAML or JSON entry. |
+| Drain and remove an engine | `narwhal fleet remove <engine>` | Drains in-flight work, then removes the engine from membership. |
+| Reconcile to the fleet file | `narwhal fleet reset` | Joins missing configured engines and readmits `drained` or `blocked` members. |
 
-For command options, see [`narwhal fleet`](../reference/cli/fleet.md). For route fields and membership checks, see [Control routes](../reference/http-api/control.md) and [Engine lifecycle and membership](../concepts/engine-lifecycle.md).
+Membership commands do not edit `narwhal-fleet.yaml`. When live membership differs from the fleet file, `narwhal fleet status` prints `not in fleet file` or `not a member`.
+
+For all CLI flags, see [`narwhal fleet`](../reference/cli/fleet.md). For HTTP route schemas and lifecycle states, see [Control routes](../reference/http-api/control.md) and [Engine lifecycle and membership](../concepts/engine-lifecycle.md).
 
 ## Prerequisites
 
-- The fleet runs with `recovery.engine_restart_policy` set to `individual` and has a complete engine contract. A router with the `whole_wave` policy refuses every join and leave.
-- No engine is draining, drained, past its drain deadline, validating, or blocked. The router refuses a join while any engine is out of service, and a leave while another engine is out of service.
-- Run `narwhal fleet` commands from the fleet file's directory, or pass `--fleet FILE`. On Kubernetes, add `--target kubernetes`.
+- Set `recovery.engine_restart_policy` to `individual`, and deploy with a complete engine contract. Under `whole_wave`, the primary router refuses every join and leave request.
+- Before a join, check that every current member engine is `active`. The primary router refuses a join when any engine is out of service.
+- Before a removal, check that no *other* member engine is out of service (`draining`, `drained`, `deadline_exceeded`, `validating`, or `blocked`). You can remove an engine that is `drained`, `deadline_exceeded`, or `blocked` when all remaining members are `active`.
+- Run commands from the directory containing `narwhal-fleet.yaml`, or pass `--fleet FILE`.
+- On Kubernetes, add `--target kubernetes` to every `narwhal fleet` command.
 
 ## Add an engine
 
 ### Prepare the engine
 
-Before the request, the new engine must meet these conditions:
+Check all four conditions for the candidate engine before you send a join request:
 
-- The engine and its attestation sidecar must be running, and the attestation must match the fleet's engine contract. The entry sets the sidecar in `attestation_url`.
-- The router's profiles file has a profile for the engine. See [Profiling engines](../measure/profiling.md).
-- The engine has its own `iid`, URL, and `attestation_url`. The `iid` can contain only letters, digits, `.`, `_`, and `-`.
-- The engine isn't part of a shared-device group.
+- The engine process and its attestation sidecar must be running. The sidecar attestation must match the fleet's engine contract.
+- The router's profiles file must contain a profile for the candidate engine. See [Profiling engines](../measure/profiling.md).
+- The candidate must have a unique `iid`, `url`, and `attestation_url`. Use only letters, digits, `.`, `_`, and `-` in `iid`.
+- The candidate must not belong to a shared-device group.
 
 <a id="send-the-join-request"></a>
+<a id="join-the-engine"></a>
 
-### Join the engine
+### Join a configured engine
 
-To re-add an engine already listed in the router fleet file that current membership lacks, pass its engine ID:
+Use this procedure when the router fleet file already lists the engine, and current membership omits it.
 
-```bash
-narwhal fleet join n3
-```
+1. Send the join request with the engine ID (replace `n3` with your engine ID):
 
-On SSH hosts, `join ENGINE` reads the router fleet file from the deployment run directory and resolves `${VARIABLE}` URLs. Pass `--run RUN` to select another run directory. On Kubernetes, add `--target kubernetes`.
+    ```bash
+    narwhal fleet join n3
+    ```
 
-To add an unconfigured engine, write one JSON or YAML entry matching `engines` in the [Router fleet file](../reference/configuration/router-fleet-file.md):
+    On SSH hosts, `join` reads the router fleet file from the default deployment run directory and expands `${VARIABLE}` URLs. Pass `--run RUN` to read a different run directory. On Kubernetes, add `--target kubernetes`.
 
-```yaml
-iid: n5
-url: http://192.0.2.15:8000
-attestation_url: http://192.0.2.15:8010/v1/attestation
-role: decode
-```
+2. Check the command output and exit status.
 
-Pass the entry file with `--entry`:
+    On success, `join` prints `join n3 at <router>: ok` and exits with status `0`.
 
-```bash
-narwhal fleet join --entry n5.yaml
-```
+### Join an unconfigured engine
 
-`--entry` resolves `${VARIABLE}` URLs from the environment and rejects any variable that does not resolve.
+Use this procedure when the router fleet file does not list the engine.
 
-`narwhal fleet join` sends `POST /narwhal/engines` to the lease-holding router and prints `join <engine> at <router>: <outcome>`. The router reloads the profiles file and checks attestation, profiles, and first-token calibration for the expanded engine set. It then runs readmission checks and KV handoffs between the candidate and a member engine. When every check passes, the router adds the engine at the next membership generation, and `join` exits with status 0.
+1. Write one YAML or JSON file matching an item in `engines` in the [Router fleet file](../reference/configuration/router-fleet-file.md):
 
-If the router refuses the join, existing membership stays unchanged. `join` prints the router's reason and each failed check from `join.failures`, then exits with status 1. With a run directory, `join` appends the action to `fleet/actions.jsonl`.
+    ```yaml
+    iid: n5
+    url: http://192.0.2.15:8000
+    attestation_url: http://192.0.2.15:8010/v1/attestation
+    role: decode
+    ```
 
-When you join an engine that the fleet file omits, `narwhal fleet status` marks it `not in fleet file`. `narwhal fleet reset` keeps it in membership. The standby restores membership during takeover, and a restart with `recovery.resume` preserves it. A router starting fresh from the fleet file loads only configured engines. To persist the change, add the engine to the fleet file and [run the deployment again](../deploy/rerun.md).
+    You may use `${VARIABLE}` placeholders in `url` and `attestation_url`. `join --entry` expands them from your shell environment and rejects unset variables.
+
+2. Send the join request with `--entry`:
+
+    ```bash
+    narwhal fleet join --entry n5.yaml
+    ```
+
+    On Kubernetes, add `--target kubernetes`.
+
+3. Check that the command prints `join n5 at <router>: ok` and exits with status `0`.
+
+### How the router processes a join
+
+`narwhal fleet join` sends `POST /narwhal/engines` to the primary router. With a run directory, `join` appends the result to `fleet/actions.jsonl`.
+
+The primary router runs four steps in order:
+
+1. Reloads the profiles file from disk.
+2. Checks attestation, profile coverage, and first-token calibration across the expanded engine set.
+3. Runs readmission probes and bidirectional KV handoffs between the candidate and an active member.
+4. Increments the membership generation and places the new engine into service.
+
+If any step fails, the primary router keeps existing membership unchanged. `join` prints the refusal reason and every failed check from `join.failures`, then exits with status `1`.
+
+### Persistence of unconfigured members
+
+An engine joined with `--entry` remains unconfigured until you add it to `narwhal-fleet.yaml`:
+
+| Event or command | Effect on an unconfigured member |
+| --- | --- |
+| `narwhal fleet status` | Marks the engine as `not in fleet file` and exits with status `3`. |
+| `narwhal fleet reset` | Keeps the engine in live membership. |
+| Standby takeover or `recovery.resume` restart | Preserves the engine in live membership. |
+| Fresh router start from the fleet file | Drops the engine, because the router loads only configured entries. |
+
+To make the addition permanent:
+
+1. Add the engine to `narwhal-fleet.yaml`.
+2. Rerun the deployment. See [Rerunning a deployment](../deploy/rerun.md).
 
 ## Remove an engine
 
-The router drains an engine before removing it from membership. Removal finishes once the engine's in-flight requests complete. An engine that is already drained, past its deadline, or blocked can leave when no other engine is out of service.
+The primary router drains an engine before removing it from membership. Removal finishes after all in-flight requests on that engine complete.
 
-To drain and remove `n5` on SSH hosts and wait until it leaves, run:
+The primary router refuses removal in three cases:
 
-```bash
-narwhal fleet remove n5 --wait
-```
+- The target is the last eligible engine in the fleet.
+- The target belongs to a shared-device group.
+- Removing the target drops membership below `min_prefill + min_decode`.
 
-`--deadline SECONDS` sets the drain timeout in seconds, up to `86400`, with a default of `300`. Without `--wait`, `remove` returns once the router accepts the request and prints `ok (leaving)` while the engine drains.
+### Drain and remove an engine
 
-On Kubernetes, `--wait` is not supported, so start the removal and follow it with `narwhal fleet status`:
+On SSH hosts or local fleets (`--target local`):
 
-```bash
-narwhal fleet remove n5 --target kubernetes
-narwhal fleet status --target kubernetes
-```
+1. Start removal and wait until the engine leaves (replace `n5` with your engine ID):
 
-`narwhal fleet remove` sends `DELETE /narwhal/engines/<engine>` to the lease-holding router and prints `remove <engine> at <router>: <outcome>`:
+    ```bash
+    narwhal fleet remove n5 --wait
+    ```
 
-| Outcome | Exit status | Meaning |
+    To change the 300-second drain limit, pass `--deadline SECONDS` (maximum `86400`). Without `--wait`, `remove` returns as soon as the primary router accepts the request and prints `ok (leaving)`.
+
+2. Check that the command prints `remove n5 at <router>: ok` and exits with status `0`.
+
+On Kubernetes (`narwhal fleet remove` rejects `--wait` with `--target kubernetes`):
+
+1. Start removal on the cluster:
+
+    ```bash
+    narwhal fleet remove n5 --target kubernetes
+    ```
+
+2. Poll `narwhal fleet status` until `n5` disappears from the member list:
+
+    ```bash
+    narwhal fleet status --target kubernetes
+    ```
+
+`narwhal fleet remove` sends `DELETE /narwhal/engines/<engine>` to the primary router and exits with one of four outcomes:
+
+| Outcome | Exit status | Cause |
 | --- | :---: | --- |
-| `ok` | 0 | The router accepted the removal (`200` when already left, or `202` while draining). |
-| `refused` | 1 | The router refused with `404` or `409`, or the engine entered `blocked` during `--wait`. |
-| `degraded` | 3 | With `--wait`, the engine reached `deadline_exceeded` before leaving. |
-| `failed` | 4 | No router controls the fleet, the router returned `503`, or `--timeout` expired during `--wait`. |
-
-The router refuses removal if the target is the last eligible engine, belongs to a shared-device group, or drops membership below `min_prefill + min_decode`.
+| `ok` | 0 | The primary router accepted removal (`200` when the engine left immediately, or `202` while it drains). |
+| `refused` | 1 | The primary router returned `404` or `409`, or the engine entered `blocked` during `--wait`. |
+| `degraded` | 3 | During `--wait`, the engine reached `deadline_exceeded` before leaving. |
+| `failed` | 4 | No router holds the lease, the router returned `503`, or `--timeout` expired during `--wait`. |
 
 <a id="check-the-membership"></a>
 
 ### Stop the engine process
 
-Once the engine leaves membership, `narwhal fleet remove` prints the step that stops its process and sidecar. On SSH hosts, stop and remove the engine and sidecar containers on its host. On Kubernetes, delete a standalone engine pod with `kubectl delete pod`. Do not delete a pod owned by NarwhalFleet, because the StatefulSet recreates it and stalls router readmission. Update NarwhalFleet to stop it permanently.
+After the engine leaves membership, `narwhal fleet remove` prints the stop instruction for its host or cluster.
+
+On SSH hosts:
+
+1. Connect to the engine's host.
+2. Stop the engine container and its attestation sidecar container.
+3. Remove both stopped containers.
+
+On Kubernetes:
+
+- For a standalone pod not owned by NarwhalFleet, run `kubectl delete pod <pod>`.
+- Do **not** run `kubectl delete pod` on a pod owned by NarwhalFleet. The StatefulSet recreates the pod immediately and stalls router readmission. Edit the NarwhalFleet manifest instead.
 
 !!! warning
 
-    On SSH hosts, the next deployment restarts every engine and interrupts service.
+    On SSH hosts, rerunning `narwhal deploy run` after you edit the fleet topology restarts all engines and interrupts serving.
 
-If the fleet file still lists the removed engine, `remove` warns that `narwhal fleet reset` and the next deployment add it back. To remove an engine permanently, delete it from the fleet file and [run the deployment again](../deploy/rerun.md).
+If `narwhal-fleet.yaml` still lists the removed engine, `remove` prints a warning because `narwhal fleet reset` and `narwhal deploy run` will add it back. To make the removal permanent:
+
+1. Remove the engine from `narwhal-fleet.yaml`.
+2. Rerun the deployment. See [Rerunning a deployment](../deploy/rerun.md).
 
 ## Return the fleet to its fleet file
 
-`reset` compares live membership against the fleet file loaded by the routers and:
+`narwhal fleet reset` reconciles live membership toward the fleet file loaded by the routers:
 
-- Readmits every `drained` or `blocked` engine.
-- Joins every engine present in the fleet file but missing from membership.
-- Keeps any member absent from the fleet file.
+- Readmits every `drained` or `blocked` member engine.
+- Joins every engine present in the fleet file and absent from live membership.
+- Leaves unconfigured members running in live membership.
 
-```bash
-narwhal fleet reset
-```
+To reconcile the fleet:
 
-`reset` needs the `narwhal deploy run` directory. It finds the fleet file's default run directory automatically, and `--run RUN` selects another. On Kubernetes, add `--target kubernetes`.
+1. Run `reset` from the fleet file's directory (requires the `narwhal deploy run` directory, or `--run RUN`):
 
-`reset` prints one line per change and per engine still differing from the fleet file, exiting with status 3 if any difference remains. Wait for any `draining` engine to finish draining, then rerun `reset`. Automatic recovery handles ejected engines.
+    ```bash
+    narwhal fleet reset
+    ```
 
-To remove an engine permanently, or to keep a joined engine, change the fleet file and run the deployment again. See [Rerunning a deployment](../deploy/rerun.md).
+    On Kubernetes, add `--target kubernetes`.
+
+2. Check the printed lines and exit status:
+
+    - Status `0`: every configured engine is `active` and in membership (`reset` keeps unconfigured members running without failing).
+    - Status `3`: at least one configured engine still differs from the fleet file (such as `draining`, `ejected`, or `quarantined`).
+
+3. If an engine was still `draining`, wait for its drain to finish, then run `narwhal fleet reset` again. Automatic recovery handles ejected engines without operator action.

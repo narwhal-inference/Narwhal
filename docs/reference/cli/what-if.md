@@ -32,7 +32,7 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--card` | string | discovered workspace card or bundled B200 card | Bundled profile card slug or path to a .card.json file. |
 | `--list-cards` | flag | | List bundled profile cards with their hardware, model, and KV bounds and exit. |
 | `--trace` | path | | Recorded trace file to replay (journal JSONL, block trace, usage JSONL, or CSV). |

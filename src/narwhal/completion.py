@@ -1,4 +1,4 @@
-"""Shell completion script generator for bash, zsh, and fish."""
+"""Completion-script generator for bash, zsh, and fish."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ DESCRIPTION = "Print shell completion scripts for bash, zsh, or fish."
 
 @dataclass
 class _Node:
-    """Completion tree node representing one command path."""
+    """Completion-tree node for one CLI command path."""
 
     options: list[str] = field(default_factory=list)
     choices: dict[str, list[str]] = field(default_factory=dict)
@@ -33,7 +33,7 @@ class _Node:
 
 
 def _walk(parser: argparse.ArgumentParser) -> _Node:
-    """Collect options, choices, and subcommands recursively from an argparse parser."""
+    """Completion tree of options, choices, and subcommands extracted from `parser`."""
     node = _Node()
     for action in parser._actions:
         if action.help is argparse.SUPPRESS:
@@ -56,7 +56,7 @@ def _walk(parser: argparse.ArgumentParser) -> _Node:
 
 
 def _card_slugs() -> list[str]:
-    """Return bundled profile card slugs without running CPU sample verification."""
+    """Bundled profile-card slugs read without CPU sample checks."""
     try:
         from importlib import resources
 
@@ -72,7 +72,7 @@ def _card_slugs() -> list[str]:
 
 
 def _enrich_dynamic_choices(node: _Node) -> None:
-    """Attach dynamic option value hints such as bundled card slugs and service presets."""
+    """Attach dynamic value choices for `--card` and `--service` across `node`."""
     cards = _card_slugs()
     if cards and "--card" in node.options and "--card" not in node.choices:
         node.choices["--card"] = cards
@@ -83,7 +83,7 @@ def _enrich_dynamic_choices(node: _Node) -> None:
 
 
 def _flatten(node: _Node, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], _Node]]:
-    """Flatten a command tree into (path, node) pairs."""
+    """Preorder list of `(path, node)` pairs across a completion tree."""
     items = [(prefix, node)]
     for name, child in sorted(node.subcommands.items()):
         items.extend(_flatten(child, (*prefix, name)))
@@ -91,7 +91,7 @@ def _flatten(node: _Node, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[str,
 
 
 def _local_engines_bash() -> str:
-    """Bash snippet reading engine IDs from the latest local runs/dev fleet.json."""
+    """Bash helper function that reads engine IDs from local `runs/dev` fleet files."""
     return (
         "_narwhal_local_engines() {\n"
         "  local f\n  for f in runs/dev/run-*/fleet.json; do\n"
@@ -103,7 +103,7 @@ def _local_engines_bash() -> str:
 
 
 def _render_bash(root: _Node) -> str:
-    """Render a self-contained bash completion script."""
+    """Self-contained bash completion script for `root`."""
     cases: list[str] = []
     for path, node in _flatten(root):
         key = "_".join(path) or "root"
@@ -184,7 +184,7 @@ def _render_bash(root: _Node) -> str:
 
 
 def _render_zsh(root: _Node) -> str:
-    """Render a self-contained zsh completion script."""
+    """Self-contained zsh completion script for `root`."""
     cases: list[str] = []
     for path, node in _flatten(root):
         key = " ".join(path) or "root"
@@ -253,6 +253,7 @@ def _render_zsh(root: _Node) -> str:
 
 
 def _fish_cond(path: tuple[str, ...], exclude: tuple[str, ...] = ()) -> str:
+    """Fish `complete -n` guard expression for one subcommand path."""
     if not path:
         return "__fish_use_subcommand"
     checks = [f"__fish_seen_subcommand_from {shlex.quote(part)}" for part in path]
@@ -263,7 +264,7 @@ def _fish_cond(path: tuple[str, ...], exclude: tuple[str, ...] = ()) -> str:
 
 
 def _render_fish(root: _Node) -> str:
-    """Render a self-contained fish completion script."""
+    """Self-contained fish completion script for `root`."""
     lines = [
         "# fish completion for narwhal",
         "function __narwhal_local_engines",
@@ -310,7 +311,7 @@ def _render_fish(root: _Node) -> str:
 
 
 def generate(parser: argparse.ArgumentParser, shell: str) -> str:
-    """Generate the completion script for one supported shell."""
+    """Completion script rendered for `shell` (`bash`, `zsh`, or `fish`)."""
     if shell not in SHELLS:
         raise ValueError(f"unsupported shell {shell!r}; choose from {', '.join(SHELLS)}")
     tree = _walk(parser)
@@ -334,7 +335,7 @@ def add_commands(commands: Any) -> None:
 
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Emit the shell completion script in text or JSON format."""
+    """Print or record the completion script for the requested shell."""
     results.set_operation("completion")
     script = generate(parser, args.shell)
     results.set_data({"shell": args.shell, "script": script})

@@ -21,9 +21,9 @@ The `narwhal-inference` package installs seven commands:
 
 | Command | Purpose | `--format` |
 | --- | --- | --- |
-| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, simulate workloads on profile cards, test local fleets, validate configs, and collect diagnostics. | Yes |
+| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, simulate workloads on profile cards, test local fleets, check configs, and collect diagnostics. | Yes |
 | [`narwhal-serve`](cli/narwhal-serve.md) | Run a router. | No |
-| [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch checked engine processes. | Yes |
+| [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch engine processes after checks pass. | Yes |
 | [`narwhal-check`](cli/narwhal-check.md) | Run the deployment preflight gates. | Yes |
 | [`narwhal-profile`](cli/narwhal-profile.md) | Measure engine service curves and write router profiles. | Yes |
 | [`narwhal-attest`](cli/narwhal-attest.md) | Serve one engine's identity and attestation. | No |
@@ -33,7 +33,15 @@ Every command accepts `--version`, which prints `narwhal-inference` and the inst
 
 `--format` accepts `text` or `json`, and defaults to `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document schema, see [Command results and contract versions](files/command-results.md).
 
-The `narwhal` command has subcommands for `config`, `completion`, `card`, `observe`, `doctor`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), [`profile`](cli/profile.md), [`check`](cli/check.md), [`trial`](cli/trial.md), [`journal`](cli/journal.md), and [`what-if`](cli/what-if.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
+The `narwhal` CLI groups subcommands into three areas:
+
+| Area | Subcommands |
+| --- | --- |
+| Deployment and fleet control | [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), `config`, `doctor`, and `completion` |
+| Measurement and simulation | [`profile`](cli/profile.md), `card`, [`check`](cli/check.md), [`trial`](cli/trial.md), and [`what-if`](cli/what-if.md) |
+| Observability and support | `observe`, [`journal`](cli/journal.md), and `diagnostics` |
+
+For internal and operator commands invoked via `python -m`, see [Module commands](cli/modules.md).
 
 ## Configuration files
 

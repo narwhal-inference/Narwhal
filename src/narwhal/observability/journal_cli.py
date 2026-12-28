@@ -1,4 +1,4 @@
-"""The `narwhal journal` command for inspecting request journals."""
+"""`narwhal journal` subcommands for summarizing and tailing router request journals."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def _non_negative_float(value: str) -> float:
 
 
 def add_commands(commands: Any) -> None:
-    """Add `narwhal journal` and its `summary` and `tail` subcommands."""
+    """Register `narwhal journal` and its `summary` and `tail` subcommands."""
     journal = commands.add_parser(
         "journal",
         help="Summarize and tail router request journals",
@@ -85,13 +85,13 @@ def add_commands(commands: Any) -> None:
     summary.add_argument(
         "--strict",
         action="store_true",
-        help="fail with exit status 1 when the journal holds malformed JSON lines",
+        help="fail with exit status 1 when the journal contains malformed JSON lines",
     )
 
     tail = verbs.add_parser(
         "tail",
         help="Print or follow matching request rows from a journal",
-        description="Show the newest matching request rows from a journal, optionally following "
+        description="Print the newest matching request rows from a journal, or follow "
         "appended and rotated rows.",
     )
     results.add_format(tail)
@@ -117,22 +117,22 @@ def add_commands(commands: Any) -> None:
     tail.add_argument(
         "--failed",
         action="store_true",
-        help="show only rows whose terminal outcome is not completed",
+        help="print only rows whose terminal outcome is not completed",
     )
     tail.add_argument(
         "--retries",
         action="store_true",
-        help="show only rows with multiple attempts or attempt failures",
+        help="print only rows with multiple attempts or failed attempts",
     )
     tail.add_argument(
         "--lending",
         action="store_true",
-        help="show only rows where a decode engine ran prefill",
+        help="print only rows where a decode engine ran prefill",
     )
     tail.add_argument(
         "--strict",
         action="store_true",
-        help="fail with exit status 1 when the journal holds malformed JSON lines",
+        help="fail with exit status 1 when the journal contains malformed JSON lines",
     )
 
 
@@ -142,7 +142,7 @@ def _add_source_args(parser: argparse.ArgumentParser) -> None:
         "--journal",
         type=Path,
         metavar="PATH",
-        help="request journal JSON Lines file",
+        help="JSON Lines file for the request journal",
     )
     group.add_argument(
         "--run",
@@ -175,7 +175,7 @@ def _latest_journal_in(directory: Path) -> Path | None:
 
 
 def resolve_journal(journal: Path | None, run_dir: Path | None, *, cwd: Path | None = None) -> Path:
-    """Resolve the active journal path from --journal, --run, or workspace defaults."""
+    """Active journal path resolved from --journal, --run, or workspace defaults."""
     if journal is not None:
         if not journal_files(journal):
             raise FileNotFoundError(f"journal not found: {journal}")
@@ -196,7 +196,7 @@ def resolve_journal(journal: Path | None, run_dir: Path | None, *, cwd: Path | N
 def _parse_rows(
     paths: Sequence[Path],
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Read request rows, event count, and malformed line count across journal files."""
+    """Request rows, event count, and count of malformed lines across journal files."""
     requests: list[dict[str, Any]] = []
     events = 0
     malformed = 0
@@ -275,7 +275,7 @@ def summarize(
     ttft_s: float = DEFAULT_TTFT_S,
     tpot_s: float = DEFAULT_TPOT_S,
 ) -> dict[str, Any]:
-    """Compute summary statistics, SLO attainment, handoffs, and what-if command."""
+    """Summary statistics, SLO attainment, handoffs, and replay command for a journal."""
     files = journal_files(path)
     requests, events, malformed = _parse_rows(files)
     outcomes = Counter(str(row.get("terminal") or "unknown") for row in requests)
@@ -437,7 +437,7 @@ def _fmt_pct(value: Any) -> str:
 
 
 def render_summary(data: Mapping[str, Any], *, file: TextIO | None = None) -> None:
-    """Print journal summary as Rich panels/tables on terminals or plain text on pipes."""
+    """Print the journal summary as Rich tables on a terminal or plain text on a pipe."""
     console = interactive_console(file=file)
     if console is not None:
         _render_summary_rich(console, data)
@@ -584,7 +584,7 @@ def tail_journal(
     max_polls: int | None = None,
     on_row: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Return matching trailing rows and malformed line count, optionally following updates."""
+    """Read or follow matching request rows and return them with the malformed-line count."""
     rows, _, malformed = _parse_rows(journal_files(path))
     matched = [
         row

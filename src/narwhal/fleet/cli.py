@@ -1,4 +1,4 @@
-"""The `narwhal fleet` command for fleets on SSH hosts and on Kubernetes."""
+"""CLI subcommands for inspecting and operating fleets across SSH, Kubernetes, and local."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def _router(value: str) -> str:
 
 
 class _ActionParser(argparse.ArgumentParser):
-    """Subcommand parser supporting mutual exclusion between a positional and an option."""
+    """Argument parser enforcing mutual exclusion between a positional argument and an option."""
 
     _one_of: tuple[tuple[str, str], tuple[str, str]] | None = None
 
@@ -95,6 +95,7 @@ class _ActionParser(argparse.ArgumentParser):
         args: Sequence[str] | None = None,
         namespace: argparse.Namespace | None = None,
     ) -> tuple[argparse.Namespace, list[str]]:
+        """Parse known arguments and enforce the configured mutually exclusive argument pair."""
         parsed, remaining = super().parse_known_args(args, namespace)
         if self._one_of is not None:
             (first_attr, first_label), (second_attr, second_label) = self._one_of
@@ -110,13 +111,11 @@ class _ActionParser(argparse.ArgumentParser):
 
 
 def add_commands(commands: Any) -> None:
-    """Add `narwhal fleet` and its actions to the parser."""
+    """Register the `narwhal fleet` subcommand parser and its action subparsers."""
     fleet = commands.add_parser(
         "fleet",
-        help="Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet at "
-        "the router that holds the lease",
-        description="Inspect and manage a deployed fleet through the lease-holding router "
-        "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
+        help="Inspect and manage a deployed fleet through the primary router",
+        description="Inspect and manage a deployed fleet through the primary router.",
         epilog=documentation("reference/cli/fleet.md"),
     )
     verbs = fleet.add_subparsers(dest="action", required=True, parser_class=_ActionParser)
@@ -134,7 +133,7 @@ def add_commands(commands: Any) -> None:
         if name in ("remove", "restart"):
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
         if name == "readmit":
-            verb.add_argument("engines", nargs="+", metavar="ENGINE", help="engine ID")
+            verb.add_argument("engines", nargs="+", metavar="ENGINE", help="one or more engine IDs")
         if name == "join":
             verb.add_argument(
                 "engine",
@@ -146,7 +145,7 @@ def add_commands(commands: Any) -> None:
                 "--entry",
                 type=Path,
                 metavar="FILE",
-                help="path to a JSON or YAML engine entry file",
+                help="path to an engine entry file in JSON or YAML",
             )
             verb._one_of = (("engine", "ENGINE"), ("entry", "--entry"))
         if name == "ask":
@@ -169,7 +168,7 @@ def add_commands(commands: Any) -> None:
                 type=int,
                 default=128,
                 metavar="N",
-                help="output token limit of each request (default: %(default)s)",
+                help="maximum output tokens per request (default: %(default)s)",
             )
         if name == "logs":
             verb.add_argument(
@@ -182,23 +181,21 @@ def add_commands(commands: Any) -> None:
             "--target",
             choices=("ssh", "kubernetes", "local"),
             default=None,
-            help="target that runs the fleet: ssh, kubernetes, or local "
-            "(default: inferred from workspace files, or ssh)",
+            help="deployment target: ssh, kubernetes, or local (default: workspace target or ssh)",
         )
         verb.add_argument(
             "--fleet",
             type=Path,
             metavar="FILE",
-            help="fleet file that narwhal deploy reads. On SSH hosts, it lists the routers and "
-            "its secrets file has the control token. On Kubernetes, its metadata.namespace "
-            "identifies the fleet (default: narwhal-fleet.yaml when it exists and --router, "
-            "--namespace and --run are absent)",
+            help="fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the "
+            "Kubernetes metadata.namespace (default: narwhal-fleet.yaml without --router, "
+            "--namespace, or --run)",
         )
         verb.add_argument(
             "--run",
             type=Path,
-            help="run directory of narwhal deploy run containing the loaded fleet file and action "
-            "log (default: the fleet's deploy run directory when it exists)",
+            help="deploy run directory with the loaded fleet manifest and action log "
+            "(default: existing run directory for the fleet)",
         )
         verb.add_argument(
             "--router",
@@ -206,9 +203,8 @@ def add_commands(commands: Any) -> None:
             action="append",
             default=[],
             metavar="URL",
-            help="base URL of a router to call directly, such as the local end of a tunnel. "
-            "Applies on SSH hosts and replaces the routers in the fleet file. Repeat the "
-            "option for each router of a pair",
+            help="direct router base URL on SSH hosts, overriding fleet-file routers. "
+            "Repeat for each router in a pair",
         )
         if name == "watch":
             verb.add_argument(
@@ -229,7 +225,7 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--namespace",
                 metavar="NAME",
-                help="Kubernetes namespace of the fleet. Applies with --target kubernetes",
+                help="Kubernetes namespace for the fleet with --target kubernetes",
             )
             verb.add_argument(
                 "--tail",
@@ -241,15 +237,15 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--follow",
                 action="store_true",
-                help="stream appended log lines until interrupted",
+                help="stream new log lines continuously",
             )
             verb.set_defaults(timeout=None)
             continue
         verb.add_argument(
             "--namespace",
             metavar="NAME",
-            help="Kubernetes namespace of the fleet. Applies with --target kubernetes (default: "
-            "the namespace of the fleet file or of the run directory)",
+            help="Kubernetes namespace for --target kubernetes "
+            "(default: namespace from the fleet file or run directory)",
         )
         if name in ("drain", "remove", "restart"):
             verb.add_argument(
@@ -261,10 +257,10 @@ def add_commands(commands: Any) -> None:
         if name in ("drain", "remove"):
             wait_help = (
                 "wait until the engine is drained, the wave is ready to stop, or the drain "
-                "deadline passes. Applies on SSH hosts"
+                "deadline passes. Applies on SSH and local fleets"
                 if name == "drain"
                 else "wait until the engine leaves the membership or passes its drain deadline. "
-                "Applies on SSH hosts"
+                "Applies on SSH and local fleets"
             )
             verb.add_argument(
                 "--wait",
@@ -292,7 +288,7 @@ def add_commands(commands: Any) -> None:
 
 
 def _defaults(args: argparse.Namespace) -> None:
-    """Resolve the target and fill in default fleet file and run directory paths."""
+    """Resolve the deployment target and populate default `--fleet` and `--run` paths."""
     from ..deployment.pipeline import command_rows
     from ..deployment.spec import deploy_init
 
@@ -320,7 +316,7 @@ def _defaults(args: argparse.Namespace) -> None:
 
 
 def _check(args: argparse.Namespace) -> None:
-    """Reject options that do not fit the target or the action."""
+    """Validate CLI option combinations for the selected target and action."""
     _defaults(args)
     if args.target == "local":
         if getattr(args, "namespace", None) is not None:
@@ -414,7 +410,7 @@ def _json(path: Path) -> Any:
 
 
 def run_engines(directory: Path) -> list[dict[str, Any]]:
-    """Engines of the fleet file loaded by the routers of an SSH run."""
+    """Configured engine entries from the `fleet.json` artifact of an SSH run directory."""
     from ..deployment.pipeline import run_record
     from ..deployment.pipeline.runner.contract import check_directory
 
@@ -436,7 +432,7 @@ def run_engines(directory: Path) -> list[dict[str, Any]]:
 
 
 def run_variables(directory: Path) -> dict[str, str]:
-    """Deployment variables recorded by the `discover` stage of a run."""
+    """Deployment environment variables from the passed `discover` stage of a run directory."""
     from ..deployment.pipeline import run_record
     from ..deployment.spec.role_env import read_environment
 
@@ -448,7 +444,7 @@ def run_variables(directory: Path) -> dict[str, str]:
 
 
 def _loaded(args: argparse.Namespace) -> dict[str, str]:
-    """Deployment variables of the fleet file, or none without a fleet file."""
+    """Deployment environment variables loaded from `--fleet`, or an empty dictionary."""
     from ..deployment.spec import fleet_spec
     from ..deployment.spec.inputs import InputError
 
@@ -465,14 +461,14 @@ ROUTERS = (("NARWHAL_ROUTER_URL", "router"), ("NARWHAL_STANDBY_ROUTER_URL", "sta
 
 
 def _urls(args: argparse.Namespace, loaded: Mapping[str, str]) -> list[str]:
-    """Router URLs from `--router`, or from the fleet file."""
+    """Router base URLs from `--router` or the loaded fleet environment."""
     return list(args.router) or [
         loaded[name].rstrip("/") for name, _ in ROUTERS if loaded.get(name)
     ]
 
 
 def _logs(directory: Path | None) -> Path:
-    """Directory for the logs of the SSH forwards."""
+    """Log directory path for SSH port-forward sessions."""
     if directory is None:
         return Path("runs") / f"access-{uuid.uuid4().hex}"
     return directory / "live" / "fleet"
@@ -482,20 +478,20 @@ _FORWARD_CAUSE = re.compile(r": (ssh exited -?\d+|no forward listened within [0-
 
 
 class Unreachable(Exception):
-    """Error for a router that the SSH forward cannot reach."""
+    """Exception raised when an SSH port-forward cannot reach a router host."""
 
     pass
 
 
 @dataclasses.dataclass(frozen=True)
 class Reach:
-    """SSH forwards to the routers and the local socket of each router URL."""
+    """Active SSH port-forwards and local Unix socket paths keyed by router URL."""
 
     sockets: Mapping[str, Path]
     held: Sequence[Any]
 
     def check(self) -> None:
-        """Raise when an SSH forward has ended."""
+        """Raise `Unreachable` if any held SSH port-forward exited."""
         from ..deployment.pipeline.commands import RemoteError
 
         for item in self.held:
@@ -506,7 +502,7 @@ class Reach:
 
 
 def _unreachable(error: Exception) -> Unreachable:
-    """Error that names the host, the cause from the forward log and the log to inspect."""
+    """`Unreachable` exception naming the target host, forward failure cause, and log path."""
     context = getattr(error, "context", {})
     host, log = context.get("host", "a router's host"), context.get("log", "")
     ended = _FORWARD_CAUSE.search(str(error))
@@ -531,7 +527,7 @@ def _unreachable(error: Exception) -> Unreachable:
 
 @contextlib.contextmanager
 def forwarded(env: Mapping[str, str], logs: Path) -> Iterator[Reach]:
-    """Hold an SSH forward to each router that the fleet file names."""
+    """Open SSH port-forwards to every router configured in `env`."""
     from ..deployment.pipeline.commands import RemoteError
     from ..deployment.provision import discovery
     from ..deployment.spec.hosts import SSH
@@ -562,7 +558,7 @@ def forwarded(env: Mapping[str, str], logs: Path) -> Iterator[Reach]:
 
 
 def _token(args: argparse.Namespace, loaded: Mapping[str, str]) -> str:
-    """Control token from the fleet's secrets file, or else from the environment."""
+    """Router control token from the fleet secrets file or shell environment."""
     token = loaded.get(ROUTER_TOKEN_ENV) if args.fleet is not None else None
     if token is None:
         token = os.environ.get(ROUTER_TOKEN_ENV, "")
@@ -579,7 +575,7 @@ async def _perform(
     sockets: Mapping[str, Path] | None = None,
     entry: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run the action through a router client."""
+    """Execute the requested fleet action through a `RouterClient`."""
     engines = (
         []
         if entry is not None
@@ -605,7 +601,7 @@ async def _perform(
 
 
 def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
-    """Run the action at the routers of a fleet on SSH hosts."""
+    """Execute the requested fleet action against routers on SSH hosts."""
     from ..deployment.pipeline import run_record
     from ..deployment.spec import fleet_spec
 
@@ -672,7 +668,7 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
 
 
 def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
-    """Send the action as a request to the fleet controller of a Kubernetes fleet."""
+    """Submit the fleet action to the Kubernetes fleet controller and return its result."""
     from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.kubernetes import cluster as cluster_client
     from ..deployment.pipeline.runner.contract import check_directory
@@ -727,7 +723,7 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
 
 
 def _local_state(directory: Path) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
-    """Load the router URL, token, and fleet engines for a running local fleet."""
+    """Instance config, router control token, and configured engines for a running local fleet."""
     from ..dev import launch as dev_launch
     from ..dev import lifecycle
 
@@ -751,7 +747,7 @@ def _local_state(directory: Path) -> tuple[dict[str, Any], str, list[dict[str, A
 
 
 def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
-    """Run the action against the router of a local run directory."""
+    """Execute the requested fleet action against a local fleet router."""
     config, token, engines = _local_state(args.run)
     if getattr(args, "wave", False):
         print(WAVE_WARNING, file=sys.stderr)
@@ -780,7 +776,7 @@ def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
 
 
 def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
-    """Show the live view of the router in control and return the last frame."""
+    """Stream live metrics from the primary router and return the final frame."""
     from ..deployment.spec import fleet_spec
     from ..dev import watch
 
@@ -892,7 +888,7 @@ def _failed(code: str, error: Exception) -> int:
 
 
 def relaunch_hint(document: Mapping[str, Any], engine: str) -> str:
-    """Instruction to relaunch an engine whose peers cannot transfer KV to it."""
+    """Operator command hint to relaunch an engine after peer KV-transfer failures."""
     quoted = shlex.quote(engine)
     if document.get("target") == "kubernetes":
         namespace = document.get("namespace")
@@ -923,7 +919,7 @@ def relaunch_hint(document: Mapping[str, Any], engine: str) -> str:
     )
 
 
-# The router keeps a drained engine in its draining set, which the state already names.
+# Routers keep drained engines in the draining set, so hide the duplicate draining flag.
 DRAIN_STATES = ("draining", "drained", "deadline_exceeded")
 
 
@@ -932,7 +928,7 @@ def _recorded_containers(
     iid: str,
     fleet_engines: Sequence[Mapping[str, Any]] | None,
 ) -> tuple[str, str, str] | None:
-    """Host, engine container and sidecar container recorded in an SSH run for an engine."""
+    """Recorded host, engine container, and sidecar container for `iid` in an SSH run, or `None`."""
     from ..deployment.pipeline import run_record
 
     if directory is None:
@@ -1190,6 +1186,7 @@ def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
 
 
 def _explain_namespace(args: argparse.Namespace) -> str:
+    """Kubernetes namespace resolved from `--fleet`, `--namespace`, or `--run`."""
     from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.kubernetes import cluster as cluster_client
     from ..deployment.pipeline.runner.contract import check_directory
@@ -1486,7 +1483,7 @@ def _ask_action(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run the selected `narwhal fleet` action, log it and return its exit status."""
+    """Dispatch the selected `narwhal fleet` subcommand, log it, and return its exit code."""
     results.set_operation("fleet " + args.action)
     if args.action == "watch":
         return _watch(args)

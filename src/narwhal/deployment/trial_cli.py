@@ -1,4 +1,4 @@
-"""Unified `narwhal trial` subcommand group wrapping `narwhal.deployment.load_trial`."""
+"""CLI subcommands for `narwhal trial` (`prepare` and `run`) backed by `load_trial`."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from .spec import fleet_spec
 
 
 def _pick_ready_socket(sockets: Mapping[str, Path], timeout_s: float) -> str:
-    """Return the first forwarded router URL answering HTTP 200 on /ready, or the first URL."""
+    """First forwarded router URL that returns HTTP 200 on /ready, or the first URL."""
     probe_timeout = min(timeout_s, 10.0)
     urls = list(sockets)
     for url in urls:
@@ -54,7 +54,7 @@ def add_commands(commands: Any) -> None:
     trial = commands.add_parser(
         "trial",
         help="Prepare synthetic workloads and run capacity trials against a router",
-        description="Prepare capacity trial workloads and run attainment trials.",
+        description="Prepare synthetic workloads and run SLO-attainment trials against a router.",
         epilog=documentation("reference/cli/trial.md"),
     )
     verbs = trial.add_subparsers(dest="trial_action", required=True)
@@ -66,55 +66,87 @@ def add_commands(commands: Any) -> None:
     )
     _common_options(prepare)
     prepare.add_argument(
-        "--input-tokens", type=int, default=8192, help="prompt tokens (default: %(default)s)"
+        "--input-tokens",
+        type=int,
+        default=8192,
+        help="prompt tokens per request (default: %(default)s)",
     )
     prepare.add_argument(
-        "--output-tokens", type=int, default=128, help="output tokens (default: %(default)s)"
+        "--output-tokens",
+        type=int,
+        default=128,
+        help="output tokens per request (default: %(default)s)",
     )
     prepare.add_argument(
-        "--seed", type=int, default=1729, help="prompt generator seed (default: %(default)s)"
+        "--seed",
+        type=int,
+        default=1729,
+        help="random seed for workload prompts (default: %(default)s)",
     )
-    prepare.add_argument("--prefix-tokens", type=int, help="shared-prefix token count")
-    prepare.add_argument("--families", type=int, help="distinct shared-prefix families")
+    prepare.add_argument(
+        "--prefix-tokens",
+        type=int,
+        help="shared-prefix length in tokens (requires --families)",
+    )
+    prepare.add_argument(
+        "--families",
+        type=int,
+        help="number of distinct shared-prefix families (requires --prefix-tokens)",
+    )
 
     run_cmd = verbs.add_parser(
         "run",
-        help="Offer a workload at a target rate and evaluate SLO attainment",
-        description="Replay a prepared workload against a router and report SLO attainment.",
+        help="Send a prepared workload at a fixed rate and measure SLO attainment",
+        description="Send a prepared workload through a router at a fixed rate and report SLO "
+        "attainment.",
     )
     _common_options(run_cmd)
     run_cmd.add_argument(
-        "--workload", type=Path, required=True, help="workload JSON path from prepare"
+        "--workload", type=Path, required=True, help="path to workload.json from prepare"
     )
     run_cmd.add_argument(
-        "--router-token-env", help="environment variable holding the router control token"
-    )
-    run_cmd.add_argument("--state-base", help="HTTP origin for reading /narwhal/state")
-    run_cmd.add_argument("--state-socket", type=Path, help="Unix socket for /narwhal/state")
-    run_cmd.add_argument("--expected-model", help="model name the workload must match")
-    run_cmd.add_argument(
-        "--run-seed", type=int, default=0, help="shared-prefix run seed (default: %(default)s)"
+        "--router-token-env",
+        help="environment variable that holds the router control token",
     )
     run_cmd.add_argument(
-        "--rate", type=float, default=0.5, help="requests offered per second (default: %(default)s)"
+        "--state-base",
+        help="HTTP origin for /narwhal/state when --base uses a load balancer",
+    )
+    run_cmd.add_argument(
+        "--state-socket",
+        type=Path,
+        help="Unix socket for /narwhal/state when --unix-socket uses a load balancer",
+    )
+    run_cmd.add_argument("--expected-model", help="served model name that the workload must match")
+    run_cmd.add_argument(
+        "--run-seed",
+        type=int,
+        default=0,
+        help="per-run seed for shared-prefix suffixes (default: %(default)s)",
+    )
+    run_cmd.add_argument(
+        "--rate",
+        type=float,
+        default=0.5,
+        help="requests sent per second (default: %(default)s)",
     )
     run_cmd.add_argument(
         "--requests",
         type=int,
         default=200,
-        help="number of requests to offer (default: %(default)s)",
+        help="number of requests to send (default: %(default)s)",
     )
     run_cmd.add_argument(
-        "--ttft", type=float, default=2.0, help="TTFT target in seconds (default: %(default)s)"
+        "--ttft", type=float, default=2.0, help="TTFT budget in seconds (default: %(default)s)"
     )
     run_cmd.add_argument(
-        "--tpot", type=float, default=0.0333, help="TPOT target in seconds (default: %(default)s)"
+        "--tpot", type=float, default=0.0333, help="TPOT budget in seconds (default: %(default)s)"
     )
     run_cmd.add_argument(
         "--attainment",
         type=float,
         default=0.95,
-        help="required fraction of requests meeting targets (default: %(default)s)",
+        help="fraction of requests that must meet --ttft and --tpot (default: %(default)s)",
     )
     run_cmd.add_argument(
         "--max-inflight",
@@ -126,28 +158,36 @@ def add_commands(commands: Any) -> None:
         "--max-lag",
         type=float,
         default=0.05,
-        help="maximum schedule lag in seconds (default: %(default)s)",
+        help="maximum start lag in seconds after scheduled time (default: %(default)s)",
     )
 
 
 def _common_options(parser: argparse.ArgumentParser) -> None:
     results.add_format(parser)
-    parser.add_argument("--base", help="HTTP origin of the router")
+    parser.add_argument("--base", help="router HTTP origin")
     parser.add_argument("--unix-socket", type=Path, help="Unix socket for router requests")
-    parser.add_argument("--fleet", type=Path, help="NarwhalFleet YAML file for auto-wiring")
-    parser.add_argument("--run", type=Path, help="local or deploy run directory for auto-wiring")
-    parser.add_argument("--out", type=Path, required=True, help="new output directory")
-    parser.add_argument("--api-key-env", help="environment variable holding the bearer token")
+    parser.add_argument(
+        "--fleet", type=Path, help="NarwhalFleet YAML file used to resolve router settings"
+    )
+    parser.add_argument(
+        "--run", type=Path, help="local or SSH run directory used to resolve router settings"
+    )
+    parser.add_argument(
+        "--out", type=Path, required=True, help="new output directory that must not exist yet"
+    )
+    parser.add_argument(
+        "--api-key-env", help="environment variable that holds the request bearer token"
+    )
     parser.add_argument(
         "--backend",
         choices=backends.names(),
-        help="engine backend name (default: inferred from fleet or template)",
+        help="engine backend (default: backend from --fleet or local template)",
     )
     parser.add_argument(
         "--timeout",
         type=float,
         default=120.0,
-        help="request timeout in seconds (default: %(default)s)",
+        help="timeout in seconds per request and drain wait (default: %(default)s)",
     )
 
 

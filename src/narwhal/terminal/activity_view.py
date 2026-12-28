@@ -1,4 +1,4 @@
-"""Live Rich progress renderer driven by `ToolActivity` snapshots."""
+"""Live Rich progress panels for `ToolActivity` snapshots."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ MIN_COLUMN_WIDTH = 10
 
 
 def _clock(seconds: float) -> str:
-    """Format elapsed or ETA seconds as mm:ss or h:mm:ss."""
+    """Duration in seconds formatted as `mm:ss` or `h:mm:ss`."""
     minutes, rest = divmod(max(int(seconds), 0), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
 def _progress_footer(snapshot: Mapping[str, Any], *, no_color: bool) -> Table:
-    """Build the bottom progress bar with step counts, elapsed time, and ETA."""
+    """Footer grid with a progress bar, step counts, elapsed time, and remaining time."""
     completed = int(snapshot.get("completed") or 0)
     total = int(snapshot.get("total") or 0)
     elapsed_s = float(snapshot.get("elapsed_s") or 0.0)
@@ -60,7 +60,7 @@ def _progress_footer(snapshot: Mapping[str, Any], *, no_color: bool) -> Table:
 
 
 def _gate_strip(gates: list[Mapping[str, Any]], *, no_color: bool, ascii_only: bool) -> Text | None:
-    """Build a compact checklist strip of preflight gates."""
+    """Inline status strip for preflight gates, or None when no gates exist."""
     if not gates:
         return None
     marks = {
@@ -81,7 +81,7 @@ def _gate_strip(gates: list[Mapping[str, Any]], *, no_color: bool, ascii_only: b
 
 
 def _pair_cell(row: Mapping[str, Any] | None, *, no_color: bool, ascii_only: bool) -> Text:
-    """Render one cell of the directed KV handoff matrix."""
+    """Formatted status cell for one pair in the KV-handoff matrix."""
     if row is None:
         return Text("." if ascii_only else "· wait", style="" if no_color else "dim")
     status = str(row.get("status") or "wait")
@@ -110,7 +110,7 @@ def _kv_matrix(
     no_color: bool,
     ascii_only: bool,
 ) -> Table | None:
-    """Render the N x N directed KV matrix or a compact producer summary on narrow screens."""
+    """Directed KV-handoff table, or a per-producer summary table on narrow terminals."""
     if not engines or not pairs:
         return None
     by_pair = {(str(row["producer"]), str(row["consumer"])): row for row in pairs}
@@ -171,7 +171,7 @@ def _sweep_table(
     *,
     no_color: bool,
 ) -> Table:
-    """Render per-engine profiling progress lanes with fit quality columns."""
+    """Table of per-engine sweep stages, progress bars, and fit metrics."""
     table = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
     table.add_column("Engine", no_wrap=True)
     table.add_column("Stage", no_wrap=True)
@@ -204,7 +204,7 @@ def _sweep_table(
 
 
 def _trial_view(trial: Mapping[str, Any], *, no_color: bool) -> list[Any]:
-    """Render live capacity trial counters, latencies, and attainment bar."""
+    """Trial summary blocks with request counts, latency percentiles, and SLO attainment."""
     offered = int(trial.get("offered") or 0)
     total = max(int(trial.get("total") or 1), 1)
     completed = int(trial.get("completed") or 0)
@@ -267,7 +267,7 @@ def render_activity_frame(
     no_color: bool = False,
     ascii_only: bool = False,
 ) -> Panel:
-    """Render one frame of a `ToolActivity` snapshot as a Rich panel."""
+    """Rich `Panel` displaying one `ToolActivity` snapshot."""
     operation = str(snapshot.get("operation") or "")
     engines = [str(iid) for iid in snapshot.get("engine_order") or []]
     parts: list[Any] = []
@@ -309,7 +309,7 @@ def live_activity(
     console: Console | None = None,
     refresh_per_second: float = 8.0,
 ) -> Iterator[None]:
-    """Show a live Rich view for `activity` on interactive TTYs, or do nothing on pipes."""
+    """Display a live Rich panel for `activity` on an interactive terminal."""
     active = console if console is not None else interactive_console(json=results.json_mode())
     if active is None:
         yield

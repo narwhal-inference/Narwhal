@@ -1,4 +1,4 @@
-"""Headless Console tests for `ToolActivity` live Rich progress renderers."""
+"""Tests for live Rich progress rendering of `ToolActivity` in a headless console."""
 
 from __future__ import annotations
 

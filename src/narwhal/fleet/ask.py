@@ -1,4 +1,4 @@
-"""Target-agnostic `narwhal fleet ask` reusing dev streaming and summaries."""
+"""Prompt streaming and repeated request execution for `narwhal fleet ask` across targets."""
 
 from __future__ import annotations
 
@@ -159,7 +159,7 @@ def ask_kubernetes(
     runner: Callable[..., dict[str, Any]] | None = None,
     on_text: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Send prompt(s) to a Kubernetes fleet over a temporary service or router port-forward."""
+    """Send one or more prompts to a Kubernetes fleet through a temporary port-forward."""
     binary = os.environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl") or "kubectl"
     if forward is not None:
         open_forward = forward
@@ -195,5 +195,5 @@ def ask_kubernetes(
 
 
 def api_headers_from(env: Mapping[str, str]) -> dict[str, str]:
-    """Extract optional client Authorization header from deployment or shell env."""
+    """Optional bearer `Authorization` header dictionary built from `NARWHAL_API_KEY` in `env`."""
     return _auth_headers(env)

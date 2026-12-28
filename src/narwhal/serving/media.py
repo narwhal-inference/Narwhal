@@ -1,4 +1,4 @@
-"""Media parts of chat requests: their types, image sizes and token estimates."""
+"""Media detection, image dimension parsing, and token estimation for chat requests."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-# Media type of each content part type, and of each field that engines read whatever the type.
+# Keys cover both `type` values and standalone fields that engines inspect regardless of `type`.
 PART_MEDIA = {
     "image_url": "image",
     "input_image": "image",
@@ -24,31 +24,29 @@ PART_MEDIA = {
     "video_embeds": "embedding",
     "prompt_embeds": "embedding",
 }
-# Content part types without media that vLLM parses, as text or as a tool name.
+# Non-media content-part `type` values that vLLM accepts as text or tool references.
 TEXT_PARTS = frozenset(
     {"text", "input_text", "output_text", "refusal", "thinking", "tool_reference"}
 )
-# Starting tokens of an image: one for each 28 by 28 pixels, as the Qwen2-VL image processor
-# makes, and a vision start and a vision end token around them. Counts correct both.
+# Qwen2-VL prior: one token per 28x28 pixel patch plus start and end vision tokens.
 PIXELS_PER_TOKEN = 784
 IMAGE_TOKENS = 2
-# Pixels of an image whose size the router can't read, when serving.media_max_pixels is 0.
+# Fallback pixel count for unreadable images when serving.media_max_pixels is 0.
 UNKNOWN_PIXELS = 1024 * 1024
-# Most pixels that Pillow decodes: above twice Image.MAX_IMAGE_PIXELS, which is 89,478,485 in
-# Pillow 12, it raises DecompressionBombError instead of decoding the image.
+# Pillow 12 raises DecompressionBombError above twice Image.MAX_IMAGE_PIXELS (89,478,485 pixels).
 DECODED_PIXELS = 178_956_970
 MEGAPIXEL = 1_000_000
-# Exponential decay per count (effective window ~20 counts).
+# Decay factor per observation, giving an effective window of about 20 observations.
 FORGETTING = 0.95
 # Small nonzero prior weight keeps underdetermined fits stable until varied sizes arrive.
 PRIOR_WEIGHT = 0.1
 SAMPLE_BAND = 2.0
-# Per-update bound; STEP_TOKENS lets a zero coefficient grow again.
+# Additive slack in STEP_TOKENS lets a zero coefficient grow positive again.
 STEP_FACTOR = 1.5
 STEP_TOKENS = 1.0
 HEADER_CHARS = 1 << 18
 _JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
-# Lengths of the BMP headers with 32-bit sizes that Pillow reads.
+# DIB header lengths in bytes for BMP variants with 32-bit dimensions that Pillow decodes.
 _BMP_HEADERS = frozenset({40, 52, 56, 64, 108, 124})
 
 
@@ -64,7 +62,7 @@ def part_media(part: dict[str, Any]) -> set[str]:
 
 
 def has_media(body: dict[str, Any]) -> bool:
-    """Whether the messages of a chat body have a media part."""
+    """Whether any message in a chat body contains a media part."""
     for message in body.get("messages") or []:
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, list) and any(
@@ -75,7 +73,7 @@ def has_media(body: dict[str, Any]) -> bool:
 
 
 def part_types(media_types: Iterable[str]) -> frozenset[str]:
-    """Content part types of text and of the given media types."""
+    """Allowed content-part `type` strings for text and the enabled media categories."""
     tested = set(media_types)
     return TEXT_PARTS | {name for name, media in PART_MEDIA.items() if media in tested}
 
@@ -138,16 +136,16 @@ def _bmp(data: bytes) -> tuple[int, int] | None:
     if length not in _BMP_HEADERS:
         return None
     width, height = struct.unpack("<Ii", data[18:26])
-    # The height is negative when the rows are stored from top to bottom.
+    # BMP headers store a negative height for top-down row order.
     return width, abs(height)
 
 
 def _boxes(data: bytes) -> Iterator[tuple[bytes, bytes]]:
-    """Type and payload of each ISO media box that the data holds in full."""
+    """Four-byte type and payload for each complete ISO base-media box in `data`."""
     at = 0
     while at + 8 <= len(data):
         size, kind = struct.unpack(">I4s", data[at : at + 8])
-        # A size of 0 marks a last box that ends with the file.
+        # Box size 0 marks the final box, which extends to the end of the buffer.
         size = size or len(data) - at
         if size < 8 or at + size > len(data):
             return
@@ -156,11 +154,11 @@ def _boxes(data: bytes) -> Iterator[tuple[bytes, bytes]]:
 
 
 def _primary_properties(pitm: bytes, ipma: bytes) -> list[int]:
-    """Numbers of the properties of the primary item, counted from 1 in the ipco box."""
+    """One-based `ipco` property indices linked to the primary item."""
     if len(pitm) <= 4:
         return []
     primary = int.from_bytes(pitm[4:], "big")
-    # The version sets the length of an item number, and a flag that of a property number.
+    # Box version selects the item-ID width, and flag bit 0 selects the property-index width.
     item_bytes = 4 if ipma[:1] > b"\0" else 2
     number_bytes = 2 if int.from_bytes(ipma[1:4], "big") & 1 else 1
     at = 8
@@ -170,7 +168,7 @@ def _primary_properties(pitm: bytes, ipma: bytes) -> list[int]:
         at = start + ipma[start - 1] * number_bytes
         if item == primary and at <= len(ipma):
             numbers = (ipma[n : n + number_bytes] for n in range(start, at, number_bytes))
-            # The top bit says whether a reader must support the property.
+            # Clear the top bit, which marks an essential property in `ipma`.
             return [int.from_bytes(n, "big") & (1 << 8 * number_bytes - 1) - 1 for n in numbers]
     return []
 
@@ -182,11 +180,11 @@ def _avif(data: bytes) -> tuple[int, int] | None:
     brands = boxes.get(b"ftyp", b"")
     if not {b"avif", b"avis"} & {brands[at : at + 4] for at in range(0, len(brands), 4)}:
         return None
-    # The items of the meta box follow 4 bytes of version and flags.
+    # Child boxes of `meta` start after its 4-byte version and flags header.
     items = dict(_boxes(boxes.get(b"meta", b"")[4:]))
     links = dict(_boxes(items.get(b"iprp", b"")))
     properties = dict(enumerate(_boxes(links.get(b"ipco", b"")), 1))
-    # Tiles, thumbnails and gain maps are items with a size of their own.
+    # Inspect only the primary item so tiles, thumbnails, and gain maps do not override image size.
     for number in _primary_properties(items.get(b"pitm", b""), links.get(b"ipma", b"")):
         kind, payload = properties.get(number, (b"", b""))
         if kind == b"ispe" and len(payload) >= 12:
@@ -195,7 +193,7 @@ def _avif(data: bytes) -> tuple[int, int] | None:
 
 
 def image_size(url: Any) -> tuple[int, int] | None:
-    """Width and height of a PNG, JPEG, GIF, WebP, BMP or AVIF base64 data: URL, or None."""
+    """Width and height of a base64 `data:` PNG, JPEG, GIF, WebP, BMP, or AVIF image, or None."""
     if not isinstance(url, str) or url[:5].lower() != "data:":
         return None
     header, _, text = url.partition(",")
@@ -223,14 +221,14 @@ def _part_pixels(part: dict[str, Any]) -> int | None:
 
 @dataclass(frozen=True)
 class PromptParts:
-    """Text of the messages and tools of a chat body, and the pixels of each media part."""
+    """Concatenated message and tool text plus per-part pixel counts from a chat body."""
 
     text: str
     pixels: tuple[int | None, ...]
 
 
 def prompt_parts(body: dict[str, Any]) -> PromptParts:
-    """Text and media parts of a chat body. A media part without a readable size has None."""
+    """Extracted text and per-media-part pixel counts (or None when unreadable) for a chat body."""
     text: list[str] = []
     pixels: list[int | None] = []
     for message in body.get("messages") or []:
@@ -249,7 +247,7 @@ def prompt_parts(body: dict[str, Any]) -> PromptParts:
 
 
 def _solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
-    """Solution of a small linear system by Gaussian elimination, or None if it is singular."""
+    """Gaussian-elimination solution for a linear system, or None when the matrix is singular."""
     size = len(vector)
     rows = [[*matrix[i], vector[i]] for i in range(size)]
     for col in range(size):
@@ -272,9 +270,7 @@ PRIOR = (0.0, float(IMAGE_TOKENS), MEGAPIXEL / PIXELS_PER_TOKEN)
 
 
 class MediaTokens:
-    """Estimated media token counts learned from engine tokenize responses."""
-
-    # Fits (request, images, megapixels) via non-negative weighted least squares.
+    """Non-negative least-squares estimator of media tokens from engine tokenize responses."""
 
     def __init__(self, min_pixels: int = 0, max_pixels: int = 0) -> None:
         self.min_pixels = min_pixels
@@ -283,12 +279,10 @@ class MediaTokens:
         self._gram = [[0.0] * 3 for _ in range(3)]
         self._moment = [0.0] * 3
         floor = min_pixels / MEGAPIXEL
-        # Every request with n images and P megapixels is (1, 1, floor) + (n - 1) * (0, 1, floor)
-        # + (P - n * floor) * (0, 0, 1), so the change of its estimate lies within the changes
-        # of these three, with the request part, the image part and the pixel part.
+        # Any valid feature vector (1, n, P) is a non-negative combination of these three corners.
+        # Bounding the relative update at each corner bounds the update for every valid request.
         self._corners = ((1.0, 1.0, floor), (0.0, 1.0, floor), (0.0, 0.0, 1.0))
-        # The starting values count as requests with one or two images of a quarter and of one
-        # megapixel, clamped to the sizes that the image processor makes.
+        # Synthetic prior samples for 1 or 2 images at 0.25 MP and 1 MP after pixel clamping.
         sizes = [self._clamp(n) / MEGAPIXEL for n in (MEGAPIXEL // 4, MEGAPIXEL)]
         self._prior_points = [(1.0, n, n * size) for n in (1.0, 2.0) for size in sizes]
 
@@ -303,11 +297,11 @@ class MediaTokens:
         return 1.0, float(len(clamped)), sum(clamped) / MEGAPIXEL
 
     def estimate(self, parts: PromptParts) -> float:
-        """Tokens of the media parts of a prompt, with the tokens that a request with media adds."""
+        """Estimated media token count for `parts`, including per-request media overhead."""
         return _dot(self.coef, self._features(parts.pixels)) if parts.pixels else 0.0
 
     def learn(self, parts: PromptParts, tokens: float) -> None:
-        """Update the estimate from the tokens that an engine counted beyond the text estimate."""
+        """Update fitted weights from tokens that an engine counted above the text estimate."""
         if not parts.pixels or None in parts.pixels or not math.isfinite(tokens):
             return
         features = self._features(parts.pixels)
@@ -320,7 +314,7 @@ class MediaTokens:
         self.coef = self._bounded(self._fit())
 
     def _fit(self) -> list[float]:
-        """Non-negative coefficients of the weighted least squares fit with the prior."""
+        """Non-negative coefficients from weighted least squares combined with the prior."""
         weight = PRIOR_WEIGHT / len(self._prior_points)
         points = self._prior_points
         matrix = [
@@ -331,8 +325,7 @@ class MediaTokens:
             self._moment[i] + weight * sum(x[i] * _dot(PRIOR, x) for x in points) for i in range(3)
         ]
         best, lowest = [0.0] * 3, 0.0
-        # The fit is convex, so the best of the solutions with each set of coefficients at 0
-        # that keep the others non-negative is the constrained optimum.
+        # For a convex quadratic objective, checking every active subset finds the global optimum.
         for mask in range(1, 8):
             free = [i for i in range(3) if mask >> i & 1]
             found = _solve([[matrix[i][j] for j in free] for i in free], [vector[i] for i in free])
@@ -347,7 +340,7 @@ class MediaTokens:
         return best
 
     def _bounded(self, fit: list[float]) -> list[float]:
-        """Interpolated coefficients moving toward the fit within the per-corner step bound."""
+        """Coefficients interpolated toward `fit` within the per-corner step bounds."""
         share = 1.0
         for corner in self._corners:
             old, new = _dot(self.coef, corner), _dot(fit, corner)

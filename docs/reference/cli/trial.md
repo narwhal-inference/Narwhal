@@ -13,15 +13,15 @@ Every `narwhal trial` subcommand accepts these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--base` | string | | HTTP origin of the router. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
+| `--base` | string | | Router HTTP origin. |
 | `--unix-socket` | path | | Unix socket for router requests. |
-| `--fleet` | path | | NarwhalFleet YAML file for auto-wiring. |
-| `--run` | path | | Local or deploy run directory for auto-wiring. |
-| `--out` | path | | New output directory. Required. |
-| `--api-key-env` | string | | Environment variable holding the bearer token. |
-| `--backend` | `llamacpp`, `sglang`, `trtllm` or `vllm` | inferred from fleet or template | Engine backend name. |
-| `--timeout` | float | `120.0` | Request timeout in seconds. |
+| `--fleet` | path | | NarwhalFleet YAML file used to resolve router settings. |
+| `--run` | path | | Local or SSH run directory used to resolve router settings. |
+| `--out` | path | | New output directory that must not exist yet. Required. |
+| `--api-key-env` | string | | Environment variable that holds the request bearer token. |
+| `--backend` | `llamacpp`, `sglang`, `trtllm` or `vllm` | backend from `--fleet` or local template | Engine backend. |
+| `--timeout` | float | `120.0` | Timeout in seconds per request and drain wait. |
 
 ## `narwhal trial prepare`
 
@@ -37,15 +37,15 @@ narwhal trial prepare [-h] [--format {text,json}] [--base BASE] [--unix-socket U
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--input-tokens` | integer | `8192` | Prompt tokens. |
-| `--output-tokens` | integer | `128` | Output tokens. |
-| `--seed` | integer | `1729` | Prompt generator seed. |
-| `--prefix-tokens` | integer | | Shared-prefix token count. |
-| `--families` | integer | | Distinct shared-prefix families. |
+| `--input-tokens` | integer | `8192` | Prompt tokens per request. |
+| `--output-tokens` | integer | `128` | Output tokens per request. |
+| `--seed` | integer | `1729` | Random seed for workload prompts. |
+| `--prefix-tokens` | integer | | Shared-prefix length in tokens (requires `--families`). |
+| `--families` | integer | | Number of distinct shared-prefix families (requires `--prefix-tokens`). |
 
 ## `narwhal trial run`
 
-Replay a prepared workload against a router and report SLO attainment.
+Send a prepared workload through a router at a fixed rate and report SLO attainment.
 
 ```text
 narwhal trial run [-h] [--format {text,json}] [--base BASE] [--unix-socket UNIX_SOCKET]
@@ -60,16 +60,16 @@ narwhal trial run [-h] [--format {text,json}] [--base BASE] [--unix-socket UNIX_
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--workload` | path | | Workload JSON path from prepare. Required. |
-| `--router-token-env` | string | | Environment variable holding the router control token. |
-| `--state-base` | string | | HTTP origin for reading /narwhal/state. |
-| `--state-socket` | path | | Unix socket for /narwhal/state. |
-| `--expected-model` | string | | Model name the workload must match. |
-| `--run-seed` | integer | `0` | Shared-prefix run seed. |
-| `--rate` | float | `0.5` | Requests offered per second. |
-| `--requests` | integer | `200` | Number of requests to offer. |
-| `--ttft` | float | `2.0` | TTFT target in seconds. |
-| `--tpot` | float | `0.0333` | TPOT target in seconds. |
-| `--attainment` | float | `0.95` | Required fraction of requests meeting targets. |
+| `--workload` | path | | Path to workload.json from prepare. Required. |
+| `--router-token-env` | string | | Environment variable that holds the router control token. |
+| `--state-base` | string | | HTTP origin for /narwhal/state when `--base` uses a load balancer. |
+| `--state-socket` | path | | Unix socket for /narwhal/state when `--unix-socket` uses a load balancer. |
+| `--expected-model` | string | | Served model name that the workload must match. |
+| `--run-seed` | integer | `0` | Per-run seed for shared-prefix suffixes. |
+| `--rate` | float | `0.5` | Requests sent per second. |
+| `--requests` | integer | `200` | Number of requests to send. |
+| `--ttft` | float | `2.0` | TTFT budget in seconds. |
+| `--tpot` | float | `0.0333` | TPOT budget in seconds. |
+| `--attainment` | float | `0.95` | Fraction of requests that must meet `--ttft` and `--tpot`. |
 | `--max-inflight` | integer | `64` | Maximum concurrent requests in flight. |
-| `--max-lag` | float | `0.05` | Maximum schedule lag in seconds. |
+| `--max-lag` | float | `0.05` | Maximum start lag in seconds after scheduled time. |

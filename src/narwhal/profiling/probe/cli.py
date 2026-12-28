@@ -1,4 +1,4 @@
-"""Command line of narwhal-profile."""
+"""Command-line interface for `narwhal-profile`."""
 
 from __future__ import annotations
 
@@ -222,20 +222,19 @@ def _main(argv: list[str]) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Parser of narwhal-profile."""
+    """Argument parser for `narwhal-profile`."""
     ap = argparse.ArgumentParser(
         description="Measure the prefill and decode curves of running engines and write a "
-        "profile for each to the profiles.path of the fleet config. With --refit-samples, refit "
-        "the prefill curves from saved samples. With --merge, combine measured profile stores. "
-        "With --copy-from, copy a measured profile to an engine of the same generation. Each "
-        "mode also writes a .samples.json sidecar beside the profile store.",
+        "profile for each to the profiles.path of the fleet config. The command also supports "
+        "--refit-samples from saved samples, --merge across profile stores, and --copy-from to "
+        "a matching engine. Each mode writes a .samples.json sidecar.",
     )
     add_version_argument(ap)
     add_tool_metrics_argument(ap)
     results.add_format(ap)
     ap.add_argument(
         "--fleet",
-        help="fleet config JSON file. Required unless --verify-card is given",
+        help="path to the fleet JSON file. Required without --verify-card",
     )
     ap.add_argument(
         "--export-card",
@@ -250,53 +249,49 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--model",
-        help="public model identifier recorded by --export-card "
-        "(default: normalized model of the fleet config)",
+        help="public model identifier for --export-card "
+        "(default: normalized model from the fleet config)",
     )
     ap.add_argument(
         "--gpu-model",
-        help="GPU model name recorded by --export-card "
-        "(default: hardware.accelerator of the fleet config)",
+        help="GPU model name for --export-card "
+        "(default: hardware.accelerator from the fleet config)",
     )
     ap.add_argument(
         "--gpu-memory-gib",
         type=float,
-        help="per-GPU memory in GiB recorded by --export-card "
-        "(default: known size of the GPU model)",
+        help="per-GPU memory in GiB for --export-card (default: table value for the GPU model)",
     )
     ap.add_argument(
         "--driver-version",
-        help="GPU driver version recorded by --export-card "
-        "(default: discovered host driver or unknown)",
+        help="GPU driver version for --export-card (default: detected host driver or unknown)",
     )
     ap.add_argument(
         "--kv-bytes-per-token",
         type=int,
-        help="KV cache bytes per token recorded by --export-card "
-        "(default: derived from model config or engine contract)",
+        help="KV cache bytes per token for --export-card "
+        "(default: value from model config or engine contract)",
     )
     ap.add_argument(
         "--only",
         action="append",
         default=[],
-        help="ID of an engine to profile. Repeat the option to select more engines (default: every "
-        "engine of the fleet)",
+        help="engine ID to profile. Repeat this option to select multiple engines "
+        "(default: all fleet engines)",
     )
     ap.add_argument(
         "--refit-samples",
         type=Path,
-        help="sample sidecar that covers every engine of the fleet. The command refits the "
-        "prefill curves from it, keeps the decode fits and writes the profiles to --out. Cannot "
-        "be combined with --only, --merge or --copy-from",
+        help="sample sidecar covering every fleet engine. Refits prefill curves, keeps decode "
+        "fits, and writes profiles to --out. Incompatible with --only, --merge, and --copy-from",
     )
     ap.add_argument(
         "--merge",
         type=Path,
         action="append",
         default=[],
-        help="measured profile store with a sample sidecar. Repeat to merge stores, "
-        "with later stores taking precedence for the same engine variant. Writes rows "
-        "for fleet engines only to --out",
+        help="measured profile store with a sample sidecar. Repeat this option to merge stores. "
+        "Later stores override earlier ones, and --out receives fleet engines only",
     )
     ap.add_argument(
         "--copy-from",
@@ -307,22 +302,22 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--out",
         type=Path,
-        help="profile store path to write. The path must not exist. Required with "
-        "--refit-samples, --merge and --copy-from. The command writes the sample sidecar to the "
-        "same path with the suffix .samples.json (default: profiles.path of the fleet config)",
+        help="output path for the profile store. The path must not exist. Required with "
+        "--refit-samples, --merge, and --copy-from. Also writes a .samples.json sidecar "
+        "(default: fleet profiles.path)",
     )
     ap.add_argument(
         "--limits",
         type=Path,
-        help="profiling limits file listing max_num_seqs for every fleet engine. A live "
-        "sweep drops the decode concurrency points above the limit of an engine and adds that "
-        "limit as a point (default: no limit)",
+        help="profiling limits file listing max_num_seqs per engine. Drops decode concurrency "
+        "points above max_num_seqs and adds max_num_seqs as a point (default: no limit)",
     )
     router = ap.add_mutually_exclusive_group()
     router.add_argument(
         "--router-url",
         help="router URL. Queries /narwhal/engines and /narwhal/lifecycle with "
-        "NARWHAL_ROUTER_TOKEN and fails unless profiled engines are drained or outside the fleet",
+        "NARWHAL_ROUTER_TOKEN. Fails unless the router reports profiled engines as drained or "
+        "outside the fleet",
     )
     router.add_argument(
         "--no-router",
@@ -333,55 +328,53 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--observation-timeout-s",
         type=float,
-        help="HTTP timeout in seconds of the health, tokenization, prefill, decode, metrics and "
-        "generation requests of a live sweep (default: the built-in limit of each request)",
+        help="HTTP timeout in seconds for each live sweep request "
+        "(default: built-in per-request limit)",
     )
     ap.add_argument(
         "--overwrite",
         action="store_true",
         help="replace the profile store and the sample sidecar of a live sweep. With --only, the "
-        "new store has the profiles of the selected engines only",
+        "new store contains only the selected engines",
     )
     ap.add_argument(
         "--prefill-lens",
         default=",".join(str(n) for n in PREFILL_LENS),
-        help="comma-separated input token counts of the prefill sweep. The sweep needs at least "
-        "three distinct counts below the live max_model_len of each engine "
+        help="comma-separated counts of input tokens for the prefill sweep. Requires at least "
+        "three distinct counts below each engine's live max_model_len "
         "(default: %(default)s)",
     )
     ap.add_argument(
         "--decode-concurrency",
         default=",".join(str(n) for n in DECODE_CONCURRENCY),
-        help="comma-separated counts of simultaneous decode streams. The sweep needs at least "
-        "two distinct counts within each engine's --limits value (or a lower limit that "
-        "narwhal-profile reads from attestation) "
-        "(default: %(default)s)",
+        help="comma-separated counts of concurrent decode streams. Requires at least two distinct "
+        "counts within each engine's --limits or lower attested limit (default: %(default)s)",
     )
     ap.add_argument(
         "--decode-input-lens",
         default=",".join(str(n) for n in DECODE_INPUT_LENS),
-        help="comma-separated input token counts of the decode sweep. The sweep needs at least "
-        "two distinct counts that leave room for --decode-tokens below the live max_model_len "
-        "of each engine (default: %(default)s)",
+        help="comma-separated counts of input tokens for the decode sweep. Requires at least "
+        "two distinct counts that fit with --decode-tokens below each engine's live "
+        "max_model_len (default: %(default)s)",
     )
     ap.add_argument(
         "--cached-prefix-lens",
         default=",".join(str(n) for n in CACHED_PREFIX_LENS),
-        help="comma-separated cached prefix token counts of the warm prefill sweep. The sweep "
-        "needs at least two distinct counts, and at least five prefix and suffix cases with "
+        help="comma-separated counts of cached prefix tokens for the warm prefill sweep. "
+        "Requires at least two distinct counts and five prefix-suffix pairs with "
         "--cached-suffix-lens (default: %(default)s)",
     )
     ap.add_argument(
         "--cached-suffix-lens",
         default=",".join(str(n) for n in CACHED_SUFFIX_LENS),
-        help="comma-separated uncached suffix token counts of the warm prefill sweep. The sweep "
-        "needs at least two distinct counts (default: %(default)s)",
+        help="comma-separated counts of uncached suffix tokens for the warm prefill sweep. "
+        "Requires at least two distinct counts (default: %(default)s)",
     )
     ap.add_argument(
         "--decode-tokens",
         type=int,
         default=DECODE_TOKENS,
-        help="output tokens of each decode stream, at least 3 (default: %(default)s)",
+        help="output tokens per decode stream, at least 3 (default: %(default)s)",
     )
     ap.add_argument(
         "--decode-repeats",
@@ -408,7 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--colocated",
         action="store_true",
         help="send load to peer engines in each profiled engine's shared_device group "
-        "engine during the live sweep. Requires the five --neighbour-* options",
+        "during the live sweep. Requires all five --neighbour-* options",
     )
     ap.add_argument(
         "--neighbour-prefill-rps",
@@ -423,18 +416,18 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--neighbour-prefill-tokens",
         type=int,
-        help="input tokens of each request to a prefill neighbour. Required with --colocated",
+        help="input tokens per request to a prefill neighbour. Required with --colocated",
     )
     ap.add_argument(
         "--neighbour-decode-input-tokens",
         type=int,
-        help="input tokens of each request to a decode neighbour. Required with --colocated",
+        help="input tokens per request to a decode neighbour. Required with --colocated",
     )
     ap.add_argument(
         "--neighbour-decode-output-tokens",
         type=int,
-        help="output tokens of each request to a decode neighbour. Input plus output tokens fit "
-        "the live max_model_len of the neighbour. Required with --colocated",
+        help="output tokens per request to a decode neighbour. Input plus output tokens must "
+        "fit within the neighbour's live max_model_len. Required with --colocated",
     )
     return ap
 

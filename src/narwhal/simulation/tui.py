@@ -1,4 +1,4 @@
-"""Interactive terminal counterfactual fleet studio (`WhatIfStudio`) using Rich and termios."""
+"""Interactive terminal studio (`WhatIfStudio`) for counterfactual fleet simulation."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ def _is_sensitive_name(name: str) -> bool:
 
 
 def discover_workspace(root: Path | None = None, *, max_depth: int = 3) -> WorkspaceDiscovery:
-    """Scan a workspace directory for local profile cards, journals, traces, and fleet files."""
+    """Profile cards, journals, traces, and fleet files discovered under a workspace directory."""
     base = (Path.cwd() if root is None else Path(root)).resolve()
     cards: list[Path] = []
     journals: list[Path] = []
@@ -145,7 +145,7 @@ def discover_workspace(root: Path | None = None, *, max_depth: int = 3) -> Works
 
 
 def detect_trace_format(path: Path) -> str:
-    """Infer one of `TRACE_FORMATS` from a file's extension and first non-empty record."""
+    """Trace format in `TRACE_FORMATS` inferred from file extension and first non-empty line."""
     suffix = path.suffix.lower()
     with path.open(encoding="utf-8") as handle:
         first_line = ""
@@ -180,7 +180,7 @@ def detect_trace_format(path: Path) -> str:
 
 
 def fuzzy_match_commands(query: str) -> tuple[str, ...]:
-    """Ordered slash commands matching a typed query prefix or subsequence."""
+    """Ordered slash commands that match a query prefix, substring, or subsequence."""
     needle = query.strip().lstrip("/").lower()
     if not needle:
         return tuple(cmd for cmd, _ in SLASH_COMMANDS)
@@ -207,7 +207,7 @@ def _default_bundled(catalog: Sequence[BundledCard]) -> BundledCard:
 
 
 class WhatIfStudio:
-    """Interactive Rich + termios flight deck for counterfactual fleet simulation."""
+    """Interactive terminal studio for counterfactual fleet simulation."""
 
     def __init__(
         self,
@@ -299,7 +299,7 @@ class WhatIfStudio:
 
     @property
     def catalog(self) -> tuple[BundledCard, ...]:
-        """Lazily verified catalog of bundled profile cards."""
+        """Bundled profile cards loaded and verified on first access."""
         if self._catalog is None:
             self._catalog = list_bundled_cards()
         return self._catalog
@@ -880,7 +880,7 @@ class WhatIfStudio:
         return Group(header_block, ribbon, center_block, score, prompt)
 
     def render_frame(self) -> Panel:
-        """Build the current Rich `Panel` frame fitted strictly to console dimensions."""
+        """Current Rich `Panel` frame sized to the active console dimensions."""
         width = max(40, self.console.width)
         height = max(18, self.console.height)
         inner_w = max(36, width - 4)
@@ -916,7 +916,7 @@ class WhatIfStudio:
             del self.rendered_frames[0]
 
     def run(self) -> CounterfactualReport:
-        """Run the interactive studio event loop and guarantee terminal mode restoration."""
+        """Run the studio loop, restore terminal settings on exit, and return the report."""
         term_ctx: contextlib.AbstractContextManager[Any] = (
             RawTerminal(self._stdin) if self._owns_termios else contextlib.nullcontext()
         )

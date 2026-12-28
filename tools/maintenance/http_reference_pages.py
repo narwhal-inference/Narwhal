@@ -122,7 +122,7 @@ COMPLETIONS = Page(
                 f"- {rule}"
                 for rule in (
                     "The body is a JSON object.",
-                    "Each number is finite, all text is valid Unicode, and values are nested at "
+                    "Each number is finite, all text is valid Unicode, and values nest at "
                     "most 500 levels deep.",
                     "`model` is a string, `stream` is a boolean, and `n`, `best_of`, "
                     "`max_tokens` and `max_completion_tokens` are positive 64-bit integers.",
@@ -133,10 +133,9 @@ COMPLETIONS = Page(
                     "`prompt_embeds` contains one prompt. When set, `prompt` must be absent or "
                     "empty.",
                     "`messages` is an array of objects.",
-                    "Every media part in `messages` uses a media type tested on the backend, "
-                    "every content part's `type` is a supported text type or tested media part "
-                    "type, and no content part sets `uuid`. See "
-                    "[Media types](../backends.md#media-types).",
+                    "Every media part in `messages` uses a tested backend media type, and no "
+                    "content part sets `uuid`. Every content part's `type` is a supported text or "
+                    "tested media type. See [Media types](../backends.md#media-types).",
                     "Each image in a `data:` URL in `messages` has at most 178,956,970 pixels, "
                     "the maximum that Pillow decodes on the engines.",
                     "Each `image_url` and `audio_url` in `messages` is a `data:` URL, or an HTTP "
@@ -160,10 +159,10 @@ COMPLETIONS = Page(
             "`serving.max_request_bytes`, and HTTP 404 (`model_not_found`) if `model` does not "
             "match the served model.\n\n"
             "Media in a `data:` URL counts toward `serving.max_request_bytes` in base64, which "
-            "takes 4 bytes for every 3 bytes of the file. With the default limit of 4 MiB "
+            "takes 4 bytes for every 3 bytes of the file. With the default 4 MiB limit "
             "(4,194,304 bytes), a request carries at most 3 MiB (3,145,728 bytes) of inline "
-            "media, minus three-quarters of the remaining body size. To accept larger media, "
-            "raise `serving.max_request_bytes`.",
+            "media. Other JSON fields reduce that budget by three-quarters of their byte size. "
+            "To accept larger media, raise `serving.max_request_bytes`.",
         ),
         (
             "Backend fields",

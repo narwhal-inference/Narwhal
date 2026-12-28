@@ -1,4 +1,4 @@
-"""The `narwhal deploy` actions of the local target."""
+"""Handlers for `narwhal deploy` actions on the local target."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def local_command(args: argparse.Namespace) -> int:
 
 
 def _init_download_row(name: str, done: int, total: int, rate_bps: float) -> Table:
-    """Compact live progress row for one local asset download."""
+    """Rich progress row for one asset download on the local target."""
     grid = Table.grid(padding=(0, 1))
     grid.add_column(no_wrap=True)
     if total > 0:

@@ -56,14 +56,14 @@ PHASE_WAIT_S = 3600.0
 
 
 def device_key(spec: EngineSpec) -> str:
-    """Shared-device group of an engine, or a key of its own for a dedicated device."""
+    """Shared-device group name for an engine, or a unique key for a dedicated device."""
     return spec.shared_device.group if spec.shared_device is not None else f"engine:{spec.iid}"
 
 
 def _profile_lanes(
     targets: list[EngineSpec], *, colocated: bool, paired: bool = False
 ) -> list[list[EngineSpec]]:
-    """Lanes of engines, profiled in order within a lane and concurrently across lanes."""
+    """Engine lanes that run sequentially within each lane and concurrently across lanes."""
     if colocated or (paired and any(spec.shared_device is not None for spec in targets)):
         return [list(targets)]
     if paired:
@@ -86,7 +86,7 @@ def pool_size(
     limits: dict[str, int] | None = None,
     targets: list[EngineSpec] | None = None,
 ) -> int:
-    """HTTP connections needed by the sweep at its largest decode cohort."""
+    """HTTP connection count that the sweep requires at its widest decode concurrency."""
     limits = limits or {}
     largest = max(
         (
@@ -172,7 +172,7 @@ def _pair_roles(
     switched: set[str] | None = None,
     key: EngineKey | None = None,
 ) -> Callable[[Role], Awaitable[None]]:
-    """Callback that places an engine and its peer in the roles of a sweep phase."""
+    """Async callback that assigns prefill and decode roles to an engine and its peer."""
     engine_key = key or EngineKey(cfg)
     control_limits = httpx.Limits(keepalive_expiry=dialect.keepalive_expiry_s)
 
@@ -229,7 +229,7 @@ def _lane_worker(
 
 
 def _stand_in(phases: Any) -> None:
-    """Take the place of a finished lane at the phase barrier."""
+    """Wait at the phase barrier on behalf of a finished lane."""
     with contextlib.suppress(threading.BrokenBarrierError):
         while True:
             phases.wait(PHASE_WAIT_S)
@@ -612,7 +612,7 @@ class ProfileRejected(RuntimeError):
         self.kept = kept
 
     def __reduce__(self) -> tuple[Any, ...]:
-        """Rebuild with the keyword arguments, as a lane process returns it to the parent."""
+        """Pickle tuple that reconstructs this exception across worker processes."""
         return (_rejection, (str(self), self.remeasure, self.kept))
 
 
@@ -624,7 +624,7 @@ def _rejection(
 
 REJECTED_REMEASUREMENTS = 2
 
-# A fit error up to this multiple of its limit is taken for measurement noise.
+# Retry a rejected profile when its fit errors stay within this multiple of their limits.
 REMEASURE_WITHIN = 2.0
 
 
@@ -644,7 +644,7 @@ def _noise(profile: Profile, max_fit_mape: float, max_cv_mape: float) -> bool:
 def attested_limits(
     limits: Mapping[str, int], launches: Mapping[str, dict], identity: EngineIdentityReader
 ) -> dict[str, int]:
-    """Sequence limit of each engine in a limits file, at most the limit in its attested launch."""
+    """Per-engine sequence limits clamped to each engine's attested launch limit."""
     bounded = dict(limits)
     for iid, launch in launches.items():
         attested = identity.sequence_limit({"launch": launch})
@@ -654,7 +654,7 @@ def attested_limits(
 
 
 def _prefill_r2(profile: Profile, engine_evidence: Mapping[str, Any]) -> float | None:
-    """Compute prefill curve R^2 when measured prefill samples are present in evidence."""
+    """Prefill curve R^2 when the evidence includes measured prefill samples, or None."""
     samples = engine_evidence.get("prefill") or engine_evidence.get("prefill_samples")
     if not isinstance(samples, list) or len(samples) < 2:
         return None
@@ -688,7 +688,7 @@ def _prefill_r2(profile: Profile, engine_evidence: Mapping[str, Any]) -> float |
 
 @dataclass
 class _Profiler:
-    """State of one sweep and the steps that profile one engine."""
+    """Sweep state and per-engine measurement runner for a fleet profiling pass."""
 
     cfg: FleetConfig
     client: httpx.AsyncClient
@@ -998,7 +998,7 @@ class _Colocation:
 
 
 class _KeptRoles:
-    """Context manager that restores the roles of the engines switched by the sweep."""
+    """Async context manager that restores any engine roles changed during a sweep."""
 
     def __init__(
         self,

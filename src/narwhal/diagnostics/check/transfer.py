@@ -23,7 +23,7 @@ from .engines import PROBE_PROMPT
 from .evidence import pair_snapshot, same_generation
 from .report import Report
 
-# The InfiniBand port_xmit_data counter counts data octets divided by 4.
+# InfiniBand port_xmit_data counts octets in 4-byte words.
 HCA_WORD_BYTES = 4
 
 
@@ -33,7 +33,7 @@ async def gate_hca(
     rep: Report,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Mapping[str, Any]]:
-    """Check HCA counters for engines with same-host KV peers; return usable values."""
+    """Check HCA counters for engines with same-host peers and return readable port records."""
     readings: dict[str, Mapping[str, Any]] = {}
     lines: list[tuple[bool | None, str]] = []
     unchecked: list[str] = []
@@ -103,7 +103,7 @@ async def gate_hca(
 
 
 def _one_host(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Whether two HCA readings come from one host."""
+    """Whether two HCA readings come from the same host."""
     if a.get("host") and b.get("host"):
         return bool(a["host"] == b["host"])
     return bool(a["boot_id"] == b["boot_id"])
@@ -118,14 +118,14 @@ def _port(reading: Mapping[str, Any]) -> str:
 
 
 def _same_host(hca: Mapping[str, Mapping[str, Any]], src: str, dst: str) -> bool:
-    """Whether two engines hold HCA transmit counters on one host."""
+    """Whether both engines publish readable HCA counters on the same host."""
     return src in hca and dst in hca and _one_host(hca[src], hca[dst])
 
 
 async def gate_produce(
     cfg: FleetConfig, live: set[str], client: EngineClient, rep: Report
 ) -> dict[str, PrefillResult | None]:
-    """Run a prefill probe on each live engine and return the handoffs produced."""
+    """Run a prefill probe on each live engine and return the KV handoffs."""
     print("produce")
     handoffs: dict[str, PrefillResult | None] = {}
     if client.kv.concurrent:
@@ -410,9 +410,8 @@ async def _warm(
     launches: Mapping[str, Any],
     body: dict[str, Any],
 ) -> str:
-    """Handoff into a consumer without the first-token deadline, as the outcome to print."""
-    # A consumer's first handoff after its engine starts or first takes the decode role can
-    # take longer than the calibrated deadline, which comes from engines already in use.
+    """Outcome text from one warm-up KV handoff without the first-token deadline."""
+    # The first decode handoff on a cold engine can exceed the steady-state calibrated deadline.
     src, dst = pair
     first: float | None = None
     try:
@@ -439,7 +438,7 @@ async def _warm(
 async def _hca_reading(
     cfg: FleetConfig, attestation_url: str, expected: Mapping[str, Any]
 ) -> Mapping[str, Any]:
-    """Current HCA counters of an engine, read from the port of an earlier reading."""
+    """Latest HCA counter reading from `attestation_url` for the expected port."""
     reading = await read_hca_counters(attestation_url, timeout_s=cfg.health_timeout_s)
     if reading is None or any(
         reading.get(name) != expected.get(name) for name in ("device", "port", "boot_id", "host")
@@ -455,7 +454,7 @@ def _skip_unprobed_hca(
     checked: set[tuple[str, str]],
     rep: Report,
 ) -> None:
-    """Skip the HCA path of each producer with a same-host peer that no probe covered."""
+    """Record a skip for each producer whose same-host HCA path had no probe."""
     by_id = {spec.iid: spec for spec in cfg.engines}
     eligible = validation_pairs([by_id[iid] for iid in ids], mesh=True)
     for src in sorted({src for src, dst in eligible if _same_host(hca, src, dst)}):

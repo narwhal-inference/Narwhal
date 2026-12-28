@@ -1,4 +1,4 @@
-"""Unified `narwhal profile` subcommand group delegating to `narwhal-profile`."""
+"""`narwhal profile` subcommands that delegate to `narwhal-profile`."""
 
 from __future__ import annotations
 
@@ -36,43 +36,49 @@ def add_commands(commands: Any) -> None:
     )
     results.add_format(sweep)
     add_tool_metrics_argument(sweep)
-    sweep.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
+    sweep.add_argument("--fleet", required=True, help="path to the fleet JSON file")
     sweep.add_argument("--only", action="append", default=[], help="engine ID to profile")
-    sweep.add_argument("--out", help="output profile store path")
-    sweep.add_argument("--limits", help="profiling limits file listing max_num_seqs")
+    sweep.add_argument("--out", help="output path for the profile store")
+    sweep.add_argument("--limits", help="profiling limits file listing max_num_seqs per engine")
     router = sweep.add_mutually_exclusive_group()
     router.add_argument("--router-url", help="router URL for checking drained state")
-    router.add_argument("--no-router", action="store_true", help="declare no router serves engines")
-    sweep.add_argument(
-        "--observation-timeout-s", type=float, help="HTTP timeout in seconds per probe"
+    router.add_argument(
+        "--no-router",
+        action="store_true",
+        help="declare that no router serves the fleet engines",
     )
     sweep.add_argument(
-        "--overwrite", action="store_true", help="replace existing profile store and sidecar"
+        "--observation-timeout-s", type=float, help="HTTP timeout in seconds for each sweep request"
+    )
+    sweep.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace the existing profile store and sample sidecar",
     )
     sweep.add_argument(
         "--prefill-lens",
         default=",".join(str(n) for n in PREFILL_LENS),
-        help="comma-separated input token counts for prefill sweep (default: %(default)s)",
+        help="comma-separated counts of input tokens for the prefill sweep (default: %(default)s)",
     )
     sweep.add_argument(
         "--decode-concurrency",
         default=",".join(str(n) for n in DECODE_CONCURRENCY),
-        help="comma-separated decode concurrency steps (default: %(default)s)",
+        help="comma-separated counts of concurrent decode streams (default: %(default)s)",
     )
     sweep.add_argument(
         "--decode-input-lens",
         default=",".join(str(n) for n in DECODE_INPUT_LENS),
-        help="comma-separated input token counts for decode sweep (default: %(default)s)",
+        help="comma-separated counts of input tokens for the decode sweep (default: %(default)s)",
     )
     sweep.add_argument(
         "--cached-prefix-lens",
         default=",".join(str(n) for n in CACHED_PREFIX_LENS),
-        help="comma-separated cached prefix token counts (default: %(default)s)",
+        help="comma-separated counts of cached prefix tokens (default: %(default)s)",
     )
     sweep.add_argument(
         "--cached-suffix-lens",
         default=",".join(str(n) for n in CACHED_SUFFIX_LENS),
-        help="comma-separated uncached suffix token counts (default: %(default)s)",
+        help="comma-separated counts of uncached suffix tokens (default: %(default)s)",
     )
     sweep.add_argument(
         "--decode-tokens",
@@ -102,19 +108,29 @@ def add_commands(commands: Any) -> None:
         "--colocated", action="store_true", help="send load to colocated peer engines"
     )
     sweep.add_argument(
-        "--neighbour-prefill-rps", type=float, help="prefill neighbour requests per second"
+        "--neighbour-prefill-rps",
+        type=float,
+        help="requests per second to each prefill neighbour",
     )
     sweep.add_argument(
-        "--neighbour-decode-rps", type=float, help="decode neighbour requests per second"
+        "--neighbour-decode-rps",
+        type=float,
+        help="requests per second to each decode neighbour",
     )
     sweep.add_argument(
-        "--neighbour-prefill-tokens", type=int, help="prefill neighbour input tokens"
+        "--neighbour-prefill-tokens",
+        type=int,
+        help="input tokens per request to a prefill neighbour",
     )
     sweep.add_argument(
-        "--neighbour-decode-input-tokens", type=int, help="decode neighbour input tokens"
+        "--neighbour-decode-input-tokens",
+        type=int,
+        help="input tokens per request to a decode neighbour",
     )
     sweep.add_argument(
-        "--neighbour-decode-output-tokens", type=int, help="decode neighbour output tokens"
+        "--neighbour-decode-output-tokens",
+        type=int,
+        help="output tokens per request to a decode neighbour",
     )
 
     refit = verbs.add_parser(
@@ -123,28 +139,32 @@ def add_commands(commands: Any) -> None:
         description="Refit prefill curves from saved samples without contacting engines.",
     )
     results.add_format(refit)
-    refit.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
+    refit.add_argument("--fleet", required=True, help="path to the fleet JSON file")
     refit.add_argument(
-        "--samples", "--refit-samples", dest="samples", required=True, help="sample sidecar path"
+        "--samples",
+        "--refit-samples",
+        dest="samples",
+        required=True,
+        help="path to the sample sidecar",
     )
-    refit.add_argument("--out", required=True, help="output profile store path")
+    refit.add_argument("--out", required=True, help="output path for the profile store")
 
     merge = verbs.add_parser(
         "merge",
         help="Merge measured profile stores into one fleet store",
-        description="Combine measured profile stores and keep rows for the configured fleet.",
+        description="Merge measured profile stores and keep rows for the configured fleet.",
     )
     results.add_format(merge)
-    merge.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
+    merge.add_argument("--fleet", required=True, help="path to the fleet JSON file")
     merge.add_argument(
         "--store",
         "--merge",
         dest="stores",
         action="append",
         required=True,
-        help="measured profile store path",
+        help="path to a measured profile store",
     )
-    merge.add_argument("--out", required=True, help="output profile store path")
+    merge.add_argument("--out", required=True, help="output path for the profile store")
 
     copy = verbs.add_parser(
         "copy",
@@ -152,10 +172,14 @@ def add_commands(commands: Any) -> None:
         description="Copy a measured profile from one engine to a matching target engine.",
     )
     results.add_format(copy)
-    copy.add_argument("--fleet", required=True, help="path of the router fleet JSON file")
-    copy.add_argument("--from", dest="copy_from", required=True, metavar="IID", help="source ID")
-    copy.add_argument("--to", dest="to_engine", required=True, metavar="IID", help="target ID")
-    copy.add_argument("--out", required=True, help="output profile store path")
+    copy.add_argument("--fleet", required=True, help="path to the fleet JSON file")
+    copy.add_argument(
+        "--from", dest="copy_from", required=True, metavar="IID", help="source engine ID"
+    )
+    copy.add_argument(
+        "--to", dest="to_engine", required=True, metavar="IID", help="target engine ID"
+    )
+    copy.add_argument("--out", required=True, help="output path for the profile store")
 
 
 def _sweep_argv(args: argparse.Namespace) -> list[str]:
@@ -196,7 +220,7 @@ def _sweep_argv(args: argparse.Namespace) -> list[str]:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Dispatch `narwhal profile` actions to the shared `narwhal-profile` runner."""
+    """Run `narwhal profile` by delegating to `narwhal-profile` and return the exit status."""
     from . import cli as probe_cli
 
     action = args.profile_action

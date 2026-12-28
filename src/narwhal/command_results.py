@@ -1,4 +1,4 @@
-"""Command results in JSON, with status, data, artifacts and redacted errors."""
+"""JSON command-result envelope with status, data, artifacts, and redacted errors."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ EXIT_CODES = {
 
 @dataclass
 class _Result:
-    """Result of the command in progress."""
+    """Mutable result state for the active command."""
 
     command: str
     operation: str
@@ -50,23 +50,23 @@ _active: ContextVar[_Result | None] = ContextVar("command_result", default=None)
 
 
 def json_mode() -> bool:
-    """Whether the command in progress reports a JSON result."""
+    """Whether the active command emits a JSON result document."""
     return _active.get() is not None
 
 
 def add_format(parser: argparse.ArgumentParser) -> None:
-    """Add the `--format` option that selects text or JSON output."""
+    """Add the `--format` option for text or JSON output."""
     parser.add_argument(
         "--format",
         choices=("text", "json"),
         default="text",
-        help="output format. json prints one command result document on stdout and all other "
-        "output on stderr (default: %(default)s)",
+        help="output format. json writes one result document to stdout and sends other output "
+        "to stderr (default: %(default)s)",
     )
 
 
 def add_color(parser: argparse.ArgumentParser) -> None:
-    """Add the `--color` option that selects terminal color mode."""
+    """Add the `--color` option for terminal color output."""
     parser.add_argument(
         "--color",
         choices=COLOR_CHOICES,
@@ -76,7 +76,7 @@ def add_color(parser: argparse.ArgumentParser) -> None:
 
 
 def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
-    """Arguments without valid `--color` options, and the selected color mode."""
+    """Arguments without valid `--color` flags, plus the selected color mode."""
     stripped: list[str] = []
     selected: ColorMode = "auto"
     index = 0
@@ -101,31 +101,31 @@ def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
 
 
 def protect_environment(name: str) -> None:
-    """Mark the value of an environment variable as a secret to redact from the result."""
+    """Register an environment variable's value for redaction from the active result."""
     if (result := _active.get()) is not None and name and (value := os.environ.get(name)):
         result.secrets.add(value)
 
 
 def protect_value(value: str | None) -> None:
-    """Mark a secret value for redaction from the active command result."""
+    """Register a secret value for redaction from the active result."""
     if (result := _active.get()) is not None and value:
         result.secrets.add(value)
 
 
 def set_operation(operation: str) -> None:
-    """Set the operation named in the command result."""
+    """Set the operation name on the active result."""
     if (result := _active.get()) is not None:
         result.operation = operation
 
 
 def set_data(data: Mapping[str, Any]) -> None:
-    """Add fields to the data of the command result."""
+    """Merge key-value fields into the active result payload."""
     if (result := _active.get()) is not None:
         result.data.update(data)
 
 
 def set_status(status: str) -> None:
-    """Set the status of the command result."""
+    """Set the status code on the active result."""
     if status not in EXIT_CODES:
         raise ValueError(f"unknown command status {status!r}")
     if (result := _active.get()) is not None:
@@ -133,7 +133,7 @@ def set_status(status: str) -> None:
 
 
 def _signature(path: Path) -> tuple[int, int] | None:
-    """Modification time and size of a file, or None when the file is missing."""
+    """File modification time in nanoseconds and byte size, or None if absent."""
     try:
         stat = path.stat()
         return stat.st_mtime_ns, stat.st_size
@@ -142,7 +142,7 @@ def _signature(path: Path) -> tuple[int, int] | None:
 
 
 def add_artifact(kind: str, path: str | Path) -> None:
-    """Register a file as an artifact of the command result."""
+    """Record a file path as an artifact on the active result."""
     if (result := _active.get()) is not None:
         resolved = Path(path).expanduser().absolute()
         result.artifacts.setdefault(resolved, (kind, _signature(resolved)))
@@ -157,7 +157,7 @@ def record_error(
     field: str | None = None,
     context: Mapping[str, Any] | None = None,
 ) -> None:
-    """Add an error to the command result."""
+    """Append a structured error entry to the active result."""
     if (result := _active.get()) is not None:
         row: dict[str, Any] = {"code": code, "message": message, "command": result.command}
         row.update(
@@ -173,7 +173,7 @@ def record_error(
 
 
 class _RedactedStream:
-    """Text stream that redacts each line and keeps the last argument error."""
+    """Line-buffered text stream that redacts secrets and records the last argument error."""
 
     def __init__(self, stream: TextIO, redact: Callable[[str], str]) -> None:
         self.stream = stream
@@ -182,7 +182,7 @@ class _RedactedStream:
         self.argument_error = ""
 
     def write(self, value: str) -> int:
-        """Redact and forward each complete line."""
+        """Redact each complete line and write it to the wrapped stream."""
         self.pending += value
         while "\n" in self.pending:
             line, self.pending = self.pending.split("\n", 1)
@@ -193,20 +193,20 @@ class _RedactedStream:
         return len(value)
 
     def flush(self) -> None:
-        """Forward the pending partial line, redacted."""
+        """Redact any buffered partial line and flush the wrapped stream."""
         if self.pending:
             self.stream.write(self.redact(self.pending))
             self.pending = ""
         self.stream.flush()
 
     def isatty(self) -> bool:
-        """Whether the stream is a terminal, which it never is."""
+        """Whether the stream is an interactive terminal (always False)."""
         return False
 
 
 @contextmanager
 def _child_stdout(diagnostics: _RedactedStream) -> Iterator[None]:
-    """Capture the output of child processes and replay it through the diagnostics stream."""
+    """Capture child-process stdout and stderr and replay them through `diagnostics`."""
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as capture:
         saved_stdout, saved_stderr = os.dup(1), os.dup(2)
         original_stream = diagnostics.stream
@@ -237,7 +237,7 @@ def _child_stdout(diagnostics: _RedactedStream) -> Iterator[None]:
 
 
 def output_arguments(argv: list[str]) -> tuple[list[str], bool]:
-    """Arguments without the `--format` option, and whether JSON output was requested."""
+    """Arguments without `--format`, plus whether `--format json` appears."""
     stripped: list[str] = []
     requested = False
     index = 0
@@ -258,7 +258,7 @@ def output_arguments(argv: list[str]) -> tuple[list[str], bool]:
 
 
 def _exception(exc: BaseException) -> tuple[str, str]:
-    """Result status and error code of an exception."""
+    """Result status and error code mapped from `exc`."""
     if isinstance(exc, KeyboardInterrupt):
         return "interrupted", "stage_cancelled" if hasattr(exc, "stage") else "interrupted"
     if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) or (
@@ -286,7 +286,7 @@ def invoke(
     operation: str = "run",
     capture_child_stdout: bool = True,
 ) -> int:
-    """Run a command and, when JSON output is requested, print its result as one JSON document."""
+    """Run `callback` and emit one JSON result document when `--format json` is active."""
     raw = list(sys.argv[1:] if argv is None else argv)
     without_format, requested = output_arguments(raw)
     arguments, selected_color = color_arguments(without_format)

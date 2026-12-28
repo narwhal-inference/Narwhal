@@ -42,7 +42,7 @@ Paths are relative to `src/narwhal/`.
 - Load a backend with `narwhal.backends.load`.
 - Import a name from the module that defines it.
 - Use only the standard library in the modules listed under `STANDALONE` in `tools/maintenance/check_boundary.py`.
-- Don't move or rename any module invoked via `python -m` by an image, the chart, or a deploy stage. Released artifacts depend on those import paths, and `make boundary` doesn't check for them (reviewers do).
+- Do not move or rename any module invoked via `python -m` by a container image, the Helm chart, or a deploy stage. Released artifacts depend on those import paths, and reviewers enforce stability because `make boundary` does not check CLI module paths.
 
 `make boundary` also enforces the package rules listed under `RULES` in `tools/maintenance/check_boundary.py`. Each failure names the rule it breaks.
 

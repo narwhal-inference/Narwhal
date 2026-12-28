@@ -1,4 +1,4 @@
-"""Offline validation, inspection, and diff helpers for NarwhalFleet YAML and router JSON."""
+"""Helpers that validate, inspect, and compare NarwhalFleet YAML and router-fleet JSON offline."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def _has_path(document: Mapping[str, Any], path: str) -> bool:
 
 
 def detect_kind(path: Path) -> str:
-    """Detect whether a file is a router fleet JSON file or a NarwhalFleet YAML manifest."""
+    """Configuration kind (`router_fleet_json` or `narwhal_fleet_yaml`) detected for `path`."""
     text = path.read_text(encoding="utf-8")
     if path.suffix.lower() in (".yaml", ".yml"):
         return MANIFEST_KIND
@@ -57,7 +57,7 @@ def detect_kind(path: Path) -> str:
 
 
 def _manifest_target(document: Mapping[str, Any]) -> str:
-    """Target inferred from the top-level sections of a NarwhalFleet spec."""
+    """Deployment target (`local`, `ssh`, or `kubernetes`) inferred from `document`."""
     spec = document.get("spec")
     if isinstance(spec, Mapping):
         if "local" in spec:
@@ -68,7 +68,7 @@ def _manifest_target(document: Mapping[str, Any]) -> str:
 
 
 def _scrub(value: Any, redactor: Redactor | None = None) -> Any:
-    """Return a copy of a configuration mapping with secret values and references redacted."""
+    """Copy of `value` with secret values and secret-reference fields redacted."""
     active = redactor or Redactor()
     if redactor is None:
         active.references(value)
@@ -77,7 +77,7 @@ def _scrub(value: Any, redactor: Redactor | None = None) -> Any:
 
 
 def _redact_reference_keys(value: Any) -> Any:
-    """Replace secret reference fields with the redaction placeholder."""
+    """Copy of `value` with secret-reference keys replaced by the redaction placeholder."""
     if isinstance(value, Mapping):
         return {
             str(key): REDACTED if str(key) in _SECRET_REFERENCE_KEYS else _redact_reference_keys(v)
@@ -91,7 +91,7 @@ def _redact_reference_keys(value: Any) -> Any:
 
 
 def _estimate_ttft(env: Mapping[str, str], model: str, *, field_name: Any) -> dict[str, Any] | None:
-    """Compute an offline TTFT budget estimate against a local model config.json."""
+    """Offline TTFT-budget estimate computed from a local model `config.json`."""
     from ..deployment.capacity import estimate as estimate_mod
     from ..deployment.capacity import feasibility
 
@@ -116,7 +116,7 @@ def _estimate_ttft(env: Mapping[str, str], model: str, *, field_name: Any) -> di
 def _slo_summary(
     spec: Mapping[str, Any], fallback: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Normalized SLO target summary extracted from a NarwhalFleet spec."""
+    """Normalized SLO targets extracted from a NarwhalFleet `spec` mapping."""
     slo = spec.get("slo")
     raw = slo if isinstance(slo, Mapping) else {}
     fb = fallback or {}
@@ -128,7 +128,7 @@ def _slo_summary(
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
-    """Return a mapping unchanged, or an empty mapping for other values."""
+    """Input `value` when it is a mapping, or an empty dict otherwise."""
     return value if isinstance(value, Mapping) else {}
 
 
@@ -265,7 +265,7 @@ def inspect_manifest(path: Path, *, model: str | None = None) -> dict[str, Any]:
 
 
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
-    """Flatten nested mappings and lists into dotted leaf paths."""
+    """Flat mapping from dotted leaf paths to scalar or empty-container values."""
     leaves: dict[str, Any] = {}
     if isinstance(value, Mapping):
         if not value and prefix:
@@ -293,7 +293,7 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def _list_key(items: list[Any]) -> str | None:
-    """Return a unique identity key for a list of mappings, or None."""
+    """Unique identity key (`name`, `iid`, or `engine`) shared across `items`, or None."""
     for candidate in ("name", "iid", "engine"):
         if all(isinstance(item, Mapping) and candidate in item for item in items):
             values = [str(item[candidate]) for item in items]
@@ -303,7 +303,7 @@ def _list_key(items: list[Any]) -> str | None:
 
 
 def _load_for_diff(path: Path, kind: str) -> dict[str, Any]:
-    """Load and scrub one configuration file for diffing."""
+    """Load, validate, and redact one configuration file for comparison."""
     if kind == ROUTER_KIND:
         cfg = FleetConfig.load(path)
         return dict(_scrub(inspect_config(cfg, path)["settings"]))
@@ -312,7 +312,7 @@ def _load_for_diff(path: Path, kind: str) -> dict[str, Any]:
 
 
 def format_value(value: Any) -> str:
-    """Format a leaf diff value compactly for terminal display."""
+    """Compact single-line string for one diff value in terminal output."""
     if value is None:
         return "<unset>"
     if isinstance(value, str):
@@ -321,7 +321,7 @@ def format_value(value: Any) -> str:
 
 
 def diff_configs(left: Path, right: Path) -> dict[str, Any]:
-    """Compare two router fleet JSON files or two NarwhalFleet YAML manifests offline."""
+    """Compare two JSON router-fleet files or two YAML NarwhalFleet manifests offline."""
     left_kind = detect_kind(left)
     right_kind = detect_kind(right)
     if left_kind != right_kind:

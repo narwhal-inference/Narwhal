@@ -1,4 +1,4 @@
-"""Headless Console tests for local `progress.View` and download progress formatting."""
+"""Tests for local `progress.View` and download progress formatting in a headless console."""
 
 from __future__ import annotations
 

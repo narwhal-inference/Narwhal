@@ -44,40 +44,40 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 | --- | --- | --- | --- |
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
-| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Fleet config JSON file. Required unless `--verify-card` is given. |
+| `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
+| `--fleet` | string | | Path to the fleet JSON file. Required without `--verify-card`. |
 | `--export-card` | path | | Profile card path to write from one measured, non-colocated profile in profiles.path and its sample sidecar. The path must not exist. |
 | `--verify-card` | path | | Profile card file to verify from its raw samples on CPU without a fleet config. |
-| `--model` | string | normalized model of the fleet config | Public model identifier recorded by `--export-card`. |
-| `--gpu-model` | string | hardware.accelerator of the fleet config | GPU model name recorded by `--export-card`. |
-| `--gpu-memory-gib` | float | known size of the GPU model | Per-GPU memory in GiB recorded by `--export-card`. |
-| `--driver-version` | string | discovered host driver or unknown | GPU driver version recorded by `--export-card`. |
-| `--kv-bytes-per-token` | integer | derived from model config or engine contract | KV cache bytes per token recorded by `--export-card`. |
-| `--only` | string, repeatable | every engine of the fleet | ID of an engine to profile. Repeat the option to select more engines. |
-| `--refit-samples` | path | | Sample sidecar that covers every engine of the fleet. The command refits the prefill curves from it, keeps the decode fits and writes the profiles to `--out`. Cannot be combined with `--only`, `--merge` or `--copy-from`. |
-| `--merge` | path, repeatable | | Measured profile store with a sample sidecar. Repeat to merge stores, with later stores taking precedence for the same engine variant. Writes rows for fleet engines only to `--out`. |
+| `--model` | string | normalized model from the fleet config | Public model identifier for `--export-card`. |
+| `--gpu-model` | string | hardware.accelerator from the fleet config | GPU model name for `--export-card`. |
+| `--gpu-memory-gib` | float | table value for the GPU model | Per-GPU memory in GiB for `--export-card`. |
+| `--driver-version` | string | detected host driver or unknown | GPU driver version for `--export-card`. |
+| `--kv-bytes-per-token` | integer | value from model config or engine contract | KV cache bytes per token for `--export-card`. |
+| `--only` | string, repeatable | all fleet engines | Engine ID to profile. Repeat this option to select multiple engines. |
+| `--refit-samples` | path | | Sample sidecar covering every fleet engine. Refits prefill curves, keeps decode fits, and writes profiles to `--out`. Incompatible with `--only`, `--merge`, and `--copy-from`. |
+| `--merge` | path, repeatable | | Measured profile store with a sample sidecar. Repeat this option to merge stores. Later stores override earlier ones, and `--out` receives fleet engines only. |
 | `--copy-from` | string | | Engine ID with a measured profile in profiles.path to copy to `--only` and write to `--out`. Both engines must attest the same generation and KV capacity. |
-| `--out` | path | profiles.path of the fleet config | Profile store path to write. The path must not exist. Required with `--refit-samples`, `--merge` and `--copy-from`. The command writes the sample sidecar to the same path with the suffix .samples.json. |
-| `--limits` | path | no limit | Profiling limits file listing max_num_seqs for every fleet engine. A live sweep drops the decode concurrency points above the limit of an engine and adds that limit as a point. |
-| `--router-url` | string | | Router URL. Queries /narwhal/engines and /narwhal/lifecycle with `NARWHAL_ROUTER_TOKEN` and fails unless profiled engines are drained or outside the fleet. |
+| `--out` | path | fleet profiles.path | Output path for the profile store. The path must not exist. Required with `--refit-samples`, `--merge`, and `--copy-from`. Also writes a .samples.json sidecar. |
+| `--limits` | path | no limit | Profiling limits file listing max_num_seqs per engine. Drops decode concurrency points above max_num_seqs and adds max_num_seqs as a point. |
+| `--router-url` | string | | Router URL. Queries /narwhal/engines and /narwhal/lifecycle with `NARWHAL_ROUTER_TOKEN`. Fails unless the router reports profiled engines as drained or outside the fleet. |
 | `--no-router` | flag | | Declare that no router serves the engines of the fleet. Applies to a sweep with `--only` that switches engine roles. |
-| `--observation-timeout-s` | float | the built-in limit of each request | HTTP timeout in seconds of the health, tokenization, prefill, decode, metrics and generation requests of a live sweep. |
-| `--overwrite` | flag | | Replace the profile store and the sample sidecar of a live sweep. With `--only`, the new store has the profiles of the selected engines only. |
-| `--prefill-lens` | string | `1024,1300,2300,4096,4300,8192,8300,12300` | Comma-separated input token counts of the prefill sweep. The sweep needs at least three distinct counts below the live max_model_len of each engine. |
-| `--decode-concurrency` | string | `1,4,16,48` | Comma-separated counts of simultaneous decode streams. The sweep needs at least two distinct counts within each engine's `--limits` value (or a lower limit that narwhal-profile reads from attestation). |
-| `--decode-input-lens` | string | `512,4096,8192` | Comma-separated input token counts of the decode sweep. The sweep needs at least two distinct counts that leave room for `--decode-tokens` below the live max_model_len of each engine. |
-| `--cached-prefix-lens` | string | `2048,4096,8192` | Comma-separated cached prefix token counts of the warm prefill sweep. The sweep needs at least two distinct counts, and at least five prefix and suffix cases with `--cached-suffix-lens`. |
-| `--cached-suffix-lens` | string | `700,1300,2600` | Comma-separated uncached suffix token counts of the warm prefill sweep. The sweep needs at least two distinct counts. |
-| `--decode-tokens` | integer | `64` | Output tokens of each decode stream, at least 3. |
+| `--observation-timeout-s` | float | built-in per-request limit | HTTP timeout in seconds for each live sweep request. |
+| `--overwrite` | flag | | Replace the profile store and the sample sidecar of a live sweep. With `--only`, the new store contains only the selected engines. |
+| `--prefill-lens` | string | `1024,1300,2300,4096,4300,8192,8300,12300` | Comma-separated counts of input tokens for the prefill sweep. Requires at least three distinct counts below each engine's live max_model_len. |
+| `--decode-concurrency` | string | `1,4,16,48` | Comma-separated counts of concurrent decode streams. Requires at least two distinct counts within each engine's `--limits` or lower attested limit. |
+| `--decode-input-lens` | string | `512,4096,8192` | Comma-separated counts of input tokens for the decode sweep. Requires at least two distinct counts that fit with `--decode-tokens` below each engine's live max_model_len. |
+| `--cached-prefix-lens` | string | `2048,4096,8192` | Comma-separated counts of cached prefix tokens for the warm prefill sweep. Requires at least two distinct counts and five prefix-suffix pairs with `--cached-suffix-lens`. |
+| `--cached-suffix-lens` | string | `700,1300,2600` | Comma-separated counts of uncached suffix tokens for the warm prefill sweep. Requires at least two distinct counts. |
+| `--decode-tokens` | integer | `64` | Output tokens per decode stream, at least 3. |
 | `--decode-repeats` | integer | `3` | Repetitions of each decode input length and concurrency point, at least 1. The fit uses their median. |
 | `--warmup-requests` | integer | `0` | Discarded requests that each engine serves in each role before its sweep, at least 0. |
 | `--prefill-repeats` | integer | `3` | Repetitions of each prefill length, at least 3. The fit uses their median. |
-| `--colocated` | flag | | Send load to peer engines in each profiled engine's shared_device group engine during the live sweep. Requires the five `--neighbour-*` options. |
+| `--colocated` | flag | | Send load to peer engines in each profiled engine's shared_device group during the live sweep. Requires all five `--neighbour-*` options. |
 | `--neighbour-prefill-rps` | float | | Requests per second to each prefill neighbour. Required with `--colocated`. |
 | `--neighbour-decode-rps` | float | | Requests per second to each decode neighbour. Required with `--colocated`. |
-| `--neighbour-prefill-tokens` | integer | | Input tokens of each request to a prefill neighbour. Required with `--colocated`. |
-| `--neighbour-decode-input-tokens` | integer | | Input tokens of each request to a decode neighbour. Required with `--colocated`. |
-| `--neighbour-decode-output-tokens` | integer | | Output tokens of each request to a decode neighbour. Input plus output tokens fit the live max_model_len of the neighbour. Required with `--colocated`. |
+| `--neighbour-prefill-tokens` | integer | | Input tokens per request to a prefill neighbour. Required with `--colocated`. |
+| `--neighbour-decode-input-tokens` | integer | | Input tokens per request to a decode neighbour. Required with `--colocated`. |
+| `--neighbour-decode-output-tokens` | integer | | Output tokens per request to a decode neighbour. Input plus output tokens must fit within the neighbour's live max_model_len. Required with `--colocated`. |
 
 - A live sweep is a run without `--merge`, `--refit-samples`, `--copy-from`, `--export-card` and `--verify-card`. The other modes reject `--observation-timeout-s`, `--router-url`, `--no-router` and `--metrics-url`.
 - `--router-url` and `--no-router` exclude each other. `--router-url` is an `http://` or `https://` URL.

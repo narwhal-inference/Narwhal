@@ -1,4 +1,4 @@
-"""Services, listeners and pinned images of the monitoring stack."""
+"""Service definitions, listeners, and pinned container images for the monitoring stack."""
 
 from __future__ import annotations
 
@@ -26,27 +26,27 @@ RENDERER_IMAGE = (
 
 
 class StartupError(RuntimeError):
-    """Failure that stops the startup of the monitoring stack."""
+    """Error raised when the monitoring stack fails a startup check."""
 
     pass
 
 
 @dataclass(frozen=True)
 class Listener:
-    """Host and port that a service listens on."""
+    """Bind host and TCP port for a monitoring service."""
 
     host: str
     port: int
 
     @property
     def display(self) -> str:
-        """Listener as host:port, with an IPv6 host in brackets."""
+        """Host and port string, with brackets around an IPv6 address."""
         host = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
         return f"{host}:{self.port}"
 
     @property
     def authority(self) -> str:
-        """Authority that reaches the listener from this host."""
+        """Local host:port authority that connects to this listener."""
         host = self.host
         if host in {"", "0.0.0.0"}:
             host = "127.0.0.1"
@@ -58,13 +58,13 @@ class Listener:
 
     @property
     def url(self) -> str:
-        """HTTP URL that reaches the listener from this host."""
+        """Local HTTP URL that connects to this listener."""
         return f"http://{self.authority}"
 
 
 @dataclass(frozen=True)
 class Service:
-    """Stack service with its listener, pinned image and expected version."""
+    """Monitoring service with its listener, pinned image, and expected version."""
 
     name: str
     label: str
@@ -75,7 +75,7 @@ class Service:
 
 @dataclass(frozen=True)
 class Container:
-    """State of a service container read from Docker."""
+    """Docker container state and configured listener for a monitoring service."""
 
     cid: str
     image: str
@@ -90,7 +90,7 @@ _HOST_NAME = re.compile(
 
 
 def is_address(host: str) -> bool:
-    """Whether a host is an IP address."""
+    """Whether a host string is a valid IPv4 or IPv6 address."""
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -104,7 +104,7 @@ def bindable(host: str) -> bool:
 
 
 def loopback(host: str) -> bool:
-    """Whether a host is localhost or a loopback address."""
+    """Whether a host is localhost or a loopback IP address."""
     if host == "localhost":
         return True
     try:
@@ -114,7 +114,7 @@ def loopback(host: str) -> bool:
 
 
 def parse_prometheus_listener(value: str) -> Listener:
-    """Listener parsed from the address:port value of Prometheus."""
+    """Listener parsed from a Prometheus address:port string."""
     raw = value.strip()
     if raw.startswith("["):
         end = raw.find("]")
@@ -143,7 +143,7 @@ DEFAULT_GRAFANA_BIND_ADDRESS = "127.0.0.1"
 
 
 def grafana_bind_host(value: str) -> str:
-    """Validated bind address of Grafana."""
+    """Checked bind host for the Grafana server."""
     raw = value.strip()
     if not raw:
         raise StartupError("NARWHAL_GRAFANA_BIND_ADDRESS requires an address")
@@ -163,7 +163,7 @@ def grafana_bind_host(value: str) -> str:
 
 
 def configured_services(env: Mapping[str, str]) -> tuple[Service, Service]:
-    """Prometheus and Grafana services with the listeners set in the environment."""
+    """Prometheus and Grafana services configured from environment variables."""
     prometheus = parse_prometheus_listener(
         env.get("NARWHAL_PROMETHEUS_LISTEN_ADDRESS", DEFAULT_PROMETHEUS_LISTEN_ADDRESS)
     )
@@ -206,7 +206,7 @@ def renderer_service(grafana: Service) -> Service:
 
 
 def stack_services(services: Sequence[Service]) -> tuple[Service, ...]:
-    """Services and the image renderer paired with Grafana."""
+    """Input services plus the paired image renderer whenever the list includes Grafana."""
     names = {service.name for service in services}
     extra = [
         renderer_service(service)
@@ -217,7 +217,7 @@ def stack_services(services: Sequence[Service]) -> tuple[Service, ...]:
 
 
 def configured_listener(config: Mapping[str, object], service: str) -> str:
-    """Listener of a service in the configuration of a container, as host:port."""
+    """Configured host:port listener for a service from a Docker container config."""
     if service == "prometheus":
         command = config.get("Cmd")
         for value in command if isinstance(command, list) else []:

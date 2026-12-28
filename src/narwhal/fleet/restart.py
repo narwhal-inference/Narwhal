@@ -1,4 +1,4 @@
-"""Step-by-step single-engine restart (`narwhal fleet restart`) and pre-drain safety checks."""
+"""Single-engine restart workflow and pre-drain safety checks."""
 
 from __future__ import annotations
 
@@ -181,7 +181,7 @@ def precheck_run(
     iid: str,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str, bool]:
-    """Role, refusal message and whether a wave drain is needed, checked before draining."""
+    """Deployment role, pre-drain refusal message, and whole-wave requirement flag for `iid`."""
     found = run_record.read(directory)
     limits_entry = (found.get("stages") or {}).get("fleet-limits")
     if not isinstance(limits_entry, Mapping) or limits_entry.get("status") != run_record.PASSED:
@@ -217,7 +217,7 @@ def precheck_run(
 
 
 def format_step(step: Mapping[str, Any]) -> list[str]:
-    """Text lines printed for one step of `narwhal fleet restart`."""
+    """Formatted output lines for one step of `narwhal fleet restart`."""
     where = ""
     if step.get("router"):
         where = f" at {step['router']}"
@@ -245,7 +245,7 @@ def build_document(
     error: str | None = None,
     continue_with: str | None = None,
 ) -> dict[str, Any]:
-    """Action document for `narwhal fleet restart`."""
+    """Result document recording steps, changes, and outcome for `narwhal fleet restart`."""
     copied = [dict(step) for step in steps]
     cleaned = [{k: v for k, v in step.items() if k != "printed"} for step in copied]
     found_router = router or next(
@@ -337,7 +337,7 @@ async def verify_in_placement(
     timeout_s: float,
     poll_s: float | None = None,
 ) -> tuple[str, str | None, str | None]:
-    """Poll the controlling router until the engine is `active` and `accepts_new`."""
+    """Poll the primary router until the engine reaches `active` state with `accepts_new`."""
     interval_s = actions.POLL_SECONDS if poll_s is None else poll_s
     limit_s = min(timeout_s, VERIFY_SECONDS)
     end = time.monotonic() + limit_s
@@ -461,7 +461,7 @@ def ssh_restart(
     timeout_s: float,
     open_client: Callable[[], Any],
 ) -> dict[str, Any]:
-    """Drain, stop, start and verify one engine on SSH hosts."""
+    """Drain, stop, start, and check placement for one engine across SSH hosts."""
     iid = str(args.engines[0])
     fleet_file = Path(args.fleet)
     scope = _ssh_scope(fleet_file, directory)
