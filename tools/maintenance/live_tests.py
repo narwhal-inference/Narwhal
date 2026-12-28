@@ -25,6 +25,7 @@ TESTS = {SINGLE_GPU, FLEET, ROLE_SWITCH, BENCHMARK}
 PATHS = (
     ("src/narwhal/serving/", NONE),
     ("src/narwhal/observability/", NONE),
+    ("src/narwhal/simulation/", NONE),
     ("src/narwhal/dev/", SINGLE_GPU),
     ("src/narwhal/scheduling/", ROLE_SWITCH),
     ("src/narwhal/runtime/", ROLE_SWITCH),

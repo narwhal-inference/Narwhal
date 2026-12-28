@@ -24,6 +24,8 @@ DOCUMENTED = [
     ("fleet", "narwhal.fleet", 2),
     ("effective_config", "narwhal.effective-config", 2),
     ("profiles", "narwhal.profiles", 1),
+    ("profile_card", "narwhal.profile-card", 1),
+    ("simulation_report", "narwhal.simulation-report", 1),
     ("attestation", "narwhal.attestation", 2),
     ("handoff", "narwhal.handoff", 3),
     ("lease", "narwhal.router-lease", 1),

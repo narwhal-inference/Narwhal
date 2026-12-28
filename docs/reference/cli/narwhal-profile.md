@@ -9,17 +9,22 @@ description: "Options, types, defaults, and exclusions for narwhal-profile."
 
 | Operation | Select with | Input | Output |
 | --- | --- | --- | --- |
-| Live sweep | None of `--refit-samples`, `--merge` and `--copy-from`. | The running engines of the fleet file, or the engines selected with `--only`. | The profile store at `profiles.path` of the fleet file, or at `--out`. |
+| Live sweep | None of `--refit-samples`, `--merge`, `--copy-from`, `--export-card` and `--verify-card`. | The running engines of the fleet file, or the engines selected with `--only`. | The profile store at `profiles.path` of the fleet file, or at `--out`. |
 | Refit | `--refit-samples` and `--out`. | A sample sidecar that covers every engine of the fleet. The command sends no requests to the engines. | The store at `--out`, with new prefill curves and the same decode fits. |
 | Merge | `--merge`, repeated for each store, and `--out`. | Measured profile stores, each with its sample sidecar. Together they cover every engine of the fleet. | The store at `--out`, without the rows of engines outside the fleet. |
 | Copy | `--copy-from`, one `--only` and `--out`. | The measured profile of the `--copy-from` engine at `profiles.path`. | The store at `--out`, with the copy for the `--only` engine. |
+| Export card | `--export-card` and optional `--only`. | One measured, non-colocated profile at `profiles.path` and its sample sidecar. | The redacted, verified `narwhal.profile-card` file at `--export-card`. |
+| Verify card | `--verify-card`. | A `narwhal.profile-card` file. No fleet file or GPU is needed. | Exit status `0` when sample refits and roofline bounds pass. |
 
 Each operation also writes a sample sidecar beside the store, at the same path with the suffix `.samples.json`. For the procedure, see [Profiling engines](../../measure/profiling.md).
 
 ## Options
 
 ```text
-narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,json}] --fleet FLEET
+narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,json}] [--fleet FLEET]
+                [--export-card EXPORT_CARD] [--verify-card VERIFY_CARD] [--model MODEL]
+                [--gpu-model GPU_MODEL] [--gpu-memory-gib GPU_MEMORY_GIB]
+                [--driver-version DRIVER_VERSION] [--kv-bytes-per-token KV_BYTES_PER_TOKEN]
                 [--only ONLY] [--refit-samples REFIT_SAMPLES] [--merge MERGE] [--copy-from IID]
                 [--out OUT] [--limits LIMITS] [--router-url ROUTER_URL | --no-router]
                 [--observation-timeout-s OBSERVATION_TIMEOUT_S] [--overwrite]
@@ -40,7 +45,14 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Fleet config JSON file. Required. |
+| `--fleet` | string | | Fleet config JSON file. Required unless `--verify-card` is given. |
+| `--export-card` | path | | Profile card path to write from one measured, non-colocated profile in profiles.path and its sample sidecar. The path must not exist. |
+| `--verify-card` | path | | Profile card file to verify from its raw samples on CPU without a fleet config. |
+| `--model` | string | normalized model of the fleet config | Public model identifier recorded by `--export-card`. |
+| `--gpu-model` | string | hardware.accelerator of the fleet config | GPU model name recorded by `--export-card`. |
+| `--gpu-memory-gib` | float | known size of the GPU model | Per-GPU memory in GiB recorded by `--export-card`. |
+| `--driver-version` | string | discovered host driver or unknown | GPU driver version recorded by `--export-card`. |
+| `--kv-bytes-per-token` | integer | derived from model config or engine contract | KV cache bytes per token recorded by `--export-card`. |
 | `--only` | string, repeatable | every engine of the fleet | ID of an engine to profile. Repeat the option to select more engines. |
 | `--refit-samples` | path | | Sample sidecar that covers every engine of the fleet. The command refits the prefill curves from it, keeps the decode fits and writes the profiles to `--out`. Cannot be combined with `--only`, `--merge` or `--copy-from`. |
 | `--merge` | path, repeatable | | Measured profile store with a sample sidecar. Repeat to merge stores, with later stores taking precedence for the same engine variant. Writes rows for fleet engines only to `--out`. |
@@ -67,7 +79,7 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 | `--neighbour-decode-input-tokens` | integer | | Input tokens of each request to a decode neighbour. Required with `--colocated`. |
 | `--neighbour-decode-output-tokens` | integer | | Output tokens of each request to a decode neighbour. Input plus output tokens fit the live max_model_len of the neighbour. Required with `--colocated`. |
 
-- A live sweep is a run without `--merge`, `--refit-samples` and `--copy-from`. The other modes reject `--observation-timeout-s`, `--router-url`, `--no-router` and `--metrics-url`.
+- A live sweep is a run without `--merge`, `--refit-samples`, `--copy-from`, `--export-card` and `--verify-card`. The other modes reject `--observation-timeout-s`, `--router-url`, `--no-router` and `--metrics-url`.
 - `--router-url` and `--no-router` exclude each other. `--router-url` is an `http://` or `https://` URL.
 - A live sweep with `--only` on a connector that switches engine roles requires `--router-url` or `--no-router`.
 - `--observation-timeout-s` is finite and positive.
@@ -75,6 +87,8 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 - `--copy-from` requires `--out` and exactly one `--only`, and rejects `--merge`, `--refit-samples` and `--overwrite`.
 - `--merge` requires `--out` and rejects `--refit-samples`, `--only` and `--overwrite`.
 - `--refit-samples` requires `--out` and rejects `--only`.
+- `--export-card` takes at most one `--only` engine and rejects `--out`, `--overwrite`, `--limits`, `--colocated`, `--merge`, `--refit-samples` and `--copy-from`. `--model`, `--gpu-model`, `--gpu-memory-gib`, `--driver-version` and `--kv-bytes-per-token` require `--export-card`.
+- `--verify-card` runs on CPU without `--fleet` and rejects profiling and export options.
 - The profile store and its sidecar must be other files than the fleet file.
 - `--prefill-lens`, `--decode-input-lens`, `--decode-concurrency`, `--cached-prefix-lens` and `--cached-suffix-lens` are lists of positive integers.
 - `--prefill-lens` has at least three distinct values. `--decode-input-lens` and `--decode-concurrency` have at least two distinct values each.

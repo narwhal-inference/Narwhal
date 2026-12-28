@@ -84,6 +84,17 @@ RULES = (
         ("narwhal.profiling.probe",),
         loads=True,
     ),
+    Rule(
+        "cli.py, serving/, runtime/, engines/ and deployment/ import no simulation/",
+        (
+            "narwhal.cli",
+            "narwhal.serving",
+            "narwhal.runtime",
+            "narwhal.engines",
+            "narwhal.deployment",
+        ),
+        ("narwhal.simulation",),
+    ),
 )
 
 

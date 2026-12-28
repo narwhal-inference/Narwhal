@@ -9,7 +9,14 @@ from typing import Any, NoReturn
 
 from narwhal.files import digest as file_digest
 
-from ..contracts import PROFILES, validate_document, versioned
+from ..contracts import (
+    CONTRACTS,
+    PROFILE_CARD,
+    PROFILES,
+    ContractVersionError,
+    validate_document,
+    versioned,
+)
 from ..provenance import stamp
 from ..types import Role
 from .model import _FIELD_NAMES, _REQUIRED_FIELDS, Profile, profile_row
@@ -96,6 +103,14 @@ class ProfileStore:
         self._role_for_id: Callable[[str], Role] | None = None
         if load and path.exists():
             document = json.loads(path.read_text(), parse_constant=_reject_constant)
+            if (
+                isinstance(document, dict)
+                and document.get("schema") == CONTRACTS[PROFILE_CARD].schema
+            ):
+                raise ContractVersionError(
+                    f"{path}: narwhal.profile-card files omit live generation digests and "
+                    "cannot be loaded as a narwhal.profiles store"
+                )
             validate_document(document, PROFILES)
             unknown = sorted(set(document) - {"schema", "schema_version", "meta", "profiles"})
             if unknown:

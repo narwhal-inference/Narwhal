@@ -30,6 +30,8 @@ from tools.maintenance.live_tests import (
         ("src/README.md", set()),
         ("src/narwhal/serving/execution.py", set()),
         ("src/narwhal/observability/journal.py", set()),
+        ("src/narwhal/simulation/runner.py", set()),
+        ("src/narwhal/simulation/cards/b200.card.json", set()),
         ("src/narwhal/redaction.py", set()),
         ("src/narwhal/command_results.py", set()),
         ("src/narwhal/cli_support.py", set()),
@@ -58,6 +60,7 @@ def test_a_change_to_several_packages_needs_each_live_test():
         "src/narwhal/redaction.py",
         "src/narwhal/command_results.py",
         "src/narwhal/cli_support.py",
+        "src/narwhal/simulation/runner.py",
     ],
 )
 def test_a_cpu_only_helper_keeps_cpu_only_label(helper):
@@ -70,6 +73,7 @@ def test_a_cpu_only_helper_keeps_cpu_only_label(helper):
         "src/narwhal/redaction.py",
         "src/narwhal/command_results.py",
         "src/narwhal/cli_support.py",
+        "src/narwhal/simulation/runner.py",
     ],
 )
 @pytest.mark.parametrize(

@@ -12,6 +12,8 @@ from typing import Any
 FLEET = "fleet"
 EFFECTIVE_CONFIG = "effective_config"
 PROFILES = "profiles"
+PROFILE_CARD = "profile_card"
+SIMULATION_REPORT = "simulation_report"
 HANDOFF = "handoff"
 LEASE = "lease"
 LEASE_FENCE = "lease_fence"
@@ -52,6 +54,8 @@ CONTRACTS: dict[str, Contract] = {
     FLEET: Contract("narwhal.fleet", 2),
     EFFECTIVE_CONFIG: Contract("narwhal.effective-config", 2),
     PROFILES: Contract("narwhal.profiles"),
+    PROFILE_CARD: Contract("narwhal.profile-card"),
+    SIMULATION_REPORT: Contract("narwhal.simulation-report"),
     # Version 2, signed over no nonce, is what a router pair of mixed releases exchanges while it
     # upgrades one router at a time. The next major release drops it.
     HANDOFF: Contract("narwhal.handoff", 3, older=(2,)),

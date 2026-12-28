@@ -18,6 +18,7 @@ from ...cli_support import (
 )
 from ...config import FleetConfig
 from ...observability.tools import ToolActivity, serve_tool_metrics
+from ..card import ProfileCard, export_profile_card, load_fleet_for_card, verify_profile_card
 from ..fitting import cached_fit_possible
 from .drain import router_headers
 from .fleet import run
@@ -49,7 +50,55 @@ def main(argv: list[str] | None = None) -> int:
 def _main(argv: list[str]) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
-    live = not args.merge and args.refit_samples is None and args.copy_from is None
+    card_overrides = {
+        key: value
+        for key, value in (
+            ("model", args.model),
+            ("gpu_model", args.gpu_model),
+            ("gpu_memory_gib", args.gpu_memory_gib),
+            ("driver_version", args.driver_version),
+            ("kv_bytes_per_token", args.kv_bytes_per_token),
+        )
+        if value is not None
+    }
+    if card_overrides and args.export_card is None:
+        ap.error("card environment options require --export-card")
+    if args.verify_card is not None:
+        if (
+            args.export_card is not None
+            or args.merge
+            or args.refit_samples is not None
+            or args.copy_from is not None
+            or args.out is not None
+            or args.only
+            or args.overwrite
+            or args.limits is not None
+            or args.colocated
+            or args.router_url is not None
+            or args.no_router
+            or args.metrics_url is not None
+            or args.observation_timeout_s is not None
+        ):
+            ap.error("--verify-card cannot combine with profiling or export options")
+        results.set_operation("verify-card")
+        results.add_artifact("profile_card", args.verify_card)
+        try:
+            verified = verify_profile_card(args.verify_card)
+        except (OSError, ValueError) as exc:
+            if results.json_mode():
+                raise
+            return failure("narwhal-profile", f"verify card {args.verify_card}", exc, 2)
+        results.set_data(_card_data(verified))
+        print(f"verified profile card {args.verify_card}")
+        return 0
+    if args.fleet is None:
+        ap.error("the following arguments are required: --fleet")
+    live = (
+        not args.merge
+        and args.refit_samples is None
+        and args.copy_from is None
+        and args.export_card is None
+    )
     if args.observation_timeout_s is not None and (
         not math.isfinite(args.observation_timeout_s) or args.observation_timeout_s <= 0
     ):
@@ -64,7 +113,11 @@ def _main(argv: list[str]) -> int:
         ap.error("--metrics-url applies only to live profiling")
     metrics_url = tool_metrics_url(ap, args.metrics_url) if live else None
     try:
-        cfg = FleetConfig.load(args.fleet)
+        cfg = (
+            load_fleet_for_card(args.fleet)
+            if args.export_card is not None
+            else FleetConfig.load(args.fleet)
+        )
     except (OSError, ValueError) as exc:
         if results.json_mode():
             raise
@@ -75,6 +128,42 @@ def _main(argv: list[str]) -> int:
         cfg.profiles_path = args.out
     if results.json_mode():
         _record_request(args, cfg)
+    if args.export_card is not None:
+        if (
+            args.merge
+            or args.refit_samples is not None
+            or args.copy_from is not None
+            or args.out is not None
+            or args.overwrite
+            or args.limits is not None
+            or args.colocated
+        ):
+            ap.error(
+                "--export-card cannot combine with --out, --overwrite, --limits, --colocated, "
+                "--merge, --refit-samples or --copy-from"
+            )
+        if len(args.only) > 1:
+            ap.error("--export-card takes at most one --only engine")
+        if args.export_card.resolve() == Path(args.fleet).resolve() or (
+            args.export_card.exists() and args.export_card.samefile(args.fleet)
+        ):
+            ap.error("profile card must not replace the fleet config")
+        try:
+            exported = export_profile_card(
+                cfg.profiles_path,
+                args.export_card,
+                fleet=Path(args.fleet),
+                cfg=cfg,
+                engine_id=args.only[0] if args.only else None,
+                **card_overrides,
+            )
+        except (OSError, ValueError) as exc:
+            if results.json_mode():
+                raise
+            return failure("narwhal-profile", f"export card {args.export_card}", exc, 2)
+        results.set_data(_card_data(exported))
+        print(f"exported profile card to {args.export_card}")
+        return 0
     if any(
         path.resolve() == Path(args.fleet).resolve()
         or (path.exists() and path.samefile(args.fleet))
@@ -140,7 +229,48 @@ def build_parser() -> argparse.ArgumentParser:
     add_version_argument(ap)
     add_tool_metrics_argument(ap)
     results.add_format(ap)
-    ap.add_argument("--fleet", required=True, help="fleet config JSON file")
+    ap.add_argument(
+        "--fleet",
+        help="fleet config JSON file. Required unless --verify-card is given",
+    )
+    ap.add_argument(
+        "--export-card",
+        type=Path,
+        help="profile card path to write from one measured, non-colocated profile in "
+        "profiles.path and its sample sidecar. The path must not exist",
+    )
+    ap.add_argument(
+        "--verify-card",
+        type=Path,
+        help="profile card file to verify from its raw samples on CPU without a fleet config",
+    )
+    ap.add_argument(
+        "--model",
+        help="public model identifier recorded by --export-card "
+        "(default: normalized model of the fleet config)",
+    )
+    ap.add_argument(
+        "--gpu-model",
+        help="GPU model name recorded by --export-card "
+        "(default: hardware.accelerator of the fleet config)",
+    )
+    ap.add_argument(
+        "--gpu-memory-gib",
+        type=float,
+        help="per-GPU memory in GiB recorded by --export-card "
+        "(default: known size of the GPU model)",
+    )
+    ap.add_argument(
+        "--driver-version",
+        help="GPU driver version recorded by --export-card "
+        "(default: discovered host driver or unknown)",
+    )
+    ap.add_argument(
+        "--kv-bytes-per-token",
+        type=int,
+        help="KV cache bytes per token recorded by --export-card "
+        "(default: derived from model config or engine contract)",
+    )
     ap.add_argument(
         "--only",
         action="append",
@@ -305,8 +435,23 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _card_data(card: ProfileCard) -> dict[str, object]:
+    env = card.environment
+    return {
+        "gpu_model": env.gpu_model,
+        "backend": env.backend,
+        "connector": env.connector,
+        "model": env.model,
+        "tp_size": env.tp_size,
+    }
+
+
 def _record_request(args: argparse.Namespace, cfg: FleetConfig) -> None:
     results.protect_environment(cfg.engine_api_key_env)
+    if args.export_card is not None:
+        results.set_operation("export-card")
+        results.add_artifact("profile_card", args.export_card)
+        return
     results.set_operation(
         "merge"
         if args.merge
