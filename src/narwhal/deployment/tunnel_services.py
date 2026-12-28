@@ -193,11 +193,11 @@ def resolve_k8s_forwards(
     for local_port, remote_port in explicit:
         entries.append(
             ForwardEntry(
-                service=f"routers:{remote_port}",
+                service=f"haproxy:{remote_port}",
                 local_port=local_port,
                 preferred_port=local_port,
                 remote_port=remote_port,
-                remote_target=f"{namespace}/svc/routers:{remote_port}",
+                remote_target=f"{namespace}/svc/haproxy:{remote_port}",
                 reassigned=False,
             )
         )

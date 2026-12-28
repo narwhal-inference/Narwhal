@@ -23,6 +23,7 @@ from rich.text import Text
 
 from ..deployment import credential_files
 from ..deployment.kubernetes.objects import HAPROXY_PORT, ROUTER, ROUTER_PODS, ROUTER_PORT
+from ..redaction import Redactor
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers
 from ..terminal.console import chip, interactive_console
 from .routers import STATE_PATH, NoController, RouterClient, refusal
@@ -31,6 +32,8 @@ K8S_READY_WAIT_S = 10.0
 _K8S_EXEC_STATE_SCRIPT = (
     "import json, os, pathlib, sys, urllib.error, urllib.request\n"
     "host = os.environ.get('NARWHAL_POD_IP') or '127.0.0.1'\n"
+    "if ':' in host and not host.startswith('['):\n"
+    "    host = f'[{host}]'\n"
     "p = pathlib.Path(sys.argv[1])\n"
     "tok = p.read_text(encoding='utf-8').strip() if p.is_file() "
     "else os.environ.get('NARWHAL_ROUTER_TOKEN', '').strip()\n"
@@ -200,7 +203,7 @@ def _exec_k8s_state(
         check=False,
     )
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        detail = Redactor().text((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip())
         raise RuntimeError(detail.splitlines()[-1] if detail else f"exit {proc.returncode}")
     payload = json.loads(proc.stdout)
     status = int(payload.get("status", 0))
@@ -236,7 +239,14 @@ def fetch_kubernetes_state(
             try:
                 state = _exec_k8s_state(namespace, pod, timeout_s, kubectl=binary, run_cmd=runner)
                 return f"pod/{pod}", state
-            except (NoController, OSError, TimeoutError, ValueError, RuntimeError) as exc:
+            except (
+                NoController,
+                OSError,
+                TimeoutError,
+                subprocess.SubprocessError,
+                ValueError,
+                RuntimeError,
+            ) as exc:
                 errors.append(f"{pod}: {exc}")
         if exec_cmd is not None:
             detail = "; ".join(errors) or "no router pod responded"

@@ -94,7 +94,7 @@ def test_run_kubernetes_tunnels_assembles_port_forward_argv():
     entries = tunnel_services.resolve_k8s_forwards(
         "demo",
         ["router", "grafana"],
-        [],
+        [(18080, 8000)],
         port_picker=lambda port: (port, False),
     )
     code = tunnel_services.run_kubernetes_tunnels(
@@ -108,6 +108,7 @@ def test_run_kubernetes_tunnels_assembles_port_forward_argv():
     assert seen == [
         ["kubectl", "-n", "demo", "port-forward", "svc/haproxy", "8000:8000"],
         ["kubectl", "-n", "demo", "port-forward", "svc/grafana", "3000:3000"],
+        ["kubectl", "-n", "demo", "port-forward", "svc/haproxy", "18080:8000"],
     ]
 
 
