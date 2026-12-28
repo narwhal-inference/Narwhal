@@ -974,8 +974,9 @@ class _SimMonitor(InstanceMonitor):
         self._refresh_all_headrooms()
 
     def _mean_decode_handoff_s(self) -> float:
-        key = (self._role_epoch[0], self._handoff_roll_epoch)
-        if self._cached_handoff_key != key:
+        re_cur = self._role_epoch[0]
+        he_cur = self._handoff_roll_epoch
+        if self._cached_handoff_key != (re_cur, he_cur):
             total_count = 0
             weighted_sum = 0.0
             handoffs = self._handoffs
@@ -986,7 +987,9 @@ class _SimMonitor(InstanceMonitor):
                     total_count += c
                     weighted_sum += w.published * c
             self._cached_handoff_s = weighted_sum / total_count if total_count else 0.0
-            self._cached_handoff_key = key
+            self._cached_handoff_key = (re_cur, he_cur)
+            self._cached_handoff_re = re_cur
+            self._cached_handoff_he = he_cur
         return self._cached_handoff_s
 
     def cold_start(self, iid: str) -> None:
@@ -3637,7 +3640,12 @@ class VirtualEnginePool:
             self._ensure_monitor()
 
         ttft_slo = self.slo.ttft_s
-        handoff_mean = sim_mon._mean_decode_handoff_s()
+        handoff_mean = (
+            sim_mon._cached_handoff_s
+            if getattr(sim_mon, "_cached_handoff_re", -1) == sim_mon._role_epoch[0]
+            and getattr(sim_mon, "_cached_handoff_he", -1) == sim_mon._handoff_roll_epoch
+            else sim_mon._mean_decode_handoff_s()
+        )
         max_p_s = self._ttft_budget - handoff_mean
         if not has_cached:
             if in_tok == self._last_cold_in_tok:
@@ -3708,7 +3716,7 @@ class VirtualEnginePool:
                 served = True
             if p_s < min_p_s:
                 min_p_s = p_s
-            d_tok = 0.0 if not rt.decode_map else float(rt.decode_tokens)
+            d_tok = 0 if not rt.decode_map else rt.decode_tokens
             if p_s <= max_p_s:
                 if d_tok < best_elig_dtok or (
                     d_tok == best_elig_dtok
@@ -3810,7 +3818,7 @@ class VirtualEnginePool:
                                         uns_l = last_rt.scheduled_steps * len(
                                             last_rt.active_streams
                                         )
-                                        if float(last_rt.decode_tokens + uns_l + in_tok) <= hr_l:
+                                        if last_rt.decode_tokens + uns_l + in_tok <= hr_l:
                                             admitted_fast = True
                         if not admitted_fast:
                             tpot_slo_a = self.slo.tpot_s
@@ -3833,7 +3841,7 @@ class VirtualEnginePool:
                                         continue
                                     headroom = d_rt.dec_max_kv
                                 unsynced = d_rt.scheduled_steps * len(d_rt.active_streams)
-                                if float(d_rt.decode_tokens + unsynced + in_tok) <= headroom:
+                                if d_rt.decode_tokens + unsynced + in_tok <= headroom:
                                     self._last_admit_rt = d_rt
                                     admitted_fast = True
                                     break
@@ -5039,8 +5047,8 @@ class VirtualEnginePool:
                                 d_rt.tpot_intercept + d_rt.tpot_req_slope * n_req
                             )
                             headroom = 0.0 if rem_t <= 0.0 else d_rt.dec_max_kv
-                        held = float(d_rt.decode_tokens + unsynced + req_len)
-                        p0 = 0.0 if not d_rt.prefill_map else float(d_inst.prefill_tokens())
+                        held = d_rt.decode_tokens + unsynced + req_len
+                        p0 = 0 if not d_rt.prefill_map else d_inst.prefill_tokens()
                         p1 = held - headroom
                         if p1 <= 0.0:
                             share = math.inf if headroom <= 0.0 else held / headroom
@@ -6227,40 +6235,42 @@ class VirtualEnginePool:
                 req.cache_sequences = _EMPTY_SEQ_DICT
             if req.cache_identities is not _EMPTY_ID_DICT:
                 req.cache_identities = _EMPTY_ID_DICT
-            req.cache_placement = None
+            if req.cache_placement is not None:
+                req.cache_placement = None
             req.demand_arrival = None
-            req.borrowed = False
-            req.single_leg = False
-            ctx.queue_wait_s = 0.0
+            if req.borrowed:
+                req.borrowed = False
+            if req.single_leg:
+                req.single_leg = False
+            if ctx.queue_wait_s:
+                ctx.queue_wait_s = 0.0
             ctx.prefill_iid = None
             ctx.decode_iid = None
             ctx.placed_cached_tokens = 0
             ctx.prefilled_at_s = None
             ctx.first_token_at_s = None
-            ctx.slot_wait_first_s = None
-            ctx.decode_seat_at_s = None
+            if ctx.slot_wait_first_s is not None:
+                ctx.slot_wait_first_s = None
+            if ctx.decode_seat_at_s is not None:
+                ctx.decode_seat_at_s = None
             ctx.decode_seated = False
             ctx.prefill_started = False
-            ctx.prefill_cache_held = False
-            ctx.decode_cache_held = False
-            ctx.prefill_tail_held = 0
-            ctx.decode_tail_held = 0
             ctx.prefill_priced_s = 0.0
-            ctx.prefill_sent_on_rt = False
+            if ctx.prefill_sent_on_rt:
+                ctx.prefill_sent_on_rt = False
             ctx.decode_placed_iid = ""
             ctx.decode_placed_at_s = 0.0
             ctx.decode_seated_at_s = -1.0
             ctx.leg_began_iid = ""
             ctx.leg_began_at_s = -1.0
             ctx.first_token_due_s = 0.0
-            ctx.calibrated_due_s = 0.0
-            ctx.decode_started_on = ""
+            if ctx.calibrated_due_s:
+                ctx.calibrated_due_s = 0.0
             ctx.last_token_at_s = 0.0
             ctx.served_prefill_s = 0.0
             ctx.prefill_rt = None
             ctx.decode_rt = None
             ctx.join_cursor = 0
-            ctx.finish_cursor = -1
             ctx.base_output_len = 0
             self._ctx_pool.append(ctx)
 
