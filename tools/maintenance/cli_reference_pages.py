@@ -790,9 +790,10 @@ PAGES: tuple[Page, ...] = (
                 (
                     "",
                     _list(
-                        "A live sweep is a run without `--merge`, `--refit-samples` and "
-                        "`--copy-from`. The other modes reject `--observation-timeout-s`, "
-                        "`--router-url`, `--no-router` and `--metrics-url`.",
+                        "A live sweep is a run without `--merge`, `--refit-samples`, "
+                        "`--copy-from`, `--export-card` and `--verify-card`. The other modes "
+                        "reject `--observation-timeout-s`, `--router-url`, `--no-router` and "
+                        "`--metrics-url`.",
                         "`--router-url` and `--no-router` exclude each other. `--router-url` is "
                         "an `http://` or `https://` URL.",
                         "A live sweep with `--only` on a connector that switches engine roles "
@@ -805,6 +806,12 @@ PAGES: tuple[Page, ...] = (
                         "`--merge` requires `--out` and rejects `--refit-samples`, `--only` and "
                         "`--overwrite`.",
                         "`--refit-samples` requires `--out` and rejects `--only`.",
+                        "`--export-card` takes at most one `--only` engine and rejects `--out`, "
+                        "`--overwrite`, `--limits`, `--colocated`, `--merge`, `--refit-samples` "
+                        "and `--copy-from`. `--gpu-model`, `--gpu-memory-gib`, `--driver-version` "
+                        "and `--kv-bytes-per-token` require `--export-card`.",
+                        "`--verify-card` runs on CPU without `--fleet` and rejects profiling and "
+                        "export options.",
                         "The profile store and its sidecar must be other files than the fleet "
                         "file.",
                         "`--prefill-lens`, `--decode-input-lens`, `--decode-concurrency`, "
@@ -834,7 +841,8 @@ PAGES: tuple[Page, ...] = (
                     ("Operation", "Select with", "Input", "Output"),
                     (
                         "Live sweep",
-                        "None of `--refit-samples`, `--merge` and `--copy-from`.",
+                        "None of `--refit-samples`, `--merge`, `--copy-from`, `--export-card` "
+                        "and `--verify-card`.",
                         "The running engines of the fleet file, or the engines selected with "
                         "`--only`.",
                         "The profile store at `profiles.path` of the fleet file, or at `--out`.",
@@ -858,6 +866,19 @@ PAGES: tuple[Page, ...] = (
                         "`--copy-from`, one `--only` and `--out`.",
                         "The measured profile of the `--copy-from` engine at `profiles.path`.",
                         "The store at `--out`, with the copy for the `--only` engine.",
+                    ),
+                    (
+                        "Export card",
+                        "`--export-card` and optional `--only`.",
+                        "One measured, non-colocated profile at `profiles.path` and its sample "
+                        "sidecar.",
+                        "The redacted, verified `narwhal.profile-card` file at `--export-card`.",
+                    ),
+                    (
+                        "Verify card",
+                        "`--verify-card`.",
+                        "A `narwhal.profile-card` file. No fleet file or GPU is needed.",
+                        "Exit status `0` when sample refits and roofline bounds pass.",
                     ),
                 ),
                 "Each operation also writes a sample sidecar beside the store, at the same path "
