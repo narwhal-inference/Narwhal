@@ -48,8 +48,8 @@ DESCRIPTIONS = {
     "join": "Validate a running engine and add it to the router's membership from the fleet "
     "file or an engine entry file.",
     "remove": "Drain one engine and remove it from the router's membership.",
-    "restart": "Drain one engine, stop its process, start it again and verify that it rejoins "
-    "placement.",
+    "restart": "Drain and restart one engine, or restart one router with --role, and check "
+    "readiness.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -130,8 +130,22 @@ def add_commands(commands: Any) -> None:
                 help="drain every member engine together as one whole-wave restart",
             )
             verb._one_of = (("engine", "ENGINE"), ("wave", "--wave"))
-        if name in ("remove", "restart"):
+        if name == "remove":
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
+        if name == "restart":
+            verb.add_argument("engine", nargs="?", metavar="ENGINE", help="engine ID")
+            verb.add_argument(
+                "--role",
+                choices=("router", "standby-router"),
+                metavar="ROLE",
+                help="router role: router or standby-router",
+            )
+            verb.add_argument(
+                "--allow-outage",
+                action="store_true",
+                help="allow restarting a single router without a standby",
+            )
+            verb._one_of = (("engine", "ENGINE"), ("role", "--role"))
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="one or more engine IDs")
         if name == "join":
@@ -318,6 +332,11 @@ def _defaults(args: argparse.Namespace) -> None:
 def _check(args: argparse.Namespace) -> None:
     """Validate CLI option combinations for the selected target and action."""
     _defaults(args)
+    if args.action == "restart":
+        if getattr(args, "role", None) is not None and getattr(args, "deadline", None) is not None:
+            raise ValueError("--deadline applies when restarting an engine, not --role")
+        if getattr(args, "allow_outage", False) and getattr(args, "role", None) is None:
+            raise ValueError("--allow-outage applies with --role only")
     if args.target == "local":
         if getattr(args, "namespace", None) is not None:
             raise ValueError(
@@ -329,7 +348,7 @@ def _check(args: argparse.Namespace) -> None:
             )
         if args.action == "restart":
             raise ValueError(
-                "restart replaces an engine container or pod on ssh or kubernetes; "
+                "restart replaces an engine or router container or pod on ssh or kubernetes; "
                 "for a local fleet, run narwhal deploy down --target local and "
                 "narwhal deploy run --target local"
             )
@@ -645,6 +664,7 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
             directory=directory,
             timeout_s=timeout,
             open_client=open_client,
+            urls=urls,
         )
 
     def perform() -> dict[str, Any]:
@@ -709,15 +729,24 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         else list(getattr(args, "engines", []))
     )
     wave = bool(getattr(args, "wave", False))
+    role = getattr(args, "role", None)
+    allow_outage = bool(getattr(args, "allow_outage", False))
     if wave:
         print(WAVE_WARNING, file=sys.stderr)
+    extra: dict[str, Any] = {}
+    if wave:
+        extra["wave"] = True
+    if role is not None:
+        extra["role"] = str(role)
+    if allow_outage:
+        extra["allow_outage"] = True
     request, document = session.fleet_request(
         args.action,
         engines,
         getattr(args, "deadline", None),
         timeout,
         entry=entry,
-        **({"wave": True} if wave else {}),
+        **extra,
     )
     return {**document, "nonce": request.nonce, "namespace": namespace}
 

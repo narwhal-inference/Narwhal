@@ -255,6 +255,37 @@ def test_fleet_request_parses_the_value_it_writes():
     assert fleet.Request.parse(restart_request.value()) == restart_request
 
 
+def test_fleet_request_carries_router_role_and_allow_outage_and_detects_stale_controller():
+    router_req = fleet.Request(NONCE, "restart", role="router")
+    standby_req = fleet.Request(NONCE, "restart", role="standby-router", allow_outage=True)
+
+    assert fleet.Request.parse(router_req.value()) == router_req
+    assert json.loads(router_req.value())["role"] == "router"
+    assert "allowOutage" not in json.loads(router_req.value())
+    assert fleet.Request.parse(standby_req.value()) == standby_req
+    assert json.loads(standby_req.value())["allowOutage"] is True
+
+    for invalid_kwargs, match in (
+        ({"verb": "restart", "role": "engine-1"}, "router or standby-router"),
+        ({"verb": "drain", "engines": ("n1",), "role": "router"}, "restart only"),
+        ({"verb": "restart", "engines": ("n1",), "role": "router"}, "does not take an engine"),
+        ({"verb": "restart", "deadline_s": 30.0, "role": "router"}, "deadlineS"),
+        ({"verb": "restart", "engines": ("n1",), "allow_outage": True}, "role"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            fleet.Request(NONCE, **invalid_kwargs)
+
+    assert fleet.ROUTER_RESTART_RELEASE == "0.66.0"
+    assert fleet.stale_controller_error(
+        "restart",
+        "narwhal.ai/fleet-request holds only nonce, verb, engines, deadlineS, entry and wave",
+        role="router",
+    )
+    assert (
+        fleet.required_controller_release("restart", role="router") == fleet.ROUTER_RESTART_RELEASE
+    )
+
+
 def test_fleet_request_enforces_size_limit_on_join_entry():
     huge = {
         "iid": "n5",

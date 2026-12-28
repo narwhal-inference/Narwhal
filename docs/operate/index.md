@@ -55,6 +55,7 @@ Under `individual`, drain and readmit one engine before draining another. The pr
 | Task | Command | Prerequisites |
 | --- | --- | --- |
 | Restart one engine in place | `narwhal fleet restart` | `individual` policy, complete contract, no CUDA IPC KV peers on the host |
+| Restart one router | `narwhal fleet restart --role` | Ready peer router in a pair, or `--allow-outage` for a single router |
 | Restart engines, start a stopped router, or upgrade | `narwhal deploy run` | The run directory of `narwhal deploy run` |
 | Forward router or monitoring ports | `narwhal deploy tunnel --service router` | An SSH or Kubernetes fleet |
 | Summarize or tail request journals | `narwhal journal summary`, `narwhal journal tail` | A router `journal.jsonl` file or run directory |
