@@ -331,6 +331,12 @@ def _check(args: argparse.Namespace) -> None:
             raise ValueError(
                 "--router names a router on SSH hosts; --target local reads the run directory"
             )
+        if args.action == "restart":
+            raise ValueError(
+                "restart replaces an engine container or pod on ssh or kubernetes; "
+                "for a local fleet, run narwhal deploy down --target local and "
+                "narwhal deploy run --target local"
+            )
         return
     if args.action == "watch" and args.target == "kubernetes":
         raise ValueError(
@@ -747,6 +753,8 @@ def _local_state(directory: Path) -> tuple[dict[str, Any], str, list[dict[str, A
 def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
     """Run the action against the router of a local run directory."""
     config, token, engines = _local_state(args.run)
+    if getattr(args, "wave", False):
+        print(WAVE_WARNING, file=sys.stderr)
     entry = (
         read_entry(args.entry, os.environ)
         if getattr(args, "entry", None) is not None
@@ -892,6 +900,14 @@ def relaunch_hint(document: Mapping[str, Any], engine: str) -> str:
         return (
             f"{engine} needs a relaunch: its peers' KV transfers to its process fail, as after "
             f"a long freeze. Run narwhal fleet restart {quoted} --target kubernetes{scope}."
+        )
+    if document.get("target") == "local":
+        run = document.get("run")
+        scope = f" --run {shlex.quote(str(run))}" if run else ""
+        return (
+            f"{engine} needs a relaunch: its peers' KV transfers to its process fail, as after "
+            f"a long freeze. Run narwhal deploy down --target local{scope} and "
+            f"narwhal deploy run --target local{scope}."
         )
     fleet_path = document.get("fleet")
     run = document.get("run")

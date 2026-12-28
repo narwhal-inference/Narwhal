@@ -213,3 +213,10 @@ def test_local_fleet_rejects_namespace_and_router(tmp_path, capsys):
         == 2
     )
     assert "--router" in capsys.readouterr().err
+
+    assert (
+        command.main(["fleet", "restart", "e1", "--target", "local", "--run", str(tmp_path)]) == 2
+    )
+    err = capsys.readouterr().err
+    assert "narwhal deploy down --target local" in err
+    assert "narwhal deploy run --target local" in err

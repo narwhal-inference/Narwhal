@@ -11,6 +11,12 @@ from . import command_results as results
 
 SHELLS = ("bash", "zsh", "fish")
 SERVICE_PRESETS = ("router", "grafana", "prometheus", "witness", "all")
+ENGINE_ID_COMMANDS = (
+    ("fleet", "drain"),
+    ("fleet", "readmit"),
+    ("fleet", "restart"),
+    ("fleet", "logs"),
+)
 DESCRIPTION = "Print shell completion scripts for bash, zsh, or fish."
 
 
@@ -105,7 +111,7 @@ def _render_bash(root: _Node) -> str:
                 "        ;;"
             )
         engine_hint = ""
-        if path in (("fleet", "drain"), ("fleet", "readmit"), ("fleet", "logs")):
+        if path in ENGINE_ID_COMMANDS:
             static_targets = "routers engines all " if path == ("fleet", "logs") else ""
             engine_hint = (
                 '      if [[ "$cur" != -* ]]; then\n'
@@ -184,7 +190,7 @@ def _render_zsh(root: _Node) -> str:
             block.append('      case "$prev" in')
             block.extend(choice_lines)
             block.append("      esac")
-        if path in (("fleet", "drain"), ("fleet", "readmit"), ("fleet", "logs")):
+        if path in ENGINE_ID_COMMANDS:
             if path == ("fleet", "logs"):
                 block.append("      compadd -- routers engines all")
             block.append("      _narwhal_local_engines && return 0")
@@ -271,7 +277,7 @@ def _render_fish(root: _Node) -> str:
                     lines.append(
                         f"complete -c narwhal -n {shlex.quote(cond)} -l {shlex.quote(flag)}"
                     )
-        if path in (("fleet", "drain"), ("fleet", "readmit"), ("fleet", "logs")):
+        if path in ENGINE_ID_COMMANDS:
             if path == ("fleet", "logs"):
                 lines.append(
                     f"complete -c narwhal -n {shlex.quote(cond)} -f -a 'routers engines all'"

@@ -73,6 +73,10 @@ def test_status_prints_next_build_for_engines_on_an_accepted_next_build(
             {"target": "kubernetes", "run": "/runs/r1"},
             "narwhal fleet restart d0 --target kubernetes",
         ),
+        (
+            {"target": "local", "run": "/runs/dev"},
+            "narwhal deploy down --target local --run /runs/dev",
+        ),
     ],
 )
 def test_relaunch_hint_names_what_restarts_the_engine_on_each_target(doc, named):
@@ -406,7 +410,9 @@ def _ssh_run(tmp_path, engines, deployment_env="", extra_stages=None):
         },
     )
     fleet_file = tmp_path / "narwhal-fleet.yaml"
-    fleet_file.write_text("apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\n")
+    fleet_file.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\nspec:\n  ssh: {}\n"
+    )
     return fleet_file, run_dir
 
 

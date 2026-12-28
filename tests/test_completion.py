@@ -17,7 +17,7 @@ def test_completion_emits_scripts_covering_commands_and_choices(capsys, shell):
     out = capsys.readouterr().out
     assert status == 0
     flag = "-l color" if shell == "fish" else "--color"
-    for expected in ("config", "deploy", "fleet", "dev", "what-if", "completion", flag):
+    for expected in ("config", "deploy", "fleet", "dev", "what-if", "completion", "restart", flag):
         assert expected in out
     if shell == "bash" and shutil.which("bash"):
         subprocess.run(["bash", "-n"], input=out, text=True, check=True)

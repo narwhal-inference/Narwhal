@@ -623,7 +623,8 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "restart",
-                    "The target rules of `status` apply. With `--target ssh`, `restart` requires "
+                    "The target rules of `status` apply, except `restart` rejects "
+                    "`--target local`. With `--target ssh`, `restart` requires "
                     "a fleet file and a run directory. `--deadline` is positive and at most "
                     "86400. `--timeout` is positive.\n\n"
                     "`restart` checks the restart policy and host KV transport before draining. "

@@ -166,7 +166,7 @@ narwhal fleet restart [-h] [--format {text,json}] [--target {ssh,kubernetes,loca
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the restart to finish and for the response of the fleet controller. |
 
-The target rules of `status` apply. With `--target ssh`, `restart` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--timeout` is positive.
+The target rules of `status` apply, except `restart` rejects `--target local`. With `--target ssh`, `restart` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--timeout` is positive.
 
 `restart` checks the restart policy and host KV transport before draining. It refuses before the drain under `whole_wave` or host CUDA IPC KV sharing without peer memory release, naming `narwhal fleet drain --wave`. Otherwise it runs `drain`, `stop`, `start`, and `readmit`, printing `restart <engine> <step> ...: <outcome>` for each step. When a step fails, `restart` exits with status 4 and prints `Continue with: <command>`.
 
