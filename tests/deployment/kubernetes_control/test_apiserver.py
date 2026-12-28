@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
 from narwhal.deployment.kubernetes import inputs as k8s_inputs
 from narwhal.deployment.kubernetes import rollout
 from narwhal.deployment.kubernetes.cluster import ApiCluster
@@ -311,3 +312,38 @@ def test_crd_status_accepts_a_remove_fleet_request_answer(client, fleet):
     )
 
     assert updated["status"]["fleetRequests"][0]["verb"] == "remove"
+
+
+def test_crd_accepts_a_wave_drain_request_annotation_and_answer(client, fleet):
+    nonce = "2" * 32
+    annotated = copy.deepcopy(fleet)
+    annotated["metadata"]["annotations"] = {
+        kubernetes_fleet.FLEET_REQUEST: kubernetes_fleet.Request(
+            nonce, "drain", deadline_s=600.0, wave=True
+        ).value()
+    }
+    created = client.create(FLEET, annotated)
+    updated = client.patch(
+        FLEET,
+        created["metadata"]["name"],
+        [
+            {
+                "op": "add",
+                "path": "/status",
+                "value": {
+                    "fleetRequests": [
+                        {
+                            "nonce": nonce,
+                            "verb": "drain",
+                            "job": "router-check-drain",
+                            "outcome": "ok",
+                            "result": '{"action":"drain","wave":true,"outcome":"ok"}',
+                        }
+                    ]
+                },
+            }
+        ],
+        status=True,
+    )
+
+    assert json.loads(updated["status"]["fleetRequests"][0]["result"])["wave"] is True

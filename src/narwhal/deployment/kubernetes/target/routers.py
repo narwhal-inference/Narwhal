@@ -328,6 +328,8 @@ class Routers:
         engines: Sequence[str],
         deadline_s: float | None,
         entry: Mapping[str, Any] | None = None,
+        *,
+        wave: bool = False,
     ) -> dict[str, Any]:
         """Send a fleet request to the routers in a Job and return the result document."""
         from ....fleet import actions as fleet_actions
@@ -339,6 +341,8 @@ class Routers:
             "deadline_s": deadline_s,
             "timeout_s": FLEET_REQUEST_SECONDS,
         }
+        if wave:
+            request["wave"] = True
         if entry is not None:
             request["entry"] = dict(entry)
         if verb in ("status", "remove", "reset") or (verb == "join" and entry is None):

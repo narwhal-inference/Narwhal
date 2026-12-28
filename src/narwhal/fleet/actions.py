@@ -215,6 +215,7 @@ async def status(
     document |= {
         "router": found["router"],
         "lease": _lease(found),
+        "wave": wave_status(found["lifecycle"]),
         "membership": {"generation": membership.get("generation"), "engines": rows},
         "differences": None if fleet_engines is None else differences(found, fleet_engines),
     }
@@ -224,6 +225,10 @@ async def status(
         problems.append(
             f"the lease holder {holder['url']} is not ready: {holder['reason'] or 'no reason'}"
         )
+    elif document["wave"]["active"]:
+        wave_id = document["wave"]["id"]
+        label = f" {wave_id}" if wave_id else ""
+        problems.append(f"whole-wave restart{label} is active")
     others = [row for row in routers if row is not holder]
     if holder is not None and others and not any(_standing_by(row) for row in others):
         problems.append(
@@ -315,11 +320,26 @@ async def drain(
     client: RouterClient,
     engines: Sequence[str],
     *,
+    wave: bool = False,
     deadline_s: float | None,
     wait: bool,
     timeout_s: float,
+    poll_s: float | None = None,
 ) -> dict[str, Any]:
-    """Take each engine out of placement, with one request for each engine."""
+    """Take each engine or the whole fleet out of placement."""
+    if wave and engines:
+        raise ValueError("drain --wave takes no engine ID")
+    if not wave and not engines:
+        raise ValueError("drain needs an engine ID or --wave")
+    interval_s = POLL_SECONDS if poll_s is None else poll_s
+    if wave:
+        return await _drain_wave(
+            client,
+            deadline_s=deadline_s,
+            wait=wait,
+            timeout_s=timeout_s,
+            poll_s=interval_s,
+        )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
     body: dict[str, Any] = {"restart": False}
@@ -342,7 +362,7 @@ async def drain(
     ]
     drained = [c["engine"] for c in changes if c["outcome"] == OK]
     if wait and drained:
-        waited = await _wait_drained(client, drained, timeout_s)
+        waited = await _wait_drained(client, drained, timeout_s, interval_s)
         for change in changes:
             last = waited.get(change["engine"])
             if last is None:
@@ -361,8 +381,113 @@ async def drain(
     return document
 
 
+async def _drain_wave(
+    client: RouterClient,
+    *,
+    deadline_s: float | None,
+    wait: bool,
+    timeout_s: float,
+    poll_s: float,
+) -> dict[str, Any]:
+    """Drain every member engine together as one whole-wave restart."""
+    read = time.monotonic() + min(timeout_s, READ_SECONDS)
+    before = await _try_view(client, read)
+    members = sorted(row["engine"] for row in engine_rows(before)) if before is not None else []
+    body: dict[str, Any] = {"wave": True}
+    if deadline_s is not None:
+        body["deadline_s"] = deadline_s
+    change = await _send(
+        client,
+        "POST",
+        DRAIN_PATH,
+        body,
+        timeout_s=timeout_s,
+        iid=members[0] if members else "wave",
+        members=members,
+    )
+    reasons = change.pop("reasons", {})
+    if not members:
+        changes = [{"action": "drain", **change, "engine": "wave", "wave": []}]
+    else:
+        changes = []
+        for member in members:
+            record = {"action": "drain", **change, "engine": member, "wave": list(members)}
+            record["before"] = _engine_state(before, member)
+            if reasons:
+                record["error"] = reasons[member]
+            elif member != members[0]:
+                record["error"] = None
+            changes.append(record)
+    if wait and all(item["outcome"] == OK for item in changes):
+        ready, waited = await _wait_wave(client, members, timeout_s, poll_s)
+        for item in changes:
+            last = waited.get(item["engine"])
+            if last is None:
+                continue
+            item["waited"] = last
+            if last["state"] == "deadline_exceeded":
+                item["outcome"] = DEGRADED
+                detail = f": {last['error']}" if last["error"] else ""
+                item["error"] = f"{item['engine']} passed its drain deadline{detail}"
+            elif last["state"] == "blocked":
+                item["outcome"] = DEGRADED
+                detail = f": {last['error']}" if last["error"] else ""
+                item["error"] = f"{item['engine']} is blocked{detail}"
+            elif not ready:
+                item["outcome"] = FAILED
+                detail = f": {last['error']}" if last["error"] else ""
+                if last["state"] == "drained":
+                    item["error"] = f"the wave was not ready to stop after {timeout_s:g} s{detail}"
+                else:
+                    item["error"] = (
+                        f"{item['engine']} was {last['state'] or 'unread'} after "
+                        f"{timeout_s:g} s{detail}"
+                    )
+    document, _ = await _finish(client, "drain", members, changes, timeout_s)
+    return {**document, "wave": True}
+
+
+async def _wait_wave(
+    client: RouterClient,
+    engines: Sequence[str],
+    timeout_s: float,
+    poll_s: float,
+) -> tuple[bool, dict[str, dict[str, Any]]]:
+    """Whether the wave is ready to stop and the last lifecycle state of each engine."""
+    started = time.monotonic()
+    end = started + timeout_s
+    last: dict[str, dict[str, Any]] = {}
+    while True:
+        reason = ""
+        ready = False
+        try:
+            current = await _read(client, LIFECYCLE_PATH, min(end, time.monotonic() + READ_SECONDS))
+        except FleetError as error:
+            current, reason = {}, str(error)
+        else:
+            ready = bool((current.get("wave") or {}).get("ready_to_stop"))
+        targets = list(engines) or wave_members(current) or ["wave"]
+        for iid in targets:
+            record = (current.get("engines") or {}).get(iid) or {}
+            last[iid] = {
+                "state": record.get("state"),
+                "ready_to_stop": bool(record.get("ready_to_stop")),
+                "waited_s": round(time.monotonic() - started, 3),
+                "error": record.get("error") or reason or None,
+            }
+        terminal = ready or any(
+            last[iid]["state"] in ("deadline_exceeded", "blocked") for iid in targets
+        )
+        if terminal or time.monotonic() >= end:
+            return ready, last
+        await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
+
+
 async def _wait_drained(
-    client: RouterClient, engines: Sequence[str], timeout_s: float
+    client: RouterClient,
+    engines: Sequence[str],
+    timeout_s: float,
+    poll_s: float = POLL_SECONDS,
 ) -> dict[str, dict[str, Any]]:
     """Last lifecycle state of each engine once all are drained or the wait ends."""
     started = time.monotonic()
@@ -385,7 +510,19 @@ async def _wait_drained(
             }
         if all(last[iid]["state"] in DRAINED for iid in engines) or time.monotonic() >= end:
             return last
-        await asyncio.sleep(min(POLL_SECONDS, max(end - time.monotonic(), 0.0)))
+        await asyncio.sleep(min(poll_s, max(end - time.monotonic(), 0.0)))
+
+
+def wave_status(lifecycle: Mapping[str, Any]) -> dict[str, Any]:
+    """Wave state, ID, members and stop readiness from a lifecycle document."""
+    wave = lifecycle.get("wave") or {}
+    active = bool(wave.get("active"))
+    return {
+        "id": str(wave.get("id") or "") if active else "",
+        "active": active,
+        "members": wave_members(lifecycle) if active else [],
+        "ready_to_stop": bool(wave.get("ready_to_stop")) if active else False,
+    }
 
 
 def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
@@ -1044,6 +1181,7 @@ async def perform(
     engines: Sequence[str] = (),
     fleet_engines: Sequence[Mapping[str, Any]] | None = None,
     entry: Mapping[str, Any] | None = None,
+    wave: bool = False,
     deadline_s: float | None = None,
     wait: bool = False,
     timeout_s: float,
@@ -1055,7 +1193,12 @@ async def perform(
             return await status(client, fleet_engines, timeout_s=timeout_s)
         if verb == "drain":
             document = await drain(
-                client, engines, deadline_s=deadline_s, wait=wait, timeout_s=timeout_s
+                client,
+                engines,
+                wave=wave,
+                deadline_s=deadline_s,
+                wait=wait,
+                timeout_s=timeout_s,
             )
         elif verb == "readmit":
             document = await readmit(client, engines, timeout_s=timeout_s)

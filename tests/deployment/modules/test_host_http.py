@@ -388,3 +388,65 @@ def test_fleet_runs_remove_with_deadline_and_fleet_engines(monkeypatch, capsys):
     assert (result["action"], result["outcome"], result["engines"]) == ("remove", "ok", ["n2"])
     assert (result["changes"][0]["left"], result["changes"][0]["in_fleet_file"]) == (True, True)
     assert sent == [("/narwhal/engines/n2", "deadline_s=120")]
+
+
+def test_fleet_runs_wave_drain_request(monkeypatch, capsys):
+    import functools
+
+    import httpx
+
+    from narwhal.fleet import routers as fleet_routers
+
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(
+                200,
+                json={
+                    "wave": {"id": "w1", "active": True, "ready_to_stop": True},
+                    "engines": {
+                        "n1": {"state": "drained", "wave_id": "w1"},
+                        "n2": {"state": "drained", "wave_id": "w1"},
+                    },
+                },
+            )
+        bodies = {
+            "/narwhal/state": {"pools": {}, "ha": {"epoch": 1}},
+            "/narwhal/lifecycle": {
+                "wave": {"id": "w1", "active": True, "ready_to_stop": True},
+                "engines": {
+                    "n1": {"state": "drained", "wave_id": "w1"},
+                    "n2": {"state": "drained", "wave_id": "w1"},
+                },
+            },
+            "/narwhal/engines": {
+                "generation": 1,
+                "engines": [{"iid": "n1", "role": "prefill"}, {"iid": "n2", "role": "decode"}],
+                "leaving": [],
+            },
+        }
+        return httpx.Response(200, json=bodies[request.url.path])
+
+    monkeypatch.setattr(
+        fleet_routers,
+        "RouterClient",
+        functools.partial(
+            fleet_routers.RouterClient, transport=httpx.MockTransport(handler), retry_s=0
+        ),
+    )
+    payload = {
+        "verb": "drain",
+        "engines": [],
+        "wave": True,
+        "deadline_s": 600.0,
+        "timeout_s": 1.0,
+    }
+
+    assert host_http.fleet(payload, [BASE]) == 0
+
+    result = json.loads(remote.files(capsys.readouterr().out)["result.json"])
+    assert (result["action"], result["wave"], result["outcome"]) == ("drain", True, "ok")
+    assert sent == [("/narwhal/lifecycle/drain", {"wave": True, "deadline_s": 600.0})]

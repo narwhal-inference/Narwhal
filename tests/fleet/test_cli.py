@@ -119,6 +119,119 @@ def test_a_drain_carries_the_control_token_and_reports_a_refusal_on_stderr(
     assert "engine_contract incomplete" in err
 
 
+def test_drain_wave_prints_503_warning_on_stderr_and_drains_all_members(
+    narwhal_fleet, fleet, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+
+    code = narwhal_fleet("drain", "--wave", "--deadline", "86400")
+
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert "HTTP 503" in err
+    assert "until every engine rejoins placement" in err
+    assert f"drain p0 at {HOLDER}: ok" in out
+    assert f"drain d0 at {HOLDER}: ok" in out
+    assert fleet.sent[0][1] == {"wave": True, "deadline_s": 86400.0}
+
+
+def test_drain_wave_wait_exits_0_when_ready_to_stop_and_3_when_past_deadline(
+    narwhal_fleet, fleet, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setattr(cli.actions, "POLL_SECONDS", 0.005)
+    fleet.wave_polls = 2
+
+    ok_code = narwhal_fleet("drain", "--wave", "--wait")
+    ok_out, ok_err = capsys.readouterr()
+
+    fleet.drains_to = "deadline_exceeded"
+    fleet.wave_polls = 1
+    degraded_code = narwhal_fleet("drain", "--wave", "--wait", "--format", "json")
+    degraded_out, degraded_err = capsys.readouterr()
+    degraded_result = json.loads(degraded_out)
+
+    assert ok_code == 0
+    assert "HTTP 503" in ok_err
+    assert f"drain p0 at {HOLDER}: ok" in ok_out
+    assert (
+        degraded_code,
+        degraded_result["status"],
+        degraded_result["exit_code"],
+        degraded_result["errors"][0]["code"],
+    ) == (3, "degraded", 3, "fleet_differs")
+    assert "HTTP 503" in degraded_err
+
+
+def test_status_prints_active_wave_members_and_stop_readiness_in_text_and_json(
+    narwhal_fleet, fleet, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    fleet.wave("p0", "d0", state="drained")
+    fleet.ready[HOLDER] = (503, {"reason": "whole-wave drain w1"})
+
+    text_code = narwhal_fleet("status")
+    text_out = capsys.readouterr().out
+    json_code = narwhal_fleet("status", "--format", "json")
+    json_result = json.loads(capsys.readouterr().out)
+
+    assert text_code == 3
+    assert "Wave w1: active, ready to stop; members: d0, p0" in text_out
+    assert json_code == 3
+    assert json_result["data"]["wave"] == {
+        "id": "w1",
+        "active": True,
+        "members": ["d0", "p0"],
+        "ready_to_stop": True,
+    }
+
+
+def test_kubernetes_drain_wave_warns_on_stderr_and_sends_wave_request(monkeypatch, capsys):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
+
+    captured = []
+
+    def fake_request(self, verb, engines, deadline_s, timeout_s, entry=None, wave=False):
+        captured.append((verb, engines, deadline_s, wave))
+        req = kubernetes_fleet.Request("0" * 32, verb, tuple(engines), deadline_s, entry, wave=wave)
+        doc = {
+            "action": "drain",
+            "wave": True,
+            "engines": ["n1", "n2"],
+            "router": HOLDER,
+            "outcome": "ok",
+            "changes": [
+                {"action": "drain", "engine": "n1", "router": HOLDER, "outcome": "ok"},
+                {"action": "drain", "engine": "n2", "router": HOLDER, "outcome": "ok"},
+            ],
+            "error": None,
+        }
+        return req, doc
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", fake_request)
+
+    code = command.main(
+        [
+            "fleet",
+            "drain",
+            "--wave",
+            "--deadline",
+            "600",
+            "--target",
+            "kubernetes",
+            "--namespace",
+            "ns",
+        ]
+    )
+    out, err = capsys.readouterr()
+
+    assert code == 0
+    assert "HTTP 503" in err
+    assert f"drain n1 at {HOLDER}: ok" in out
+    assert captured == [("drain", [], 600.0, True)]
+
+
 @pytest.mark.parametrize(
     ("filename", "content"),
     [
@@ -761,6 +874,7 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
     [
         (["status", "--target", "kubernetes", "--router", HOLDER], "--router"),
         (["drain", "d0", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
+        (["drain", "--wave", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
         (["remove", "d0", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
         (["status", "--target", "kubernetes"], "--namespace"),
         (["watch", "--target", "kubernetes"], "Grafana"),
@@ -773,6 +887,7 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
     ids=[
         "kubernetes-router",
         "kubernetes-wait",
+        "kubernetes-wave-wait",
         "kubernetes-remove-wait",
         "kubernetes-unnamed",
         "kubernetes-watch",
@@ -802,6 +917,7 @@ def test_options_that_do_not_go_together_are_invalid_input(
         ["drain", "d0", "--deadline", "86401"],
         ["drain", "--router", HOLDER],
         ["drain", "d0", "d1"],
+        ["drain", "d0", "--wave", "--router", HOLDER],
         ["join", "--router", HOLDER],
         ["join", "d0", "--entry", "e.json", "--router", HOLDER],
         ["remove", "--router", HOLDER],
@@ -814,6 +930,7 @@ def test_options_that_do_not_go_together_are_invalid_input(
         "deadline-over-a-day",
         "no-engine",
         "two-engines",
+        "drain-engine-and-wave",
         "join-neither",
         "join-both",
         "remove-no-engine",

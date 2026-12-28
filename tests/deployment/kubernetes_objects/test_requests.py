@@ -247,6 +247,10 @@ def test_fleet_request_parses_the_value_it_writes():
     )
     remove_request = fleet.Request(NONCE, "remove", ("n2",), 120.0)
     assert fleet.Request.parse(remove_request.value()) == remove_request
+    wave_request = fleet.Request(NONCE, "drain", deadline_s=600.0, wave=True)
+    assert fleet.Request.parse(wave_request.value()) == wave_request
+    assert json.loads(wave_request.value())["wave"] is True
+    assert "wave" not in json.loads(request.value())
 
 
 def test_fleet_request_enforces_size_limit_on_join_entry():
@@ -355,6 +359,20 @@ def test_fleet_request_refuses_a_request_the_router_cannot_run(
 
 
 @pytest.mark.parametrize(
+    ("verb", "engines", "cause"),
+    [
+        ("status", (), "drain only"),
+        ("readmit", ("n1",), "drain only"),
+        ("drain", ("n1",), "no engine"),
+    ],
+    ids=["status-wave", "readmit-wave", "drain-wave-with-engine"],
+)
+def test_fleet_request_refuses_an_invalid_wave_combination(verb, engines, cause):
+    with pytest.raises(ValueError, match=cause):
+        fleet.Request(NONCE, verb, engines, wave=True)
+
+
+@pytest.mark.parametrize(
     ("text", "cause"),
     [
         (None, "at most"),
@@ -367,8 +385,9 @@ def test_fleet_request_refuses_a_request_the_router_cannot_run(
         ),
         (json.dumps({"nonce": 5, "verb": "status"}), "nonce"),
         (json.dumps({"nonce": NONCE, "verb": "join", "entry": ["n1"]}), "entry must be"),
+        (json.dumps({"nonce": NONCE, "verb": "drain", "wave": "yes"}), "wave must be"),
     ],
-    ids=["type", "json", "field", "engines", "deadline", "nonce", "entry-type"],
+    ids=["type", "json", "field", "engines", "deadline", "nonce", "entry-type", "wave-type"],
 )
 def test_fleet_request_parse_refuses_a_malformed_annotation(text, cause):
     with pytest.raises(ValueError, match=cause):

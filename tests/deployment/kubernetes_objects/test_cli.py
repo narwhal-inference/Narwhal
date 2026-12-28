@@ -431,6 +431,37 @@ def test_fleet_request_carries_remove_and_names_release_on_older_controller(
         session.fleet_request("remove", ["n2"], 120.0, 60)
 
 
+def test_fleet_request_carries_wave_drain_and_names_release_on_older_controller(
+    session, kubectl, fleet_document
+):
+    serve_fleet_request(kubectl, fleet_document, result='{"outcome": "ok", "wave": true}')
+
+    request, document = session.fleet_request("drain", [], 600.0, 60, wave=True)
+
+    sent = json.loads(kubectl.patched[-1]["narwhal-inference.com/fleet-request"])
+    assert (request.verb, request.engines, request.deadline_s, request.wave, document) == (
+        "drain",
+        (),
+        600.0,
+        True,
+        {"outcome": "ok", "wave": True},
+    )
+    assert (sent["verb"], sent["engines"], sent["deadlineS"], sent["wave"]) == (
+        "drain",
+        [],
+        600.0,
+        True,
+    )
+
+    serve_fleet_request(
+        kubectl,
+        fleet_document,
+        error="narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
+    )
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.65\.0 or newer"):
+        session.fleet_request("drain", [], 600.0, 60, wave=True)
+
+
 @pytest.mark.parametrize(
     ("answer", "cause"),
     [

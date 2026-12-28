@@ -47,7 +47,10 @@ class Fleet:
             "quarantined": [],
             "ha": {"epoch": 3, "holder": "r0"},
         }
-        self.lifecycle: dict[str, Any] = {"wave": {"id": "", "active": False}, "engines": {}}
+        self.lifecycle: dict[str, Any] = {
+            "wave": {"id": "", "active": False, "ready_to_stop": False},
+            "engines": {},
+        }
         self.membership: dict[str, Any] = {
             "generation": 1,
             "engines": [{"iid": "p0", "role": "prefill"}, {"iid": "d0", "role": "decode"}],
@@ -62,6 +65,16 @@ class Fleet:
             "error": "",
         }
         self.leave_polls = 0
+        self.wave_polls = 0
+
+    def _wave_ready(self, wave_id: str) -> bool:
+        """Whether every engine in the named wave has reached `drained`."""
+        if not wave_id:
+            return False
+        members = [
+            rec for rec in self.lifecycle["engines"].values() if rec.get("wave_id") == wave_id
+        ]
+        return bool(members) and all(rec.get("state") == "drained" for rec in members)
 
     def set(self, iid: str, **record: Any) -> None:
         """Set the lifecycle record of an engine and add the engine to the membership."""
@@ -71,9 +84,13 @@ class Fleet:
 
     def wave(self, *members: str, state: str = "drained") -> None:
         """Hold a whole-wave restart whose members are in one lifecycle state."""
-        self.lifecycle["wave"] = {"id": "w1", "active": True}
         for iid in members:
             self.set(iid, state=state, wave_id="w1")
+        self.lifecycle["wave"] = {
+            "id": "w1",
+            "active": True,
+            "ready_to_stop": self._wave_ready("w1"),
+        }
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         """Answer a router request as the holder or as the standby."""
@@ -101,6 +118,18 @@ class Fleet:
                         self.membership["engines"] = [
                             e for e in self.membership["engines"] if e["iid"] != iid
                         ]
+            if (
+                path == "/narwhal/lifecycle"
+                and self.wave_polls > 0
+                and self.lifecycle["wave"]["active"]
+            ):
+                self.wave_polls -= 1
+                if self.wave_polls == 0:
+                    wave_id = self.lifecycle["wave"]["id"]
+                    for record in self.lifecycle["engines"].values():
+                        if record.get("wave_id") == wave_id:
+                            record["state"] = self.drains_to
+                    self.lifecycle["wave"]["ready_to_stop"] = self._wave_ready(wave_id)
             reads = {
                 "/narwhal/state": self.state,
                 "/narwhal/lifecycle": self.lifecycle,
@@ -157,6 +186,22 @@ class Fleet:
                     self.builds["engines"][entry["iid"]] = "next"
                 self.membership["generation"] += 1
                 return httpx.Response(200, json=self.membership)
+        if path == "/narwhal/lifecycle/drain" and body.get("wave"):
+            answer = self.answers.get((path, "wave"))
+            if isinstance(answer, Exception):
+                raise answer
+            if answer is not None:
+                return httpx.Response(answer[0], json=answer[1])
+            wave_id = self.lifecycle["wave"].get("id") or "w1"
+            reached = "draining" if self.wave_polls > 0 else self.drains_to
+            for entry in list(self.membership["engines"]):
+                self.set(entry["iid"], state=reached, wave_id=wave_id)
+            self.lifecycle["wave"] = {
+                "id": wave_id,
+                "active": True,
+                "ready_to_stop": self._wave_ready(wave_id),
+            }
+            return httpx.Response(200, json=self.lifecycle)
         engines = body.get("engines") or [body.get("iid")]
         answer = self.answers.get((path, engines[0]))
         if isinstance(answer, Exception):
@@ -167,9 +212,11 @@ class Fleet:
             if path == "/narwhal/lifecycle/drain":
                 self.set(iid, state=self.drains_to)
             elif path == "/narwhal/lifecycle/readmit":
-                self.set(iid, state="active")
+                self.set(iid, state="active", wave_id="")
             else:
                 self.membership["engines"].append({"iid": iid, "role": body.get("role")})
+        if path == "/narwhal/lifecycle/readmit" and body.get("wave"):
+            self.lifecycle["wave"] = {"id": "", "active": False, "ready_to_stop": False}
         return httpx.Response(200, json={})
 
     def client(self, *urls: str) -> RouterClient:

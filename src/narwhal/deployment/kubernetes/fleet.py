@@ -32,16 +32,19 @@ MAX_DEADLINE_SECONDS = 86400.0
 
 @dataclass(frozen=True)
 class Request:
-    """Fleet request with a nonce, a verb, its engines, a drain deadline and a join entry."""
+    """Fleet request with a nonce, verb, engines, drain deadline, join entry and wave flag."""
 
     nonce: str
     verb: str
     engines: tuple[str, ...] = ()
     deadline_s: float | None = None
     entry: Mapping[str, Any] | None = None
+    wave: bool = False
 
     def __post_init__(self) -> None:
-        problems, canonical = _check_request(self.verb, self.engines, self.deadline_s, self.entry)
+        problems, canonical = _check_request(
+            self.verb, self.engines, self.deadline_s, self.entry, self.wave
+        )
         if canonical is not None:
             object.__setattr__(self, "entry", canonical)
         if not NONCE.fullmatch(self.nonce):
@@ -61,6 +64,8 @@ class Request:
         }
         if self.entry is not None:
             payload["entry"] = dict(self.entry)
+        if self.wave:
+            payload["wave"] = True
         return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
@@ -78,13 +83,15 @@ class Request:
             "engines",
             "deadlineS",
             "entry",
+            "wave",
         }:
             raise ValueError(
-                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS and entry"
+                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry and wave"
             )
         engines = found.get("engines", [])
         deadline = found.get("deadlineS")
         entry = found.get("entry")
+        wave = found.get("wave", False)
         if (
             not isinstance(engines, list)
             or (
@@ -92,10 +99,11 @@ class Request:
                 and (isinstance(deadline, bool) or not isinstance(deadline, int | float))
             )
             or (entry is not None and not isinstance(entry, dict))
+            or not isinstance(wave, bool)
         ):
             raise ValueError(
-                f"{FLEET_REQUEST}: engines must be a list, deadlineS a number of seconds and "
-                "entry must be an engine entry object"
+                f"{FLEET_REQUEST}: engines must be a list, deadlineS a number of seconds, "
+                "entry must be an engine entry object and wave must be a boolean"
             )
         return cls(
             str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
@@ -103,6 +111,7 @@ class Request:
             tuple(engines),
             None if deadline is None else float(deadline),
             entry,
+            wave,
         )
 
 
@@ -111,9 +120,10 @@ def check(
     engines: Sequence[Any],
     deadline_s: float | None,
     entry: Mapping[str, Any] | None = None,
+    wave: bool = False,
 ) -> list[str]:
-    """Problems with the verb, engines, deadline and join entry of a fleet request."""
-    return _check_request(verb, engines, deadline_s, entry)[0]
+    """Problems with the verb, engines, deadline, join entry and wave flag of a fleet request."""
+    return _check_request(verb, engines, deadline_s, entry, wave)[0]
 
 
 def _check_request(
@@ -121,14 +131,24 @@ def _check_request(
     engines: Sequence[Any],
     deadline_s: float | None,
     entry: Mapping[str, Any] | None,
+    wave: bool = False,
 ) -> tuple[list[str], dict[str, Any] | None]:
     problems = []
     canonical: dict[str, Any] | None = None
     if verb not in VERBS:
         problems.append(f"verb must be one of {', '.join(VERBS)}, not {verb!r}")
-    if verb in ("drain", "readmit"):
+    if not isinstance(wave, bool):
+        problems.append("wave must be a boolean")
+    elif wave and verb != "drain":
+        problems.append("wave goes with drain only")
+    if verb == "drain":
+        if wave and engines:
+            problems.append("drain with wave names no engine")
+        elif not wave and not engines:
+            problems.append("drain names at least one engine or sets wave")
+    elif verb == "readmit":
         if not engines:
-            problems.append(f"{verb} names at least one engine")
+            problems.append("readmit names at least one engine")
     elif verb == "join":
         if entry is not None and engines:
             problems.append("join takes either one engine ID or entry, not both")
@@ -180,13 +200,18 @@ def _check_request(
     return problems, canonical
 
 
-def stale_controller_error(verb: str, error: str) -> bool:
-    """Whether a refusal comes from an earlier controller release without `join` or `remove`."""
-    if verb not in ("join", "remove"):
-        return False
-    return "holds only nonce, verb, engines and deadlineS" in error or (
-        "verb must be one of" in error and f"not {verb!r}" in error
-    )
+def stale_controller_error(verb: str, error: str, *, wave: bool = False) -> bool:
+    """Whether a refusal comes from an earlier controller release."""
+    if verb in ("join", "remove"):
+        return "holds only nonce, verb, engines and deadlineS" in error or (
+            "verb must be one of" in error and f"not {verb!r}" in error
+        )
+    if verb == "drain" and wave:
+        return (
+            "holds only nonce, verb, engines and deadlineS" in error
+            or "holds only nonce, verb, engines, deadlineS and entry" in error
+        )
+    return False
 
 
 def in_flight(answer: Mapping[str, Any]) -> bool:

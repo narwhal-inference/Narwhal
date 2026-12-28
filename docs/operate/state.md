@@ -34,6 +34,7 @@ narwhal fleet status
 | --- | --- |
 | `Router <url>:` | Lease ownership and `ready` or `not ready (<reason>)` |
 | `Lease epoch <n>; membership generation <n>` | Lease epoch and current membership generation |
+| `Wave <id>:` | Active whole-wave restart, `ready to stop` or `not ready to stop`, and its member engines |
 | `<engine>: <role>, <state>, in placement` | One line per member engine, adding `out of placement` and `ejected`, `draining`, `quarantined`, or `leaving` flags when applicable |
 | `Differs from the fleet file:` | One line per engine whose membership or state differs from the fleet file loaded by the routers |
 

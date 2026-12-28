@@ -35,36 +35,37 @@ narwhal fleet status [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--
 | `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
 | `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
 
-With `--target ssh`, `status` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `status` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. On SSH hosts, `status` compares the fleet with the fleet file only when a run directory is set. `--timeout` is positive.
+With `--target ssh`, `status` needs `--fleet` or `--router`, `--run` needs `--fleet`, and `--namespace` is rejected. With `--target kubernetes`, `status` needs `--fleet`, `--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the `metadata.namespace` of `--fleet` when both are given. `status` also reports any active whole-wave restart, its members, and whether it is ready to stop. On SSH hosts, `status` compares the fleet with the fleet file only when a run directory is set. `--timeout` is positive.
 
 ## `narwhal fleet drain`
 
-Take one engine out of placement with a drain request to the router that controls the fleet.
+Take one engine or the whole fleet out of placement with a drain request to the router that controls the fleet.
 
 ```text
-narwhal fleet drain [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--fleet FILE]
+narwhal fleet drain [-h] [--format {text,json}] [--wave] [--target {ssh,kubernetes}] [--fleet FILE]
                     [--run RUN] [--router URL] [--namespace NAME] [--deadline SECONDS] [--wait]
-                    [--timeout SECONDS] ENGINE
+                    [--timeout SECONDS] [ENGINE]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `ENGINE` | string | | Engine ID. |
+| `--wave` | flag | | Drain every member engine together as one whole-wave restart. |
 | `--namespace` | string | the namespace of the fleet file or of the run directory | Kubernetes namespace of the fleet. Applies with `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
-| `--wait` | flag | | Wait until the engine is drained or past its deadline. Applies on SSH hosts. |
+| `--wait` | flag | | Wait until the engine is drained, the wave is ready to stop, or the drain deadline passes. Applies on SSH hosts. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the drain to finish with `--wait` and for the response of the fleet controller. |
 
-The target rules of `status` apply. `--deadline` is positive and at most 86400. `--wait` is rejected with `--target kubernetes`. `--timeout` is positive.
+The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not both. `--deadline` is positive and at most 86400. `--wait` is rejected with `--target kubernetes`. `--timeout` is positive.
 
-`drain` accepts one engine, because the router refuses a drain while another engine is out of `active`. It prints one line, as `drain <engine> at <router>: <outcome>`, with the reason of the router after an outcome other than `ok`. The line omits ` at <router>` after a failure before the router that controls the fleet was found.
+With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it prints an HTTP 503 warning on stderr and drains every member engine as one whole-wave restart. `drain` prints one line per drained engine, as `drain <engine> at <router>: <outcome>`, with the router's reason after an outcome other than `ok`. The line omits ` at <router>` after a failure before the controlling router was found.
 
 | Outcome | Exit status | Cause |
 | --- | --- | --- |
 | `ok` | 0 | The router accepted every request with HTTP 200 or 202. |
 | `refused` | 1 | The router returned another status for a request. The line shows its reason. |
-| `degraded` | 3 | With `--wait`, an engine was `deadline_exceeded` when the wait ended. |
-| `failed` | 4 | No router controls the fleet or a router did not respond. With `--wait`, an engine was neither `drained` nor `deadline_exceeded` when the wait ended. |
+| `degraded` | 3 | With `--wait`, an engine was `deadline_exceeded` (or `blocked` during `--wave`) when the wait ended. |
+| `failed` | 4 | No router controls the fleet or a router did not respond. With `--wait`, the engine was not `drained` (or `wave.ready_to_stop` was false) when the wait ended. |
 
 ## `narwhal fleet readmit`
 
