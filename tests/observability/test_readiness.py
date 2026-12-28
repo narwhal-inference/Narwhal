@@ -17,7 +17,11 @@ from narwhal.observability.stack.start.readiness import (
     wait_collection,
     wait_ready,
 )
-from narwhal.observability.stack.start.services import StartupError, configured_services
+from narwhal.observability.stack.start.services import (
+    RENDERER_IMAGE,
+    StartupError,
+    configured_services,
+)
 
 PROMETHEUS, GRAFANA = configured_services({})
 P, G = PROMETHEUS.listener.url, GRAFANA.listener.url
@@ -112,7 +116,7 @@ def test_wait_ready_returns_the_launched_containers_once_every_check_passes(
 ):
     launched = wait(fake_get(healthy_services))
 
-    assert set(launched) == {"prometheus", "grafana"}
+    assert set(launched) == {"prometheus", "grafana", "renderer"}
     assert (stack.protected, clock.now) == (1, 0)
 
 
@@ -135,6 +139,7 @@ def test_wait_ready_polls_until_a_starting_container_runs(
         pytest.param([{}, None], "disappeared", id="disappeared"),
         pytest.param([{}, {"cid": "f" * 64}], "from aaaaaaaaaaaa to ffffffffffff", id="replaced"),
         pytest.param([{}, {"status": "exited"}], "entered exited", id="exited"),
+        pytest.param([{}, {"restarting": True}], "entered restarting", id="restarting"),
     ],
 )
 def test_wait_ready_fails_when_the_prometheus_container_is_not_the_one_launched(
@@ -144,6 +149,35 @@ def test_wait_ready_fails_when_the_prometheus_container_is_not_the_one_launched(
 
     with pytest.raises(StartupError, match=cause):
         wait(fake_get(healthy_services))
+
+
+@pytest.mark.parametrize(
+    ("readings", "cause"),
+    [
+        pytest.param([None], "zero containers for renderer", id="no-container"),
+        pytest.param([{"image": "renderer:latest"}], "uses 'renderer:latest'", id="other-image"),
+        pytest.param([{}, None], "disappeared", id="disappeared"),
+        pytest.param([{}, {"cid": "f" * 64}], "from cccccccccccc to ffffffffffff", id="replaced"),
+        pytest.param([{}, {"status": "exited"}], "entered exited", id="exited"),
+        pytest.param([{}, {"restarting": True}], "entered restarting", id="restarting"),
+        pytest.param(
+            [{}, {"status": "restarting", "restarting": True}],
+            "entered restarting",
+            id="status-restarting",
+        ),
+    ],
+)
+def test_wait_ready_fails_early_when_renderer_container_is_unusable(
+    wait, stack, make_container, fake_get, healthy_services, clock, readings, cause
+):
+    base = {"cid": "c" * 64, "image": RENDERER_IMAGE, "listener": "127.0.0.1:8081"}
+    stack.containers["renderer"] = [
+        None if r is None else make_container(**(base | r)) for r in readings
+    ]
+
+    with pytest.raises(StartupError, match=cause):
+        wait(fake_get(healthy_services))
+    assert clock.now == 0
 
 
 @pytest.mark.parametrize(

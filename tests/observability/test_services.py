@@ -17,6 +17,7 @@ from narwhal.observability.stack.start.services import (
     configured_services,
     grafana_bind_host,
     parse_prometheus_listener,
+    stack_services,
 )
 
 
@@ -69,9 +70,9 @@ def test_grafana_bind_host_rejects_an_unusable_address(value):
 
 
 @pytest.mark.parametrize(
-    ("env", "prometheus", "grafana"),
+    ("env", "prometheus", "grafana", "renderer"),
     [
-        ({}, Listener("127.0.0.1", 9090), Listener("127.0.0.1", 3000)),
+        ({}, Listener("127.0.0.1", 9090), Listener("127.0.0.1", 3000), Listener("127.0.0.1", 8081)),
         (
             {
                 "NARWHAL_PROMETHEUS_LISTEN_ADDRESS": "[::]:19090",
@@ -79,19 +80,34 @@ def test_grafana_bind_host_rejects_an_unusable_address(value):
             },
             Listener("::", 19090),
             Listener("::", 3000),
+            Listener("::1", 8081),
+        ),
+        (
+            {"NARWHAL_GRAFANA_BIND_ADDRESS": "10.0.0.5"},
+            Listener("127.0.0.1", 9090),
+            Listener("10.0.0.5", 3000),
+            Listener("10.0.0.5", 8081),
         ),
     ],
-    ids=["default", "configured"],
+    ids=["default", "configured", "host-ip"],
 )
-def test_configured_services_listen_where_the_operator_says(env, prometheus, grafana):
+def test_configured_services_listen_where_the_operator_says(env, prometheus, grafana, renderer):
     services = configured_services(env)
+    expanded = stack_services(services)
 
     assert [service.listener for service in services] == [prometheus, grafana]
     assert [service.image for service in services] == [PROMETHEUS_IMAGE, GRAFANA_IMAGE]
+    assert [service.listener for service in expanded] == [prometheus, grafana, renderer]
+    assert [service.image for service in expanded] == [
+        PROMETHEUS_IMAGE,
+        GRAFANA_IMAGE,
+        RENDERER_IMAGE,
+    ]
 
 
 PROMETHEUS_COMMAND = {"Cmd": ["--config.file=x", "--web.listen-address=[::1]:9090"]}
 GRAFANA_ENV = {"Env": ["GF_SERVER_HTTP_ADDR=::", "GF_SERVER_HTTP_PORT=3001", "X"]}
+RENDERER_ENV = {"Env": ["SERVER_ADDR=[::1]:8081", "AUTH_TOKEN=secret"]}
 
 
 @pytest.mark.parametrize(
@@ -103,6 +119,9 @@ GRAFANA_ENV = {"Env": ["GF_SERVER_HTTP_ADDR=::", "GF_SERVER_HTTP_PORT=3001", "X"
         pytest.param(GRAFANA_ENV, "grafana", "[::]:3001", id="grafana"),
         pytest.param({}, "grafana", "127.0.0.1:3000", id="grafana-default"),
         pytest.param({"Env": ["GF_SERVER_HTTP_PORT=x"]}, "grafana", "", id="grafana-bad-port"),
+        pytest.param(RENDERER_ENV, "renderer", "[::1]:8081", id="renderer"),
+        pytest.param({}, "renderer", "127.0.0.1:8081", id="renderer-default"),
+        pytest.param({"Env": ["SERVER_ADDR=bad"]}, "renderer", "", id="renderer-bad-address"),
     ],
 )
 def test_configured_listener_reads_a_container_configuration(config, service, listener):

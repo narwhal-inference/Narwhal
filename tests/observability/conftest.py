@@ -13,6 +13,7 @@ from narwhal.observability.stack.make_targets import TargetContract, load_contra
 from narwhal.observability.stack.start.services import (
     GRAFANA_IMAGE,
     PROMETHEUS_IMAGE,
+    RENDERER_IMAGE,
     Container,
 )
 
@@ -80,9 +81,12 @@ class FakeStack:
 
 @pytest.fixture
 def stack(make_container) -> FakeStack:
-    """Fake stack with a running Prometheus container and a running Grafana container."""
+    """Fake stack with running Prometheus, Grafana, and renderer containers."""
     grafana = make_container(cid="b" * 64, image=GRAFANA_IMAGE, listener="127.0.0.1:3000")
-    return FakeStack({"prometheus": [make_container()], "grafana": [grafana]})
+    renderer = make_container(cid="c" * 64, image=RENDERER_IMAGE, listener="127.0.0.1:8081")
+    return FakeStack(
+        {"prometheus": [make_container()], "grafana": [grafana], "renderer": [renderer]}
+    )
 
 
 class FakeGet:

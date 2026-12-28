@@ -15,6 +15,7 @@ from .services import (
     Service,
     StartupError,
     configured_listener,
+    stack_services,
 )
 from .stack import Runner, Stack
 
@@ -198,6 +199,7 @@ def _docker_listener_owner(listener: Listener, runner: Runner) -> str:
         if listener.display in {
             configured_listener(config, "prometheus"),
             configured_listener(config, "grafana"),
+            configured_listener(config, "renderer"),
         }:
             name = str(document.get("Name", "")).lstrip("/") or "unnamed"
             image = str(config.get("Image", "unknown"))
@@ -224,7 +226,7 @@ def check_listeners(
     owner: Callable[[Listener], str] = listener_owner,
 ) -> None:
     """Fail the startup when a listener is held outside the container of this Compose project."""
-    for service in services:
+    for service in stack_services(services):
         if available(service.listener):
             continue
         if _current_project_owns(service, stack):
