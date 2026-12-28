@@ -33,7 +33,7 @@ Every command accepts `--version`, which prints `narwhal-inference` and the inst
 
 `--format` accepts `text` or `json`, and defaults to `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document schema, see [Command results and contract versions](files/command-results.md).
 
-The `narwhal` command has subcommands for `config`, `completion`, `card`, `observe`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), [`profile`](cli/profile.md), [`check`](cli/check.md), [`trial`](cli/trial.md), and [`what-if`](cli/what-if.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
+The `narwhal` command has subcommands for `config`, `completion`, `card`, `observe`, `diagnostics`, [`deploy`](cli/deploy.md), [`fleet`](cli/fleet.md), [`dev`](cli/dev.md), [`profile`](cli/profile.md), [`check`](cli/check.md), [`trial`](cli/trial.md), [`journal`](cli/journal.md), and [`what-if`](cli/what-if.md). For commands that run as `python -m`, see [Module commands](cli/modules.md).
 
 ## Configuration files
 
@@ -92,6 +92,12 @@ The `narwhal` command has subcommands for `config`, `completion`, `card`, `obser
     ---
 
     `prepare` and `run`, with `--fleet` and `--run` auto-wiring.
+
+-   [`narwhal journal`](cli/journal.md)
+
+    ---
+
+    `summary` and `tail` for router request journals.
 
 -   [`narwhal what-if`](cli/what-if.md)
 

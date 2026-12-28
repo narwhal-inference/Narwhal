@@ -20,7 +20,7 @@ def main(argv: list[str] | None = None) -> int:
         _main,
         operation="dev",
         capture_child_stdout=selected[:1]
-        not in (["config"], ["diagnostics"], ["what-if"], ["completion"]),
+        not in (["config"], ["diagnostics"], ["what-if"], ["completion"], ["journal"]),
     )
 
 
@@ -61,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .diagnostics import bundle
     from .diagnostics.check import subcommands as check_subcommands
     from .fleet import cli as fleet_cli
+    from .observability import journal_cli
     from .observability.stack import cli as observe_cli
     from .profiling import card_cli
     from .profiling.probe import subcommands as profile_subcommands
@@ -79,6 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_subcommands.add_commands(commands)
     trial_cli.add_commands(commands)
     observe_cli.add_commands(commands)
+    journal_cli.add_commands(commands)
     simulation_cli.add_commands(commands)
     return parser
 
@@ -93,6 +95,7 @@ def _main(argv: list[str]) -> int:
     from .diagnostics import bundle
     from .diagnostics.check import subcommands as check_subcommands
     from .fleet import cli as fleet_cli
+    from .observability import journal_cli
     from .observability.stack import cli as observe_cli
     from .profiling import card_cli
     from .profiling.probe import subcommands as profile_subcommands
@@ -122,6 +125,8 @@ def _main(argv: list[str]) -> int:
         return trial_cli.run(args)
     if args.command == "observe":
         return observe_cli.run(args)
+    if args.command == "journal":
+        return journal_cli.run(args)
     if args.command == "what-if":
         return simulation_cli.run(args)
     return dev_cli.run(args)

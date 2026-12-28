@@ -5,7 +5,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 # `narwhal`
 
-`narwhal` dispatches to twelve command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal observe` and `narwhal diagnostics` are below. The other seven families have their own pages.
+`narwhal` dispatches to thirteen command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal observe` and `narwhal diagnostics` are below. The other eight families have their own pages.
 
 | Command | Purpose | Options |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal completion` | Print shell completion scripts for bash, zsh, or fish. | [`narwhal completion`](#narwhal-completion) |
 | `narwhal card` | Export, verify, and list portable profile cards. | [`export`](#narwhal-card-export), [`verify`](#narwhal-card-verify), [`list`](#narwhal-card-list) |
 | `narwhal observe` | Start the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`targets`](#narwhal-observe-targets) |
+| `narwhal journal` | Summarize and tail router request journals. | [`narwhal journal`](journal.md) |
 | `narwhal profile` | Measure, refit, merge, and copy engine performance profiles. | [`narwhal profile`](profile.md) |
 | `narwhal check` | Run preflight gates, calibration, output, and KV evidence checks. | [`narwhal check`](check.md) |
 | `narwhal trial` | Prepare workloads and run capacity trials against a router. | [`narwhal trial`](trial.md) |
@@ -28,7 +29,7 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 
 ```text
 narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
-        {config,completion,diagnostics,deploy,fleet,dev,profile,card,check,trial,observe,what-if}
+        {config,completion,diagnostics,deploy,fleet,dev,profile,card,check,trial,observe,journal,what-if}
         ...
 ```
 

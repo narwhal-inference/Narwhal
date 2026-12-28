@@ -383,6 +383,7 @@ def test_pages_cover_the_layout():
         "deploy",
         "dev",
         "fleet",
+        "journal",
         "modules",
         "narwhal",
         "narwhal-attest",
