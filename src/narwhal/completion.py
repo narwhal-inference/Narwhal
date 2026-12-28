@@ -105,12 +105,14 @@ def _render_bash(root: _Node) -> str:
                 "        ;;"
             )
         engine_hint = ""
-        if path in (("fleet", "drain"), ("fleet", "readmit")):
+        if path in (("fleet", "drain"), ("fleet", "readmit"), ("fleet", "logs")):
+            static_targets = "routers engines all " if path == ("fleet", "logs") else ""
             engine_hint = (
                 '      if [[ "$cur" != -* ]]; then\n'
                 '        local engines="$(_narwhal_local_engines)"\n'
-                '        if [[ -n "$engines" ]]; then\n'
-                '          COMPREPLY=( $(compgen -W "$engines" -- "$cur") )\n'
+                f'        local combined="{static_targets}$engines"\n'
+                '        if [[ -n "$combined" ]]; then\n'
+                '          COMPREPLY=( $(compgen -W "$combined" -- "$cur") )\n'
                 "          return 0\n"
                 "        fi\n"
                 "      fi\n"
@@ -182,7 +184,9 @@ def _render_zsh(root: _Node) -> str:
             block.append('      case "$prev" in')
             block.extend(choice_lines)
             block.append("      esac")
-        if path in (("fleet", "drain"), ("fleet", "readmit")):
+        if path in (("fleet", "drain"), ("fleet", "readmit"), ("fleet", "logs")):
+            if path == ("fleet", "logs"):
+                block.append("      compadd -- routers engines all")
             block.append("      _narwhal_local_engines && return 0")
         block.append(f"      compadd -- {words}")
         cases.append(f"    {shlex.quote(key)})\n" + "\n".join(block) + "\n      ;;")
@@ -267,7 +271,11 @@ def _render_fish(root: _Node) -> str:
                     lines.append(
                         f"complete -c narwhal -n {shlex.quote(cond)} -l {shlex.quote(flag)}"
                     )
-        if path in (("fleet", "drain"), ("fleet", "readmit")):
+        if path in (("fleet", "drain"), ("fleet", "readmit"), ("fleet", "logs")):
+            if path == ("fleet", "logs"):
+                lines.append(
+                    f"complete -c narwhal -n {shlex.quote(cond)} -f -a 'routers engines all'"
+                )
             lines.append(
                 f"complete -c narwhal -n {shlex.quote(cond)} -f -a '(__narwhal_local_engines)'"
             )

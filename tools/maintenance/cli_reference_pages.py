@@ -476,6 +476,11 @@ PAGES: tuple[Page, ...] = (
                     "from 1 to 65535, and each `--forward` uses a distinct local port. "
                     "`tunnel` rejects `--format json`.",
                 ),
+                (
+                    "logs",
+                    "`--stage` and `--role` exclude each other. `--tail` is at least 1, and "
+                    "`--follow` rejects `--format json`. Every emitted line is redacted.",
+                ),
             ),
         ),
         description=(
@@ -639,13 +644,19 @@ PAGES: tuple[Page, ...] = (
                     + " On Kubernetes, `explain` reads router state over a short-lived "
                     "`kubectl port-forward`. `--timeout` is positive.",
                 ),
+                (
+                    "logs",
+                    FLEET_TARGETS.format(name="logs")
+                    + " `--tail` is at least 1, and `--follow` rejects `--format json`. Every "
+                    "emitted line is redacted.",
+                ),
             ),
         ),
         description="Commands and options for narwhal fleet, with types and defaults.",
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and changes engine placement or "
-                "membership with nine commands: "
+                "membership with ten commands: "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -656,9 +667,10 @@ PAGES: tuple[Page, ...] = (
                     "restart",
                     "reset",
                     "watch",
+                    "explain",
                 )
                 + ", and "
-                + _links("narwhal fleet", "explain")
+                + _links("narwhal fleet", "logs")
                 + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
                 "[Draining and readmitting engines](../../operate/drain.md), "
                 "[Restarting engines](../../operate/restart-engines.md), and "
