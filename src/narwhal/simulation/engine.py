@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import heapq
 import itertools
 import math
 from collections import Counter, deque
@@ -473,6 +474,9 @@ class _CachedProfile(Profile):
     _decode_rps_cache: dict[tuple[float, float, float, float, float], float] = field(
         default_factory=dict, init=False, repr=False, compare=False, hash=False
     )
+    _metrics_cache: dict[tuple[int, int, bool], tuple[float, float, float, float]] = field(
+        default_factory=dict, init=False, repr=False, compare=False, hash=False
+    )
 
     def prefill_time(self, input_len: int) -> float:
         """Predicted cold prefill time of a prompt in seconds."""
@@ -527,50 +531,213 @@ class _CachedProfile(Profile):
                 self._decode_rps_cache[key] = found
         return found
 
+    def prefill_metrics(
+        self, input_len: int, cached: int, *, warm: bool
+    ) -> tuple[float, float, float, float]:
+        """Memoized `(own_s, batched_s, own_c, queue_s)` tuple for one prompt and hit length."""
+        eff_cached = cached if warm and cached > 0 else 0
+        key = (input_len, eff_cached, warm)
+        found = self._metrics_cache.get(key)
+        if found is not None:
+            return found
+        cold_s = self.prefill_time(input_len)
+        warm_s = (
+            self.cached_prefill_time(eff_cached, input_len - eff_cached) if eff_cached > 0 else None
+        )
+        if warm and warm_s is not None:
+            own_s = warm_s
+            if self.cached_ttft_c is not None:
+                batched_s = max(0.0, warm_s - self.cached_ttft_c)
+                own_c = min(warm_s, self.cached_ttft_c)
+            else:
+                batched_s = max(0.0, cold_s - self.ttft_c)
+                own_c = min(cold_s, self.ttft_c)
+            uncached = max(0, input_len - eff_cached)
+        else:
+            own_s = warm_s if (warm and warm_s is not None) else cold_s
+            batched_s = max(0.0, cold_s - self.ttft_c)
+            own_c = min(cold_s, self.ttft_c)
+            uncached = input_len
+        q_s = (
+            self.ttft_queue_c + (self.ttft_queue_b or 0.0) * uncached
+            if self.ttft_queue_c is not None
+            else 0.0
+        )
+        result = (own_s, batched_s, own_c, q_s)
+        if len(self._metrics_cache) < 8192:
+            self._metrics_cache[key] = result
+        return result
+
+
+@dataclass(slots=True)
+class _IncrementalPrefillQueue:
+    """Amortized O(1) FIFO prefill queue summary tracking sum(b+q) and sliding max(c)."""
+
+    order: deque[tuple[str, float, float, float]] = field(default_factory=deque)
+    known: set[str] = field(default_factory=set)
+    sum_bq: float = 0.0
+    max_c: deque[tuple[str, float]] = field(default_factory=deque)
+
+    def clear(self) -> None:
+        self.order.clear()
+        self.known.clear()
+        self.sum_bq = 0.0
+        self.max_c.clear()
+
+    def _push_back(self, rid: str, b_s: float, q_s: float, c_s: float) -> None:
+        self.order.append((rid, b_s, q_s, c_s))
+        self.known.add(rid)
+        self.sum_bq += b_s + q_s
+        while self.max_c and self.max_c[-1][1] < c_s:
+            self.max_c.pop()
+        self.max_c.append((rid, c_s))
+
+    def refresh_tail(self, rid: str, b_s: float, q_s: float, c_s: float) -> None:
+        if not self.order or self.order[-1][0] != rid:
+            self.clear()
+            return
+        _, old_b, old_q, _ = self.order.pop()
+        self.known.discard(rid)
+        self.sum_bq -= old_b + old_q
+        if self.max_c and self.max_c[-1][0] == rid:
+            self.max_c.pop()
+        self._push_back(rid, b_s, q_s, c_s)
+
+    def totals(self, profile: Profile, inst: Instance, *, warm: bool) -> tuple[float, float]:
+        prefill = inst.prefill
+        q_len = len(prefill)
+        if q_len == 0:
+            if self.order:
+                self.clear()
+            return (0.0, 0.0)
+        while self.order and self.order[0][0] not in prefill:
+            rid, b_0, q_0, _ = self.order.popleft()
+            self.known.discard(rid)
+            self.sum_bq -= b_0 + q_0
+            if self.max_c and self.max_c[0][0] == rid:
+                self.max_c.popleft()
+        if len(self.order) < q_len:
+            added: list[Request] = []
+            for rid in reversed(prefill):
+                if rid in self.known:
+                    break
+                added.append(prefill[rid])
+            if len(self.order) + len(added) == q_len:
+                for req in reversed(added):
+                    b_s, c_s, q_s = _req_terms(profile, req, warm=warm)
+                    self._push_back(req.rid, b_s, q_s, c_s)
+            else:
+                self._rebuild(profile, prefill, warm=warm)
+        elif len(self.order) > q_len or (
+            self.order
+            and (
+                self.order[0][0] != next(iter(prefill))
+                or self.order[-1][0] != next(reversed(prefill))
+            )
+        ):
+            self._rebuild(profile, prefill, warm=warm)
+        if not self.order:
+            return (0.0, 0.0)
+        return (max(0.0, self.sum_bq - self.order[0][2]), self.max_c[0][1])
+
+    def _rebuild(self, profile: Profile, prefill: Mapping[str, Request], *, warm: bool) -> None:
+        self.clear()
+        for req in prefill.values():
+            b_s, c_s, q_s = _req_terms(profile, req, warm=warm)
+            self._push_back(req.rid, b_s, q_s, c_s)
+
+
+def _req_terms(profile: Profile, req: Request, *, warm: bool) -> tuple[float, float, float]:
+    if isinstance(profile, _CachedProfile):
+        cached = req.cached_tokens.get(profile.iid, 0) if warm else 0
+        _, b_s, c_s, q_s = profile.prefill_metrics(req.input_len, cached, warm=warm)
+        return (b_s, c_s, q_s)
+    b_s, c_s = prefill_terms(profile, req, warm=warm)
+    q_s = queue_seconds(profile, req, warm=warm)
+    return (b_s, c_s, q_s)
+
+
+def _req_all_metrics(
+    profile: Profile, req: Request, *, warm: bool
+) -> tuple[float, float, float, float]:
+    if isinstance(profile, _CachedProfile):
+        cached = req.cached_tokens.get(profile.iid, 0) if warm else 0
+        return profile.prefill_metrics(req.input_len, cached, warm=warm)
+    own = prefill_seconds(profile, req) if warm else profile.prefill_time(req.input_len)
+    b_s, c_s = prefill_terms(profile, req, warm=warm)
+    q_s = queue_seconds(profile, req, warm=warm)
+    return (own, b_s, c_s, q_s)
+
 
 class _SimScheduler(GlobalScheduler):
-    """GlobalScheduler caching resident prefill queue totals per engine between queue mutations."""
+    """GlobalScheduler maintaining amortized O(1) incremental FIFO prefill queue totals."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._res_cache: dict[tuple[str, bool], tuple[int, str, str, float, float]] = {}
+        self._queues: dict[tuple[str, bool], _IncrementalPrefillQueue] = {}
 
-    def invalidate_prefill(self, iid: str | None = None) -> None:
-        """Drop cached resident prefill totals for one engine or the whole pool."""
+    def invalidate_prefill(self, iid: str | None = None, req: Request | None = None) -> None:
+        """Refresh or drop cached resident prefill totals after cache-hit updates."""
         if iid is None:
-            self._res_cache.clear()
-        else:
-            self._res_cache.pop((iid, True), None)
-            self._res_cache.pop((iid, False), None)
+            self._queues.clear()
+            return
+        if req is not None:
+            prof = self.profiles.get(iid)
+            if prof is not None:
+                for warm in (True, False):
+                    q = self._queues.get((iid, warm))
+                    if q is not None and q.order and q.order[-1][0] == req.rid:
+                        b_s, c_s, q_s = _req_terms(prof, req, warm=warm)
+                        q.refresh_tail(req.rid, b_s, q_s, c_s)
+                    elif q is not None:
+                        q.clear()
+                return
+        self._queues.pop((iid, True), None)
+        self._queues.pop((iid, False), None)
 
     def _resident_totals(
         self, profile: Profile, inst: Instance, *, warm: bool
     ) -> tuple[float, float]:
-        q_len = len(inst.prefill)
-        if q_len == 0:
-            return (0.0, 0.0)
-        it = iter(inst.prefill)
-        first_rid = next(it)
-        last_rid = next(reversed(inst.prefill))
         key = (inst.iid, warm)
-        cached = self._res_cache.get(key)
-        if (
-            cached is not None
-            and cached[0] == q_len
-            and cached[1] == first_rid
-            and cached[2] == last_rid
-        ):
-            return (cached[3], cached[4])
-        total = constant = 0.0
-        has_prev = False
-        for req in inst.prefill.values():
-            batched, own = prefill_terms(profile, req, warm=warm)
-            total += batched + (queue_seconds(profile, req, warm=warm) if has_prev else 0.0)
-            if own > constant:
-                constant = own
-            has_prev = True
-        self._res_cache[key] = (q_len, first_rid, last_rid, total, constant)
-        return (total, constant)
+        q = self._queues.get(key)
+        if q is None:
+            q = _IncrementalPrefillQueue()
+            self._queues[key] = q
+        return q.totals(profile, inst, warm=warm)
+
+    def _appended_s(
+        self, profile: Profile, inst: Instance, request: Request, *, warm: bool
+    ) -> float:
+        own, batched, own_c, q_s = _req_all_metrics(profile, request, warm=warm)
+        if not inst.prefill:
+            return own
+        res_total, res_const = self._resident_totals(profile, inst, warm=warm)
+        alone = (res_total + res_const) + own
+        if profile.ttft_queue_c is None:
+            return alone
+        queued = res_total + batched + q_s + max(res_const, own_c)
+        return alone if alone >= queued else queued
+
+    def prefill_ready_s(self, request: Request, inst: Instance) -> float:
+        """Seconds until an engine would finish the prefill of a request."""
+        profile = self.profiles.get(inst.iid)
+        if profile is None:
+            return 0.0
+        return self._appended_s(
+            profile, inst, request, warm=True
+        ) * self.monitor.prefill_correction(inst.iid)
+
+    def prefill_load(self, inst: Instance) -> float:
+        """Prefill load of an engine as a fraction of the TTFT target."""
+        if not inst.prefill or self.slo.ttft_s <= 0.0:
+            return 0.0
+        profile = self.profiles.get(inst.iid)
+        if profile is None:
+            return 0.0
+        res_total, res_const = self._resident_totals(profile, inst, warm=True)
+        return (
+            (res_total + res_const) * self.monitor.prefill_correction(inst.iid)
+        ) / self.slo.ttft_s
 
     def cost(
         self,
@@ -592,19 +759,7 @@ class _SimScheduler(GlobalScheduler):
             and inst.iid in (self.health.probation_set() if probation is None else probation)
             else 0.0
         )
-        own = prefill_seconds(profile, request) if warm else profile.prefill_time(request.input_len)
-        if not inst.prefill:
-            appended = own
-        else:
-            res_total, res_const = self._resident_totals(profile, inst, warm=warm)
-            alone = (res_total + res_const) + own
-            if profile.ttft_queue_c is None:
-                appended = alone
-            else:
-                batched, own_c = prefill_terms(profile, request, warm=warm)
-                q_s = queue_seconds(profile, request, warm=warm)
-                queued = res_total + batched + q_s + max(res_const, own_c)
-                appended = alone if alone >= queued else queued
+        appended = self._appended_s(profile, inst, request, warm=warm)
         prefill_s = appended * self.monitor.prefill_correction(inst.iid)
         return (float(inst.decode_tokens()), prefill_s + penalty)
 
@@ -639,7 +794,9 @@ class _ActiveStream:
     """One active decode stream inside an engine's lockstep cohort."""
 
     ctx: _ReqContext
-    remaining: int
+    join_cursor: int
+    finish_cursor: int
+    base_output_len: int
 
 
 @dataclass(slots=True)
@@ -659,6 +816,9 @@ class _EngineRuntime:
     handoffs_inflight: int = 0
     pending_joins: deque[_ReqContext] = field(default_factory=deque)
     active_streams: dict[str, _ActiveStream] = field(default_factory=dict)
+    finish_heap: list[tuple[int, str]] = field(default_factory=list)
+    cohort_cursor: int = 0
+    last_cohort_token_at: float = 0.0
     cohort_tokens: int = 0
     generated_tokens: int = 0
     cohort_synced_at: float = 0.0
@@ -1018,7 +1178,7 @@ class VirtualEnginePool:
         self._urgent_handle = None
         if self.config.mode != "adaptive":
             return
-        self._sync_all_cohorts()
+        self._sync_all_cohorts(materialize=True)
         self._run_controller(urgent=True, scheduled=False)
         self._rearm_urgent_if_pending()
         self._notify_queues()
@@ -1026,7 +1186,7 @@ class VirtualEnginePool:
     def _on_monitor_tick(self) -> None:
         self._monitor_handle = None
         now = self.clock.now
-        self._sync_all_cohorts()
+        self._sync_all_cohorts(materialize=True)
         urgent = self.controller.prefill_risk_pending or self.controller.decode_risk_pending
         if self._urgent_handle is not None:
             self.loop.cancel(self._urgent_handle)
@@ -1270,7 +1430,7 @@ class VirtualEnginePool:
         fast = self._fast_decode_admits(request, stale)
         if fast is not None:
             return 0.0
-        self._sync_all_cohorts()
+        self._sync_all_cohorts(materialize=True)
         return decode_check(
             self.scheduler,
             request,
@@ -1468,15 +1628,19 @@ class VirtualEnginePool:
         probation = self.scheduler.health.probation_set() if self.scheduler.health else ()
         handoff_s = 0.0 if req.single_leg else self.scheduler.handoff_s()
         limit_s = self.slo.ttft_s
-        for inst in self.scheduler.live_instances(Role.PREFILL):
-            if inst.prefill or inst.iid in probation:
-                continue
-            prof = self.profiles.get(inst.iid)
-            if prof is None:
-                continue
-            solo = prefill_seconds(prof, req) * self.monitor.prefill_correction(inst.iid)
-            if solo + handoff_s < limit_s:
-                return True
+        prev_phase = req.phase
+        req.phase = Phase.PREFILL
+        try:
+            for inst in self.scheduler.live_instances(Role.PREFILL):
+                if inst.iid in probation:
+                    continue
+                if (
+                    self.scheduler.cost(req, inst, warm=True, probation=probation)[1] + handoff_s
+                    < limit_s
+                ):
+                    return True
+        finally:
+            req.phase = prev_phase
         return False
 
     def _decode_slot_check(
@@ -1493,7 +1657,7 @@ class VirtualEnginePool:
         if fast is not None:
             ctx.decode_seat_at_s = None
             return fast
-        self._sync_all_cohorts()
+        self._sync_all_cohorts(materialize=True)
         headroom = self.scheduler.slot_headroom.seconds(_SLOT_HEADROOM_SHARE * self.slo.ttft_s)
         ready_s = self.scheduler.prefill_ready_s(req, prefill_inst)
         check = decode_check(
@@ -1620,7 +1784,7 @@ class VirtualEnginePool:
         req = ctx.request
         req.phase = phase
         if phase is Phase.DECODE:
-            self._sync_all_cohorts()
+            self._sync_all_cohorts(materialize=False)
         if self.config.queue_capacity > 0:
             wait_began = self.clock.now
             wait_limit = (
@@ -1632,7 +1796,7 @@ class VirtualEnginePool:
             def reserve() -> Instance | None:
                 req.phase = phase
                 if phase is Phase.DECODE:
-                    self._sync_all_cohorts()
+                    self._sync_all_cohorts(materialize=True)
                 live = self.scheduler.live_instances()
                 if not live:
                     return None
@@ -1819,7 +1983,7 @@ class VirtualEnginePool:
             req.cached_tokens.pop(prefill_iid, None)
         ctx.placed_cached_tokens = matched if warm else 0
         if isinstance(self.scheduler, _SimScheduler):
-            self.scheduler.invalidate_prefill(prefill_iid)
+            self.scheduler.invalidate_prefill(prefill_iid, req)
 
         self.monitor.prefill_sent(prefill_iid, req.rid)
 
@@ -1908,8 +2072,9 @@ class VirtualEnginePool:
             interval = rt.profile.token_interval(
                 min(rt.cohort_tokens, rt.kv_limit), len(rt.active_streams)
             )
+            cursor = rt.cohort_cursor
             rem_s = (
-                sum(s.remaining for s in rt.active_streams.values())
+                sum(max(0, s.finish_cursor - cursor) for s in rt.active_streams.values())
                 / len(rt.active_streams)
                 * interval
             )
@@ -2108,8 +2273,66 @@ class VirtualEnginePool:
             rt.cohort_synced_at = now
             rt.batch_wall_start_s = now
             rt.step_progress_s = 0.0
-        rt.active_streams[ctx.request.rid] = _ActiveStream(ctx=ctx, remaining=remaining)
+            rt.cohort_cursor = 0
+            rt.finish_heap.clear()
+        rid = ctx.request.rid
+        finish_cursor = rt.cohort_cursor + remaining
+        rt.active_streams[rid] = _ActiveStream(
+            ctx=ctx,
+            join_cursor=rt.cohort_cursor,
+            finish_cursor=finish_cursor,
+            base_output_len=ctx.request.output_len,
+        )
+        heapq.heappush(rt.finish_heap, (finish_cursor, rid))
         rt.cohort_tokens += ctx.request.length
+
+    def _materialize_cohort(self, rt: _EngineRuntime) -> None:
+        if not rt.active_streams:
+            return
+        cursor = rt.cohort_cursor
+        last_at = rt.last_cohort_token_at
+        last_tokens = self.monitor._last_token
+        for rid, stream in rt.active_streams.items():
+            delta = cursor - stream.join_cursor
+            if delta > 0:
+                stream.ctx.request.output_len = stream.base_output_len + delta
+                stream.base_output_len = stream.ctx.request.output_len
+                stream.join_cursor = cursor
+                if last_at > 0.0:
+                    last_tokens[rid] = last_at
+
+    def _pop_finished_streams(self, rt: _EngineRuntime, done_s: float) -> list[_ActiveStream]:
+        finished: list[_ActiveStream] = []
+        cursor = rt.cohort_cursor
+        heap = rt.finish_heap
+        active = rt.active_streams
+        while heap and heap[0][0] <= cursor:
+            _, rid = heapq.heappop(heap)
+            stream = active.get(rid)
+            if stream is not None and stream.finish_cursor <= cursor:
+                finished.append(stream)
+        if finished:
+            last_tokens = self.monitor._last_token
+            for stream in finished:
+                delta = cursor - stream.join_cursor
+                if delta > 0:
+                    stream.ctx.request.output_len = stream.base_output_len + delta
+                    stream.base_output_len = stream.ctx.request.output_len
+                    stream.join_cursor = cursor
+                last_tokens[stream.ctx.request.rid] = done_s
+        return finished
+
+    def _min_cohort_remaining(self, rt: _EngineRuntime) -> int:
+        heap = rt.finish_heap
+        active = rt.active_streams
+        cursor = rt.cohort_cursor
+        while heap:
+            fc, rid = heap[0]
+            stream = active.get(rid)
+            if stream is not None and stream.finish_cursor == fc:
+                return max(1, fc - cursor)
+            heapq.heappop(heap)
+        return 1
 
     def _decode_rate(self, rt: _EngineRuntime, now: float) -> float:
         if now < rt.slowdown_until:
@@ -2120,11 +2343,14 @@ class VirtualEnginePool:
                 return 1.0 - slowdown
         return 1.0
 
-    def _sync_all_cohorts(self) -> None:
+    def _sync_all_cohorts(self, *, materialize: bool = False) -> None:
         now = self.clock.now
         for rt in self._runtimes.values():
-            if rt.active_streams and now > rt.cohort_synced_at:
-                self._sync_cohort(rt, now)
+            if rt.active_streams:
+                if now > rt.cohort_synced_at:
+                    self._sync_cohort(rt, now)
+                if materialize:
+                    self._materialize_cohort(rt)
 
     def _sync_cohort(self, rt: _EngineRuntime, now: float) -> None:
         if not rt.active_streams:
@@ -2174,7 +2400,7 @@ class VirtualEnginePool:
         rt.scheduled_steps = max(0, max_k - k)
         rt.cohort_i0 = i0 + k * delta
 
-        finished = [s for s in rt.active_streams.values() if s.remaining <= 0]
+        finished = self._pop_finished_streams(rt, t_k_done)
         if finished:
             self.loop.cancel(rt.cohort_handle)
             rt.cohort_handle = None
@@ -2212,7 +2438,7 @@ class VirtualEnginePool:
         if rt.pending_joins or self._token_stepping:
             steps = 1
         else:
-            steps = min(s.remaining for s in rt.active_streams.values())
+            steps = self._min_cohort_remaining(rt)
             if delta > 0.0 and rt.cohort_tokens + steps * r_count > rt.kv_limit:
                 until_cap = max(1, (rt.kv_limit - rt.cohort_tokens + r_count - 1) // r_count)
                 steps = min(steps, until_cap)
@@ -2233,7 +2459,7 @@ class VirtualEnginePool:
         rt.step_progress_s = 0.0
         rt.scheduled_steps = 0
 
-        finished = [s for s in rt.active_streams.values() if s.remaining <= 0]
+        finished = self._pop_finished_streams(rt, now)
         for stream in finished:
             self._remove_and_complete_stream(rt, stream, now)
         self._drain_pending_joins(rt, now)
@@ -2266,6 +2492,8 @@ class VirtualEnginePool:
             self.above_measured_requests += steps
 
         total_added = steps * r_count
+        rt.cohort_cursor += steps
+        rt.last_cohort_token_at = done_s
         rt.cohort_tokens += total_added
         rt.generated_tokens += total_added
         self.cache.set_generated_tokens(rt.iid, rt.generated_tokens)
@@ -2280,11 +2508,6 @@ class VirtualEnginePool:
 
         self.monitor._decode_tokens[rt.iid] += total_added
         self.monitor._decoding[rt.iid][1] += total_added
-        last_tokens = self.monitor._last_token
-        for rid, stream in rt.active_streams.items():
-            stream.ctx.request.output_len += steps
-            stream.remaining -= steps
-            last_tokens[rid] = done_s
 
     def _remove_and_complete_stream(
         self,
@@ -2293,6 +2516,11 @@ class VirtualEnginePool:
         done_s: float,
     ) -> None:
         rid = stream.ctx.request.rid
+        delta = rt.cohort_cursor - stream.join_cursor
+        if delta > 0:
+            stream.ctx.request.output_len = stream.base_output_len + delta
+            stream.base_output_len = stream.ctx.request.output_len
+            stream.join_cursor = rt.cohort_cursor
         rt.active_streams.pop(rid, None)
         rt.cohort_tokens = max(0, rt.cohort_tokens - stream.ctx.request.length)
         generated_by_stream = max(0, stream.ctx.request.output_len - 1)
@@ -2372,7 +2600,7 @@ class VirtualEnginePool:
         arrived = ctx.arrival.at_s
         first_at = ctx.first_token_at_s if ctx.first_token_at_s is not None else now
         prefilled_at = ctx.prefilled_at_s if ctx.prefilled_at_s is not None else first_at
-        ttft_s = max(0.0, first_at - arrived)
+        ttft_s = max(0.0, first_at - arrived) + self.slo.router_overhead_s
         prefill_ttft_s = max(0.0, prefilled_at - arrived)
         tpot_s = (now - first_at) / (delivered - 1) if delivered > 1 else None
         router_tpot_s = (now - prefilled_at) / (delivered - 1) if delivered > 1 else None
