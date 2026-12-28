@@ -68,6 +68,28 @@ def _router(value: str) -> str:
     return value.rstrip("/")
 
 
+class _ActionParser(argparse.ArgumentParser):
+    """Subcommand parser supporting mutual exclusion between a positional and an option."""
+
+    _one_of: tuple[tuple[str, str], tuple[str, str]] | None = None
+
+    def parse_known_args(  # type: ignore[override]
+        self,
+        args: Sequence[str] | None = None,
+        namespace: argparse.Namespace | None = None,
+    ) -> tuple[argparse.Namespace, list[str]]:
+        parsed, remaining = super().parse_known_args(args, namespace)
+        if self._one_of is not None:
+            (first_attr, first_label), (second_attr, second_label) = self._one_of
+            has_first = bool(getattr(parsed, first_attr, None))
+            has_second = bool(getattr(parsed, second_attr, None))
+            if has_first and has_second:
+                self.error(f"argument {second_label}: not allowed with argument {first_label}")
+            if not has_first and not has_second:
+                self.error(f"one of the arguments {first_label} {second_label} is required")
+        return parsed, remaining
+
+
 def add_commands(commands: Any) -> None:
     """Add `narwhal fleet` and its actions to the parser."""
     fleet = commands.add_parser(
@@ -78,7 +100,7 @@ def add_commands(commands: Any) -> None:
         "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
         epilog=documentation("reference/cli/fleet.md"),
     )
-    verbs = fleet.add_subparsers(dest="action", required=True)
+    verbs = fleet.add_subparsers(dest="action", required=True, parser_class=_ActionParser)
     for name, description in DESCRIPTIONS.items():
         verb = verbs.add_parser(name, help=description, description=description)
         results.add_format(verb)
@@ -87,19 +109,19 @@ def add_commands(commands: Any) -> None:
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="engine ID")
         if name == "join":
-            source = verb.add_mutually_exclusive_group(required=True)
-            source.add_argument(
+            verb.add_argument(
                 "engine",
                 nargs="?",
                 metavar="ENGINE",
                 help="engine ID in the fleet file",
             )
-            source.add_argument(
+            verb.add_argument(
                 "--entry",
                 type=Path,
                 metavar="FILE",
                 help="path to a JSON or YAML engine entry file",
             )
+            verb._one_of = (("engine", "ENGINE"), ("entry", "--entry"))
         verb.add_argument(
             "--target",
             choices=("ssh", "kubernetes"),
