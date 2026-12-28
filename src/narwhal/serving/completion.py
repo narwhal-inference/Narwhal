@@ -12,6 +12,7 @@ from ..engines.stream import SseEvent
 from .media import DECODED_PIXELS, image_size, part_media, part_types
 
 _INTEGER_FIELDS = ("n", "best_of", "max_tokens", "max_completion_tokens")
+_STREAM_OPTION_FLAGS = ("include_usage", "continuous_usage_stats")
 MAX_INTEGER = 2**63 - 1
 MAX_TOKEN_ID = 2**64 - 1
 MEDIA_FIELDS = ("image_url", "video_url", "audio_url")
@@ -183,6 +184,13 @@ def completion_body_error(
             return f"{name} must be at least 1", name
         if value is not None and value > MAX_INTEGER:
             return f"{name} must fit in 64 bits", name
+    stream_options = body.get("stream_options")
+    if stream_options is not None:
+        if not isinstance(stream_options, dict):
+            return "stream_options must be an object", "stream_options"
+        for flag in _STREAM_OPTION_FLAGS:
+            if stream_options.get(flag) is not None and not isinstance(stream_options[flag], bool):
+                return f"stream_options.{flag} must be a boolean", "stream_options"
     prompt = body.get("prompt")
     if prompt is not None and not isinstance(prompt, str | list):
         return "prompt must be a string or an array", "prompt"

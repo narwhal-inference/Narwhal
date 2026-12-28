@@ -126,6 +126,8 @@ COMPLETIONS = Page(
                     "most 500 levels deep.",
                     "`model` is a string, `stream` is a boolean, and `n`, `best_of`, "
                     "`max_tokens` and `max_completion_tokens` are positive 64-bit integers.",
+                    "`stream_options` is an object whose `include_usage` and "
+                    "`continuous_usage_stats` fields, when set, are booleans.",
                     "`prompt` contains one prompt: a string, an array of non-negative 64-bit "
                     "token IDs, or a single-element array wrapping one of those.",
                     "`prompt_embeds` contains one prompt. When set, `prompt` must be absent or "

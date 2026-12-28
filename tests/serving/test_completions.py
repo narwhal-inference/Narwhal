@@ -1608,6 +1608,78 @@ async def test_sampling_width_above_one_omits_param(client, field):
     assert "param" not in error
 
 
+@pytest.mark.parametrize(
+    ("path", "base"),
+    [("/v1/completions", PROMPT), ("/v1/chat/completions", CHAT)],
+    ids=["completions", "chat"],
+)
+@pytest.mark.parametrize(
+    "fleet",
+    [{}, {"backend": "sglang", "connector": "mooncake"}],
+    ids=["vllm", "sglang"],
+)
+@pytest.mark.parametrize(
+    "stream_options",
+    [
+        "bad",
+        [],
+        True,
+        1,
+        {"include_usage": "yes"},
+        {"include_usage": 1},
+        {"continuous_usage_stats": "no"},
+        {"continuous_usage_stats": 0},
+    ],
+    ids=[
+        "string",
+        "array",
+        "boolean",
+        "integer",
+        "string-include-usage",
+        "int-include-usage",
+        "string-continuous-usage",
+        "int-continuous-usage",
+    ],
+)
+async def test_invalid_stream_options_answers_400(
+    build, connect, make_config, engines, path, base, fleet, stream_options
+):
+    client = await connect(build(make_config(tokenize=True, **fleet)))
+    body = {**base, "stream": True, "stream_options": stream_options}
+
+    response = await client.post(path, json=body)
+
+    error = response.json()["error"]
+    assert (response.status_code, error["type"], error["param"], error["code"]) == (
+        400,
+        "invalid_request_error",
+        "stream_options",
+        None,
+    )
+    assert engines.requests == []
+
+
+@pytest.mark.parametrize(
+    "stream_options",
+    [
+        None,
+        {},
+        {"include_usage": True},
+        {"include_usage": False, "continuous_usage_stats": True},
+        {"include_usage": None, "continuous_usage_stats": None, "include_obfuscation": True},
+    ],
+    ids=["null", "empty", "include-usage", "continuous-usage", "null-flags-and-extra"],
+)
+async def test_valid_stream_options_reach_decode_engine(client, engines, stream_options):
+    body = {**PROMPT, "stream": True, "stream_options": stream_options}
+
+    response = await client.post("/v1/completions", json=body)
+
+    assert response.status_code == 200
+    [decode] = engines.legs("d0")
+    assert decode["stream_options"] == stream_options
+
+
 async def test_token_counts_come_from_the_engine_when_tokenize_is_on(
     build, connect, make_config, engines, journal
 ):
