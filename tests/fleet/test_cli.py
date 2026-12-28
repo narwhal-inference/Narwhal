@@ -454,7 +454,7 @@ def test_kubernetes_join_sends_entry_and_surfaces_stale_controller_release(
         ("join", [], {"iid": "n3", "url": "http://192.0.2.13:8000", "role": "decode"})
     ]
     assert stale_status == 4
-    assert "release 0.65.0 or newer" in stale_err
+    assert "release 0.66.0 or newer" in stale_err
     assert missing_status == 2
     assert "no engine n9" in missing_err
 
