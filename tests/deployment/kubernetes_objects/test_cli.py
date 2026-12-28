@@ -526,3 +526,28 @@ def test_fleet_request_times_out_without_an_answer(session, kubectl, fleet_docum
         session.fleet_request("status", [], None, 3)
 
     assert error.value.timeout is True
+
+
+def test_fleet_request_carries_wait_and_names_release_on_older_controller(
+    session, kubectl, fleet_document
+):
+    serve_fleet_request(kubectl, fleet_document, result='{"outcome": "ok"}')
+
+    request, document = session.fleet_request("drain", ["n1"], 120.0, 60, wait=True)
+
+    sent = json.loads(kubectl.patched[-1]["narwhal-inference.com/fleet-request"])
+    assert request.wait is True
+    assert document == {"outcome": "ok"}
+    assert sent["wait"] is True
+
+    serve_fleet_request(
+        kubectl,
+        fleet_document,
+        error="narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
+    )
+    with pytest.raises(cli.FleetRequestError, match=r"drain --wait.*release 0\.66\.0 or newer"):
+        session.fleet_request("drain", ["n1"], 120.0, 60, wait=True)
+    with pytest.raises(
+        cli.FleetRequestError, match=r"drain --wave --wait.*release 0\.66\.0 or newer"
+    ):
+        session.fleet_request("drain", [], 120.0, 60, wave=True, wait=True)

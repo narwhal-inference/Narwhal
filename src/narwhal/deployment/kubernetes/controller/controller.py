@@ -30,7 +30,7 @@ from ..graph import KUBERNETES_GRAPH
 from ..placement import EngineNodes
 from ..target import deployment as kubernetes_target
 from ..target.deployment import FLEET
-from . import exports, fleet_requests, fleets, grafana, passes, publish, reconcile
+from . import exports, fleet_requests, fleets, grafana, passes, publish, reconcile, watches
 from .fencing import FencedCluster, Leadership
 from .log import log
 from .settings import Settings
@@ -101,6 +101,7 @@ class Controller:
         self.notes = passes.PassNotes(0.0)
         self.export_records: dict[str, list[dict[str, Any]]] = {}
         self.fleet_answers: dict[str, list[dict[str, Any]]] = {}
+        self.watch_records: dict[str, list[dict[str, Any]]] = {}
         self.status_lock = threading.RLock()
         self.progress_at: float | None = None
         self.stuck_said = False
@@ -110,6 +111,7 @@ class Controller:
         self.publisher = publish.Publisher(self)
         self.exports = exports.Exports(self)
         self.fleet_requests = fleet_requests.FleetRequests(self)
+        self.watches = watches.Watches(self)
         self.grafana = grafana.GrafanaAdmin(self)
 
     def elect(self) -> bool:
@@ -179,6 +181,7 @@ class Controller:
         before = self._seen.get(object_key)
         self.exports.take_export(object_key, fleet, deleted=event.type == "DELETED")
         self.fleet_requests.take_fleet_request(object_key, fleet, deleted=event.type == "DELETED")
+        self.watches.take_watch(object_key, fleet, deleted=event.type == "DELETED")
         gone = {before[0] if before else "", running.uid if running else ""} - {"", uid}
         if event.type == "DELETED":
             gone.add(uid)
@@ -192,6 +195,8 @@ class Controller:
             self.exports.forget(old)
             self.fleet_answers.pop(old, None)
             self.fleet_requests.forget(old)
+            self.watch_records.pop(old, None)
+            self.watches.forget(old)
         if running is not None and running.uid in gone:
             running.stop.cancel(*STAGES)
         if event.type == "DELETED":
@@ -339,7 +344,7 @@ class Controller:
             self.fence()
 
     def threads(self, stop: threading.Event) -> list[threading.Thread]:
-        """Unstarted daemon threads for informer, Lease, reconciliation, exports, and requests."""
+        """Unstarted daemon threads for informer, Lease, worker, exports, requests, and watches."""
         return [
             threading.Thread(target=target, args=(stop,), name=name, daemon=True)
             for name, target in (
@@ -349,6 +354,7 @@ class Controller:
                 ("grafana-admin", self.grafana.grafana_admin_work),
                 ("exports", self.exports.export_work),
                 ("fleet-requests", self.fleet_requests.fleet_work),
+                ("watches", self.watches.watch_work),
             )
         ]
 

@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "b02dc8fd007758f3c3513cf116b918e6f4b63fe3d44183bb067b302f5b47a72c"
+    "narwhal-inference.com/schema-sha256": "c9f404933bcf4ea84fd3644d2b2fe26a96cdf9aa975f0f9b0680b8c238595cce"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -2256,6 +2256,36 @@ spec:
                       error:
                         type: "string"
                         description: "Reason the request failed"
+                        maxLength: 1024
+                    required:
+                      - "nonce"
+                  maxItems: 4
+                  x-kubernetes-list-type: "map"
+                  x-kubernetes-list-map-keys:
+                    - "nonce"
+                watch:
+                  type: "array"
+                  description: "The controller's responses to the latest narwhal-inference.com/watch-request values"
+                  items:
+                    type: "object"
+                    description: "One watch request's answer: the router-check Job running it and the latest watch samples as JSON, or the failure reason"
+                    properties:
+                      nonce:
+                        type: "string"
+                        description: "The request's nonce"
+                        maxLength: 32
+                        pattern: "^[0-9a-f]{32}$"
+                      job:
+                        type: "string"
+                        description: "The router-check Job's name"
+                        maxLength: 63
+                      result:
+                        type: "string"
+                        description: "The latest watch samples, as JSON"
+                        maxLength: 32768
+                      error:
+                        type: "string"
+                        description: "Reason the watch request failed"
                         maxLength: 1024
                     required:
                       - "nonce"

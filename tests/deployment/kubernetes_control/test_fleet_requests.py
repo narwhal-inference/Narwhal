@@ -1068,3 +1068,153 @@ def test_a_router_restart_request_refuses_when_other_router_is_not_ready(ran, ap
     assert (found["verb"], found["outcome"]) == ("restart", "refused")
     assert api.get(POD, "router-0") is not None
     assert api.get(POD, "router-1") is not None
+
+
+def test_wait_fleet_requests_forward_wait_and_scale_timeout_and_job_deadline(
+    ran, api, run_directory, clock
+):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(json.dumps({"engines": [{"iid": "n1"}, {"iid": "n2"}]}))
+    captured_jobs: list[tuple[int, dict]] = []
+
+    def run_job(job):
+        script = job["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+        marker = "--request "
+        part = script.split(marker, 1)[1]
+        import shlex as _shlex
+
+        req_payload = json.loads(_shlex.split(part)[0])
+        captured_jobs.append((job["spec"]["activeDeadlineSeconds"], req_payload))
+        result = json.dumps({"action": req_payload["verb"], "outcome": "ok"}).encode()
+        return "Complete", gate_log({"result.json": result})
+
+    api.run_job = run_job
+    for index, req in enumerate(
+        (
+            kubernetes_fleet.Request("1" * 32, "drain", ("n1",), 1200.0, wait=True),
+            kubernetes_fleet.Request("2" * 32, "drain", deadline_s=900.0, wave=True, wait=True),
+            kubernetes_fleet.Request("3" * 32, "remove", ("n2",), 1500.0, wait=True),
+        )
+    ):
+        if index:
+            clock.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS + 1.0)
+        request(api, ran, req.value())
+        assert ran.fleet_requests.fleet_once() == 1
+
+    assert len(captured_jobs) == 3
+    assert captured_jobs[0][1]["wait"] is True
+    assert captured_jobs[0][1]["timeout_s"] == 1260.0
+    assert captured_jobs[0][0] >= 1320
+    assert captured_jobs[1][1]["wave"] is True
+    assert captured_jobs[1][1]["wait"] is True
+    assert captured_jobs[1][1]["timeout_s"] == 960.0
+    assert captured_jobs[1][0] >= 1020
+    assert captured_jobs[2][1]["verb"] == "remove"
+    assert captured_jobs[2][1]["wait"] is True
+    assert captured_jobs[2][1]["timeout_s"] == 1560.0
+    assert captured_jobs[2][0] >= 1620
+
+
+def test_watches_run_concurrently_with_fleet_requests_and_clean_up_on_stop_or_expiry(
+    ran, api, run_directory, clock
+):
+    from narwhal.runtime.kubernetes_api import JOB
+
+    from .conftest import job_pod
+
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(json.dumps({"engines": [{"iid": "n1"}]}))
+
+    watch_nonce = "a" * 32
+    sample_lines = "\n".join(
+        "narwhal-watch "
+        + json.dumps(
+            {
+                "seq": n,
+                "at": 100.0 + n,
+                "router": "http://router-0:8000",
+                "state": {"pools": {"prefill": ["n1"]}},
+                "metrics": "narwhal_served_total 5",
+            }
+        )
+        for n in (1, 2, 3)
+    )
+
+    api.run_job = None
+    ran.fleet_requests._fleet_running = "b" * 32
+    try:
+        fleet_obj = api.get(FLEET, "fleet")
+        fleet_obj["metadata"]["annotations"] = {
+            kubernetes_fleet.WATCH_REQUEST: kubernetes_fleet.WatchRequest(
+                watch_nonce, interval_s=1.0, ttl_s=10.0
+            ).value()
+        }
+        api.put(FLEET, fleet_obj, event="MODIFIED")
+        ran.pump()
+        assert ran.watches.watch_once() == 1
+        [created_job] = [
+            job
+            for job in api.list(JOB).items
+            if "watch" in " ".join(job["spec"]["template"]["spec"]["containers"][0]["command"])
+        ]
+        watch_job_name = created_job["metadata"]["name"]
+        spoofed = job_pod(created_job, "Running")
+        spoofed["metadata"]["name"] = f"{watch_job_name}-spoof"
+        spoofed["metadata"]["ownerReferences"] = [
+            {"kind": "Job", "uid": "wrong-uid", "controller": True}
+        ]
+        api.put(POD, spoofed)
+        api.logs[f"{watch_job_name}-spoof"] = b'narwhal-watch {"seq":99,"at":1,"error":"spoof"}\n'
+        ran.watches.watch_once()
+        assert "watch" not in status(api)
+
+        api.delete(POD, f"{watch_job_name}-spoof")
+        running_pod = job_pod(created_job, "Running")
+        running_pod["status"]["containerStatuses"] = [
+            {"name": "gate", "state": {"running": {"startedAt": "2026-01-01T00:00:00Z"}}}
+        ]
+        api.put(POD, running_pod)
+        api.logs[running_pod["metadata"]["name"]] = (sample_lines + "\n").encode()
+        ran.watches.watch_once()
+    finally:
+        ran.fleet_requests._fleet_running = None
+
+    watch_entries = status(api)["watch"]
+    matched = next(item for item in watch_entries if item["nonce"] == watch_nonce)
+    published = json.loads(matched["result"])
+    assert [item["seq"] for item in published] == [2, 3]
+    assert matched["job"] == watch_job_name
+    assert api.get(JOB, watch_job_name) is not None
+
+    stop_nonce = "c" * 32
+    fleet_obj = api.get(FLEET, "fleet")
+    fleet_obj["metadata"]["annotations"] = {
+        kubernetes_fleet.WATCH_REQUEST: kubernetes_fleet.WatchRequest(
+            stop_nonce, interval_s=1.0, ttl_s=0.0
+        ).value()
+    }
+    api.put(FLEET, fleet_obj, event="MODIFIED")
+    ran.pump()
+    ran.watches.watch_once()
+    assert api.get(JOB, watch_job_name) is None
+
+    expiring_nonce = "d" * 32
+    fleet_obj = api.get(FLEET, "fleet")
+    fleet_obj["metadata"]["annotations"] = {
+        kubernetes_fleet.WATCH_REQUEST: kubernetes_fleet.WatchRequest(
+            expiring_nonce, interval_s=1.0, ttl_s=5.0
+        ).value()
+    }
+    api.put(FLEET, fleet_obj, event="MODIFIED")
+    ran.pump()
+    ran.watches.watch_once()
+    [expiring_job] = [
+        job
+        for job in api.list(JOB).items
+        if "watch" in " ".join(job["spec"]["template"]["spec"]["containers"][0]["command"])
+    ]
+    clock.sleep(6.0)
+    ran.watches.watch_once()
+    assert api.get(JOB, expiring_job["metadata"]["name"]) is None

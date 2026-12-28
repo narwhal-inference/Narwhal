@@ -376,3 +376,209 @@ def test_crd_status_accepts_a_restart_fleet_request_answer(client, fleet):
     )
 
     assert updated["status"]["fleetRequests"][0]["verb"] == "restart"
+
+
+def test_watch_and_wait_options_run_end_to_end_against_the_api_server(
+    run_access, server, client, controller_client, settings, tmp_path, clock
+):
+    from narwhal.deployment import remote
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes.controller.controller import Controller
+    from narwhal.dev import watch as dev_watch
+
+    from .conftest import FakeLease, add_stage, gate_log
+
+    deployment = run_access()
+    add_stage(deployment.directory, "router-start")
+    limits = add_stage(deployment.directory, "fleet-limits")
+    (limits / "fleet.json").write_text(
+        json.dumps(
+            {
+                "model": "test-model",
+                "engines": [
+                    {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                    {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+                ],
+            }
+        )
+    )
+
+    router_url = f"http://router-0.routers.{client.namespace}.svc.cluster.local:8000"
+    s1 = {
+        "seq": 1,
+        "at": 100.0,
+        "router": router_url,
+        "state": {
+            "pools": {"prefill": ["n1"], "decode": ["n2"]},
+            "resident": {"n1": {"prefill": 1}, "n2": {"decode": 2}},
+            "ejected": [],
+            "draining": [],
+            "quarantined": [],
+            "flips": [],
+            "control": {"flips": {}},
+        },
+        "metrics": (
+            "narwhal_served_total 10\n"
+            "narwhal_output_tokens_total 100\n"
+            'narwhal_ttft_seconds_bucket{le="0.2",slo="2"} 10\n'
+            'narwhal_ttft_seconds_bucket{le="+Inf",slo="2"} 10\n'
+            'narwhal_tpot_seconds_bucket{le="0.05",slo="0.1"} 100\n'
+            'narwhal_tpot_seconds_bucket{le="+Inf",slo="0.1"} 100\n'
+        ),
+    }
+    s2 = {
+        **s1,
+        "seq": 2,
+        "at": 101.0,
+        "metrics": (
+            "narwhal_served_total 14\n"
+            "narwhal_output_tokens_total 180\n"
+            'narwhal_ttft_seconds_bucket{le="0.2",slo="2"} 14\n'
+            'narwhal_ttft_seconds_bucket{le="+Inf",slo="2"} 14\n'
+            'narwhal_tpot_seconds_bucket{le="0.05",slo="0.1"} 180\n'
+            'narwhal_tpot_seconds_bucket{le="+Inf",slo="0.1"} 180\n'
+        ),
+    }
+
+    def run_job(job):
+        command_text = " ".join(job["spec"]["template"]["spec"]["containers"][0]["command"])
+        if "watch" in command_text and "host_http" in command_text:
+            return "Complete", f"narwhal-watch {json.dumps(s1)}\nnarwhal-watch {json.dumps(s2)}\n"
+        import shlex as _shlex
+
+        part = command_text.split("--request ", 1)[1]
+        req = json.loads(_shlex.split(part)[0])
+        assert req["wait"] is True
+        if req["verb"] == "drain" and req.get("wave"):
+            doc = {
+                "action": "drain",
+                "wave": True,
+                "engines": ["n1", "n2"],
+                "router": router_url,
+                "outcome": "ok",
+                "changes": [
+                    {"action": "drain", "engine": "n1", "router": router_url, "outcome": "ok"},
+                    {"action": "drain", "engine": "n2", "router": router_url, "outcome": "ok"},
+                ],
+                "error": None,
+            }
+        elif req["verb"] == "remove":
+            doc = {
+                "action": "remove",
+                "engines": req["engines"],
+                "router": router_url,
+                "outcome": "ok",
+                "changes": [
+                    {
+                        "action": "remove",
+                        "engine": req["engines"][0],
+                        "router": router_url,
+                        "outcome": "ok",
+                        "left": True,
+                        "in_fleet_file": True,
+                    }
+                ],
+                "error": None,
+            }
+        else:
+            doc = {
+                "action": "drain",
+                "engines": req["engines"],
+                "router": router_url,
+                "outcome": "degraded",
+                "changes": [
+                    {
+                        "action": "drain",
+                        "engine": req["engines"][0],
+                        "router": router_url,
+                        "outcome": "degraded",
+                        "error": f"{req['engines'][0]} passed its drain deadline",
+                    }
+                ],
+                "error": (
+                    f"drain {req['engines'][0]}: {req['engines'][0]} passed its drain deadline"
+                ),
+            }
+        encoded = gate_log({"result.json": json.dumps(doc).encode()}).splitlines()[0]
+        return "Complete", remote.FILE + "result.json " + encoded.split(" ", 2)[2] + "\n"
+
+    from narwhal.deployment.kubernetes.controller import runs as controller_runs
+
+    client.run_job = run_job
+    state_root = tmp_path / "state"
+    live_fleet = client.get(FLEET, "fleet")
+    assert live_fleet is not None
+    uid = live_fleet["metadata"]["uid"]
+    controller_run = controller_runs.run_directory(state_root, client.namespace, uid)
+    controller_run.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copytree(deployment.directory, controller_run)
+    controller_run.chmod(0o700)
+
+    ctrl = Controller(
+        controller_client,
+        writer=client,
+        settings=settings,
+        lease=FakeLease(),
+        state=state_root,
+        clock=clock,
+        monotonic=clock,
+    )
+    controller_client.log = client.log  # type: ignore[method-assign]
+    ctrl.informer._relist()
+
+    class ApiWorkstation:
+        def annotate(self, kind, name, annotations):
+            current = client.get(kind, name)
+            assert current is not None
+            merged = {**(current["metadata"].get("annotations") or {}), **dict(annotations)}
+            ops = [{"op": "add", "path": "/metadata/annotations", "value": merged}]
+            patched = client.patch(kind, name, ops)
+            ctrl.informer._relist()
+            ctrl.watches.watch_once()
+            ctrl.fleet_requests.fleet_once()
+            return patched
+
+        def get(self, kind, name):
+            return client.get(kind, name)
+
+    ws = ApiWorkstation()
+    session = kubernetes_cli.Session(
+        tmp_path / "ws",
+        {"NARWHAL_KUBERNETES_NAMESPACE": client.namespace},
+    )
+    session.ws = ws  # type: ignore[assignment]
+    session.clock = clock
+    session.sleep = clock.sleep
+
+    with kubernetes_cli.KubernetesWatchReader(
+        session, interval_s=1.0, once=True, timeout_s=10.0
+    ) as reader:
+        assert reader.url == router_url
+        context = dev_watch.Context(
+            instance=None, router=reader.url, model="test-model", slots=None, interval=1.0
+        )
+        shown = dev_watch.follow(
+            reader.url,
+            context,
+            once=True,
+            fetch=reader.fetch,
+            clock=clock,
+            sleep=clock.sleep,
+            title="narwhal fleet watch",
+            source=lambda: reader.url,
+        )
+    assert [(e["iid"], e["role"], e["requests"]) for e in shown["engines"]] == [
+        ("n1", "prefill", 1),
+        ("n2", "decode", 2),
+    ]
+    assert shown["requests_per_second"] == pytest.approx(4.0)
+    assert shown["output_tokens_per_second"] == pytest.approx(80.0)
+
+    _, drain_doc = session.fleet_request("drain", ("n1",), 120.0, 30.0, wait=True)
+    assert drain_doc["outcome"] == "degraded"
+    clock.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS + 1.0)
+    _, remove_doc = session.fleet_request("remove", ("n2",), 120.0, 30.0, wait=True)
+    assert (remove_doc["outcome"], remove_doc["changes"][0]["left"]) == ("ok", True)
+    clock.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS + 1.0)
+    _, wave_doc = session.fleet_request("drain", (), 120.0, 30.0, wave=True, wait=True)
+    assert (wave_doc["outcome"], wave_doc["wave"]) == ("ok", True)

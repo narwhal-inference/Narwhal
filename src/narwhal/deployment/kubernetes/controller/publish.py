@@ -444,6 +444,8 @@ class Publisher:
             desired["exports"] = list(self.controller.export_records[uid])
         if self.controller.fleet_answers.get(uid):
             desired["fleetRequests"] = list(self.controller.fleet_answers[uid])
+        if self.controller.watch_records.get(uid):
+            desired["watch"] = list(self.controller.watch_records[uid])
         if _same_status(desired, live):
             return
         operations: list[dict[str, Any]] = [

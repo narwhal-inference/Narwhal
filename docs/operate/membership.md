@@ -122,31 +122,21 @@ The primary router refuses removal in three cases:
 
 ### Drain and remove an engine
 
-On SSH hosts or local fleets (`--target local`):
-
 1. Start removal and wait until the engine leaves (replace `n5` with your engine ID):
 
     ```bash
     narwhal fleet remove n5 --wait
     ```
 
+    On Kubernetes, add `--target kubernetes`:
+
+    ```bash
+    narwhal fleet remove n5 --wait --target kubernetes
+    ```
+
     To change the 300-second drain limit, pass `--deadline SECONDS` (maximum `86400`). Without `--wait`, `remove` returns as soon as the primary router accepts the request and prints `ok (leaving)`.
 
 2. Check that the command prints `remove n5 at <router>: ok` and exits with status `0`.
-
-On Kubernetes (`narwhal fleet remove` rejects `--wait` with `--target kubernetes`):
-
-1. Start removal on the cluster:
-
-    ```bash
-    narwhal fleet remove n5 --target kubernetes
-    ```
-
-2. Poll `narwhal fleet status` until `n5` disappears from the member list:
-
-    ```bash
-    narwhal fleet status --target kubernetes
-    ```
 
 `narwhal fleet remove` sends `DELETE /narwhal/engines/<engine>` to the primary router and exits with one of four outcomes:
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shlex
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
@@ -338,14 +339,9 @@ class Routers:
 
         self.deployment.recorded("router-start")
         wait_timeout = (
-            max(FLEET_REQUEST_SECONDS, int(deadline_s) + 60)
+            max(FLEET_REQUEST_SECONDS, math.ceil(deadline_s) + 60)
             if wait and deadline_s is not None
             else FLEET_REQUEST_SECONDS
-        )
-        gate_seconds = (
-            max(jobs.JOB_SECONDS["router-check"], int(deadline_s) + 120)
-            if wait and deadline_s is not None
-            else None
         )
         request: dict[str, Any] = {
             "verb": verb,
@@ -377,6 +373,7 @@ class Routers:
         )
         script += f"exec {tool} fleet --request {shlex.quote(json.dumps(request))} {urls}\n"
         context = cast(StageContext, FleetContext(self.deployment.directory, instance=nonce))
+        gate_seconds = max(jobs.JOB_SECONDS["router-check"], wait_timeout + 60)
         result = self.deployment.gates.gate(
             context,
             jobs.Gate("router-check", verb, ["sh", "-c", script], plain=True, seconds=gate_seconds),

@@ -10,11 +10,15 @@ import os
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Protocol
+
+import httpx
 
 from narwhal.files import replace_private
 from narwhal.runtime.kubernetes_api import (
@@ -26,6 +30,7 @@ from narwhal.runtime.kubernetes_api import (
     Unavailable,
 )
 
+from ...fleet.routers import NoController
 from ..launch_engine.evidence import write_json
 from ..launch_engine.kubernetes import MODEL_VOLUME_SOURCES, SIDECAR_IMAGE_ENV
 from ..pipeline import run_record
@@ -672,6 +677,7 @@ class Session:
         wave: bool = False,
         role: str | None = None,
         allow_outage: bool = False,
+        wait: bool = False,
     ) -> tuple[kubernetes_fleet.Request, dict[str, Any]]:
         """Send a fleet request to the controller and return the request and result document."""
         deadline = self.clock() + timeout_s
@@ -685,6 +691,7 @@ class Session:
                 wave=wave,
                 role=role,
                 allow_outage=allow_outage,
+                wait=wait,
             )
             self.ws.annotate(FLEET, NAME, {kubernetes_fleet.FLEET_REQUEST: request.value()})
             answer = self._fleet_answer(request.nonce, deadline)
@@ -698,15 +705,23 @@ class Session:
             self.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS)
         if answer.get("error"):
             error = str(answer["error"])
-            if kubernetes_fleet.stale_controller_error(verb, error, wave=wave, role=role):
+            if kubernetes_fleet.stale_controller_error(
+                verb, error, wave=wave, role=role, wait=wait
+            ):
                 label = (
-                    "drain --wave"
+                    "drain --wave --wait"
+                    if verb == "drain" and wave and wait
+                    else "drain --wave"
                     if verb == "drain" and wave
+                    else f"{verb} --wait"
+                    if wait
                     else "restart --role"
                     if verb == "restart" and role is not None
                     else verb
                 )
-                release = kubernetes_fleet.required_controller_release(verb, wave=wave, role=role)
+                release = kubernetes_fleet.required_controller_release(
+                    verb, wave=wave, role=role, wait=wait
+                )
                 raise FleetRequestError(
                     f"the fleet controller does not support {label} ({error}); upgrade the "
                     f"narwhal chart and its CRD to release {release} "
@@ -1098,3 +1113,171 @@ def locked(directory: Path) -> Iterator[None]:
     """Acquire and hold the exclusive lock on the run directory."""
     with run_record.locked(directory):
         yield
+
+
+WATCH_POLL_SECONDS = 0.5
+
+
+class KubernetesWatchReader:
+    """Stream reader for controller-published watch samples in `narwhal fleet watch`."""
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        interval_s: float = 1.0,
+        once: bool = False,
+        timeout_s: float = 600.0,
+        ttl_s: float | None = None,
+    ) -> None:
+        self.session = session
+        self.interval_s = interval_s
+        self.once = once
+        self.timeout_s = timeout_s
+        default_ttl = min(
+            kubernetes_fleet.WATCH_MAX_TTL_SECONDS,
+            max(kubernetes_fleet.WATCH_TTL_SECONDS, interval_s * 4 + 15.0),
+        )
+        self.ttl_s = default_ttl if ttl_s is None else ttl_s
+        self.samples: int | None = 2 if once else None
+        self._renew_after_s = max(0.5, self.ttl_s * 0.5)
+        self._url = ""
+        self._nonces: list[str] = []
+        self._last_renewed = 0.0
+        self._last_seq = 0
+        self._buffer: deque[dict[str, Any]] = deque()
+        self._ever_answered = False
+        self._closed = False
+
+    @property
+    def url(self) -> str:
+        """Base URL of the most recent responding router."""
+        return self._url
+
+    def _send_request(self, *, stop: bool = False) -> str:
+        nonce = uuid.uuid4().hex
+        request = kubernetes_fleet.WatchRequest(
+            nonce,
+            interval_s=self.interval_s,
+            ttl_s=0.0 if stop else self.ttl_s,
+            samples=None if stop else self.samples,
+        )
+        self.session.ws.annotate(FLEET, NAME, {kubernetes_fleet.WATCH_REQUEST: request.value()})
+        if not stop:
+            self._nonces = [*self._nonces[-3:], nonce]
+            self._last_renewed = self.session.clock()
+        return nonce
+
+    def close(self) -> None:
+        """Expire the active watch request annotation on the fleet."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._nonces:
+            with contextlib.suppress(KubernetesError, OSError, FleetRequestError):
+                self._send_request(stop=True)
+
+    def __enter__(self) -> KubernetesWatchReader:
+        if self.session.live() is None:
+            raise FleetRequestError(f"the {KIND} is gone")
+        self._send_request()
+        try:
+            self._fill_buffer(deadline=self.session.clock() + self.timeout_s)
+            first = self._buffer[0]
+            if first.get("router"):
+                self._url = str(first["router"])
+            if first.get("error"):
+                self._buffer.popleft()
+                err = str(first["error"])
+                if "no router controls the fleet" in err:
+                    raise NoController(err)
+                raise httpx.HTTPError(err)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def fetch(self, url: str) -> tuple[dict[str, Any], str]:
+        """Next compact router state dictionary and Prometheus metrics text."""
+        _ = url
+        if not self.once and self.session.clock() - self._last_renewed >= self._renew_after_s:
+            self._send_request()
+        if not self._buffer:
+            self._fill_buffer(deadline=self.session.clock() + self.timeout_s)
+        sample = self._buffer.popleft()
+        if sample.get("router"):
+            self._url = str(sample["router"])
+        if sample.get("error"):
+            err = str(sample["error"])
+            if "no router controls the fleet" in err:
+                raise NoController(err)
+            raise httpx.HTTPError(err)
+        state = sample.get("state")
+        metrics = sample.get("metrics")
+        if not isinstance(state, dict) or not isinstance(metrics, str):
+            raise ValueError("the controller watch sample is missing router state or metrics")
+        return state, metrics
+
+    def _fill_buffer(self, *, deadline: float) -> None:
+        poll_s = min(WATCH_POLL_SECONDS, max(0.05, self.interval_s * 0.5))
+        while not self._buffer:
+            if not self.once and self.session.clock() - self._last_renewed >= self._renew_after_s:
+                self._send_request()
+            live = self.session.live()
+            if live is None:
+                raise FleetRequestError(f"the {KIND} is gone")
+            entries = (live.get("status") or {}).get("watch") or []
+            matching = [entry for entry in entries if entry.get("nonce") in self._nonces]
+            if matching:
+                self._ever_answered = True
+                latest = matching[-1]
+                if latest.get("error"):
+                    error = str(latest["error"])
+                    if "no router controls the fleet" in error:
+                        raise NoController(error)
+                    raise FleetRequestError(f"the controller ran no watch: {error}")
+                if "result" in latest:
+                    try:
+                        parsed = json.loads(latest["result"])
+                    except (TypeError, ValueError):
+                        raise FleetRequestError(
+                            "the controller watch response is missing a sample list"
+                        ) from None
+                    if not isinstance(parsed, list):
+                        raise FleetRequestError(
+                            "the controller watch response is missing a sample list"
+                        )
+                    for item in parsed:
+                        if not isinstance(item, dict):
+                            continue
+                        seq = item.get("seq")
+                        if (
+                            not isinstance(seq, bool)
+                            and isinstance(seq, int)
+                            and seq > self._last_seq
+                        ):
+                            self._last_seq = seq
+                            self._buffer.append(item)
+                    if self._buffer:
+                        return
+            if self.session.clock() >= deadline:
+                if not self._ever_answered:
+                    raise FleetRequestError(
+                        "the fleet controller did not respond to "
+                        f"{kubernetes_fleet.WATCH_REQUEST}; upgrade the narwhal chart and its CRD "
+                        f"to release {kubernetes_fleet.WATCH_RELEASE} or newer",
+                        timeout=True,
+                    )
+                raise FleetRequestError(
+                    "the controller published no new watch sample in time",
+                    timeout=True,
+                )
+            self.session.sleep(poll_s)

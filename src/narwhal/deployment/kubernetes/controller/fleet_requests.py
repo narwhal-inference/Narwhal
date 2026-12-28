@@ -174,6 +174,7 @@ class FleetRequests:
                         request.deadline_s,
                         request.entry,
                         wave=request.wave,
+                        wait=request.wait,
                     )
             except (
                 InputError,
