@@ -21,15 +21,17 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 ## Options
 
 ```text
-narwhal [-h] [--version] [--format {text,json}] {config,diagnostics,deploy,fleet,dev,what-if} ...
+narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
+        {config,diagnostics,deploy,fleet,dev,what-if} ...
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
+| `--color` | `auto`, `always` or `never` | `auto` | Terminal color mode. |
 
-`--format` is accepted before or after the subcommand.
+`--format` and `--color` are accepted before or after the subcommand.
 
 ## Shared options
 
@@ -53,7 +55,7 @@ narwhal config validate [-h] --fleet FLEET [--format {text,json}]
 
 ## `narwhal config inspect`
 
-Validate a router fleet file and print its settings with defaults, its derived limits and its artifact paths as JSON.
+Validate a router fleet file and print its settings with defaults, its derived limits and its artifact paths.
 
 ```text
 narwhal config inspect [-h] --fleet FLEET [--format {text,json}]

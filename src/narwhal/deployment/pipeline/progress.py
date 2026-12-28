@@ -23,6 +23,7 @@ from rich.table import Table
 from rich.text import Text
 
 from ... import logo
+from ...terminal.console import interactive_console
 from ..spec import hosts
 from .graph import Stage
 from .run_record import PASSED, key
@@ -97,11 +98,8 @@ class Reporter(Observer):
 
 
 def terminal(json: bool) -> Console | None:
-    """Interactive console on standard output, or None for JSON output or a pipe."""
-    if json:
-        return None
-    console = Console(file=sys.stdout, highlight=False, markup=False)
-    return console if console.is_interactive else None
+    """Interactive console on standard output, or None for JSON output, pipes, or --color never."""
+    return interactive_console(json=json)
 
 
 def gate(stage: Stage) -> tuple[int, str]:

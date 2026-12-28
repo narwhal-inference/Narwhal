@@ -194,7 +194,7 @@ The target rules of `status` apply. With `--target ssh`, `reset` needs a run dir
 
 ## `narwhal fleet watch`
 
-Display each engine's role and in-flight requests on an SSH fleet, hosts, from the state and metrics of its router.
+Display each engine's role and in-flight requests on an SSH fleet from the state and metrics of its router.
 
 ```text
 narwhal fleet watch [-h] [--format {text,json}] [--target {ssh,kubernetes}] [--fleet FILE]

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
+from typing import Any
+
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
 
 from ..command_results import add_format, invoke, json_mode, set_data, set_operation
+from ..terminal.console import render_console
 from .inspection import inspect_config
 from .model import FleetConfig
 
@@ -43,7 +48,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         (
             "inspect",
             "Validate a router fleet file and print its settings with defaults, its derived "
-            "limits and its artifact paths as JSON.",
+            "limits and its artifact paths.",
         ),
     ):
         action = actions.add_parser(name, help=help_text, description=help_text)
@@ -69,10 +74,62 @@ def run(args: argparse.Namespace) -> int:
     if json_mode():
         return 0
     if args.action == "inspect":
-        print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
+        _print_effective(result)
     else:
         print(f"Validated {result['source']}: {len(config.engines)} engines")
     return 0
+
+
+def _print_effective(result: dict[str, Any]) -> None:
+    """Print an effective fleet configuration as a Rich summary panel."""
+    console = render_console()
+    muted = bool(console.no_color)
+    settings = result["settings"]
+    derived = result["derived"]
+    artifacts = result["artifact_paths"]
+    slo = settings.get("slo") or {}
+    serving = settings.get("serving") or {}
+    engine_count = derived.get("engine_count", len(settings.get("engines") or []))
+    backend = settings.get("backend") or "default"
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(style="" if muted else "dim", no_wrap=True)
+    grid.add_column(ratio=1, overflow="fold")
+    grid.add_row(
+        "Source",
+        Text(f"{result['source']}  (valid)", style="" if muted else "green", overflow="fold"),
+    )
+    grid.add_row("Model", str(settings.get("model") or "-"))
+    grid.add_row("Engines", f"{engine_count} engines  ·  backend {backend}")
+    ttft = slo.get("ttft_s")
+    tpot = slo.get("tpot_s")
+    overhead = slo.get("router_overhead_s")
+    slo_parts = []
+    if ttft is not None:
+        slo_parts.append(f"TTFT <= {ttft:g}s")
+    if tpot is not None:
+        slo_parts.append(f"TPOT <= {tpot * 1000:g}ms")
+    if overhead is not None:
+        slo_parts.append(f"overhead {overhead * 1000:g}ms")
+    grid.add_row("SLO targets", "  ·  ".join(slo_parts) or "-")
+    grid.add_row(
+        "Limits",
+        f"max_concurrent {derived.get('max_concurrent')}  ·  "
+        f"queue {serving.get('queue_capacity', '-')}  ·  "
+        f"control_conns {derived.get('control_connections')}",
+    )
+    grid.add_row(
+        "Artifacts",
+        f"{artifacts.get('profiles')}  ·  {artifacts.get('state')}  ·  {artifacts.get('journal')}",
+    )
+    console.print(
+        Panel(
+            grid,
+            title="Effective configuration",
+            title_align="left",
+            border_style="" if muted else "cyan",
+            padding=(0, 2),
+        )
+    )
 
 
 if __name__ == "__main__":

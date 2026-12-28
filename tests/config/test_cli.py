@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -33,8 +34,14 @@ def test_inspect_prints_the_effective_configuration(fleet, write_fleet, capsys):
 
     status = main(["inspect", "--fleet", str(path)])
 
+    out = capsys.readouterr().out
+    unwrapped = re.sub(r"[│\s]+", "", out)
     assert status == 0
-    assert json.loads(capsys.readouterr().out) == inspect_config(load(path), path)
+    assert "Effective configuration" in out
+    assert str(path.resolve()) in unwrapped
+    assert "2 engines" in out
+    assert "SLO targets" in out
+    assert "Artifacts" in out
 
 
 @pytest.mark.parametrize("action", ["validate", "inspect"])

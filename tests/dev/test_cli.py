@@ -92,3 +92,133 @@ def test_demo_refuses_a_model_no_installed_template_serves(tmp_path, capsys):
     assert status == 1
     assert "no installed template serves gpt-2" in capsys.readouterr().err
     assert not (tmp_path / "fleet.yaml").exists()
+
+
+def test_ask_text_mode_streams_reply_and_attribution(launched, monkeypatch, capsys):
+    root = launched()
+    chunks: list[str] = []
+
+    def fake_run(run_root, *, prompt, repeat, concurrency, max_tokens, on_text=None):
+        assert repeat is None
+        assert on_text is not None
+        on_text("Par")
+        chunks.append("Par")
+        on_text("is.")
+        chunks.append("is.")
+        return {
+            "status": "answered",
+            "reply": "Paris.",
+            "ttft_s": 0.038,
+            "output_tokens": 2,
+            "tokens_per_second": 74.2,
+            "engines": {"prefill": "engine-1", "decode": "engine-3"},
+        }
+
+    monkeypatch.setattr("narwhal.dev.ask.run", fake_run)
+
+    status = main(["--color", "never", "dev", "ask", "--run", str(root), "Capital?"])
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert chunks == ["Par", "is."]
+    assert "Paris." in out
+    assert "engine-1" in out
+    assert "engine-3" in out
+    assert "38.0 ms" in out
+    assert not out.lstrip().startswith("{")
+
+
+def test_ask_repeat_text_mode_prints_table(launched, monkeypatch, capsys):
+    root = launched()
+    monkeypatch.setattr(
+        "narwhal.dev.ask.run",
+        lambda *args, **kwargs: {
+            "status": "completed",
+            "requests": 4,
+            "failed": 0,
+            "concurrency": 2,
+            "seconds": 1.25,
+            "ttft_s": {"p50": 0.044, "p95": 0.112},
+            "tpot_s": {"p50": 0.0138, "p95": 0.0214},
+            "requests_per_second": 3.2,
+            "output_tokens_per_second": 184.2,
+        },
+    )
+
+    status = main(["dev", "ask", "--color", "never", "--run", str(root), "--repeat", "4"])
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "time to first token" in out
+    assert "4 / 4 served" in out
+    assert "184.2 output tok/s" in out
+    assert not out.lstrip().startswith("{")
+
+
+def test_watch_once_text_mode_prints_plain_frame_not_json(launched, monkeypatch, capsys):
+    root = launched()
+    monkeypatch.setattr(
+        "narwhal.dev.watch.run",
+        lambda *args, **kwargs: {
+            "status": "observed",
+            "engines": [{"iid": "n1", "role": "prefill", "requests": 1, "state": "live"}],
+            "ttft_s": {"p50": 0.1, "p95": 0.2},
+            "tpot_s": {"p50": 0.02, "p95": 0.03},
+            "requests_per_second": 2.0,
+            "output_tokens_per_second": 20.0,
+            "served": 5,
+            "failed": 0,
+            "unserved": 0,
+            "role_switches": 1,
+            "recent_switches": [],
+            "controller": None,
+            "window_s": 1.0,
+        },
+    )
+
+    status = main(["dev", "watch", "--once", "--run", str(root)])
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "narwhal dev watch" in out
+    assert "1 prefill, 0 decode" in out
+    assert not out.lstrip().startswith("{")
+
+
+def test_demo_text_mode_prints_completion_panel(launched, monkeypatch, capsys):
+    root = launched()
+    monkeypatch.setattr(
+        "narwhal.dev.cli._demo",
+        lambda *args, **kwargs: {
+            "status": "completed",
+            "concurrency": 2,
+            "phase_seconds": 5.0,
+            "phases": [
+                {"name": "long replies", "requests": 6, "failed": 0},
+                {"name": "long prompts", "requests": 4, "failed": 0},
+            ],
+            "requests": 10,
+            "failed": 0,
+            "role_switches": 2,
+            "split": {"prefill": 3, "decode": 1},
+        },
+    )
+
+    status = main(["--color", "never", "dev", "demo", "--run", str(root)])
+
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "demo completed" in out
+    assert "2 role switches" in out
+    assert "[3 prefill]" in out
+    assert "[1 decode]" in out
+    assert "Next" in out
+    assert not out.lstrip().startswith("{")
+
+
+def test_invalid_color_argument_exits_2(capsys):
+    with pytest.raises(SystemExit) as exited:
+        main(["--color", "rainbow", "config", "--help"])
+
+    assert exited.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
