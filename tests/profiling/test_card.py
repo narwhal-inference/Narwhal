@@ -718,3 +718,121 @@ def test_export_card_normalizes_local_checkpoint_paths_and_accepts_model_overrid
         == 0
     )
     assert verify_profile_card(override_card).environment.model == "CustomOrg/Qwen3-Custom"
+
+
+def test_export_card_computes_mla_kv_bytes_and_resolves_router_host_stages(
+    profiled_fleet: tuple[Path, Path], tmp_path: Path
+) -> None:
+    fleet_path, profiles_path = profiled_fleet
+    deploy_root = tmp_path / "router-host" / "runs"
+    deployment_dir = deploy_root / "deployment"
+    limits_attempt = deploy_root / "deploy" / "run-1" / "stages" / "fleet-limits" / "attempt-2"
+    deployment_dir.mkdir(parents=True)
+    limits_attempt.mkdir(parents=True)
+
+    profiles_doc = json.loads(profiles_path.read_text(encoding="utf-8"))
+    samples_doc = json.loads(profiles_path.with_suffix(".samples.json").read_text(encoding="utf-8"))
+    for row in profiles_doc["profiles"]:
+        if row["iid"] == "e0":
+            row["kv_capacity_tokens"] = 1_830_784
+    e0_ev = samples_doc["engines"]["e0"]
+    e0_ev["profile"]["kv_capacity_tokens"] = 1_830_784
+    mla_contract = dict(e0_ev["generation_evidence"]["contract"])
+    mla_contract.update(
+        {
+            "model_architecture": "DeepseekV3ForCausalLM",
+            "attention_backend": "FLASHINFER_MLA,FLASH_ATTN",
+            "kv_heads": 128,
+            "head_size": 576,
+            "hidden_layers": 61,
+            "model_dtype": "bfloat16",
+            "kv_cache_dtype": "fp8",
+        }
+    )
+    e0_ev["generation_evidence"]["contract"] = mla_contract
+    (limits_attempt / "profiles.json").write_text(json.dumps(profiles_doc), encoding="utf-8")
+    (limits_attempt / "profiles.samples.json").write_text(json.dumps(samples_doc), encoding="utf-8")
+
+    raw_fleet = json.loads(fleet_path.read_text(encoding="utf-8"))
+    raw_fleet["model"] = "nvidia/DeepSeek-R1-0528-FP4-v2"
+    raw_fleet["hardware"] = {
+        "accelerator": "NVIDIA B200",
+        "accelerators_per_engine": 4,
+        "tensor_parallel": 4,
+    }
+    raw_fleet["profiles"] = {"path": "runs/profiles.json"}
+    raw_fleet.pop("engine_contract", None)
+    deployed_fleet = deployment_dir / "fleet.json"
+    deployed_fleet.write_text(json.dumps(raw_fleet), encoding="utf-8")
+
+    out_card = tmp_path / "deepseek-mla.card.json"
+    assert main(["--fleet", str(deployed_fleet), "--export-card", str(out_card)]) == 0
+    verified = verify_profile_card(out_card)
+    assert verified.environment.kv_bytes_per_token == 35_136
+    assert verified.environment.tp_size == 4
+    assert verified.profile.kv_capacity_tokens == 1_830_784
+
+
+def test_export_card_reads_local_model_config_and_rejects_uncalibrated_non_vllm_mla_contract(
+    profiled_fleet: tuple[Path, Path], tmp_path: Path
+) -> None:
+    fleet_path, profiles_path = profiled_fleet
+    local_weights = tmp_path / "srv" / "weights" / "deepseek-ai" / "DeepSeek-R1"
+    local_weights.mkdir(parents=True)
+    (local_weights / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["DeepseekV3ForCausalLM"],
+                "num_hidden_layers": 61,
+                "hidden_size": 7168,
+                "num_attention_heads": 128,
+                "num_key_value_heads": 128,
+                "kv_lora_rank": 512,
+                "qk_rope_head_dim": 64,
+                "max_position_embeddings": 163840,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sglang_dir = tmp_path / "sglang-mla"
+    sglang_dir.mkdir()
+    profiles_copy = sglang_dir / "profiles.json"
+    samples_copy = sglang_dir / "profiles.samples.json"
+    profiles_copy.write_text(profiles_path.read_text(encoding="utf-8"), encoding="utf-8")
+    samples_doc = json.loads(profiles_path.with_suffix(".samples.json").read_text(encoding="utf-8"))
+    contract = dict(samples_doc["engines"]["e0"]["generation_evidence"]["contract"])
+    contract.update(
+        {
+            "model_architecture": "DeepseekV3ForCausalLM",
+            "attention_backend": "flashinfer",
+            "kv_heads": 128,
+            "head_size": 56,
+            "hidden_layers": 61,
+            "model_dtype": "bfloat16",
+            "kv_cache_dtype": "fp8",
+            "connector": "mooncake",
+        }
+    )
+    samples_doc["engines"]["e0"]["generation_evidence"]["contract"] = contract
+    samples_copy.write_text(json.dumps(samples_doc), encoding="utf-8")
+
+    raw_fleet = json.loads(fleet_path.read_text(encoding="utf-8"))
+    raw_fleet["model"] = str(local_weights)
+    raw_fleet["profiles"] = {"path": str(profiles_copy)}
+    raw_fleet.setdefault("engine", {})["backend"] = "sglang"
+    raw_fleet.pop("serving", None)
+    raw_fleet.pop("engine_contract", None)
+    local_fleet = sglang_dir / "fleet-local.json"
+    local_fleet.write_text(json.dumps(raw_fleet), encoding="utf-8")
+
+    local_card = tmp_path / "sglang-local-mla.card.json"
+    exported = export_profile_card(profiles_copy, local_card, fleet=local_fleet)
+    assert exported.environment.kv_bytes_per_token == 35_136
+    assert exported.environment.model == "deepseek-ai/DeepSeek-R1"
+
+    raw_fleet["model"] = "deepseek-ai/DeepSeek-R1"
+    remote_fleet = sglang_dir / "fleet-remote.json"
+    remote_fleet.write_text(json.dumps(raw_fleet), encoding="utf-8")
+    with pytest.raises(ValueError, match="kv_bytes_per_token is required"):
+        export_profile_card(profiles_copy, tmp_path / "missing-kv.card.json", fleet=remote_fleet)
