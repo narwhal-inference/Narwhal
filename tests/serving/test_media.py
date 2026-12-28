@@ -14,6 +14,7 @@ from narwhal import backends
 from narwhal.engines.client import EngineError
 from narwhal.serving.media import MediaTokens, PromptParts, image_size
 from narwhal.serving.policy import ServingPolicy
+from tools.fuzzing import completion_body
 
 from .conftest import HANG, chunk, sse
 
@@ -712,9 +713,44 @@ def test_image_size_reads_header(data, size):
     assert image_size(header(data)) == size
 
 
+TRUNCATED_HEADERS = [
+    pytest.param(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", id="png"),
+    pytest.param(b"GIF89a", id="gif"),
+    pytest.param(b"RIFF\x00\x00\x00\x00WEBPVP8 ", id="webp"),
+    pytest.param(b"\xff\xd8\xff\xc0\x00\x11\x08\x01", id="jpeg"),
+]
+
+
 @pytest.mark.parametrize(
     ("data", "needed"),
     [
+        pytest.param(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x02\x80\x00\x00\x01\xe0",
+            24,
+            id="png",
+        ),
+        pytest.param(b"GIF87a\x80\x02\xe0\x01", 10, id="gif87a"),
+        pytest.param(b"GIF89a\x80\x02\xe0\x01", 10, id="gif89a"),
+        pytest.param(
+            b"RIFF\x00\x00\x00\x00WEBPVP8 " + bytes(10) + b"\x80\x02\xe0\x01",
+            30,
+            id="webp-vp8",
+        ),
+        pytest.param(
+            b"RIFF\x00\x00\x00\x00WEBPVP8L" + bytes(5) + b"\x7f\xc2\x77\x00",
+            25,
+            id="webp-lossless",
+        ),
+        pytest.param(
+            b"RIFF\x00\x00\x00\x00WEBPVP8X" + bytes(8) + b"\x7f\x02\x00\xdf\x01\x00",
+            30,
+            id="webp-extended",
+        ),
+        pytest.param(
+            b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\x01\xe0\x02\x80",
+            17,
+            id="jpeg",
+        ),
         pytest.param(bmp(640, 480), 26, id="bmp"),
         pytest.param(bmp(640, 480, header=12), 26, id="bmp-os2"),
         pytest.param(avif((640, 480), (256, 256)), None, id="avif"),
@@ -727,6 +763,19 @@ def test_truncated_header_has_no_image_size(data, needed):
 
     assert sizes == {None}
     assert image_size(header(data[:needed])) == (640, 480)
+
+
+@pytest.mark.parametrize("raw", TRUNCATED_HEADERS)
+async def test_truncated_image_header_reaches_engines(client, engines, raw):
+    response = await client.post("/v1/chat/completions", json=chat(inline(raw)))
+
+    assert response.status_code == 200
+    assert len(engines.requests) == 2
+
+
+@pytest.mark.parametrize("raw", TRUNCATED_HEADERS)
+def test_truncated_image_header_passes_fuzz_check(raw):
+    completion_body.check(json.dumps(chat(inline(raw))).encode())
 
 
 def test_image_size_requires_base64_data_url():
