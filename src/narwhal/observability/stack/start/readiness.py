@@ -212,6 +212,13 @@ def _verify_targets(
         raise StartupError(
             f"Prometheus engine targets use {actual_engines!r}; expected {expected_engines!r}"
         )
+    _verify_pool(active, "sidecars", "sidecar", contract.sidecars)
+    _verify_pool(
+        active,
+        "narwhal-witness",
+        "witness",
+        (contract.witness,) if contract.witness else (),
+    )
 
     query = 'narwhal_router_ready{job="narwhal-router"}'
     encoded = urllib.parse.urlencode({"query": query})
@@ -241,6 +248,26 @@ def _verify_targets(
             f"{len(serving)} routers report narwhal_router_ready 1; expected exactly 1{named}"
         )
     return warnings + _gpu_warnings(base, contract, active, get)
+
+
+def _verify_pool(active: list, pool: str, label: str, expected: Sequence[str]) -> None:
+    if not expected:
+        return
+    rows = [row for row in active if row.get("scrapePool") == pool]
+    expected_authorities = sorted(expected)
+    actual_authorities = sorted(_scrape_authority(row.get("scrapeUrl")) for row in rows)
+    if actual_authorities != expected_authorities:
+        raise StartupError(
+            f"Prometheus {label} targets use {actual_authorities!r}; "
+            f"expected {expected_authorities!r}"
+        )
+    for row in rows:
+        authority = _scrape_authority(row.get("scrapeUrl"))
+        if row.get("health") != "up":
+            raise StartupError(
+                f"Prometheus {label} target {authority} reports "
+                f"{row.get('health')}: {row.get('lastError', '')}"
+            )
 
 
 def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGet) -> list[str]:

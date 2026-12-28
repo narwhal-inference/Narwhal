@@ -363,6 +363,85 @@ def test_wait_collection_refuses_a_gpu_target_outside_the_contract(collect, fake
         collect(GPU_CONTRACT, fake_get(routes))
 
 
+SIDECAR_WITNESS_CONTRACT = load_contract(
+    ["http://10.0.0.1:8000"],
+    sidecars=["http://10.0.1.1:9001"],
+    witness="http://10.0.0.9:8470",
+)
+
+
+def test_wait_collection_accepts_healthy_sidecar_and_witness_pools(collect, fake_get, collection):
+    rows = collection[TARGETS][1]["data"]["activeTargets"]
+    extra = [
+        target("sidecars", "10.0.1.1:9001"),
+        target("narwhal-witness", "10.0.0.9:8470"),
+    ]
+
+    routes = collection | {TARGETS: active(*rows, *extra)}
+
+    assert collect(SIDECAR_WITNESS_CONTRACT, fake_get(routes)) == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "cause"),
+    [
+        (
+            [target("narwhal-witness", "10.0.0.9:8470")],
+            r"sidecar targets use \[\]; expected \['10\.0\.1\.1:9001'\]",
+        ),
+        (
+            [
+                target("sidecars", "10.0.1.1:9001"),
+                target("sidecars", "10.0.1.2:9001"),
+                target("narwhal-witness", "10.0.0.9:8470"),
+            ],
+            "sidecar targets use",
+        ),
+        (
+            [
+                target("sidecars", "10.0.1.1:9001", "down"),
+                target("narwhal-witness", "10.0.0.9:8470"),
+            ],
+            r"sidecar target 10\.0\.1\.1:9001 reports down",
+        ),
+        (
+            [target("sidecars", "10.0.1.1:9001")],
+            r"witness targets use \[\]; expected \['10\.0\.0\.9:8470'\]",
+        ),
+        (
+            [
+                target("sidecars", "10.0.1.1:9001"),
+                target("narwhal-witness", "10.0.0.8:8470"),
+            ],
+            "witness targets use",
+        ),
+        (
+            [
+                target("sidecars", "10.0.1.1:9001"),
+                target("narwhal-witness", "10.0.0.9:8470", "down"),
+            ],
+            r"witness target 10\.0\.0\.9:8470 reports down",
+        ),
+    ],
+    ids=[
+        "missing-sidecar",
+        "extra-sidecar",
+        "sidecar-down",
+        "missing-witness",
+        "wrong-witness",
+        "witness-down",
+    ],
+)
+def test_wait_collection_rejects_mismatched_or_down_sidecar_and_witness_pools(
+    collect, fake_get, collection, extra, cause
+):
+    rows = collection[TARGETS][1]["data"]["activeTargets"]
+    routes = collection | {TARGETS: active(*rows, *extra)}
+
+    with pytest.raises(StartupError, match=rf"collection exceeded 1s: .*{cause}"):
+        collect(SIDECAR_WITNESS_CONTRACT, fake_get(routes))
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("name", ["DCGM_FI_DEV_GPU_UTIL_RATIO", "DCGM_FI_DEV_GPU_UTIL"])
 def test_the_gpu_series_query_names_each_reporting_gpu(tmp_path, promtool, name):

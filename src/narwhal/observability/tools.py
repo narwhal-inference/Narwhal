@@ -94,6 +94,7 @@ def listen_address(url: str, source: str = METRICS_URL_ENV) -> tuple[str, int]:
         parsed.scheme != "http"
         or parsed.hostname is None
         or port is None
+        or port == 0
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path not in {"", "/"}

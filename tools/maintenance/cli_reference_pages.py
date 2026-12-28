@@ -1128,9 +1128,17 @@ PAGES: tuple[Page, ...] = (
                 rules=(
                     (
                         "",
-                        ROUTER_ORIGINS + " `--router-url` and `--targets-url` are `http` origins "
-                        "with an explicit host and port and without credentials, a path, a query "
-                        "or a fragment.",
+                        _list(
+                            "The command needs `--router-url` or `NARWHAL_ROUTER_URL`.",
+                            ROUTER_ORIGINS,
+                            "Sidecar origins and GPU UUIDs must be distinct.",
+                            "`--router-url`, `--targets-url`, `--sidecar-url`, `--witness-url`, "
+                            "and `--engine-gpu` exporters are `http` origins with a non-zero port "
+                            "and no path, query, fragment, or credentials.",
+                            "`NARWHAL_TARGETS_URL` and `NARWHAL_WITNESS_URL` set the defaults for "
+                            "`--targets-url` and `--witness-url`. The table shows the defaults "
+                            "with those variables unset.",
+                        ),
                     ),
                 ),
             ),
