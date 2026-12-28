@@ -137,6 +137,7 @@ narwhal = ["py.typed", "fleet.example.json"]
 "narwhal.backends.sglang" = ["icon.png"]
 "narwhal.backends.llamacpp" = ["icon.png"]
 "narwhal.backends.trtllm" = ["icon.png"]
+"narwhal.simulation.cards" = ["*.card.json"]
 
 [tool.ruff]
 line-length = 100
