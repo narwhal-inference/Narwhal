@@ -53,7 +53,14 @@ from ..pipeline.command_rows import until as until_stage
 from ..pipeline.commands import RemoteError, RemoteTimeout
 from ..pipeline.deploy_graph import DEPLOY_GRAPH, TRIAL_STAGE
 from ..pipeline.run_record import RunLocked
-from ..pipeline.runner.contract import RunCancelled, StageFailed, check_source, stage_result
+from ..pipeline.runner.contract import (
+    Decision,
+    Input,
+    RunCancelled,
+    StageFailed,
+    check_source,
+    stage_result,
+)
 from ..pipeline.runner.run import stale_notice
 from ..provision import discovery
 from ..spec import deploy_init, fleet_env, fleet_spec, topology
@@ -64,7 +71,7 @@ from . import inputs as ssh_inputs
 from . import listen_ports
 from . import trial as capacity
 from .target import deployment as stage_run
-from .target import routers
+from .target import membership, routers
 
 TARGETS: dict[str, Any] = {"ssh": stage_run}
 
@@ -732,6 +739,17 @@ def _host_problems(
     return 1
 
 
+def planned_engines(
+    directory: Path,
+    deployment: Any,
+    inputs: Mapping[str, Input],
+    decisions: Sequence[Decision],
+    until: str,
+) -> dict[str, list[str]]:
+    """Engine IDs that a planned SSH run starts, joins, removes, and keeps."""
+    return membership.planned_engines(directory, deployment, inputs, decisions, until)
+
+
 def _plan(args: argparse.Namespace, env: dict[str, str]) -> int:
     check_trial(args)
     inputs = _inputs(args, env)
@@ -745,26 +763,35 @@ def _plan(args: argparse.Namespace, env: dict[str, str]) -> int:
         return estimated.code
     directory = args.run.resolve()
     deployment = _deployment(args, env, dry=True)
+    until = _until(args)
     result = deployment.runner().plan(
         inputs,
-        until=_until(args),
+        until=until,
         reuse_from=_reuse_from(args, env),
     )
     rows = decision_rows(result.decisions, _console(args))
+    engines_summary = (
+        planned_engines(directory, deployment, inputs, result.decisions, until)
+        if args.target == "ssh"
+        else None
+    )
     notes = [*estimated.notes, *_topology_notes(args, env), *result.notes]
+    if engines_summary is not None:
+        notes.append(membership.engines_note(engines_summary))
     if unchecked:
         notes.append(unchecked)
     for note in notes:
         print(f"Note: {note}")
-    results.set_data(
-        {
-            "run": str(directory),
-            "stages": rows,
-            "hosts": problems,
-            "notes": notes,
-            "estimate": estimated.data,
-        }
-    )
+    data: dict[str, Any] = {
+        "run": str(directory),
+        "stages": rows,
+        "hosts": problems,
+        "notes": notes,
+        "estimate": estimated.data,
+    }
+    if engines_summary is not None:
+        data["engines"] = engines_summary
+    results.set_data(data)
     if problems or refused:
         return _host_problems(problems, "plan", refused)
     return 0

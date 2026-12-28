@@ -15,6 +15,7 @@ from ...pipeline.deploy_graph import (
     ENGINE,
     ROUTER,
 )
+from ...pipeline.run_record import PASSED
 from ...pipeline.run_record import key as run_key
 from ...pipeline.runner.context import StageContext
 from ...provision import images
@@ -219,7 +220,7 @@ class Supervised:
                     context.forget(stage, instance)
 
     def stop_former_engines(self, context: StageContext, ssh: SSH) -> None:
-        """Stop all engines if the fleet file excludes one."""
+        """Stop all engines before a full restart when the fleet file removes one."""
         from ...pipeline import run_record
 
         record = run_record.read(self.deployment.directory)
@@ -239,6 +240,12 @@ class Supervised:
         }
         current = self.deployment.engines()
         former = [role for role in used if role not in current and used[role] <= hosts.keys()]
+        router_passed = any(
+            entry["stage"] == "router-start" and entry["status"] == PASSED
+            for entry in record["stages"].values()
+        )
+        if router_passed and len(context.held_instances("engine-inspect")) >= 2:
+            return
         remote_dir = images.remote_dir(context.run_id)
         present = any(
             self.deployment.teardown.remove_launched(
@@ -258,6 +265,34 @@ class Supervised:
             for host in (hosts[name] for name in sorted(used[role] & hosts.keys())):
                 self._stop_engine(context, ssh, host, record, role, why)
         for role in former:
+            for entry in stages[role]:
+                context.forget(entry["stage"], role)
+
+    def stop_removed_engines(self, context: StageContext, ssh: SSH) -> None:
+        """Stop and forget engines removed from the fleet file without stopping kept engines."""
+        from ...pipeline import run_record
+
+        record = run_record.read(self.deployment.directory)
+        hosts = {host.id: host for host in self.deployment.hosts()}
+        stages: dict[str, list[dict[str, Any]]] = {}
+        for entry in record["stages"].values():
+            if entry["scope"] == ENGINE:
+                stages.setdefault(entry["instance"], []).append(entry)
+        used = {
+            role: {
+                str(found["host"])
+                for entry in entries
+                for found in (*entry["processes"], entry["products"].get("launch"))
+                if found
+            }
+            for role, entries in stages.items()
+        }
+        current = set(self.deployment.engines())
+        former = [role for role in used if role not in current and used[role] <= hosts.keys()]
+        for role in sorted(former, key=node_number):
+            why = f"because {role} is not in the fleet file"
+            for host in (hosts[name] for name in sorted(used[role] & hosts.keys())):
+                self._stop_engine(context, ssh, host, record, role, why)
             for entry in stages[role]:
                 context.forget(entry["stage"], role)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import stat
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,8 @@ from .contract import (
 
 if TYPE_CHECKING:
     from .run import Run
+
+_NODE_VAR = re.compile(r"^NARWHAL_NODE_[0-9]+_")
 
 
 def refresh_identity(
@@ -199,11 +202,95 @@ class Freshness:
                     self.run.unknown.append(fact_key)
                     continue
                 digests[fact_key] = (
-                    self.run.keyed_digest(self.run.inputs[fact.name].digest)
+                    self.run.keyed_digest(
+                        self.run.inputs[fact.name].digest_for(spec.scope, instance)
+                    )
                     if fact.kind == INPUT
-                    else canonical_digest(self.run.values[fact_key])
+                    else canonical_digest(
+                        self._fact_value(fact, self.run.values[fact_key], spec, instance)
+                    )
                 )
         return digests
+
+    def _fact_value(self, fact: Fact, value: Any, spec: Stage, instance: str) -> Any:
+        if not instance or not isinstance(value, Mapping):
+            return value
+        if fact.name == "topology" and "engines" in value and "derived" in value:
+            engines = value["engines"]
+            derived = value["derived"]
+            if not isinstance(engines, list) or not isinstance(derived, Mapping):
+                return value
+
+            def engine_slice(role: str) -> dict[str, Any]:
+                prefix = f"NARWHAL_NODE_{role.removeprefix('engine-')}_"
+                entry = next(
+                    (
+                        item
+                        for item in engines
+                        if isinstance(item, Mapping) and item.get("role") == role
+                    ),
+                    None,
+                )
+                scoped = {
+                    name: item
+                    for name, item in derived.items()
+                    if not _NODE_VAR.match(str(name)) or str(name).startswith(prefix)
+                }
+                return {"engine": entry, "derived": scoped}
+
+            if spec.scope in ("E", "G"):
+                return engine_slice(instance)
+            if spec.scope == "H":
+                if self._is_router_host(instance):
+                    return value
+                roles = sorted(
+                    str(item["role"])
+                    for item in engines
+                    if isinstance(item, Mapping) and item.get("machine") == instance
+                )
+                return {role: engine_slice(role) for role in roles}
+            if spec.scope == "X" and "-to-" in instance:
+                src, _, dst = instance.partition("-to-")
+                return {
+                    host_id: {
+                        role: engine_slice(role)
+                        for role in sorted(
+                            str(item["role"])
+                            for item in engines
+                            if isinstance(item, Mapping) and item.get("machine") == host_id
+                        )
+                    }
+                    for host_id in (src, dst)
+                }
+        if fact.name == "staged_model" and "hosts" in value:
+            staged_engines = value.get("engines")
+            if (
+                spec.scope in ("E", "G")
+                and isinstance(staged_engines, Mapping)
+                and instance in staged_engines
+            ):
+                return {
+                    "tree_sha256": value.get("tree_sha256"),
+                    "engine": staged_engines[instance],
+                }
+            staged_hosts = value.get("hosts")
+            if (
+                spec.scope == "H"
+                and not self._is_router_host(instance)
+                and isinstance(staged_hosts, Mapping)
+                and instance in staged_hosts
+            ):
+                return {
+                    "tree_sha256": value.get("tree_sha256"),
+                    "host": staged_hosts[instance],
+                }
+        return value
+
+    def _is_router_host(self, instance: str) -> bool:
+        try:
+            return instance in self.run.instances("R")
+        except (ValueError, KeyError):
+            return True
 
     def _sources(self, fact: Fact, rerun: Rerun, spec: Stage, instance: str) -> tuple[str, ...]:
         if fact.kind == INPUT:

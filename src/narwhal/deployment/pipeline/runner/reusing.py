@@ -79,7 +79,7 @@ class Reuse:
                 raise
             facts = {fact.name: fact for fact, _ in self.run.graph.reruns_of(spec.name)}
             current = {
-                name: self.run.keyed_digest(self.run.inputs[name].digest)
+                name: self.run.keyed_digest(self.run.inputs[name].digest_for(spec.scope, instance))
                 for name, fact in facts.items()
                 if fact.kind == INPUT
             }
@@ -98,7 +98,10 @@ class Reuse:
             else:
                 fact = self.run.graph.facts[fact_key.partition("[")[0]]
                 theirs = (
-                    run_record.keyed(source.salt, self.run.inputs[fact.name].digest)
+                    run_record.keyed(
+                        source.salt,
+                        self.run.inputs[fact.name].digest_for(spec.scope, instance),
+                    )
                     if fact.kind == INPUT
                     else current[fact_key]
                 )
