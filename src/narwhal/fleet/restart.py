@@ -423,7 +423,7 @@ def stop_ssh_engine(directory: Path, fleet_file: Path, role: str) -> tuple[str, 
     removed = ssh_engines.Engines.remove_container(
         deployment.live_ssh(role), host, "down", identity, role
     )
-    return host.id, None if removed is not None else "already stopped"
+    return host.id, None if removed == "running" else "already stopped"
 
 
 def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:

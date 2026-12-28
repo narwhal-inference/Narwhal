@@ -415,6 +415,26 @@ def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeyp
     assert removed == [("host-b", "down", "engine-2")]
     assert seen_release_files == [manifest_file]
 
+    monkeypatch.setattr(
+        ssh_engines.Engines,
+        "remove_container",
+        staticmethod(lambda ssh, host, stage, identity, name: "stopped"),
+    )
+    assert fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2") == (
+        "host-b",
+        "already stopped",
+    )
+
+    monkeypatch.setattr(
+        ssh_engines.Engines,
+        "remove_container",
+        staticmethod(lambda ssh, host, stage, identity, name: None),
+    )
+    assert fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2") == (
+        "host-b",
+        "already stopped",
+    )
+
 
 def test_stop_ssh_engine_ignores_sibling_manifest_when_fleet_is_unpinned_or_mismatched(
     tmp_path, monkeypatch
