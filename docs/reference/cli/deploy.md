@@ -380,3 +380,27 @@ narwhal deploy tunnel [-h] [--fleet FILE] [--config DIR] [--hosts HOSTS] [--role
 | `--remote-address` | IP address | `127.0.0.1` | Address that the forwards connect to from the host. |
 
 `tunnel` applies to SSH hosts only. `--role` is a role of the host inventory. Each port of `--forward` is from 1 to 65535, and each `--forward` uses a distinct local port. `tunnel` rejects `--format json`.
+
+## `narwhal deploy logs`
+
+Stream redacted logs from deployment stages, remote containers, or Kubernetes pods.
+
+```text
+narwhal deploy logs [-h] [--format {text,json}] [--fleet FILE] [--target {ssh,kubernetes,local}]
+                    [--namespace NAME] [--run RUN] [--stage STAGE | --role ROLE] [--tail N]
+                    [--follow]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
+| `--fleet` | path | narwhal-fleet.yaml | Fleet file, a NarwhalFleet manifest in YAML. |
+| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Target of the fleet. |
+| `--namespace` | string | | Namespace of the Kubernetes fleet. |
+| `--run` | path | | Run directory whose logs to inspect. |
+| `--stage` | string | | Stage name whose logs to show. |
+| `--role` | string | | Role name whose logs to show. |
+| `--tail` | integer | `50` | Number of trailing lines to show. |
+| `--follow` | flag | | Stream appended log lines until interrupted. |
+
+`--stage` and `--role` exclude each other. `--tail` is at least 1, and `--follow` rejects `--format json`. Every emitted line is redacted.

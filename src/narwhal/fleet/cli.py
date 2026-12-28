@@ -53,6 +53,7 @@ DESCRIPTIONS = {
     "and the role switches. After a takeover, the view reads the router that holds the lease.",
     "explain": "Show the controller split scoring, demand evidence, active guards, and recent "
     "role flips from the router that holds the lease.",
+    "logs": "Stream redacted, multiplexed logs from routers, engines, or all fleet roles.",
 }
 OUTCOMES: dict[str, tuple[str, int, str | None]] = {
     actions.OK: ("success", 0, None),
@@ -131,6 +132,13 @@ def add_commands(commands: Any) -> None:
                 help="path to a JSON or YAML engine entry file",
             )
             verb._one_of = (("engine", "ENGINE"), ("entry", "--entry"))
+        if name == "logs":
+            verb.add_argument(
+                "targets",
+                nargs="+",
+                metavar="TARGET",
+                help="role, engine ID, routers, engines, or all",
+            )
         verb.add_argument(
             "--target",
             choices=("ssh", "kubernetes", "local"),
@@ -177,6 +185,26 @@ def add_commands(commands: Any) -> None:
                 help="print one frame from two readings one interval apart and exit",
             )
             verb.set_defaults(namespace=None, timeout=None)
+            continue
+        if name == "logs":
+            verb.add_argument(
+                "--namespace",
+                metavar="NAME",
+                help="Kubernetes namespace of the fleet. Applies with --target kubernetes",
+            )
+            verb.add_argument(
+                "--tail",
+                type=int,
+                default=50,
+                metavar="N",
+                help="number of trailing lines to show (default: %(default)s)",
+            )
+            verb.add_argument(
+                "--follow",
+                action="store_true",
+                help="stream appended log lines until interrupted",
+            )
+            verb.set_defaults(timeout=None)
             continue
         verb.add_argument(
             "--namespace",
@@ -1141,6 +1169,86 @@ def _explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def _logs_action(args: argparse.Namespace) -> int:
+    """Run `narwhal fleet logs` and return its exit status."""
+    from ..deployment import logs as deploy_logs
+    from ..deployment.kubernetes.target import deployment as kubernetes_target
+
+    context = "fleet logs"
+    try:
+        if args.follow and results.json_mode():
+            raise ValueError("--follow streams continuously; run it without --format json")
+        if args.tail < 1:
+            raise ValueError("--tail must be at least 1")
+        _check(args)
+        loaded = _loaded(args) if args.target != "local" else {}
+        redactor = deploy_logs.build_redactor({**os.environ, **loaded})
+        _, emitter = deploy_logs.make_emitter(json_mode=results.json_mode())
+        if args.target == "local":
+            lines = deploy_logs.read_local_logs(
+                args.run,
+                redactor,
+                targets=args.targets,
+                tail=args.tail,
+                follow=args.follow,
+                on_line=emitter,
+            )
+        elif args.target == "kubernetes":
+            namespace = _explain_namespace(args)
+            lines = deploy_logs.read_kubernetes_logs(
+                namespace,
+                redactor,
+                targets=args.targets,
+                tail=args.tail,
+                follow=args.follow,
+                on_line=emitter,
+            )
+        else:
+            if args.run is None:
+                raise ValueError("--run is required to resolve remote SSH container logs")
+            entries = deploy_logs.resolve_ssh_entries(
+                args.run.resolve(), {**os.environ, **loaded}, targets=args.targets
+            )
+            if not entries:
+                lines = deploy_logs.read_local_logs(
+                    args.run.resolve(),
+                    redactor,
+                    targets=args.targets,
+                    tail=args.tail,
+                    follow=args.follow,
+                    on_line=emitter,
+                )
+            else:
+                lines = deploy_logs.read_ssh_container_logs(
+                    entries,
+                    redactor,
+                    known_hosts=loaded.get("NARWHAL_SSH_KNOWN_HOSTS"),
+                    jump=loaded.get("NARWHAL_SSH_JUMP"),
+                    tail=args.tail,
+                    follow=args.follow,
+                    on_line=emitter,
+                )
+    except KeyboardInterrupt:
+        if results.json_mode():
+            raise
+        return 130
+    except kubernetes_target.ClusterError as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+    except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 2)
+    except (OSError, RuntimeError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+    results.set_data({"target": args.target, "lines": [line.as_dict() for line in lines]})
+    results.set_status("success")
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     """Run the selected `narwhal fleet` action, log it and return its exit status."""
     results.set_operation("fleet " + args.action)
@@ -1148,6 +1256,8 @@ def run(args: argparse.Namespace) -> int:
         return _watch(args)
     if args.action == "explain":
         return _explain(args)
+    if args.action == "logs":
+        return _logs_action(args)
     context = f"fleet {args.action}"
     timeout = args.timeout or TIMEOUT_SECONDS
     started = datetime.now(UTC).isoformat()

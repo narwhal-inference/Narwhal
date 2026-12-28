@@ -103,6 +103,7 @@ DESCRIPTIONS = {
     "run record, open the shell in the host image, in the deployment directory of the run, "
     "with the role environment loaded.",
     "tunnel": "Forward loopback ports of the workstation to the host of a role until interrupted.",
+    "logs": "Stream redacted logs from deployment stages, remote containers, or Kubernetes pods.",
 }
 FILE_ACTIONS = tuple(name for name in DESCRIPTIONS if name not in ("init", "cache-groups"))
 STAGE_ACTIONS = ("plan", "run", "status", "down")
@@ -194,7 +195,7 @@ def add_commands(commands: Any) -> None:
                 help="namespace of the fleet to follow. Applies with --target kubernetes "
                 "(default: the namespace that the run directory follows)",
             )
-        if name not in ("plan", "run", "status", "down", "roll", *RECORDED_ACTIONS):
+        if name not in ("plan", "run", "status", "down", "roll", "logs", *RECORDED_ACTIONS):
             action.add_argument(
                 "--config",
                 type=Path,
@@ -203,6 +204,47 @@ def add_commands(commands: Any) -> None:
                 help="directory of the files that discover generates: hosts.local.json, "
                 "fleet.json, engine-launch.local.json and deployment.env (default: %(default)s)",
             )
+        if name == "logs":
+            action.add_argument(
+                "--target",
+                choices=("ssh", "kubernetes", "local"),
+                default=None,
+                help="target of the fleet (default: inferred from workspace files, or ssh)",
+            )
+            action.add_argument(
+                "--namespace",
+                metavar="NAME",
+                help="namespace of the Kubernetes fleet",
+            )
+            action.add_argument(
+                "--run",
+                type=Path,
+                help="run directory whose logs to inspect",
+            )
+            selector = action.add_mutually_exclusive_group()
+            selector.add_argument(
+                "--stage",
+                metavar="STAGE",
+                help="stage name whose logs to show",
+            )
+            selector.add_argument(
+                "--role",
+                metavar="ROLE",
+                help="role name whose logs to show",
+            )
+            action.add_argument(
+                "--tail",
+                type=_concurrency,
+                default=50,
+                metavar="N",
+                help="number of trailing lines to show (default: %(default)s)",
+            )
+            action.add_argument(
+                "--follow",
+                action="store_true",
+                help="stream appended log lines until interrupted",
+            )
+            continue
         if name in ("plan", "run", "status", "down", "roll"):
             if name == "roll":
                 action.add_argument(
@@ -748,7 +790,101 @@ def _check_options(args: argparse.Namespace) -> None:
                 )
 
 
+def _logs_command(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    from . import logs as deploy_logs
+    from .kubernetes import cli as kubernetes_cli
+    from .spec import fleet_spec
+
+    if args.follow and results.json_mode():
+        raise ValueError("--follow streams continuously; run it without --format json")
+    target = args.target or target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
+    loaded_env: dict[str, str] = {}
+    if args.fleet is not None and args.fleet.is_file():
+        loaded_env = dict(fleet_spec.load(args.fleet, target=target, environ=environ).env)
+    redactor = deploy_logs.build_redactor({**environ, **loaded_env})
+    _, emitter = deploy_logs.make_emitter(json_mode=results.json_mode())
+    try:
+        if target == "local":
+            run_dir = args.run or target_infer.LOCAL_RUN_DIR
+            lines = deploy_logs.read_local_logs(
+                run_dir,
+                redactor,
+                stage=args.stage,
+                role=args.role,
+                tail=args.tail,
+                follow=args.follow,
+                on_line=emitter,
+            )
+        elif target == "kubernetes":
+            namespace = args.namespace or loaded_env.get("NARWHAL_KUBERNETES_NAMESPACE")
+            if not namespace and args.run is not None:
+                session = kubernetes_cli.Session(
+                    args.run.resolve(), {**environ, "NARWHAL_KUBERNETES_NAMESPACE": ""}
+                )
+                bound = session.binding()
+                namespace = str(bound.get("namespace") or "") if bound else ""
+            if not namespace:
+                raise ValueError(
+                    "name the fleet with --fleet, --namespace or the --run directory that follows "
+                    "it"
+                )
+            lines = deploy_logs.read_kubernetes_logs(
+                namespace,
+                redactor,
+                stage=args.stage,
+                role=args.role,
+                tail=args.tail,
+                follow=args.follow,
+                environ=environ,
+                on_line=emitter,
+            )
+        else:
+            run_dir = args.run or default_run(args)
+            if args.role and not args.stage:
+                entries = deploy_logs.resolve_ssh_entries(
+                    run_dir, {**environ, **loaded_env}, role=args.role
+                )
+                if entries:
+                    lines = deploy_logs.read_ssh_container_logs(
+                        entries,
+                        redactor,
+                        known_hosts=loaded_env.get("NARWHAL_SSH_KNOWN_HOSTS"),
+                        jump=loaded_env.get("NARWHAL_SSH_JUMP"),
+                        tail=args.tail,
+                        follow=args.follow,
+                        on_line=emitter,
+                    )
+                else:
+                    lines = deploy_logs.read_local_logs(
+                        run_dir,
+                        redactor,
+                        role=args.role,
+                        tail=args.tail,
+                        follow=args.follow,
+                        on_line=emitter,
+                    )
+            else:
+                lines = deploy_logs.read_local_logs(
+                    run_dir,
+                    redactor,
+                    stage=args.stage,
+                    role=args.role,
+                    tail=args.tail,
+                    follow=args.follow,
+                    on_line=emitter,
+                )
+    except KeyboardInterrupt:
+        if results.json_mode():
+            raise
+        return 130
+    results.set_data({"target": target, "lines": [line.as_dict() for line in lines]})
+    results.set_status("success")
+    return 0
+
+
 def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    if args.action == "logs":
+        return _logs_command(args, environ)
     if args.action == "run" and (code := first_run(args)) is not None:
         return code
     if args.action in STAGE_COMMANDS:
