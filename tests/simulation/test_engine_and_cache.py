@@ -775,3 +775,101 @@ def test_queued_placement_seat_promotion_and_expiration_across_modes(make_sim_pr
         ]
     )
     assert c_res.completed == 2
+
+
+def test_adaptive_cached_multiturn_and_lite_monitor_queries(make_sim_profile):
+    profile = make_sim_profile(
+        ttft_a=0.0,
+        ttft_b=0.00025,
+        ttft_c=0.02,
+        ttft_queue_b=0.00001,
+        ttft_queue_c=0.005,
+        cached_ttft_a=0.0,
+        cached_ttft_b=0.00003,
+        cached_ttft_c=0.005,
+        cached_ttft_d=0.0,
+        tpot_slope=1e-7,
+        tpot_request_slope=1e-4,
+        tpot_intercept=0.018,
+        decode_max_requests=24,
+    )
+    slo = SLO(ttft_s=1.2, tpot_s=0.045, router_overhead_s=0.02)
+    thresholds = Thresholds(cooldown_s=0.0, sustained_intervals=1)
+    pool = VirtualEnginePool(
+        SimulationConfig(
+            profile=profile,
+            slo=slo,
+            num_engines=4,
+            mode="adaptive",
+            opening_prefill=1,
+            handoff_base_s=0.015,
+            max_num_seqs=8,
+            block_size=64,
+            thresholds=thresholds,
+            reactive_step_s=1.0,
+            reactive_confirmations=1,
+            reactive_min_arrivals=3,
+            reactive_evidence_span_s=3.0,
+            reactive_evidence_min_arrivals=3,
+        )
+    )
+    shared = tuple(range(1, 25))
+    arrivals = [
+        *(
+            TraceArrival(
+                at_s=i * 0.12,
+                input_tokens=2048,
+                output_tokens=40,
+                hash_ids=shared if i % 2 == 0 else (),
+                request_id=f"m{i}",
+            )
+            for i in range(36)
+        ),
+        *(
+            TraceArrival(
+                at_s=5.0 + i * 0.06,
+                input_tokens=3200,
+                output_tokens=24,
+                hash_ids=shared,
+                request_id=f"w{i}",
+            )
+            for i in range(45)
+        ),
+    ]
+    for idx, arr in enumerate(arrivals):
+        pool.submit(arr, index=idx)
+    pool.loop.run_until(1.25)
+
+    for iid in list(pool.monitor.instances):
+        assert pool.monitor.awaiting_first_token(iid) >= 0
+        assert pool.monitor.pending_handoffs(iid) >= 0
+        assert pool.monitor.pending_handoff_tokens(iid) >= 0
+        assert pool.monitor.first_token_slack(iid) >= 0.0
+        assert not pool.monitor.decode_stalled(iid)
+        assert pool.monitor.stalled_gap(iid) >= 0.0
+        assert isinstance(pool.monitor.decode_profile_eligible(iid), bool)
+        assert isinstance(pool.monitor.seat_legs(iid), tuple)
+        for rid in pool.monitor.instances[iid].decode:
+            assert pool.monitor.remaining_handoff_s(iid, rid, 0.015) >= 0.0
+            assert pool.monitor.remaining_handoff_s(iid, rid, 0.0) == 0.0
+
+    pool.loop.run()
+    res = pool.result()
+    assert res.offered == len(arrivals)
+    assert res.completed > 0
+    assert res.cache_hits > 0
+    assert res.split_timeline
+
+    fast_pool = VirtualEnginePool(pool.config)
+    fast_pool.submit(
+        TraceArrival(at_s=10.0, input_tokens=512, output_tokens=8, request_id="sparse"),
+        index=6000,
+    )
+    fast_res = fast_pool.run(arrivals)
+    assert fast_res.completed == res.completed + 1
+    assert fast_res.outcomes[-1].index == 6000
+    assert fast_res.cache_hits == res.cache_hits
+    fast_pool.controller.demand.arrivals.clear()
+    assert fast_pool.controller.demand.arrivals.count() == 0
+    fast_pool.monitor.remove("e3")
+    assert "e3" not in fast_pool.monitor.instances
