@@ -501,10 +501,10 @@ PAGES: tuple[Page, ...] = (
                     "`--target kubernetes`. `--timeout` is positive.\n\n"
                     "With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it "
                     "prints an HTTP 503 warning on stderr and drains every member engine as one "
-                    "whole-wave restart. `drain` prints one line per drained engine, as "
-                    "`drain <engine> at <router>: <outcome>`, with the router's reason after an "
-                    "outcome other than `ok`. The line omits ` at <router>` after a failure "
-                    "before the controlling router was found.\n\n" + DRAIN_OUTCOMES,
+                    "whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` "
+                    "for each target engine, adding the router's reason when the outcome is not "
+                    "`ok`. If `drain` fails before finding the controlling router, it omits "
+                    "` at <router>`.\n\n" + DRAIN_OUTCOMES,
                 ),
                 (
                     "readmit",

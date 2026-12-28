@@ -87,8 +87,10 @@ class _ActionParser(argparse.ArgumentParser):
         parsed, remaining = super().parse_known_args(args, namespace)
         if self._one_of is not None:
             (first_attr, first_label), (second_attr, second_label) = self._one_of
-            has_first = bool(getattr(parsed, first_attr, None))
-            has_second = bool(getattr(parsed, second_attr, None))
+            first_val = getattr(parsed, first_attr, None)
+            second_val = getattr(parsed, second_attr, None)
+            has_first = first_val is not None and first_val is not False
+            has_second = second_val is not None and second_val is not False
             if has_first and has_second:
                 self.error(f"argument {second_label}: not allowed with argument {first_label}")
             if not has_first and not has_second:

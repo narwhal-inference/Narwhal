@@ -259,6 +259,57 @@ async def _try_view(client: RouterClient, deadline: float) -> dict[str, Any] | N
         return None
 
 
+async def _send_document(
+    client: RouterClient,
+    method: str,
+    path: str,
+    body: Mapping[str, Any],
+    *,
+    timeout_s: float,
+    iid: str,
+    members: Sequence[str] = (),
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Send one lifecycle or membership request and return the change with the response body."""
+    change: dict[str, Any] = {"engine": iid, "path": path, "body": dict(body)}
+    deadline = time.monotonic() + min(timeout_s, READ_SECONDS)
+    try:
+        response = await client.act(method, path, deadline, json=dict(body), timeout=timeout_s)
+    except NoController as error:
+        return (
+            {**change, "outcome": FAILED, "router": None, "status": None, "error": str(error)},
+            {},
+        )
+    except httpx.HTTPError as error:
+        message = f"router {client.url} {path} failed: {type(error).__name__}: {error}"
+        return (
+            {**change, "outcome": FAILED, "router": client.url, "status": None, "error": message},
+            {},
+        )
+    change |= {"router": client.url, "status": response.status_code}
+    document = _document(response)
+    if response.status_code in (200, 202):
+        return {**change, "outcome": OK, "error": None}, document
+    reasons = {member: router_error(response, member) for member in members}
+    reason = "; ".join(f"{m}: {r}" for m, r in reasons.items()) or router_error(response, iid)
+    router = document.get("router")
+    controls = isinstance(router, dict) and router.get("controls_fleet") is True
+    if response.status_code == 503 and not controls:
+        reason = (
+            f"router {client.url} no longer controls the fleet ({reason}); the request was "
+            "sent to no other router, so run the command again"
+        )
+        reasons = {}
+    return (
+        {
+            **change,
+            "outcome": REFUSED,
+            "error": reason,
+            **({"reasons": reasons} if reasons else {}),
+        },
+        document,
+    )
+
+
 async def _send(
     client: RouterClient,
     method: str,
@@ -270,34 +321,10 @@ async def _send(
     members: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Send one lifecycle or membership request and return the change with its outcome."""
-    change: dict[str, Any] = {"engine": iid, "path": path, "body": dict(body)}
-    deadline = time.monotonic() + min(timeout_s, READ_SECONDS)
-    try:
-        response = await client.act(method, path, deadline, json=dict(body), timeout=timeout_s)
-    except NoController as error:
-        return {**change, "outcome": FAILED, "router": None, "status": None, "error": str(error)}
-    except httpx.HTTPError as error:
-        message = f"router {client.url} {path} failed: {type(error).__name__}: {error}"
-        return {**change, "outcome": FAILED, "router": client.url, "status": None, "error": message}
-    change |= {"router": client.url, "status": response.status_code}
-    if response.status_code in (200, 202):
-        return {**change, "outcome": OK, "error": None}
-    reasons = {member: router_error(response, member) for member in members}
-    reason = "; ".join(f"{m}: {r}" for m, r in reasons.items()) or router_error(response, iid)
-    router = _document(response).get("router")
-    controls = isinstance(router, dict) and router.get("controls_fleet") is True
-    if response.status_code == 503 and not controls:
-        reason = (
-            f"router {client.url} no longer controls the fleet ({reason}); the request was "
-            "sent to no other router, so run the command again"
-        )
-        reasons = {}
-    return {
-        **change,
-        "outcome": REFUSED,
-        "error": reason,
-        **({"reasons": reasons} if reasons else {}),
-    }
+    change, _ = await _send_document(
+        client, method, path, body, timeout_s=timeout_s, iid=iid, members=members
+    )
+    return change
 
 
 def _name_members(change: dict[str, Any], found: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -396,7 +423,7 @@ async def _drain_wave(
     body: dict[str, Any] = {"wave": True}
     if deadline_s is not None:
         body["deadline_s"] = deadline_s
-    change = await _send(
+    change, sent_doc = await _send_document(
         client,
         "POST",
         DRAIN_PATH,
@@ -406,6 +433,8 @@ async def _drain_wave(
         members=members,
     )
     reasons = change.pop("reasons", {})
+    if not members and change["outcome"] == OK:
+        members = wave_members(sent_doc)
     if not members:
         changes = [{"action": "drain", **change, "engine": "wave", "wave": []}]
     else:
@@ -414,12 +443,22 @@ async def _drain_wave(
             record = {"action": "drain", **change, "engine": member, "wave": list(members)}
             record["before"] = _engine_state(before, member)
             if reasons:
-                record["error"] = reasons[member]
+                record["error"] = reasons.get(member)
             elif member != members[0]:
                 record["error"] = None
             changes.append(record)
     if wait and all(item["outcome"] == OK for item in changes):
         ready, waited = await _wait_wave(client, members, timeout_s, poll_s)
+        if not members:
+            real = sorted(iid for iid in waited if iid != "wave")
+            if real:
+                members = real
+                changes = [
+                    {"action": "drain", **change, "engine": member, "wave": list(members)}
+                    for member in members
+                ]
+        degraded = any(w["state"] in ("deadline_exceeded", "blocked") for w in waited.values())
+        all_drained = bool(waited) and all(w["state"] == "drained" for w in waited.values())
         for item in changes:
             last = waited.get(item["engine"])
             if last is None:
@@ -433,7 +472,11 @@ async def _drain_wave(
                 item["outcome"] = DEGRADED
                 detail = f": {last['error']}" if last["error"] else ""
                 item["error"] = f"{item['engine']} is blocked{detail}"
-            elif not ready:
+            elif not ready and not degraded:
+                if last["state"] == "drained" and not all_drained:
+                    item["outcome"] = OK
+                    item["error"] = None
+                    continue
                 item["outcome"] = FAILED
                 detail = f": {last['error']}" if last["error"] else ""
                 if last["state"] == "drained":

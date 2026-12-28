@@ -453,12 +453,23 @@ def test_fleet_request_carries_wave_drain_and_names_release_on_older_controller(
         True,
     )
 
-    serve_fleet_request(
-        kubectl,
-        fleet_document,
-        error="narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
-    )
-    with pytest.raises(cli.FleetRequestError, match=r"release 0\.66\.0 or newer"):
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
+        "narwhal-inference.com/fleet-request holds only nonce, verb, engines, deadlineS and entry",
+    ],
+    ids=["without-entry", "with-entry"],
+)
+def test_fleet_request_wave_drain_names_release_on_older_controller(
+    session, kubectl, fleet_document, error
+):
+    serve_fleet_request(kubectl, fleet_document, error=error)
+    with pytest.raises(
+        cli.FleetRequestError,
+        match=r"does not support drain --wave.*release 0\.66\.0 or newer",
+    ):
         session.fleet_request("drain", [], 600.0, 60, wave=True)
 
 

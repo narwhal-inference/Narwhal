@@ -157,6 +157,9 @@ async def test_status_reports_wave_state_members_and_stop_readiness(fleet, clien
     fleet.wave("p0", "d0", state="drained")
     ready = await status(client, None, timeout_s=1.0)
 
+    fleet.ready[HOLDER] = (200, {"ready": True, "controls_fleet": True})
+    wave_while_ready = await status(client, None, timeout_s=1.0)
+
     assert draining["outcome"] == "degraded"
     assert draining["wave"] == {
         "id": "w1",
@@ -170,3 +173,5 @@ async def test_status_reports_wave_state_members_and_stop_readiness(fleet, clien
         "members": ["d0", "p0"],
         "ready_to_stop": True,
     }
+    assert wave_while_ready["outcome"] == "degraded"
+    assert "whole-wave restart w1 is active" in (wave_while_ready["error"] or "")

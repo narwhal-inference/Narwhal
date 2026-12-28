@@ -125,7 +125,7 @@ narwhal fleet drain --wave --wait
 
 Pass `--deadline SECONDS` to change the wave's 300-second drain limit (up to `86400` seconds). If an engine passes its drain deadline during `--wait`, `drain` reports `degraded` and exits with status 3.
 
-Run the same command even when the router started the wave automatically. The request records each engine's pre-restart process identity, which readmission requires.
+Run the same command even when the router started the wave automatically. The router records each engine's pre-restart process identity before allowing readmission.
 
 On Kubernetes, `--wait` is not supported, so start the wave drain with `--target kubernetes`:
 

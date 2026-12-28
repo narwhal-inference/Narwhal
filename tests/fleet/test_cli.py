@@ -186,6 +186,23 @@ def test_status_prints_active_wave_members_and_stop_readiness_in_text_and_json(
     }
 
 
+def test_drain_empty_positional_with_wave_exits_2_via_argparse(
+    narwhal_fleet, fleet, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    cli.add_commands(sub)
+    with pytest.raises(SystemExit) as caught:
+        parser.parse_args(["fleet", "drain", "", "--wave"])
+
+    assert caught.value.code == 2
+    assert "not allowed with argument ENGINE" in capsys.readouterr().err
+
+
 def test_kubernetes_drain_wave_warns_on_stderr_and_sends_wave_request(monkeypatch, capsys):
     from narwhal.deployment.kubernetes import cli as kubernetes_cli
     from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
