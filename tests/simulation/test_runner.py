@@ -1,4 +1,4 @@
-"""Unit and 8x NVIDIA B200 multi-phase falsification tests for the counterfactual runner."""
+"""Tests for the counterfactual runner, sizing sweeps, and 8x B200 multi-phase trace accuracy."""
 
 from __future__ import annotations
 
@@ -119,6 +119,7 @@ def _steady_prefill_engines(
 
 @pytest.fixture(scope="module")
 def b200_falsification_fixture() -> dict[str, Any]:
+    """Precomputed 45-minute 8x NVIDIA B200 forward, reverse, and fixed-split evaluations."""
     card = load_bundled_card("b200-tp1-vllm-qwen4-35b-a3b-fp8")
     slo = SLO(ttft_s=2.1, tpot_s=0.045, router_overhead_s=0.05)
     fwd_phases = (
@@ -147,11 +148,33 @@ def b200_falsification_fixture() -> dict[str, Any]:
         mode="adaptive",
         admission="predictive",
         request_timeout_s=420.0,
+        retain_outcomes=False,
     )
+    jobs = (
+        SimulationJob("adaptive_fwd", base_cfg, fwd, retain_outcomes=False),
+        SimulationJob(
+            "fixed_4_4_fwd",
+            replace(base_cfg, mode="fixed", fixed_prefill=4),
+            fwd,
+            retain_outcomes=False,
+        ),
+        SimulationJob(
+            "fixed_1_7_fwd",
+            replace(base_cfg, mode="fixed", fixed_prefill=1),
+            fwd,
+            retain_outcomes=False,
+        ),
+        SimulationJob("adaptive_rev", base_cfg, rev, retain_outcomes=False),
+    )
+    with _pause_coverage():
+        uncontended = not _coverage_or_contended()
+        workers = min(4, os.cpu_count() or 1)
+        evaluations = {ev.job_id: ev for ev in evaluate_jobs(jobs, workers=workers)}
     return {
-        "fwd": fwd,
-        "rev": rev,
-        "base_cfg": base_cfg,
+        "fwd_len": len(fwd),
+        "rev_len": len(rev),
+        "uncontended": uncontended,
+        "evaluations": evaluations,
     }
 
 
@@ -433,24 +456,10 @@ def test_b200_45m_workload_shifts_falsification(
     hw_attainment: float,
     expected_splits: tuple[tuple[tuple[float, float], int], ...],
 ) -> None:
-    fwd: tuple[TraceArrival, ...] = b200_falsification_fixture["fwd"]
-    rev: tuple[TraceArrival, ...] = b200_falsification_fixture["rev"]
-    base_cfg: SimulationConfig = b200_falsification_fixture["base_cfg"]
-    assert len(fwd) == 71_565
-    assert len(rev) == 71_623
-
-    if case_id == "adaptive_fwd":
-        cfg, arrivals = base_cfg, fwd
-    elif case_id == "fixed_4_4_fwd":
-        cfg, arrivals = replace(base_cfg, mode="fixed", fixed_prefill=4), fwd
-    elif case_id == "fixed_1_7_fwd":
-        cfg, arrivals = replace(base_cfg, mode="fixed", fixed_prefill=1), fwd
-    else:
-        cfg, arrivals = base_cfg, rev
-
-    with _pause_coverage():
-        uncontended = not _coverage_or_contended()
-        (evaluation,) = evaluate_jobs((SimulationJob(case_id, cfg, arrivals),), workers=1)
+    assert b200_falsification_fixture["fwd_len"] == 71_565
+    assert b200_falsification_fixture["rev_len"] == 71_623
+    uncontended: bool = b200_falsification_fixture["uncontended"]
+    evaluation = b200_falsification_fixture["evaluations"][case_id]
 
     diff_pp = abs(evaluation.result.attainment - hw_attainment) * 100.0
     assert diff_pp <= 5.0, (
@@ -464,8 +473,8 @@ def test_b200_45m_workload_shifts_falsification(
             f"{case_id} [{start_s}, {end_s}] prefill={observed_p}, expected {expected_prefill}"
         )
 
-    if case_id == "adaptive_fwd" and uncontended:
-        assert evaluation.cpu_s < 3.0, f"adaptive_fwd took {evaluation.cpu_s:.3f}s CPU (>= 3.0s)"
+    if uncontended:
+        assert evaluation.cpu_s < 3.0, f"{case_id} took {evaluation.cpu_s:.3f}s CPU (>= 3.0s)"
         assert evaluation.wall_s < 5.0
     else:
         assert evaluation.cpu_s < 25.0

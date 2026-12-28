@@ -69,12 +69,17 @@ def _coverage_active() -> bool:
 
 
 def _run_one_job(job: SimulationJob) -> JobEvaluation:
+    cfg = (
+        replace(job.config, retain_outcomes=False)
+        if not job.retain_outcomes and job.config.retain_outcomes
+        else job.config
+    )
     cpu_t0 = time.process_time()
     wall_t0 = time.perf_counter()
-    result = VirtualEnginePool(job.config).run(job.arrivals)
+    result = VirtualEnginePool(cfg).run(job.arrivals)
     cpu_s = max(0.0, time.process_time() - cpu_t0)
     wall_s = max(0.0, time.perf_counter() - wall_t0)
-    if not job.retain_outcomes:
+    if not job.retain_outcomes and result.outcomes:
         result = replace(result, outcomes=())
     return JobEvaluation(job_id=job.job_id, result=result, cpu_s=cpu_s, wall_s=wall_s)
 
