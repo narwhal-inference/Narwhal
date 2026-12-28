@@ -115,8 +115,8 @@ def add_commands(commands: Any) -> None:
             action.add_argument(
                 "--repeat",
                 type=int,
-                help="number of requests to send. Each request uses the prompt when one is given, "
-                "and the built-in prompts otherwise",
+                help="number of requests to send. Uses the positional prompt when set, or "
+                "built-in prompts otherwise",
             )
             action.add_argument(
                 "--concurrency",

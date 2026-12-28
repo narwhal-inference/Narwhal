@@ -327,7 +327,7 @@ def fabric_command(args: argparse.Namespace, hosts: list[Host], env: dict[str, s
 
 
 def shell_command(args: argparse.Namespace, hosts: list[Host], env: dict[str, str]) -> int:
-    """Open a shell on the host of a role, inside the host image when a run is given."""
+    """Open a shell on a role's host, inside the host image when --run is present."""
     if args.run:
         deployment, hosts = recorded(args, env)
         host = _role_host(hosts, args.role)
@@ -609,7 +609,7 @@ def _host_checks(
     action: str,
     inputs: Mapping[str, Any],
 ) -> _Checked:
-    """Check Docker, ports, and clock per host; estimate first-token budget."""
+    """Check Docker, ports, and clock per host and estimate the first-token budget."""
     missing = "no first-token budget estimate: give --model with the model's config.json"
     estimated: Estimated | None = None
     derives = args.target == "ssh" and not feasibility.named(env)

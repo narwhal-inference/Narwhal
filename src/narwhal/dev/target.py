@@ -488,7 +488,7 @@ def prepare(fleet: Fleet, root: Path, get: downloads.Fetch = downloads.fetch) ->
 
 
 def _state(root: Path) -> dict[str, Any] | None:
-    """Lifecycle state of the fleet, or None when it is stopped."""
+    """Return the fleet lifecycle state, or None when the fleet stopped."""
     if not (root / "lifecycle.json").is_file():
         return None
     state = lifecycle._read_state(root)

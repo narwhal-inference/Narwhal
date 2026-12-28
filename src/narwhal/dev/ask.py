@@ -191,7 +191,7 @@ async def _many(
     headers: Mapping[str, str] | None = None,
     timeout_s: float = REQUEST_TIMEOUT_S,
 ) -> tuple[list[Answer], float]:
-    """Send requests at the given concurrency; return answers and elapsed seconds."""
+    """Send requests at the given concurrency and return answers with elapsed seconds."""
     gate = asyncio.Semaphore(concurrency)
     async with httpx.AsyncClient(
         timeout=timeout_s,

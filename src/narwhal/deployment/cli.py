@@ -272,8 +272,7 @@ def add_commands(commands: Any) -> None:
                     "--target",
                     choices=("ssh", "kubernetes", "local"),
                     default=None,
-                    help="target of the fleet: ssh for SSH hosts, kubernetes for a Kubernetes "
-                    "cluster, local for this workstation with a dev template "
+                    help="fleet target: ssh, kubernetes, or local "
                     "(default: inferred from workspace files, or ssh)",
                 )
             if name == "roll":
@@ -337,10 +336,8 @@ def add_commands(commands: Any) -> None:
                 action.add_argument(
                     "--model",
                     metavar="PATH",
-                    help="model directory, or its config.json, on the workstation. plan "
-                    "estimates from it whether the first-token budget fits slo.ttft_s "
-                    "(default: on SSH hosts, the config.json of the fetched checkpoint or the "
-                    "one on the first engine host)",
+                    help="model directory or config.json on the workstation for first-token "
+                    "budget checks (default: fetched or first-host config.json on SSH)",
                 )
             if name in ("plan", "run"):
                 release = action.add_mutually_exclusive_group()
@@ -584,9 +581,8 @@ def _first_run_options(action: argparse.ArgumentParser) -> None:
         "--gpus-per-engine",
         type=_gpus_per_engine,
         metavar="N",
-        help="number of GPUs of each engine. Each host runs as many engines as its GPUs allow, "
-        "and N must divide the GPU count of each host (default: discover derives two "
-        "engines on one host, or one engine on each of several hosts)",
+        help="GPUs per engine. N must divide each host's GPU count "
+        "(default: two engines on one host, or one engine per host)",
     )
     first.add_argument(
         "--interface",

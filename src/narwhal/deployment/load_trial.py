@@ -675,9 +675,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--backend",
         choices=backends.names(),
         default=backends.DEFAULT_BACKEND,
-        help="engine backend of the fleet. On a backend whose streams carry no token IDs, "
-        "prepare draws prompts from a fixed token ID pool, and run counts each streamed choice "
-        "as one output token (default: %(default)s)",
+        help="engine backend of the fleet. When streams omit token IDs, prepare uses a fixed "
+        "ID pool and run counts one output token per streamed choice (default: %(default)s)",
     )
     parser.add_argument("--workload", type=Path, help="workload file from prepare. run requires it")
     parser.add_argument(

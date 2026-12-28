@@ -21,9 +21,9 @@ The `narwhal-inference` package installs seven commands:
 
 | Command | Purpose | `--format` |
 | --- | --- | --- |
-| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, simulate workloads on profile cards, test local fleets, validate configs, and collect diagnostics. | Yes |
+| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, simulate workloads on profile cards, test local fleets, check configs, and collect diagnostics. | Yes |
 | [`narwhal-serve`](cli/narwhal-serve.md) | Run a router. | No |
-| [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch checked engine processes. | Yes |
+| [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch engine processes after checks pass. | Yes |
 | [`narwhal-check`](cli/narwhal-check.md) | Run the deployment preflight gates. | Yes |
 | [`narwhal-profile`](cli/narwhal-profile.md) | Measure engine service curves and write router profiles. | Yes |
 | [`narwhal-attest`](cli/narwhal-attest.md) | Serve one engine's identity and attestation. | No |

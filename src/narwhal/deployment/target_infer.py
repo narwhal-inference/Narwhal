@@ -32,7 +32,7 @@ def target_of_manifest(path: Path) -> str:
 
 
 def target_of_run(directory: Path) -> str | None:
-    """Return the target recorded by a run directory, or None when it holds no marker."""
+    """Return the target recorded in a run directory, or None when absent."""
     if (directory / INSTANCE_FILE).is_file() or (directory / LOCAL_FLEET_FILE).is_file():
         return "local"
     record_path = directory / RUN_RECORD_FILE

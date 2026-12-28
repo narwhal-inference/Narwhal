@@ -732,7 +732,7 @@ class Session:
             self.sleep(JOB_POLL_SECONDS)
 
     def held(self, uid: str) -> dict[str, list[int]]:
-        """Attempt numbers already copied to the run directory, by stage directory."""
+        """Attempt numbers copied to the run directory, grouped by stage directory."""
         path = self.directory / EXPORT_FILE
         if not path.is_file():
             return {}

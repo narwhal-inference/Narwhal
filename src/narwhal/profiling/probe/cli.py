@@ -235,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     results.add_format(ap)
     ap.add_argument(
         "--fleet",
-        help="fleet config JSON file. Required unless --verify-card is given",
+        help="fleet config JSON file. Required unless --verify-card is set",
     )
     ap.add_argument(
         "--export-card",
@@ -314,9 +314,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--limits",
         type=Path,
-        help="profiling limits file listing max_num_seqs for every fleet engine. A live "
-        "sweep drops the decode concurrency points above the limit of an engine and adds that "
-        "limit as a point (default: no limit)",
+        help="profiling limits file listing max_num_seqs per engine. Drops decode concurrency "
+        "points above each engine's ceiling and adds that cap (default: uncapped)",
     )
     router = ap.add_mutually_exclusive_group()
     router.add_argument(
@@ -333,8 +332,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--observation-timeout-s",
         type=float,
-        help="HTTP timeout in seconds of the health, tokenization, prefill, decode, metrics and "
-        "generation requests of a live sweep (default: the built-in limit of each request)",
+        help="HTTP timeout in seconds for each live sweep request "
+        "(default: built-in per-request limit)",
     )
     ap.add_argument(
         "--overwrite",
@@ -352,10 +351,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--decode-concurrency",
         default=",".join(str(n) for n in DECODE_CONCURRENCY),
-        help="comma-separated counts of simultaneous decode streams. The sweep needs at least "
-        "two distinct counts within each engine's --limits value (or a lower limit that "
-        "narwhal-profile reads from attestation) "
-        "(default: %(default)s)",
+        help="comma-separated simultaneous decode stream counts. Requires at least two counts "
+        "within each engine's --limits or attested ceiling (default: %(default)s)",
     )
     ap.add_argument(
         "--decode-input-lens",

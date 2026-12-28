@@ -36,7 +36,7 @@ narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--repeat REPEAT]
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `prompt` | string | | One prompt to send. |
-| `--repeat` | integer | | Number of requests to send. Each request uses the prompt when one is given, and the built-in prompts otherwise. |
+| `--repeat` | integer | | Number of requests to send. Uses the positional prompt when set, or built-in prompts otherwise. |
 | `--concurrency` | integer | `1` | Requests in flight at once with `--repeat`. |
 | `--max-tokens` | integer | `128` | Output token limit of each request. |
 

@@ -160,7 +160,7 @@ class GateRuns:
         return ""
 
     def gone(self, cluster: Cluster, name: str) -> None:
-        """Wait until a Job and its pods are deleted."""
+        """Wait until Kubernetes deletes a Job and its pods."""
 
         def held(pod: Mapping[str, Any]) -> bool:
             node = (pod.get("spec") or {}).get("nodeName")

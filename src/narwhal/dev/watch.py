@@ -836,7 +836,7 @@ def _apply_key(
     key: str,
     state: dict[str, Any],
 ) -> bool:
-    """Apply one interactive watch keybinding; return True when the caller should exit."""
+    """Apply one interactive watch keybinding and return True to exit."""
     if key in ("q", "\x03"):
         return True
     if key == "w":

@@ -113,10 +113,8 @@ def add_commands(commands: Any) -> None:
     """Add `narwhal fleet` and its actions to the parser."""
     fleet = commands.add_parser(
         "fleet",
-        help="Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet at "
-        "the router that holds the lease",
-        description="Inspect and manage a deployed fleet through the lease-holding router "
-        "(via SSH forwards on SSH hosts, --router directly, or the controller on Kubernetes).",
+        help="Inspect and manage a deployed fleet at the primary router",
+        description="Inspect and manage a deployed fleet through the primary router.",
         epilog=documentation("reference/cli/fleet.md"),
     )
     verbs = fleet.add_subparsers(dest="action", required=True, parser_class=_ActionParser)

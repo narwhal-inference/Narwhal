@@ -67,10 +67,10 @@ BACKENDS = "[Engine backends](../backends.md)"
 SSH_ONLY = "`{name}` applies to SSH hosts only."
 POD_EVIDENCE = "A Kubernetes plan requires `--pod-evidence`, and every other plan rejects it."
 FLEET_TARGETS = (
-    "With `--target ssh`, `{name}` needs `--fleet` or `--router`, `--run` needs `--fleet`, and "
-    "`--namespace` is rejected. With `--target kubernetes`, `{name}` needs `--fleet`, "
-    "`--namespace` or `--run`, `--router` is rejected, and `--namespace` must equal the "
-    "`metadata.namespace` of `--fleet` when both are given. With `--target local`, `{name}` "
+    "With `--target ssh`, `{name}` requires `--fleet` or `--router`, `--run` requires `--fleet`, "
+    "and `{name}` rejects `--namespace`. With `--target kubernetes`, `{name}` requires `--fleet`, "
+    "`--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and "
+    "`--namespace`, they must match `metadata.namespace`. With `--target local`, `{name}` "
     "reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`."
 )
 ENGINE_CHECK = (
@@ -584,13 +584,13 @@ PAGES: tuple[Page, ...] = (
                 (
                     "drain",
                     "The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not "
-                    "both. `--deadline` is positive and at most 86400. `--wait` is rejected with "
-                    "`--target kubernetes`. `--timeout` is positive.\n\n"
+                    "both. `--deadline` is positive and at most 86400. `drain` rejects `--wait` "
+                    "with `--target kubernetes`. `--timeout` is positive.\n\n"
                     "With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it "
-                    "prints an HTTP 503 warning on stderr and drains every member engine as one "
+                    "prints an HTTP 503 warning on stderr and drains every member as one "
                     "whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` "
-                    "for each target engine, adding the router's reason when the outcome is not "
-                    "`ok`. If `drain` fails before finding the controlling router, it omits "
+                    "for each target, adding the router's reason when the outcome is not "
+                    "`ok`. When `drain` fails before finding the primary router, it omits "
                     "` at <router>`.\n\n" + DRAIN_OUTCOMES,
                 ),
                 (
@@ -619,7 +619,7 @@ PAGES: tuple[Page, ...] = (
                 (
                     "remove",
                     "The target rules of `status` apply. `--deadline` is positive and at most "
-                    "86400. `--wait` is rejected with `--target kubernetes`. `--timeout` is "
+                    "86400. `remove` rejects `--wait` with `--target kubernetes`. `--timeout` is "
                     "positive.\n\n"
                     "`remove` sends `DELETE /narwhal/engines/<engine>` and prints "
                     "`remove <engine> at <router>: <outcome>`. Without `--wait`, `remove` "
@@ -681,8 +681,8 @@ PAGES: tuple[Page, ...] = (
         description="Commands and options for narwhal fleet, with types and defaults.",
         intro="\n\n".join(
             (
-                "`narwhal fleet` inspects a deployed fleet and changes engine placement or "
-                "membership with eleven commands: "
+                "`narwhal fleet` inspects a deployed fleet and manages placement or membership. "
+                "Its eleven commands are "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -698,18 +698,17 @@ PAGES: tuple[Page, ...] = (
                 )
                 + ", and "
                 + _links("narwhal fleet", "ask")
-                + ". For the tasks, see [Checking fleet state](../../operate/state.md), "
-                "[Draining and readmitting engines](../../operate/drain.md), "
-                "[Restarting engines](../../operate/restart-engines.md), and "
-                "[Adding and removing engines](../../operate/membership.md).",
-                "Every command acts at the router that holds the lease. On SSH hosts, the "
-                "command connects to each router in the fleet file through an SSH forward to its "
-                "host, or calls each `--router` URL directly. It requests `/narwhal/state` from "
-                "the routers in turn and uses the first that does not return HTTP 503, which a "
-                "router returns when it does not control the fleet. With more than one router, "
-                "it repeats the request before each change that it sends. When every router "
-                "returns 503, the command retries and then reports `no router controls the "
-                "fleet`. On Kubernetes, the fleet controller runs each request.",
+                + ". For procedures, see [Checking fleet state](../../operate/state.md), "
+                "[Draining and readmitting](../../operate/drain.md), "
+                "[Restarting](../../operate/restart-engines.md), and "
+                "[Membership](../../operate/membership.md).",
+                "Every command acts at the primary router. On SSH hosts, the command connects "
+                "through an SSH forward to each router in the fleet file, or calls each `--router` "
+                "URL directly. It requests `/narwhal/state` from each router in turn and uses the "
+                "first router that does not return HTTP 503. With two routers, it repeats that "
+                "check before each mutating request. When every router returns HTTP 503, the "
+                "command retries and reports `no router controls the fleet`. On Kubernetes, the "
+                "fleet controller runs each request.",
             )
         ),
     ),

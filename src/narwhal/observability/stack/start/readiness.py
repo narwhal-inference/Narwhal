@@ -271,7 +271,7 @@ def _verify_pool(active: list, pool: str, label: str, expected: Sequence[str]) -
 
 
 def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGet) -> list[str]:
-    """Warnings for engine GPU targets that are down or lack a utilization series."""
+    """Warnings for engine GPU targets that are down or missing a utilization series."""
     if not contract.gpus:
         return []
     rows = {

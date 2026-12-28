@@ -45,7 +45,7 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
 | `--metrics-url` | string | $NARWHAL_TOOL_METRICS_URL, or no listener when it is unset | http://host:port address of a metrics listener. Its /metrics route reports the operation, its engines and its progress while the operation runs. |
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Fleet config JSON file. Required unless `--verify-card` is given. |
+| `--fleet` | string | | Fleet config JSON file. Required unless `--verify-card` is set. |
 | `--export-card` | path | | Profile card path to write from one measured, non-colocated profile in profiles.path and its sample sidecar. The path must not exist. |
 | `--verify-card` | path | | Profile card file to verify from its raw samples on CPU without a fleet config. |
 | `--model` | string | normalized model of the fleet config | Public model identifier recorded by `--export-card`. |
@@ -58,13 +58,13 @@ narwhal-profile [-h] [--version] [--metrics-url METRICS_URL] [--format {text,jso
 | `--merge` | path, repeatable | | Measured profile store with a sample sidecar. Repeat to merge stores, with later stores taking precedence for the same engine variant. Writes rows for fleet engines only to `--out`. |
 | `--copy-from` | string | | Engine ID with a measured profile in profiles.path to copy to `--only` and write to `--out`. Both engines must attest the same generation and KV capacity. |
 | `--out` | path | profiles.path of the fleet config | Profile store path to write. The path must not exist. Required with `--refit-samples`, `--merge` and `--copy-from`. The command writes the sample sidecar to the same path with the suffix .samples.json. |
-| `--limits` | path | no limit | Profiling limits file listing max_num_seqs for every fleet engine. A live sweep drops the decode concurrency points above the limit of an engine and adds that limit as a point. |
+| `--limits` | path | uncapped | Profiling limits file listing max_num_seqs per engine. Drops decode concurrency points above each engine's ceiling and adds that cap. |
 | `--router-url` | string | | Router URL. Queries /narwhal/engines and /narwhal/lifecycle with `NARWHAL_ROUTER_TOKEN` and fails unless profiled engines are drained or outside the fleet. |
 | `--no-router` | flag | | Declare that no router serves the engines of the fleet. Applies to a sweep with `--only` that switches engine roles. |
-| `--observation-timeout-s` | float | the built-in limit of each request | HTTP timeout in seconds of the health, tokenization, prefill, decode, metrics and generation requests of a live sweep. |
+| `--observation-timeout-s` | float | built-in per-request limit | HTTP timeout in seconds for each live sweep request. |
 | `--overwrite` | flag | | Replace the profile store and the sample sidecar of a live sweep. With `--only`, the new store has the profiles of the selected engines only. |
 | `--prefill-lens` | string | `1024,1300,2300,4096,4300,8192,8300,12300` | Comma-separated input token counts of the prefill sweep. The sweep needs at least three distinct counts below the live max_model_len of each engine. |
-| `--decode-concurrency` | string | `1,4,16,48` | Comma-separated counts of simultaneous decode streams. The sweep needs at least two distinct counts within each engine's `--limits` value (or a lower limit that narwhal-profile reads from attestation). |
+| `--decode-concurrency` | string | `1,4,16,48` | Comma-separated simultaneous decode stream counts. Requires at least two counts within each engine's `--limits` or attested ceiling. |
 | `--decode-input-lens` | string | `512,4096,8192` | Comma-separated input token counts of the decode sweep. The sweep needs at least two distinct counts that leave room for `--decode-tokens` below the live max_model_len of each engine. |
 | `--cached-prefix-lens` | string | `2048,4096,8192` | Comma-separated cached prefix token counts of the warm prefill sweep. The sweep needs at least two distinct counts, and at least five prefix and suffix cases with `--cached-suffix-lens`. |
 | `--cached-suffix-lens` | string | `700,1300,2600` | Comma-separated uncached suffix token counts of the warm prefill sweep. The sweep needs at least two distinct counts. |

@@ -794,7 +794,7 @@ class SSH:
             raise RemoteError(host.id, "shell", "role shell", self.log(host))
 
     def tunnel(self, host: Host, forwards: list[str]) -> None:
-        """Hold TCP forwards to a host until the process is stopped."""
+        """Hold TCP forwards to a host until interrupted or terminated."""
         options = [
             "-N",
             "-T",

@@ -7,46 +7,46 @@ hide:
 
 # Operate
 
-These guides are for a fleet that already serves on SSH hosts or on Kubernetes. To bring a fleet up, see [Deploy](../deploy/index.md). To find the cause of a failure, see [Troubleshooting](../troubleshooting/index.md).
+These guides cover fleets already serving on SSH hosts or Kubernetes. To deploy a fleet, see [Deploy](../deploy/index.md). To diagnose a failure, see [Troubleshooting](../troubleshooting/index.md).
 
 ## Commands and routes
 
-`narwhal fleet` sends each request to the lease-holding router. Run commands from the directory containing the fleet file, or pass `--fleet FILE`. On SSH hosts, it connects to each router through an SSH forward and reads the control token from the secrets file. On Kubernetes, the fleet controller runs the request in a Job. For the options, see [`narwhal fleet`](../reference/cli/fleet.md).
+`narwhal fleet` sends each request to the lease-holding router. Run commands from the fleet file's directory, or pass `--fleet FILE`. On SSH hosts, `narwhal fleet` forwards to each router over SSH and reads the control token from the secrets file. On Kubernetes, the fleet controller runs the request in a Job. For all options, see [`narwhal fleet`](../reference/cli/fleet.md).
 
 Inspect state without changing the fleet:
 
 | Task | Command | Prerequisites |
 | --- | --- | --- |
-| Read routers, lease state, and engines | `narwhal fleet status` | A fleet file, or `--router` |
+| Read routers, lease state, and engines | `narwhal fleet status` | A fleet file or `--router` |
 | Read deployment stages and live checks | `narwhal deploy status` | The run directory of `narwhal deploy run` |
 
-Take an engine out of placement and return it (keeping membership):
+Take an engine out of placement and return it while keeping membership:
 
 | Task | Command | Prerequisites |
 | --- | --- | --- |
 | Drain one engine, readmit it | `narwhal fleet drain`, `narwhal fleet readmit` | `individual` restart policy, a complete engine contract, no other engine out of service |
 | Drain every engine as one wave | `narwhal fleet drain --wave` | A complete engine contract |
-| Readmit a wave | `narwhal fleet readmit` with every engine of the wave | A drained or blocked wave whose engines run new processes |
+| Readmit a wave | `narwhal fleet readmit` with every wave member | A drained or blocked wave running new processes |
 
-Change live router membership (leaving the fleet file unchanged):
+Change live router membership without editing the fleet file:
 
 | Task | Command | Prerequisites |
 | --- | --- | --- |
-| Add one engine | `narwhal fleet join` | `individual` restart policy, a complete engine contract, no engine out of service, a profile for the new engine |
-| Remove one engine | `narwhal fleet remove` | `individual` restart policy, a complete engine contract, no other engine out of service |
+| Add one engine | `narwhal fleet join` | `individual` policy, complete contract, all members in service, a profile for the candidate |
+| Remove one engine | `narwhal fleet remove` | `individual` policy, complete contract, no other member out of service |
 | Return the fleet to its fleet file | `narwhal fleet reset` | The run directory of `narwhal deploy run` |
 
 Restart, upgrade, and collect diagnostics:
 
 | Task | Command | Prerequisites |
 | --- | --- | --- |
-| Restart one engine | `narwhal fleet restart` | `individual` restart policy, a complete engine contract, no CUDA IPC KV peers on the host |
+| Restart one engine | `narwhal fleet restart` | `individual` policy, complete contract, no host CUDA IPC KV sharing |
 | Restart engines, start a stopped router, upgrade | `narwhal deploy run` | The run directory of `narwhal deploy run` |
 | Collect a diagnostic bundle | `narwhal diagnostics collect` | A router reachable from your workstation |
 
-Under the `individual` restart policy, drain one engine and readmit it before draining another. The router rejects a drain while any other engine is out of service. See [Draining and readmitting engines](drain.md).
+Under `individual`, drain and readmit one engine before draining another. The router rejects a drain while another engine is out of service. See [Draining and readmitting engines](drain.md).
 
-On Kubernetes, the workstation needs write access to the NarwhalFleet, as in [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet). `narwhal fleet watch`, `drain --wait`, and `remove --wait` work on SSH hosts only.
+On Kubernetes, the workstation requires write access to the NarwhalFleet (see [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet)). `narwhal fleet watch` supports SSH and `--target local` fleets, while `drain --wait` and `remove --wait` support SSH hosts only.
 
 <div class="grid cards" markdown>
 
@@ -78,7 +78,7 @@ On Kubernetes, the workstation needs write access to the NarwhalFleet, as in [He
 
     ---
 
-    Verify standby takeover, restart a router, and recover a fenced router.
+    Check standby takeover, restart a router, and recover a fenced router.
 
 -   [Upgrading a fleet](upgrade.md)
 

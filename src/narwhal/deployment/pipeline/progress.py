@@ -93,7 +93,7 @@ class Reporter(Observer):
         self.emit(f"{key(stage, instance)}: passed")
 
     def stopped(self, name: str, host: str) -> None:
-        """Note that a process was stopped on a host."""
+        """Record that a host stopped a process."""
         pass
 
 

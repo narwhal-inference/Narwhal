@@ -33,7 +33,7 @@ async def gate_hca(
     rep: Report,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Mapping[str, Any]]:
-    """Check HCA counters for engines with same-host KV peers; return usable values."""
+    """Check HCA counters for engines with same-host KV peers and return usable values."""
     readings: dict[str, Mapping[str, Any]] = {}
     lines: list[tuple[bool | None, str]] = []
     unchecked: list[str] = []

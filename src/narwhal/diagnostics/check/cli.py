@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--fleet",
         help="fleet config JSON file. Required unless --print-example-config or "
-        "--print-contract-versions is given",
+        "--print-contract-versions is set",
     )
     ap.add_argument(
         "--ring",

@@ -109,8 +109,8 @@ narwhal deploy plan [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
 | `--fleet` | path | narwhal-fleet.yaml, or fleet.yaml in the run directory with `--target local` | Fleet file, a NarwhalFleet manifest in YAML. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or metadata.namespace with `--target kubernetes`, and runs/dev with `--target local` | Run directory for the run record. run creates it. |
-| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Target of the fleet: `ssh` for SSH hosts, `kubernetes` for a Kubernetes cluster, `local` for this workstation with a dev template. |
-| `--model` | string | on SSH hosts, the config.json of the fetched checkpoint or the one on the first engine host | Model directory, or its config.json, on the workstation. plan estimates from it whether the first-token budget fits slo.ttft_s. |
+| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Fleet target: `ssh`, `kubernetes`, or `local`. |
+| `--model` | string | fetched or first-host config.json on SSH | Model directory or config.json on the workstation for first-token budget checks. |
 | `--release` | string | spec.release.version | Narwhal release whose manifest to read from its GitHub release over HTTPS. It must equal spec.release.version. |
 | `--release-manifest` | path | | Local copy of the release manifest, a narwhal-release-manifest.json. Its SHA-256 must equal spec.release.manifestSha256. On SSH hosts, cosign checks its signature with the bundle FILE.sigstore.json beside it. |
 | `--skip-signature-check` | flag | | Deploy the `--release-manifest` file without a check of its signature and print a note. Applies on SSH hosts. |
@@ -150,7 +150,7 @@ narwhal deploy run [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
 | `--fleet` | path | narwhal-fleet.yaml, or fleet.yaml in the run directory with `--target local` | Fleet file, a NarwhalFleet manifest in YAML. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or metadata.namespace with `--target kubernetes`, and runs/dev with `--target local` | Run directory for the run record. run creates it. |
-| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Target of the fleet: `ssh` for SSH hosts, `kubernetes` for a Kubernetes cluster, `local` for this workstation with a dev template. |
+| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Fleet target: `ssh`, `kubernetes`, or `local`. |
 | `--alongside` | flag | | Start this fleet while another local fleet is up. Applies with `--target local`. |
 | `--hosts` | string, repeatable | | SSH destination of each engine host, such as deploy@host-a. Repeat the option or separate the hosts with commas. |
 | `--known-hosts` | string | | Known-hosts file with the key of each host. |
@@ -162,7 +162,7 @@ narwhal deploy run [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
 | `--name` | string | first-fleet | Name of the fleet and of its run directory. |
 | `--router-pair` | flag | | Add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). Places HAProxy and the witness on the first host in `--hosts` without GPUs, or on the third host when every host has GPUs. |
 | `--model-token-env` | string | | Environment variable on this workstation that contains the token of a private hf:// or s3:// source. |
-| `--gpus-per-engine` | integer | discover derives two engines on one host, or one engine on each of several hosts | Number of GPUs of each engine. Each host runs as many engines as its GPUs allow, and N must divide the GPU count of each host. |
+| `--gpus-per-engine` | integer | two engines on one host, or one engine per host | GPUs per engine. N must divide each host's GPU count. |
 | `--interface` | string | the interface of the default route | Network interface that every host serves on. The routers, HAProxy, the engines and their sidecars use its address on their host. Each host must have one address on it. |
 | `--timeout` | float | 86400 | Seconds that run follows the fleet until it is ready. Applies with `--target kubernetes`. |
 | `--release` | string | spec.release.version | Narwhal release whose manifest to read from its GitHub release over HTTPS. It must equal spec.release.version. |
@@ -196,7 +196,7 @@ narwhal deploy status [-h] [--format {text,json}] [--fleet FILE] [--namespace NA
 | `--fleet` | path | narwhal-fleet.yaml on SSH hosts, the fleet of `--namespace` with `--target kubernetes` | Fleet file, a NarwhalFleet manifest in YAML. Applies on SSH hosts and with `--target kubernetes`. |
 | `--namespace` | string | the namespace that the run directory follows | Namespace of the fleet to follow. Applies with `--target kubernetes`. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or metadata.namespace with `--target kubernetes`, and runs/dev with `--target local` | Run directory for the run record. run creates it. |
-| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Target of the fleet: `ssh` for SSH hosts, `kubernetes` for a Kubernetes cluster, `local` for this workstation with a dev template. |
+| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Fleet target: `ssh`, `kubernetes`, or `local`. |
 
 - With `--target ssh`, the fleet file must exist, and `--namespace` is rejected.
 - With `--target kubernetes` and no `--fleet`, `status` needs `--run`, and it needs `--namespace` when the run directory follows no fleet.
@@ -219,7 +219,7 @@ narwhal deploy down [-h] [--format {text,json}] [--fleet FILE] [--namespace NAME
 | `--fleet` | path | narwhal-fleet.yaml on SSH hosts, the fleet of `--namespace` with `--target kubernetes` | Fleet file, a NarwhalFleet manifest in YAML. Applies on SSH hosts and with `--target kubernetes`. |
 | `--namespace` | string | the namespace that the run directory follows | Namespace of the fleet to follow. Applies with `--target kubernetes`. |
 | `--run` | path | .narwhal/runs/NAME, where NAME is spec.ssh.monitoring.fleetName on SSH hosts or metadata.namespace with `--target kubernetes`, and runs/dev with `--target local` | Run directory for the run record. run creates it. |
-| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Target of the fleet: `ssh` for SSH hosts, `kubernetes` for a Kubernetes cluster, `local` for this workstation with a dev template. |
+| `--target` | `ssh`, `kubernetes` or `local` | inferred from workspace files, or `ssh` | Fleet target: `ssh`, `kubernetes`, or `local`. |
 | `--timeout` | float | 900 | Seconds that down waits for the fleet to stop. Applies with `--target kubernetes`. |
 | `--concurrency` | integer | 8 | Number of processes of one kind that down stops at once. Applies on SSH hosts. |
 | `--delete` | flag | | Delete the NarwhalFleet after it stops with `--target kubernetes`, or the run directory with its downloads and logs with `--target local`. |

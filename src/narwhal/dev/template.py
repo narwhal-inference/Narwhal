@@ -34,7 +34,7 @@ def reference() -> dict:
 
 
 def default_template() -> dict:
-    """Installed template used when none is given."""
+    """Return the default installed template."""
     return _read_template("small-cuda-v1.json")
 
 
@@ -267,7 +267,7 @@ def starts_directly(value: dict) -> bool:
 
 
 def check_instance_ports(value: dict, root: Path) -> None:
-    """Reject an instance that lacks a port range of launched engines."""
+    """Reject an instance missing a port range for launched engines."""
     ports = value.get("ports")
     missing = sorted(set(_PORT_RANGE_OFFSETS) - set(ports)) if isinstance(ports, dict) else []
     if missing:

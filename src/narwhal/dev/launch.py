@@ -108,7 +108,7 @@ def _running(identity: Mapping[str, Any]) -> bool:
 
 
 def _started(launch: Path) -> bool:
-    """Whether the engine of a launch directory was started."""
+    """Whether the launch directory contains startup records for an engine."""
     return any((launch / name).exists() for name in native_engine.STARTUP_RECORDS)
 
 

@@ -34,7 +34,7 @@ narwhal-check [-h] [--version] [--format {text,json}] [--fleet FLEET] [--ring]
 | --- | --- | --- | --- |
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
 | `--format` | `text` or `json` | `text` | Output format. `json` prints one command result document on stdout and all other output on stderr. |
-| `--fleet` | string | | Fleet config JSON file. Required unless `--print-example-config` or `--print-contract-versions` is given. |
+| `--fleet` | string | | Fleet config JSON file. Required unless `--print-example-config` or `--print-contract-versions` is set. |
 | `--ring` | flag | | Probe a ring of directed pairs that covers every engine as producer and as consumer. Without it, the check probes every directed pair. |
 | `--calibrate-first-token` | flag | | Measure the first-token time of every directed engine pair and write it to `--calibration-out`. |
 | `--input-tokens` | string | | Comma-separated input token counts of the calibration probes. Each count plus two output tokens must fit within the live context limit of every measured engine. |
