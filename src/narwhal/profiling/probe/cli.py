@@ -18,6 +18,7 @@ from ...cli_support import (
 )
 from ...config import FleetConfig
 from ...observability.tools import ToolActivity, serve_tool_metrics
+from ...terminal.activity_view import live_activity
 from ..card import ProfileCard, export_profile_card, load_fleet_for_card, verify_profile_card
 from ..fitting import cached_fit_possible
 from .drain import router_headers
@@ -192,7 +193,10 @@ def _main(argv: list[str]) -> int:
                 args.refit_samples, args.out, {engine.iid for engine in cfg.engines}
             )
         activity = ToolActivity("profiling")
-        with serve_tool_metrics(activity, metrics_url):
+        with (
+            serve_tool_metrics(activity, metrics_url),
+            live_activity(activity, title="narwhal profile sweep"),
+        ):
             return asyncio.run(
                 run(
                     cfg,

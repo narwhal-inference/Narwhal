@@ -18,6 +18,7 @@ from ...engines.connector import PrefillResult
 from ...engines.engine_key import EngineKey
 from ...engines.stream import sse_token_bearing, sse_token_count
 from ...engines.validation import can_consume, can_produce, validation_pairs
+from ...observability.tools import ToolActivity
 from .engines import PROBE_PROMPT
 from .evidence import pair_snapshot, same_generation
 from .report import Report
@@ -168,6 +169,7 @@ async def gate_consume(
     hca: Mapping[str, Mapping[str, Any]] | None = None,
     *,
     key: EngineKey | None = None,
+    activity: ToolActivity | None = None,
 ) -> None:
     """Probe a KV handoff across each engine pair and check that the consumer decodes tokens."""
     hca = hca or {}
@@ -203,7 +205,13 @@ async def gate_consume(
     seen: set[tuple[str, str]] = set()
     hca_checked: set[tuple[str, str]] = set()
     warmed: set[str] = set()
+    if activity is not None:
+        activity.set_engines_order(ids)
+        for p_src, p_dst in dict.fromkeys(pairs):
+            activity.record_pair(p_src, p_dst, "wait")
     for src, dst in pairs:
+        if activity is not None:
+            activity.record_pair(src, dst, "active")
         if dst not in warmed:
             warmed.add(dst)
             outcome = await _warm(
@@ -328,6 +336,8 @@ async def gate_consume(
             )
             if evidence is not None:
                 evidence.append(record)
+            if activity is not None:
+                activity.record_pair(src, dst, "fail")
             continue
         except TimeoutError as exc:
             expired = deadline is not None and deadline.expired()
@@ -348,16 +358,22 @@ async def gate_consume(
             )
             if evidence is not None:
                 evidence.append(record)
+            if activity is not None:
+                activity.record_pair(src, dst, "fail")
             continue
         except Exception as exc:
             rep.fail(f"{src} -> {dst}: {type(exc).__name__}: {exc}")
             record.update(status="failed", error=f"{type(exc).__name__}: {exc}")
             if evidence is not None:
                 evidence.append(record)
+            if activity is not None:
+                activity.record_pair(src, dst, "fail")
             continue
         if not tokens:
             rep.fail(f"{src} -> {dst} accepted the handoff and produced no tokens")
             record.update(status="failed", error="consumer produced no tokens")
+            if activity is not None:
+                activity.record_pair(src, dst, "fail")
         elif hca_bytes is not None and hca_bytes <= 0:
             problem = (
                 f"{src} -> {dst}: same-host KV left no traffic on {src}'s HCA "
@@ -365,8 +381,13 @@ async def gate_consume(
             )
             rep.fail(problem)
             record.update(status="failed", error=problem)
+            if activity is not None:
+                activity.record_pair(src, dst, "fail")
         elif (src, dst) not in seen:
             seen.add((src, dst))
+            if activity is not None:
+                latency = first_token_seconds * 1000.0 if first_token_seconds is not None else None
+                activity.record_pair(src, dst, "ok", latency_ms=latency)
             timing = (
                 f", first token {first_token_seconds:.3f}s"
                 if first_token_seconds is not None
