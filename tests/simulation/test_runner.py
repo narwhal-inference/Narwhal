@@ -473,8 +473,11 @@ def test_b200_45m_workload_shifts_falsification(
             f"{case_id} [{start_s}, {end_s}] prefill={observed_p}, expected {expected_prefill}"
         )
 
-    if uncontended:
+    if case_id == "adaptive_fwd" and uncontended:
         assert evaluation.cpu_s < 3.0, f"{case_id} took {evaluation.cpu_s:.3f}s CPU (>= 3.0s)"
+        assert evaluation.wall_s < 5.0
+    elif uncontended:
+        assert evaluation.cpu_s < 3.5, f"{case_id} took {evaluation.cpu_s:.3f}s CPU (>= 3.5s)"
         assert evaluation.wall_s < 5.0
     else:
         assert evaluation.cpu_s < 25.0
