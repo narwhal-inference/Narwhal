@@ -25,6 +25,7 @@ from ...spec.inputs import (
 )
 from ...spec.role_env import read_environment
 from . import deployment as ssh_target
+from . import membership
 
 if TYPE_CHECKING:
     from .deployment import Deployment
@@ -207,6 +208,8 @@ class Measurement:
 
     def profile(self, context: StageContext) -> None:
         """Profile the idle engines from the primary router host."""
+        if membership.profile_incremental(self.deployment, context):
+            return
         values = settings(self.deployment.env)
         work = self.deployment.remote(context)
         fleet = target_stages.profile_fleet(
@@ -238,6 +241,8 @@ class Measurement:
         work = self.deployment.remote(context)
         upload = {"fleet.json": source}
         earlier = target_stages.calibration_base(context, values, source)
+        if earlier is None and membership.calibrate_incremental(self.deployment, context):
+            return
         if earlier is not None:
             upload["calibration-base.json"] = earlier / "host" / "first-token-calibration.json"
         self.deployment.routers.router_step(

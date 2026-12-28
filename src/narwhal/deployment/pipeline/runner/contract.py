@@ -32,11 +32,29 @@ class Input:
 
     digest: str
     source: str
+    instances: Mapping[str, str] = field(default_factory=dict)
+
+    def digest_for(self, scope: str, instance: str) -> str:
+        """Digest of this input for a stage scope and instance."""
+        if instance:
+            scoped = self.instances.get(f"{scope}:{instance}")
+            if scoped is not None:
+                return scoped
+        return self.digest
 
     @classmethod
-    def value(cls, value: Any, source: str) -> Input:
+    def value(
+        cls,
+        value: Any,
+        source: str,
+        *,
+        instances: Mapping[str, Any] | None = None,
+    ) -> Input:
         """Input from a value, digested in canonical form."""
-        return cls(canonical_digest(value), source)
+        sliced = (
+            {name: canonical_digest(item) for name, item in instances.items()} if instances else {}
+        )
+        return cls(canonical_digest(value), source, sliced)
 
     @classmethod
     def file(cls, path: Path) -> Input:
