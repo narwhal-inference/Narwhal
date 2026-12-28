@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
 import sys
 from dataclasses import replace
@@ -17,7 +18,7 @@ from .cards import BundledCard, list_bundled_cards, load_bundled_card
 from .report import FleetTarget, render_markdown_summary, write_fleet_yaml, write_html_report
 from .runner import compare_cards, find_min_engines, run_counterfactual, sweep_rate_cliff
 from .traces import TRACE_FORMATS, TraceArrival, generate_shape, parse_shape, read_trace
-from .tui import WhatIfStudio, _default_bundled, detect_trace_format
+from .tui import WhatIfStudio, _default_bundled, detect_trace_format, discover_workspace
 
 DESCRIPTION = (
     "Replay timestamped traces or synthetic workload shapes against sample-verified profile cards, "
@@ -104,7 +105,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--transport",
         choices=("ucx_rdma", "ucx_tcp"),
-        help="override the card's KV handoff transport",
+        help="KV handoff transport override for the card",
     )
     parser.add_argument(
         "--gpu-hour-usd",
@@ -146,12 +147,13 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--html-out",
         type=Path,
-        help="write a self-contained offline HTML report with inline SVG charts to this path",
+        help="output path for a self-contained offline HTML report with inline SVG charts",
     )
     parser.add_argument(
         "--fleet-out",
         type=Path,
-        help="write a schema-validated NarwhalFleet YAML manifest for the winning strategy",
+        help="output path for a schema-validated NarwhalFleet YAML manifest for the winning "
+        "strategy",
     )
     parser.add_argument(
         "--target",
@@ -166,8 +168,15 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _resolve_card(spec: str | None) -> tuple[str, ProfileCard]:
+def _resolve_card(
+    spec: str | None,
+    *,
+    workspace: Path | None = None,
+) -> tuple[str, ProfileCard]:
     if not spec:
+        for cpath in discover_workspace(workspace).cards:
+            with contextlib.suppress(OSError, ValueError):
+                return cpath.stem, load_profile_card(cpath)
         chosen = _default_bundled(list_bundled_cards())
         return chosen.slug, chosen.card
     candidate = Path(spec)
@@ -212,6 +221,15 @@ def _validate_args(args: argparse.Namespace) -> SLO:
         raise ValueError("--target-attainment must lie in (0.0, 1.0]")
     if args.max_engines < 2 or args.max_engines > 64:
         raise ValueError("--max-engines must lie between 2 and 64")
+    sweep_modes = sum(bool(flag) for flag in (args.compare, args.find_min_engines, args.cliff))
+    if sweep_modes > 1:
+        raise ValueError("--compare, --find-min-engines, and --cliff are mutually exclusive")
+    if args.fleet_out is not None and (args.compare or args.cliff):
+        raise ValueError("--fleet-out cannot combine with --compare or --cliff")
+    if args.html_out is not None and sweep_modes > 0:
+        raise ValueError("--html-out cannot combine with --compare, --find-min-engines, or --cliff")
+    if args.fleet_out is not None and args.fleet_out.exists():
+        raise FileExistsError(f"fleet output path already exists: {args.fleet_out}")
     return SLO(
         ttft_s=float(args.ttft_s),
         tpot_s=float(args.tpot_s),
@@ -297,18 +315,17 @@ def run(args: argparse.Namespace) -> int:
             return _run_list_cards()
 
         slo = _validate_args(args)
-        if args.html_out is not None:
-            results.add_artifact("html_report", args.html_out)
-        if args.fleet_out is not None:
-            results.add_artifact("fleet_yaml", args.fleet_out)
 
         if _should_run_interactive(args):
             zero_arg = args.card is None and args.trace is None and args.shape == "phase-shift"
-            slug, card = _resolve_card(args.card)
-            card = _apply_transport_override(card, args.transport)
+            explicit_card: ProfileCard | None = None
+            explicit_slug: str | None = None
+            if args.card is not None:
+                explicit_slug, explicit_card = _resolve_card(args.card)
+                explicit_card = _apply_transport_override(explicit_card, args.transport)
             studio = WhatIfStudio(
-                card=card,
-                card_slug=slug,
+                card=explicit_card,
+                card_slug=explicit_slug,
                 trace_path=args.trace,
                 trace_format=args.trace_format,
                 shape_spec=args.shape,
@@ -319,6 +336,9 @@ def run(args: argparse.Namespace) -> int:
                 fleet_target=args.target,
                 start_in_picker=zero_arg,
             )
+            if args.card is None and args.transport:
+                studio.card = _apply_transport_override(studio.card, args.transport)
+                studio._native_handoff = studio.card.handoff
             rep = studio.run()
             results.set_data(rep.to_document(include_timelines=False))
             return 0
@@ -353,7 +373,7 @@ def run(args: argparse.Namespace) -> int:
             results.set_data(doc)
             if not results.json_mode():
                 print(
-                    f"Equal-GPU comparison ({total_gpus} GPUs) — winner: {cmp_res.winner.slug} "
+                    f"Equal-GPU comparison ({total_gpus} GPUs): winner {cmp_res.winner.slug} "
                     f"({cmp_res.winner.winner.attainment * 100.0:.1f}% SLO)"
                 )
                 for entry in cmp_res.entries:
@@ -379,6 +399,7 @@ def run(args: argparse.Namespace) -> int:
             doc = sizing.to_document()
             results.set_data(doc)
             if args.fleet_out is not None and sizing.recommended is not None:
+                results.add_artifact("fleet_yaml", args.fleet_out)
                 tgt: FleetTarget = "ssh" if args.target == "ssh" else "kubernetes"
                 write_fleet_yaml(
                     sizing.recommended,
@@ -434,6 +455,7 @@ def run(args: argparse.Namespace) -> int:
         )
         fleet_tgt: FleetTarget = "ssh" if args.target == "ssh" else "kubernetes"
         if args.fleet_out is not None:
+            results.add_artifact("fleet_yaml", args.fleet_out)
             write_fleet_yaml(
                 report,
                 args.fleet_out,
@@ -443,6 +465,7 @@ def run(args: argparse.Namespace) -> int:
                 overwrite=False,
             )
         if args.html_out is not None:
+            results.add_artifact("html_report", args.html_out)
             write_html_report(
                 report,
                 args.html_out,

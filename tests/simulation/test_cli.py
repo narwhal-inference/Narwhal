@@ -147,7 +147,6 @@ def test_what_if_min_engines_cliff_and_compare_modes(
         assert contracts.validate_document(doc["data"], contracts.SIMULATION_REPORT) == 1
         assert doc["data"]["kind"] == expected_kind
 
-    # Text modes for --find-min-engines, --cliff, and --compare.
     for text_args in (
         ["--find-min-engines", "--max-engines", "4"],
         ["--cliff"],
@@ -206,3 +205,45 @@ def test_what_if_invalid_inputs_return_status_2_without_traceback(
         payload = json.loads(captured.out)
         assert payload["status"] == "invalid_input"
         assert "Traceback" not in captured.err
+
+    for conflict_argv in (
+        ["what-if", "--compare", "all", "--cliff"],
+        ["what-if", "--find-min-engines", "--cliff"],
+        ["what-if", "--compare", "all", "--fleet-out", str(tmp_path / "c.yaml")],
+        ["what-if", "--cliff", "--fleet-out", str(tmp_path / "cl.yaml")],
+        ["what-if", "--find-min-engines", "--html-out", str(tmp_path / "m.html")],
+    ):
+        rc_c = command.main(["--format", "json", *conflict_argv])
+        cap_c = capsys.readouterr()
+        assert rc_c == 2
+        assert json.loads(cap_c.out)["status"] == "invalid_input"
+
+
+def test_what_if_defaults_to_discovered_workspace_card_when_card_flag_is_omitted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from narwhal.simulation.cards import bundled_card_paths
+
+    src_card = next(p for p in bundled_card_paths() if "deepseek" in p.name)
+    local_card = tmp_path / "workspace-deepseek.card.json"
+    local_card.write_bytes(src_card.read_bytes())
+    monkeypatch.chdir(tmp_path)
+
+    rc = command.main(
+        [
+            "--format",
+            "json",
+            "what-if",
+            "--no-interactive",
+            "--shape",
+            "name=mini,duration=2s,rps=2,in=1024,out=32,arrival=uniform",
+            "--engines",
+            "2",
+        ]
+    )
+    out_doc = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert out_doc["data"]["card"]["slug"] == "workspace-deepseek.card"
+    assert "DeepSeek" in out_doc["data"]["card"]["model"]
