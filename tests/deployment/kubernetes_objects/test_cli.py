@@ -399,7 +399,7 @@ def test_fleet_request_names_required_controller_release_when_older_controller_r
     serve_fleet_request(kubectl, fleet_document, error=error)
     engines = [] if entry is not None else ["n3"]
 
-    with pytest.raises(cli.FleetRequestError, match=r"release 0\.65\.0 or newer"):
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.66\.0 or newer"):
         session.fleet_request("join", engines, None, 60, entry=entry)
 
 
