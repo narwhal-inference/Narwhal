@@ -254,9 +254,9 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to twelve command families. The root options and the "
+                "`narwhal` dispatches to thirteen command families. The root options and the "
                 "options of `narwhal config`, `narwhal completion`, `narwhal card`, "
-                "`narwhal observe` and `narwhal diagnostics` are below. The other seven "
+                "`narwhal observe` and `narwhal diagnostics` are below. The other eight "
                 "families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
@@ -280,6 +280,11 @@ PAGES: tuple[Page, ...] = (
                         "`narwhal observe`",
                         "Start the monitoring stack and write Prometheus target files.",
                         _links("narwhal observe", "up", "targets"),
+                    ),
+                    (
+                        "`narwhal journal`",
+                        "Summarize and tail router request journals.",
+                        "[`narwhal journal`](journal.md)",
                     ),
                     (
                         "`narwhal profile`",
@@ -753,6 +758,32 @@ PAGES: tuple[Page, ...] = (
             "`--fleet` and `--run` auto-wiring: "
             + _links("narwhal trial", "prepare", "run")
             + ". For the task, see [Running a capacity trial](../../measure/capacity-trial.md)."
+        ),
+    ),
+    command_page(
+        "reference/cli/journal.md",
+        Command(
+            "narwhal journal",
+            ROOT_PARSER,
+            subcommand=("journal",),
+            rules=(
+                (
+                    "summary",
+                    "`--journal` and `--run` exclude each other. `--ttft-s` and `--tpot-s` are "
+                    "positive. `--strict` exits with status 1 on malformed JSON lines.",
+                ),
+                (
+                    "tail",
+                    "`--journal` and `--run` exclude each other. `--tail` is at least 1, "
+                    "`--slow-ms` is non-negative, and `--follow` rejects `--format json`.",
+                ),
+            ),
+        ),
+        description="Commands and options for narwhal journal, with types and defaults.",
+        intro=(
+            "`narwhal journal` summarizes and tails router request journals with two subcommands: "
+            + _links("narwhal journal", "summary", "tail")
+            + ". For the row schema, see [Request journal](../files/journal.md)."
         ),
     ),
     command_page(
