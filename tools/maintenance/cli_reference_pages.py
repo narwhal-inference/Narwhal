@@ -205,7 +205,7 @@ PAGES: tuple[Page, ...] = (
         Command(
             "narwhal",
             ROOT_PARSER,
-            only=("config", "completion", "card", "observe", "diagnostics"),
+            only=("config", "completion", "card", "observe", "doctor", "diagnostics"),
             rules=(
                 ("", "`--format` and `--color` are accepted before or after the subcommand."),
                 (
@@ -233,10 +233,10 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to thirteen command families. The root options and the "
+                "`narwhal` dispatches to fourteen command families. The root options and the "
                 "options of `narwhal config`, `narwhal completion`, `narwhal card`, "
-                "`narwhal observe` and `narwhal diagnostics` are below. The other eight "
-                "families have their own pages.",
+                "`narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. "
+                "The other eight families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
                     (
@@ -279,6 +279,12 @@ PAGES: tuple[Page, ...] = (
                         "`narwhal trial`",
                         "Prepare workloads and run capacity trials against a router.",
                         "[`narwhal trial`](trial.md)",
+                    ),
+                    (
+                        "`narwhal doctor`",
+                        "Check workstation prerequisites, manifests, permissions, and cluster "
+                        "readiness.",
+                        "[`narwhal doctor`](#narwhal-doctor)",
                     ),
                     (
                         "`narwhal diagnostics`",
@@ -325,6 +331,8 @@ PAGES: tuple[Page, ...] = (
                     "init",
                     "With `--target ssh`:\n\n"
                     + _list(
+                        "With no options on an interactive terminal, `init` opens a guided setup "
+                        "wizard.",
                         "`init` needs `--hosts`, `--known-hosts` and `--model`, and rejects "
                         "`--run`, `--template`, `--engine-count`, `--port-base` and "
                         "`--accelerator`.",
