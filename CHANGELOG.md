@@ -6,6 +6,26 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.65.0] - 2026-12-28
+
+### Highlights
+
+- **Counterfactual fleet studio:** `narwhal what-if` compares adaptive role switching with fixed splits, replaying a 45-minute 8x NVIDIA B200 trace in 2.94 s on CPU.
+- **Sample-verified profile cards:** `narwhal-profile` exports redacted profile cards and checks their sample curves against GPU roofline bounds on CPU. Narwhal bundles 10 NVIDIA B200 cards for offline simulation.
+- **Qwen4 and MLA attestation on vLLM:** vLLM cache sizing and attestation parse `KVCacheGroup` layouts, bracketed KV cache qualifiers, and Multi-head Latent Attention prefill selectors.
+
+### Added
+
+- `narwhal-profile --export-card` writes a redacted [profile card](https://docs.narwhal-inference.com/measure/profile-cards/) (`narwhal.profile-card`) from a measured engine profile and its raw samples. `narwhal-profile --verify-card` refits the curves from those samples and checks GPU roofline bounds on CPU.
+- `narwhal what-if` compares adaptive role switching against fixed splits and writes `--cliff`, `--find-min-engines`, `--compare`, `--html-out`, and `--fleet-out` reports (`narwhal.simulation-report`).
+- [`narwhal what-if`](https://docs.narwhal-inference.com/measure/what-if/) opens an interactive terminal studio with `2x4` Unicode Braille charts, OSC-52 clipboard export, `--list-cards`, and `--format json` output.
+- Narwhal ships sample-verified NVIDIA B200 profile cards (`TP1`, `TP2`, and `TP4` across vLLM and SGLang) in `narwhal.simulation.cards` so `narwhal what-if` runs offline after install.
+
+### Changed
+
+- vLLM cache sizing and attestation parse manager-configured `KVCacheGroup` entries and backend selection tables emitted by Qwen4-capable vLLM builds.
+- vLLM attestation parses bracketed KV cache qualifiers (such as `[kv_cache=fp8]`) and Multi-head Latent Attention prefill selectors in engine startup logs.
+
 ## [0.64.1] - 2026-12-26
 
 ### Highlights
@@ -838,7 +858,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.1...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.65.0...HEAD
+[0.65.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.1...v0.65.0
 [0.64.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.1...v0.64.0
 [0.63.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.0...v0.63.1
