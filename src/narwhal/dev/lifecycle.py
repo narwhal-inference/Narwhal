@@ -16,6 +16,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -325,7 +326,7 @@ def check_alone(root: Path, alongside: bool = False) -> None:
         )
 
 
-def up(root: Path, alongside: bool = False) -> dict:
+def up(root: Path, alongside: bool = False, *, observer: Any = None) -> dict:
     """Start or resume the fleet and return its run and router URL once it is ready."""
     config = instance(root)
     check_alone(root, alongside)
@@ -366,7 +367,7 @@ def up(root: Path, alongside: bool = False) -> dict:
         )
         try:
             with samples:
-                launch.run(root, run, config, spec, state, resuming)
+                launch.run(root, run, config, spec, state, resuming, observer=observer)
         except BaseException as error:
             state["phase"] = "failed"
             state["failure"] = {

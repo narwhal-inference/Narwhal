@@ -8,8 +8,11 @@ import platform
 import shutil
 import sys
 import tarfile
+import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib import resources
 from pathlib import Path
 
@@ -23,6 +26,34 @@ MODEL_URL = "https://huggingface.co/{repository}/resolve/{revision}/{filename}"
 FETCH_TIMEOUT_S = 60
 BLOCK = 1024 * 1024
 Fetch = Callable[[str, Path], None]
+ProgressSink = Callable[[str, int, int, float], None]
+_progress_sink: ContextVar[ProgressSink | None] = ContextVar("narwhal_download_sink", default=None)
+
+
+@contextmanager
+def watch_downloads(sink: ProgressSink | None) -> Iterator[None]:
+    """Route download byte progress into a live view callback while active."""
+    token = _progress_sink.set(sink)
+    try:
+        yield
+    finally:
+        _progress_sink.reset(token)
+
+
+def format_download_progress(name: str, done: int, total: int, rate_bps: float) -> str:
+    """Format one download progress line with MiB counts, throughput, and ETA."""
+    done_mib = done / (1024 * 1024)
+    rate_mib = max(rate_bps, 0.0) / (1024 * 1024)
+    if total > 0:
+        total_mib = total / (1024 * 1024)
+        if rate_bps > 0 and done < total:
+            eta_s = max(0, int((total - done) / rate_bps))
+            mins, secs = divmod(eta_s, 60)
+            eta = f"  ETA {mins}:{secs:02d}"
+        else:
+            eta = ""
+        return f"{name}: {done_mib:.1f} / {total_mib:.1f} MiB  {rate_mib:.1f} MB/s{eta}"
+    return f"{name}: {done_mib:.1f} MiB  {rate_mib:.1f} MB/s"
 
 
 def templates() -> dict[str, dict]:
@@ -57,12 +88,23 @@ def fetch(url: str, path: Path) -> None:
         ):
             total = int(response.headers.get("Content-Length") or 0)
             done = shown = 0
+            started = last_report = time.monotonic()
+            sink = _progress_sink.get()
             for block in iter(lambda: response.read(BLOCK), b""):
                 output.write(block)
                 done += len(block)
-                if total and done * 10 // total > shown:
+                now = time.monotonic()
+                if sink is not None:
+                    if now - last_report >= 0.1 or (total and done >= total):
+                        elapsed = max(now - started, 1e-6)
+                        sink(path.name, done, total, done / elapsed)
+                        last_report = now
+                elif total and done * 10 // total > shown:
                     shown = done * 10 // total
                     print(f"  {path.name}: {shown * 10}% of {total >> 20} MiB", file=sys.stderr)
+            if sink is not None and done:
+                elapsed = max(time.monotonic() - started, 1e-6)
+                sink(path.name, done, total or done, done / elapsed)
         partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)
@@ -72,7 +114,8 @@ def _asset(url: str, path: Path, sha256: str, get: Fetch) -> bool:
     """Download a file unless its copy matches the pinned digest, and return whether it did."""
     if path.is_file() and digest(path) == sha256:
         return False
-    print(f"downloading {path.name}", file=sys.stderr)
+    if _progress_sink.get() is None:
+        print(f"downloading {path.name}", file=sys.stderr)
     try:
         get(url, path)
     except http.client.HTTPException as exc:
