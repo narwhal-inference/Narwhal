@@ -5,7 +5,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 # `narwhal`
 
-`narwhal` dispatches to thirteen command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal observe` and `narwhal diagnostics` are below. The other eight families have their own pages.
+`narwhal` dispatches to fourteen command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. The other eight families have their own pages.
 
 | Command | Purpose | Options |
 | --- | --- | --- |
@@ -17,6 +17,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal profile` | Measure, refit, merge, and copy engine performance profiles. | [`narwhal profile`](profile.md) |
 | `narwhal check` | Run preflight gates, calibration, output, and KV evidence checks. | [`narwhal check`](check.md) |
 | `narwhal trial` | Prepare workloads and run capacity trials against a router. | [`narwhal trial`](trial.md) |
+| `narwhal doctor` | Check workstation prerequisites, manifests, permissions, and cluster readiness. | [`narwhal doctor`](#narwhal-doctor) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
 | `narwhal fleet` | Inspect, explain, query, stream logs, watch, drain, readmit, join, remove, restart, and reset a deployed fleet. | [`narwhal fleet`](fleet.md) |
@@ -29,7 +30,7 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 
 ```text
 narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
-        {config,completion,diagnostics,deploy,fleet,dev,profile,card,check,trial,observe,journal,what-if}
+        {config,completion,diagnostics,doctor,deploy,fleet,dev,profile,card,check,trial,observe,journal,what-if}
         ...
 ```
 
@@ -43,7 +44,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## Shared options
 
-`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `card export`, `card verify`, `card list`, `observe up` and `observe targets` accept these options:
+`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `doctor`, `card export`, `card verify`, `card list`, `observe up` and `observe targets` accept these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -128,6 +129,22 @@ narwhal diagnostics collect [-h] [--format {text,json}] --router ROUTER --out OU
 | `--max-source-bytes` | integer | `8388608` | Byte limit of each source. The bundle keeps the first bytes of a longer source. |
 
 `--router` is an absolute `http` or `https` URL without credentials, a query or a fragment, and its port is from 1 to 65535. `--instance` and `--run` exclude each other. `--source-timeout` and `--timeout` are finite and positive. `--max-source-bytes` is at least 1. `--out` must not exist.
+
+## `narwhal doctor`
+
+Check workstation prerequisites, manifests, permissions, and cluster readiness.
+
+```text
+narwhal doctor [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
+               [--run DIR] [--namespace NAME]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--target` | `ssh`, `kubernetes` or `local` | inferred | Target to diagnose: `ssh`, `kubernetes`, or `local`. |
+| `--fleet` | path | | NarwhalFleet YAML manifest to validate offline. |
+| `--run` | path | | Run directory for local or deployment checks. |
+| `--namespace` | string | | Kubernetes namespace to inspect with `--target kubernetes`. |
 
 ## `narwhal card export`
 

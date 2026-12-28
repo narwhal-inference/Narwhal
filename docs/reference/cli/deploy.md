@@ -76,6 +76,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,local}] [--out OU
 
 With `--target ssh`:
 
+- With no options on an interactive terminal, `init` opens a guided setup wizard.
 - `init` needs `--hosts`, `--known-hosts` and `--model`, and rejects `--run`, `--template`, `--engine-count`, `--port-base` and `--accelerator`.
 - `--known-hosts` is an existing file.
 - `--out` and its secrets file must not exist, and their directory must exist.
