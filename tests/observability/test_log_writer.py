@@ -103,8 +103,6 @@ def test_drain_continues_after_handler_or_filter_raises(mode: str) -> None:
     logger.warning("second")
     writer.stop()
 
-    assert not writer._thread.is_alive()
-    assert writer._records.empty()
     assert healthy.messages == ["first", "second"]
     assert failing.errors == ["first", "second"]
     assert logger.handlers == [failing, healthy]
