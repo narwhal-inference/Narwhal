@@ -2033,7 +2033,6 @@ class VirtualEnginePool:
             self.scheduler.pinned = frozenset(engine_iids)
         elif role_model is RoleModel.ENGINE and config.mode == "adaptive":
             self.scheduler.switch_requires_idle = self.role_switcher.requires_idle
-            self.scheduler.on_flip = self._on_engine_flip
             self.scheduler.stale_handoff = self._stale_handoff
 
         self.controller = ReactiveController(
@@ -2084,18 +2083,6 @@ class VirtualEnginePool:
         self._last_cache_check: tuple[str, int] = ("", -1)
         self._completed_count = 0
         self._sample_epoch = 0
-
-        if config.mode == "adaptive":
-            self._install_demand_memoizer()
-            open_fleet(self.scheduler, config.opening_prefill)
-        self._opening_split = (
-            (config.num_engines, 0)
-            if config.mode == "aggregated"
-            else (
-                len(self.monitor.pool(Role.PREFILL)),
-                len(self.monitor.pool(Role.DECODE)),
-            )
-        )
 
         self.admission_queue = SimAdmissionQueue[bool](
             config.queue_capacity,
@@ -2168,6 +2155,19 @@ class VirtualEnginePool:
         self._in_fast_run = False
         self._next_seq = self.loop._sequence.__next__
         self._is_predictive = config.admission == "predictive"
+        if config.mode == "adaptive":
+            self._install_demand_memoizer()
+            open_fleet(self.scheduler, config.opening_prefill)
+            if role_model is RoleModel.ENGINE:
+                self.scheduler.on_flip = self._on_engine_flip
+        self._opening_split = (
+            (config.num_engines, 0)
+            if config.mode == "aggregated"
+            else (
+                len(self.monitor.pool(Role.PREFILL)),
+                len(self.monitor.pool(Role.DECODE)),
+            )
+        )
         self._fast_steady = False
         self._refresh_fast_steady()
 
