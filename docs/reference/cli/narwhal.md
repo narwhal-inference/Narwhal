@@ -9,7 +9,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 | Command | Purpose | Options |
 | --- | --- | --- |
-| `narwhal config` | Validate and inspect a router fleet file. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect) |
+| `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
 | `narwhal fleet` | Report, drain, readmit, join, remove, restart, reset and watch a deployed fleet. | [`narwhal fleet`](fleet.md) |
@@ -35,7 +35,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## Shared options
 
-`config validate`, `config inspect` and `diagnostics collect` accept these options:
+`config validate`, `config inspect`, `config diff` and `diagnostics collect` accept these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -43,7 +43,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## `narwhal config validate`
 
-Validate the schema version, fields, endpoint references and cross-field limits of a router fleet file and print its engine count.
+Validate schema version, fields, endpoint references, and cross-field limits of a router fleet file or NarwhalFleet YAML manifest offline.
 
 ```text
 narwhal config validate [-h] --fleet FLEET [--format {text,json}]
@@ -51,19 +51,37 @@ narwhal config validate [-h] --fleet FLEET [--format {text,json}]
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--fleet` | string | | Path of the router fleet file. Required. |
+| `--fleet` | string | | Path of the router fleet JSON or NarwhalFleet YAML file. Required. |
 
 ## `narwhal config inspect`
 
-Validate a router fleet file and print its settings with defaults, its derived limits and its artifact paths.
+Validate a router fleet file or NarwhalFleet YAML manifest offline and print its effective settings, topology, SLO targets, and optional TTFT feasibility.
 
 ```text
-narwhal config inspect [-h] --fleet FLEET [--format {text,json}]
+narwhal config inspect [-h] --fleet FLEET [--model PATH] [--format {text,json}]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--fleet` | string | | Path of the router fleet file. Required. |
+| `--fleet` | string | | Path of the router fleet JSON or NarwhalFleet YAML file. Required. |
+| `--model` | string | | Model directory or config.json for offline TTFT budget estimation. |
+
+`--model` applies to SSH and Kubernetes `NarwhalFleet` YAML manifests only.
+
+## `narwhal config diff`
+
+Compare two router fleet JSON files or two NarwhalFleet YAML manifests offline and print field differences with secret values and references redacted.
+
+```text
+narwhal config diff [-h] --left LEFT --right RIGHT [--format {text,json}]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--left` | path | | Path of the first config file. Required. |
+| `--right` | path | | Path of the second config file. Required. |
+
+Both files must have the same kind: router fleet JSON or `NarwhalFleet` YAML. Mismatched kinds exit with status 2. Secret values and references print as `[REDACTED]`.
 
 ## `narwhal diagnostics collect`
 

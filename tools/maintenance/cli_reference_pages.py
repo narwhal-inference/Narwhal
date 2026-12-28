@@ -229,6 +229,16 @@ PAGES: tuple[Page, ...] = (
             rules=(
                 ("", "`--format` and `--color` are accepted before or after the subcommand."),
                 (
+                    "config inspect",
+                    "`--model` applies to SSH and Kubernetes `NarwhalFleet` YAML manifests only.",
+                ),
+                (
+                    "config diff",
+                    "Both files must have the same kind: router fleet JSON or `NarwhalFleet` "
+                    "YAML. Mismatched kinds exit with status 2. Secret values and references "
+                    "print as `[REDACTED]`.",
+                ),
+                (
                     "diagnostics collect",
                     "`--router` is an absolute `http` or `https` URL without credentials, a query "
                     "or a fragment, and its port is from 1 to 65535. `--instance` and `--run` "
@@ -250,8 +260,9 @@ PAGES: tuple[Page, ...] = (
                     ("Command", "Purpose", "Options"),
                     (
                         "`narwhal config`",
-                        "Validate and inspect a router fleet file.",
-                        _links("narwhal config", "validate", "inspect"),
+                        "Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML "
+                        "manifests offline.",
+                        _links("narwhal config", "validate", "inspect", "diff"),
                     ),
                     (
                         "`narwhal diagnostics`",
