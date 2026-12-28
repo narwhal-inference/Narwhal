@@ -32,8 +32,9 @@ from ..scheduling.prefill import (
     prefill_seconds,
     prefill_terms,
     queue_seconds,
+    queued_prefill_ends,
 )
-from ..scheduling.scheduler.occupancy import DecodeCheck, decode_check, decode_occupancy
+from ..scheduling.scheduler.occupancy import DecodeCheck, decode_check
 from ..scheduling.scheduler.placement import GlobalScheduler
 from ..scheduling.scoring import SplitSnapshot
 from ..scheduling.window import Cohort
@@ -923,6 +924,7 @@ class _SimMonitor(InstanceMonitor):
         self._cached_handoff_s: float = 0.0
         self._seq_limits: dict[str, int] = {}
         self._seat_overflow_engines: set[str] = set()
+        self._cached_seat_waiting: set[str] | None = None
         self._has_queue_waiters: Callable[[], bool] | None = None
         self._prefill_total: int = 0
         self._decode_total: int = 0
@@ -1009,6 +1011,7 @@ class _SimMonitor(InstanceMonitor):
         """Stop tracking an engine and invalidate cached role tuples."""
         self._role_epoch[0] += 1
         self._seat_overflow_engines.discard(iid)
+        self._cached_seat_waiting = None
         rt = self._runtimes_ref.get(iid)
         if rt is not None:
             rt.inflight_decode_ctxs.clear()
@@ -1078,7 +1081,11 @@ class _SimMonitor(InstanceMonitor):
         """IDs of requests whose decode leg currently waits for a sequence seat."""
         if not self._seat_overflow_engines:
             return set()
-        return super().seat_waiting()
+        cached = self._cached_seat_waiting
+        if cached is None:
+            cached = super().seat_waiting()
+            self._cached_seat_waiting = cached
+        return cached
 
     def seat_legs(self, iid: str, unattested: int = 0) -> tuple[list[Request], list[Request]]:
         """Decode legs holding a sequence seat and legs waiting for one."""
@@ -1253,6 +1260,21 @@ class _SimMonitor(InstanceMonitor):
 
     def dispatched(self, iid: str, request: Request) -> None:
         """Record a request placed on an engine for its phase."""
+        if request.phase is Phase.DECODE:
+            inst_pre = self.instances[iid]
+            limit_pre = self._seq_limits.get(iid, 0)
+            is_new = request.rid not in inst_pre.decode
+            will_overflow = limit_pre > 0 and (
+                len(inst_pre.decode) > limit_pre or (len(inst_pre.decode) == limit_pre and is_new)
+            )
+            if will_overflow:
+                self._seat_overflow_engines.add(iid)
+                if self._cached_seat_waiting is not None and is_new:
+                    self._cached_seat_waiting.add(request.rid)
+                else:
+                    self._cached_seat_waiting = None
+            elif iid in self._seat_overflow_engines:
+                self._cached_seat_waiting = None
         super().dispatched(iid, request)
         rt = self._runtimes_ref.get(iid)
         if rt is not None:
@@ -1275,6 +1297,13 @@ class _SimMonitor(InstanceMonitor):
 
     def finished(self, iid: str, rid: str) -> None:
         """Remove a finished request from an engine."""
+        if iid in self._seat_overflow_engines and self._cached_seat_waiting is not None:
+            inst_pre = self.instances.get(iid)
+            if inst_pre is not None and rid in inst_pre.decode:
+                if rid in self._cached_seat_waiting:
+                    self._cached_seat_waiting.discard(rid)
+                else:
+                    self._cached_seat_waiting = None
         super().finished(iid, rid)
         rt = self._runtimes_ref.get(iid)
         if rt is not None:
@@ -1286,6 +1315,8 @@ class _SimMonitor(InstanceMonitor):
             limit = self._seq_limits.get(iid, 0)
             if limit <= 0 or len(inst.decode) <= limit:
                 self._seat_overflow_engines.discard(iid)
+                if not self._seat_overflow_engines:
+                    self._cached_seat_waiting = None
         self._recount_totals()
 
 
@@ -1740,6 +1771,7 @@ class _ReqContext:
         "prefilled_at_s",
         "queue_wait_s",
         "request",
+        "seat_deadline_handle",
         "served_prefill_s",
         "slot_wait_first_s",
     )
@@ -1791,6 +1823,7 @@ class _ReqContext:
         self.join_cursor = 0
         self.finish_cursor = -1
         self.base_output_len = 0
+        self.seat_deadline_handle: EventHandle | None = None
 
 
 @dataclass(slots=True)
@@ -4413,6 +4446,8 @@ class VirtualEnginePool:
         else:
             ctx.decode_seated_at_s = -1.0
             mon._seat_overflow_engines.add(iid)
+            if mon._cached_seat_waiting is not None:
+                mon._cached_seat_waiting.add(rid)
             self._fast_steady = False
         rt.inflight_decode_ctxs[rid] = ctx
         ctx.decode_iid = iid
@@ -4637,25 +4672,137 @@ class VirtualEnginePool:
         full = {
             inst.iid for inst in pool if seats[inst.iid] and len(inst.decode) >= seats[inst.iid]
         }
-        if len(full) < len(pool) or not pool:
-            return full
-        occupancy = decode_occupancy(
-            self.scheduler,
-            request.input_len,
-            seats=seats,
-            expected_output=self.controller.demand.output_estimator(),
-            queue_unattested=True,
-        )
-        if occupancy is None:
+        if len(full) < len(pool) or len(pool) <= 1:
+            return set() if len(pool) <= 1 else full
+        first_iid = self._first_free_decode_iid(pool, seats, request.input_len)
+        if first_iid is None:
             return set()
+        return full - {first_iid}
 
-        def frees(inst: Instance) -> tuple[float, int]:
-            ends = sorted(end for (iid, _), end in occupancy.ends.items() if iid == inst.iid)
-            behind = len(inst.decode) - seats[inst.iid]
-            return ends[behind] if behind < len(ends) else math.inf, behind
+    def _first_free_decode_iid(
+        self,
+        pool: Sequence[Instance],
+        seats: Mapping[str, int],
+        input_len: int,
+    ) -> str | None:
+        steps: dict[str, float] = {}
+        seated_by_iid: dict[str, list[Request]] = {}
+        unseated_by_iid: dict[str, list[Request]] = {}
+        mon = self.monitor
+        profiles = self.scheduler.profiles
+        for inst in pool:
+            iid = inst.iid
+            profile = profiles.get(iid)
+            if profile is None or profile.decode_max_requests is None:
+                return None
+            limit = profile.decode_max_requests
+            seat = seats.get(iid, 0)
+            limit = min(limit, seat) if seat > 0 else limit
+            seated_legs, unseated_legs = mon.seat_legs(iid, limit)
+            seated_by_iid[iid] = seated_legs
+            unseated_by_iid[iid] = unseated_legs
+            running = inst.decode_tokens() - sum(r.length for r in unseated_legs)
+            context = (running + input_len) / (len(seated_legs) + 1)
+            token_limit = profile.decode_token_limit
+            batch = limit * context if token_limit is None else min(limit * context, token_limit)
+            steps[iid] = profile.token_interval(batch, limit) * mon.decode_correction(iid)
 
-        first = min(pool, key=lambda inst: (*frees(inst), inst.iid))
-        return full - {first.iid}
+        handoff_mean = mon.mean_handoff_delay(inst.iid for inst in pool)
+        gated = {r.rid for legs in unseated_by_iid.values() for r in legs}
+        prefilled: dict[str, float] = {}
+        own_prefill: dict[str, float] = {}
+        for p_inst in mon.instances.values():
+            if not p_inst.prefill:
+                continue
+            p_prof = profiles.get(p_inst.iid)
+            p_corr = mon.prefill_correction(p_inst.iid)
+            queue: list[Request] = []
+            for r in p_inst.prefill.values():
+                if r.rid in gated:
+                    if p_prof is None:
+                        own_prefill[r.rid] = 0.0
+                    elif not r.cached_tokens:
+                        own_prefill[r.rid] = p_prof.prefill_time(r.input_len) * p_corr
+                    else:
+                        own_prefill[r.rid] = prefill_seconds(p_prof, r) * p_corr
+                else:
+                    queue.append(r)
+            if queue:
+                prefill_ends = (
+                    [end * p_corr for end in queued_prefill_ends(p_prof, queue)]
+                    if p_prof is not None
+                    else [0.0] * len(queue)
+                )
+                for done, r in zip(prefill_ends, queue, strict=True):
+                    prefilled[r.rid] = done
+
+        estimate = self.controller.demand.output_estimator() if self._is_adaptive else None
+        best_key: tuple[float, int, str] | None = None
+        best_iid: str | None = None
+        for inst in pool:
+            iid = inst.iid
+            step_i = steps[iid]
+            handoff_i = mon.handoff_delay(iid) or handoff_mean
+            free: list[float] = []
+            for r in seated_by_iid[iid]:
+                rem_h = mon.remaining_handoff_s(
+                    iid, r.rid, handoff_i, prefilling=r.rid in prefilled
+                )
+                start_s = prefilled.get(r.rid, 0.0)
+                if estimate is not None:
+                    exp = estimate(r)
+                    left = (
+                        exp - r.output_len
+                        if exp > r.output_len
+                        else (max(0, r.wanted_len - r.output_len) if r.wanted_len > 0 else None)
+                    )
+                else:
+                    left = max(0, r.wanted_len - r.output_len) if r.wanted_len > 0 else None
+                free.append(math.inf if left is None else (start_s + rem_h + left * step_i))
+            unseated_legs = unseated_by_iid[iid]
+            if unseated_legs and free:
+                heapq.heapify(free)
+                for r in unseated_legs:
+                    start_u = own_prefill.get(r.rid, 0.0)
+                    if estimate is not None:
+                        exp = estimate(r)
+                        left = (
+                            exp - r.output_len
+                            if exp > r.output_len
+                            else (max(0, r.wanted_len - r.output_len) if r.wanted_len > 0 else None)
+                        )
+                    else:
+                        left = max(0, r.wanted_len - r.output_len) if r.wanted_len > 0 else None
+                    last_u = math.inf if left is None else (start_u + handoff_i + left * step_i)
+                    heapq.heapreplace(free, free[0] + last_u)
+            behind = len(inst.decode) - seats[iid]
+            idx_in_free = behind - len(unseated_legs)
+            if idx_in_free <= 0:
+                if idx_in_free == 0 and free:
+                    first_end = free[0] if unseated_legs else min(free)
+                else:
+                    first_end = math.inf
+            elif idx_in_free < len(free):
+                first_end = sorted(free)[idx_in_free]
+            else:
+                first_end = math.inf
+            cand_key = (first_end, behind, iid)
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best_iid = iid
+        return best_iid
+
+    def _enqueue_waiting_seat(self, rt: _EngineRuntime, ctx: _ReqContext) -> None:
+        rt.waiting_seats.append(ctx)
+        if ctx.seat_deadline_handle is None and 0.0 <= ctx.deadline_s < math.inf:
+            ctx.seat_deadline_handle = self.loop.at(
+                max(self.clock._now, ctx.deadline_s), self._on_waiting_seat_deadline, ctx
+            )
+
+    def _on_waiting_seat_deadline(self, ctx: _ReqContext) -> None:
+        ctx.seat_deadline_handle = None
+        if not ctx.finished and not ctx.decode_seated:
+            self._expire_request(ctx)
 
     def _on_prefill_placed(self, ctx: _ReqContext, prefill_inst: Instance) -> None:
         req = ctx.request
@@ -4667,7 +4814,7 @@ class VirtualEnginePool:
                     ctx.decode_seated = True
                     self._start_prefill_execution(ctx, prefill_inst.iid)
                 else:
-                    rt.waiting_seats.append(ctx)
+                    self._enqueue_waiting_seat(rt, ctx)
             else:
                 ctx.decode_seated = True
                 self._start_prefill_execution(ctx, prefill_inst.iid)
@@ -4705,7 +4852,7 @@ class VirtualEnginePool:
             self._arm_leg_started(ctx, decode_inst.iid)
             self._start_prefill_execution(ctx, prefill_inst.iid)
         else:
-            decode_rt.waiting_seats.append(ctx)
+            self._enqueue_waiting_seat(decode_rt, ctx)
 
     def _start_prefill_execution(self, ctx: _ReqContext, prefill_iid: str) -> None:
         if ctx.finished or ctx.prefill_started:
@@ -5103,6 +5250,8 @@ class VirtualEnginePool:
                             else:
                                 ctx.decode_seated_at_s = -1.0
                                 sim_mon._seat_overflow_engines.add(c_iid)
+                                if sim_mon._cached_seat_waiting is not None:
+                                    sim_mon._cached_seat_waiting.add(req.rid)
                                 self._fast_steady = False
                             ctx.decode_iid = c_iid
                             ctx.decode_rt = c_rt
@@ -5156,7 +5305,7 @@ class VirtualEnginePool:
                         else:
                             if not already_in_dec:
                                 c_rt.inflight_decode_ctxs[req.rid] = ctx
-                            c_rt.waiting_seats.append(ctx)
+                            self._enqueue_waiting_seat(c_rt, ctx)
                         return
 
             exclude: set[str] | None = None
@@ -5203,7 +5352,7 @@ class VirtualEnginePool:
             decode_rt.handoffs_inflight += 1
             self._start_kv_handoff(ctx, decode_inst.iid)
         else:
-            decode_rt.waiting_seats.append(ctx)
+            self._enqueue_waiting_seat(decode_rt, ctx)
 
     def _arm_leg_started(self, ctx: _ReqContext, decode_iid: str) -> None:
         limit = self.config.first_token_timeout_s
@@ -5953,14 +6102,23 @@ class VirtualEnginePool:
             candidate = rt.waiting_seats[0]
             if candidate.finished:
                 rt.waiting_seats.popleft()
+                if candidate.seat_deadline_handle is not None:
+                    self.loop.cancel(candidate.seat_deadline_handle)
+                    candidate.seat_deadline_handle = None
                 continue
             if self.clock._now >= candidate.deadline_s:
                 rt.waiting_seats.popleft()
+                if candidate.seat_deadline_handle is not None:
+                    self.loop.cancel(candidate.seat_deadline_handle)
+                    candidate.seat_deadline_handle = None
                 self._expire_request(candidate)
                 continue
             if not self._can_take_decode_seat(rt, candidate.request.input_len + 1):
                 break
             rt.waiting_seats.popleft()
+            if candidate.seat_deadline_handle is not None:
+                self.loop.cancel(candidate.seat_deadline_handle)
+                candidate.seat_deadline_handle = None
             candidate.decode_seated = True
             if self._lite_monitor:
                 candidate.decode_seated_at_s = self.clock._now
@@ -5999,12 +6157,19 @@ class VirtualEnginePool:
                 counts = mon._decoding[iid]
                 counts[0] = max(0, counts[0] - 1)
                 counts[1] = max(0, counts[1] - decoding.length)
+            if mon._cached_seat_waiting is not None:
+                if rid in mon._cached_seat_waiting:
+                    mon._cached_seat_waiting.discard(rid)
+                elif iid in mon._seat_overflow_engines:
+                    mon._cached_seat_waiting = None
             if (
                 mon._seat_overflow_engines
                 and rt is not None
                 and (rt.max_num_seqs <= 0 or len(inst.decode) <= rt.max_num_seqs)
             ):
                 mon._seat_overflow_engines.discard(iid)
+                if not mon._seat_overflow_engines:
+                    mon._cached_seat_waiting = None
         if inst.prefill.pop(rid, None) is not None:
             mon._prefill_total -= 1
             now = self.clock._now
@@ -6070,11 +6235,17 @@ class VirtualEnginePool:
                         counts[0] = c0 if c0 > 0 else 0
                         c1 = counts[1] - dec_len
                         counts[1] = c1 if c1 > 0 else 0
+                    if mon._cached_seat_waiting is not None:
+                        if req.rid in mon._cached_seat_waiting:
+                            mon._cached_seat_waiting.discard(req.rid)
+                        elif decode_iid in mon._seat_overflow_engines:
+                            mon._cached_seat_waiting = None
                     if mon._seat_overflow_engines and (
                         rt.max_num_seqs <= 0 or len(d_map) <= rt.max_num_seqs
                     ):
                         mon._seat_overflow_engines.discard(decode_iid)
                         if not mon._seat_overflow_engines:
+                            mon._cached_seat_waiting = None
                             self._refresh_fast_steady()
             else:
                 if req.rid in self.monitor._untimed:
@@ -6272,6 +6443,9 @@ class VirtualEnginePool:
             ctx.decode_rt = None
             ctx.join_cursor = 0
             ctx.base_output_len = 0
+            if ctx.seat_deadline_handle is not None:
+                self.loop.cancel(ctx.seat_deadline_handle)
+                ctx.seat_deadline_handle = None
             self._ctx_pool.append(ctx)
 
         if rt.waiting_seats:
@@ -6406,6 +6580,9 @@ class VirtualEnginePool:
             self._notify_queues()
 
     def _cleanup_failed_context(self, ctx: _ReqContext) -> None:
+        if ctx.seat_deadline_handle is not None:
+            self.loop.cancel(ctx.seat_deadline_handle)
+            ctx.seat_deadline_handle = None
         req = ctx.request
         if self.monitor.waiting:
             self.monitor.waiting.pop(req.rid, None)

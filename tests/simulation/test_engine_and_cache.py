@@ -900,3 +900,52 @@ def test_adaptive_cached_multiturn_and_lite_monitor_queries(make_sim_profile):
         assert pooled_ctx.request.cache_placement is None
         assert not pooled_ctx.request.borrowed
         assert not pooled_ctx.request.single_leg
+
+
+def test_overloaded_unbounded_concurrent_handoff_expires_waiting_seats_on_deadline(
+    make_sim_profile,
+):
+    conc_backend, conc_conn = _backend_with(concurrent=True, role_model=RoleModel.ENGINE)
+    profile = make_sim_profile(
+        ttft_a=0.0,
+        ttft_b=0.0002,
+        ttft_c=0.03,
+        tpot_slope=1e-8,
+        tpot_request_slope=1e-5,
+        tpot_intercept=0.025,
+        decode_max_requests=4,
+    )
+    slo = SLO(ttft_s=2.5, tpot_s=0.07)
+    arrivals = [
+        TraceArrival(at_s=i * 0.005, input_tokens=512, output_tokens=80, request_id=f"ov-{i}")
+        for i in range(600)
+    ]
+
+    for fixed_prefill in (1, 3):
+        pool = VirtualEnginePool(
+            SimulationConfig(
+                profile=profile,
+                slo=slo,
+                num_engines=4,
+                mode="fixed",
+                fixed_prefill=fixed_prefill,
+                admission="none",
+                backend=conc_backend,
+                connector=conc_conn,
+                max_num_seqs=4,
+                request_timeout_s=0.60,
+                first_token_timeout_s=0.0,
+                handoff_base_s=0.01,
+            )
+        )
+        res = pool.run(arrivals)
+        assert res.offered == 600
+        assert res.expired > 0
+        assert res.completed + res.expired + res.refused == 600
+        exact_seat_expiries = 0
+        for outcome in res.outcomes:
+            if outcome.status_code == 504:
+                assert outcome.arrived_at_s + 0.60 <= outcome.finished_at_s + 1e-9
+                if abs(outcome.finished_at_s - (outcome.arrived_at_s + 0.60)) < 1e-6:
+                    exact_seat_expiries += 1
+        assert exact_seat_expiries > 400
