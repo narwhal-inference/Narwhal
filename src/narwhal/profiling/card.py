@@ -814,11 +814,32 @@ def _has_flag(args: list[Any], *flags: str) -> bool:
     return any(isinstance(item, str) and item.partition("=")[0] in flags for item in args)
 
 
+_MLA_ARCHITECTURE_PREFIXES = ("DeepseekV2", "DeepseekV3")
+_MAX_UNCOMPRESSED_MLA_HEAD_SIZE = 256
+
+
+def _stage_path_order(path: Path) -> tuple[int, str]:
+    attempt = 0
+    for part in path.parts:
+        if part.startswith("attempt-") and part[8:].isdigit():
+            attempt = int(part[8:])
+    return (-attempt, str(path))
+
+
 def _find_stages_dir(anchor: Path) -> Path | None:
     resolved = anchor.resolve()
     for parent in (resolved, *resolved.parents):
         if parent.name == "stages" and parent.is_dir():
             return parent
+    for parent in (resolved, *resolved.parents):
+        deploy_dir = parent / "deploy"
+        if not deploy_dir.is_dir():
+            continue
+        sibling_matches = [
+            candidate for candidate in sorted(deploy_dir.glob("*/stages")) if candidate.is_dir()
+        ]
+        if len(sibling_matches) == 1:
+            return sibling_matches[0]
     return None
 
 
@@ -830,7 +851,7 @@ def _first_json(
 ) -> dict[str, Any] | None:
     if root is None or not root.is_dir():
         return None
-    for path in sorted(root.glob(pattern)):
+    for path in sorted(root.glob(pattern), key=_stage_path_order):
         lower = path.name.lower()
         if "secret" in lower or "env" in lower or not path.is_file():
             continue
@@ -856,15 +877,35 @@ def _kv_element_bytes(dtype: str, kv_cache_dtype: str) -> int:
     return 2
 
 
+def _is_mla_contract(source: Mapping[str, Any], dims_doc: Mapping[str, Any]) -> bool:
+    if dims_doc.get("use_mla") is True:
+        return True
+    attention = str(source.get("attention_backend") or "").upper()
+    if "MLA" in attention:
+        return True
+    architecture = str(source.get("model_architecture") or dims_doc.get("model_architecture") or "")
+    return architecture.startswith(_MLA_ARCHITECTURE_PREFIXES)
+
+
 def _extract_kv_bytes_per_token(
     *,
     stages_dir: Path | None,
     contract: Mapping[str, Any],
     dtype: str,
     kv_cache_dtype: str,
+    model_path: str | None = None,
 ) -> int | None:
     kv_width = _kv_element_bytes(dtype, kv_cache_dtype)
     model_cfg = _first_json(stages_dir, "fabric-budget/*/attempt-*/budget/model-config.json")
+    if model_cfg is None and model_path:
+        try:
+            local_cfg = Path(model_path) / "config.json"
+            if local_cfg.is_file():
+                loaded_cfg = json.loads(local_cfg.read_text(encoding="utf-8"))
+                if isinstance(loaded_cfg, dict):
+                    model_cfg = loaded_cfg
+        except (OSError, ValueError):
+            model_cfg = None
     if model_cfg is not None:
         from ..deployment.capacity.feasibility import ModelShape
 
@@ -885,6 +926,10 @@ def _extract_kv_bytes_per_token(
         head_size = source.get("head_size")
         layers = source.get("hidden_layers")
         if _is_pos_int(kv_heads) and _is_pos_int(head_size) and _is_pos_int(layers):
+            if _is_mla_contract(source, dims_doc):
+                if dims_doc.get("use_mla") is True or head_size > _MAX_UNCOMPRESSED_MLA_HEAD_SIZE:
+                    return int(head_size * layers * kv_width)
+                continue
             return int(2 * kv_heads * head_size * layers * kv_width)
     transfer = _first_json(stages_dir, "transfer-measure/*/attempt-*/transfer/transfer.json")
     if transfer is not None:
@@ -1072,7 +1117,11 @@ def load_fleet_for_card(path: Path | str) -> FleetConfig:
                 os.environ[var] = previous
 
 
-def _resolve_profiles_path(profiles_path: Path, fleet_path: Path | None) -> Path:
+def _resolve_profiles_path(
+    profiles_path: Path,
+    fleet_path: Path | None,
+    stages_dir: Path | None = None,
+) -> Path:
     if profiles_path.is_file():
         return profiles_path
     if fleet_path is not None:
@@ -1083,6 +1132,11 @@ def _resolve_profiles_path(profiles_path: Path, fleet_path: Path | None) -> Path
         sibling = fleet_path.parent / "profiles.json"
         if sibling.is_file():
             return sibling
+    if stages_dir is not None and stages_dir.is_dir():
+        for pattern in ("fleet-limits/attempt-*/profiles.json", "profile/attempt-*/profiles.json"):
+            for candidate in sorted(stages_dir.glob(pattern), key=_stage_path_order):
+                if candidate.is_file() and candidate.with_suffix(".samples.json").is_file():
+                    return candidate
     return profiles_path
 
 
@@ -1131,7 +1185,12 @@ def export_profile_card(
         if cfg is None:
             cfg = load_fleet_for_card(fleet_path)
 
-    resolved_profiles = _resolve_profiles_path(Path(profiles_path), fleet_path)
+    fleet_stages_dir = _find_stages_dir(fleet_path) if fleet_path is not None else None
+    resolved_profiles = _resolve_profiles_path(
+        Path(profiles_path),
+        fleet_path,
+        stages_dir=fleet_stages_dir,
+    )
     if not resolved_profiles.is_file():
         raise FileNotFoundError(f"missing profile store: {resolved_profiles}")
     resolved_samples = (
@@ -1201,7 +1260,7 @@ def export_profile_card(
     ):
         extra_secrets.add(secret_val)
 
-    stages_dir = _find_stages_dir(fleet_path or resolved_profiles)
+    stages_dir = fleet_stages_dir or _find_stages_dir(resolved_profiles)
     discover_launch = _first_json(stages_dir, "discover/attempt-*/config/engine-launch.local.json")
     discover_host = _first_json(
         stages_dir,
@@ -1426,6 +1485,9 @@ def export_profile_card(
                 contract=contract_map,
                 dtype=str(dtype),
                 kv_cache_dtype=str(kv_cache_dtype),
+                model_path=(
+                    cfg.model if cfg is not None and isinstance(cfg.model, str) else raw_model_name
+                ),
             )
         if kv_bytes is None:
             raise ValueError(
