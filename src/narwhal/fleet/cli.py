@@ -111,13 +111,13 @@ def add_commands(commands: Any) -> None:
         verb = verbs.add_parser(name, help=description, description=description)
         results.add_format(verb)
         if name == "drain":
-            drain_target = verb.add_mutually_exclusive_group(required=True)
-            drain_target.add_argument("engine", nargs="?", metavar="ENGINE", help="engine ID")
-            drain_target.add_argument(
+            verb.add_argument("engine", nargs="?", metavar="ENGINE", help="engine ID")
+            verb.add_argument(
                 "--wave",
                 action="store_true",
                 help="drain every member engine together as one whole-wave restart",
             )
+            verb._one_of = (("engine", "ENGINE"), ("wave", "--wave"))
         if name == "remove":
             verb.add_argument("engines", nargs=1, metavar="ENGINE", help="engine ID")
         if name == "readmit":

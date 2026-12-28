@@ -458,7 +458,7 @@ def test_fleet_request_carries_wave_drain_and_names_release_on_older_controller(
         fleet_document,
         error="narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
     )
-    with pytest.raises(cli.FleetRequestError, match=r"release 0\.65\.0 or newer"):
+    with pytest.raises(cli.FleetRequestError, match=r"release 0\.66\.0 or newer"):
         session.fleet_request("drain", [], 600.0, 60, wave=True)
 
 
