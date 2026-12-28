@@ -382,6 +382,11 @@ def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeyp
         seen_release_files.append(kwargs.get("release_file"))
         return SimpleNamespace(env={}, release=None)
 
+    monkeypatch.setattr(
+        fleet_spec,
+        "read_document",
+        lambda p: {"spec": {"release": {"version": "0.66.0", "manifestSha256": "a" * 64}}},
+    )
     monkeypatch.setattr(fleet_spec, "load", fake_load)
     monkeypatch.setattr(
         stage_run,
@@ -409,6 +414,92 @@ def test_stop_ssh_engine_delegates_to_engines_remove_container(tmp_path, monkeyp
     assert (host_id, reason) == ("host-b", None)
     assert removed == [("host-b", "down", "engine-2")]
     assert seen_release_files == [manifest_file]
+
+
+def test_stop_ssh_engine_ignores_sibling_manifest_when_fleet_is_unpinned_or_mismatched(
+    tmp_path, monkeypatch
+):
+    from narwhal.deployment.spec import fleet_spec
+    from narwhal.deployment.ssh.target import deployment as stage_run
+    from narwhal.deployment.ssh.target import engines as ssh_engines
+
+    fleet_file, run_dir = _restart_run(tmp_path)
+    (fleet_file.parent / "narwhal-release-manifest.json").write_text("{}")
+    fake_host = SimpleNamespace(id="host-b", roles=("engine-2",))
+    calls: list[tuple[bool, object]] = []
+
+    monkeypatch.delenv("NARWHAL_RELEASE_MANIFEST", raising=False)
+    monkeypatch.setattr(fleet_spec, "read_document", lambda p: {"spec": {}})
+
+    def fake_load_unpinned(*args, **kwargs):
+        calls.append((bool(kwargs.get("manifest")), kwargs.get("release_file")))
+        if kwargs.get("release_file") is not None:
+            raise ValueError("spec.release is unset")
+        return SimpleNamespace(env={}, release=None)
+
+    monkeypatch.setattr(fleet_spec, "load", fake_load_unpinned)
+    monkeypatch.setattr(
+        stage_run,
+        "Deployment",
+        lambda directory, env, release=None: SimpleNamespace(
+            host=lambda host_id: fake_host,
+            owner=lambda role: fake_host,
+            live_ssh=lambda role: "fake-ssh",
+        ),
+    )
+    monkeypatch.setattr(
+        ssh_engines.Engines,
+        "remove_container",
+        staticmethod(lambda ssh, host, stage, identity, name: "running"),
+    )
+
+    host_id, reason = fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2")
+    assert (host_id, reason) == ("host-b", None)
+    assert calls == [(False, None)]
+
+    calls.clear()
+    monkeypatch.setattr(
+        fleet_spec,
+        "read_document",
+        lambda p: {"spec": {"release": {"version": "0.66.0", "manifestSha256": "a" * 64}}},
+    )
+
+    def fake_load_mismatched(*args, **kwargs):
+        calls.append((bool(kwargs.get("manifest")), kwargs.get("release_file")))
+        if kwargs.get("release_file") is not None:
+            raise ValueError("SHA-256 mismatch")
+        return SimpleNamespace(env={}, release=None)
+
+    monkeypatch.setattr(fleet_spec, "load", fake_load_mismatched)
+    host_id, reason = fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2")
+    assert (host_id, reason) == ("host-b", None)
+    assert calls == [
+        (True, fleet_file.parent / "narwhal-release-manifest.json"),
+        (True, None),
+    ]
+
+    calls.clear()
+
+    def fake_load_offline(*args, **kwargs):
+        calls.append((bool(kwargs.get("manifest")), kwargs.get("release_file")))
+        if kwargs.get("manifest"):
+            raise ValueError("offline")
+        return SimpleNamespace(env={}, release=None)
+
+    monkeypatch.setattr(fleet_spec, "load", fake_load_offline)
+    host_id, reason = fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2")
+    assert (host_id, reason) == ("host-b", None)
+    assert calls == [
+        (True, fleet_file.parent / "narwhal-release-manifest.json"),
+        (True, None),
+        (False, None),
+    ]
+
+    explicit = tmp_path / "explicit.json"
+    explicit.write_text("{}")
+    monkeypatch.setenv("NARWHAL_RELEASE_MANIFEST", str(explicit))
+    with pytest.raises(ValueError, match="offline"):
+        fleet_restart.stop_ssh_engine(run_dir, fleet_file, "engine-2")
 
 
 def test_default_fleet_file_continue_with_command_runs_without_usage_error(

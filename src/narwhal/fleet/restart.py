@@ -368,21 +368,36 @@ def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
     """SSH `Deployment` loaded from the fleet file and run directory."""
     from ..deployment.ssh.target import deployment as stage_run
 
-    env_manifest = os.environ.get("NARWHAL_RELEASE_MANIFEST")
-    beside = fleet_file.parent / release_manifest.FILE_NAME
-    release_file = Path(env_manifest) if env_manifest else (beside if beside.is_file() else None)
-    try:
-        loaded = fleet_spec.load(
-            fleet_file,
-            target="ssh",
-            environ=os.environ,
-            manifest=True,
-            release_file=release_file,
-            signed=False,
-        )
-    except ValueError:
-        if release_file is not None:
-            raise
+    pinned = release_manifest.pin(fleet_spec.read_document(fleet_file)) is not None
+    loaded = None
+    if pinned:
+        env_manifest = os.environ.get("NARWHAL_RELEASE_MANIFEST")
+        if env_manifest:
+            loaded = fleet_spec.load(
+                fleet_file,
+                target="ssh",
+                environ=os.environ,
+                manifest=True,
+                release_file=Path(env_manifest),
+                signed=False,
+            )
+        else:
+            beside = fleet_file.parent / release_manifest.FILE_NAME
+            candidates: list[Path | None] = [beside, None] if beside.is_file() else [None]
+            for release_file in candidates:
+                try:
+                    loaded = fleet_spec.load(
+                        fleet_file,
+                        target="ssh",
+                        environ=os.environ,
+                        manifest=True,
+                        release_file=release_file,
+                        signed=False,
+                    )
+                    break
+                except ValueError:
+                    continue
+    if loaded is None:
         loaded = fleet_spec.load(fleet_file, target="ssh", environ=os.environ)
     env = {**fleet_spec.workstation(os.environ), **loaded.env}
     return stage_run.Deployment(directory, env, release=loaded.release)
