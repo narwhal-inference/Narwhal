@@ -244,9 +244,30 @@ def test_pyproject_manifest_and_built_wheel_package_every_bundled_card(
             if member.startswith("narwhal/simulation/cards/") and member.endswith(CARD_SUFFIX)
         }
         assert archived_cards == expected
+        compressed_bytes = sum(
+            info.compress_size
+            for info in archive.infolist()
+            if info.filename.startswith("narwhal/simulation/cards/")
+            and info.filename.endswith(CARD_SUFFIX)
+        )
+        assert compressed_bytes <= 200 * 1024
         assert "narwhal/simulation/cards/__init__.py" in archive.namelist()
 
         zip_cards_root = zipfile.Path(archive, "narwhal/simulation/cards/")
         assert bundled_card_slugs(root=zip_cards_root) == bundled_card_slugs()
         first = bundled_catalog[0]
         assert load_bundled_card(first.slug, root=zip_cards_root) == first.card
+
+    import tarfile
+
+    sdist_name = build_meta.build_sdist(str(dist_dir))
+    sdist_path = dist_dir / sdist_name
+    assert sdist_path.is_file()
+    with tarfile.open(sdist_path, "r:gz") as tar:
+        sdist_cards = {
+            Path(member.name).name
+            for member in tar.getmembers()
+            if "/src/narwhal/simulation/cards/" in f"/{member.name}"
+            and member.name.endswith(CARD_SUFFIX)
+        }
+    assert sdist_cards == set(expected)
