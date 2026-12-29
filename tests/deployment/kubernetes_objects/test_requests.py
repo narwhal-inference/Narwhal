@@ -510,7 +510,11 @@ def test_fleet_request_carries_wait_and_detects_stale_controller():
     assert fleet.required_controller_release("drain", wait=True) == "0.66.0"
 
     timed_wait = fleet.Request(NONCE, "drain", ("n1",), 300.0, wait=True, timeout_s=900.0)
+    max_deadline_wait = fleet.Request(
+        NONCE, "drain", ("n1",), 86400.0, wait=True, timeout_s=86520.0
+    )
     assert fleet.Request.parse(timed_wait.value()) == timed_wait
+    assert fleet.Request.parse(max_deadline_wait.value()) == max_deadline_wait
     assert json.loads(timed_wait.value())["timeoutS"] == 900.0
     assert "timeoutS" not in json.loads(plain_drain.value())
     assert "timeoutS" not in json.loads(drain_wait.value())
