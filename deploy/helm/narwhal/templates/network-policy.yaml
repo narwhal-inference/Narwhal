@@ -34,4 +34,58 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
+{{- $egress := .Values.networkPolicy.engineEgress | default (dict) }}
+{{- if dig "enabled" true $egress }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-engines
+  labels:
+    {{- include "narwhal.labels" (dict "root" . "component" "engine") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: narwhal
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [engine, direct-engine]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+        {{- with $egress.dns }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: narwhal
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [engine, direct-engine]
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: narwhal
+              app.kubernetes.io/component: router
+    {{- with $egress.apiServer }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- with $egress.modelStore }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- with $egress.mediaHosts }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+{{- end }}
 {{- end }}

@@ -20,6 +20,7 @@ def engine_row(e: EngineSpec) -> dict[str, Any]:
         | ({"pin": True} if e.pin else {})
         | ({"attestation_url": e.attestation_url} if e.attestation_url else {})
         | ({"shared_device": asdict(e.shared_device)} if e.shared_device else {})
+        | ({"node": e.node} if e.node else {})
     )
 
 

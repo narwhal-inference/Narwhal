@@ -47,7 +47,7 @@ Some audio and video formats can reference external URLs that an engine decoder 
 
 ### Network controls and manual vLLM launches
 
-The router does not inspect files that engines download directly from allowed hosts. Restrict engine network egress to allowed media hosts, the container registry, and the model store, treating router checks as a second layer.
+The router does not inspect files that engines download directly from allowed hosts. Restrict engine egress with `<release>-engines` on Kubernetes or host firewall rules on SSH hosts. Treat router checks as a second layer. See [Network policy](#network-policy) and [Limit outbound engine traffic](../deploy/ssh-hosts.md#limit-outbound-engine-traffic).
 
 If you start vLLM manually, configure `serving.media_domains` in the router fleet file, pass the same hosts to `--allowed-media-domains`, and set `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0`. The router cannot inspect engine CLI flags, and requests sent straight to an engine port bypass router validation.
 
@@ -143,4 +143,16 @@ See [Helm chart values](../reference/configuration/helm-values.md) for policy se
 
 ## Network policy
 
-When `networkPolicy.enabled` is `true` (default), the Helm chart restricts ingress on router TCP port 8000. Only HAProxy pods, gate Job pods, router pods, the chart's Prometheus (when enabled), `networkPolicy.monitoring` peers, and `gateway.peers` (in `inferencePool` mode) can connect. The policy blocks every other pod in the cluster from control-token routes even if the pod holds the token. Your cluster's network plugin must enforce NetworkPolicy.
+When `networkPolicy.enabled` is `true` (default), the Helm chart installs two policies. `<release>-routers` restricts ingress on router TCP port 8000. Only HAProxy, gate Jobs, routers, the chart Prometheus, `networkPolicy.monitoring` peers, and `gateway.peers` (in `inferencePool` mode) can connect. It blocks every other pod from control-token routes even if the pod holds the token.
+
+Unless `networkPolicy.engineEgress.enabled` is `false`, `<release>-engines` restricts outbound traffic from `engine` and `direct-engine` pods. It allows DNS on TCP and UDP port 53, fleet engines, routers, and configured extra peers. Set `networkPolicy.engineEgress.modelStore`, `mediaHosts`, `apiServer`, or `dns` to extend those rules.
+
+On SSH hosts, `narwhal deploy` leaves host firewall tables unchanged because containers use `--network host` and deployment runs without `sudo`. Apply outbound rules as root using the example in [Limit outbound engine traffic](../deploy/ssh-hosts.md#limit-outbound-engine-traffic).
+
+Your cluster's network plugin must enforce NetworkPolicy, and the engine egress limit does not cover five cases:
+
+- Kubernetes NetworkPolicy matches pod selectors, namespace selectors, and IP CIDRs rather than DNS hostnames. List IP blocks or selectors in `modelStore` and `mediaHosts`, and refresh them when upstream IPs rotate. Other content served from the same allowed IP remains reachable.
+- Controller-launched GPU engine pods set `hostNetwork: true` for RDMA and UCX transfers. Standard Kubernetes plugins enforce NetworkPolicy only on pod-networked interfaces such as `directEngines`. On `hostNetwork` nodes and `--network host` SSH hosts, apply host firewall rules or a CNI host-endpoint policy.
+- If a CNI enforces NetworkPolicy on `component: engine` pods, allow the Kubernetes API server in `apiServer` so the attestation sidecar can read its pod.
+- Clusters using `NodeLocal DNSCache` (such as `169.254.20.10/32`) must list that resolver in `dns`. `namespaceSelector: {}` matches only pod-networked DNS servers.
+- Container image pulls run in the node runtime (`containerd` or `dockerd`). `model-fetch` downloads run in `component: gate` pods rather than engine pods.

@@ -186,3 +186,46 @@ ssh-keygen -lf ssh.known_hosts
 ```
 
 If your SSH key has a passphrase, load it into `ssh-agent`. `init` and the first `run --hosts` require key-based authentication and cannot prompt for passwords. For password-only hosts, write the fleet and secrets files manually and populate `sshPasswords` (see [SSH target](../reference/configuration/ssh.md)).
+
+## Limit outbound engine traffic
+
+On SSH hosts, engine containers run with `--network host` so RDMA and UCX transports can use host interfaces directly. `narwhal deploy` connects as an unprivileged user without `sudo`, so it does not edit host `nftables` or `iptables` tables. Apply outbound rules as root on dedicated engine hosts to limit the addresses containers can reach, including `spec.serving.mediaDomains`.
+
+The example IPv4 `nftables` policy allows loopback traffic, established connections, DNS, NTP clock sync, and fleet peers. It also allows HTTP and HTTPS to approved external hosts. Replace the placeholder sets with your real addresses before loading the table.
+
+!!! warning
+
+    Loading a default-drop output policy with missing DNS, peer, registry, or model-store addresses cuts off outbound traffic and can break running workloads. Keep a root console open while testing. Inbound SSH replies match `ct state established,related accept`, but new outbound SSH connections are dropped unless you add an allow rule.
+
+```text
+table ip narwhal_egress {
+  set fleet_peers {
+    type ipv4_addr
+    elements = { 192.0.2.11, 192.0.2.12 }
+  }
+
+  set dns_servers {
+    type ipv4_addr
+    elements = { 192.0.2.53 }
+  }
+
+  set allowed_external {
+    type ipv4_addr
+    elements = { 198.51.100.10, 203.0.113.20 }
+  }
+
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ct state established,related accept
+    ip daddr @dns_servers udp dport 53 accept
+    ip daddr @dns_servers tcp dport 53 accept
+    udp dport 123 accept
+    ip daddr @fleet_peers accept
+    ip daddr @allowed_external tcp dport { 80, 443 } accept
+    reject with icmpx type admin-prohibited
+  }
+}
+```
+
+Include witness, monitoring, registry, and model-store addresses when they run on separate hosts. Refresh `@allowed_external` when DNS records for allowed domains rotate. On dual-stack or IPv6 hosts, add a matching `table ip6` policy that allows ICMPv6 neighbor discovery instead of using `table inet` with IPv4-only sets. See [Network policy](../concepts/security.md#network-policy) for what IP-based rules do not cover.

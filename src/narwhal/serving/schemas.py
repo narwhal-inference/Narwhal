@@ -1081,6 +1081,11 @@ class EngineSpecIn(BaseModel):
         description="GPU memory share used in a shared-GPU group. Joins setting this field are "
         "refused",
     )
+    node: str = Field(
+        default="",
+        description="Node or host that runs the engine. When empty, the router uses the `url` host "
+        "to spread the opening split",
+    )
 
 
 class PairPrefillIn(EngineSpecIn):
@@ -1127,6 +1132,11 @@ class EngineSpecOut(BaseModel):
     shared_device: SharedDeviceIn | None = Field(
         default=None,
         description="GPU memory share used in a shared-GPU group. Null for dedicated GPUs",
+    )
+    node: str = Field(
+        default="",
+        description="Node or host that runs the engine. When empty, the router uses the `url` host "
+        "to spread the opening split",
     )
 
 

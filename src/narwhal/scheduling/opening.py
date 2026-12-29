@@ -108,7 +108,7 @@ def opening_target(scheduler: GlobalScheduler, configured: int) -> tuple[int, st
 
 
 def _host(inst: Instance) -> str:
-    return urlsplit(inst.url).hostname or inst.url
+    return inst.node or urlsplit(inst.url).hostname or inst.url
 
 
 def _donor(scheduler: GlobalScheduler) -> Instance | None:

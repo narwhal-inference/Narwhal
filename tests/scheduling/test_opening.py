@@ -224,6 +224,49 @@ def test_opening_spreads_prefill_across_hosts(build, roles, hosts, split, expect
     assert placed == expected
 
 
+@pytest.mark.parametrize(
+    ("roles", "nodes", "split", "expected"),
+    [
+        (
+            "PDDDPDDD",
+            ["worker-a"] * 4 + ["worker-b"] * 4,
+            6,
+            {"worker-a": 3, "worker-b": 3},
+        ),
+        (
+            "PDDDDDDDPDDDDDDD",
+            ["worker-a"] * 8 + ["worker-b"] * 8,
+            8,
+            {"worker-a": 4, "worker-b": 4},
+        ),
+    ],
+    ids=["2x4-open-6", "2x8-open-8"],
+)
+def test_opening_spreads_kubernetes_engines_by_node(build, roles, nodes, split, expected):
+    scheduler = build(roles)
+    for n, inst in enumerate(scheduler.monitor.instances.values()):
+        inst.url = f"http://engine-{n}.engines.default.svc:8000"
+        inst.node = nodes[n]
+
+    assert open_split(scheduler, split) == split
+    placed: dict[str, int] = {}
+    for inst in scheduler.monitor.pool(Role.PREFILL):
+        placed[inst.node] = placed.get(inst.node, 0) + 1
+    assert placed == expected
+
+
+def test_opening_falls_back_to_url_host_when_node_is_empty(build):
+    scheduler = build("PDDDPDDD")
+    hosts = "aaaabbbb"
+    for n, inst in enumerate(scheduler.monitor.instances.values()):
+        inst.url = f"http://{hosts[n]}:{8000 + n}"
+        inst.node = ""
+
+    assert open_split(scheduler, 4) == 4
+    placed = sorted(urlsplit(i.url).hostname for i in scheduler.monitor.pool(Role.PREFILL))
+    assert placed == ["a", "a", "b", "b"]
+
+
 def test_opening_counts_switching_engines(build):
     scheduler = build("PDDDDDDD")
     scheduler.on_flip = lambda inst, role: scheduler.availability.switching.add(inst.iid)

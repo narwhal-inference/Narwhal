@@ -1309,6 +1309,7 @@ class SSHHostDriver:
                 "attestation_url": spec.attestation_url,
                 "role": spec.role.value,
                 **({"pin": True} if spec.pin else {}),
+                **({"node": spec.node} if spec.node else {}),
             }
             for spec in specs
         ]
@@ -1799,6 +1800,7 @@ def _spec_payload(spec: EngineSpec, role: str) -> dict[str, Any]:
         "attestation_url": spec.attestation_url,
         "role": role,
         **({"pin": True} if spec.pin else {}),
+        **({"node": spec.node} if spec.node else {}),
     }
 
 
@@ -2509,6 +2511,7 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                 role=Role(str(entry.get("role", "decode"))),
                 pin=bool(entry.get("pin", False)),
                 attestation_url=_expand(str(entry.get("attestation_url", "")), expanded_env),
+                node=str(entry.get("node", "")),
             )
             for entry in loaded_fleet["engines"]
         ]

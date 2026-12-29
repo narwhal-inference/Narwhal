@@ -162,6 +162,16 @@ async def test_engines_lists_the_membership_document(client):
     assert [engine["iid"] for engine in body["engines"]] == ["p0", "d0"]
 
 
+async def test_join_accepts_optional_node_field(client, router):
+    response = await client.post(
+        "/narwhal/engines", headers=AUTH, json={**JOIN, "node": "worker-a"}
+    )
+
+    assert response.status_code == 409
+    assert "node" not in response.json()["error"]
+    assert len(router.membership) == 2
+
+
 @pytest.mark.parametrize(
     ("body", "match"),
     [
@@ -170,8 +180,9 @@ async def test_engines_lists_the_membership_document(client):
         (json.dumps({**JOIN, "url": "${ENGINE_URL}"}).encode(), "environment"),
         (json.dumps({**JOIN, "mystery": 1}).encode(), "mystery"),
         (json.dumps({**JOIN, "iid": "a b"}).encode(), "iid"),
+        (json.dumps({**JOIN, "node": "worker 1"}).encode(), "node"),
     ],
-    ids=["not-json", "array", "variable", "unknown-key", "bad-iid"],
+    ids=["not-json", "array", "variable", "unknown-key", "bad-iid", "bad-node"],
 )
 async def test_a_join_with_an_invalid_entry_answers_422(client, body, match):
     response = await client.post("/narwhal/engines", headers=AUTH, content=body)

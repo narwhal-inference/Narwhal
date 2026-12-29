@@ -243,6 +243,11 @@ FILE_KEYS: dict[str, Key] = {
     "engines[].attestation_url": Key(
         "URL", "Attestation endpoint of the engine's sidecar. Empty when the engine has none."
     ),
+    "engines[].node": Key(
+        "Text",
+        "Node or host that runs the engine. When empty, the router uses the `url` host to spread "
+        "the opening split.",
+    ),
     "engines[].shared_device": Key(
         "Object", "Share of one GPU the engine uses in a group of engines on that GPU."
     ),
@@ -1104,7 +1109,9 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "Network policy",
                 "helm:networkPolicy",
-                before="`networkPolicy.enabled` renders the NetworkPolicy of the routers.",
+                before="`networkPolicy.enabled` renders `<release>-routers` for router ingress "
+                "and, unless `networkPolicy.engineEgress.enabled` is `false`, "
+                "`<release>-engines` for engine pod egress.",
             ),
             Section(
                 "Gateway",
