@@ -564,12 +564,15 @@ def _run_ssh_deploy(directory: Path, fleet_file: Path) -> Any:
     deployment = _load_ssh_deployment(directory, fleet_file)
     deployment.announce = lambda _line: None
     deployment.reporter = progress.Reporter(lambda _line: None)
+    order = DEPLOY_GRAPH.order()
     recorded_until = run_record.read(directory).get("until")
     until = (
         str(recorded_until)
         if isinstance(recorded_until, str) and recorded_until in DEPLOY_GRAPH.stages
         else stage_run.LAST_STAGE
     )
+    if order.index(until) < order.index("router-start"):
+        until = "router-start"
     inputs = stage_run.inputs(deployment.env)
     reuse_from = stage_run.newest_earlier_run(directory, deployment.env)
     try:

@@ -1218,3 +1218,29 @@ def test_kubernetes_session_fleet_request_names_0_66_0_when_controller_rejects_r
     )
     with pytest.raises(kubernetes_cli.FleetRequestError, match=r"restart --role.*0\.66\.0"):
         session.fleet_request("restart", (), None, 30.0, role="router")
+
+
+def test_run_ssh_deploy_clamps_recorded_until_at_least_to_router_start(tmp_path, monkeypatch):
+    from narwhal.deployment.ssh.target import deployment as stage_run
+
+    fleet_file, run_dir = _restart_run(tmp_path)
+    record = json.loads((run_dir / "run.json").read_text())
+    record["until"] = "preflight"
+    (run_dir / "run.json").write_text(json.dumps(record))
+
+    seen_until: list[str] = []
+    fake_deployment = SimpleNamespace(
+        env={},
+        announce=None,
+        reporter=None,
+        runner=lambda: SimpleNamespace(
+            run=lambda _inputs, *, until, reuse_from: seen_until.append(until)
+        ),
+    )
+    monkeypatch.setattr(fleet_restart, "_load_ssh_deployment", lambda _d, _f: fake_deployment)
+    monkeypatch.setattr(stage_run, "inputs", lambda _env: {})
+    monkeypatch.setattr(stage_run, "newest_earlier_run", lambda _d, _env: None)
+
+    fleet_restart._run_ssh_deploy(run_dir, fleet_file)
+
+    assert seen_until == ["router-start"]
