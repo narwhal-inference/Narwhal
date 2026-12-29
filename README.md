@@ -18,7 +18,7 @@ Narwhal is a disaggregated inference framework for large language models. It wor
 
 As traffic shifts, Narwhal switches engines between prefill and decode without reloading model weights.
 
-[Run the CPU demo](#try-it-out) · [Open in GitHub Codespaces](https://codespaces.new/narwhal-inference/Narwhal?quickstart=1) · [Compare Narwhal with NVIDIA Dynamo on 8x B200](#how-it-compares)
+[Run the CPU demo](#try-it-out) · [Open in GitHub Codespaces](https://codespaces.new/narwhal-inference/Narwhal?quickstart=1) · [Compare Narwhal with NVIDIA Dynamo on NVIDIA DGX B200](#how-it-compares)
 
 You can run Narwhal on a [single GPU](https://docs.narwhal-inference.com/deploy/local/) or [across multiple hosts](https://docs.narwhal-inference.com/deploy/).
 
@@ -56,7 +56,7 @@ If you found Narwhal useful, [drop a star](https://github.com/narwhal-inference/
 
 ## How it compares
 
-On one 8x NVIDIA B200 host, the [benchmark suite](https://github.com/narwhal-inference/Narwhal/blob/main/benchmarks/dynamo-b200/README.md) compares Narwhal and NVIDIA Dynamo on identical pinned container images:
+On one NVIDIA DGX B200, the [benchmark suite](https://github.com/narwhal-inference/Narwhal/blob/main/benchmarks/dynamo-b200/README.md) compares Narwhal and NVIDIA Dynamo on identical pinned container images:
 
 <table width="100%">
   <thead>
