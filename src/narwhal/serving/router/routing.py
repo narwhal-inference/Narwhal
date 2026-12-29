@@ -139,7 +139,7 @@ class NarwhalRouter:
             prefill_correction_min_samples=cfg.reactive_prefill_correction_min_samples,
         )
         for spec in self.membership:
-            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=spec.role))
+            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=spec.role, node=spec.node))
         self.shared_members = self._shared_members()
         shared_groups = {
             iid: group for group, members in self.shared_members.items() for iid in members
@@ -396,9 +396,11 @@ class NarwhalRouter:
         for spec in removed:
             self._forget_engine(spec)
         for spec in added:
-            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=spec.role))
+            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=spec.role, node=spec.node))
             self.trust.configure(spec.url)
             self.verifier.verified_at.pop(spec.iid, None)
+        for spec in membership:
+            self.monitor.instances[spec.iid].node = spec.node
         ordered = [(iid, self.monitor.instances[iid]) for iid in membership.ids]
         self.monitor.instances.clear()
         self.monitor.instances.update(ordered)

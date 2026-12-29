@@ -139,6 +139,10 @@ def test_load_reports_every_layout_and_type_problem_in_one_error(fleet_with):
         ("model", 1),
         ("engines.0.iid", 1),
         ("engines.0.role", "both"),
+        ("engines.0.node", 1),
+        ("engines.0.node", "worker 1"),
+        ("engines.0.node", " worker-1"),
+        ("engines.0.node", "worker-1\n"),
     ],
 )
 def test_load_rejects_a_value_it_cannot_read(complete_fleet, fleet_with, field, value):

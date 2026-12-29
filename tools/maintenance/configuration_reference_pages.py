@@ -243,6 +243,11 @@ FILE_KEYS: dict[str, Key] = {
     "engines[].attestation_url": Key(
         "URL", "Attestation endpoint of the engine's sidecar. Empty when the engine has none."
     ),
+    "engines[].node": Key(
+        "Text",
+        "Node or host that runs the engine. Empty uses the host of `url` when spreading the "
+        "opening split.",
+    ),
     "engines[].shared_device": Key(
         "Object", "Share of one GPU the engine uses in a group of engines on that GPU."
     ),

@@ -552,6 +552,7 @@ def build_records(
                     "attestation_url": "${NARWHAL_NODE_" + str(node) + "_ATTESTATION_URL}",
                     "role": "decode",
                     **({"pin": True} if pin else {}),
+                    **({"node": host.id} if host.id else {}),
                 }
             )
     if len(model_files) > 1:

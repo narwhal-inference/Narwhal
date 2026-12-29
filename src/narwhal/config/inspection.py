@@ -17,6 +17,7 @@ def inspect_config(config: FleetConfig, source: str | Path) -> dict[str, Any]:
         engine.setdefault("pin", False)
         engine.setdefault("attestation_url", "")
         engine.setdefault("shared_device", None)
+        engine.setdefault("node", "")
     settings.setdefault("engine_contract", None)
     settings.setdefault("hardware", None)
     control_connections = config.resolved_control_connections()
