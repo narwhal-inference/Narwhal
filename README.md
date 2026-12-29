@@ -56,7 +56,7 @@ If you found Narwhal useful, [drop a star](https://github.com/narwhal-inference/
 
 ## How it compares
 
-On a NVIDIA DGX B200, the [benchmark suite](https://github.com/narwhal-inference/Narwhal/blob/main/benchmarks/dynamo-b200/README.md) compares Narwhal and NVIDIA Dynamo on identical pinned container images:
+On an NVIDIA DGX B200, the [benchmark suite](https://github.com/narwhal-inference/Narwhal/blob/main/benchmarks/dynamo-b200/README.md) compares Narwhal and NVIDIA Dynamo on identical pinned container images:
 
 <table width="100%">
   <thead>
