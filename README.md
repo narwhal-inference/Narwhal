@@ -56,36 +56,42 @@ If you found Narwhal useful, [drop a star](https://github.com/narwhal-inference/
 
 ## How it compares
 
-The [8x NVIDIA B200 benchmark suite](benchmarks/dynamo-b200/README.md) ([reproduction guide](https://docs.narwhal-inference.com/measure/comparing-with-dynamo/)) compares Narwhal `v0.64.0`+ and NVIDIA Dynamo `v1.8.0` on identical pinned `vLLM` and `SGLang` container digests, `0 MiB`-verified cold starts, and `1 Hz` DCGM hardware joule counters across `Qwen/Qwen4-35B-A3B-FP8` (`TP1 x 8`), `Qwen/Qwen3-235B-A22B-FP8` (`TP2 x 4`, including live `dynamo.planner` SLA rescaling and unmodified `cc-traces-weka-062126-256k` coding-agent traces), and `nvidia/DeepSeek-R1-0528-FP4-v2` (`671B` Blackwell `NVFP4`, `TP4 x 2`):
+On one 8x NVIDIA B200 host, the [benchmark suite](https://github.com/narwhal-inference/Narwhal/blob/main/benchmarks/dynamo-b200/README.md) compares Narwhal and NVIDIA Dynamo on identical pinned container images:
 
-| Regime & Workload (8x NVIDIA B200) | Narwhal | Dynamo Aggregated | Dynamo Static P/D | Dynamo + Live SLA Planner |
-| --- | --- | --- | --- | --- |
-| **`235B` `TP2 x 4` (`vLLM`) 45-Min Shifts** (`TTFT <= 2.5 s`, `TPOT <= 25 / 35 ms`) | **`89.41%` / `89.44%`** (`$3.35 / 1M`, `0.548 Wh/1k`, `23.2 ms` `p99` TPOT) | `84.91%` / `99.65%` (`$3.43 / 1M`, `0.640 Wh/1k`, `31.4 ms` `p99` TPOT) | `46.62%` / `53.23%` (`2.51x` fleet, `129.8 s` `p99` TTFT) | `13.02%` / `13.03%` (`511` `5xx`, `3.2–9.6 min` weight-reload resizes) |
-| **`235B` `TP2 x 4` (`vLLM`) Real Coding Traces** (`144` sessions, `TTFT <= 2.5 s`, `TPOT <= 35 ms`) | **`89.05%`** (`257.5 tok/s/GPU`, **`$4.94 / 1M`**, `0.660 Wh/1k`, `30.6 ms` `p99` TPOT) | `74.30%` (`1.14x` fleet, `$5.66 / 1M`, `0.872 Wh/1k`, `61.9 ms` `p99` TPOT) | `73.49%` (`1.18x` fleet, `$5.81 / 1M`, `12.8 s` `p99` TTFT) | `75.16%` (`1.15x` fleet, `$5.69 / 1M`, `12.3 s` `p99` TTFT) |
-| **`235B` `TP2 x 4` (`SGLang`) Shifts & `1.4x` Overload** (`TTFT <= 2.5 s`, `TPOT <= 25 / 35 ms`) | **`69.98%` (`25 ms`) / `89.00%` (overload)** (`3.21 req/s` spike, **`0.11 s` MTTR**) | `43.36%` (`1.30x` fleet) / `64.51%` (`1.38x` fleet, `1.18 req/s` spike) | `36.76%` (`3.09x` fleet) / `50.46%` (`1.76x` fleet, `72.9 s` MTTR) | `49.06%` (`1.46x` fleet) / `64.34%` (`739` `5xx`; `34.45%` unassisted pin) |
-| **`671B` `TP4 x 2` (`vLLM` `NVFP4`) Shifts, `1.4x` Spike & `SIGKILL`** (`TTFT <= 2.5 s`, `TPOT <= 35 ms`) | `95.65%` shifts (`0.786 Wh/1k`, **`9.8 ms` `16K` burst `p99` TPOT**); **`74.57%` (`0.07 s` MTTR)** overload; **`0` `5xx`** on `SIGKILL` | **`99.40%`** shifts (`0.914 Wh/1k`, `22.3 ms` burst `p99` TPOT); `32.44%` (`2.30x` fleet, **`0.00 req/s` spike**, `126.9 s` MTTR) | `94.00%` shifts (`7.22 s` `p99` TTFT); `22.27%` (`3.35x` fleet, `0.0%` rec.); **`239.7 GiB` pinned OOM (`403` `5xx`)** | Not applicable (`N = 2` engines on 1 node) |
-| **`35B` `TP1 x 8` (`vLLM`) Interactive Shifts** (`TTFT <= 2.1 s`, `TPOT <= 12 ms`, 3-run median) | **`95.47%`** `[95.45–96.11%]` (`3,129 tok/s/GPU`, **`$0.41 / 1M`**, `11.5 ms` `p99` TPOT) | `55.18%` `[54.85–55.25%]` (`1.30x` fleet, `$0.52 / 1M`, `21.3 ms` `p99` TPOT) | `54.11%` fwd / `22.90%` rev (`2.02–5.10x` fleet, `49–107 s` `p99` TTFT) | Incompatible (`Qwen4` hybrid cache) |
-| **`35B` `TP1 x 8` `1.4x` Spike, `SIGKILL` & Rollout** (`TTFT <= 2.1 s`, `TPOT <= 45 ms`) | **`19.99 req/s`** spike, **`0.44 s` MTTR**, `PeerRelease -> 6 MiB` (`8/8` restored), **`99.65%` `deploy roll`** | `8.54 req/s` spike, `11.34 s` MTTR (`0.0 tok/s/GPU` at `15 ms` TPOT) | `1.98 req/s` spike, `194.1 s` MTTR, `~165 GiB` pinned OOM on crash | — |
+<table width="100%">
+  <thead>
+    <tr>
+      <th align="left" width="36%">Workload</th>
+      <th align="left" width="16%">Narwhal</th>
+      <th align="left" width="16%">Dynamo Aggregated</th>
+      <th align="left" width="16%">Dynamo Disaggregated</th>
+      <th align="left" width="16%">Dynamo + SLA Planner</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Qwen4-35B 45-minute shifts (TTFT &lt;= 2.1 s, TPOT &lt;= 12 ms)</td>
+      <td><b>95.5%</b></td>
+      <td>55.2%</td>
+      <td>54.1%</td>
+      <td>Incompatible</td>
+    </tr>
+    <tr>
+      <td>Qwen3-235B real coding traces (TTFT &lt;= 2.5 s, TPOT &lt;= 35 ms)</td>
+      <td><b>89.1%</b></td>
+      <td>74.3%</td>
+      <td>73.5%</td>
+      <td>75.2%</td>
+    </tr>
+  </tbody>
+  <tfoot>
+    <tr>
+      <td colspan="5">Share of offered requests that met both TTFT and TPOT targets on vLLM. Dynamo's SLA Planner does not support Qwen4's hybrid attention and Mamba cache.</td>
+    </tr>
+  </tfoot>
+</table>
 
-Once active requests finish, Narwhal switches engine roles in **`<= 0.3 ms`** (`~7.4 s` end-to-end reaction from a phase shift, `0 GiB` weight reload, `8 / 8` GPUs online). TCO figures assume `$4.50 / GPU-hr`, `$0.10 / kWh`, and `PUE = 1.25`. On single-regime `256K` `35B` coding sessions where `~125 GiB`/GPU of KV cache remains free and clients supply sticky `x-dynamo-session-id` headers, static Dynamo's sticky KV router reaches `99.4–100%` attainment vs. `83.5–96.7%` on non-sticky Narwhal ([Track 7](benchmarks/dynamo-b200/07-production-coding-trace-replay.md)), while Narwhal holds `2.2x` tighter `p99` decode TPOT than `Dynamo 8x` Aggregated.
-
-### Role control vs. aggregated serving across backends
-
-Eight `Qwen/Qwen3.8-27B` bfloat16 engines (one GPU each, 32,768-token context) ran on one 8x NVIDIA B200 node. The benchmark runner compared role control (starting at 4/4), a fixed 4/4 split, and eight tuned aggregated engines. Each cell is the highest request rate (req/s) reaching 90% SLO attainment (2.1 s first token, 45 ms per output token):
-
-| Backend | Configuration | Azure code | Azure conversation | BurstGPT | Mooncake conversation |
-| --- | --- | --- | --- | --- | --- |
-| vLLM v0.34.0 | Role control | **23.81** | **68.77** | **445.36** | **12.71** |
-| vLLM v0.34.0 | Fixed split (4/4) | 14.27 | **68.77** | **445.36** | 10.38 |
-| vLLM v0.34.0 | Aggregated | 6.82 | 56.15 | **445.36** | 10.38 |
-| SGLang 1.0.0 | Role control | **17.48** | **56.15** | **296.91** | **12.71** |
-| SGLang 1.0.0 | Fixed split (4/4) | 11.65 | **56.15** | **296.91** | 8.47 |
-| SGLang 1.0.0 | Aggregated | 5.18 | 45.85 | **296.91** | 1.67 |
-| TensorRT-LLM 1.4.0rc5 | Role control | **26.21** | 56.15 | **363.64** | **12.71** |
-| TensorRT-LLM 1.4.0rc5 | Fixed split (4/4) | 14.27 | **68.77** | **363.64** | 10.38 |
-| TensorRT-LLM 1.4.0rc5 | Aggregated | 6.34 | 56.15 | 296.91 | 8.47 |
-
-Role control reached a higher rate than aggregated serving, beyond the multi-run spread, on three traces for vLLM and SGLang, and on two for TensorRT-LLM.
+See the [interactive SLA cliff and TCO explorer](https://narwhal-inference.com/evals), all [benchmark reports](https://github.com/narwhal-inference/Narwhal/blob/main/benchmarks/README.md) (including SGLang, TensorRT-LLM, and 671B tracks), and the [reproduction guide](https://docs.narwhal-inference.com/measure/comparing-with-dynamo/).
 
 ## What it does
 
