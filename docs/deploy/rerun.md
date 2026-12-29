@@ -90,6 +90,8 @@ The runner records attempt reasons in `run.json`. After the `ttftS` edit, `profi
 
 For schema details, see [Run record and deployment status](../reference/files/run-record.md). For persistent stage failures, see [Deployment stages](../troubleshooting/deploy.md).
 
+After a promoted SSH [`narwhal deploy roll`](../operate/upgrade.md#roll-an-engine-image-on-ssh-hosts), `narwhal deploy plan` and `narwhal deploy run` adopt the rolled fleet into `run.json`. Unchanged stages hold without restarting engines, sidecars, or routers.
+
 ## Add or remove an engine on SSH hosts
 
 Edit `spec.engines.nodes` in `narwhal-fleet.yaml` to add or remove an SSH engine while leaving unchanged processes running:

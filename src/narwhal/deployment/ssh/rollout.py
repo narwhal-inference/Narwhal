@@ -56,7 +56,13 @@ from ..provision import discovery, images
 from ..spec import fleet_spec, router_settings
 from ..spec.hosts import SSH, Host
 from ..spec.inputs import RELEASE, InputError, node_number, settings
-from ..spec.role_env import ATTESTATION_KEY_PATH, env_file, helpers, read_environment
+from ..spec.role_env import (
+    ATTESTATION_KEY_PATH,
+    env_file,
+    helpers,
+    read_environment,
+    write_environment,
+)
 from . import inputs as ssh_inputs
 from .target import deployment as stage_run
 from .target.engines import START_MARGIN_SECONDS
@@ -66,6 +72,8 @@ DEFAULT_TIMEOUT_S = 600.0
 MIN_ROLL_ENGINES = 5
 MIN_STOP_AFTER = 2
 READMIT_POLL_S = 1.0
+PROMOTED_FILE = "promoted.json"
+IN_PROGRESS_FILE = "in_progress.json"
 _ENV_REF = re.compile(r"\$\{([^}]+)\}")
 _NODE_IMAGE = re.compile(r"NARWHAL_NODE_[0-9]+_ENGINE_IMAGE")
 _PUBLISHED_ATTEMPT = (
@@ -606,6 +614,8 @@ class SSHHostDriver:
         attempt_id: str,
         specs_by_id: Mapping[str, EngineSpec],
         loaded_fleet: Mapping[str, Any],
+        *,
+        discovery_input: Mapping[str, Any] | None = None,
     ) -> None:
         self.deployment = deployment
         self.record = record
@@ -639,6 +649,51 @@ class SSHHostDriver:
         self._profile_step = 0
         self._base_initialized = False
         self._current_fp = "current"
+        self._rolled_roles: dict[str, dict[str, Any]] = {}
+        self._candidate_meta: dict[str, str] = {}
+        self._last_boot: dict[str, dict[str, Any]] = {}
+        self._active_image_id: str | None = None
+        if discovery_input is not None:
+            self._discovery_input: dict[str, Any] | None = dict(discovery_input)
+        else:
+            try:
+                disc = ssh_inputs.inputs(deployment.env)["discovery"]
+                self._discovery_input = {
+                    "digest": disc.digest,
+                    "source": disc.source,
+                    "instances": dict(disc.instances),
+                }
+            except (InputError, KeyError, ValueError, OSError):
+                self._discovery_input = None
+
+    def _promoted_path(self) -> Path:
+        return self.deployment.directory / "roll" / PROMOTED_FILE
+
+    def _in_progress_path(self) -> Path:
+        return self.deployment.directory / "roll" / IN_PROGRESS_FILE
+
+    def _load_in_progress(self, image_id: str) -> dict[str, dict[str, Any]]:
+        path = self._in_progress_path()
+        if not path.is_file():
+            return {}
+        try:
+            doc = stage_run.read_json(path)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(doc, Mapping) or doc.get("image_id") != image_id:
+            return {}
+        engines = doc.get("engines")
+        if not isinstance(engines, Mapping):
+            return {}
+        return {
+            str(role): dict(info) for role, info in engines.items() if isinstance(info, Mapping)
+        }
+
+    def _save_in_progress(self, image_id: str, engines: Mapping[str, Any]) -> None:
+        path = self._in_progress_path()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        payload = {"image_id": image_id, "engines": dict(engines)}
+        replace_private(path, (json.dumps(payload, indent=2) + "\n").encode())
 
     @property
     def engine_held(self) -> bool:
@@ -794,6 +849,11 @@ class SSHHostDriver:
                 cand_cfg / "hosts.local.json",
                 (discover_dir / "config" / "hosts.local.json").read_bytes(),
             )
+            write_environment(cand_cfg / "deployment.env", derived)
+            for copied_name in ("manifest.json", "topology.json"):
+                src = discover_dir / "discovery" / copied_name
+                if src.is_file():
+                    replace_private(cand_disc / copied_name, src.read_bytes())
             cand_stage_env = {
                 **cand_env,
                 **derived,
@@ -803,6 +863,14 @@ class SSHHostDriver:
             }
             cand_roles = self.roll_dir / "roles"
             images.write_roles(self.hosts, cand_stage_env, cand_roles, self.stage_env[RELEASE[1]])
+            if self.roll_dir.is_relative_to(self.deployment.directory):
+                self._candidate_meta = {
+                    "attempt_id": self.attempt_id,
+                    "roll_dir": str(self.roll_dir.relative_to(self.deployment.directory)),
+                    "config_dir": str(cand_cfg.relative_to(self.deployment.directory)),
+                    "discovery_dir": str(cand_disc.relative_to(self.deployment.directory)),
+                    "roles_dir": str(cand_roles.relative_to(self.deployment.directory)),
+                }
 
             colocated_roles = [
                 role
@@ -902,6 +970,7 @@ class SSHHostDriver:
             fleet_doc["engine_contract"] = next_contract.fields()
             replace_private(fleet_target, (json.dumps(fleet_doc, indent=2) + "\n").encode())
             self.loaded_fleet = fleet_doc
+            cand_roles = self.roll_dir / "roles"
             for router_host in self._router_hosts():
                 for name, local in (
                     ("first-token-calibration.json", cal_target),
@@ -915,22 +984,46 @@ class SSHHostDriver:
                             local,
                             f"{self.remote_dir}/{self.remote_limits}/{name}",
                         )
-            promoted_meta = self.deployment.directory / "roll" / "promoted.json"
+                host_roles = cand_roles / router_host.id
+                for src_name, dest_rel in (
+                    ("fleet.local.json", "runs/deployment/fleet.json"),
+                    ("profiling-limits.json", "runs/deployment/profiling-limits.json"),
+                ):
+                    src = host_roles / src_name
+                    if src.is_file():
+                        remote.replace(
+                            self.ssh,
+                            router_host,
+                            "roles",
+                            src,
+                            f"{self.remote_dir}/{dest_rel}",
+                        )
+            merged_engines = self._load_in_progress(image_id)
+            merged_engines.update(self._rolled_roles)
+            promoted_meta = self._promoted_path()
             promoted_meta.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            promoted_doc: dict[str, Any] = {
+                "image": new_image,
+                "image_id": image_id,
+                "contract_fingerprint": next_contract.fingerprint(),
+                "contract": next_contract.fields(),
+                "limits_dir": (
+                    str(self.limits_dir.relative_to(self.deployment.directory))
+                    if self.limits_dir.is_relative_to(self.deployment.directory)
+                    else str(self.limits_dir)
+                ),
+            }
+            if self._discovery_input is not None:
+                promoted_doc["discovery_input"] = dict(self._discovery_input)
+            if self._candidate_meta:
+                promoted_doc["candidate"] = dict(self._candidate_meta)
+            if merged_engines:
+                promoted_doc["engines"] = merged_engines
             replace_private(
                 promoted_meta,
-                (
-                    json.dumps(
-                        {
-                            "image": new_image,
-                            "image_id": image_id,
-                            "contract_fingerprint": next_contract.fingerprint(),
-                        },
-                        indent=2,
-                    )
-                    + "\n"
-                ).encode(),
+                (json.dumps(promoted_doc, indent=2) + "\n").encode(),
             )
+            self._in_progress_path().unlink(missing_ok=True)
         except _SSH_ERRORS as error:
             raise RollGateError(str(error)) from None
 
@@ -985,7 +1078,7 @@ class SSHHostDriver:
 
     def _start_sidecar(
         self, role: str, host: Host, launch_rel: str, env_values: Mapping[str, str]
-    ) -> None:
+    ) -> dict[str, Any] | None:
         node = node_number(role)
         name = f"sidecar-{node}"
         url = env_values.get(f"NARWHAL_NODE_{node}_ATTESTATION_URL", "")
@@ -1043,7 +1136,7 @@ class SSHHostDriver:
             supervision.STOP_GRACE_SECONDS,
             credentials,
         )
-        units.start(
+        started = units.start(
             spec,
             environment_file=environment_file,
             credential_directory=credential_directory,
@@ -1052,6 +1145,9 @@ class SSHHostDriver:
         self.deployment.supervised.wait(
             shell, host, "sidecar-start", url, stage_run.HEALTH_SECONDS, self.remote_dir
         )
+        if started is not None and hasattr(started, "record"):
+            return {"host": host.id, **started.record()}
+        return None
 
     def _boot_role(
         self,
@@ -1079,7 +1175,10 @@ class SSHHostDriver:
             f"narwhal-engine check --run {quoted_launch}",
             local_dir / "prepare",
             stage="engine-check",
-            returns={"launch.json": f"{launch_rel}/launch.json"},
+            returns={
+                "launch.json": f"{launch_rel}/launch.json",
+                "checked.json": f"{launch_rel}/checked.json",
+            },
         )
         cleanup = (
             f"if test -e {quoted_launch}/container.id; then "
@@ -1135,7 +1234,7 @@ class SSHHostDriver:
         doc = AttestationDocument.load(
             local_dir / "attest" / "attestation" / "engine-attestation.json"
         )
-        self._start_sidecar(role, host, launch_rel, env_values)
+        sidecar_identity = self._start_sidecar(role, host, launch_rel, env_values)
         self._run_host_step(
             host,
             role,
@@ -1144,6 +1243,39 @@ class SSHHostDriver:
             local_dir / "verify",
             stage="sidecar-verify",
         )
+        start_doc = stage_run.read_json(local_dir / "start" / "container-start.json")
+        engine_identity = {
+            "host": host.id,
+            "container_id": start_doc["container_id"],
+            "started_at": start_doc["started_at"],
+        }
+        attest_path = local_dir / "attest" / "attestation" / "engine-attestation.json"
+        attest_products = (
+            dict(target_stages.attestation_outcome(attest_path, role).products)
+            if doc.launch is not None
+            else None
+        )
+        cache_file = local_dir / "cache" / "cache-layout.json"
+        cache_geom = (
+            cache_groups.geometry_digest(cache_file)
+            if self._captures_cache and cache_file.is_file()
+            else None
+        )
+        rel_local = (
+            str(local_dir.relative_to(self.deployment.directory))
+            if local_dir.is_relative_to(self.deployment.directory)
+            else str(local_dir)
+        )
+        self._last_boot[role] = {
+            "host": host.id,
+            "launch_rel": launch_rel,
+            "local_dir": rel_local,
+            "plan_sha256": file_digest(local_dir / "prepare" / "launch.json"),
+            "engine_identity": engine_identity,
+            "sidecar_identity": sidecar_identity,
+            "cache_geometry": cache_geom,
+            "attestation_products": attest_products,
+        }
         return doc
 
     def _check_cache_geometry(
@@ -1201,6 +1333,11 @@ class SSHHostDriver:
         role = self._role_of(iid)
         host = self.deployment.owner(role)
         self._current_fp = current_contract.fingerprint()
+        self._promoted_path().unlink(missing_ok=True)
+        self._active_image_id = candidate.image_id
+        merged = self._load_in_progress(candidate.image_id)
+        merged.update(self._rolled_roles)
+        self._save_in_progress(candidate.image_id, merged)
         try:
             self._stop_role_processes(role, host)
             self._backup_role_files(role, host, self._current_fp)
@@ -1232,12 +1369,22 @@ class SSHHostDriver:
                 f"{iid} attests build {doc.contract.fingerprint()}, "
                 f"expected {expected_next.fingerprint()}"
             )
+        if role in self._last_boot:
+            self._rolled_roles[role] = dict(self._last_boot[role])
+            merged = self._load_in_progress(candidate.image_id)
+            merged.update(self._rolled_roles)
+            self._save_in_progress(candidate.image_id, merged)
         return doc.contract
 
     def rollback_engine(self, iid: str) -> None:
         """Stop a candidate engine, restore its previous role files, and boot `current`."""
         role = self._role_of(iid)
         host = self.deployment.owner(role)
+        self._rolled_roles.pop(role, None)
+        if self._active_image_id is not None:
+            merged = self._load_in_progress(self._active_image_id)
+            if merged.pop(role, None) is not None:
+                self._save_in_progress(self._active_image_id, merged)
         try:
             self._stop_role_processes(role, host)
             env_values = self._restore_role_files(role, host, self._current_fp)
@@ -1251,6 +1398,11 @@ class SSHHostDriver:
         """Stop a failed engine and its sidecar without restarting it."""
         role = self._role_of(iid)
         host = self.deployment.owner(role)
+        self._rolled_roles.pop(role, None)
+        if self._active_image_id is not None:
+            merged = self._load_in_progress(self._active_image_id)
+            if merged.pop(role, None) is not None:
+                self._save_in_progress(self._active_image_id, merged)
         with contextlib.suppress(*_SSH_ERRORS):
             self._stop_role_processes(role, host)
 

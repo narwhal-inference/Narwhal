@@ -101,6 +101,8 @@ narwhal deploy roll
 
 Pass `--stop-after N` (`N >= 2`) to pause after `N` engines, then rerun `narwhal deploy roll` to finish. If the first pair fails validation, `roll` restores the previous image. On a later failure or interrupt, fix the cause and rerun `narwhal deploy roll` to resume.
 
+After `narwhal deploy roll` promotes the new image, `narwhal deploy plan` and `narwhal deploy run` adopt the rolled containers and limits into the run record. Unchanged fleets hold every stage with zero restarts. If you also change another fleet setting such as `spec.slo`, `run` executes only the stages affected by that change. An incomplete `--stop-after` roll or a failed later roll is not adopted.
+
 ## Upgrade a fleet on Kubernetes
 
 Helm installs CRDs on first install but does not update existing ones. Always apply the new CRD before upgrading the chart, then update the NarwhalFleet. Until the installed CRD matches the upgraded controller's schema, the controller sets `Stalled` to `True` (`"reason": "SchemaStale"`).
