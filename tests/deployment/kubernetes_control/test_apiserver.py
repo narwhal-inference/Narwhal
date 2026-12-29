@@ -523,6 +523,16 @@ def test_watch_and_wait_options_run_end_to_end_against_the_api_server(
         clock=clock,
         monotonic=clock,
     )
+    real_create = controller_client.create
+
+    def create_with_kubelet(kind, obj):
+        created = real_create(kind, obj)
+        if kind is JOB:
+            condition, log_text = run_job(created)
+            client._end(created, condition, log_text)
+        return created
+
+    controller_client.create = create_with_kubelet  # type: ignore[method-assign]
     controller_client.log = client.log  # type: ignore[method-assign]
     ctrl.informer._relist()
 

@@ -5,9 +5,12 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.timeout(30)
 def test_no_test_function_has_a_docstring():
     documented = [
         f"{path.relative_to(ROOT)}:{node.lineno}"
