@@ -26,6 +26,8 @@ from narwhal.deployment.ssh.target import deployment as ssh_target
 
 from .conftest import ENGINE_KEY, IMAGE, ROUTER_TOKEN
 
+pytestmark = pytest.mark.timeout(30)
+
 NEXT_IMAGE = "ghcr.io/example/engine@sha256:" + "9" * 64
 HOST_IMAGE_ID = "sha256:" + "4" * 64
 ENGINE_IMAGE_ID = "sha256:" + "3" * 64
