@@ -6,6 +6,51 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.66.0] - 2026-12-29
+
+### Highlights
+
+- **Live engine membership and scaling:** `narwhal fleet` joins and removes engines live. `narwhal deploy run` scales vLLM SSH fleets from 3 to 4 engines and back on 8x NVIDIA B200 (254/254 requests, 0 errors).
+- **Engine, router, and wave restarts:** `narwhal fleet restart` replaces one engine or router across SSH hosts and Kubernetes, and `narwhal fleet drain --wave` coordinates whole-wave drains.
+- **Unified CLI and live operator views:** `narwhal` unifies profiling, preflight, trials, manifest checks, diagnostics, redacted logs, port tunnels, journal summaries, and controller-served Kubernetes `fleet watch`.
+- **Completion validation and observability checks:** The router rejects invalid token IDs, counts, and `stream_options` with HTTP 400 and bounds truncated image headers. `make observe` checks renderer ports and scrape pools.
+
+### Added
+
+- `narwhal fleet join` [adds a running engine](https://docs.narwhal-inference.com/operate/membership/#add-an-engine) to the lease-holding router from the fleet file (`ENGINE`) or an entry file (`--entry FILE`). The command supports SSH hosts, `--router`, `--target kubernetes`, and `--format json`.
+- `narwhal fleet remove` [drains and removes an engine](https://docs.narwhal-inference.com/operate/membership/#remove-an-engine) across SSH, Kubernetes, and local fleets (`--deadline`, `--wait`). After removal, it prints the stop step and warns when the fleet file still lists the engine.
+- `narwhal fleet drain --wave` [drains every member engine](https://docs.narwhal-inference.com/operate/restart-engines/#request-the-wave-drain) across SSH, Kubernetes, and local fleets after an HTTP 503 stderr warning, with `--wait`. `narwhal fleet status` reports active wave state, members, and stop readiness.
+- `narwhal fleet restart` [restarts one engine](https://docs.narwhal-inference.com/operate/restart-engines/#restart-one-engine) by draining it, replacing its container or pod, and waiting until it returns to placement. It refuses before draining under `recovery.engine_restart_policy: whole_wave` or host CUDA IPC KV sharing without peer memory release.
+- On SSH hosts, `narwhal deploy run` [adds or removes engines](https://docs.narwhal-inference.com/deploy/rerun/#add-or-remove-an-engine-on-ssh-hosts) from `spec.engines.nodes` without restarting unchanged engines or the router. `narwhal deploy plan` lists the engines that the run `starts`, `joins`, `removes`, and `keeps`.
+- `narwhal fleet restart --role` [restarts `router` or `standby-router`](https://docs.narwhal-inference.com/operate/routers/#restart-a-router) on SSH hosts and Kubernetes and checks lease readiness. It refuses when the peer router is not ready and requires `--allow-outage` for a single router.
+- `narwhal fleet watch` and `--wait` on `drain`, `remove`, and `drain --wave` [run with `--target kubernetes`](https://docs.narwhal-inference.com/observe/live-view/#watch-a-fleet-on-kubernetes) through the fleet controller without extra RBAC permissions.
+- `narwhal` adds `--color {auto,always,never}` before or after any subcommand and honors `NO_COLOR` across terminal progress and live views.
+- `narwhal config validate` and `narwhal config inspect` validate `NarwhalFleet` YAML manifests offline for `ssh`, `kubernetes`, and `local` targets, with optional `--model` TTFT estimates. `narwhal config diff --left PATH --right PATH` prints redacted field differences.
+- `narwhal deploy` and `narwhal fleet` infer `--target` from explicit files or unambiguous workspace manifests. `narwhal fleet` supports `--target local` against `runs/dev`, and `narwhal completion {bash,zsh,fish}` prints shell completion scripts.
+- `narwhal` adds `profile {sweep,refit,merge,copy}`, `card {export,verify,list}`, `check {preflight,calibrate,output,verify-evidence}`, `trial {prepare,run}` with `--fleet` and `--run` auto-wiring, and `observe {up,targets}`. Existing `narwhal-*` and `python -m` entrypoints continue to work unchanged.
+- `narwhal check preflight`, `narwhal check calibrate`, `narwhal profile sweep`, and `narwhal trial run` show live Rich progress tables and KV matrices on terminals. Pipes and `--format json` output stay unchanged.
+- `narwhal deploy run` renders live stage progress tables on terminals for `--target local` and `--target kubernetes`. On local terminals, it also shows download byte progress, throughput, and ETA without changing non-TTY or `--format json` output.
+- `narwhal dev watch` and `narwhal fleet watch` add single-key controls for rolling windows, controller drawers, engine columns, and pausing. `narwhal fleet explain` prints split scoring, demand evidence, guards, and recent flips across all targets.
+- `narwhal journal summary` reports outcomes, SLO attainment, latency percentiles, prefix-cache hits, decode lending, retries, handoffs, and a `narwhal what-if` replay command. `narwhal journal tail` filters and follows appended or rotated request rows.
+- `narwhal deploy logs` and `narwhal fleet logs` multiplex timestamped, role-colored logs across local runs, SSH containers, and Kubernetes pods. Both commands redact environment and fleet secrets from text and JSON output.
+- `narwhal deploy tunnel` adds `--service` presets (`router`, `grafana`, `prometheus`, `all`, plus `witness` on SSH), reassigns busy loopback ports, and prints active forwards. `narwhal fleet ask` streams prompts and `--repeat` summaries across all targets.
+- `narwhal doctor` checks Python, disk space, manifests, token environment presence without printing values, SSH permissions, local ports, and Kubernetes CRD readiness. `narwhal deploy init` opens an interactive terminal wizard when invoked with no options.
+
+### Changed
+
+- `narwhal dev`, `narwhal config inspect`, and `narwhal fleet status` render formatted text and Rich tables on terminals by default. Pass `--format json` for JSON output.
+
+### Fixed
+
+- The router checks PNG and GIF header lengths before reading dimensions from base64 `data:` image URLs in `messages`. For a truncated header, the router treats the image size as unknown instead of failing with HTTP 500.
+- The router rejects negative token IDs and token IDs at or above `2**64` in `prompt` arrays on `POST /v1/completions` with HTTP 400 (`invalid_request_error`).
+- The router rejects `n`, `best_of`, `max_tokens`, and `max_completion_tokens` values below `1` with HTTP 400 (`invalid_request_error`) before tokenizing prompts or dispatching engine legs.
+- The router rejects non-object `stream_options` values and non-boolean `include_usage` or `continuous_usage_stats` fields in `stream_options` with HTTP 400 (`invalid_request_error`) before dispatch.
+- `narwhal-serve` keeps its background log writer running when a logging handler or filter raises an exception. The log writer reports the error through `Handler.handleError` and delivers subsequent records to healthy handlers.
+- `make observe` checks port `8081` on the Grafana image renderer's listen address before starting containers. `narwhal.observability.stack.start.cli` also verifies the pinned `renderer` image and fails immediately if a container exits or restarts.
+- `narwhal deploy run --target local` selects `127.0.0.1` on `lo` when the loopback interface has extra IPv4 addresses alongside `127.0.0.1`, such as on WSL2.
+- `narwhal.observability.stack.make_targets` accepts `--sidecar-url`, `--witness-url`, `--engine-gpu`, and `NARWHAL_*` defaults, and rejects port `0` and duplicate sidecar origins. `make observe` also waits for configured `sidecars` and `narwhal-witness` scrape pools during target collection.
+
 ## [0.65.0] - 2026-12-28
 
 ### Highlights
@@ -858,7 +903,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.65.0...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.66.0...HEAD
+[0.66.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.65.0...v0.66.0
 [0.65.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.1...v0.65.0
 [0.64.1]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.63.1...v0.64.0
