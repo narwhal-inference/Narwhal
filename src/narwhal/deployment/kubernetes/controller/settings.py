@@ -1,4 +1,4 @@
-"""Controller settings from the values of the narwhal chart."""
+"""Controller configuration parsed from Helm chart values and mount tables."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ SECRET_POLICY_SUFFIX = "-secrets"
 
 @dataclass(frozen=True)
 class Settings:
-    """Validated controller settings from the values of the narwhal chart."""
+    """Validated controller configuration loaded from Narwhal chart values."""
 
     values: Mapping[str, Any]
     policy: VolumePolicy
@@ -47,7 +47,7 @@ class Settings:
 
     @classmethod
     def of(cls, values: Mapping[str, Any]) -> Settings:
-        """Settings validated from a mapping of chart values."""
+        """Validate `values` and construct controller `Settings`."""
         problems = [
             f"{name} must name a Kubernetes object"
             for name in ("stateClaim", "engineServiceAccount", "admissionPolicy")
@@ -140,12 +140,12 @@ class Settings:
 
     @property
     def secret_policy(self) -> str:
-        """Name of the admission policy for the generated Secrets."""
+        """Admission policy name for controller-generated Secrets."""
         return self.admission_policy + SECRET_POLICY_SUFFIX
 
     @classmethod
     def load(cls, path: Path) -> Settings:
-        """Settings read from a JSON file."""
+        """Load and validate controller `Settings` from JSON file `path`."""
         try:
             values = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -155,13 +155,13 @@ class Settings:
         return cls.of(values)
 
     def backed_by(self, exports: Sequence[tuple[str, str]]) -> Settings:
-        """Settings with the NFS exports that back the state volume."""
+        """Return a copy of `Settings` recording the NFS `exports` backing the state volume."""
         values = {**self.values, STATE_EXPORTS: [list(export) for export in exports]}
         return dataclasses.replace(self, values=values, policy=VolumePolicy.from_values(values))
 
 
 def _grafana_admin(value: object) -> bool:
-    """Whether a value names the Grafana admin Secret, its owner and two distinct keys."""
+    """Return True when `value` specifies valid Grafana admin Secret settings."""
     if not isinstance(value, dict) or set(value) != {
         "secretName",
         "userKey",
@@ -178,7 +178,7 @@ def _grafana_admin(value: object) -> bool:
 
 
 def read_state_exports(state: Path, mountinfo: Path = MOUNTINFO) -> tuple[tuple[str, str], ...]:
-    """NFS exports that back the state volume, read from the mount table."""
+    """Read `(server, export_path)` NFS mounts backing `state` from `mountinfo`."""
     try:
         text = mountinfo.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:

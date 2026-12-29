@@ -1,4 +1,4 @@
-"""Action log of the `narwhal fleet` commands in a run directory."""
+"""Private JSONL action log for `narwhal fleet` commands in a run directory."""
 
 from __future__ import annotations
 
@@ -15,12 +15,12 @@ ACTIONS = "actions.jsonl"
 
 
 def path(run: Path) -> Path:
-    """Path of the action log of a run directory."""
+    """Return the fleet action log location inside `run`."""
     return run / DIRECTORY / ACTIONS
 
 
 def append(run: Path, document: Mapping[str, Any]) -> Path:
-    """Append one action document to the private action log and return its path."""
+    """Append one action record to the owner-only action log in `run`."""
     directory = run / DIRECTORY
     with contextlib.suppress(FileExistsError):
         directory.mkdir(mode=0o700)

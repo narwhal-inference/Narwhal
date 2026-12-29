@@ -1,4 +1,4 @@
-"""Stage contexts for the Jobs that run outside a stage."""
+"""Execution contexts for out-of-stage live checks, fleet requests, and key checks."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ KEY_CHECK = "key-check"
 
 @dataclass
 class LiveContext:
-    """Context for the Jobs of live checks, kept under the live directory of the run."""
+    """Execution context for live-check Jobs stored under the `live` subdirectory."""
 
     run_directory: Path
     stage: str = "live"
@@ -27,7 +27,7 @@ class LiveContext:
 
 @dataclass
 class FleetContext(LiveContext):
-    """Context for the Jobs of fleet requests, kept under the fleet directory of the run."""
+    """Execution context for fleet-request Jobs stored under the `fleet` subdirectory."""
 
     stage: str = "fleet"
 
@@ -38,7 +38,7 @@ class FleetContext(LiveContext):
 
 @dataclass
 class KeyContext:
-    """Context for the key-check Job."""
+    """Execution context for a standalone `key-check` or state-volume Job."""
 
     directory: Path
     stage: str = KEY_CHECK

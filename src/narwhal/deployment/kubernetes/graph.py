@@ -1,4 +1,4 @@
-"""Stage graph of the Kubernetes deployment target."""
+"""Deployment stage graph and input facts for the Kubernetes target."""
 
 from __future__ import annotations
 
@@ -43,14 +43,14 @@ def _own(
     produces: tuple[str, ...] = (),
     page: str = STAGE_FAILED,
 ) -> Stage:
-    """Stage that only the Kubernetes target runs."""
+    """Define a deployment stage specific to the Kubernetes target."""
     return Stage(name, scope, section, page, after, produces)
 
 
 def _shared(
     name: str, scope: str, after: tuple[str, ...] = (), produces: tuple[str, ...] = ()
 ) -> Stage:
-    """Stage of the deploy graph with the scope and order of the Kubernetes target."""
+    """Adapt a shared deployment stage to Kubernetes scope and ordering."""
     return replace(
         _DEPLOY_STAGES[name],
         scope=scope,
@@ -130,11 +130,12 @@ _SERVING = ("preflight", "router-start")
 
 
 def _reruns(*names: str) -> tuple[Rerun, ...]:
+    """Build non-cascading `Rerun` rules for the named stages."""
     return tuple(Rerun(name) for name in names)
 
 
 def _shared_fact(name: str, scope: str | None = None) -> Fact:
-    """Fact of the deploy graph, limited to the stages of the Kubernetes graph."""
+    """Filter a shared deployment fact to stages in the Kubernetes graph."""
     fact = _DEPLOY_FACTS[name]
     return replace(
         fact,

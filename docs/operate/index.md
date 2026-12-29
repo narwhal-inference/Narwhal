@@ -7,19 +7,19 @@ hide:
 
 # Operate
 
-Use these guides to inspect, drain, resize, restart, upgrade, and debug a running fleet on SSH hosts, Kubernetes, or a local workstation. To deploy a new fleet, see [Deploy](../deploy/index.md). To diagnose symptoms, see [Troubleshooting](../troubleshooting/index.md).
+Inspect, drain, resize, restart, upgrade, and debug a running fleet on SSH hosts, Kubernetes, or a local workstation. See [Deploy](../deploy/index.md) to deploy a new fleet, or [Troubleshooting](../troubleshooting/index.md) to diagnose failures.
 
 ## Commands and routes
 
-`narwhal fleet` sends control requests to the primary router (the router that holds the lease). Run commands from the directory containing `narwhal-fleet.yaml`, or pass `--fleet FILE`.
+`narwhal fleet` sends control requests to the primary (the router holding the lease). Run commands from the directory containing `narwhal-fleet.yaml`, or pass `--fleet FILE`.
 
 | Target | How `narwhal fleet` connects |
 | --- | --- |
-| SSH hosts | Opens an SSH forward to each router host and reads the control token from the secrets file. |
-| Kubernetes | Pass `--target kubernetes` (or let target inference select Kubernetes). Your workstation requires write access to `NarwhalFleet` (see [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet)), and the controller runs requests in a cluster Job. |
-| Local fleets | Targets `runs/dev` automatically when `runs/dev` holds a local fleet and `narwhal-fleet.yaml` is absent, or when you pass `--target local`. |
+| SSH hosts | Opens an SSH forward to each router host and loads the control token from the secrets file. Pass `--router URL` to query a reachable router directly. |
+| Kubernetes | Pass `--target kubernetes` (or rely on target inference). Requires write access to `NarwhalFleet` (see [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet)). The controller runs requests in a cluster Job. |
+| Local fleets | Uses `runs/dev` automatically when `runs/dev` holds a local fleet and `narwhal-fleet.yaml` is absent, or when you pass `--target local`. |
 
-`narwhal fleet watch`, `drain --wait`, `drain --wave --wait`, and `remove --wait` work across SSH, Kubernetes, and `--target local` fleets. `narwhal fleet restart` supports SSH and Kubernetes fleets, and rejects `--target local`. For all options, see [`narwhal fleet`](../reference/cli/fleet.md).
+`narwhal fleet watch`, `drain --wait`, `drain --wave --wait`, and `remove --wait` support SSH, Kubernetes, and `--target local` fleets. `narwhal fleet restart` supports SSH and Kubernetes fleets and rejects `--target local`. For all flags, see [`narwhal fleet`](../reference/cli/fleet.md).
 
 ### Inspect state, logs, and traffic
 
@@ -30,11 +30,11 @@ Use these guides to inspect, drain, resize, restart, upgrade, and debug a runnin
 | Watch live roles, latency, and switches | `narwhal fleet watch` | A running fleet on SSH, Kubernetes, or local |
 | Stream redacted router and engine logs | `narwhal fleet logs`, `narwhal deploy logs` | A run directory or Kubernetes namespace |
 | Send a test prompt or concurrency burst | `narwhal fleet ask` | A running fleet on SSH, Kubernetes, or local |
-| Read deployment stages and host checks | `narwhal deploy status` | The run directory of `narwhal deploy run` |
+| Read deployment stages and host checks | `narwhal deploy status` | The run directory from `narwhal deploy run` |
 
 ### Drain and readmit engines (membership unchanged)
 
-Under `individual`, drain and readmit one engine before draining another. The primary router rejects a single-engine drain while any other engine is out of service. See [Draining and readmitting engines](drain.md).
+The primary drains one engine at a time under `individual` (see [Draining and readmitting engines](drain.md)):
 
 | Task | Command | Prerequisites |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Under `individual`, drain and readmit one engine before draining another. The pr
 | --- | --- | --- |
 | Add one engine | `narwhal fleet join` | `individual` policy, complete contract, all members active, profile for the candidate |
 | Remove one engine | `narwhal fleet remove` | `individual` policy, complete contract, all other members active |
-| Reconcile membership to the fleet file | `narwhal fleet reset` | The run directory of `narwhal deploy run` |
+| Reconcile membership to the fleet file | `narwhal fleet reset` | The run directory from `narwhal deploy run` |
 
 ### Restart, upgrade, and collect diagnostics
 
@@ -56,7 +56,7 @@ Under `individual`, drain and readmit one engine before draining another. The pr
 | --- | --- | --- |
 | Restart one engine in place | `narwhal fleet restart` | `individual` policy, complete contract, no CUDA IPC KV peers on the host |
 | Restart one router | `narwhal fleet restart --role` | Ready peer router in a pair, or `--allow-outage` for a single router |
-| Restart engines, start a stopped router, or upgrade | `narwhal deploy run` | The run directory of `narwhal deploy run` |
+| Restart engines, start a stopped router, or upgrade | `narwhal deploy run` | The run directory from `narwhal deploy run` |
 | Forward router or monitoring ports | `narwhal deploy tunnel --service router` | An SSH or Kubernetes fleet |
 | Summarize or tail request journals | `narwhal journal summary`, `narwhal journal tail` | A router `journal.jsonl` file or run directory |
 | Collect a redacted diagnostic bundle | `narwhal diagnostics collect` | A router reachable from your workstation |

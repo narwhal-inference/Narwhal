@@ -1,4 +1,4 @@
-"""Stage graph of `narwhal deploy`: scopes, stages and the facts that rerun them."""
+"""SSH deployment stage graph: scopes, gates, stages, and rerun facts."""
 
 from __future__ import annotations
 

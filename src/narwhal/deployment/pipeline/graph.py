@@ -1,4 +1,4 @@
-"""Stage graph: scopes, stages and the facts whose changes rerun stages."""
+"""Stage graph model and validation for scopes, stages, facts, and reruns."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _FACT_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 @dataclass(frozen=True)
 class Scope:
-    """Kind of instance that a stage runs once for, such as a host or an engine."""
+    """Target granularity at which a stage runs, such as workstation, host, or engine."""
 
     name: str
     noun: str
@@ -30,7 +30,7 @@ class Scope:
 
 @dataclass(frozen=True)
 class Relation:
-    """Link from the instances of one scope to the instances of another."""
+    """Mapping from instances in a source scope to instances in a target scope."""
 
     name: str
     source: str
@@ -47,7 +47,7 @@ class Gate(NamedTuple):
 
 @dataclass(frozen=True)
 class Stage:
-    """Stage of a run, with its scope, prerequisites, products and recovery page."""
+    """Deployment stage definition with its scope, prerequisites, products, and recovery doc."""
 
     name: str
     scope: str
@@ -63,7 +63,7 @@ class Stage:
 
 @dataclass(frozen=True)
 class Rerun:
-    """Stage rerun by a changed fact, and the instances it reruns for."""
+    """Rule specifying which stage and instances rerun when a fact changes."""
 
     stage: str
     via: str | None = None
@@ -75,7 +75,7 @@ class Rerun:
 
 @dataclass(frozen=True)
 class Fact:
-    """Input, product or live observation whose change reruns stages."""
+    """Input, stage product, or live observation that triggers stage reruns on change."""
 
     name: str
     kind: str
@@ -87,7 +87,7 @@ class Fact:
 
 
 class StageGraph:
-    """Validated graph of stages and of the facts that rerun them."""
+    """Validated DAG of deployment stages and the facts that rerun them."""
 
     def __init__(
         self,
@@ -106,29 +106,29 @@ class StageGraph:
         self._validate()
 
     def order(self) -> tuple[str, ...]:
-        """Stage names in run order."""
+        """Return stage names in topological execution order."""
         return tuple(self.stages)
 
     def producer(self, fact: str) -> str:
-        """Stage that produces a fact."""
+        """Return the name of the stage that produces `fact`."""
         if fact not in self._producers:
             raise ValueError(f"fact {fact} has no producing stage")
         return self._producers[fact]
 
     def upstream(self, stage: str) -> frozenset[str]:
-        """Stages that a stage runs after, directly or through other stages."""
+        """Return all direct and transitive prerequisite stages for `stage`."""
         return self._upstream[stage]
 
     def downstream(self, stage: str) -> tuple[str, ...]:
-        """Stages that run after a stage, directly or through other stages."""
+        """Return all stages that depend directly or transitively on `stage`."""
         return tuple(name for name in self.stages if stage in self._upstream[name])
 
     def reruns(self, fact: str) -> tuple[Rerun, ...]:
-        """Reruns of a fact, with each onward rerun expanded to the later stages."""
+        """Return expanded rerun rules for `fact`, including downstream `onward` stages."""
         return self._reruns[fact]
 
     def reruns_of(self, stage: str) -> tuple[tuple[Fact, Rerun], ...]:
-        """Facts that rerun a stage, each with its rerun."""
+        """Return `(fact, rerun)` pairs for every fact that triggers `stage`."""
         return tuple(
             (fact, rerun)
             for fact in self.facts.values()
@@ -137,7 +137,7 @@ class StageGraph:
         )
 
     def definition(self, stage: str) -> str:
-        """Digest of a stage's definition and the facts that rerun it."""
+        """Compute the canonical digest of `stage` and its rerun dependencies."""
         spec = self.stages[stage]
         return canonical_digest(
             {
@@ -153,7 +153,7 @@ class StageGraph:
         )
 
     def document(self) -> dict[str, Any]:
-        """Graph as a JSON document."""
+        """Serialize the stage graph to a JSON-compatible dictionary."""
         return {
             "scopes": [vars(scope) for scope in self.scopes.values()],
             "relations": [vars(relation) for relation in self.relations.values()],
@@ -168,7 +168,7 @@ class StageGraph:
         }
 
     def digest(self) -> str:
-        """Digest of the graph document."""
+        """Compute the canonical digest of the full stage graph."""
         return canonical_digest(self.document())
 
     def _validate(self) -> None:

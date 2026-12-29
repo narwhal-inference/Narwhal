@@ -1,4 +1,4 @@
-"""Regular expressions shared by the NarwhalFleet schema and its checks."""
+"""Regular expressions for NarwhalFleet schema fields and validation checks."""
 
 from __future__ import annotations
 

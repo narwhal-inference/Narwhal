@@ -1,4 +1,4 @@
-"""Check for a change of the router storage, which a StatefulSet cannot take."""
+"""Immutability checks for router StatefulSet volume claim templates."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ _QUANTITY = re.compile(r"([0-9]+(?:\.[0-9]+)?)(k|[MGTPE]|[KMGTPE]i)?")
 
 
 def quantity(text: str) -> Decimal | None:
-    """Value of a Kubernetes quantity, or None when the text is not a quantity."""
+    """Parse a Kubernetes resource quantity string into a `Decimal`, or return None."""
     match = _QUANTITY.fullmatch(text.strip()) if isinstance(text, str) else None
     if match is None:
         return None
@@ -41,7 +41,7 @@ def quantity(text: str) -> Decimal | None:
 
 
 def router_storage_change(live: Mapping[str, Any], routers: Mapping[str, Any]) -> str | None:
-    """Message when the routers block changes the storage of the router StatefulSet, or None."""
+    """Return an error message when `routers` alters immutable StatefulSet storage, or None."""
     templates = (live.get("spec") or {}).get("volumeClaimTemplates") or []
     template = next(
         (

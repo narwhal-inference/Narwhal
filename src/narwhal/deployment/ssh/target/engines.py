@@ -1,4 +1,4 @@
-"""Engine and attestation sidecar stages of an SSH deployment."""
+"""Engine and attestation sidecar stages for SSH deployments."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ START_MARGIN_SECONDS = 60
 
 
 class Engines:
-    """Stage actions and live probes of the engines and their sidecars."""
+    """Stage actions and live probes for engine containers and attestation sidecars."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
@@ -44,7 +44,7 @@ class Engines:
         self._former_stopped = False
 
     def roles(self, context: StageContext) -> Outcome:
-        """Write the role files of every host and copy the files of this host to it."""
+        """Generate per-host role files and upload this host's role files."""
         env = self.deployment.stage_env(context.outputs("discover"))
         hosts = ssh_target.load_hosts(Path(env["NARWHAL_HOSTS"]), env)
         host = next(h for h in hosts if h.id == context.instance)
@@ -60,7 +60,7 @@ class Engines:
         return Outcome({"role_files": {"host": host.id, "files": files}})
 
     def role_files_now(self, instance: str, recorded: Any) -> Any:
-        """Recorded role files when the host still holds each of them."""
+        """Return `recorded` when every staged role file still exists on the host."""
         missing = self.deployment.live_ssh(instance).run(
             self.deployment.host(recorded["host"]),
             "roles",
@@ -70,7 +70,7 @@ class Engines:
         return None if missing.strip() else recorded
 
     def engine_inspect(self, context: StageContext) -> None:
-        """Inspect the engine host after stopping the engine and sidecar of this run."""
+        """Stop any prior engine and sidecar for this role and inspect the engine host."""
         role = context.instance
         work = self.deployment.remote(context)
         with self._former_lock:
@@ -122,7 +122,7 @@ class Engines:
                 )
 
     def engine_prepare(self, context: StageContext) -> Outcome:
-        """Prepare the launch plan of an engine on its host."""
+        """Generate the engine launch plan on its host."""
         role = context.instance
         launch = f"{self.deployment.remote(context)}/launch"
         self.deployment.step(
@@ -144,7 +144,7 @@ class Engines:
         )
 
     def engine_check(self, context: StageContext) -> None:
-        """Check the engine image and the launch plan on the host."""
+        """Validate the engine image and launch plan on the host."""
         role = context.instance
         launch = self.deployment.launch(context, role)
         self.deployment.step(
@@ -248,7 +248,7 @@ class Engines:
     def remove_container(
         ssh: SSH, host: Host, stage: str, identity: Mapping[str, Any], name: str
     ) -> str | None:
-        """Remove a container and return its earlier state, None when it was gone."""
+        """Force-remove a Docker container and return its prior state, or None if absent."""
         cid = shlex.quote(identity["container_id"])
         output = ssh.run(
             host,
@@ -263,7 +263,7 @@ class Engines:
 
     @staticmethod
     def container_state(ssh: SSH, host: Host, stage: str, identity: Mapping[str, Any]) -> Any:
-        """Recorded identity of a container that still runs from its recorded start."""
+        """Return `identity` when its container still runs with the recorded start time."""
         output = ssh.run(
             host,
             stage,
@@ -289,7 +289,7 @@ class Engines:
         )
 
     def launch_usable(self, instance: str, recorded: Any) -> Any:
-        """Recorded launch when its plan is unchanged and its engine still runs."""
+        """Return `recorded` when `launch.json` is unchanged and any started container runs."""
         from ...pipeline import run_record
 
         launch = shlex.quote(recorded["directory"])
@@ -332,7 +332,7 @@ cat {launch}/container-start.json 2> /dev/null || echo '{{}}'
         return recorded if output[2:3] == [f"true {start.get('started_at')}"] else None
 
     def engine_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded engine identity when its container still runs."""
+        """Return `recorded` when the engine container is still running."""
         return self.container_state(
             self.deployment.live_ssh(instance),
             self.deployment.host(recorded["host"]),
@@ -341,7 +341,7 @@ cat {launch}/container-start.json 2> /dev/null || echo '{{}}'
         )
 
     def sidecar_start(self, context: StageContext) -> Outcome:
-        """Start the attestation sidecar of an engine."""
+        """Start an engine's supervised attestation sidecar and wait for readiness."""
         role = context.instance
         host = self.deployment.owner(role)
         _, _, package = self.deployment.package_of(context)
@@ -374,7 +374,7 @@ cat {launch}/container-start.json 2> /dev/null || echo '{{}}'
         )
 
     def sidecar_verify(self, context: StageContext) -> None:
-        """Verify the attestation of the sidecar against the live engine."""
+        """Verify the sidecar's signed attestation against the live engine."""
         role = context.instance
         launch = shlex.quote(self.deployment.launch(context, role))
         work = shlex.quote(self.deployment.remote(context))
@@ -394,7 +394,7 @@ cat {launch}/container-start.json 2> /dev/null || echo '{{}}'
         )
 
     def sidecar_running(self, instance: str, recorded: Any) -> Any:
-        """Sidecar identity confirmed on the host and verified again after a restart."""
+        """Confirm the sidecar container is running and re-verify it after any restart."""
         _, remote_dir, _ = self.deployment.recorded_package()
         entry = self.deployment.status.recorded_entry("engine-prepare", instance)
         launch = shlex.quote(entry["products"]["launch"]["directory"])

@@ -1,4 +1,4 @@
-"""Start, identity and termination of engines that run as native processes."""
+"""Startup, HTTP identity checks, and process-group teardown for native engines."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ from ..pipeline import stages
 
 
 def process_identity(pid: int) -> dict[str, int | str]:
-    """PID, boot ID and start ticks of a process group leader."""
+    """Return the PID, boot ID, and start ticks for process-group leader `pid`."""
     boot_id = processes.boot_id()
     found = processes.stat(pid)
     if not found.running or os.getpgid(pid) != pid:
@@ -56,7 +56,7 @@ def process_identity(pid: int) -> dict[str, int | str]:
 
 
 def native_identity(run: Path, plan: dict, pid: int | str) -> EngineIdentity:
-    """Identity reported over HTTP by a native engine."""
+    """Fetch the live HTTP `EngineIdentity` of a native engine process."""
     backend = engine_backend(plan.get("engine"))
     headers = launch_headers(run, plan)
     return asyncio.run(
@@ -70,7 +70,7 @@ def native_identity(run: Path, plan: dict, pid: int | str) -> EngineIdentity:
 
 
 def owns_process(identity: dict) -> bool:
-    """Whether the recorded identity still names a live process group leader."""
+    """Return True when `identity` still matches a running process-group leader."""
     try:
         return process_identity(identity["pid"]) == identity
     except (FileNotFoundError, ProcessLookupError, ValueError):
@@ -78,7 +78,7 @@ def owns_process(identity: dict) -> bool:
 
 
 def group_members(identity: dict) -> dict[int, int]:
-    """Running processes in the group of a recorded engine, with their start ticks."""
+    """Return `{pid: start_ticks}` for live processes in `identity`'s process group."""
     if processes.boot_id() != identity["boot_id"]:
         return {}
     leader = identity["pid"]
@@ -101,7 +101,7 @@ def group_members(identity: dict) -> dict[int, int]:
 
 
 def _unreaped_leader(identity: dict) -> bool:
-    """Whether the leader process exited but its parent has not reaped it."""
+    """Return True when the group leader has exited and awaits reaping by its parent."""
     try:
         found = processes.stat(identity["pid"])
     except (OSError, ValueError):
@@ -122,7 +122,7 @@ def _signal_members(members: dict[int, int], sig: signal.Signals) -> None:
 
 
 def _checked_plan(run: Path, plan: dict) -> dict:
-    """Runtime check of a native plan whose model, hooks and configuration are unchanged."""
+    """Verify that the native plan, model, hooks, and config files are unchanged."""
     if plan.get("backend") != "native":
         raise ValueError("native start requires a native launch plan")
     checked = read_checked(run)
@@ -226,7 +226,7 @@ def _wait_ready(run: Path, plan: dict, identity: dict, seconds: int) -> None:
 
 
 def terminate(identity: dict, grace_seconds: float = 10.0) -> None:
-    """Stop every process in the group of a native engine, with SIGKILL after the grace period."""
+    """Terminate a native engine's process group and escalate to SIGKILL if needed."""
     members = group_members(identity)
     if not owns_process(identity) and not _unreaped_leader(identity):
         detail = (
@@ -259,7 +259,7 @@ def terminate(identity: dict, grace_seconds: float = 10.0) -> None:
 
 
 def stop(run: Path) -> None:
-    """Terminate the native engine of a launch directory and record the stop."""
+    """Terminate the native engine in `run` and write `native-stop.json`."""
     identity = json.loads((run / "native-process.json").read_text())
     terminate(identity)
     remove_kv_events_directory(json.loads((run / "launch.json").read_text()))
@@ -273,7 +273,7 @@ STARTUP_RECORDS = ("shared-start.json", "native-start.json", "container.id", "na
 
 
 def own_gpu(run: Path, plan: dict) -> str:
-    """UUID of the single GPU assigned to a native engine."""
+    """Return the UUID of the single CUDA GPU assigned to a native engine."""
     selected = read_env(run / "engine.env").get("CUDA_VISIBLE_DEVICES", "")
     if not re.fullmatch(r"GPU-[0-9A-Za-z-]+", selected):
         raise ValueError(
@@ -297,7 +297,7 @@ def _memory_fraction(plan: dict) -> Decimal:
 
 
 def validate_native_runs(runs: list[Path]) -> list[tuple[Path, dict]]:
-    """Validated launch dirs and plans for native single-GPU engines."""
+    """Validate and load launch directories and plans for native single-GPU engines."""
     if not 1 <= len(runs) <= 8 or len(set(runs)) != len(runs):
         raise ValueError("native start requires one to eight distinct launch directories")
     selected = [(run, load(run)) for run in runs]
@@ -337,7 +337,7 @@ def start_each(runs: list[Path], ready_seconds: int = READY_SECONDS) -> None:
 
 
 def _start(selected: list[tuple[Path, dict]], ready_seconds: int, *, shared: bool) -> None:
-    """Start each engine within its GPU memory budget and stop the started ones on a failure."""
+    """Start each engine within its GPU memory budget and stop started engines on failure."""
     record_name = "shared-start.json" if shared else "native-start.json"
     started: list[Path] = []
     baseline_used: int | None = None

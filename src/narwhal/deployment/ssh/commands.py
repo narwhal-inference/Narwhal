@@ -205,7 +205,7 @@ def first_run(args: argparse.Namespace) -> int | None:
 
 
 def fleet_hosts(args: argparse.Namespace, env: dict[str, str]) -> list[Host]:
-    """Host entries loaded from `--hosts` or `NARWHAL_HOSTS`."""
+    """Load host entries from `--hosts` or `NARWHAL_HOSTS`."""
     return load_hosts(args.hosts or Path(env["NARWHAL_HOSTS"]), env)
 
 
@@ -283,7 +283,7 @@ def access_command(hosts: list[Host], env: dict[str, str]) -> int:
 
 
 def recorded(args: argparse.Namespace, env: dict[str, str]) -> tuple[Any, list[Host]]:
-    """`Deployment` instance and discovered host list loaded from `--run`."""
+    """Load the `Deployment` instance and discovered host list from `--run`."""
     deployment = stage_run.Deployment(args.run.resolve(), env)
     stage_env, _, _ = deployment.recorded_package()
     return deployment, load_hosts(Path(stage_env["NARWHAL_HOSTS"]), stage_env)
@@ -389,7 +389,7 @@ _NEEDS_FILE = (
 
 
 def check_signature(args: argparse.Namespace) -> None:
-    """Reject --skip-signature-check without a local release manifest on SSH hosts."""
+    """Reject `--skip-signature-check` without a local release manifest on SSH hosts."""
     if not args.skip_signature_check:
         return
     if args.target != "ssh":
@@ -567,7 +567,7 @@ def _inspect(args: argparse.Namespace, env: Mapping[str, str], ssh: SSH) -> _Ins
 def _derived_env(
     env: Mapping[str, str], inspected: _Inspected | None, read: topology.Derived | None = None
 ) -> tuple[dict[str, str], str]:
-    """Environment overlay for the TTFT budget estimate paired with its basis description."""
+    """Build the TTFT budget environment overlay and its basis description."""
     if inspected is not None and read is not None and read.engines:
         priced = topology.overlay(env, read.values)
         return priced, f"{inspected.why}, so " + price_env(priced, "from nvidia-smi")
@@ -746,7 +746,7 @@ def planned_engines(
     decisions: Sequence[Decision],
     until: str,
 ) -> dict[str, list[str]]:
-    """Engine IDs that a planned SSH run starts, joins, removes, and keeps."""
+    """Return the engine IDs that a planned SSH run starts, joins, removes, and keeps."""
     return membership.planned_engines(directory, deployment, inputs, decisions, until)
 
 
@@ -798,7 +798,7 @@ def _plan(args: argparse.Namespace, env: dict[str, str]) -> int:
 
 
 def unsigned_note(args: argparse.Namespace) -> str:
-    """Warning text when `--skip-signature-check` skips release-manifest signature checks."""
+    """Format the warning note for `--skip-signature-check`."""
     return (
         f"--skip-signature-check: the release manifest {args.release_manifest} deploys without "
         "a check of its signature, as a manifest built locally"
@@ -817,7 +817,7 @@ def _topology_notes(args: argparse.Namespace, env: dict[str, str]) -> list[str]:
 
 
 def _exposure(env: Mapping[str, str]) -> list[str]:
-    """Warning note when `spec.ssh.router.url` binds a globally routable IP address."""
+    """Return a warning note when `spec.ssh.router.url` binds a global IP address."""
     try:
         address = ipaddress.ip_address(urlsplit(env.get("NARWHAL_ROUTER_URL", "")).hostname or "")
     except ValueError:
@@ -833,7 +833,7 @@ def _exposure(env: Mapping[str, str]) -> list[str]:
 
 
 def _derived_key(env: Mapping[str, str]) -> list[str]:
-    """Note for a fleet whose attestation key derives from the control token."""
+    """Return a note when the attestation key derives from `routerToken`."""
     if env.get(ATTESTATION_KEY_ENV):
         return []
     return [
@@ -886,7 +886,7 @@ _RESUMED = (
 
 
 def _invocation(action: str, args: argparse.Namespace) -> str:
-    """Shell command string that resumes this `narwhal deploy` invocation."""
+    """Format the shell command that resumes this `narwhal deploy` invocation."""
     if getattr(args, "fleet_written", None):
         kept = [
             f" --{name.replace('_', '-')}"
@@ -917,7 +917,7 @@ _READY = re.compile(r"monitoring: (\w+) ready at (\S+)")
 
 
 def monitoring_tunnels(scope: str, env: Mapping[str, str]) -> list[str]:
-    """Suggested `narwhal deploy tunnel` commands for Prometheus and Grafana."""
+    """Build suggested `narwhal deploy tunnel` commands for Prometheus and Grafana."""
     defaults = deploy_inputs.MONITORING_DEFAULTS
     listeners = {name: env.get(name) or default for name, default in defaults.items()}
     services: dict[str, list[tuple[str, str]]] = {}
@@ -1227,7 +1227,7 @@ def _status(args: argparse.Namespace, env: dict[str, str]) -> int:
 
 
 def _strays(deployment: Any) -> tuple[list[dict[str, Any]] | None, list[str]]:
-    """Unrecorded containers found on SSH hosts paired with formatted warning lines."""
+    """Find unrecorded containers on SSH hosts and format their warning lines."""
     try:
         found = deployment.teardown.strays()
     except (RemoteError, RemoteTimeout, supervision.SupervisionError, OSError) as error:

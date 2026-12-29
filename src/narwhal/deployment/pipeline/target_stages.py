@@ -1,4 +1,4 @@
-"""Stage arguments, fleet files and outcomes shared by the deployment targets."""
+"""Shared stage arguments, fleet config builders, and outcomes across deploy targets."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ PROFILE_SETTINGS = (
 
 
 def capable(env: Mapping[str, str], capability: str) -> bool | None:
-    """Whether the fleet has a capability, or None for an unknown capability."""
+    """Return True when `env` enables `capability`, False when disabled, or None if unknown."""
     backend = launcher(env.get("NARWHAL_ENGINE_BACKEND"))
     if capability == CACHE_CAPTURE:
         return cache_capture(backend) is not None
@@ -46,7 +46,7 @@ def capable(env: Mapping[str, str], capability: str) -> bool | None:
 
 
 def profile_fleet(source: Path, work: str, env: Mapping[str, str]) -> dict[str, Any]:
-    """Fleet file of the profile stage, with its fit limits, lending setting and work directory."""
+    """Build the `profile` stage fleet config with fit limits, lending, and output path."""
     fleet = _json(source)
     settings = router_settings.read(env)
     margin = settings.get("controller", {}).get("reactive", {}).get("movement_margin")
@@ -60,7 +60,7 @@ def profile_fleet(source: Path, work: str, env: Mapping[str, str]) -> dict[str, 
 
 
 def profile_args(values: Settings, fleet: str, limits: str, backend: str | None) -> list[str]:
-    """Command line of `narwhal-profile` for the profile stage."""
+    """Build the `narwhal-profile` command line for the `profile` stage."""
     args = [
         "narwhal-profile",
         "--fleet",
@@ -85,7 +85,7 @@ def profile_args(values: Settings, fleet: str, limits: str, backend: str | None)
 
 
 def calibrate_args(values: Settings, fleet: str, out: str, base: str | None = None) -> list[str]:
-    """Command line of the first-token calibration for the calibrate stage."""
+    """Build the `narwhal-check` first-token calibration command line."""
     return [
         "narwhal-check",
         "--fleet",
@@ -104,7 +104,7 @@ def calibrate_args(values: Settings, fleet: str, out: str, base: str | None = No
 
 
 def calibration_base(context: StageContext, values: Settings, fleet: Path) -> Path | None:
-    """Latest earlier attempt whose incomplete calibration this attempt can extend."""
+    """Find the most recent prior attempt with a compatible incomplete calibration."""
     earlier = sorted(
         (
             (int(found.name.removeprefix("attempt-")), found)
@@ -142,7 +142,7 @@ def limits_fleet(
     work: str,
     state_path: str,
 ) -> tuple[dict[str, Any], float, feasibility.Targets]:
-    """Fleet file with the calibrated first-token timeout, the candidate deadline and the SLO."""
+    """Build the `fleet-limits` fleet config and return `(fleet, candidate_s, targets)`."""
     profiled = context.outputs("profile") / "host"
     calibrated = context.outputs("calibrate") / "host"
     artifact = _json(calibrated / "first-token-calibration.json")
@@ -150,8 +150,7 @@ def limits_fleet(
     if not isinstance(candidate, (int, float)) or not math.isfinite(candidate):
         raise ValueError("the first-token calibration names no candidate deadline")
     fleet = _json(calibrated / "fleet.json")
-    # The calibrate copy keeps the profile stage's settings, which a later profile run
-    # may have changed without rerunning calibrate.
+    # Drop profile settings saved during calibrate in case profile reran afterward.
     for path in PROFILE_SETTINGS:
         _drop(fleet, path)
     engine = fleet.setdefault("engine", {})
@@ -167,7 +166,7 @@ def limits_fleet(
 
 
 def attestation_outcome(path: Path, role: str) -> Outcome:
-    """Stage outcome with the binding and engine contract of an attestation."""
+    """Extract the binding digest and engine contract from an attestation file."""
     document = AttestationDocument.load(path)
     if document.launch is None:
         raise ValueError(f"{role}: the attestation holds no launch evidence")
@@ -180,7 +179,7 @@ def attestation_outcome(path: Path, role: str) -> Outcome:
 def restarted_engines(
     previous: Path, before: Mapping[str, Any], state: Mapping[str, Any]
 ) -> tuple[list[str], list[str]]:
-    """Restarted engines as instance ids, and as labels with their last starts under the router."""
+    """Identify restarted engine IDs and annotate them with router-recorded start times."""
     restarted = sorted(
         role for role, engine in state["engines"].items() if before["engines"].get(role) != engine
     )
@@ -191,7 +190,7 @@ def restarted_engines(
 
 
 def _drop(fleet: dict[str, Any], path: tuple[str, ...]) -> None:
-    """Remove a nested key from a fleet file when it is present."""
+    """Delete a nested key path from `fleet` if present."""
     node: Any = fleet
     for part in path[:-1]:
         node = node.get(part) if isinstance(node, dict) else None

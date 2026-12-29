@@ -98,40 +98,40 @@ class Reporter(Observer):
 
 
 def terminal(json: bool) -> Console | None:
-    """Interactive console on standard output, or None for JSON output, pipes, or --color never."""
+    """Return an interactive stdout console, or None for JSON, pipes, or `--color never`."""
     return interactive_console(json=json)
 
 
 def gate(stage: Stage) -> tuple[int, str]:
-    """Gate `(number, title)` for `stage`, or `(0, '')` for an ungated stage."""
+    """Return `(number, title)` for `stage.gate`, or `(0, '')` when ungated."""
     return (stage.gate.number, stage.gate.title) if stage.gate else (0, "")
 
 
 def split(name: str) -> tuple[str, str]:
-    """Pair of `(name, instance)` parsed from a `stage[instance]` record key."""
+    """Split a `stage[instance]` record key into `(stage, instance)`."""
     found = _KEY.fullmatch(name)
     return (found[1], found[2] or "") if found else (name, "")
 
 
 def clock(seconds: float) -> str:
-    """Elapsed duration formatted as `M:SS` or `H:MM:SS`."""
+    """Format an elapsed duration in seconds as `M:SS` or `H:MM:SS`."""
     minutes, rest = divmod(max(int(seconds), 0), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
 def counted(count: int, noun: str) -> str:
-    """Count and `noun` inflected for singular or plural."""
+    """Format `count` with `noun` inflected for singular or plural."""
     return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
 def generic(text: str, instance: str) -> str:
-    """Copy of `text` with `[instance]` replaced by `[*]`."""
+    """Replace `[instance]` with `[*]` in `text`."""
     return text.replace(f"[{instance}]", "[*]") if instance else text
 
 
 def brief(reasons: Sequence[str]) -> list[str]:
-    """Deduplicated stage-run reasons shortened for terminal rows."""
+    """Deduplicate and shorten stage-run reasons for terminal display."""
     gone = {reason.removesuffix(" is gone") for reason in reasons if reason.endswith(" is gone")}
     found: list[str] = []
     for reason in reasons:
@@ -410,7 +410,7 @@ class View(Reporter):
         self.activity(f"{host}: {operation or stage}" + (f" ({stage})" if operation else ""))
 
     def progress(self) -> tuple[float, int, int]:
-        """Tuple of `(fractional_done, settled_stages, shown_stages)` across visible rows."""
+        """Return `(fractional_done, settled_stages, shown_stages)` across visible rows."""
         rows = [row for row in self.rows.values() if row.shown]
         done = 0.0
         settled = 0
@@ -430,7 +430,7 @@ class View(Reporter):
         return [match for _, match in found if match is not None]
 
     def mark(self, state: str, *, live: bool = False) -> RenderableType:
-        """Status glyph for `state`, or an animated spinner for an active live row."""
+        """Return the status glyph for `state`, or a spinner for an active live row."""
         if live and self.animated and state == ACTIVE:
             return self._spinner
         return _mark(self.console, state)
@@ -563,7 +563,7 @@ class View(Reporter):
         )
 
     def table(self, *, final: bool = False) -> Table:
-        """Rich grid of gates and stages for the live frame or final summary."""
+        """Build the gate and stage grid for the live frame or final summary."""
         now = self.now()
         grid = _grid(ellipsis=True)
         gates: dict[tuple[int, str], list[_Row]] = {}
@@ -591,7 +591,7 @@ class View(Reporter):
         return lines
 
     def frame(self) -> RenderableType:
-        """Current renderable frame for the live terminal view."""
+        """Render the current frame of the live terminal view."""
         with self._lock:
             latest = (
                 [
@@ -737,7 +737,7 @@ class View(Reporter):
     def succeeded(
         self, title: str, facts: Sequence[tuple[str, str]], commands: Sequence[str] = ()
     ) -> None:
-        """Print the final summary, the result panel and the next commands."""
+        """Print the final stage summary, result panel, and suggested next commands."""
         self._summary()
         width = self.console.size.width
         art = None
@@ -840,7 +840,7 @@ def print_written(
 
 
 def checked(hosts: Sequence[str]) -> str:
-    """Summary line naming hosts with a reachable Docker daemon and free fleet ports."""
+    """Format a summary line for hosts with reachable Docker and free fleet ports."""
     return f"checked {', '.join(hosts)}: Docker answers, and the fleet's ports are free"
 
 
@@ -1033,7 +1033,7 @@ class Checking:
         return grid
 
     def frame(self) -> RenderableType:
-        """Current renderable frame for the liveness-check view."""
+        """Render the current frame of the liveness-check view."""
         with self._lock:
             title = Text("Checking what the run started", style="bold")
             latest = (
@@ -1076,7 +1076,7 @@ class Checking:
 
 
 def stopped_lines(processes: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Per-host summary lines listing processes stopped and containers removed during teardown."""
+    """Format per-host summary lines of stopped processes and removed containers."""
     hosts: dict[str, list[Mapping[str, Any]]] = {}
     for process in processes:
         hosts.setdefault(str(process["host"]), []).append(process)

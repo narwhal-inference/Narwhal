@@ -1,4 +1,4 @@
-"""Stage time limits, remote command errors and interruption of running commands."""
+"""Stage timeouts, remote command errors, and thread-scoped command interruption."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ MIN_STAGE_LIMIT_S = 0.001
 
 
 def stage_limit(env: Mapping[str, str], stage: str) -> float:
-    """Time limit of a stage in seconds, from the environment or the default."""
+    """Return the timeout in seconds for `stage` from `env` or `STAGE_LIMITS`."""
     default = STAGE_LIMITS[stage]
     for name in (
         "NARWHAL_STAGE_" + re.sub(r"[^A-Z0-9]", "_", stage.upper()) + "_TIMEOUT_SECONDS",
@@ -68,7 +68,7 @@ def stage_limit(env: Mapping[str, str], stage: str) -> float:
 
 
 class RemoteError(RuntimeError):
-    """Failure of a remote operation on a host, with its log."""
+    """Remote host command failure with its stage and log path."""
 
     def __init__(self, host: str, stage: str, operation: str, log: Path, cause: str = ""):
         self.stage = stage
@@ -77,7 +77,7 @@ class RemoteError(RuntimeError):
 
 
 class RemoteTimeout(TimeoutError):
-    """Remote operation that exceeded the time limit of its stage."""
+    """Remote host command that exceeded its stage timeout."""
 
     def __init__(self, host: str, stage: str, operation: str, log: Path, limit: float):
         self.stage = stage
@@ -93,13 +93,13 @@ class RemoteTimeout(TimeoutError):
 
 
 class CommandCancelled(KeyboardInterrupt):
-    """Interruption of a running remote command."""
+    """Interrupted remote host command."""
 
     pass
 
 
 class Interruption:
-    """Interrupt request for the remote commands of one task."""
+    """Thread-safe interrupt tracker for active or next remote commands in a task."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -108,7 +108,7 @@ class Interruption:
         self._hit: set[str] = set()
 
     def interrupt(self) -> None:
-        """Interrupt the running commands, or the next command to start when none is running."""
+        """Interrupt all running commands, or arm an interrupt for the next command."""
         with self._lock:
             if not self._running:
                 self._pending = True
@@ -145,14 +145,14 @@ _THREAD = threading.local()
 
 
 def current_interruption() -> Interruption | None:
-    """Interruption that covers the current thread, if any."""
+    """Return the active `Interruption` bound to the current thread, if any."""
     found: Interruption | None = getattr(_THREAD, "interruption", None)
     return found
 
 
 @contextmanager
 def interruptible(interruption: Interruption | None) -> Iterator[None]:
-    """Place the commands of the current thread under an interruption."""
+    """Bind `interruption` to remote commands executed on the current thread."""
     previous = current_interruption()
     _THREAD.interruption = interruption
     try:
@@ -162,7 +162,7 @@ def interruptible(interruption: Interruption | None) -> Iterator[None]:
 
 
 class Shell(Protocol):
-    """Runner of scripts on the hosts of a fleet."""
+    """Protocol for running shell scripts on fleet hosts."""
 
     def run(
         self,

@@ -16,7 +16,7 @@ PROBE_TIMEOUT_S = 120.0
 
 @dataclass(frozen=True)
 class DirectEngine:
-    """Settings of one engine started directly from a binary."""
+    """Launch settings for one engine started directly from a binary."""
 
     model: Path
     served_name: str
@@ -45,32 +45,32 @@ class DirectStart(ABC):
 
     @abstractmethod
     def check(self, binary: Path, runtime: dict[str, Any]) -> str:
-        """Version reported by the engine binary."""
+        """Check the engine binary against `runtime` and return its version string."""
         ...
 
     @abstractmethod
     def command(self, binary: Path, engine: DirectEngine) -> list[str]:
-        """Command line that starts the engine."""
+        """Build the command line that starts `engine`."""
         ...
 
     def environment(
         self, binary: Path, inherited: Mapping[str, str] | None = None
     ) -> dict[str, str]:
-        """Environment variables needed by the engine binary."""
+        """Return environment variables needed by the engine binary."""
         return {}
 
     @abstractmethod
     def probe(self, served_name: str) -> tuple[str, dict[str, Any]]:
-        """Endpoint path and request body of the measurement request."""
+        """Return the endpoint path and JSON body for a measurement probe."""
         ...
 
     def probe_requests(self, runtime: dict[str, Any]) -> int:
-        """Number of concurrent measurement requests sent to each engine."""
+        """Return the number of concurrent measurement requests per engine."""
         return 1
 
     @abstractmethod
     def figures(self, reply: dict[str, Any], runtime: dict[str, Any]) -> NominalFigures:
-        """Nominal figures read from the reply to a measurement request."""
+        """Parse nominal timings and capacity from a measurement probe reply."""
         ...
 
 
@@ -80,7 +80,7 @@ def measure(
     runtime: dict,
     headers: Mapping[str, str] | None = None,
 ) -> dict[str, NominalFigures]:
-    """Nominal figures of every engine in a fleet, measured with concurrent requests."""
+    """Measure nominal timings and capacity across every engine in `fleet`."""
     endpoint, body = start.probe(fleet["model"])
     each = start.probe_requests(runtime)
     if each < 1:

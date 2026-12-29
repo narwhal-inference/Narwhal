@@ -1,4 +1,4 @@
-"""Chart values and fleet entries of a set of engines started directly in Kubernetes."""
+"""Helm chart values and fleet entries for engines started directly in Kubernetes."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def direct_values(
     service: str = "engines",
     state_claim: str = "narwhal-state",
 ) -> dict[str, Any]:
-    """Chart values of a set of engines started directly from the engine binary."""
+    """Build Helm chart values for engines started directly from the engine binary."""
     if count < 2:
         raise ValueError("a disaggregated fleet needs at least two engines")
     start = load_backend(backend).direct_start()
@@ -84,7 +84,7 @@ def direct_values(
 
 
 def fleet_engines(values: Mapping[str, Any], cluster_domain: str = "cluster.local") -> list[dict]:
-    """Fleet file entries of a direct engine set, with the first half of the engines on prefill."""
+    """Build fleet engine entries with the first half assigned to prefill."""
     count = values["count"]
     domain = f"{values['serviceName']}.{values['namespace']}.svc.{cluster_domain}"
     return [

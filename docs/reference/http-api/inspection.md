@@ -68,7 +68,7 @@ Returns the single served model (`model` in the fleet file), with `owned_by` set
 
 ### Response
 
-List that contains the model served by the router.
+List response containing the served model.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ List that contains the model served by the router.
 
 #### `data[]`
 
-The model served by the router.
+Model entry served by the router.
 
 | Field | Type | Description |
 | --- | --- | --- |

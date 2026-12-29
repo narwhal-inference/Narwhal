@@ -217,7 +217,7 @@ def _previous_image(directory: Path, orig_image: str, current_contract: EngineCo
 def _check_colocated_peer_release(
     deployment: stage_run.Deployment, roles_dir: Path, backend_name: str
 ) -> None:
-    """Refuse colocated SSH hosts whose launch settings retain a stopped peer's GPU memory."""
+    """Reject colocated SSH hosts whose launch settings retain a stopped peer's GPU memory."""
     engine_launcher = launcher(backend_name)
     for host in deployment.hosts():
         engine_roles = [role for role in host.roles if role.startswith("engine-")]
@@ -251,7 +251,7 @@ def _steps_preserve_split_pair(
     initial_next_roles: Mapping[str, str],
     active_current: set[str],
 ) -> bool:
-    """Whether every Phase 2 step keeps a live same-build `(prefill, decode)` pair during drains."""
+    """Return True when every Phase 2 step keeps a live same-build `(prefill, decode)` pair."""
     upgraded = dict(initial_next_roles)
     remaining = set(active_current)
     for iid in later:
@@ -291,7 +291,7 @@ def _order_remaining_current(
     *,
     absent_from_router: Collection[str] = (),
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    """Ordered remaining current-build engine IDs and their target roles on the next build."""
+    """Order remaining current-build engine IDs and choose their target roles on `next`."""
     absent_set = set(absent_from_router)
     absent = [iid for iid in candidates if iid in absent_set]
     present = [iid for iid in candidates if iid not in absent_set]
@@ -594,7 +594,7 @@ def _plan_resumed_order(
 
 
 class SSHHostDriver:
-    """Remote SSH host and router-host operations of `narwhal deploy roll`."""
+    """Remote SSH engine-host and router-host operations for `narwhal deploy roll`."""
 
     def __init__(
         self,
@@ -642,12 +642,12 @@ class SSHHostDriver:
 
     @property
     def engine_held(self) -> bool:
-        """Whether the engine holds its own role."""
+        """True when each engine holds its own role state."""
         return self._switcher.engine_held
 
     @property
     def first_token_timeout_s(self) -> float:
-        """Configured first-token timeout of the router's fleet file."""
+        """First-token timeout in seconds from the router's fleet file."""
         return float((self.loaded_fleet.get("engine") or {})["first_token_timeout_s"])
 
     def _role_of(self, iid: str) -> str:
@@ -871,7 +871,7 @@ class SSHHostDriver:
         )
 
     def snapshot_router_files(self) -> dict[str, bytes]:
-        """Current bytes of the router profile and calibration files."""
+        """Read and return the current router profile and calibration file bytes."""
         names = ("profiles.json", "profiles.samples.json", "first-token-calibration.json")
         return {name: (self.limits_dir / name).read_bytes() for name in names}
 
@@ -1235,7 +1235,7 @@ class SSHHostDriver:
         return doc.contract
 
     def rollback_engine(self, iid: str) -> None:
-        """Stop a candidate engine, restore its previous role files and start it on `current`."""
+        """Stop a candidate engine, restore its previous role files, and boot `current`."""
         role = self._role_of(iid)
         host = self.deployment.owner(role)
         try:

@@ -7,16 +7,16 @@ hide:
 
 # Observe
 
-## Choose a view
+Watch live engine roles and latency in your terminal, or query historical metrics and alerts through Prometheus and Grafana.
 
-Pick a view based on whether you need current fleet state or historical trends:
+## Choose a view
 
 | Question | View | Needs |
 | --- | --- | --- |
-| What is the fleet doing right now? Which role does each engine hold, how loaded is it, and did a role just change? | [Live view](live-view.md) | A local, SSH, or Kubernetes fleet. Runs without the monitoring stack and keeps no history after exit. |
-| How did latency change over time? Did the fleet meet its SLO, which alerts fired, and what do engine metrics show? | [Dashboard](dashboard.md) | The monitoring stack. |
+| What is the fleet doing right now? Which role does each engine hold, how loaded is it, and did a role just change? | [Live view](live-view.md) | A local, SSH, or Kubernetes fleet. Polls the primary directly without the monitoring stack. |
+| How did latency change over time? Did the fleet meet its SLO, which alerts fired, and what do engine metrics show? | [Dashboard](dashboard.md) | Prometheus and Grafana. |
 
-To open Grafana or start Narwhal's bundled stack for a local or manual fleet, see [Setting up monitoring](monitoring.md). To connect Prometheus Operator, Alertmanager, or NVIDIA DCGM GPU metrics, see [Prometheus Operator and DCGM](../integrations/monitoring.md). To check fleet state from the CLI, see [Checking fleet state](../operate/state.md). To save logs and router state for a report, see [Collecting diagnostics](../operate/diagnostics.md).
+See [Setting up monitoring](monitoring.md) to start the bundled stack, or [Prometheus Operator and DCGM](../integrations/monitoring.md) to connect Prometheus Operator, Alertmanager, or NVIDIA DCGM GPU metrics. For one-shot CLI checks and diagnostic bundles, see [Checking fleet state](../operate/state.md) and [Collecting diagnostics](../operate/diagnostics.md).
 
 <div class="grid cards" markdown>
 
@@ -36,41 +36,43 @@ To open Grafana or start Narwhal's bundled stack for a local or manual fleet, se
 
     ---
 
-    Map questions about the fleet to the matching row and panel in Grafana.
+    Map fleet questions to the matching row and panel in Grafana.
 
 -   [Request journal](../reference/files/journal.md)
 
     ---
 
-    Look up the fields written for each request in the router journal.
+    Inspect per-request fields recorded in the router journal.
 
 -   [Traffic metrics](../reference/telemetry/traffic-metrics.md)
 
     ---
 
-    Look up metrics exposed by the router at `/metrics`.
+    Query counters, gauges, and histograms exposed by the router at `/metrics`.
 
 -   [Alert rules](../reference/telemetry/alerts.md)
 
     ---
 
-    Look up the expression and meaning of each shipped alert rule.
+    Review the expression and meaning of each shipped alert rule.
 
 </div>
 
 ## Live view
 
-`narwhal dev watch` shows a local fleet. `narwhal fleet watch` shows a fleet on SSH hosts, Kubernetes (`--target kubernetes`), or `--target local`. Both commands poll `/narwhal/state` and `/metrics` on the primary router once per second. The view shows engine roles, request counts, health, TTFT, TPOT, throughput, role switches, and the latest controller decision. Use Prometheus and the dashboard for longer time ranges.
+`narwhal dev watch` inspects a local fleet, and `narwhal fleet watch` inspects SSH, Kubernetes (`--target kubernetes`), or `--target local` fleets. Both commands poll `/narwhal/state` and `/metrics` on the primary once per second without storing history after exit.
 
 ## Monitoring stack
 
-Narwhal ships Prometheus and Grafana with scraping rules, 17 alert rules, and a fleet dashboard. Every 5 seconds, Prometheus scrapes routers, engines listed at `/narwhal/targets`, attestation sidecars, and any configured lease witness or measurement tool. Prometheus sends firing alerts to Alertmanager when you configure an Alertmanager URL. On SSH hosts, the `monitoring` stage of `narwhal deploy run` starts the stack. On Kubernetes, the Helm chart runs the stack, and `make observe` starts it locally.
+Narwhal ships Prometheus and Grafana with scrape rules, 17 alert rules, and the Narwhal Orchestrator dashboard. Every 5 seconds, Prometheus scrapes routers, engines listed at `/narwhal/targets`, attestation sidecars, and any configured lease witness or measurement tool. When you configure an Alertmanager URL, Prometheus forwards firing alerts to Alertmanager.
+
+On SSH hosts, the `monitoring` stage of `narwhal deploy run` starts the stack. On Kubernetes, the Helm chart deploys it, and `make observe` starts it locally.
 
 ## Dashboard
 
-The Narwhal Orchestrator dashboard in Grafana queries Prometheus history over your selected time range. Beyond the live view figures, the dashboard shows:
+The Grafana dashboard queries Prometheus over your selected time range and adds four views beyond the terminal live view:
 
-- Request outcomes by rate and the share within the SLO.
+- Request outcome rates and the share within the SLO.
 - Engine-reported running requests, KV cache use, and prefix cache hits.
 - Engine role history and firing alerts.
 - Deployment status and router pair lease state.

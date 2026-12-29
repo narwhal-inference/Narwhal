@@ -1,4 +1,4 @@
-"""Logger of the Kubernetes controller."""
+"""Shared logger for the Kubernetes fleet controller."""
 
 from __future__ import annotations
 

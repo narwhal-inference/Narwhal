@@ -42,9 +42,9 @@ A sequential connector runs the decode leg after the prefill leg, and a concurre
 
 | Role model | Description |
 | --- | --- |
-| `fixed` | Roles fixed when the engines launch. |
-| `router` | Roles assigned by the router with no change on the engine. |
-| `engine` | Roles held by the engines, with the producer generations seen by each consumer. |
+| `fixed` | Roles fixed at engine launch. |
+| `router` | Roles assigned by the router without engine-side role changes. |
+| `engine` | Roles held by each engine, with tracked producer generations per consumer. |
 
 With engine-held roles on idle engines only, the role controller changes an engine only when it serves no request.
 

@@ -1,4 +1,4 @@
-"""Inputs of an SSH deployment and the settings of its router pair."""
+"""Stage input validation and router-pair settings for SSH deployments."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ _NODE_VAR = re.compile(r"^NARWHAL_NODE_[0-9]+_")
 
 @dataclass(frozen=True)
 class Pair:
-    """Addresses and HAProxy image of a router pair."""
+    """URLs, listener bindings, and HAProxy image for a router pair."""
 
     standby_url: str
     balancer_url: str
@@ -110,7 +110,7 @@ def _wildcard(host: str) -> bool:
 
 
 def paired(env: Mapping[str, str]) -> bool:
-    """Whether the fleet runs a standby router."""
+    """Return True when the fleet configures a standby router."""
     return bool(env.get("NARWHAL_STANDBY_ROUTER_SSH"))
 
 
@@ -121,7 +121,7 @@ SINGLE_ROUTER = (
 
 
 def pair(env: Mapping[str, str]) -> Pair:
-    """Router pair settings of the fleet, refused with every problem named."""
+    """Validate and return the fleet's router-pair settings."""
     problems: list[str] = []
     primary = _origin(env, "NARWHAL_ROUTER_URL", "the primary router", [])
     standby = _origin(env, "NARWHAL_STANDBY_ROUTER_URL", "the standby router", problems)
@@ -229,7 +229,7 @@ _ROLE_NAMES = {
 
 
 def survival(env: Mapping[str, str]) -> str:
-    """Note on the host losses that the routers of the fleet survive."""
+    """Describe which single-host failures the fleet's routers can survive."""
     if not paired(env):
         return SINGLE_ROUTER
     hosts = discovery.derive_hosts(env)
@@ -310,7 +310,7 @@ def _is_ip(text: str) -> bool:
 
 
 def inputs(env: Mapping[str, str], trial: capacity.Snapshot | None = None) -> dict[str, Input]:
-    """Digested inputs of every stage, refused with every problem of the fleet named."""
+    """Validate fleet settings and return digested `Input` records for every stage."""
     problems: list[str] = []
     if trial is not None:
         try:
@@ -607,7 +607,7 @@ def _sliced_inputs(
 
 
 def placed(env: Mapping[str, str], hosts: Sequence[Host], *, engines: bool) -> dict[str, Any]:
-    """SSH destination and roles of each host, for engine roles or for the other roles."""
+    """Return each host's SSH destination and either engine roles or non-engine roles."""
     found: dict[str, Any] = {}
     for host in hosts:
         roles = [role for role in host.roles if role.startswith("engine-") == engines]
@@ -617,7 +617,7 @@ def placed(env: Mapping[str, str], hosts: Sequence[Host], *, engines: bool) -> d
 
 
 def model_inputs(env: Mapping[str, str], hosts: Sequence[Host]) -> dict[str, Any] | None:
-    """Model source settings with the tree and directory of each engine, None without a source."""
+    """Build model-source stage inputs with each engine's tree and directory, or None."""
     found = model_fetch.source(env)
     if found is None:
         return None

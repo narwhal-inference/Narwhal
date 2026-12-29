@@ -1,4 +1,4 @@
-"""SSH deployment of a fleet: stage actions, hosts and remote commands."""
+"""SSH deployment runner, host lookup, and container command execution."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ LAST_STAGE = "monitoring"
 
 
 def or_fail(command: str, message: str) -> str:
-    """Shell command that fails with a message when the given command fails."""
+    """Wrap `command` so shell failure calls `fail` with `message`."""
     return f"{{ {command} || fail {shlex.quote(message)}; }}"
 
 
@@ -76,13 +76,13 @@ def _pause(seconds: float) -> None:
 
 
 class Unpassed(ValueError):
-    """A stage that has not passed in the run directory."""
+    """Required stage that has not passed in the run directory."""
 
     pass
 
 
 class Uninspected(ValueError):
-    """Reason that plan could not inspect the engine hosts."""
+    """Reason `deploy plan` could not inspect engine hosts in the release image."""
 
     pass
 
@@ -90,7 +90,7 @@ class Uninspected(ValueError):
 def planned_topology(
     env: Mapping[str, str], ssh: SSH, manifest: release_manifest.Manifest
 ) -> topology.Derived:
-    """Topology that discover would derive, read from the engine hosts in the host image."""
+    """Derive fleet topology by probing engine hosts inside the release host image."""
     hosts = discovery.derive_hosts(env)
     engine_hosts = [host for host in hosts if any(r.startswith("engine-") for r in host.roles)]
     wanted = {release_manifest.HOST: manifest.images[release_manifest.HOST]}
@@ -122,7 +122,7 @@ TRANSPORT = re.compile(r"NARWHAL_(NODE_[0-9]+_)?TRANSFER_TRANSPORT")
 def nvidia_smi_topology(
     env: Mapping[str, str], ssh: SSH, hosts: Sequence[Host]
 ) -> topology.Derived:
-    """Detect engine GPU topology via nvidia-smi when hosts don't have the release image yet."""
+    """Detect engine GPU topology via `nvidia-smi` when hosts lack the release image."""
     found = topology.Derived()
     if not any(TRANSPORT.fullmatch(name) for name in env):
         found.values["NARWHAL_TRANSFER_TRANSPORT"] = topology.TCP
@@ -187,7 +187,7 @@ def nvidia_smi_topology(
 def refused_images(
     env: Mapping[str, str], hosts: Sequence[Host], manifest: release_manifest.Manifest | None
 ) -> dict[str, str]:
-    """Problem of each host whose release images cannot be resolved."""
+    """Return image-resolution errors by host ID against `manifest`."""
     found: dict[str, str] = {}
     if manifest is None:
         return found
@@ -202,7 +202,7 @@ def refused_images(
 def pulled_engine_images(
     env: Mapping[str, str], hosts: Sequence[Host], manifest: release_manifest.Manifest | None
 ) -> dict[str, tuple[str, ...] | None]:
-    """Engine images pulled by the images stage on each host, None without a release."""
+    """Return the engine images pulled by the `images` stage per host, or None."""
     found: dict[str, tuple[str, ...] | None] = {}
     for host in hosts:
         found[host.id] = None
@@ -218,7 +218,7 @@ def pulled_engine_images(
 
 
 def _sibling_runs(directory: Path, env: Mapping[str, str]) -> list[tuple[Path, dict[str, Any]]]:
-    """Sibling run directories, with their records, that hold a run on the same engine hosts."""
+    """Find sibling SSH run directories and records targeting the same engine hosts."""
     from ...pipeline import run_record
 
     if not directory.parent.is_dir():
@@ -247,7 +247,7 @@ def _sibling_runs(directory: Path, env: Mapping[str, str]) -> list[tuple[Path, d
 
 
 def newest_earlier_run(directory: Path, env: Mapping[str, str]) -> Path | None:
-    """Sibling run directory on the same engine hosts whose record changed last, if any."""
+    """Return the most recently updated sibling run directory for the same engine hosts."""
     from ...pipeline import run_record
 
     usable = []
@@ -261,7 +261,7 @@ def newest_earlier_run(directory: Path, env: Mapping[str, str]) -> Path | None:
 
 
 def earlier_runs(directory: Path, env: Mapping[str, str]) -> list[str]:
-    """Notes on sibling run directories that hold a run on the same engine hosts."""
+    """Return warning notes for sibling run directories targeting the same engine hosts."""
     from ...pipeline import run_record
 
     if (directory / run_record.RECORD).exists():
@@ -278,7 +278,7 @@ def earlier_runs(directory: Path, env: Mapping[str, str]) -> list[str]:
 
 
 def host_fingerprints(read: Read) -> dict[str, Any]:
-    """Fingerprint of the host of each role, from its discovery record."""
+    """Build per-role host fingerprints from recorded discovery outputs."""
     manifest = json.loads(read("discover", "discovery/manifest.json"))
     return {
         key("host_fingerprint", role): host_fingerprint(
@@ -289,7 +289,7 @@ def host_fingerprints(read: Read) -> dict[str, Any]:
 
 
 def read_json(path: Path) -> Any:
-    """Parsed JSON of a file."""
+    """Read and parse JSON from `path`."""
     return json.loads(path.read_text())
 
 
@@ -299,7 +299,7 @@ def write_json(path: Path, document: Any) -> None:
 
 
 class Deployment:
-    """One run of the deploy stages against the SSH hosts of a fleet."""
+    """SSH deployment run state, stage runner, and remote host helpers."""
 
     def __init__(
         self,
@@ -330,15 +330,15 @@ class Deployment:
         self.teardown = teardown.Teardown(self)
 
     def pause(self, seconds: float) -> None:
-        """Wait the given number of seconds."""
+        """Sleep for `seconds`."""
         _pause(seconds)
 
     def topology(self) -> Topology:
-        """Topology of the fleet for the stage runner."""
+        """Return the `Topology` adapter for the stage runner."""
         return Topology(self)
 
     def runner(self) -> Runner:
-        """Stage runner with the actions and live probes of an SSH deployment."""
+        """Build the stage `Runner` with SSH stage actions and live probes."""
         actions = {
             "access": self.preparation.access,
             "model": self.preparation.model,
@@ -424,38 +424,38 @@ class Deployment:
         return probed
 
     def hosts(self) -> list[Host]:
-        """Hosts of the fleet."""
+        """Derive and return all `Host` entries in the fleet."""
         return discovery.derive_hosts(self.env)
 
     def host(self, identifier: str) -> Host:
-        """Host with the given ID."""
+        """Return the `Host` matching `identifier`."""
         return next(host for host in self.hosts() if host.id == identifier)
 
     def owner(self, role: str) -> Host:
-        """Host that runs a role."""
+        """Return the `Host` assigned to `role`."""
         return next(host for host in self.hosts() if role in host.roles)
 
     def engines(self) -> list[str]:
-        """Engine roles of the fleet in node order."""
+        """Return the fleet's engine role names sorted by node number."""
         roles = [role for host in self.hosts() for role in host.roles if role.startswith("engine-")]
         return sorted(roles, key=node_number)
 
     def primary(self) -> str:
-        """ID of the primary router's host."""
+        """Return the host ID of the primary router."""
         return self.owner("router").id
 
     def router_role(self, identifier: str) -> str:
-        """Router role of a host, router or standby-router."""
+        """Return `'router'` or `'standby-router'` for host `identifier`."""
         return "router" if "router" in self.host(identifier).roles else "standby-router"
 
     def router_url(self, identifier: str) -> str:
-        """URL of the router on a host."""
+        """Return the HTTP base URL of the router on host `identifier`."""
         if self.router_role(identifier) == "router":
             return settings(self.env).router_url
         return pair(self.env).standby_url
 
     def recorded(self, stage: str, instance: str = "") -> Path:
-        """Attempt directory of a stage that passed in this run."""
+        """Return the local attempt directory for a passed stage instance."""
         from ...pipeline import run_record
 
         entry = run_record.read(self.directory)["stages"].get(key(stage, instance))
@@ -464,7 +464,7 @@ class Deployment:
         return self.directory / entry["directory"]
 
     def stage_env(self, discovered: Path) -> dict[str, str]:
-        """Environment of the later stages, with the files and values written by discover."""
+        """Build the post-discovery stage environment from `discovered`."""
         config = discovered / "config"
         env = {
             **self.env,
@@ -477,11 +477,11 @@ class Deployment:
     def layout(
         self, discovered: Path, rolled: Path, run_id: str
     ) -> tuple[dict[str, str], str, Path]:
-        """Stage environment, remote directory and role files of a run."""
+        """Return the stage environment, remote run directory, and local roles path."""
         return self.stage_env(discovered), images.remote_dir(run_id), rolled / images.ROLES
 
     def package_of(self, context: StageContext) -> tuple[dict[str, str], str, Path]:
-        """Stage environment, remote directory and role files from a stage context."""
+        """Return the stage environment, remote directory, and roles path from `context`."""
         primary = self.primary()
         try:
             rolled = context.outputs("roles", primary)
@@ -491,7 +491,7 @@ class Deployment:
         return self.layout(context.outputs("discover"), rolled, context.run_id)
 
     def recorded_package(self) -> tuple[dict[str, str], str, Path]:
-        """Stage environment, remote directory and role files from the run record."""
+        """Return the stage environment, remote directory, and roles path from `run.json`."""
         primary = self.primary()
         try:
             rolled = self.recorded("roles", primary)
@@ -517,7 +517,7 @@ class Deployment:
         passed: Sequence[str] = (),
         staging: bool = False,
     ) -> Container:
-        """Host image container with the model and run directories of a host mounted."""
+        """Build a host-image `Container` spec with `host`'s model and run mounts."""
         paths: list[str] = []
         extra = list(writable)
         engines = [role for role in host.roles if role.startswith("engine-")]
@@ -543,31 +543,31 @@ class Deployment:
         )
 
     def container_of(self, context: StageContext, host: Host, **options: Any) -> Container:
-        """Host image container of a stage, from the images in its context."""
+        """Build a host-image `Container` for `host` from `context`'s `images` outputs."""
         imaged = context.outputs("images", host.id)
         return self.container(imaged, images.remote_dir(context.run_id), host, **options)
 
     def live_container(self, host: Host, **options: Any) -> Container:
-        """Host image container from the images recorded by the run."""
+        """Build a host-image `Container` for `host` from the recorded `images` stage."""
         imaged = self.recorded("images", host.id)
         return self.container(imaged, images.remote_dir(self.run_id()), host, **options)
 
     def image_ssh(
         self, context: StageContext, env: Mapping[str, str] | None = None, **options: Any
     ) -> ImageShell:
-        """Shell that runs the commands of a stage inside the host image."""
+        """Return an `ImageShell` that runs stage commands inside the host container."""
         return remote.ImageShell(
             self.ssh(context, env), lambda host: self.container_of(context, host, **options)
         )
 
     def live_image_ssh(self, **options: Any) -> ImageShell:
-        """Shell that runs commands inside the host image outside a stage."""
+        """Return an `ImageShell` for out-of-stage commands inside the host container."""
         return remote.ImageShell(self.live_ssh(), lambda host: self.live_container(host, **options))
 
     def fabric_plan(
         self, env: Mapping[str, str], remote_dir: str, roles: Path, groups: Path
     ) -> fabric.Fabric:
-        """Fabric plan of the role files and cache groups, loaded once for each pair."""
+        """Load and cache the `Fabric` qualification plan for `roles` and `groups`."""
         cache = (str(roles), file_digest(groups))
         if self._fabric is None or self._fabric[0] != cache:
             hosts = load_hosts(Path(env["NARWHAL_HOSTS"]), env)
@@ -576,37 +576,37 @@ class Deployment:
         return self._fabric[1]
 
     def recorded_fabric(self) -> fabric.Fabric:
-        """Fabric plan of the recorded run."""
+        """Load the `Fabric` qualification plan from the recorded run outputs."""
         env, remote_dir, roles = self.recorded_package()
         groups = self.recorded("cache-groups") / cache_groups.EVIDENCE
         return self.fabric_plan(env, remote_dir, roles, groups)
 
     @staticmethod
     def remote(context: StageContext) -> str:
-        """Path of the attempt directory of a stage on the hosts."""
+        """Return the remote relative path for `context`'s attempt directory."""
         relative = context.directory.relative_to(context.run_directory)
         return f"runs/deploy/{context.run_id}/{relative}"
 
     def ssh(self, context: StageContext, env: Mapping[str, str] | None = None) -> SSH:
-        """SSH client that logs to the attempt directory of a stage."""
+        """Create an `SSH` client that writes command logs to `context`'s attempt directory."""
         return SSH(env or self.env, context.directory / "logs")
 
     def live_ssh(self, instance: str = "") -> SSH:
-        """SSH client that logs to the live directory of the run."""
+        """Create an `SSH` client that writes command logs under the run's `live` directory."""
         return SSH(self.env, self.directory / "live" / instance)
 
     def run_id(self) -> str:
-        """ID of the recorded run."""
+        """Read and return `run_id` from `run.json`."""
         from ...pipeline import run_record
 
         return str(run_record.read(self.directory)["run_id"])
 
     def role_env(self, package: Path, role: str) -> dict[str, str]:
-        """Environment of a role, read from the role files."""
+        """Read the staged `.env.<role>` environment variables from `package`."""
         return read_environment(package / self.owner(role).id / f".env.{role}")
 
     def launch(self, context: StageContext, role: str) -> str:
-        """Launch directory of an engine on its host."""
+        """Return `role`'s remote launch directory from `context`'s `launch` product."""
         return str(context.product("launch", role)["directory"])
 
     def step(
@@ -624,7 +624,7 @@ class Deployment:
         gpus: str | None = None,
         pid_host: bool = False,
     ) -> str:
-        """Run one command of a stage on a host inside the host image and return its output."""
+        """Run one stage command on `host` inside the host container and return stdout."""
         remote_dir = images.remote_dir(context.run_id)
         return remote.run(
             self.ssh(context, env),
@@ -657,7 +657,7 @@ class Deployment:
 
 
 def stranded(directory: Path, env: Mapping[str, str]) -> list[str]:
-    """Notes on recorded processes whose host the fleet file no longer names."""
+    """Return warning notes for recorded processes on hosts omitted from the fleet."""
     from ...pipeline import run_record
 
     try:
@@ -675,7 +675,7 @@ def stranded(directory: Path, env: Mapping[str, str]) -> list[str]:
 
 
 def recorded_roles(directory: Path) -> Path:
-    """Role files of the roles stage that passed in a run directory."""
+    """Return the local `roles` directory from a passed `roles` stage in `directory`."""
     from ...pipeline import run_record
 
     for entry in run_record.read(directory)["stages"].values():
@@ -685,7 +685,7 @@ def recorded_roles(directory: Path) -> Path:
 
 
 def host_http(remote_dir: str, *args: str, role: str | None = None) -> str:
-    """Command that runs the host HTTP helper from the remote directory."""
+    """Format a shell command that runs `narwhal.deployment.host_http` in `remote_dir`."""
     environment = f"set +x && {remote.source_env(role)} && " if role else ""
     return f"cd {shlex.quote(remote_dir)} && {environment}" + shlex.join(
         ["python", "-m", "narwhal.deployment.host_http", *args]
@@ -693,13 +693,13 @@ def host_http(remote_dir: str, *args: str, role: str | None = None) -> str:
 
 
 class Topology:
-    """Stage instances, capabilities and relations of an SSH fleet."""
+    """Stage instances, capabilities, and cache-group relations for an SSH fleet."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
 
     def instances(self, scope: str) -> Sequence[str]:
-        """Instances of a scope: hosts, engines, routers, cache groups or fabric edges."""
+        """Return the stage instance IDs for `scope`."""
         hosts = self.deployment.hosts()
         if scope == HOST:
             return [host.id for host in sorted(hosts, key=lambda h: "engine-1" not in h.roles)]
@@ -714,11 +714,11 @@ class Topology:
         raise ValueError(f"the deployment topology has no scope {scope}")
 
     def known(self, scope: str) -> bool:
-        """Whether the instances of a scope are known before the run measures the fleet."""
+        """Return True when `scope`'s instances are known before measurement stages run."""
         return scope not in (GROUP, EDGE)
 
     def capable(self, capability: str, instance: str) -> bool:
-        """Whether the fleet has a capability."""
+        """Return True when the fleet enables `capability`."""
         if capability == ROUTER_PAIR:
             return paired(self.deployment.env)
         found = target_stages.capable(self.deployment.env, capability)
@@ -727,7 +727,7 @@ class Topology:
         raise ValueError(f"the deployment topology has no capability {capability}")
 
     def related(self, relation: str, instance: str) -> Sequence[str]:
-        """Instances related to an engine through its cache group."""
+        """Return cache-group or fabric-edge instances related to engine `instance`."""
         group = cache_groups.group_of(self.deployment.recorded("cache-groups"), instance)
         if group is None or group["representative"] != instance:
             return []

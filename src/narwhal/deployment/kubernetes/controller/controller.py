@@ -115,7 +115,7 @@ class Controller:
         self.grafana = grafana.GrafanaAdmin(self)
 
     def elect(self) -> bool:
-        """Acquire or renew the controller Lease and return whether leadership remains valid."""
+        """Acquire or renew the controller Lease and return True when leadership holds."""
         try:
             if self.lease.owned and self.stuck():
                 return self.lease.valid()
@@ -140,7 +140,7 @@ class Controller:
             self.progress_at = self.monotonic()
 
     def stuck(self) -> bool:
-        """Whether the active pass exceeds the progress timeout without advancing."""
+        """Return True when the active pass exceeds the progress timeout without advancing."""
         since = self.progress_at
         if since is None or self.monotonic() - since <= PROGRESS_SECONDS:
             return False
@@ -164,7 +164,7 @@ class Controller:
         self.informer.pump()
 
     def _handle(self, event: WatchEvent) -> None:
-        """Enqueue changed fleets from watch events and purge state for deleted or replaced UIDs."""
+        """Enqueue changed fleets from watch events and purge state for deleted UIDs."""
         fleet = event.object
         object_key = kubernetes_api.key(fleet)
         uid, generation, requested = (
@@ -239,15 +239,16 @@ class Controller:
             running.stop.request()
 
     def env(self, fleet: Mapping[str, Any]) -> dict[str, str]:
-        """Deployment environment derived from a fleet manifest and controller settings."""
+        """Derive the deployment environment from `fleet` and controller settings."""
         return kubernetes_rollout.settings_env(fleet, self.settings.values)
 
     def _digests(self, fleet: Mapping[str, Any]) -> dict[str, str]:
+        """Compute input fact digests for `fleet`."""
         found = k8s_inputs.inputs(self.env(fleet), policy=self.settings.policy)
         return {name: value.digest for name, value in found.items()}
 
     def work_once(self, timeout_s: float = 0.0) -> bool:
-        """Reconcile the next queued fleet and return whether the worker processed one."""
+        """Reconcile the next queued fleet and return True when one ran."""
         if not self.lease.valid():
             return False
         object_key = self.queue.get(timeout_s)
@@ -300,15 +301,16 @@ class Controller:
             self.written[uid] = dict(written.get("status") or {})
 
     def _lines(self, outcome: passes.Outcome) -> tuple[str, ...]:
+        """Collect the outcome summary line and active pass notes."""
         return (passes.outcome_line(outcome)[1], *self.notes.notes)
 
     def changed(self, uid: str, outcome: passes.Outcome) -> bool:
-        """Whether the pass outcome differs from the previous log entry for this fleet."""
+        """Return True when `outcome` differs from the last logged lines for `uid`."""
         said = self._said.get(uid)
         return said is None or said.lines != self._lines(outcome)
 
     def log_pass(self, fleet: Mapping[str, Any], outcome: passes.Outcome) -> None:
-        """Log a changed pass outcome immediately, or emit periodic heartbeat counts for repeats."""
+        """Log a changed pass outcome immediately, or emit periodic heartbeat counts."""
         uid, now = fleets.uid(fleet), self.monotonic()
         lines = self._lines(outcome)
         said = self._said.get(uid)
@@ -333,7 +335,7 @@ class Controller:
             said.at, said.quiet = now, 0
 
     def serve(self) -> None:
-        """Acquire the Lease, start worker threads, and exit if leadership expires."""
+        """Acquire the Lease, start background threads, and exit if leadership expires."""
         while not self.elect():
             time.sleep(RETRY_SECONDS)
         log.info("holding the controller Lease")
@@ -344,7 +346,7 @@ class Controller:
             self.fence()
 
     def threads(self, stop: threading.Event) -> list[threading.Thread]:
-        """Unstarted daemon threads for informer, Lease, worker, exports, requests, and watches."""
+        """Build unstarted daemon threads for informer, Lease, reconciliation, and requests."""
         return [
             threading.Thread(target=target, args=(stop,), name=name, daemon=True)
             for name, target in (
@@ -359,10 +361,12 @@ class Controller:
         ]
 
     def _renew(self, stop: threading.Event) -> None:
+        """Renew the controller Lease periodically until `stop` is set."""
         while not stop.wait(RETRY_SECONDS):
             self.renew()
 
     def _work(self, stop: threading.Event) -> None:
+        """Process queued fleets continuously until `stop` is set."""
         with self.lock:
             self._worker_threads += 1
         try:

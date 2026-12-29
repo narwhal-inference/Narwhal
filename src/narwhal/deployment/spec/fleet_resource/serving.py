@@ -1,4 +1,4 @@
-"""Schema of the image, release, router, SLO, measurement and timeout sections of a NarwhalFleet."""
+"""OpenAPI schemas for NarwhalFleet images, release, routers, SLO, profiling, and timeouts."""
 
 from __future__ import annotations
 
@@ -175,7 +175,7 @@ FABRIC = object_field(
 
 
 def requests_field(container: str, defaults: Mapping[str, str]) -> dict:
-    """Schema for a container's CPU and memory requests."""
+    """Build an OpenAPI schema for a container's CPU and memory requests."""
     return object_field(
         f"CPU and memory requests for each {container} container",
         {

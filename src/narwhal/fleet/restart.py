@@ -34,6 +34,7 @@ OUTAGE_WARNING = (
 
 
 def _read_json(path: Path) -> Any:
+    """Parse `path` as UTF-8 JSON, or return None on read or parse failure."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -43,7 +44,7 @@ def _read_json(path: Path) -> Any:
 def engine_role(
     iid: str, fleet_engines: Sequence[Mapping[str, Any]]
 ) -> tuple[str, dict[str, Any]] | None:
-    """Deployment role `engine-<n>` and fleet entry for a configured engine ID, or None."""
+    """Resolve the `engine-<n>` role name and config entry for `iid`, or return None."""
     configured = [str(entry.get("iid")) for entry in fleet_engines]
     if iid not in configured:
         return None
@@ -54,6 +55,7 @@ def engine_role(
 
 
 def _recorded_host(stages: Mapping[str, Any], role: str) -> str:
+    """Look up the recorded SSH host ID for engine `role`, or return `""`."""
     for stage_name, product_key in (
         ("engine-start", "engine_identity"),
         ("engine-prepare", "launch"),
@@ -74,6 +76,7 @@ def _recorded_host(stages: Mapping[str, Any], role: str) -> str:
 
 
 def _ipc_message(iid: str, host_id: str) -> str:
+    """Format the whole-wave restart refusal message for CUDA IPC peers."""
     where = f" on {host_id}" if host_id else ""
     return (
         f"{iid} shares KV over CUDA IPC{where}, so peers keep a stopped engine's GPU memory "
@@ -82,11 +85,13 @@ def _ipc_message(iid: str, host_id: str) -> str:
 
 
 def _peer_memory_message(iid: str, problem: str) -> str:
+    """Format the whole-wave restart refusal message for colocated peer memory."""
     detail = problem.split(";", 1)[0].strip()
     return f"{iid}: {detail}; restart the fleet as one wave with narwhal fleet drain --wave"
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
+    """Parse `KEY=VALUE` assignments from an environment file, or return `{}`."""
     values: dict[str, str] = {}
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -101,6 +106,7 @@ def _read_env_file(path: Path) -> dict[str, str]:
 def _colocated_launch_refusal(
     directory: Path, stages: Mapping[str, Any], iid: str, role: str
 ) -> tuple[bool, str]:
+    """Check launch records for a colocated peer-memory restriction on rolling `iid`."""
     candidates: list[Path] = []
     discover_entry = stages.get("discover")
     if isinstance(discover_entry, Mapping) and discover_entry.get("directory"):
@@ -150,7 +156,7 @@ def cuda_ipc_refusal(
     role: str,
     engine_entry: Mapping[str, Any] | None = None,
 ) -> str:
-    """Refusal reason when peers on the engine's host retain CUDA IPC memory, or empty string."""
+    """Return a refusal reason when colocated peers keep `iid`'s CUDA IPC memory mapped."""
     record = run_record.read(directory)
     stages = record.get("stages") or {}
     host_id = _recorded_host(stages, role)
@@ -189,7 +195,7 @@ def precheck_run(
     iid: str,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str, bool]:
-    """Deployment role, pre-drain refusal message, and whole-wave requirement flag for `iid`."""
+    """Check single-engine restart safety for `iid` and return role, refusal, and wave flag."""
     found = run_record.read(directory)
     limits_entry = (found.get("stages") or {}).get("fleet-limits")
     if not isinstance(limits_entry, Mapping) or limits_entry.get("status") != run_record.PASSED:
@@ -225,7 +231,7 @@ def precheck_run(
 
 
 def format_step(step: Mapping[str, Any]) -> list[str]:
-    """Formatted output lines for one step of `narwhal fleet restart`."""
+    """Format terminal output lines for one step of `narwhal fleet restart`."""
     where = ""
     if step.get("router"):
         where = f" at {step['router']}"
@@ -254,7 +260,7 @@ def build_document(
     error: str | None = None,
     continue_with: str | None = None,
 ) -> dict[str, Any]:
-    """Result document recording steps, changes, and outcome for `narwhal fleet restart`."""
+    """Build the result document for an engine restart from its recorded steps."""
     copied = [dict(step) for step in steps]
     cleaned = [{k: v for k, v in step.items() if k != "printed"} for step in copied]
     found_router = router or next(
@@ -284,7 +290,7 @@ def build_router_document(
     error: str | None = None,
     continue_with: str | None = None,
 ) -> dict[str, Any]:
-    """Result document recording steps, router state, and outcome for router restart."""
+    """Build the result document for a router restart with lease and peer status."""
     copied = [dict(step) for step in steps]
     cleaned = [{k: v for k, v in step.items() if k != "printed"} for step in copied]
     found_router = router or next(
@@ -313,7 +319,7 @@ def precheck_router_status(
     *,
     allow_outage: bool = False,
 ) -> tuple[str | None, bool]:
-    """Pre-stop refusal message and single-router outage warning flag for `role`."""
+    """Check whether `role` is safe to stop and whether to warn about a single-router outage."""
     if role not in ROUTER_ROLES:
         return f"role must be router or standby-router, not {role!r}", False
     if len(urls) < 2:
@@ -354,7 +360,7 @@ def precheck_router_status(
 def check_router_verified(
     status_doc: Mapping[str, Any], *, paired: bool
 ) -> tuple[bool, str | None, str | None, str | None]:
-    """Whether the routers reached ready primary and standby shadowing state, with lease details."""
+    """Check whether a ready primary holds the lease and any paired standby shadows it."""
     holder_url = status_doc.get("router")
     routers = [
         row
@@ -392,6 +398,7 @@ def check_router_verified(
 
 
 def _ssh_scope(fleet_file: Path | None, directory: Path | None) -> str:
+    """Format `--fleet` and `--run` CLI flags for follow-up SSH recovery commands."""
     parts: list[str] = []
     if fleet_file is not None and (
         directory is not None or fleet_file != Path(deploy_init.FLEET_FILE)
@@ -403,7 +410,7 @@ def _ssh_scope(fleet_file: Path | None, directory: Path | None) -> str:
 
 
 def kubernetes_command(subcommand: str, namespace: str | None = None) -> str:
-    """`narwhal` command string scoped to a Kubernetes namespace."""
+    """Format a `narwhal` CLI command scoped to a Kubernetes namespace."""
     ns = f" --namespace {shlex.quote(namespace)}" if namespace else ""
     return f"narwhal {subcommand} --target kubernetes{ns}"
 
@@ -493,7 +500,7 @@ async def verify_in_placement(
 
 
 def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
-    """SSH `Deployment` loaded from the fleet file and run directory."""
+    """Load the SSH `Deployment` for `directory` and `fleet_file`."""
     from ..deployment.ssh.target import deployment as stage_run
 
     pinned = release_manifest.pin(fleet_spec.read_document(fleet_file)) is not None
@@ -591,7 +598,7 @@ def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:
 
 
 def _recorded_router_host(stages: Mapping[str, Any], role: str, deployment: Any = None) -> str:
-    """Recorded SSH host ID for `role`, or an empty string."""
+    """Resolve the SSH host ID for router `role`, or return `""` when unknown."""
     if deployment is not None:
         with contextlib.suppress(StopIteration, ValueError):
             return str(deployment.owner(role).id)
@@ -681,7 +688,7 @@ def _ssh_restart_router(
     timeout_s: float,
     open_client: Callable[[], Any],
 ) -> dict[str, Any]:
-    """Check router readiness, stop and start the router container, and check lease state."""
+    """Validate peer readiness, recreate the SSH router container, and verify lease recovery."""
     role = str(args.role)
     allow_outage = bool(getattr(args, "allow_outage", False))
     fleet_file = Path(args.fleet)

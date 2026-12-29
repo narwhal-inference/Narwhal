@@ -1,4 +1,4 @@
-"""Teardown of an SSH deployment and the search for containers that it never recorded."""
+"""Container teardown and unrecorded-container discovery across SSH hosts."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _at_once(
 
 
 class Teardown:
-    """Stop and removal of everything that a run started on its hosts."""
+    """Container teardown and stray-container cleanup for an SSH deployment run."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
@@ -206,7 +206,7 @@ class Teardown:
     def unrecorded(
         self, ssh: SSH, host: Host, run_id: str, *, stack: bool
     ) -> list[tuple[str, str, bool, str]]:
-        """Containers on a host with the label of the run or its monitoring state directory."""
+        """List containers on `host` matching `run_id`'s label or monitoring directory."""
         from ....observability.stack.artifacts import STATE
         from ....observability.stack.start.stack import WORKING_DIR_LABEL
 
@@ -307,7 +307,7 @@ class Teardown:
         *,
         remove: bool = True,
     ) -> list[tuple[bool, str]]:
-        """Remove or list the containers of a role."""
+        """Remove or list engine containers recorded under `role`'s launch attempts."""
         launches = images.launches(record["run_id"], role)
         removal = 'docker rm --force "$cid" > /dev/null && ' if remove else ""
         output = ssh.run(
@@ -336,7 +336,7 @@ class Teardown:
         return list(dict.fromkeys(found))
 
     def strays(self) -> list[dict[str, Any]]:
-        """Containers of the run on the hosts that the run record does not name."""
+        """Find run containers across SSH hosts that `run.json` does not record."""
         from ...pipeline import run_record
 
         record = run_record.read(self.deployment.directory)

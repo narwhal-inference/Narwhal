@@ -47,7 +47,7 @@ WATCH_LOG_BYTES = 2 * 1024 * 1024
 
 @dataclass(frozen=True)
 class Request:
-    """Fleet request carrying nonce, verb, engines, deadline, join entry, wave, role, or wait."""
+    """Fleet operation request with nonce, verb, target engines, and execution options."""
 
     nonce: str
     verb: str
@@ -82,7 +82,7 @@ class Request:
             raise ValueError(f"{FLEET_REQUEST}: " + "; ".join(problems))
 
     def value(self) -> str:
-        """Compact canonical JSON string encoding this request."""
+        """Serialize this fleet request to compact canonical JSON."""
         payload: dict[str, Any] = {
             "nonce": self.nonce,
             "verb": self.verb,
@@ -105,7 +105,7 @@ class Request:
 
     @classmethod
     def parse(cls, text: object) -> Request:
-        """Validated `Request` parsed from a JSON annotation string."""
+        """Parse and validate a `Request` from an annotation JSON string."""
         if not isinstance(text, str) or len(text.encode()) > REQUEST_MAX_BYTES:
             raise ValueError(f"{FLEET_REQUEST} must be JSON of at most {REQUEST_MAX_BYTES} bytes")
         try:
@@ -173,7 +173,7 @@ class Request:
 
 @dataclass(frozen=True)
 class WatchRequest:
-    """Watch lease request with nonce, polling interval, lease TTL, and optional sample limit."""
+    """Watch lease request with nonce, polling interval, lease TTL, and sample limit."""
 
     nonce: str
     interval_s: float = 1.0
@@ -214,7 +214,7 @@ class WatchRequest:
             raise ValueError(f"{WATCH_REQUEST}: " + "; ".join(problems))
 
     def value(self) -> str:
-        """Compact canonical JSON string encoding this watch request."""
+        """Serialize this watch request to compact canonical JSON."""
         payload: dict[str, Any] = {
             "nonce": self.nonce,
             "intervalS": float(self.interval_s),
@@ -226,7 +226,7 @@ class WatchRequest:
 
     @classmethod
     def parse(cls, text: object) -> WatchRequest:
-        """Validated `WatchRequest` parsed from a JSON annotation string."""
+        """Parse and validate a `WatchRequest` from an annotation JSON string."""
         if not isinstance(text, str) or len(text.encode()) > WATCH_MAX_BYTES:
             raise ValueError(f"{WATCH_REQUEST} must be JSON of at most {WATCH_MAX_BYTES} bytes")
         try:
@@ -268,7 +268,7 @@ def check(
     wait: bool = False,
     timeout_s: float | None = None,
 ) -> list[str]:
-    """Validation error messages for fleet request arguments."""
+    """Validate fleet request arguments and return any error messages."""
     return _check_request(
         verb, engines, deadline_s, entry, wave, role, allow_outage, wait, timeout_s
     )[0]
@@ -285,6 +285,7 @@ def _check_request(
     wait: bool = False,
     timeout_s: float | None = None,
 ) -> tuple[list[str], dict[str, Any] | None]:
+    """Validate fleet request fields and return `(problems, canonical_entry)`."""
     problems = []
     canonical: dict[str, Any] | None = None
     if verb not in VERBS:
@@ -395,7 +396,7 @@ def _check_request(
 def required_controller_release(
     verb: str, *, wave: bool = False, role: str | None = None, wait: bool = False
 ) -> str:
-    """Minimum controller release required for a fleet request."""
+    """Return the minimum controller release required for a fleet request."""
     _ = wave
     if wait:
         return WAIT_RELEASE
@@ -412,7 +413,7 @@ def stale_controller_error(
     role: str | None = None,
     wait: bool = False,
 ) -> bool:
-    """Whether a request refusal comes from an older controller release."""
+    """Return True when `error` indicates an older controller release refused `verb`."""
     if wait and verb in ("drain", "remove"):
         return "holds only nonce, verb, engines" in error or (
             "verb must be one of" in error and f"not {verb!r}" in error
@@ -437,12 +438,12 @@ def stale_controller_error(
 
 
 def in_flight(answer: Mapping[str, Any]) -> bool:
-    """Whether a status answer entry has neither a result nor an error."""
+    """Return True when `answer` has neither a result nor an error."""
     return "result" not in answer and not answer.get("error")
 
 
 def kept(answers: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Bounded status answer list that evicts the oldest completed entries first."""
+    """Trim `answers` to `KEPT_ANSWERS` and evict the oldest completed entries first."""
     found = [dict(answer) for answer in answers]
     while len(found) > KEPT_ANSWERS:
         index = next((n for n, answer in enumerate(found) if not in_flight(answer)), 0)
@@ -451,7 +452,7 @@ def kept(answers: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def answer(request: Request, document: Mapping[str, Any], job: str) -> dict[str, Any]:
-    """Status answer entry built from a fleet request and its Job result document."""
+    """Build a status answer entry from `request` and its Job result `document`."""
     text = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
     found: dict[str, Any] = {"nonce": request.nonce, "verb": request.verb, "job": job}
     if len(text.encode()) > RESULT_MAX_BYTES:
@@ -464,7 +465,7 @@ def answer(request: Request, document: Mapping[str, Any], job: str) -> dict[str,
 
 
 def refused(nonce: str, verb: str, message: str) -> dict[str, Any]:
-    """Status answer entry recording a refused request and its truncated error message."""
+    """Build a status answer entry for a refused request with a truncated error."""
     found = {"nonce": nonce, "error": message[:ERROR_MAX_BYTES]}
     return {**found, "verb": verb} if verb in VERBS else found
 
@@ -472,7 +473,7 @@ def refused(nonce: str, verb: str, message: str) -> dict[str, Any]:
 def watch_answer(
     nonce: str, samples: Sequence[Mapping[str, Any]], job: str | None = None
 ) -> dict[str, Any]:
-    """Watch status entry carrying up to the two newest samples as JSON."""
+    """Build a watch status entry carrying up to the two newest samples as JSON."""
     kept_samples = [dict(sample) for sample in samples[-2:]]
     text = json.dumps(kept_samples, sort_keys=True, separators=(",", ":"), allow_nan=False)
     found: dict[str, Any] = {"nonce": nonce, **({"job": job} if job else {})}
@@ -485,7 +486,7 @@ def watch_answer(
 
 
 def watch_refused(nonce: str, message: str, job: str | None = None) -> dict[str, Any]:
-    """Status answer entry recording a failed or refused watch request."""
+    """Build a watch status entry for a failed or refused watch request."""
     return {
         "nonce": nonce,
         **({"job": job} if job else {}),
@@ -494,6 +495,6 @@ def watch_refused(nonce: str, message: str, job: str | None = None) -> dict[str,
 
 
 def kept_watches(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Bounded watch status list keeping up to `KEPT_ANSWERS` newest entries."""
+    """Return up to the `KEPT_ANSWERS` newest watch status entries."""
     found = [dict(entry) for entry in entries]
     return found[-KEPT_ANSWERS:]

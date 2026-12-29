@@ -98,7 +98,7 @@ NAME_REFUSED = "NameRefused"
 
 
 def _stage_failed(message: str) -> passes.Outcome:
-    """Stalled pass outcome for a failed stage, flagging whether engines stopped."""
+    """Build a stalled pass `Outcome` for a failed stage and mark stopped engines."""
     down = kubernetes_placement.ENGINES_STOPPED in message
     return passes.Outcome(
         stalled=(STAGE_FAILED, message),
@@ -228,7 +228,7 @@ class Reconciler:
             self.controller.held[uid] = held
 
     def _blocked(self, fleet: Mapping[str, Any]) -> tuple[str, str] | None:
-        """Stall reason and message when admission or input checks block deployment, or `None`."""
+        """Return `(reason, message)` when admission or input checks block `fleet`, or None."""
         if (fleet.get("metadata") or {}).get("name") != NAME:
             return NAME_REFUSED, f"a namespace holds one {KIND}, and it is named {NAME}"
         crd = self.controller.client.get(CUSTOM_RESOURCE_DEFINITION, fleet_resource.CRD_NAME)
@@ -268,7 +268,7 @@ class Reconciler:
         return None
 
     def _policy_missing(self, name: str) -> str | None:
-        """Error message when a required admission policy or deny binding is missing, or `None`."""
+        """Return an error message when admission policy `name` or its deny binding is missing."""
         policy = self.controller.client.get(VALIDATING_ADMISSION_POLICY, name)
         binding = self.controller.client.get(VALIDATING_ADMISSION_POLICY_BINDING, name)
         bound = (binding or {}).get("spec") or {}
@@ -286,7 +286,7 @@ class Reconciler:
     def _generate_secrets(
         self, fleet: Mapping[str, Any], env: Mapping[str, str]
     ) -> passes.Outcome | None:
-        """Create fleet-owned Secrets when absent and return a wait or stall outcome on conflict."""
+        """Create missing fleet-owned Secrets, or return a retry or stall outcome."""
         wanted = kubernetes_rollout.generated_secrets(env)
         if not wanted:
             return None
@@ -390,7 +390,7 @@ class Reconciler:
         return self._run(fleet, directory, env)
 
     def _prune_tree(self, directory: Path, fleet: Mapping[str, Any]) -> Callable[[str], bool]:
-        """Callback that prunes an expired run work tree from the state volume."""
+        """Build a callback that prunes an expired run work tree from the state volume."""
 
         def prune(run_id: str) -> bool:
             try:
@@ -403,7 +403,7 @@ class Reconciler:
         return prune
 
     def _reuse_source(self, spec: Mapping[str, Any], uid: str) -> Path | None:
-        """Existing run directory for the fleet UID in `spec.reuseFrom`, or `None`."""
+        """Resolve the existing run directory for `spec.reuseFrom`, or return None."""
         source = spec.get("reuseFrom")
         if not source or source == uid:
             return None
@@ -416,13 +416,13 @@ class Reconciler:
         return directory
 
     def deployment(self, directory: Path, env: Mapping[str, str]) -> KubernetesDeployment:
-        """`KubernetesDeployment` bound to the state volume and controller cluster client."""
+        """Build a `KubernetesDeployment` bound to `directory` and the controller client."""
         deployment = KubernetesDeployment(directory, env, cluster=self._cluster, max_age=MAX_AGE)
         deployment.announce = log.log.info
         return deployment
 
     def _key_check_due(self, directory: Path, fleet: Mapping[str, Any]) -> bool:
-        """Whether the fleet needs a credential key check for this generation."""
+        """Return True when `fleet` requires a credential key check on this pass."""
         if not directory.exists():
             return True
         check_directory(directory)

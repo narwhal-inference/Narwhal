@@ -1,4 +1,4 @@
-"""Run record of a run directory: its file, lock, digest keying and validation."""
+"""Run record persistence, file locking, keyed digests, and schema validation."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ JOB = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
 
 
 class RunLocked(RuntimeError):
-    """Refusal to use a run directory held by another runner."""
+    """Error raised when another runner holds the run directory lock."""
 
     def __init__(self, directory: Path, owner: Mapping[str, Any] | None, detail: str) -> None:
         self.directory = directory
@@ -61,24 +61,24 @@ class RunLocked(RuntimeError):
 
 
 def salt(directory: Path) -> bytes:
-    """Secret salt of a run directory, created when missing."""
+    """Load or create the secret HMAC salt for a run directory."""
     secret = salt_file(directory / SALT)
     assert secret is not None
     return secret
 
 
 def find_salt(directory: Path) -> bytes | None:
-    """Secret salt of a run directory, or None when it has none."""
+    """Load the secret HMAC salt for a run directory, or return None if absent."""
     return salt_file(directory / SALT, create=False)
 
 
 def keyed(secret: bytes, digest: str) -> str:
-    """Keyed form of a digest under the salt of a run."""
+    """Compute the HMAC-keyed form of `digest` using `secret`."""
     return keyed_digest(secret, digest)
 
 
 def key_digests(record: dict[str, Any], secret: bytes, inputs: Container[str]) -> None:
-    """Replace the plain input and output digests of a record with keyed digests."""
+    """Replace plain input and output SHA-256 digests in `record` with keyed digests."""
     for value in record.get("inputs", {}).values():
         if _digest(value["digest"]):
             value["digest"] = keyed(secret, value["digest"])
@@ -101,12 +101,12 @@ def key_digests(record: dict[str, Any], secret: bytes, inputs: Container[str]) -
 
 
 def key(stage: str, instance: str) -> str:
-    """Record key of a stage or fact instance."""
+    """Format the `stage[instance]` record key, or `stage` when `instance` is empty."""
     return f"{stage}[{instance}]" if instance else stage
 
 
 def owner() -> dict[str, Any]:
-    """Identity of the current process as the owner of a run lock."""
+    """Build the run-lock owner record for the current process."""
     pid = os.getpid()
     return {
         "pid": pid,
@@ -119,7 +119,7 @@ def owner() -> dict[str, Any]:
 
 
 def owner_running(recorded: Mapping[str, Any]) -> bool:
-    """Whether the recorded owner of a lock still runs on this host."""
+    """Return True when the recorded lock owner process is still running on this host."""
     if recorded["hostname"] != socket.gethostname() or recorded["boot_id"] != processes.boot_id():
         return False
     try:
@@ -130,19 +130,19 @@ def owner_running(recorded: Mapping[str, Any]) -> bool:
 
 
 def owned_here(recorded: Mapping[str, Any]) -> bool:
-    """Whether this process owns a recorded lock."""
+    """Return True when the current process matches the recorded lock owner."""
     current = owner()
     names = ("hostname", "boot_id", "pid", "start_ticks")
     return all(recorded[name] == current[name] for name in names)
 
 
 def departed(entry: Mapping[str, Any]) -> bool:
-    """Whether a removed instance's stage entry is incomplete."""
+    """Return True when `entry` was invalidated because its instance left the fleet."""
     return entry["status"] == INVALIDATED and entry.get("invalidation") == LEFT_FLEET
 
 
 def describe(recorded: Mapping[str, Any]) -> str:
-    """Lock owner as text for a message."""
+    """Format a lock owner mapping for human-readable error messages."""
     return (
         f"pid {recorded['pid']} of {recorded['user']} on {recorded['hostname']} "
         f"({' '.join(recorded['argv'])})"
@@ -151,7 +151,7 @@ def describe(recorded: Mapping[str, Any]) -> str:
 
 @contextlib.contextmanager
 def locked(directory: Path) -> Iterator[None]:
-    """Hold the exclusive lock of a run directory."""
+    """Acquire and hold an exclusive non-blocking file lock on a run directory."""
     descriptor = os.open(directory / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         try:
@@ -176,7 +176,7 @@ def _holder(directory: Path) -> Mapping[str, Any] | None:
 
 
 def read(directory: Path) -> dict[str, Any]:
-    """Run record of a directory, validated at the current schema version."""
+    """Read and validate `run.json` from `directory` at the current schema version."""
     path = directory / RECORD
     try:
         document = json.loads(path.read_text())
@@ -273,7 +273,7 @@ _OWNER = ("pid", "boot_id", "start_ticks", "hostname", "user", "argv")
 
 
 def validate(body: Mapping[str, Any], path: Path) -> None:
-    """Check the fields and values of a run record body."""
+    """Validate all fields and invariants of a run record body."""
 
     def check(condition: bool, message: str) -> None:
         if not condition:

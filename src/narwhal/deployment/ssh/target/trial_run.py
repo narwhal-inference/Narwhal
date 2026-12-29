@@ -1,4 +1,4 @@
-"""Capacity trial stage of an SSH deployment."""
+"""Capacity trial stage runner for SSH deployments."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def _load_client(argv: Sequence[str], log: Path, limit: float, env: Mapping[str,
 
 
 def client_environment(env: Mapping[str, str]) -> dict[str, str]:
-    """Environment of the load client: the workstation's, with the deployment's router token."""
+    """Build the load-client process environment with the deployment's router token."""
     found = dict(os.environ)
     if token := env.get(ROUTER_TOKEN_ENV):
         found[ROUTER_TOKEN_ENV] = token
@@ -66,7 +66,7 @@ def client_environment(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def fleet_backend(fleet: Mapping[str, Any]) -> str:
-    """Engine backend of a fleet file, which the load client shapes its requests for."""
+    """Return the engine backend name from `fleet`."""
     return str((fleet.get("engine") or {}).get("backend", DEFAULT_BACKEND))
 
 
@@ -77,7 +77,7 @@ def _reachable(address: str | None) -> str:
 
 
 def journal_rows_command(journal: str, run_id: str) -> str:
-    """Shell command that prints the journal rows of a run."""
+    """Build a shell command that prints `run_id`'s rows from `journal`."""
     current, rotated, run = (shlex.quote(text) for text in (journal, journal + ".1", run_id))
     marker = shlex.quote(json.dumps({"journal_rotated_out": True}))
     return (
@@ -89,13 +89,13 @@ def journal_rows_command(journal: str, run_id: str) -> str:
 
 
 def output_check_command(fleet_file: str, router_url: str, journal: str) -> str:
-    """Shell command that runs the output check on a router host."""
+    """Build a `narwhal-check --check-output` command for a router host."""
     options = ["--fleet", fleet_file, "--router-url", router_url, "--journal", journal]
     return shlex.join(["narwhal-check", "--check-output", *options, "--format", "json"])
 
 
 def journal_path(context: StageContext, router: str) -> str:
-    """Journal path that router-start recorded for a router."""
+    """Read the router journal path recorded by `router-start` for `router`."""
     started = ssh_target.read_json(context.outputs("router-start", router) / "router.json")
     journal = started.get("journal")
     if not isinstance(journal, str):
@@ -104,13 +104,13 @@ def journal_path(context: StageContext, router: str) -> str:
 
 
 class TrialRun:
-    """Capacity trial offered from the workstation through SSH forwards."""
+    """Capacity trial runner that drives load from the management workstation over SSH."""
 
     def __init__(self, deployment: ssh_target.Deployment) -> None:
         self.deployment = deployment
 
     def trial(self, context: StageContext) -> None:
-        """Run the capacity trial and write trial-result.json."""
+        """Run the capacity trial and write `trial-result.json`."""
         if self.deployment.trial_snapshot is None:
             raise ValueError("the trial stage runs only with --trial")
         definition = capacity.load(self.deployment.trial_snapshot)
@@ -242,7 +242,7 @@ class TrialRun:
         self.deployment.routers.router_step(
             context,
             "check the output of split requests",
-            # Each step fetches the whole directory, and the first one already fetched ring.json.
+            # Remove ring.json on the host so router_step does not download it a second time.
             f"rm -f {work}/ring.json && "
             f"{output_check_command(fleet_file, url, journal_path(context, router))} "
             f"> {work}/output.json",

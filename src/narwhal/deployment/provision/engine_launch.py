@@ -1,4 +1,4 @@
-"""Validation and adjustment of the launch record of each engine."""
+"""Per-engine launch record validation and GPU environment setup."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ SHARED_RUNTIME = ("backend", "model_dtype", "kv_cache_dtype")
 
 
 def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
-    """Validated launch record of one engine role from the launch config."""
+    """Validate and return the launch record for `role` from the launch config."""
     if document.get("schema") != "narwhal.engine-launch" or document.get("schema_version") != 1:
         raise ValueError("Launch config requires narwhal.engine-launch schema version 1")
     if role not in document.get("engines", {}):
@@ -169,7 +169,7 @@ def select_intra_host_transport(launches: dict[str, dict], hosts: list[list[str]
 
 
 def load_launches(path: Path, roles: list[str], envs: dict[str, dict[str, str]]) -> dict[str, dict]:
-    """Validated launch records of the given roles, read from the launch config."""
+    """Load and validate launch records for `roles` from `path`."""
     if not path.is_file():
         raise ValueError("NARWHAL_LAUNCH_CONFIG must select the supplied per-engine launch file")
     document = json.loads(path.read_text())
@@ -179,7 +179,7 @@ def load_launches(path: Path, roles: list[str], envs: dict[str, dict[str, str]])
 
 
 def check_shared_runtime(launches: dict[str, dict]) -> None:
-    """Refuse engines whose runtime records differ in backend, model dtype or KV cache dtype."""
+    """Reject launch records that differ in backend, model dtype, or KV cache dtype."""
     for field in SHARED_RUNTIME:
         roles: dict[str, list[str]] = {}
         for role, record in launches.items():
@@ -196,7 +196,7 @@ def check_shared_runtime(launches: dict[str, dict]) -> None:
 
 
 def profiling_limits(launches: dict[str, dict], fleet: dict) -> dict:
-    """Profiling limits document with the sequence limit of each engine."""
+    """Build the profiling-limits document with each engine's sequence limit."""
     limits = {}
     for role, record in launches.items():
         runtime = record.get("runtime", {})
@@ -211,7 +211,7 @@ def profiling_limits(launches: dict[str, dict], fleet: dict) -> dict:
 
 
 def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
-    """Check that the hardware section of the fleet matches every launch record."""
+    """Verify that `fleet['hardware']` matches every engine launch record."""
     hardware = fleet.get("hardware") or {}
     for role, record in launches.items():
         declared = {

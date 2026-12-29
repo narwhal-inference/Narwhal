@@ -1,4 +1,4 @@
-"""Run directories of the fleets on the state volume."""
+"""Fleet run-directory paths, private JSON I/O, and retention pruning on the state volume."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ RUNS = "runs"
 
 
 def run_directory(state: Path, namespace: str, uid: str) -> Path:
-    """Run directory of a fleet on the state volume."""
+    """Return the run-directory path for `namespace` and fleet `uid` on `state`."""
     return state / RUNS / namespace / uid
 
 
 def read_record(directory: Path) -> dict[str, Any] | None:
-    """Run record of a directory, or None when it is absent or unreadable."""
+    """Read `run.json` from `directory`, or return None when absent or unreadable."""
     try:
         return run_record.read(directory) if (directory / run_record.RECORD).is_file() else None
     except (OSError, ValueError) as exc:
@@ -34,7 +34,7 @@ def read_record(directory: Path) -> dict[str, Any] | None:
 
 
 def read_private(path: Path) -> dict[str, Any] | None:
-    """JSON object of a regular file owned by this user, or None."""
+    """Read a JSON object from a regular file owned by the current UID, or return None."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -65,7 +65,7 @@ def prune_runs(
     source: str | None = None,
     prune_tree: Callable[[str], bool] | None = None,
 ) -> list[str]:
-    """Delete the oldest run directories of earlier fleets and return the UIDs kept."""
+    """Delete expired fleet run directories and return the retained fleet UIDs."""
     parent = state / RUNS / namespace
     found = []
     for path in parent.iterdir() if parent.is_dir() else ():
@@ -92,7 +92,7 @@ def write_private(directory: Path, name: str, document: Mapping[str, Any]) -> No
 
 
 def private_dirs(path: Path) -> None:
-    """Create the missing directories of a path with mode 0700."""
+    """Create missing directories along `path` with mode `0700`."""
     missing = []
     while not path.exists():
         missing.append(path)

@@ -1,4 +1,4 @@
-"""Supervised local stage commands with time budgets, cancellation and process cleanup."""
+"""Supervised local stage execution with timeouts, cancellation, and process cleanup."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ class StageCancelled(KeyboardInterrupt):
 
 
 def seconds(name: str, default: float, environ: Mapping[str, str] | None = None) -> float:
-    """Positive duration in seconds from an environment variable, or the default."""
+    """Parse a positive timeout in seconds from environment variable `name`, or use `default`."""
     value = float((os.environ if environ is None else environ).get(name, default))
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be finite and positive")
@@ -55,7 +55,7 @@ def seconds(name: str, default: float, environ: Mapping[str, str] | None = None)
 
 @contextlib.contextmanager
 def cancellation() -> Iterator[None]:
-    """Turn SIGTERM into KeyboardInterrupt on the main thread."""
+    """Convert `SIGTERM` into `KeyboardInterrupt` on the main thread."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -73,7 +73,7 @@ def cancellation() -> Iterator[None]:
 
 @contextlib.contextmanager
 def _reaper() -> Iterator[None]:
-    """Make this process the reaper of its orphaned descendants."""
+    """Register the current process as subreaper for orphaned descendants."""
     libc = ctypes.CDLL(None, use_errno=True)
     previous = ctypes.c_int()
     # prctl option 36 is PR_SET_CHILD_SUBREAPER and option 37 is PR_GET_CHILD_SUBREAPER.
@@ -86,7 +86,7 @@ def _reaper() -> Iterator[None]:
 
 
 def _discover(owned: dict[int, int], leader: int) -> dict[int, processes.Stat]:
-    """Add the children and group members of the owned processes and return those that exist."""
+    """Record child and process-group PIDs into `owned` and return still-matching processes."""
     running = processes.table()
     leader_matches = leader not in owned or (
         leader in running and running[leader].start_ticks == owned[leader]
@@ -139,7 +139,7 @@ def _cleanup(
     leader: int | None = None,
     hold_leader: bool = False,
 ) -> dict:
-    """Stop the processes of a stage with SIGTERM, then SIGKILL, and report the survivors."""
+    """Terminate stage processes with `SIGTERM` then `SIGKILL` and report any survivors."""
     leader = child.pid if child is not None else leader
     assert leader is not None
     started = time.monotonic()
@@ -194,7 +194,7 @@ def _cleanup(
 
 
 def active(record: dict) -> dict[int, int]:
-    """Recorded processes of a stage that still run in the current boot."""
+    """Return recorded stage PIDs that are still running in the current OS boot."""
     if record.get("boot_id") != processes.boot_id():
         return {}
     running = processes.table()
@@ -208,7 +208,7 @@ def active(record: dict) -> dict[int, int]:
 
 
 def recover(path: Path) -> dict:
-    """Stop the processes left by an interrupted stage command and record the cleanup."""
+    """Terminate leftover processes from an interrupted stage and write cleanup evidence."""
     record = json.loads(path.read_text())
     owned = {int(pid): ticks for pid, ticks in record.get("processes", {}).items()}
     owned.setdefault(record["pid"], -1)
@@ -234,7 +234,7 @@ def recover(path: Path) -> dict:
 
 
 def cancel(child: subprocess.Popen, *, stage: str, evidence: Path) -> dict:
-    """Stop a child and its descendants and record the cancellation."""
+    """Terminate `child` and its descendants and write cancellation evidence."""
     owned: dict[int, int] = {}
     with _reaper():
         cleanup = _cleanup(

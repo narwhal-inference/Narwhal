@@ -1,4 +1,4 @@
-"""Schema of spec.ssh in a NarwhalFleet."""
+"""OpenAPI schemas for SSH (`spec.ssh`) and local workstation (`spec.local`) fleets."""
 
 from __future__ import annotations
 

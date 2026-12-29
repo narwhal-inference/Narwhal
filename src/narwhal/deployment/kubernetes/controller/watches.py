@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 
 def _nonce_of(value: object) -> str:
-    """Request nonce parsed from watch annotation JSON, or empty string when invalid."""
+    """Extract the request nonce from watch annotation JSON, or return `""`."""
     try:
         found = json.loads(str(value))
     except ValueError:
@@ -119,7 +119,7 @@ class Watches:
             self._watch_wake.set()
 
     def watch_once(self) -> int:
-        """Process pending watch requests, poll active watch Jobs, and return the request count."""
+        """Process pending watch requests, poll active watch Jobs, and return the batch count."""
         if not self.controller.lease.valid():
             return 0
         with self.controller.lock:
@@ -143,6 +143,7 @@ class Watches:
         return len(pending)
 
     def _handle_request(self, object_key: str, fleet: Mapping[str, Any]) -> bool:
+        """Validate a watch request, renew or start its Job, and return True when handled."""
         uid = fleets.uid(fleet)
         value = ((fleet.get("metadata") or {}).get("annotations") or {}).get(WATCH_REQUEST)
         try:
@@ -230,6 +231,7 @@ class Watches:
         *,
         start_seq: int = 1,
     ) -> bool:
+        """Create a `router-check` watch Job and record it as active."""
         uid = fleets.uid(fleet)
         if request.samples is not None:
             duration_s = max(30.0, request.samples * request.interval_s + 30.0)
@@ -300,6 +302,7 @@ class Watches:
         return True
 
     def _follow_active(self, uid: str) -> None:
+        """Poll one active watch Job, publish new samples, and rotate finished Jobs."""
         with self.controller.lock:
             active = self._active.get(uid)
         if active is None:
@@ -371,7 +374,7 @@ class Watches:
             )
 
     def _read_watch_job(self, name: str, uid: str) -> tuple[list[dict[str, Any]], bool, str | None]:
-        """Parsed watch samples, completion flag, and any fatal error for one watch Job."""
+        """Read `(samples, finished, error)` from the pod log of watch Job `name`."""
         pods = [
             pod
             for pod in self.controller.client.list(
@@ -428,6 +431,7 @@ class Watches:
         return samples, pod_finished, pod_failed
 
     def _stop_active(self, uid: str, *, fleet: Mapping[str, Any] | None = None) -> None:
+        """Stop the active watch for `uid` and delete any owned watch Jobs."""
         with self.controller.lock:
             active = self._active.pop(uid, None)
         if active is not None:
@@ -449,6 +453,7 @@ class Watches:
                     self._delete_watch_job(old_job, old_uid)
 
     def _delete_watch_job(self, name: str, uid: str) -> None:
+        """Delete watch Job `name` in the background, preconditioned on `uid` when set."""
         if not name:
             return
         with contextlib.suppress(NotFound, Conflict, KubernetesError):
@@ -530,7 +535,7 @@ class Watches:
 
 
 def _parse_watch_lines(text: str) -> list[dict[str, Any]]:
-    """Watch sample dictionaries parsed from `narwhal-watch` lines in a pod log."""
+    """Parse watch sample dictionaries from `narwhal-watch` lines in pod log `text`."""
     found: list[dict[str, Any]] = []
     for line in text.splitlines():
         if not line.startswith(host_http.WATCH):

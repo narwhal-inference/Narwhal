@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 def _descendants() -> dict[int, int]:
-    """Live descendants of this process, each with its start time."""
+    """Return live descendant PIDs mapped to their `/proc` start-time ticks."""
     rows = {}
     for path in Path("/proc").iterdir():
         if path.name.isdecimal():
@@ -22,8 +22,7 @@ def _descendants() -> dict[int, int]:
                 fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
             except OSError:
                 continue
-            # After the command name, /proc/<pid>/stat holds the state, the parent PID and,
-            # at index 19, the start time in clock ticks.
+            # After ")", /proc/<pid>/stat lists state (0), parent PID (1), and start ticks (19).
             rows[int(path.name)] = (fields[0], int(fields[1]), int(fields[19]))
     found: dict[int, int] = {}
     parents = [os.getpid()]
@@ -71,7 +70,7 @@ def _stop(grace: float, kill: float) -> None:
 
 
 def main() -> None:
-    """Run the stage command, report its return code and hold its descendants until released."""
+    """Run the stage command, write its exit code, and reap descendants until released."""
     result = Path(sys.argv[1])
     release = Path(sys.argv[2])
     start = Path(sys.argv[3])

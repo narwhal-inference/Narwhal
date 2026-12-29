@@ -50,18 +50,21 @@ _K8S_EXEC_STATE_SCRIPT = (
 
 
 def _split_text(prefill: Any, decode: Any) -> str | None:
+    """Format prefill and decode counts as `<P>P:<D>D`, or return None."""
     if prefill is None or decode is None:
         return None
     return f"{prefill}P:{decode}D"
 
 
 def _free_port() -> int:
+    """Allocate and return an unused loopback TCP port."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
 
 
 def _wait_port(port: int, timeout_s: float = K8S_READY_WAIT_S) -> None:
+    """Wait until `127.0.0.1:<port>` accepts TCP connections."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -79,7 +82,7 @@ def read_k8s_router_token(
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     environ: Mapping[str, str] = os.environ,
 ) -> str:
-    """Router control token read from `environ` or a Kubernetes Secret in `namespace`."""
+    """Read the router control token from `environ` or a Kubernetes Secret in `namespace`."""
     env_token = environ.get(ROUTER_TOKEN_ENV, "").strip()
     if env_token:
         return env_token
@@ -123,7 +126,7 @@ def kubernetes_port_forward(
     kubectl: str = "kubectl",
     popen: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
 ) -> Iterator[str]:
-    """Hold a temporary kubectl port-forward to one pod or service and yield its loopback URL."""
+    """Open a temporary `kubectl` port-forward to a pod or service and yield its local URL."""
     local_port = _free_port()
     target = pod if "/" in pod else f"pod/{pod}"
     proc = popen(
@@ -151,7 +154,7 @@ async def fetch_state(
     sockets: Mapping[str, Path] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Read `/narwhal/state` from the primary router among `urls` and return its URL and payload."""
+    """Fetch `/narwhal/state` from the primary router and return its URL and payload."""
     async with RouterClient(
         urls,
         timeout_s=timeout_s,
@@ -177,7 +180,7 @@ def _exec_k8s_state(
     kubectl: str = "kubectl",
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, Any]:
-    """Read `/narwhal/state` inside one Kubernetes router pod over its pod IP."""
+    """Fetch `/narwhal/state` from inside a Kubernetes router pod over its pod IP."""
     token_path = f"{credential_files.MOUNT}/{ROUTER_TOKEN_ENV}"
     proc = run_cmd(
         [
@@ -226,7 +229,7 @@ def fetch_kubernetes_state(
     fetcher: Callable[[Sequence[str], str, float], tuple[str, dict[str, Any]]] | None = None,
     exec_cmd: Callable[..., subprocess.CompletedProcess[str]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Read `/narwhal/state` from the primary router pod in `namespace` via exec or port-forward."""
+    """Fetch `/narwhal/state` from the primary pod in `namespace` via exec or port-forward."""
     from ..deployment.kubernetes.target import deployment as kubernetes_target
 
     binary = kubectl or environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl")
@@ -278,6 +281,7 @@ def fetch_kubernetes_state(
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
+    """Return `value` when it is a mapping, or `{}` otherwise."""
     return value if isinstance(value, Mapping) else {}
 
 
@@ -288,7 +292,7 @@ def build_explanation(
     target: str,
     run: str | None = None,
 ) -> dict[str, Any]:
-    """Explanation dictionary of split scoring, demand evidence, guards, and recent flips."""
+    """Extract split scoring, demand evidence, guard states, and recent flips from `state`."""
     pools = _mapping(state.get("pools"))
     prefill = len(pools.get("prefill") or ())
     decode = len(pools.get("decode") or ())
@@ -368,18 +372,21 @@ def build_explanation(
 
 
 def _fmt_s(value: Any) -> str:
+    """Format a duration in seconds or milliseconds, or return `"-"`."""
     if not isinstance(value, int | float) or isinstance(value, bool):
         return "-"
     return f"{value * 1000:.0f} ms" if value < 1 else f"{value:.2f} s"
 
 
 def _fmt_pct(value: Any) -> str:
+    """Format a ratio as a percentage, or return `"-"`."""
     if not isinstance(value, int | float) or isinstance(value, bool):
         return "-"
     return f"{value * 100:.1f}%"
 
 
 def _fmt_guard(value: Any) -> str:
+    """Format a boolean guard flag as `"pass"`, `"blocked"`, or `"-"`."""
     if value is True:
         return "pass"
     if value is False:
@@ -388,6 +395,7 @@ def _fmt_guard(value: Any) -> str:
 
 
 def _fmt_count_value(value: Any) -> str:
+    """Format a numeric count for display, or return `"-"`."""
     if value is None or isinstance(value, bool):
         return "-"
     if isinstance(value, float):
@@ -396,12 +404,14 @@ def _fmt_count_value(value: Any) -> str:
 
 
 def _fmt_pair(actual: Any, required: Any, *, unit: str = "") -> str:
+    """Format actual and required counts as `<actual>/<required><unit>`."""
     if actual is None and required is None:
         return "-"
     return f"{_fmt_count_value(actual)}/{_fmt_count_value(required)}{unit}"
 
 
 def _fmt_demand_evidence(ev: Mapping[str, Any], *, rich: bool) -> str:
+    """Format arrival and span demand evidence for Rich or plain-text output."""
     arr_a, arr_r = ev.get("evidence_arrivals"), ev.get("evidence_required_arrivals")
     sp_a, sp_r = ev.get("evidence_span_s"), ev.get("evidence_required_span_s")
     if all(value is None for value in (arr_a, arr_r, sp_a, sp_r)):
@@ -423,6 +433,7 @@ def _fmt_demand_evidence(ev: Mapping[str, Any], *, rich: bool) -> str:
 
 
 def _fmt_flip_inflight(value: Any) -> str:
+    """Format the in-flight role-flip indicator for display."""
     if value is None or value is False:
         return "none"
     if value is True:
@@ -492,6 +503,7 @@ def render_explanation(document: Mapping[str, Any], *, file: TextIO | None = Non
 
 
 def _render_rich(console: Any, document: Mapping[str, Any]) -> None:
+    """Render the explanation snapshot as Rich panels and tables."""
     muted = bool(console.no_color)
     split = document["split"]
     floors = document["floors"]

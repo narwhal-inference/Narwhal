@@ -200,7 +200,7 @@ def _role_iid(role: str) -> str:
 
 
 def resolve_urls(entry: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
-    """Engine entry copy with `${VAR}` URLs expanded from `env`."""
+    """Return a copy of `entry` with `${VAR}` URL references expanded from `env`."""
     resolved = dict(entry)
     for field in ("url", "attestation_url"):
         raw = resolved.get(field)
@@ -211,7 +211,7 @@ def resolve_urls(entry: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, 
 
 
 def resolved_url_map(fleet: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """Expanded `url` and `attestation_url` values for each engine in `fleet`."""
+    """Expand `url` and `attestation_url` for every engine in `fleet`."""
     found: dict[str, dict[str, str]] = {}
     for raw in fleet.get("engines", []):
         if not isinstance(raw, Mapping) or "iid" not in raw:
@@ -271,7 +271,7 @@ def can_adopt_fleet_change(
     before_urls: Mapping[str, Mapping[str, str]] | None = None,
     new_urls: Mapping[str, Mapping[str, str]] | None = None,
 ) -> bool:
-    """Whether a running router can adopt the change from `before_fleet` to `new_fleet` live."""
+    """Return True when a running router can adopt `new_fleet` from `before_fleet` live."""
     if not slo_unchanged or not fits_active_slo:
         return False
     for doc in (before_fleet, new_fleet):
@@ -352,7 +352,7 @@ def can_adopt_fleet_change(
 
 
 def find_limits_dir_for_sha(run_directory: Path, fleet_sha256: str) -> Path | None:
-    """Recorded `fleet-limits` attempt directory whose `fleet.json` matches `fleet_sha256`."""
+    """Find the latest `fleet-limits` attempt directory matching `fleet_sha256`."""
     limits_root = run_directory / "stages" / "fleet-limits"
     if not limits_root.is_dir():
         return None
@@ -372,7 +372,7 @@ def find_limits_dir_for_sha(run_directory: Path, fleet_sha256: str) -> Path | No
 
 
 def active_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path | None:
-    """Local `fleet-limits` attempt directory mounted by the running router."""
+    """Return the local `fleet-limits` attempt directory mounted by the running router."""
     rel = before.get("active_limits_rel")
     if isinstance(rel, str) and rel:
         directory = run_directory / rel
@@ -385,7 +385,7 @@ def active_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path | 
 
 
 def adopted_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path | None:
-    """Local `fleet-limits` attempt directory for the fleet adopted on the router."""
+    """Return the local `fleet-limits` attempt directory for the router's adopted fleet."""
     rel = before.get("adopted_limits_rel")
     if isinstance(rel, str) and rel:
         directory = run_directory / rel
@@ -400,7 +400,7 @@ def adopted_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path |
 
 
 def active_router_fleet(active_dir: Path, adopted_dir: Path) -> dict[str, Any]:
-    """Effective fleet document active on a running router across sequential adoptions."""
+    """Build the effective fleet document active on a router across sequential adoptions."""
     merged = copy.deepcopy(ssh_target.read_json(active_dir / "fleet.json"))
     adopted = ssh_target.read_json(adopted_dir / "fleet.json")
     if isinstance(adopted, Mapping) and "engines" in adopted:
@@ -413,7 +413,7 @@ def usable_router_previous(
     host_id: str,
     previous: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Latest passed `router-start` record whose router state remains usable."""
+    """Return the latest passed `router-start` record with usable router state, or None."""
     if isinstance(previous, Mapping) and previous.get("status") == PASSED:
         return dict(previous)
     run_dir = getattr(deployment, "directory", None)
@@ -469,7 +469,7 @@ def usable_router_previous(
 
 
 def router_urls(deployment: Deployment) -> tuple[str, ...]:
-    """Router base URLs for the deployment, primary router first."""
+    """Return the deployment's router base URLs, with the primary router first."""
     primary_url = deployment.router_url(deployment.primary())
     if not paired(deployment.env):
         return (primary_url,)
@@ -483,7 +483,7 @@ def find_controlling_router(
     host: Host | None = None,
     urls: Sequence[str] | None = None,
 ) -> str | None:
-    """Base URL of the primary router holding control, or `None`."""
+    """Return the base URL of the router holding fleet control, or None."""
     env, remote_dir, _ = deployment.package_of(context)
     probe_host = host or deployment.host(deployment.primary())
     shell = deployment.image_ssh(context, env)
@@ -1272,7 +1272,7 @@ def profiles_fit_active_slo(
     profiles_path: Path,
     calibration_path: Path | None = None,
 ) -> bool:
-    """Whether all engines in `new_fleet` meet the active router SLO and deadline."""
+    """Return True when all engines in `new_fleet` meet the active router SLO and deadline."""
     before_slo = before_fleet.get("slo")
     if not isinstance(before_slo, Mapping):
         return True
@@ -1347,7 +1347,7 @@ def _adopted_preflight_fleet(
 def can_adopt_in_context(
     deployment: Deployment, context: StageContext, host_id: str | None = None
 ) -> bool:
-    """Whether the running router can adopt the current `fleet-limits` output."""
+    """Return True when the running router can adopt `context`'s `fleet-limits` output."""
     target_host = host_id or deployment.primary()
     before = _recorded_router_before(deployment, target_host)
     if before is None:
@@ -1792,7 +1792,7 @@ def planned_engines(
     decisions: Sequence[Decision],
     until: str,
 ) -> dict[str, list[str]]:
-    """Engine IDs that a planned run starts, joins, removes, and keeps."""
+    """Return the engine IDs that a planned run starts, joins, removes, and keeps."""
     record_path = directory / run_record.RECORD
     record = run_record.read(directory) if record_path.is_file() else {"stages": {}, "inputs": {}}
     salt = run_record.find_salt(directory) if directory.is_dir() else None
@@ -1896,7 +1896,7 @@ def planned_engines(
 
 
 def engines_note(summary: Mapping[str, Sequence[str]]) -> str:
-    """Summary note of engines that a planned run starts, joins, removes, and keeps."""
+    """Format the planned engine summary note for starts, joins, removes, and keeps."""
     parts = [
         f"{label} {', '.join(summary.get(label, ())) or 'none'}"
         for label in ("starts", "joins", "removes", "keeps")

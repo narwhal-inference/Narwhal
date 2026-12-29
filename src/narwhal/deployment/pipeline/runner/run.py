@@ -1,4 +1,4 @@
-"""One run or plan of the stage graph over a run directory."""
+"""Single execution or dry-run planning pass over a stage graph."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ STOP = "stop"
 
 
 class Ordered:
-    """Output of concurrent tasks, printed in task order."""
+    """Stream multiplexer that buffers concurrent task output and flushes in slot order."""
 
     def __init__(self, count: int) -> None:
         self._lock = threading.Lock()
@@ -97,7 +97,7 @@ class Ordered:
 
     @contextlib.contextmanager
     def writer(self, slot: int) -> Iterator[None]:
-        """Assign the output of the current thread to a task slot."""
+        """Route stdout and stderr writes on the current thread to `slot`."""
         thread = threading.get_ident()
         with self._lock:
             self._writers[thread] = slot
@@ -108,13 +108,13 @@ class Ordered:
                 self._writers.pop(thread, None)
 
     def finished(self, slot: int) -> None:
-        """Mark a slot as finished and print the held output of the slots after it."""
+        """Mark `slot` finished and flush buffered output for completed leading slots."""
         with self._lock:
             self._finished[slot] = True
             self._advance()
 
     def write(self, stream: TextIO, text: str) -> None:
-        """Write text at once for the slot whose turn it is, and hold it otherwise."""
+        """Write `text` immediately for the head slot, or buffer it for later slots."""
         with self._lock:
             slot = self._writers.get(threading.get_ident())
             if slot is None or slot == self._head:
@@ -151,12 +151,12 @@ class _Stream:
 
 
 def bound_probe(probe: Probe, instance: str, recorded: Any) -> Callable[[], Any]:
-    """Probe call bound to an instance and its recorded value."""
+    """Bind `probe` to `(instance, recorded)` as a zero-argument callable."""
     return lambda: probe(instance, recorded)
 
 
 def at_once(calls: Sequence[Callable[[], Any]], limit: int) -> list[tuple[bool, Any]]:
-    """Results of calls made concurrently up to a limit, each with whether it succeeded."""
+    """Run `calls` with up to `limit` worker threads and return `(ok, value_or_exc)` pairs."""
 
     def made(call: Callable[[], Any]) -> tuple[bool, Any]:
         try:
@@ -196,7 +196,7 @@ def at_once(calls: Sequence[Callable[[], Any]], limit: int) -> list[tuple[bool, 
 
 
 class Run:
-    """State of one run or plan of the stage graph."""
+    """Mutable execution state for one deployment run or dry-run plan."""
 
     def __init__(
         self,
@@ -364,7 +364,7 @@ class Run:
 
     @contextlib.contextmanager
     def writing(self) -> Iterator[None]:
-        """Hold the run lock with signals deferred while the record is written."""
+        """Acquire the thread lock and defer termination signals while updating `run.json`."""
         with signals_held(), self.lock:
             yield
 
@@ -376,7 +376,7 @@ class Run:
             run_record.key_digests(record, salt, inputs)
 
     def keyed_digest(self, digest: str) -> str:
-        """Keyed form of a digest under the salt of this run."""
+        """Return the cached HMAC-keyed form of `digest` under this run's salt."""
         if digest not in self.keyed:
             self.keyed[digest] = run_record.keyed(self.salt, digest)
         return self.keyed[digest]
@@ -478,7 +478,7 @@ class Run:
             self.adopted.add(name)
 
     def instances(self, scope: str) -> tuple[str, ...]:
-        """Instances of a scope in the topology."""
+        """Return validated instance names for `scope` from the fleet topology."""
         if self.graph.scopes[scope].single:
             return ("",)
         if scope not in self.scopes:
@@ -492,7 +492,7 @@ class Run:
         return self.scopes[scope]
 
     def instances_of(self, spec: Stage) -> tuple[str, ...]:
-        """Instances of a stage, limited to those with its capability."""
+        """Return topology instances for `spec`, filtered by `spec.capability`."""
         if spec.name not in self.stage_instances:
             instances = self.instances(spec.scope)
             capability = spec.capability
@@ -513,7 +513,7 @@ class Run:
         return {spec.name: self.instances_of(spec) for spec in stages if known(spec.scope)}
 
     def fact_instances(self, fact: Fact) -> tuple[str, ...]:
-        """Instances of the stage that produces a fact."""
+        """Return the active instances of the stage that produces `fact`."""
         return self.instances_of(self.graph.stages[self.graph.producer(fact.name)])
 
     def _retire(self, spec: Stage, instances: Sequence[str]) -> None:
@@ -553,7 +553,7 @@ class Run:
         return spec.concurrent and self.runner.concurrency > 1 and len(instances) > 1
 
     def boundary(self) -> None:
-        """End the run here when a stop was requested."""
+        """Raise `Stopped` if a stop request is pending."""
         if self.stop is not None and self.stop.requested:
             raise contract.Stopped
 
@@ -573,7 +573,7 @@ class Run:
         return True
 
     def prefetch(self, spec: Stage, instances: Sequence[str]) -> None:
-        """Probe the live facts of a concurrent stage at once."""
+        """Run stale live-fact probes for a concurrent stage in parallel."""
         checks: list[tuple[str, Callable[[], Any]]] = []
         definition = self.graph.definition(spec.name)
         for instance in instances:
@@ -595,7 +595,7 @@ class Run:
         self.probed = {name: found for (name, _), found in zip(checks, results, strict=True)}
 
     def probe(self, fact: str, instance: str, recorded: Any) -> Any:
-        """Current value of a live fact, from the prefetched probe when there is one."""
+        """Return the live value of `(fact, instance)` from a prefetched or fresh probe."""
         found = self.probed.pop(key(fact, instance), None)
         if found is None:
             return self.runner.probes[fact](instance, recorded)
@@ -605,7 +605,7 @@ class Run:
         return value
 
     def execute_action(self, action: Action, context: StageContext, entry: dict) -> Outcome | None:
-        """Run the action of a stage and return its outcome."""
+        """Execute a callable or supervised `Command` stage action and return its outcome."""
         if not isinstance(action, Command):
             return action(context)
         argv = [str(part) for part in action.argv(context)]
@@ -634,7 +634,7 @@ class Run:
 
     @staticmethod
     def live_paths(directory: Path, live: Sequence[Path]) -> set[Path]:
-        """Absolute paths of the live outputs, each inside the attempt directory."""
+        """Resolve and validate that all `live` output paths reside inside `directory`."""
         attempt = Path(os.path.abspath(directory))
         paths = set()
         for path in live:
@@ -647,7 +647,7 @@ class Run:
     def outputs(
         self, directory: Path, live: AbstractSet[Path] = frozenset()
     ) -> list[dict[str, Any]]:
-        """Path, keyed digest, size and mode of each output file of an attempt."""
+        """Collect metadata and keyed digests for regular output files outside `live`."""
         outputs = []
         for root, directories, files in os.walk(directory):
             here = Path(os.path.abspath(root))
@@ -699,7 +699,7 @@ class Run:
 
 
 def stale_notice(stale: Mapping[str, Any]) -> str:
-    """Notice about a stale lock found by the run."""
+    """Format a warning describing a stale run lock left by a dead owner process."""
     return (
         f"this run found a stale lock of {run_record.describe(stale)}, which stopped without "
         "releasing the run; its owner is kept in the record's stale_locks"
@@ -722,7 +722,7 @@ def _install(handlers: Mapping[signal.Signals, Any]) -> BaseException | None:
 
 @contextlib.contextmanager
 def signals_held() -> Iterator[None]:
-    """Defer SIGINT and SIGTERM on the main thread until the block ends."""
+    """Defer `SIGINT` and `SIGTERM` on the main thread until the context exits."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
