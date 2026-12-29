@@ -11,6 +11,7 @@
 ## Making changes
 
 - Use the [source layout](src/README.md) to locate the right package, and follow the coding and test rules in [DEVELOPMENT.md](DEVELOPMENT.md).
+- Write documentation and docstrings in Simplified Technical English.
 - Keep the diff focused on the task.
 - Edit the generator source behind any generated file, then run `make generate`.
 - Update documentation whenever a command, setting, route, metric, or journal field changes.

@@ -120,14 +120,7 @@ If an issue's `GPU fleet time` section doesn't start with `None`, `issue-labels.
 
 ## Docstrings and comments
 
-Write a single-line PEP 257 docstring ending with a period for every module, public class, function, and method. Do not add docstrings to `test_*` functions or repeat argument types from annotations.
-
-| Target | Style | Example |
-| --- | --- | --- |
-| Module, class, or `@property` | Noun phrase | `"""Decode drift tracker with a health verdict for each engine."""` |
-| Test module | Noun phrase starting with `Tests for` | `"""Tests for decode drift windows and health verdicts."""` |
-| Function, method, or fixture | Imperative verb | `"""Eject an engine from placement."""` |
-| Boolean check (predicate) | Imperative verb (`Return True when...`) | `"""Return True when the request fits within the TTFT budget."""` |
+Write a single-line PEP 257 docstring ending with a period for every module, public class, function, and method. Do not add docstrings to `test_*` functions or repeat argument types from annotations. Write in Simplified Technical English.
 
 Reserve inline comments for context the code can't express directly, such as external system limits or non-obvious math invariants. Remove comments that restate adjacent code, constant names, test setup, or error messages.
 
