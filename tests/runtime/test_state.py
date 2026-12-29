@@ -92,6 +92,25 @@ def test_apply_adopts_a_later_membership_whose_engines_have_profiles(
     )
 
 
+def test_apply_preserves_node_across_membership_handoff(doc, replacement, write_profiles):
+    rows = [
+        *doc["membership"]["engines"],
+        {
+            "iid": "d2",
+            "url": "http://engine-2.engines.default.svc:8000",
+            "role": "decode",
+            "node": "worker-b",
+        },
+    ]
+    write_profiles(["p0", "d0", "d1", "d2"])
+
+    report = state.apply(replacement, later_membership(doc, rows))
+
+    assert report.membership_adopted
+    assert replacement.membership.spec("d2").node == "worker-b"
+    assert replacement.monitor.instances["d2"].node == "worker-b"
+
+
 def test_apply_refuses_a_later_membership_without_profiles(doc, replacement):
     rows = [*doc["membership"]["engines"], {"iid": "d2", "url": "http://d2:8000", "role": "decode"}]
 

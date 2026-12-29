@@ -286,7 +286,7 @@ _KNOWN_KEYS = {
 }
 
 _SLO_KEYS = {"ttft_s", "tpot_s", "router_overhead_s", "origin"}
-_ENGINE_SPEC_KEYS = {"iid", "url", "role", "pin", "attestation_url", "shared_device"}
+_ENGINE_SPEC_KEYS = {"iid", "url", "role", "pin", "attestation_url", "shared_device", "node"}
 _SHARED_DEVICE_KEYS = {"group", "gpu_uuid", "device_allowance", "gpu_memory_utilization"}
 
 
@@ -324,6 +324,11 @@ def _read_engine(
     except ValueError:
         problems.append(f"{label}.role must be 'prefill' or 'decode', got {role_name!r}")
         role = Role.DECODE
+    node = _read_str(problems, f"{label}.node", e.get("node", _ENGINE["node"]))
+    if node and (
+        node != node.strip() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in node)
+    ):
+        problems.append(f"{label}.node must not contain whitespace or control characters")
     return EngineSpec(
         iid=iid,
         url=url.rstrip("/"),
@@ -335,6 +340,7 @@ def _read_engine(
             else ""
         ),
         shared_device=_read_shared_device(problems, label, e.get("shared_device")),
+        node=node,
     )
 
 

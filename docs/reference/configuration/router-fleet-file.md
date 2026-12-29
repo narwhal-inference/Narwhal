@@ -68,6 +68,7 @@ The reader rejects an unknown key at every level, so that a typo cannot fall bac
 | `engines[].role` | `"decode"` | `prefill` or `decode` | Initial role of the engine. |
 | `engines[].pin` | `false` | `true` or `false` | Keep the engine in its initial role. A connector that fixes engine roles needs it on every engine. |
 | `engines[].attestation_url` | `""` | URL | Attestation endpoint of the engine's sidecar. Empty when the engine has none. |
+| `engines[].node` | `""` | Text | Node or host that runs the engine. Empty uses the host of `url` when spreading the opening split. |
 | `engines[].shared_device` | | Object | Share of one GPU the engine uses in a group of engines on that GPU. |
 
 ## `engines[].shared_device`

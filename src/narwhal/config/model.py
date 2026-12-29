@@ -18,7 +18,7 @@ from ..types import Role
 
 @dataclass(frozen=True)
 class EngineSpec:
-    """Fleet engine entry with ID, URL, initial role, pin flag, and attestation endpoint."""
+    """Fleet engine entry with ID, URL, role, pin flag, attestation endpoint, and node."""
 
     iid: str
     url: str
@@ -26,6 +26,7 @@ class EngineSpec:
     pin: bool = False
     attestation_url: str = ""
     shared_device: SharedDeviceAllocation | None = None
+    node: str = ""
 
 
 @dataclass(frozen=True)

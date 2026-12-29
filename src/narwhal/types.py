@@ -81,6 +81,7 @@ class Instance:
     role: Role = Role.DECODE
     prefill: dict[str, Request] = field(default_factory=dict)
     decode: dict[str, Request] = field(default_factory=dict)
+    node: str = ""
 
     def decode_tokens(self) -> int:
         """Return total tokens across all decode requests placed on the engine."""
