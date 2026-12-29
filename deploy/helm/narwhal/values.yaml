@@ -66,6 +66,14 @@ networkPolicy:
   # More NetworkPolicy peers that may scrape the routers, such as a cluster Prometheus:
   # [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}}}].
   monitoring: []
+  engineEgress:
+    enabled: true
+    # NetworkPolicy peers for a networked model store, such as
+    # [{"ipBlock": {"cidr": "198.51.100.10/32"}}].
+    modelStore: []
+    # NetworkPolicy peers for the hosts in spec.serving.mediaDomains, such as
+    # [{"ipBlock": {"cidr": "203.0.113.20/32"}}].
+    mediaHosts: []
 
 # Without a mode, clients reach the fleet through the Service haproxy. The HTTPRoute matches only
 # the routes HAProxy forwards.

@@ -7,7 +7,7 @@ The chart deploys the fleet controller for a single namespace along with the sup
 - the namespace admission policy that limits what a fleet can run
 - the engine ServiceAccount and a fleet-editor Role
 - the state PersistentVolumeClaim (retained on `helm uninstall`)
-- a NetworkPolicy protecting the routers
+- NetworkPolicies protecting router ingress and engine pod egress
 - bundled Prometheus and Grafana (when `monitoring.enabled` is `true`), or monitors, alert rules, and a dashboard for [the cluster's own stack](#the-clusters-prometheus-and-grafana)
 - an `HTTPRoute`, plus an endpoint picker for `InferencePool`, when you set [`gateway.mode`](#gateway)
 - optional [direct engines](#direct-engines) on CPUs without attestation
@@ -144,7 +144,7 @@ Key groups:
 
 The controller deploys `router-0` and `router-1` behind the headless `routers` Service from the fleet's `routers` settings. The holder of the `narwhal-router` Lease acts as primary ([Kubernetes Lease](https://docs.narwhal-inference.com/concepts/router-failover/#kubernetes-lease)). Because Kubernetes RBAC can't scope `create` to one resource name, the chart pre-creates the Lease and grants `narwhal-router` only `get` and `update` on it. Run `helm upgrade` to recreate it if deleted.
 
-Router pods run as UID `10001` on a read-only root filesystem, mount config from a ConfigMap, and write only to `/tmp` and `/narwhal-router` (set `routers.storageClassName` for a PVC). HAProxy runs one pod per engine node (up to two, or `haproxy.replicas`) with a PodDisruptionBudget, forwarding only `POST /v1/completions`, `POST /v1/chat/completions`, `GET /v1/models`, `GET /health`, `GET /ready`, and `GET /narwhal/targets`. The `<release>-routers` NetworkPolicy restricts ingress on port `8000` to HAProxy, gate Jobs, the peer router, Prometheus, `networkPolicy.monitoring` peers, and (under `gateway.mode: inferencePool`) `gateway.peers`.
+Router pods run as UID `10001` on a read-only root filesystem, mount config from a ConfigMap, and write only to `/tmp` and `/narwhal-router` (set `routers.storageClassName` for a PVC). HAProxy runs one pod per engine node (up to two, or `haproxy.replicas`) with a PodDisruptionBudget, forwarding only `POST /v1/completions`, `POST /v1/chat/completions`, `GET /v1/models`, `GET /health`, `GET /ready`, and `GET /narwhal/targets`. The `<release>-routers` NetworkPolicy restricts ingress on port `8000` to HAProxy, gate Jobs, the peer router, Prometheus, `networkPolicy.monitoring` peers, and (under `gateway.mode: inferencePool`) `gateway.peers`. Unless `networkPolicy.engineEgress.enabled` is `false`, `<release>-engines` restricts outbound traffic from `engine` and `direct-engine` pods to DNS on port `53`, fleet engine and router pods, `networkPolicy.engineEgress.modelStore` peers, and `networkPolicy.engineEgress.mediaHosts` peers. See [Network policy](https://docs.narwhal-inference.com/concepts/security/#network-policy) for limitations on `hostNetwork` engine pods and IP-based rules.
 
 ## Gateway
 

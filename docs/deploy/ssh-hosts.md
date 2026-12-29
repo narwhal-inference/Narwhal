@@ -186,3 +186,41 @@ ssh-keygen -lf ssh.known_hosts
 ```
 
 If your SSH key has a passphrase, load it into `ssh-agent`. `init` and the first `run --hosts` require key-based authentication and cannot prompt for passwords. For password-only hosts, write the fleet and secrets files manually and populate `sshPasswords` (see [SSH target](../reference/configuration/ssh.md)).
+
+## Limit outbound engine traffic
+
+On SSH hosts, engine containers run with `--network host` so remote direct memory access (RDMA) and UCX transports can use host interfaces directly. `narwhal deploy` runs over SSH as an unprivileged user without `sudo`, so it does not modify host `nftables` or `iptables` tables. Apply outbound rules as root on dedicated engine hosts when you want to restrict which addresses engine containers can reach (for example, to limit vLLM media fetches to `spec.serving.mediaDomains`).
+
+The example `nftables` policy below allows loopback traffic, established connections, DNS lookups to configured resolvers, fleet peers, container registries, model stores, and approved media hosts. Replace the placeholder IP sets with your real addresses before loading the table.
+
+```nftables
+table inet narwhal_egress {
+  set fleet_peers {
+    type ipv4_addr
+    elements = { 10.0.0.1, 10.0.0.2 }
+  }
+
+  set dns_servers {
+    type ipv4_addr
+    elements = { 10.0.0.53 }
+  }
+
+  set allowed_external {
+    type ipv4_addr
+    elements = { 198.51.100.10, 203.0.113.20 }
+  }
+
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ct state established,related accept
+    ip daddr @dns_servers udp dport 53 accept
+    ip daddr @dns_servers tcp dport 53 accept
+    ip daddr @fleet_peers accept
+    ip daddr @allowed_external tcp dport { 80, 443 } accept
+    reject with icmpx type admin-prohibited
+  }
+}
+```
+
+Include your SSH client subnet, container registry, and model store addresses before applying a default-drop output policy, or keep an active root console open while testing so you do not lock yourself out of the host. Refresh `@allowed_external` when DNS records for allowed domains rotate to new IP addresses. See [Network policy](../concepts/security.md#network-policy) for what IP-based egress rules do not cover.
