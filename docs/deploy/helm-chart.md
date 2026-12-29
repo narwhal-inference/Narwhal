@@ -5,37 +5,37 @@ type: guide
 
 # Helm chart installation
 
-Install the `narwhal` Helm chart in the namespace where you will create the NarwhalFleet resource. The chart deploys the fleet controller, which manages the fleet inside the same namespace. Dedicate one namespace per release and fleet.
+Install the `narwhal` Helm chart to run the namespace controller that reconciles your NarwhalFleet resource. Dedicate one namespace to each release and fleet, with no other workloads.
 
-After installing, see [Deploying to Kubernetes](kubernetes.md) to bring up a fleet. For all chart values, see [Helm chart values](../reference/configuration/helm-values.md).
+After installing the chart, follow [Deploying to Kubernetes](kubernetes.md) to deploy a fleet. For every chart setting, see [Helm chart values](../reference/configuration/helm-values.md).
 
 ## Requirements
 
-| Requirement | Supported |
+| Requirement | Details |
 | --- | --- |
 | Kubernetes | 1.35 or later |
 | Workstation tools | `helm` and `kubectl`, with permission to create a CustomResourceDefinition, a ClusterRole, and a ValidatingAdmissionPolicy |
 | Namespace | One dedicated namespace per release, with no other workloads |
-| Storage | A StorageClass supporting ReadWriteMany for the state claim (200Gi default request) |
+| Storage | A ReadWriteMany StorageClass for the state PersistentVolumeClaim (`200Gi` default request) |
 | Shared storage ownership | Storage that preserves numeric user and group IDs set by clients |
-| GPU device plugin | On every engine node |
-| Remote direct memory access (RDMA) device plugin | On every engine node when engines use `ucx_rdma` |
-| Network plugin | Must enforce NetworkPolicy |
-| Pod Security | `privileged` level in the namespace |
+| GPU device plugin | Installed on every engine node |
+| Remote direct memory access (RDMA) device plugin | Installed on every engine node when engines use `ucx_rdma` |
+| Network plugin | Enforces NetworkPolicy |
+| Pod Security | `privileged` level on the fleet namespace |
 
-Engine pods run on the host network and add `IPC_LOCK`, which Pod Security `baseline` rejects. The chart's admission policy enforces `baseline` rules on all other pods in the namespace.
+Engine pods use the host network and request `IPC_LOCK`, which Pod Security `baseline` rejects. The chart's admission policy enforces `baseline` rules on all other pods in the namespace.
 
 ## Install the chart
 
 ### Verify the release
 
-Each release publishes the chart to `oci://ghcr.io/narwhal-inference/charts/narwhal` at that release version. Default image values match the release manifest, so you don't need to override them. To verify chart and image signatures first, see [Verifying a release](release.md).
+Narwhal publishes each chart version to `oci://ghcr.io/narwhal-inference/charts/narwhal` with default image digests from the matching release manifest. You do not need to override image values for a standard release. To verify chart and image signatures before installing, see [Verifying a release](release.md).
 
 ### Label the namespace
 
-Skip this step unless the cluster enforces the Pod Security `baseline` level by default.
+Skip this step unless your cluster enforces Pod Security `baseline` by default.
 
-Create the namespace and set its Pod Security level to `privileged`:
+Create the namespace and set its Pod Security enforcement level to `privileged`:
 
 ```bash
 kubectl create namespace narwhal
@@ -44,29 +44,27 @@ kubectl label namespace narwhal pod-security.kubernetes.io/enforce=privileged
 
 ### Choose the state storage
 
-The controller stores every run directory on the state claim. If you omit `state.storageClassName`, the cluster's default StorageClass provisions the claim and must support ReadWriteMany. Otherwise, pass a compatible class with `--set state.storageClassName=<class>`.
+The controller stores run directories on the state PersistentVolumeClaim. Pass `--set state.storageClassName=<class>` to select a ReadWriteMany StorageClass, or omit it when the cluster default supports ReadWriteMany.
 
-The controller and gate Jobs write to the state volume root as different users. The controller runs as `controller.runAsUser` (`10001` by default) and creates run directories there. The kubelet creates each gate Job's directory as `root` with the volume root's mode, and several gates then write to it as user `10001`. The volume root must therefore be writable by every user, matching a dynamic NFS provisioner's default.
+The state volume root must be writable by all users, which dynamic Network File System (NFS) provisioners set by default. The controller runs as `controller.runAsUser` (`10001` by default) and creates run directories at the volume root. The kubelet creates each gate Job directory as `root` with the volume root's mode, and several gate Jobs write there as user `10001`.
 
 !!! warning
 
-    Mode `0777` lets any user with directory access read and modify the run directories, which store each run's salt. Use a directory or NFS export dedicated to the state claim, isolated from other workloads, node users, and NFS clients.
+    Mode `0777` lets any user with directory access read or modify run directories and each run's salt. Dedicate the directory or NFS export to the state claim, isolated from other workloads, node users, and NFS clients.
 
-For a `hostPath` volume or manually created NFS export, run `chmod 0777` on its root.
-
-With stricter permissions, passes fail with `PermissionError: [Errno 13] Permission denied: '/narwhal-state/runs'`, or a gate Job fails with `cannot create /narwhal-keep/status: Permission denied`.
+For a `hostPath` volume or manually created NFS export, run `chmod 0777` on the volume root. With stricter permissions, the controller fails with `PermissionError: [Errno 13] Permission denied: '/narwhal-state/runs'`, or a gate Job fails with `cannot create /narwhal-keep/status: Permission denied`.
 
 ### Allow the model volume source
 
-Skip this step when engines read the checkpoint from a PersistentVolumeClaim, the only source enabled in `modelVolumeSources` by default.
+Skip this step when engines read the checkpoint from a PersistentVolumeClaim (`persistentVolumeClaim`), the only source in `modelVolumeSources` by default.
 
-Any other `spec.engines.modelVolume` source must be listed in `modelVolumeSources` and its corresponding allow-list. An empty allow-list disables that source.
+To allow another `spec.engines.modelVolume` source, add it to `modelVolumeSources` and populate its allow-list. Leaving an allow-list empty disables that source.
 
-| Source | Values to set |
+| Source | Chart values to set |
 | --- | --- |
-| `hostPath` | A directory under a path in `modelHostPathPrefixes` |
-| `nfs` | The server in `modelNfsServers` and a directory under a path in `modelNfsPathPrefixes` |
-| `csi` | The driver in `modelCsiDrivers` |
+| `hostPath` | Directory under a prefix in `modelHostPathPrefixes` |
+| `nfs` | Server in `modelNfsServers` and directory under a prefix in `modelNfsPathPrefixes` |
+| `csi` | Driver in `modelCsiDrivers` |
 
 Regardless of configured prefixes, the controller rejects any `hostPath` inside these node system, kubelet, or container runtime directories:
 
@@ -74,17 +72,17 @@ Regardless of configured prefixes, the controller rejects any `hostPath` inside 
 - `/var`, `/var/lib`, and `/opt`
 - `/var/lib/{kubelet,etcd,containerd,docker,containers,cri-o,crio,rancher,k0s,cni}`
 
-Keep the checkpoint in a directory such as `/srv/models`.
+Store host checkpoints under a separate directory such as `/srv/models`.
 
 !!! warning
 
-    The state claim stores the salt of every run. Do not allow an NFS directory that backs, contains, or lies inside the state claim export, or a CSI driver that can reach its storage.
+    Allowing a model volume source that overlaps the state claim exposes every run's salt. Do not allow an NFS directory that backs, contains, or lies inside the state claim export, or a Container Storage Interface (CSI) driver that can reach state storage.
 
 ### Allow the GPU RuntimeClass
 
-Skip this step if the engine nodes' default container runtime already exposes GPUs.
+Skip this step if the default container runtime on engine nodes already exposes GPUs.
 
-Pods in the namespace may only use a RuntimeClass listed in `runtimeClassNames`. Add `--set-json 'runtimeClassNames=["<class>"]'` to the install command, matching `spec.engines.resources.runtimeClassName`.
+Pods in the namespace can only use a RuntimeClass listed in `runtimeClassNames`. Pass `--set-json 'runtimeClassNames=["<class>"]'` when installing the chart, using the same class name as `spec.engines.resources.runtimeClassName`.
 
 ### Run the installation
 
@@ -95,11 +93,11 @@ helm install narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <v
   --namespace narwhal --create-namespace
 ```
 
-Helm installs the CustomResourceDefinition before the chart's templates.
+Helm installs the CustomResourceDefinition before the chart templates.
 
 ### Verify the installation
 
-Wait for the controller to become available:
+Wait for the controller Deployment to become available:
 
 ```bash
 kubectl rollout status deployment/narwhal-controller --namespace narwhal
@@ -109,25 +107,24 @@ The controller then waits for a NarwhalFleet named `fleet` in the namespace.
 
 ## What the chart installs
 
-The chart creates these namespace and cluster objects. Later, the controller creates and owns the engines, gate Jobs, router pair, and HAProxy from the NarwhalFleet.
+`helm install` creates the cluster and namespace resources below. When you apply a NarwhalFleet, the controller creates and owns the engine pods, gate Jobs, router pair, and HAProxy.
 
-- The NarwhalFleet CustomResourceDefinition, `narwhalfleets.narwhal-inference.com`.
-- The controller Deployment `<release>-controller` with its ServiceAccount, ConfigMap, Role, and RoleBinding. It also installs the Role and RoleBinding `<release>-controller-secrets`, plus ClusterRoles `<namespace>-<release>-narwhal-nodes` and `<namespace>-<release>-narwhal-secret-policy` with their bindings. Those ClusterRoles read nodes, the CustomResourceDefinition, and namespace admission policies.
-- The admission policies `<namespace>-narwhal` and `<namespace>-narwhal-secrets` with their bindings.
-- The engines' ServiceAccount, Role, and RoleBinding (`<release>-engine`), and the routers' ServiceAccount, Role, RoleBinding, and Lease (`narwhal-router`).
-- The Role `<release>-fleet-editor`, unbound by default.
-- The state PersistentVolumeClaim `narwhal-state` (configured by `state.claimName`).
-- The NetworkPolicy `<release>-routers`, unless `networkPolicy.enabled` is `false`.
-- The PodDisruptionBudget `<release>-haproxy`, unless `haproxy.disruptionBudget.enabled` is `false`.
-- The PodDisruptionBudget `<release>-routers`, unless `routers.disruptionBudget.enabled` is `false`. It limits voluntary evictions to one router pod at a time.
-- Prometheus and Grafana, unless `monitoring.enabled` is `false`. With `monitoring.gpuMetrics.enabled` and the chart's Prometheus, the chart also installs ServiceAccount `prometheus` plus Role and RoleBinding `<namespace>-<release>-prometheus` in the exporter's namespace. See [Setting up monitoring](../observe/monitoring.md).
-- The `HTTPRoute` `<release>` and, in `inferencePool` mode, the `InferencePool` and endpoint picker when `gateway.mode` is set. See [Gateway API and Istio](../integrations/gateway.md).
+- CustomResourceDefinition `narwhalfleets.narwhal-inference.com`.
+- Controller Deployment `<release>-controller` with its ServiceAccount, ConfigMap, Role, and RoleBinding, plus Role and RoleBinding `<release>-controller-secrets`. ClusterRoles `<namespace>-<release>-narwhal-nodes` and `<namespace>-<release>-narwhal-secret-policy` (with their bindings) let the controller read nodes, the CustomResourceDefinition, and namespace admission policies.
+- Admission policies `<namespace>-narwhal` and `<namespace>-narwhal-secrets` with their bindings.
+- ServiceAccount, Role, and RoleBinding `<release>-engine` for engines, and ServiceAccount, Role, RoleBinding, and Lease `narwhal-router` for routers.
+- Role `<release>-fleet-editor`, unbound by default.
+- State PersistentVolumeClaim `narwhal-state` (set by `state.claimName`).
+- NetworkPolicy `<release>-routers`, unless `networkPolicy.enabled` is `false`.
+- PodDisruptionBudgets `<release>-haproxy` and `<release>-routers` (unless `haproxy.disruptionBudget.enabled` or `routers.disruptionBudget.enabled` is `false`). `<release>-routers` limits voluntary evictions to one router pod at a time.
+- Prometheus and Grafana, unless `monitoring.enabled` is `false`. Enabling `monitoring.gpuMetrics.enabled` with the chart's Prometheus also creates ServiceAccount `prometheus` and Role and RoleBinding `<namespace>-<release>-prometheus` in the exporter namespace. See [Setting up monitoring](../observe/monitoring.md).
+- `HTTPRoute` `<release>` when `gateway.mode` is set, plus `InferencePool` and the endpoint picker in `inferencePool` mode. See [Gateway API and Istio](../integrations/gateway.md).
 
-For how the controller uses these objects, see [Kubernetes controller](../concepts/kubernetes-controller.md). For access rules, see [Security model](../concepts/security.md).
+For controller reconciliation details, see [Kubernetes controller](../concepts/kubernetes-controller.md). For access rules, see [Security model](../concepts/security.md).
 
 ## Grant write access to the fleet
 
-Editing a NarwhalFleet selects the engine image, which receives the engine API key. Write access therefore grants effective read access to every Secret in the namespace. The default Kubernetes `edit` and `admin` roles exclude NarwhalFleet.
+Anyone who can edit a NarwhalFleet controls the engine image, which receives the engine API key. Fleet write access therefore grants effective read access to every Secret in the namespace, so the default Kubernetes `edit` and `admin` roles exclude NarwhalFleet.
 
 Bind `<release>-fleet-editor` to each identity that deploys the fleet. Replace `narwhal` with your release or namespace name if different:
 
@@ -138,7 +135,7 @@ kubectl create rolebinding fleet-editors --namespace narwhal \
 
 ## Upgrade the chart
 
-Helm never upgrades CustomResourceDefinitions. Apply the new release's CRD first, then upgrade the release:
+Apply the updated CustomResourceDefinition before running `helm upgrade`, because Helm does not update existing CustomResourceDefinitions:
 
 ```bash
 helm show crds oci://ghcr.io/narwhal-inference/charts/narwhal --version <version> \
@@ -147,7 +144,7 @@ helm upgrade narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <v
   --namespace narwhal --reset-then-reuse-values
 ```
 
-Until the CRD matches the controller's schema, the fleet stays `Stalled` with reason `SchemaStale`. For upgrading a running fleet and flag details, see [Upgrading a fleet](../operate/upgrade.md).
+If the CustomResourceDefinition lags behind the controller schema, the controller marks the fleet `Stalled` (`SchemaStale`). For full fleet upgrade steps and `helm upgrade` flags, see [Upgrading a fleet](../operate/upgrade.md).
 
 ## Uninstall the chart
 
@@ -163,38 +160,38 @@ Until the CRD matches the controller's schema, the fleet stays `Stalled` with re
 
     If you manage the fleet with `kubectl apply` or a GitOps tool, delete the NarwhalFleet there instead.
 
-2. Uninstall the release:
+2. Uninstall the Helm release:
 
     ```bash
     helm uninstall narwhal --namespace narwhal
     ```
 
-    `helm uninstall` keeps the state claim, the router Lease `narwhal-router`, the controller's Lease `controller.narwhal-inference.com`, and the admission policy `<namespace>-narwhal` with its binding.
+    `helm uninstall` leaves the state claim, the router Lease `narwhal-router`, the controller Lease `controller.narwhal-inference.com`, and the admission policy `<namespace>-narwhal` with its binding.
 
-3. If you don't plan to deploy again, delete the state claim because its run directories store each run's salt. Deleting the namespace also removes any model claim inside it.
+3. If you will not deploy in this namespace again, delete the state claim to remove stored run salts. Deleting the namespace also removes any model PersistentVolumeClaim in it.
 
     !!! warning
 
-        This command deletes the evidence from every run, so new fleets can't reuse those profiles.
+        This command deletes the evidence from every run, so future fleets cannot reuse those profiles.
 
     ```bash
     kubectl delete pvc narwhal-state --namespace narwhal
     ```
 
-    If the volume reclaim policy is `Retain` (the default for manually created volumes), also delete the PersistentVolume and its directory contents.
+    If the volume reclaim policy is `Retain` (the default for manually created volumes), also delete the PersistentVolume and wipe its backing directory.
 
-4. Once all fleet pods terminate, delete the admission policy and its binding. If you kept the state claim, keep the policy so other pods cannot mount it. Replace the first `narwhal` with your namespace name if different:
+4. If you kept the state claim, skip this step so the admission policy continues blocking other pods from mounting it. Otherwise, after all fleet pods terminate, delete the binding and policy (replace the first `narwhal` with your namespace):
 
     ```bash
     kubectl delete validatingadmissionpolicybinding narwhal-narwhal
     kubectl delete validatingadmissionpolicy narwhal-narwhal
     ```
 
-5. If Narwhal isn't used in any other namespace, delete the CustomResourceDefinition:
+5. If no other namespace in the cluster uses Narwhal, delete the CustomResourceDefinition:
 
     !!! warning
 
-        This command deletes the fleets in every namespace of the cluster.
+        This command deletes every NarwhalFleet across all namespaces in the cluster.
 
     ```bash
     kubectl delete crd narwhalfleets.narwhal-inference.com

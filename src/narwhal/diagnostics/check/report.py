@@ -1,4 +1,4 @@
-"""Preflight report of gate outcomes."""
+"""Preflight gate outcome accumulator."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Report:
-    """Gate outcomes of one preflight run, printed as they are recorded."""
+    """Gate outcomes for one preflight run, printed as each check completes."""
 
     failed: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)

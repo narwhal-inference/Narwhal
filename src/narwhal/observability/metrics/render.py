@@ -31,7 +31,7 @@ def render(
     requests: Mapping[str, int] | None = None,
     adopted: AdoptedCounts | None = None,
 ) -> Iterator[Metric]:
-    """Metric families of the router for one state snapshot."""
+    """Yield all router Prometheus metric families for one state snapshot."""
     if adopted is not None:
         state = adopted.local(state)
     yield from render_admission(state)

@@ -1,4 +1,4 @@
-"""Start of serving containers from checked plans, alone or on a shared GPU."""
+"""Serving container startup, health polling, and shared-GPU memory enforcement."""
 
 from __future__ import annotations
 
@@ -92,18 +92,18 @@ def _create_container(run: Path, plan: dict) -> str:
 
 
 def record_container_start(run: Path, cid: str, started_at: str) -> None:
-    """Write the container ID and start time to container-start.json."""
+    """Write the container ID and Docker StartedAt timestamp to container-start.json."""
     record = {"container_id": cid, "started_at": started_at}
     write_private(run / "container-start.json", json.dumps(record, indent=2) + "\n")
 
 
 def used_records(run: Path) -> list[str]:
-    """Records showing that a later stage used the engine of a launch directory."""
+    """Return artifact names showing that downstream stages already used this launch."""
     return [name for name in USED_RECORDS if (run / name).exists()]
 
 
 def release_unrecorded(run: Path, plan: dict) -> None:
-    """Remove the container left by an interrupted start and set its records aside."""
+    """Force-remove a container from an interrupted start and archive any partial records."""
     if used := used_records(run):
         raise ValueError(
             f"{used[0]} holds evidence of this launch directory's engine; prepare a fresh "
@@ -149,7 +149,7 @@ def release_unrecorded(run: Path, plan: dict) -> None:
 def start(
     run: Path, plan: dict, ready_seconds: int | None = None, *, replace_unrecorded: bool = False
 ) -> None:
-    """Start a checked plan's serving container and optionally await health."""
+    """Create and start a checked plan's serving container, optionally awaiting /health."""
     if replace_unrecorded:
         require_checked(run, plan)
         release_unrecorded(run, plan)
@@ -166,7 +166,7 @@ def start(
 
 
 def print_output(run: Path, plan: dict) -> None:
-    """Print the recent output of the recorded container."""
+    """Print the redacted tail of the serving container's logs."""
     cid = (run / "container.id").read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{64}", cid):
         raise ValueError("container.id does not hold a container ID")
@@ -174,7 +174,7 @@ def print_output(run: Path, plan: dict) -> None:
 
 
 def gpu_memory(gpu_uuid: str) -> dict[str, int]:
-    """Used and total memory of a GPU in MiB."""
+    """Query used and total GPU memory in MiB for gpu_uuid via nvidia-smi."""
     # WSL2 keeps nvidia-smi in /usr/lib/wsl/lib, which is not always on PATH.
     executable = shutil.which("nvidia-smi") or "/usr/lib/wsl/lib/nvidia-smi"
     result = subprocess.run(
@@ -200,7 +200,7 @@ def gpu_memory(gpu_uuid: str) -> dict[str, int]:
 
 
 def validate_shared_gpu(run: Path, plan: dict) -> None:
-    """Reject a plan whose visible CUDA device is another GPU than the shared one."""
+    """Verify that CUDA_VISIBLE_DEVICES in plan resolves to the declared shared GPU UUID."""
     values = read_env(run / env_file_name(plan))
     selected = values.get("CUDA_VISIBLE_DEVICES", "")
     expected = plan["shared_device"]["gpu_uuid"]
@@ -235,7 +235,7 @@ print('NARWHAL_SHARED_GPU=GPU-' + str(UUID(bytes=bytes(device.uuid.bytes))))
 def validate_shared_runs(
     runs: list[Path], *, backend: str = "container"
 ) -> list[tuple[Path, dict]]:
-    """Plans of the launch directories, after checks that they can share one GPU."""
+    """Load and validate two to eight checked plans sharing a single CUDA GPU."""
     if backend not in {"container", "native"}:
         raise ValueError(f"unsupported engine launch backend: {backend}")
     if not 2 <= len(runs) <= 8 or len(set(runs)) != len(runs):
@@ -282,7 +282,7 @@ def validate_shared_runs(
 
 
 def distinct_roles_and_ports(selected: list[tuple[Path, dict]]) -> None:
-    """Reject plans that repeat an engine role or a port."""
+    """Reject a set of launch plans with duplicate engine roles or colliding TCP ports."""
     ports: dict[int, str] = {}
     roles: set[str] = set()
     for _, plan in selected:
@@ -328,7 +328,7 @@ _EXCEPTION = re.compile(r"\b[A-Z]\w*(?:Error|Exception): .+")
 
 
 def exit_cause(logs: str) -> str:
-    """Last exception line in the output of an exited container."""
+    """Extract the last Python exception line from an exited container's logs."""
     for line in reversed(logs.splitlines()):
         found = _EXCEPTION.search(line)
         if found and "root cause above" not in found.group():
@@ -337,7 +337,7 @@ def exit_cause(logs: str) -> str:
 
 
 def wait_ready(run: Path, plan: dict, cid: str, seconds: int) -> None:
-    """Wait until the engine in the container answers its health endpoint."""
+    """Poll the container state and HTTP /health endpoint until the engine is ready."""
     deadline = time.monotonic() + seconds
     url = plan["endpoint"].rstrip("/") + "/health"
     other = ""
@@ -396,7 +396,7 @@ def _rollback_shared_containers(
 
 
 def start_shared(runs: list[Path], ready_seconds: int) -> None:
-    """Start the checked plans on one GPU and remove every container when one fails."""
+    """Start checked container plans on one shared GPU and roll back all on failure."""
     selected = validate_shared_runs(runs)
     gpu_uuid = selected[0][1]["shared_device"]["gpu_uuid"]
     started: list[tuple[Path, str, dict]] = []

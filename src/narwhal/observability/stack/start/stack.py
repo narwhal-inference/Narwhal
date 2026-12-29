@@ -49,7 +49,7 @@ LISTED_LABELS = (PROJECT_LABEL, WORKING_DIR_LABEL)
 
 
 def project_name(fleet: str) -> str:
-    """Compose project name for a fleet's monitoring stack."""
+    """Derive the Docker Compose project name for `fleet`."""
     name = re.sub(r"[^a-z0-9_-]", "-", fleet.lower())
     if name != fleet:
         name += "-" + hashlib.sha256(fleet.encode()).hexdigest()[:8]
@@ -68,15 +68,15 @@ class Stack(Protocol):
         ...
 
     def container(self, service: str) -> Container | None:
-        """Container of a service, or None when none exists."""
+        """Inspect and return the container for `service`, or None when absent."""
         ...
 
     def protect_grafana(self) -> None:
-        """Set the admin password of Grafana."""
+        """Set the Grafana admin password."""
         ...
 
     def grafana_headers(self) -> dict[str, str]:
-        """HTTP authorization headers for the Grafana admin account."""
+        """Return HTTP authorization headers for the Grafana admin account."""
         ...
 
 
@@ -88,7 +88,7 @@ def _local(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
 
 
 def compose_problem(runner: Callable[[Sequence[str]], Any] = _local) -> str | None:
-    """Error message when Docker Compose v2 fails to run, or None when available."""
+    """Return an error message if Docker Compose v2 is unavailable, or None."""
     result = runner(["docker", "compose", "version"])
     if result.returncode == 0:
         return None
@@ -205,7 +205,7 @@ class ComposeStack:
             print(result.stderr, end="", file=sys.stderr)
 
     def protect_grafana(self) -> None:
-        """Reset the admin password of Grafana to the stored password."""
+        """Reset the Grafana admin password to the stored secret."""
         self._runner(
             [
                 *self._prefix,
@@ -227,12 +227,12 @@ class ComposeStack:
         )
 
     def grafana_headers(self) -> dict[str, str]:
-        """HTTP Basic authorization header for the Grafana admin account."""
+        """Build the HTTP Basic authorization header for the Grafana admin account."""
         login = f"admin:{admin_password(self._password_path)}".encode()
         return {"Authorization": "Basic " + base64.b64encode(login).decode()}
 
     def container(self, service: str) -> Container | None:
-        """Inspected Docker container for a service, or None when none exists."""
+        """Inspect and return the Docker `Container` for `service`, or None when absent."""
         result = self._run("ps", "--all", "--quiet", service)
         ids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
         if not ids:
@@ -263,7 +263,7 @@ class ComposeStack:
 
 
 def config_digest(paths: Sequence[Path]) -> str:
-    """SHA-256 hex digest of staged configuration files, or an empty string when none exist."""
+    """Compute the SHA-256 hex digest across `paths`, or return `""` when none exist."""
     if not any(path.exists() for path in paths):
         return ""
     digest = hashlib.sha256()
@@ -275,7 +275,7 @@ def config_digest(paths: Sequence[Path]) -> str:
 
 
 def renderer_token(path: Path) -> str:
-    """Shared token for the Grafana image renderer, created on first use."""
+    """Load or generate the shared token file for the Grafana image renderer."""
     if not path.exists():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private(path, secrets.token_hex(32))
@@ -283,12 +283,12 @@ def renderer_token(path: Path) -> str:
 
 
 def admin_password(path: Path) -> str:
-    """Grafana admin password stored on disk, created on first use."""
+    """Load or generate the Grafana admin password stored at `path`."""
     return renderer_token(path)
 
 
 def stage_admin_password(path: Path, mount: Path) -> None:
-    """Write the Grafana admin password into the secret directory that the container mounts."""
+    """Write the Grafana admin password into the mounted container secret directory."""
     password = admin_password(path)
     mount.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if mount.is_symlink():

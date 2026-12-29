@@ -100,7 +100,7 @@ def _is_sensitive_name(name: str) -> bool:
 
 
 def discover_workspace(root: Path | None = None, *, max_depth: int = 3) -> WorkspaceDiscovery:
-    """Profile cards, journals, traces, and fleet files discovered under a workspace directory."""
+    """Discover local profile cards, journals, traces, and fleet manifests under `root`."""
     base = (Path.cwd() if root is None else Path(root)).resolve()
     cards: list[Path] = []
     journals: list[Path] = []
@@ -145,7 +145,7 @@ def discover_workspace(root: Path | None = None, *, max_depth: int = 3) -> Works
 
 
 def detect_trace_format(path: Path) -> str:
-    """Trace format in `TRACE_FORMATS` inferred from file extension and first non-empty line."""
+    """Infer the `TRACE_FORMATS` entry for `path` from its suffix and first non-empty line."""
     suffix = path.suffix.lower()
     with path.open(encoding="utf-8") as handle:
         first_line = ""
@@ -180,7 +180,7 @@ def detect_trace_format(path: Path) -> str:
 
 
 def fuzzy_match_commands(query: str) -> tuple[str, ...]:
-    """Ordered slash commands that match a query prefix, substring, or subsequence."""
+    """Return slash commands that match `query` by prefix, substring, or subsequence."""
     needle = query.strip().lstrip("/").lower()
     if not needle:
         return tuple(cmd for cmd, _ in SLASH_COMMANDS)
@@ -880,7 +880,7 @@ class WhatIfStudio:
         return Group(header_block, ribbon, center_block, score, prompt)
 
     def render_frame(self) -> Panel:
-        """Current Rich `Panel` frame sized to the active console dimensions."""
+        """Render the current studio view into a Rich `Panel` sized to the console."""
         width = max(40, self.console.width)
         height = max(18, self.console.height)
         inner_w = max(36, width - 4)

@@ -15,7 +15,7 @@ _HOST = re.compile(rf"{_LABEL}(\.{_LABEL})*")
 
 
 def check_media_domains(name: str, value: Any) -> None:
-    """Reject a setting that is not a list of lowercase host names."""
+    """Validate that `value` is a list of bare lowercase hostnames."""
     if not isinstance(value, list) or not all(
         isinstance(host, str) and _HOST.fullmatch(host) for host in value
     ):
@@ -24,7 +24,7 @@ def check_media_domains(name: str, value: Any) -> None:
 
 @dataclass(frozen=True)
 class ServingPolicy:
-    """Queue, retry, body size, prefill placement and media settings of the serving path."""
+    """Queue, retry, payload size, prefill lending, and media policy settings."""
 
     queue_capacity: int = 0
     queue_timeout_s: float = 0.0
@@ -42,7 +42,7 @@ class ServingPolicy:
     media_max_pixels: int = 0
 
     def validate(self) -> None:
-        """Reject serving settings that are out of range."""
+        """Validate all serving policy fields and raise `ValueError` on invalid settings."""
         for name in ("queue_capacity", "retry_budget", "media_min_pixels", "media_max_pixels"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
@@ -80,5 +80,5 @@ class ServingPolicy:
             )
 
     def retry_policy(self) -> RetryPolicy:
-        """Retry policy built from the serving settings."""
+        """Build a `RetryPolicy` from the configured attempt limit and backoff bounds."""
         return RetryPolicy(self.max_attempts, self.retry_base_s, self.retry_cap_s)

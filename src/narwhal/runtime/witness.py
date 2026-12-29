@@ -1,4 +1,4 @@
-"""Lease witness: the narwhal-witness command, its lease state and its request signatures."""
+"""Lease witness server, state persistence, request signing, and CLI entry point."""
 
 from __future__ import annotations
 
@@ -57,13 +57,13 @@ def _mac(token: str, *parts: str) -> str:
 
 
 def request_signature(token: str, method: str, path: str, body: bytes, at: str, nonce: str) -> str:
-    """Signature of a witness request under the control token."""
+    """Compute the HMAC-SHA256 signature for a witness request."""
     digest = hashlib.sha256(body).hexdigest()
     return _mac(token, "narwhal.witness-request", method, path, digest, at, nonce)
 
 
 def answer_signature(token: str, status: int, body: bytes, nonce: str) -> str:
-    """Signature of a witness answer, bound to the nonce of its request."""
+    """Compute the HMAC-SHA256 signature for a witness response and request nonce."""
     digest = hashlib.sha256(body).hexdigest()
     return _mac(token, "narwhal.witness-answer", str(status), digest, nonce)
 
@@ -71,7 +71,7 @@ def answer_signature(token: str, status: int, body: bytes, nonce: str) -> str:
 def signed_headers(
     token: str, method: str, path: str, body: bytes, *, at: float | None = None
 ) -> dict[str, str]:
-    """Time, nonce and signature headers of a signed witness request."""
+    """Build timestamp, nonce, and signature headers for a witness request."""
     stamp = f"{time.time() if at is None else at:.6f}"
     nonce = secrets.token_hex(16)
     return {
@@ -82,7 +82,7 @@ def signed_headers(
 
 
 class Gate:
-    """Authentication of witness requests by signature, clock window and nonce."""
+    """Request authenticator checking signatures, clock skew, and replay nonces."""
 
     def __init__(self, token: str, wall_clock: Callable[[], float] = time.time) -> None:
         self.token = token
@@ -94,7 +94,7 @@ class Gate:
     def problem(
         self, method: str, path: str, headers: Mapping[str, str], body: bytes
     ) -> str | None:
-        """Reason a request fails authentication, or None for a request that passes."""
+        """Return an authentication failure message, or None when the request is valid."""
         at, nonce = headers.get(TIME_HEADER, ""), headers.get(NONCE_HEADER, "")
         signature = headers.get(SIGNATURE_HEADER, "")
         if not (_TIME.fullmatch(at) and _NONCE.fullmatch(nonce) and signature):
@@ -121,25 +121,25 @@ class Gate:
         return None
 
     def sign(self, status: int, body: bytes, headers: Mapping[str, str]) -> dict[str, str]:
-        """Signature header of an answer."""
+        """Build the response signature header bound to the request nonce."""
         nonce = headers.get(NONCE_HEADER, "")
         return {SIGNATURE_HEADER: answer_signature(self.token, status, body, nonce)}
 
 
 class StateError(OSError):
-    """Failure to read or write the witness state file."""
+    """Error reading or writing the witness state file."""
 
     pass
 
 
 class StateFile:
-    """Lease state of the witness on local disk."""
+    """On-disk persistence for witness lease state."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
     def load(self) -> dict[str, Any] | None:
-        """Stored lease state, or None when the file does not exist."""
+        """Load and validate stored lease state, or return None if the file is absent."""
         try:
             raw = json.loads(self.path.read_text())
         except FileNotFoundError:
@@ -167,7 +167,7 @@ class StateFile:
         return {"epoch": epoch, "holder": holder, "ttl_s": float(ttl_s), "released": released}
 
     def save(self, record: Mapping[str, Any]) -> None:
-        """Write the lease state and sync it to disk."""
+        """Write the lease state atomically and fsync it to disk."""
         document = versioned(WITNESS, dict(record))
         directory = self.path.parent
         temporary = directory / f".{self.path.name}.{os.getpid()}.tmp"
@@ -191,14 +191,14 @@ class StateFile:
 
 @dataclass(frozen=True)
 class Answer:
-    """HTTP status and JSON body of a witness answer."""
+    """HTTP status code and JSON body for a witness response."""
 
     status: int
     body: dict[str, Any]
 
 
 class Witness:
-    """Lease arbiter that grants one router at a time an epoch with a TTL."""
+    """Lease arbiter that grants one router at a time an epoch and TTL."""
 
     def __init__(
         self,
@@ -244,7 +244,7 @@ class Witness:
         )
 
     def acquire(self, body: Mapping[str, Any]) -> Answer:
-        """Grant the lease to a holder when it is free, expired or already held by that holder."""
+        """Grant the lease when it is free, expired, or already held by the requester."""
         holder, ttl_s, problem = self._holder_and_ttl(body)
         after = body.get("after_epoch", 0)
         if not problem and (not isinstance(after, int) or isinstance(after, bool) or after < 0):
@@ -274,7 +274,7 @@ class Witness:
             return self._count("acquire", Answer(HTTPStatus.OK, self._view(now)), "granted")
 
     def renew(self, body: Mapping[str, Any]) -> Answer:
-        """Extend the lease of its current holder."""
+        """Extend the lease for its current holder and epoch."""
         holder, ttl_s, problem = self._holder_and_ttl(body)
         epoch = body.get("epoch")
         if not problem and (not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 1):
@@ -291,7 +291,7 @@ class Witness:
             return self._count("renew", Answer(HTTPStatus.OK, self._view(now)), "granted")
 
     def release(self, body: Mapping[str, Any]) -> Answer:
-        """Free the lease held by a holder."""
+        """Release the lease if the requester holds the active epoch."""
         holder, epoch = body.get("holder"), body.get("epoch")
         if not isinstance(holder, str) or not isinstance(epoch, int) or isinstance(epoch, bool):
             answer = Answer(HTTPStatus.BAD_REQUEST, {"error": "give the holder and its epoch"})
@@ -313,17 +313,17 @@ class Witness:
             return self._count("release", Answer(HTTPStatus.OK, self._view(now)), "granted")
 
     def read(self) -> Answer:
-        """Return the current lease."""
+        """Return the current lease view."""
         with self._lock:
             return self._count("read", Answer(HTTPStatus.OK, self._view(self._clock())), "granted")
 
     def unauthenticated(self, operation: str, why: str) -> Answer:
-        """Return HTTP 401 for an unauthenticated request and count it."""
+        """Record an unauthenticated request and return an HTTP 401 response."""
         answer = Answer(HTTPStatus.UNAUTHORIZED, {"error": why})
         return self._count(operation, answer, "unauthenticated")
 
     def handle(self, operation: str, body: bytes) -> Answer:
-        """Answer one lease operation from its request body."""
+        """Dispatch a lease operation using its raw JSON request body."""
         if operation == "read":
             return self.read()
         try:
@@ -338,7 +338,7 @@ class Witness:
         return answer
 
     def metrics(self) -> Iterator[Metric]:
-        """Metric families of the lease and the request counts."""
+        """Yield Prometheus metrics for lease state and request counts."""
         with self._lock:
             now = self._clock()
             view = self._view(now)
@@ -427,7 +427,7 @@ ROUTES = {
 def respond(
     witness: Witness, gate: Gate, method: str, path: str, headers: Mapping[str, str], body: bytes
 ) -> tuple[int, bytes, dict[str, str]]:
-    """Status, body and signature header of the answer to one lease request."""
+    """Authenticate and handle a lease request, and return status, body, and headers."""
     operation = ROUTES[(method, path)]
     if why := gate.problem(method, path, headers, body):
         answer = witness.unauthenticated(operation, why)
@@ -440,18 +440,18 @@ def respond(
 
 
 class Handler(BaseHTTPRequestHandler):
-    """HTTP request handler of the witness."""
+    """HTTP request handler for the witness server."""
 
     protocol_version = "HTTP/1.1"
     timeout = IDLE_TIMEOUT_S
     server: WitnessServer
 
     def do_GET(self) -> None:
-        """Serve a GET request."""
+        """Handle an HTTP GET request."""
         self._handle("GET")
 
     def do_POST(self) -> None:
-        """Serve a POST request."""
+        """Handle an HTTP POST request."""
         self._handle("POST")
 
     def _handle(self, method: str) -> None:
@@ -503,12 +503,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def log_message(self, format: str, *args: Any) -> None:
-        """Send the access log lines to the debug log."""
+        """Forward HTTP access log entries to the debug logger."""
         log.debug("%s %s", self.address_string(), format % args)
 
 
 class WitnessServer(ThreadingHTTPServer):
-    """Threaded HTTP server of one witness."""
+    """Threaded HTTP server hosting a witness instance."""
 
     daemon_threads = True
 
@@ -520,7 +520,7 @@ class WitnessServer(ThreadingHTTPServer):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the narwhal-witness command."""
+    """Build the argument parser for narwhal-witness."""
     parser = argparse.ArgumentParser(
         prog="narwhal-witness",
         description="Serve the lease through which a pair of routers elects its primary.",

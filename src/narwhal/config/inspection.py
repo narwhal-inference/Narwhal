@@ -1,4 +1,4 @@
-"""Effective configuration document of a fleet file."""
+"""Effective configuration builder for router fleet files."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from .serialization import document
 
 
 def inspect_config(config: FleetConfig, source: str | Path) -> dict[str, Any]:
-    """Effective configuration of a fleet file: settings, derived limits and artifact paths."""
+    """Build the effective configuration document with settings, derived limits, and paths."""
     settings = document(config)
     for engine in settings["engines"]:
         engine.setdefault("pin", False)

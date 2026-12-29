@@ -1,4 +1,4 @@
-"""Redaction of credentials from text and structured values."""
+"""Credential detection and redaction for text and nested data structures."""
 
 from __future__ import annotations
 
@@ -34,17 +34,17 @@ _SHORT = 4
 
 
 def credential_name(name: str) -> bool:
-    """Whether the name of an environment variable suggests a credential."""
+    """Return True when environment variable `name` matches a credential pattern."""
     return bool(_CREDENTIAL_NAME.search(name))
 
 
 def credential_field(name: str) -> bool:
-    """Whether a field name ends in a credential word."""
+    """Return True when field `name` ends with a credential keyword."""
     return bool(_CREDENTIAL_FIELD.search(_CAMEL_BOUNDARY.sub("_", name)))
 
 
 def _assigned(match: re.Match[str]) -> str:
-    """Assignment with its value redacted, except a decimal number, and its quotes kept."""
+    """Redact the value in a `key=value` regex match while preserving decimals and quotes."""
     value = match[2]
     if _NUMBER.fullmatch(value):
         return match[0]
@@ -59,7 +59,7 @@ def _basic(match: re.Match[str]) -> str:
 
 
 class Redactor:
-    """Redactor of known secrets and of credential patterns."""
+    """Credential redactor for known secret values and inline auth patterns."""
 
     every_env_reference = False
     every_field_type = False
@@ -71,7 +71,7 @@ class Redactor:
         self.secrets |= {value for value in extra if value}
 
     def references(self, value: Any) -> None:
-        """Collect the secrets that a structure holds in credential fields or names by variable."""
+        """Collect secret values from credential fields and `*_env` references in `value`."""
         if isinstance(value, Mapping):
             for key, item in value.items():
                 if str(key).endswith("_env") and isinstance(item, str):
@@ -86,7 +86,7 @@ class Redactor:
                 self.references(item)
 
     def text(self, value: str, extra: Iterable[str] = ()) -> str:
-        """Text with the known secrets and the credential patterns redacted."""
+        """Replace known secrets and credential patterns in `value` with `[REDACTED]`."""
         secrets = self.secrets | {secret for secret in extra if secret}
         for secret in sorted(secrets, key=len, reverse=True):
             if len(secret) < _SHORT:
@@ -101,7 +101,7 @@ class Redactor:
         return _ASSIGNED.sub(_assigned, value)
 
     def value(self, value: Any, keep: Callable[[str, str], bool] | None = None) -> Any:
-        """Copy of a structure with its credential fields and its strings redacted."""
+        """Return a copy of `value` with credential fields, CLI flags, and strings redacted."""
         if isinstance(value, Mapping):
             result = {}
             for key, item in value.items():
@@ -132,5 +132,5 @@ class Redactor:
 
 
 def redact_secrets(text: str, extra: Iterable[str] = ()) -> str:
-    """Text with the credentials of the environment and the extra secrets redacted."""
+    """Redact environment credentials and `extra` secrets from `text`."""
     return Redactor(extra).text(text)

@@ -1,4 +1,4 @@
-"""Discrete-event simulation of fleet placement, prefix residency, and role control."""
+"""Discrete-event fleet simulation for placement, prefix residency, and role control."""
 
 from __future__ import annotations
 

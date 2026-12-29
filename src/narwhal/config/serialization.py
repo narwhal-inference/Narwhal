@@ -1,4 +1,4 @@
-"""Fleet file document written from a fleet configuration."""
+"""JSON serialization for router `FleetConfig` documents."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 def engine_row(e: EngineSpec) -> dict[str, Any]:
-    """Fleet file entry of one engine."""
+    """Serialize an `EngineSpec` to a fleet-file JSON object."""
     return (
         {"iid": e.iid, "url": e.url, "role": e.role.value}
         | ({"pin": True} if e.pin else {})
@@ -24,7 +24,7 @@ def engine_row(e: EngineSpec) -> dict[str, Any]:
 
 
 def document(config: FleetConfig) -> dict[str, Any]:
-    """Fleet file document of a configuration."""
+    """Serialize `config` to a versioned `narwhal.fleet` JSON dictionary."""
     out = {
         "model": config.model,
         "engines": [engine_row(e) for e in config.engines],
@@ -144,5 +144,5 @@ def document(config: FleetConfig) -> dict[str, Any]:
 
 
 def save(config: FleetConfig, path: str | Path) -> None:
-    """Write a configuration as a fleet file."""
+    """Write `config` to `path` as pretty-printed JSON."""
     Path(path).write_text(json.dumps(document(config), indent=2) + "\n")

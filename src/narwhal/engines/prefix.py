@@ -1,4 +1,4 @@
-"""Block identities of token prefixes for the prefix cache."""
+"""SHA-256 block identity chains for token prefixes."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _ID_ERROR = "token IDs must be non-negative 64-bit integers"
 
 @dataclass(frozen=True)
 class CacheNamespace:
-    """Model, tokenizer, adapter and cache salt that scope a cached prefix."""
+    """Model, tokenizer, adapter, and cache salt that scope prefix block hashes."""
 
     model: str
     tokenizer: str
@@ -27,7 +27,7 @@ class CacheNamespace:
     cache_salt: str | None = None
 
     def root(self, block_size: int) -> bytes:
-        """Identity that starts the block chain of a block size."""
+        """Compute the root digest that seeds the block hash chain for a block size."""
         return _root(self.model, self.tokenizer, self.adapter, self.cache_salt, block_size)
 
 
@@ -42,7 +42,7 @@ def _root(
 
 
 def non_negative_ints(values: Sequence[Any]) -> bool:
-    """Whether every value is a non-negative integer."""
+    """Return True when every element is a non-boolean integer >= 0."""
     return all(map(is_, map(type, values), repeat(int))) and min(values, default=0) >= 0
 
 
@@ -78,7 +78,7 @@ def block_identities(
     *,
     parent: bytes | None = None,
 ) -> list[bytes]:
-    """Chained identities of the whole blocks of a token sequence."""
+    """Compute chained SHA-256 digests for all whole token blocks in a sequence."""
     current = namespace.root(block_size) if parent is None else parent
     starts = range(0, len(token_ids) - block_size + 1, block_size)
     return _chain(current, _pack(token_ids, len(starts) * block_size), starts, block_size)
@@ -87,7 +87,7 @@ def block_identities(
 def prefix_identities(
     namespace: CacheNamespace, token_ids: Sequence[int], count: int, block_sizes: Iterable[int]
 ) -> dict[int, list[bytes]]:
-    """Block identities of a token prefix for each block size."""
+    """Compute chained block digests across a token prefix for each requested block size."""
     starts = {
         size: (namespace.root(size), range(0, count - size + 1, size)) for size in block_sizes
     }

@@ -53,7 +53,7 @@ def local_command(args: argparse.Namespace) -> int:
 
 
 def _init_download_row(name: str, done: int, total: int, rate_bps: float) -> Table:
-    """Rich progress row for one asset download on the local target."""
+    """Build a Rich progress row for one local asset download."""
     grid = Table.grid(padding=(0, 1))
     grid.add_column(no_wrap=True)
     if total > 0:

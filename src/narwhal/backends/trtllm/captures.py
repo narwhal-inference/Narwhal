@@ -1,4 +1,4 @@
-"""Capture of the KV cache layout of a TensorRT-LLM engine."""
+"""KV cache layout capture collector for TensorRT-LLM engines."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ RANK_RECORD = "/tmp/narwhal-cache-layout.rank{rank}.json"
 
 
 def tensor_parallel_size(plan: dict) -> int:
-    """Tensor parallel size in the serving arguments of a plan."""
+    """Extract `--tensor_parallel_size` from `plan['args']`."""
     args = plan["args"]
     return int(args[args.index(policy.SETTINGS.tensor_parallel_flag) + 1])
 
 
 def capture_cache(run: Path, plan: dict) -> None:
-    """Merge the cache layout written by each rank of the serving engine into one record."""
+    """Merge per-rank KV cache layout records from a serving engine into `cache-layout.json`."""
     require_checked(run, plan)
     destination = run / "cache-layout.json"
     if destination.exists():

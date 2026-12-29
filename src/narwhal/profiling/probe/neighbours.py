@@ -1,4 +1,4 @@
-"""Background load on the engines that share a device with the profiled engine."""
+"""Background load generator for colocated engines sharing a GPU."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .engine import completion_body, engine_context_limit, make_prompt
 
 @dataclass(frozen=True)
 class ColocatedWorkload:
-    """Request rates and token lengths of the load placed on each neighbour."""
+    """Request rates and token lengths for colocated neighbour traffic."""
 
     prefill_rps: float
     decode_rps: float
@@ -28,7 +28,7 @@ class ColocatedWorkload:
 
 
 class NeighbourLoad:
-    """Steady request load on the neighbours of a profiled engine and the traffic they served."""
+    """Steady request generator and traffic counter for colocated peer engines."""
 
     def __init__(
         self,
@@ -161,7 +161,7 @@ class NeighbourLoad:
             next_at = max(next_at + 1.0 / self._rate(role), time.monotonic())
 
     async def pause(self) -> None:
-        """Stop new requests and wait until those in flight end."""
+        """Pause new requests and wait for in-flight neighbour requests to finish."""
         async with self._state:
             self._open = False
             self._paused_at = time.monotonic()
@@ -176,7 +176,7 @@ class NeighbourLoad:
                 ) from None
 
     async def resume(self, roles: Mapping[str, Role] | None = None) -> None:
-        """Resume the load, with new roles for the given neighbours."""
+        """Resume neighbour traffic with any updated peer `roles`."""
         roles = {**self.roles, **(roles or {})}
         for iid, url, _ in self.peers:
             await self._prepare(iid, url, roles[iid])
@@ -205,7 +205,7 @@ class NeighbourLoad:
         return max(now - self.started - paused, 1e-9)
 
     def evidence(self) -> dict[str, Any]:
-        """Request counts and rates served by each neighbour during measurement."""
+        """Summarize request counts and achieved rates served by each neighbour."""
         elapsed = self.elapsed or self._measured_s()
         counts = {role: sum(served[role] for served in self.role_counts.values()) for role in Role}
         peers: dict[str, dict[str, Any]] = {}

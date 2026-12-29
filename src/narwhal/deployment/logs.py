@@ -47,7 +47,7 @@ class LogLine:
     text: str
 
     def as_dict(self) -> dict[str, Any]:
-        """JSON-serializable dictionary for this log line."""
+        """Serialize this log line to a JSON-compatible dictionary."""
         return {
             "source": self.source,
             "role": self.role,
@@ -57,7 +57,7 @@ class LogLine:
 
 
 def local_secrets(run_dir: Path) -> list[str]:
-    """Router tokens read from `router-token` files near `run_dir` for redaction."""
+    """Read router tokens from `router-token` files near `run_dir` for redaction."""
     candidates: list[Path] = [run_dir / "router-token", run_dir.parent / "router-token"]
     lifecycle = run_dir / "lifecycle.json"
     if lifecycle.is_file():
@@ -83,7 +83,7 @@ def build_redactor(
     env: Mapping[str, str] | None = None,
     extra_secrets: Iterable[str] = (),
 ) -> Redactor:
-    """Redactor seeded with credential values from `env` and `extra_secrets`."""
+    """Build a `Redactor` seeded with credential values from `env` and `extra_secrets`."""
     secrets = list(extra_secrets)
     if env:
         for key, value in env.items():
@@ -93,7 +93,7 @@ def build_redactor(
 
 
 def split_timestamp(line: str) -> tuple[str | None, str]:
-    """Leading ISO-8601 timestamp (or None) and remaining text of `line`."""
+    """Split any leading ISO-8601 timestamp from `line` into `(timestamp, body)`."""
     match = _TS_PREFIX.match(line)
     if match:
         return match.group(1), match.group(2)
@@ -101,7 +101,7 @@ def split_timestamp(line: str) -> tuple[str | None, str]:
 
 
 def role_style(role: str) -> str:
-    """Rich color name for a fleet or deployment role."""
+    """Select the Rich color name for a fleet or deployment role."""
     if role in ROLE_COLORS:
         return ROLE_COLORS[role]
     if role.startswith("router"):
@@ -114,7 +114,7 @@ def role_style(role: str) -> str:
 
 
 def format_line(line: LogLine, *, no_color: bool = False) -> Text:
-    """Formatted Rich `Text` for one log line, with optional role color."""
+    """Format `line` as Rich `Text` with optional role coloring."""
     prefix = f"[{line.source}]"
     ts = f"{line.timestamp} " if line.timestamp else ""
     if no_color:
@@ -175,7 +175,7 @@ def discover_local_logs(
     role: str | None = None,
     targets: Sequence[str] = (),
 ) -> list[tuple[str, str, Path]]:
-    """Matching `(source, role, path)` log files under `run_dir`."""
+    """Find matching `(source, role, path)` log files under `run_dir`."""
     resolved_dir = run_dir
     lifecycle = run_dir / "lifecycle.json"
     if lifecycle.is_file():
@@ -231,7 +231,7 @@ def multiplex_streams(
     on_line: Callable[[LogLine], None] | None = None,
     procs: list[subprocess.Popen[str]] | None = None,
 ) -> list[LogLine]:
-    """Merge and redact log lines across `sources`, optionally following live output."""
+    """Merge and redact log lines across `sources`, and follow live output when requested."""
     if not sources:
         return []
     if not follow:
@@ -397,7 +397,7 @@ def resolve_k8s_targets(
     kubectl: str = "kubectl",
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> list[tuple[str, str, str]]:
-    """List matching (pod_name, role, container) tuples in a Kubernetes namespace."""
+    """List matching `(pod_name, role, container)` targets in a Kubernetes namespace."""
     proc = run_cmd(
         [kubectl, "-n", namespace, "get", "pods", "-o", "json"],
         capture_output=True,
@@ -481,7 +481,7 @@ def ssh_log_argv(
     tail: int = DEFAULT_TAIL,
     follow: bool = False,
 ) -> list[str]:
-    """`ssh` argument vector that streams `docker logs` from one remote container."""
+    """Build the `ssh` command that streams `docker logs` from a remote container."""
     from .spec import hosts as ssh_hosts
 
     dest = ssh_hosts.destination(destination, "destination")
@@ -565,7 +565,7 @@ def resolve_ssh_entries(
     role: str | None = None,
     targets: Sequence[str] = (),
 ) -> list[tuple[str, str, str, str]]:
-    """Matching `(source, role, destination, container)` tuples resolved from an SSH run record."""
+    """Resolve `(source, role, destination, container)` log targets from an SSH run record."""
     from .pipeline import run_record
     from .spec.hosts import load_hosts
 
@@ -619,7 +619,7 @@ def resolve_ssh_entries(
 
 
 def make_emitter(*, json_mode: bool) -> tuple[Any | None, Callable[[LogLine], None] | None]:
-    """`(console, callback)` pair for live text output, or `(None, None)` in JSON mode."""
+    """Create a `(console, callback)` live emitter, or return `(None, None)` in JSON mode."""
     if json_mode:
         return None, None
     console = render_console()

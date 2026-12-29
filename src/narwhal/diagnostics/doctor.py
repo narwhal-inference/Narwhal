@@ -50,7 +50,7 @@ class CheckResult:
     fix: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        """JSON-serializable dictionary for this check result."""
+        """Convert the check result to a JSON-serializable dictionary."""
         return {
             "name": self.name,
             "status": self.status,
@@ -164,7 +164,7 @@ def _check_disk(path: Path, disk_usage: Callable[[Path], tuple[int, int, int]]) 
 
 
 def _check_credentials(environ: Mapping[str, str]) -> CheckResult:
-    # Report variable presence only, and never inspect or log credential values.
+    # Report variable presence only. Never inspect or log credential values.
     hf_state = "set" if bool(environ.get(HF_TOKEN_ENV)) else "unset"
     rt_state = "set" if bool(environ.get(ROUTER_TOKEN_ENV)) else "unset"
     return CheckResult(
@@ -480,7 +480,7 @@ def run_checks(
     disk_usage: Callable[[Path], tuple[int, int, int]] = shutil.disk_usage,
     port_free: Callable[[int], bool] = _default_port_free,
 ) -> list[CheckResult]:
-    """Run diagnostic checks for `target` and return ordered `CheckResult` items."""
+    """Run diagnostic checks for `target` and return the results in order."""
     base = Path.cwd() if cwd is None else cwd
     manifest_path = _find_manifest(target, fleet, run_dir, base)
     manifest_check, report = _check_manifest(manifest_path, target)

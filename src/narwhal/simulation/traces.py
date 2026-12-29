@@ -118,7 +118,7 @@ _PRESET_PHASES: dict[str, tuple[dict[str, Any], ...]] = {
 
 @dataclass(frozen=True, slots=True)
 class TraceArrival:
-    """One normalized request arrival with token counts and optional prefix block IDs."""
+    """Normalized request arrival with token counts and optional prefix block IDs."""
 
     at_s: float
     input_tokens: int
@@ -141,7 +141,7 @@ class TraceArrival:
 
 @dataclass(frozen=True, slots=True)
 class PhaseSpec:
-    """Parameters of one open-loop synthetic workload phase."""
+    """Parameters for one open-loop synthetic workload phase."""
 
     name: str
     duration_s: float
@@ -187,14 +187,14 @@ class WorkloadShape:
 
 @dataclass(frozen=True, slots=True)
 class DomainCheck:
-    """Outcome of checking a request's token dimensions against a measured profile."""
+    """Result of validating a request's token lengths against profile bounds."""
 
     in_domain: bool
     reason: str | None = None
 
 
 def parse_window(window: WindowSpec) -> tuple[float, float | None] | None:
-    """Normalized `(start_s, end_s)` clip window parsed from a number, tuple, or string."""
+    """Parse `window` into a normalized `(start_s, end_s)` time range, or return None."""
     if window is None:
         return None
     if isinstance(window, int | float) and not isinstance(window, bool):
@@ -232,7 +232,7 @@ def request_domain_violation(
     input_tokens: int,
     output_tokens: int,
 ) -> str | None:
-    """Violated measured bound name on a profile, or None when the request is in domain."""
+    """Return the first profile bound violated by the token counts, or None if in domain."""
     if input_tokens < 1 or output_tokens < 1:
         return "nonpositive_tokens"
     if profile.prefill_max_tokens is not None and input_tokens > profile.prefill_max_tokens:
@@ -256,7 +256,7 @@ def check_request_domain(
     input_tokens: int,
     output_tokens: int,
 ) -> DomainCheck:
-    """Domain verdict for one request against a profile's measured prefill and KV bounds."""
+    """Check request token lengths against `profile` prefill and KV capacity bounds."""
     violation = request_domain_violation(profile, input_tokens, output_tokens)
     return DomainCheck(in_domain=violation is None, reason=violation)
 
@@ -265,7 +265,7 @@ def filter_in_domain(
     arrivals: Iterable[TraceArrival],
     profile: Profile,
 ) -> Iterator[tuple[TraceArrival, str | None]]:
-    """Stream arrivals paired with their domain violation reason, or None when covered."""
+    """Yield each arrival paired with its profile domain violation, or None if in domain."""
     for arrival in arrivals:
         yield (
             arrival,
@@ -316,7 +316,7 @@ def read_trace(
     rate_scale: float = 1.0,
     window: WindowSpec = None,
 ) -> Iterator[TraceArrival]:
-    """Stream normalized arrivals from a recorded trace file in one of the five formats."""
+    """Stream normalized request arrivals from a trace file in format `fmt`."""
     _require_int(block_size, "block_size", minimum=1)
     _require_positive_float(rate_scale, "rate_scale")
     parse_window(window)
@@ -351,7 +351,7 @@ def parse_shape(
     *,
     seed: int = 42,
 ) -> WorkloadShape:
-    """Validated `WorkloadShape` parsed from a preset, DSL string, JSON path, or mapping."""
+    """Parse a preset name, inline phase DSL, or JSON specification into a `WorkloadShape`."""
     if isinstance(spec, WorkloadShape):
         return spec
     if isinstance(spec, Path):
@@ -398,7 +398,7 @@ def generate_shape(
     window: WindowSpec = None,
     seed: int | None = None,
 ) -> Iterator[TraceArrival]:
-    """Stream deterministic arrivals for a single-phase or multi-phase synthetic shape."""
+    """Generate deterministic request arrivals for a synthetic workload shape."""
     _require_int(block_size, "block_size", minimum=1)
     scale = _require_positive_float(rate_scale, "rate_scale")
     bounds = parse_window(window)

@@ -25,19 +25,19 @@ GPU_SERIES_QUERY = (
 
 
 class HttpGet(Protocol):
-    """Callable that performs an HTTP GET and returns the status code and body."""
+    """Protocol for an HTTP GET callable that returns `(status_code, body)`."""
 
     def __call__(
         self, url: str, timeout_s: float, *, headers: Mapping[str, str] | None = None
     ) -> tuple[int, str]:
-        """HTTP status code and decoded response body for a URL."""
+        """Fetch `url` and return the HTTP status code and decoded response body."""
         ...
 
 
 def http_get(
     url: str, timeout_s: float, *, headers: Mapping[str, str] | None = None
 ) -> tuple[int, str]:
-    """HTTP status code and decoded response body for a URL."""
+    """Fetch `url` and return the HTTP status code and decoded response body."""
     sent = {"User-Agent": "narwhal-observe/1", **(headers or {})}
     request = urllib.request.Request(url, headers=sent)
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
@@ -45,7 +45,7 @@ def http_get(
 
 
 def _expressions(value: object) -> list[str]:
-    """All PromQL query expressions inside a Grafana dashboard structure."""
+    """Collect all PromQL `expr` strings inside a Grafana dashboard structure."""
     if isinstance(value, dict):
         found = [value["expr"]] if isinstance(value.get("expr"), str) else []
         for child in value.values():
@@ -96,7 +96,7 @@ def verify_dashboard_contract(document: dict[str, object]) -> None:
 
 
 def _verify_http(service: Service, get: HttpGet) -> None:
-    """Check the health endpoint and the pinned version of a service."""
+    """Verify the health endpoint and reported version of `service`."""
     base = service.listener.url
     if service.name == "prometheus":
         status, ready = get(f"{base}/-/ready", 2.0)
@@ -122,7 +122,7 @@ def _verify_http(service: Service, get: HttpGet) -> None:
 def _verify_grafana(
     service: Service, get: HttpGet, prometheus_url: str, headers: Mapping[str, str]
 ) -> None:
-    """Check the Prometheus datasource and the provisioned dashboard of Grafana."""
+    """Verify Grafana's Prometheus datasource URL and provisioned dashboard."""
     base = service.listener.url
     status, body = get(f"{base}/api/datasources/name/Prometheus", 2.0, headers=headers)
     datasource = json.loads(body)
@@ -152,7 +152,7 @@ def _verify_targets(
     get: HttpGet,
     token: str,
 ) -> list[str]:
-    """Check the Prometheus targets against the contract and return the warnings."""
+    """Verify scraped Prometheus targets against `contract` and return any warnings."""
     base = prometheus.listener.url
     status, body = get(f"{base}/api/v1/targets", 2.0)
     if status != 200:
@@ -271,7 +271,7 @@ def _verify_pool(active: list, pool: str, label: str, expected: Sequence[str]) -
 
 
 def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGet) -> list[str]:
-    """Warnings for GPU targets that fail health checks or omit utilization metrics."""
+    """Check GPU scrape targets and return warnings for unhealthy or missing GPUs."""
     if not contract.gpus:
         return []
     rows = {
@@ -315,7 +315,7 @@ def _gpu_warnings(base: str, contract: TargetContract, active: list, get: HttpGe
 
 
 def _refusal(body: str) -> str:
-    """Error suffix formatted from the message and reason of a router refusal response."""
+    """Format an error suffix from a JSON router refusal body, or return `""`."""
     try:
         error = json.loads(body)["error"]
         message, reason = error["message"], error.get("reason")
@@ -344,7 +344,7 @@ def wait_collection(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
-    """Wait until Prometheus scrapes the targets of the contract and return the warnings."""
+    """Poll Prometheus until it scrapes `contract` targets and return any warnings."""
     deadline = clock() + timeout_s
     last_error = "target collection is starting"
     while clock() < deadline:

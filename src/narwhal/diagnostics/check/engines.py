@@ -1,4 +1,4 @@
-"""Engine gates: reachability, calibration, contract, model, pace, tokenization."""
+"""Preflight gates for reachability, calibration, contract, model, pace, and tokenization."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ PROBE_PROMPT = "benchmark " * 64
 async def colocated_restart_risk(
     cfg: FleetConfig, transport: httpx.AsyncBaseTransport | None = None
 ) -> str:
-    """Warning for engines that need a whole-wave restart after a crash, or an empty string."""
+    """Return a warning when colocated engines require a whole-wave restart after a crash."""
     contract = cfg.engine_contract
     if cfg.engine_restart_policy != "individual" or contract is None or not contract.connector:
         return ""
@@ -87,7 +87,7 @@ async def colocated_restart_risk(
 
 
 async def gate_reach(cfg: FleetConfig, client: EngineClient, rep: Report) -> set[str]:
-    """Check the health route of each engine and return the engines that answer."""
+    """Probe `/health` on each engine and return the healthy engine IDs."""
     print("reach")
     live: set[str] = set()
     for spec in cfg.engines:
@@ -106,7 +106,7 @@ async def gate_calibration(
     *,
     key: EngineKey | None = None,
 ) -> CalibrationCheck:
-    """Check the first-token calibration evidence of the fleet and return the result."""
+    """Verify the fleet's first-token calibration evidence and record the outcome."""
     print("calibration")
     check = await verify_calibration(
         cfg, transport=transport, key=key or EngineKey(cfg, transport=transport)
@@ -134,7 +134,7 @@ async def gate_contract(
     *,
     key: EngineKey | None = None,
 ) -> set[str]:
-    """Check each live engine against the engine contract and return the engines that fail."""
+    """Verify each live engine against the declared contract and return failing engine IDs."""
     print("contract")
     key = key or EngineKey(cfg, transport=transport)
     backend = load_backend(cfg.backend)
@@ -229,7 +229,7 @@ async def gate_model(
     *,
     key: EngineKey | None = None,
 ) -> set[str]:
-    """Check that each live engine serves the fleet model and return the engines that do not."""
+    """Verify that each live engine serves the configured model and return mismatches."""
     print("model")
     incompatible: set[str] = set()
     key = key or EngineKey(cfg, transport=transport)
@@ -259,7 +259,7 @@ PACE_PROMPT = "benchmark " * 4096
 def _pace_peer(
     spec: EngineSpec, engines: list[EngineSpec], live: set[str], *, fixed_roles: bool
 ) -> EngineSpec | None:
-    """Live engine that receives the KV of a pace probe sent to an engine."""
+    """Select a live decode peer to receive KV handoffs during `spec`'s pace probe."""
     if fixed_roles and not can_produce(spec):
         return None
     peers = [
@@ -283,7 +283,7 @@ async def gate_pace(
     *,
     key: EngineKey | None = None,
 ) -> set[str]:
-    """Time a prefill on each live engine and return the engines that are too slow."""
+    """Measure prefill latency on each live engine and return engines that exceed `tolerance`."""
     print("pace")
     key = key or EngineKey(cfg, transport=transport)
     backend = load_backend(cfg.backend)

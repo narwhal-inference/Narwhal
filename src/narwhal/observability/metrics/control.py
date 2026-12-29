@@ -10,7 +10,7 @@ from .families import counter, gauge
 
 
 def render_demand(state: dict) -> Iterator[Metric]:
-    """Metric families for the demand history and the decode consolidation evidence."""
+    """Yield Prometheus metrics for demand history and decode consolidation evidence."""
     for history_field, help_text in (
         ("cells", "Retained demand history cohorts"),
         ("cell_limit", "Maximum retained demand history cohorts"),
@@ -88,7 +88,7 @@ FLIP_KEYS = (
 
 
 def render_controller(state: dict) -> Iterator[Metric]:
-    """Metric families for the role changes and the decisions of the role controller."""
+    """Yield Prometheus metrics for role switches and role-controller decisions."""
     control = state.get("control") or {}
     flips = dict.fromkeys(FLIP_KEYS, 0) | (control.get("flips") or {})
     flip_samples: list[tuple[Mapping[str, str], float | int]] = []
@@ -235,7 +235,7 @@ def render_controller(state: dict) -> Iterator[Metric]:
 
 
 def render_decode_floor(state: dict) -> Iterator[Metric]:
-    """Metric families for the minimum decode engine count and its restorations."""
+    """Yield Prometheus metrics for the decode engine floor and floor restorations."""
     floor = state.get("decode_floor") or {}
     yield gauge(
         "narwhal_decode_floor",

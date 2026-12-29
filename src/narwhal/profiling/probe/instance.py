@@ -1,4 +1,4 @@
-"""Profiling sweep of one engine."""
+"""Single-engine profiling sweep across prefill, decode, and prefix-cache phases."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from .warm import apply_cached_fit, probe_cached_prefill
 def prefill_fields(
     coefficients: tuple[float, float, float, float | None], block_tokens: int | None
 ) -> dict[str, Any]:
-    """Profile fields of a cold prefill fit."""
+    """Map cold-prefill `coefficients` and `block_tokens` to `Profile` fields."""
     a, b, c, split = coefficients
     return {
         "ttft_a": a,
@@ -69,7 +69,7 @@ async def _require_cold(
 
 @dataclass(frozen=True)
 class KeptPrefill:
-    """Cold and cached prefill samples of one measurement, which a decode re-measurement keeps."""
+    """Cold and cached prefill samples retained across a decode remeasurement."""
 
     prefill: list[tuple[float, float]]
     block_tokens: int | None
@@ -79,7 +79,7 @@ class KeptPrefill:
 
 
 def covered_decode_requests(decode: list[tuple[float, float, float]]) -> float:
-    """Request count of the decode sample with the most KV tokens."""
+    """Return the request count from the decode sample with the largest KV batch."""
     return max(decode, key=lambda row: (row[1], row[0]))[0]
 
 
@@ -94,7 +94,7 @@ async def queue_samples(
     cold: Callable[[], Awaitable[int | None]],
     lengths: tuple[int, ...],
 ) -> list[tuple[float, float, float]] | None:
-    """Concurrent burst samples, or None if bursts failed or hit the prefix cache."""
+    """Measure concurrent prefill bursts, or return None on failure or prefix-cache hits."""
     if not lengths:
         print("    prefill queue left unmeasured: a burst does not fit the KV cache")
         return None
@@ -128,7 +128,7 @@ def queue_terms(
     evidence: dict[str, object] | None = None,
     note: dict[str, object] | None = None,
 ) -> Profile:
-    """Profile with fitted queue overhead terms, or unchanged when unfitted."""
+    """Attach fitted burst queue overhead terms to `profile` when `samples` fit."""
     unfitted = replace(profile, ttft_queue_b=None, ttft_queue_c=None)
     record: dict[str, object]
     fitted: Profile
@@ -172,7 +172,7 @@ async def profile_instance(
     kept: KeptPrefill | None = None,
     max_num_seqs: int | None = None,
 ) -> tuple[Profile, KeptPrefill]:
-    """Profile measured on one engine by prefill, decode, and warm prefill sweeps."""
+    """Run cold-prefill, decode, and warm-prefill sweeps on `url` and fit a `Profile`."""
     seconds: dict[str, float] = {}
     if evidence is not None:
         evidence["seconds"] = seconds

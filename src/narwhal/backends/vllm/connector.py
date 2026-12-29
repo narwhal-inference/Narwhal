@@ -1,4 +1,4 @@
-"""KV handoff between vLLM engines through the NIXL connector."""
+"""NIXL KV handoff connector for vLLM engines."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from ...engines.connector import KvConnector
 
 
 class NixlConnector(KvConnector):
-    """Handoff in which the decode engine pulls the KV blocks named by prefill."""
+    """KV handoff connector where the decode engine pulls KV blocks from prefill."""
 
     name = "nixl"
     contract_name = "NixlConnector"
@@ -22,15 +22,15 @@ class NixlConnector(KvConnector):
     renewal_divisor: ClassVar[int] = 6
 
     def handoff_bound(self, lease_s: int) -> float:
-        """Seconds that a handoff stays usable before the lease needs renewal."""
+        """Return how long a handoff remains usable before lease renewal, in seconds."""
         return float(lease_s - lease_s // self.renewal_divisor)
 
     def prefill_params(self) -> dict[str, Any]:
-        """Body fields that make the engine keep its KV blocks for a remote decode."""
+        """Return `kv_transfer_params` fields that retain KV blocks for remote decode."""
         return {"kv_transfer_params": {"do_remote_decode": True}}
 
     def extract(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Validated transfer parameters in a prefill response."""
+        """Extract and validate `kv_transfer_params` from a prefill response payload."""
         if not isinstance(payload, dict):
             raise ValueError("prefill response must be an object")
         choices = payload.get("choices") or []
@@ -66,6 +66,6 @@ class NixlConnector(KvConnector):
             raise ValueError("handoff requires flat or grouped nonnegative remote_block_ids")
 
     def attach(self, body: dict[str, Any], params: dict[str, Any]) -> None:
-        """Add the validated transfer parameters to a decode request."""
+        """Validate `params` and attach `kv_transfer_params` to a decode request body."""
         self._validate(params)
         body["kv_transfer_params"] = params

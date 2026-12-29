@@ -1,4 +1,4 @@
-"""Router lease-epoch fencing and signed sidecar writes."""
+"""Router lease-epoch fencing and signed sidecar role writes."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ log = logging.getLogger("narwhal.app")
 
 
 def fences(router: NarwhalRouter) -> bool:
-    """Whether the router sends its engine role writes through the sidecars with its epoch."""
+    """Return True when the router fences engine role writes with its lease epoch."""
     return (
         router.lease is not None
         and router.engine_key is not None
@@ -38,7 +38,7 @@ def _unfenced(router: NarwhalRouter, sidecar: str) -> None:
 def write_transport(
     router: NarwhalRouter, url: str, attestation_url: str | None
 ) -> httpx.AsyncBaseTransport | None:
-    """Transport that signs an engine's role writes with the lease epoch, or None unfenced."""
+    """Build a transport that signs role writes with the lease epoch, or return None."""
     if not fences(router) or not attestation_url or router.engine_key is None:
         return None
     return FencedWrites(
@@ -53,7 +53,7 @@ def write_transport(
 
 
 async def announce_epoch(router: NarwhalRouter) -> str:
-    """Raise every sidecar's fence to the router's lease epoch, and return why one refused it."""
+    """Advance every sidecar fence to the router's lease epoch, or return any refusal."""
     specs = [spec for spec in router.membership if spec.attestation_url]
     if not fences(router) or router.engine_key is None or not specs:
         return ""

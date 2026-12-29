@@ -1,4 +1,4 @@
-"""First-token calibration run over every engine pair of a fleet."""
+"""First-token calibration runner across directed engine pairs."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ Pair = tuple[str, str]
 
 
 def calibration_rounds(pairs: list[Pair], slots: Mapping[str, str]) -> list[list[Pair]]:
-    """Rounds of engine pairs where each device produces at most once and consumes at most once."""
+    """Partition `pairs` into rounds where each device produces and consumes at most once."""
     produced: dict[str, dict[int, Pair]] = {}
     consumed: dict[str, dict[int, Pair]] = {}
     color: dict[Pair, int] = {}
@@ -82,7 +82,7 @@ def calibration_rounds(pairs: list[Pair], slots: Mapping[str, str]) -> list[list
 
 
 def role_phases(pairs: list[Pair]) -> list[list[Pair]]:
-    """Groups of engine pairs where each engine serves a single role."""
+    """Partition `pairs` into phases where each engine holds a single role."""
     index = {iid: n for n, iid in enumerate(sorted({iid for pair in pairs for iid in pair}))}
     phases: dict[tuple[int, int], list[Pair]] = {}
     for src, dst in pairs:
@@ -92,7 +92,7 @@ def role_phases(pairs: list[Pair]) -> list[list[Pair]]:
 
 
 def exclusive_rounds(pairs: list[Pair], slots: Mapping[str, str]) -> list[list[Pair]]:
-    """Rounds of engine pairs where each device appears at most once."""
+    """Group `pairs` into rounds where each device appears at most once."""
     rounds: list[tuple[set[str], list[Pair]]] = []
     for pair in pairs:
         used = {slots[pair[0]], slots[pair[1]]}
@@ -129,7 +129,7 @@ class _Attempt:
     handoff: HandoffLegs | None = None
 
     def fail(self, exc: Exception, deadline: asyncio.Timeout) -> None:
-        """Record the failure status of the attempt."""
+        """Record the attempt's failure status and error text."""
         expired = first_output_timeout(exc) and exc.status == 504
         message = exc.with_reply if isinstance(exc, EngineError) else str(exc)
         self.row.update(
@@ -149,7 +149,7 @@ class _Attempt:
 
 
 class _Lockstep:
-    """Runner that prefills all pairs in a round concurrently and then decodes them concurrently."""
+    """Round runner that prefills all pairs concurrently before decoding them concurrently."""
 
     def __init__(
         self,
@@ -326,7 +326,7 @@ def reusable_groups(
     generations: Mapping[str, str],
     process_starts: Mapping[str, float],
 ) -> dict[Group, tuple[list[dict[str, Any]], float]]:
-    """Reusable base-calibration groups mapped to completed attempts and capture times."""
+    """Select unchanged calibration groups from `base` and return their attempts and timestamps."""
     if base.get("schema") != SCHEMA or base.get("schema_version") != 1:
         raise ValueError("calibration base has an unknown schema or version")
     contract = cfg.engine_contract.fingerprint() if cfg.engine_contract else None
@@ -423,7 +423,7 @@ async def calibrate(
     router_url: str | None = None,
     pairs_with: str | None = None,
 ) -> int:
-    """Measure the first-token time of every engine pair and write the calibration file."""
+    """Measure first-token latency across directed engine pairs and write `out`."""
     activity = activity or ToolActivity("calibration")
     if not input_tokens or any(value < 1 for value in input_tokens):
         raise ValueError("--input-tokens requires positive token counts")

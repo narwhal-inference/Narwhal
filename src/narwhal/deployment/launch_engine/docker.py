@@ -1,4 +1,4 @@
-"""Docker commands of a launch directory, with ownership labels and cleanup."""
+"""Docker invocation, container log redaction, and ownership reconciliation."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ DOCKER_LOGS_SECONDS = 120
 
 
 def container_output(run: Path, plan: dict, cid: str, *options: str) -> str:
-    """Output of a container with the engine credentials redacted."""
+    """Read container logs via docker logs and redact engine and router credentials."""
     result = subprocess.run(
         ["docker", "logs", *options, cid],
         stdout=subprocess.PIPE,
@@ -59,7 +59,7 @@ def reconcile_docker(
     operation: str | None = None,
     targets: tuple[str, ...] = (),
 ) -> dict:
-    """Report the containers owned by a launch directory and remove the selected ones."""
+    """Inspect containers owned by a launch directory and force-remove selected ones."""
     budget = stages.seconds("NARWHAL_DOCKER_RECONCILE_SECONDS", 30)
     started = time.monotonic()
     report: dict = {
@@ -141,7 +141,7 @@ def reconcile_docker(
 
 
 def docker(command: list[str], run: Path, log: str, *, include_stderr: bool = False) -> str:
-    """Run a Docker command for a launch directory and return its output."""
+    """Run a labeled Docker command for a launch directory and return stripped output."""
     owner = _docker_owner(run)
     invocation = list(command)
     operation = uuid.uuid4().hex if command[0] in {"create", "run"} else None
@@ -189,7 +189,7 @@ def docker(command: list[str], run: Path, log: str, *, include_stderr: bool = Fa
 
 
 def serving_container(run: Path, log: str) -> str:
-    """ID of the running serving container recorded in a launch directory."""
+    """Return the running serving container ID recorded in container.id."""
     cid = (run / "container.id").read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{64}", cid):
         raise ValueError("container.id must contain the recorded serving container")
@@ -200,7 +200,7 @@ def serving_container(run: Path, log: str) -> str:
 
 
 def run_runtime_script(run: Path, plan: dict, script: str, arguments: list[str], log: str) -> str:
-    """Output of a Python script run in the engine image or the native runtime of a plan."""
+    """Run an inline Python inspection script in the plan's container image or runtime."""
     if plan.get("backend") != "native":
         return docker(
             [

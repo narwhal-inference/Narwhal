@@ -1,4 +1,4 @@
-"""HTTP dialect of the TensorRT-LLM server."""
+"""HTTP dialect for the TensorRT-LLM server."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .connector import PARAMS, PROMPT_IDS
 
 
 class TrtllmDialect(EngineDialect):
-    """Paths, request fields and response formats of the TensorRT-LLM server."""
+    """HTTP routes, request fields, and response parsers for TensorRT-LLM."""
 
     name = "trtllm"
     tokenize_path = "/_internal/tokenize"
@@ -29,27 +29,27 @@ class TrtllmDialect(EngineDialect):
     reserved_fields = (PARAMS, PROMPT_IDS)
 
     def request_id(self, rid: str) -> tuple[dict[str, str], dict[str, Any]]:
-        """Headers and body fields that carry a request ID to the engine."""
+        """Return the headers and body fields that attach `rid` to an engine request."""
         return {"x-request-id": rid}, {}
 
     def token_id_fields(self) -> dict[str, Any]:
-        """Body fields for token IDs, which TensorRT-LLM does not stream."""
+        """Return no body fields because TensorRT-LLM does not stream token IDs."""
         return {}
 
     def tokenize_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:
-        """Body of a tokenize request for a completion prompt."""
+        """Build a tokenize request body for a completion prompt."""
         return {"model": model, "prompt": body.get("prompt", "")}
 
     def stream_output_tokens(self, payload: dict[str, Any]) -> int | None:
-        """Output token count from a stream frame (read from its usage block)."""
+        """Extract the generated token count from a stream chunk's `usage` block."""
         return self.usage_output_tokens(payload)
 
     def counts_by_usage(self, endpoint: str) -> bool:
-        """Whether output tokens can only be counted from the usage frame."""
+        """Return True because TensorRT-LLM reports output token counts only in usage chunks."""
         return True
 
     def refused_request(self, endpoint: str, body: dict[str, Any]) -> tuple[str, str] | None:
-        """Error message and parameter for a named function in `tool_choice`, or None."""
+        """Return an error and field name when `tool_choice` selects a named function, or None."""
         if isinstance(body.get("tool_choice"), dict):
             return (
                 "a named function in tool_choice is not supported on TensorRT-LLM",
@@ -58,7 +58,7 @@ class TrtllmDialect(EngineDialect):
         return None
 
     def leg_transfer_seconds(self, payloads: list[dict[str, Any]]) -> float | None:
-        """KV transfer time in the Server-Timing header of a leg."""
+        """Parse KV transfer duration in seconds from `Server-Timing` headers."""
         for payload in payloads:
             timing = payload.get("Server-Timing")
             if not isinstance(timing, str):
@@ -80,9 +80,9 @@ class TrtllmDialect(EngineDialect):
         return None
 
     def decode_probe_extras(self, tokens: int) -> dict[str, Any]:
-        """Body fields that keep a probe decoding past the end of sequence."""
+        """Return request body fields that keep a decode probe running past EOS."""
         return {"ignore_eos": True}
 
     def cold_probe_extras(self) -> dict[str, Any]:
-        """Body fields for a cold probe, which TensorRT-LLM does not need."""
+        """Return extra body fields for a cold probe (unused on TensorRT-LLM)."""
         return {}

@@ -1,4 +1,4 @@
-"""KV transfer preflight: HCA counters, handoff production, and consumption."""
+"""Preflight gates for HCA counters and KV handoff production and consumption."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ async def gate_hca(
 
 
 def _one_host(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Whether two HCA readings come from the same host."""
+    """Return True when two HCA counter readings come from the same host."""
     if a.get("host") and b.get("host"):
         return bool(a["host"] == b["host"])
     return bool(a["boot_id"] == b["boot_id"])
@@ -118,7 +118,7 @@ def _port(reading: Mapping[str, Any]) -> str:
 
 
 def _same_host(hca: Mapping[str, Mapping[str, Any]], src: str, dst: str) -> bool:
-    """Whether both engines publish readable HCA counters on the same host."""
+    """Return True when `src` and `dst` publish readable HCA counters on the same host."""
     return src in hca and dst in hca and _one_host(hca[src], hca[dst])
 
 
@@ -410,7 +410,7 @@ async def _warm(
     launches: Mapping[str, Any],
     body: dict[str, Any],
 ) -> str:
-    """Outcome text from one warm-up KV handoff without the first-token deadline."""
+    """Run one warm-up KV handoff without a first-token deadline and return a status summary."""
     # The first decode handoff on a cold engine can exceed the steady-state calibrated deadline.
     src, dst = pair
     first: float | None = None
@@ -438,7 +438,7 @@ async def _warm(
 async def _hca_reading(
     cfg: FleetConfig, attestation_url: str, expected: Mapping[str, Any]
 ) -> Mapping[str, Any]:
-    """Latest HCA counter reading from `attestation_url` for the expected port."""
+    """Read the latest HCA counters from `attestation_url` and verify the port identity."""
     reading = await read_hca_counters(attestation_url, timeout_s=cfg.health_timeout_s)
     if reading is None or any(
         reading.get(name) != expected.get(name) for name in ("device", "port", "boot_id", "host")
@@ -454,7 +454,7 @@ def _skip_unprobed_hca(
     checked: set[tuple[str, str]],
     rep: Report,
 ) -> None:
-    """Record a skip for each producer whose same-host HCA path had no probe."""
+    """Record a skip for any producer whose same-host HCA path was not probed."""
     by_id = {spec.iid: spec for spec in cfg.engines}
     eligible = validation_pairs([by_id[iid] for iid in ids], mesh=True)
     for src in sorted({src for src, dst in eligible if _same_host(hca, src, dst)}):

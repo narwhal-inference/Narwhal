@@ -1,4 +1,4 @@
-"""Launch settings, runtime validation and serving arguments of TensorRT-LLM."""
+"""Launch settings, runtime validation, and serving argument builders for TensorRT-LLM."""
 
 from __future__ import annotations
 
@@ -79,12 +79,12 @@ SETTINGS = LaunchSettings(
 
 
 def connector(runtime: dict) -> str:
-    """Connector named in the runtime settings."""
+    """Return the transfer connector configured in `runtime`, defaulting to `ucx`."""
     return runtime.get("connector", "ucx")
 
 
 def validate_runtime(runtime: dict) -> None:
-    """Validate the runtime settings of a TensorRT-LLM launch."""
+    """Validate runtime settings, package pins, flags, and environment for TensorRT-LLM."""
     if connector(runtime) not in CONNECTORS:
         raise ValueError(f"runtime.connector must be one of {', '.join(CONNECTORS)}")
     if not runtime.get("expected_packages", {}).get("tensorrt_llm"):
@@ -123,7 +123,7 @@ def validate_runtime(runtime: dict) -> None:
 
 
 def engine_config(runtime: dict) -> dict:
-    """Engine configuration file content for the runtime settings."""
+    """Build the `engine.json` configuration for `runtime`."""
     kv_cache = {
         "use_kv_cache_manager_v2": False,
     }
@@ -152,13 +152,13 @@ def engine_config(runtime: dict) -> dict:
 
 
 def config_files(record: dict, directory: str) -> tuple[dict[str, str], list[str]]:
-    """Engine configuration file of a launch and the argument that names it."""
+    """Render `engine.json` and return it alongside its `--config` CLI flag."""
     config = json.dumps(engine_config(record["runtime"]), indent=2, sort_keys=True) + "\n"
     return {CONFIG_FILE: config}, ["--config", f"{directory}/{CONFIG_FILE}"]
 
 
 def serve_args(record: dict, *, model: str, served_name: str, host: str, port: int) -> list[str]:
-    """Serving arguments of an engine."""
+    """Build `trtllm-serve` CLI arguments for a TensorRT-LLM engine."""
     runtime = record["runtime"]
     args = [
         *SETTINGS.entrypoint,
@@ -194,7 +194,7 @@ def serve_args(record: dict, *, model: str, served_name: str, host: str, port: i
 
 
 def transfer(runtime: dict) -> dict:
-    """Transfer backend and KV lease of the runtime settings."""
+    """Build disaggregated transfer metadata from `runtime`."""
     return {
         "transfer_backend": CONNECTORS[connector(runtime)],
         "transceiver_runtime": "CPP",
@@ -203,10 +203,10 @@ def transfer(runtime: dict) -> dict:
 
 
 def memory_fraction(args: list[str]) -> str | None:
-    """GPU memory fraction in the serving arguments."""
+    """Extract `--free_gpu_memory_fraction` from `args`, if present."""
     return option(args, "--free_gpu_memory_fraction")
 
 
 def sequence_limit(runtime: dict) -> int:
-    """Maximum batch size in the runtime settings."""
+    """Return the configured `max_sequences` limit, or `MAX_BATCH_SIZE` by default."""
     return count(runtime, SETTINGS, "max_sequences") or MAX_BATCH_SIZE

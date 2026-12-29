@@ -1,4 +1,4 @@
-"""Launcher interface implemented by each engine backend."""
+"""Launcher interface and capability ABCs implemented by engine backends."""
 
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class LiveProbe:
-    """Live checks of an engine beyond its health, version and served model."""
+    """Optional live HTTP probe checks beyond health, version, and served model."""
 
     process_start: Callable[[str], float] | None
     completion: bool
 
 
 class EngineLauncher(ABC):
-    """Launch, check and attestation behavior of one engine backend."""
+    """Launch, runtime check, and attestation interface for an engine backend."""
 
     runtime_script: ClassVar[Path]
     side_channel: ClassVar[str]
@@ -48,38 +48,38 @@ class EngineLauncher(ABC):
     )
     kv_cache_dtypes: ClassVar[tuple[str, ...]]
     intra_host_environment: ClassVar[Mapping[str, str]] = {}
-    # CLI flag for the NCCL rendezvous port, or None if the backend has no flag.
+    # CLI flag for the NCCL rendezvous port, or None when the backend lacks one.
     nccl_port_flag: ClassVar[str | None] = None
     attestation: ClassVar[ModuleType]
     dev: ClassVar[ModuleType]
 
     @abstractmethod
     def validate_runtime(self, runtime: dict) -> None:
-        """Reject a runtime record that the engine cannot launch."""
+        """Validate that the engine backend can launch the runtime record."""
         ...
 
     @abstractmethod
     def discovered_runtime(
         self, observed: dict, setting: Callable[[str, str], str], connector: str
     ) -> dict:
-        """Runtime record built from the values observed on an engine host."""
+        """Build a runtime record from values discovered on an engine host."""
         ...
 
     @abstractmethod
     def sequence_limit(self, runtime: dict) -> int:
-        """Concurrent sequence limit of a runtime record."""
+        """Return the concurrent sequence limit configured in a runtime record."""
         ...
 
     @abstractmethod
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None
     ) -> dict[str, str]:
-        """Environment variables that give the engine its side channel and API key."""
+        """Build environment variables configuring the engine side channel and API key."""
         ...
 
     @abstractmethod
     def side_channel_address(self, env: Mapping[str, str]) -> tuple[str, int]:
-        """Host and port of the side channel in an engine environment."""
+        """Extract the side-channel host and port from engine environment variables."""
         ...
 
     @abstractmethod
@@ -94,54 +94,54 @@ class EngineLauncher(ABC):
         kv_events: dict | None,
         evict_peers: bool,
     ) -> tuple[list[str], dict]:
-        """Engine arguments and connector record of one launch."""
+        """Build engine CLI arguments and the KV connector record for one launch."""
         ...
 
     def config_files(self, record: dict, directory: str) -> tuple[dict[str, str], list[str]]:
-        """Configuration files of the engine and the arguments that name them."""
+        """Build extra engine configuration files and the CLI flags referencing them."""
         return {}, []
 
     def runtime_pins(self, runtime: dict) -> dict:
-        """Runtime values pinned in the launch plan."""
+        """Return backend-specific runtime values to pin in the launch plan."""
         return {}
 
     @abstractmethod
     def memory_fraction(self, args: list[str]) -> str | None:
-        """GPU memory fraction in the engine arguments, when one is set."""
+        """Extract the GPU memory utilization value from engine arguments, or None."""
         ...
 
     @abstractmethod
     def runtime_probe(self, context: CheckContext) -> list[str]:
-        """Arguments of the runtime check run by the Python of the engine."""
+        """Build runtime check arguments for the engine's Python interpreter."""
         ...
 
     def attestation_captures(self, context: CaptureContext) -> list[Capture]:
-        """Captures taken from the live engine for its attestation."""
+        """Build live capture steps for the engine's attestation."""
         return cast("list[Capture]", self.attestation.attestation_captures(context))
 
     @abstractmethod
     def transfer_package(self, plan: dict) -> str | None:
-        """Name of the package that transfers KV, when the plan pins one."""
+        """Return the pinned KV transfer package name from a launch plan, or None."""
         ...
 
     def attestation_evidence(self, context: AttestationContext) -> AttestationEvidence:
-        """Evidence of the engine for its attestation document."""
+        """Collect backend evidence for the engine's attestation document."""
         return cast("AttestationEvidence", self.attestation.attestation_evidence(context))
 
     def dev_runtime(self, template: dict, model_dir: Path, memory_fraction: float) -> dict:
-        """Runtime record of an engine in a development fleet."""
+        """Build a runtime record for an engine in a local development fleet."""
         return cast(dict, self.dev.runtime(template, model_dir, memory_fraction))
 
     def check_dev_imports(self, runtime: dict) -> None:
-        """Check that the engine packages import on the development machine."""
+        """Verify that required engine packages import on the workstation."""
         self.dev.check_imports()
 
     def check_dev_files(self, runtime: dict) -> None:
-        """Check the files that an engine of a development fleet needs."""
+        """Verify local files required by an engine in a development fleet."""
         return None
 
     def colocated_roll_problem(self, host_id: str, record: Mapping[str, Any]) -> str:
-        """Reason a colocated launch record blocks rolling one engine, or an empty string."""
+        """Return why a colocated launch record blocks a rolling restart, or empty string."""
         from .plan import ipc_cache_off
 
         runtime = record.get("runtime") or {}
@@ -186,7 +186,7 @@ class CacheMeasurement(ABC):
 
     @abstractmethod
     def measure_cache(self, run: Path, plan: dict) -> None:
-        """Size the cache in a temporary container and write cache-layout.json."""
+        """Size the KV cache in a temporary container and write cache-layout.json."""
         ...
 
 
@@ -195,7 +195,7 @@ class CacheRegistration(ABC):
 
     @abstractmethod
     def cache_layout(self, source: Path) -> str:
-        """Resolved cache layout of a capture file."""
+        """Resolve the KV cache layout name from a capture file."""
         ...
 
 
@@ -204,12 +204,12 @@ class LiveModelDimensions(ABC):
 
     @abstractmethod
     def model_dimensions(self, run: Path, plan: dict) -> None:
-        """Inspect the model dimensions of a checked plan and write model-dimensions.json."""
+        """Inspect model dimensions for a checked plan and write model-dimensions.json."""
         ...
 
     @abstractmethod
     def capture_model_dimensions(self, run: Path, out: Path) -> Path:
-        """Path of the model dimensions record captured for a launch directory."""
+        """Capture model dimensions into out and return the written record path."""
         ...
 
 
@@ -220,22 +220,22 @@ class ModelFormats(ABC):
 
     @abstractmethod
     def check_model(self, runtime: dict, model: str) -> None:
-        """Reject a model path that the engine cannot load."""
+        """Validate that the engine backend can load the given model path."""
         ...
 
 
 def cache_capture(engine: EngineLauncher) -> CacheCapture | None:
-    """Cache capture interface of an engine, when it has one."""
+    """Return engine as a CacheCapture instance when supported, or None."""
     return engine if isinstance(engine, CacheCapture) else None
 
 
 def transfer_measurement(engine: EngineLauncher) -> TransferMeasurement | None:
-    """Transfer measurement interface of an engine, when it has one."""
+    """Return engine as a TransferMeasurement instance when supported, or None."""
     return engine if isinstance(engine, TransferMeasurement) else None
 
 
 def run_import_check(script: str, label: str, *, traceback_fails: bool = False) -> None:
-    """Run an import script in a fresh interpreter and raise when it fails."""
+    """Run an import check script in a fresh interpreter and raise ValueError on failure."""
     try:
         result = subprocess.run(
             [sys.executable, "-c", script],
@@ -252,17 +252,17 @@ def run_import_check(script: str, label: str, *, traceback_fails: bool = False) 
 
 
 def engine_backend(name: str | None = None) -> EngineBackend:
-    """Engine backend with the given name, or the default backend."""
+    """Load the named engine backend, or the default backend when name is None."""
     from ...backends import DEFAULT_BACKEND, load
 
     return load(name or DEFAULT_BACKEND)
 
 
 def launcher(name: str | None = None) -> EngineLauncher:
-    """Launcher of the named engine backend."""
+    """Return the EngineLauncher for the named or default engine backend."""
     return engine_backend(name).engine_launcher()
 
 
 def plan_launcher(plan: Mapping) -> EngineLauncher:
-    """Launcher of the engine backend named in a launch plan."""
+    """Return the EngineLauncher for the backend named in a launch plan."""
     return launcher(plan.get("engine"))

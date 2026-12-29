@@ -5,13 +5,18 @@ type: guide
 
 # vLLM
 
-vLLM is Narwhal's default engine backend. It uses the `nixl` KV connector, publishes KV cache events for prefix-residency routing, supports image inputs, loads both checkpoint directories and GGUF files, and runs on NVIDIA CUDA and AMD ROCm GPUs.
+vLLM is Narwhal's default engine backend for NVIDIA CUDA and AMD ROCm GPUs. Each engine uses the sequential `nixl` KV connector, publishes KV cache events for prefix-residency routing, accepts image inputs, and loads checkpoint directories or `.gguf` files.
 
-For tested image digests and capability flags, see [Engine backends](../reference/backends.md). For every launch field and allowed option, see [vLLM launch settings](../reference/configuration/engine-launch.md#vllm).
+See [Engine backends](../reference/backends.md) for tested image digests and capability flags, and [vLLM launch settings](../reference/configuration/engine-launch.md#vllm) for all launch options.
+
+## Prerequisites
+
+- Narwhal CLI installed. See [Get started](../get-started/index.md).
+- SSH target: [SSH hosts](../deploy/ssh-hosts.md) with `cosign` v3.
+- Kubernetes target: [Narwhal Helm chart](../deploy/helm-chart.md) installed in the cluster.
+- Local target: pinned `vllm` and `nixl` Python packages.
 
 ## Deploy a vLLM fleet
-
-Prerequisites: Install Narwhal ([Get started](../get-started/index.md)), then prepare your target: [SSH hosts](../deploy/ssh-hosts.md) with `cosign` v3, [Kubernetes](../deploy/helm-chart.md), or local `vllm` and `nixl`.
 
 ### On SSH hosts
 
@@ -24,11 +29,11 @@ narwhal deploy init \
   --model /srv/models/served-model
 ```
 
-Pass `--backend vllm` explicitly to document the backend choice. SSH vLLM fleets run without an engine API key unless you pass `--engine-key`. See [Deploying to SSH hosts](../deploy/ssh.md).
+Pass `--backend vllm` if you want to record the backend choice explicitly. SSH vLLM fleets omit the engine API key unless you pass `--engine-key`. See [Deploying to SSH hosts](../deploy/ssh.md).
 
 ### On Kubernetes
 
-A minimal `NarwhalFleet` uses `vllm` and the release manifest's tested vLLM image automatically when `spec.engines.image` is omitted. Add launch overrides under `spec.engines.launch`:
+When you omit `spec.engines.image` on a `NarwhalFleet`, the controller uses `vllm` and the tested vLLM image from the release manifest. Set launch overrides in `spec.engines.launch`:
 
 ```yaml
 spec:
@@ -49,35 +54,39 @@ See [Deploying to Kubernetes](../deploy/kubernetes.md).
 
 ### On a local NVIDIA workstation
 
-Two installed dev templates launch vLLM engines locally through `narwhal-engine`:
+Start a local vLLM fleet through `narwhal-engine` with one of the installed development templates:
 
-- `small-cuda-v1.json`: 2 vLLM engines serving `Qwen3.5-0.8B-GGUF-Q4_K_M`
-- `reference-v1.json`: 4 vLLM engines serving `Qwen3.5-0.8B-GGUF-Q4_K_M`
+- `small-cuda-v1.json` runs 2 vLLM engines serving `Qwen3.5-0.8B-GGUF-Q4_K_M`.
+- `reference-v1.json` runs 4 vLLM engines serving `Qwen3.5-0.8B-GGUF-Q4_K_M`.
 
 ```bash
 narwhal deploy init --target local --template small-cuda-v1.json
 narwhal deploy run --target local
 ```
 
-Both templates require the pinned `vllm` and `nixl` Python packages in the local environment. See [Local target and dev templates](../reference/configuration/local.md#installed-templates).
+See [Local target and dev templates](../reference/configuration/local.md#installed-templates).
 
-## Configure KV transfer and memory
+<a id="configure-kv-transfer-and-memory"></a>
 
-vLLM pairs with the sequential `nixl` connector over either `ucx_tcp` or `ucx_rdma`. Roles are assigned by the router, so role switches take effect immediately without draining or restarting the engine.
+## KV transfer and launch settings
 
-- **KV cache lease**: `kv_lease_s` defaults to 30 seconds and sets NIXL's `kv_lease_duration`. The router dispatches the decode leg within five-sixths of that lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound).
-- **8-bit KV cache**: Set `NARWHAL_KV_CACHE_DTYPE` to `auto`, `fp8`, or `fp8_e4m3`.
-- **Memory utilization**: Discovery defaults `NARWHAL_ENGINE_ARGS` to `["--gpu-memory-utilization", "0.9"]`.
-- **Extensible KV cache**: When vLLM can open an NVIDIA Internode Memory Exchange (IMEX) channel, vLLM 0.34.0+ expands KV cache capacity after warm-up. Add `"--no-enable-extensible-kv-cache"` to `NARWHAL_ENGINE_ARGS` to keep cache size fixed across all hosts.
-- **Hybrid and state-space models**: For checkpoints with convolution or state-space layers, discovery injects `VLLM_SSM_CONV_STATE_LAYOUT=DS`. You can also pass `--no-disable-hybrid-kv-cache-manager` or `--disable-hybrid-kv-cache-manager` in `NARWHAL_ENGINE_ARGS`.
+vLLM transfers KV blocks sequentially through `nixl` over `ucx_tcp` or `ucx_rdma`. Because the router assigns prefill and decode roles per request, role switches apply immediately without draining or restarting the engine.
 
-For UCX transport tuning and RDMA setup, see [KV transfer and fabrics](kv-transfer.md).
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `kv_lease_s` | `30` s | Sets NIXL `kv_lease_duration`. The router dispatches decode within five-sixths of this lease. See [Handoff bound](../concepts/kv-handoff.md#handoff-bound). |
+| `NARWHAL_KV_CACHE_DTYPE` | Model dtype | Accepts `auto`, `fp8`, or `fp8_e4m3` for 8-bit KV caches. |
+| `NARWHAL_ENGINE_ARGS` | `["--gpu-memory-utilization", "0.9"]` | Passes extra CLI flags to vLLM. |
+| `--no-enable-extensible-kv-cache` | Unset | When vLLM 0.34.0+ opens an NVIDIA Internode Memory Exchange (IMEX) channel, it expands KV cache capacity after warm-up. Add this flag to `NARWHAL_ENGINE_ARGS` to keep cache size fixed across hosts. |
+| `VLLM_SSM_CONV_STATE_LAYOUT` | `DS` (hybrid models) | Discovery injects `VLLM_SSM_CONV_STATE_LAYOUT=DS` for checkpoints with convolution or state-space layers. You can also pass `--no-disable-hybrid-kv-cache-manager` or `--disable-hybrid-kv-cache-manager` in `NARWHAL_ENGINE_ARGS`. |
+
+See [KV transfer and fabrics](kv-transfer.md) for Unified Communication X (UCX) port rules and RDMA configuration.
 
 ## Serve image inputs
 
-vLLM is the only backend tested with image media in `/v1/chat/completions` (`image_url`, `input_image`, and `image_pil`).
+vLLM is the only backend tested with image content parts (`image_url`, `input_image`, and `image_pil`) on `/v1/chat/completions`.
 
-To allow engines to fetch remote image URLs rather than only `data:` URLs, list allowed hosts in `spec.serving.mediaDomains` (or `serving.media_domains` in a router fleet file):
+By default, engines accept inline `data:` image URLs only. To let engines download remote HTTP or HTTPS image URLs, list allowed hosts in `spec.serving.mediaDomains` (or `serving.media_domains` in a router fleet file):
 
 ```yaml
 spec:
@@ -86,29 +95,31 @@ spec:
       - media.example.com
 ```
 
-Narwhal passes `--allowed-media-domains` to vLLM, sets `VLLM_MEDIA_CONNECTOR=http`, and sets `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` so allowed hosts cannot redirect engines to unlisted origins. Audio, video, and embedding content parts return HTTP 400. See [OpenAI-compatible clients](clients.md#send-images-on-vllm).
+The launcher passes `--allowed-media-domains` to vLLM and sets `VLLM_MEDIA_CONNECTOR=http` and `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` so allowed hosts cannot redirect engines to unlisted origins. See [OpenAI-compatible clients](clients.md#send-images-on-vllm).
 
 ## Load GGUF model files
 
 vLLM is the only backend that loads single-file `.gguf` checkpoints alongside a tokenizer directory.
 
 1. Set `spec.engines.model.file` to the relative `.gguf` path and `spec.engines.model.fileSha256` to its SHA-256 digest.
-2. Include `vllm-gguf-plugin` in the engine image and pin its hashes in `spec.engines.launch` with `NARWHAL_GGUF_PLUGIN_PYTHON_SHA256` and `NARWHAL_GGUF_PLUGIN_EXTENSION_SHA256`.
-3. For a multimodal GGUF checkpoint, place its projector file (`mmproj-*.gguf`) beside the `.gguf` file. The GGUF plugin loads that file even without vision enabled. Discovery adds `--language-model-only` unless you set `NARWHAL_LANGUAGE_MODEL_ONLY` to `"false"`.
+2. Include `vllm-gguf-plugin` in the engine image. Pin its hashes in `spec.engines.launch` with `NARWHAL_GGUF_PLUGIN_PYTHON_SHA256` and `NARWHAL_GGUF_PLUGIN_EXTENSION_SHA256`.
+3. For a multimodal GGUF checkpoint, place its projector file (`mmproj-*.gguf`) next to the `.gguf` file. The plugin loads the projector even when vision is off, and discovery adds `--language-model-only` unless `NARWHAL_LANGUAGE_MODEL_ONLY` is `"false"`.
 
-Discovery automatically supplies `--load-format gguf`, `--hf-config-path /model`, `--tokenizer /model`, and `"--enforce-eager"`.
+Discovery passes `--load-format gguf`, `--hf-config-path /model`, `--tokenizer /model`, and `"--enforce-eager"` automatically.
 
 ## Run on AMD ROCm GPUs
 
-vLLM supports AMD ROCm hosts when the engine image provides `vllm` and `nixl-rocm`.
+Run vLLM on AMD ROCm hosts with an engine image that provides `vllm` and `nixl-rocm`.
 
-- On SSH hosts, Docker exposes `/dev/kfd` and `/dev/dri` to the engine container. Ensure the image user belongs to the host's `render` or `video` group ID unless the device nodes are world-accessible. See [Configure GPU access for containers](../deploy/ssh-hosts.md#configure-gpu-access-for-containers).
-- The launcher sets `ROCR_VISIBLE_DEVICES` and uses `rocm` GPU transport over `ucx_tcp` (or `rocm_copy` over `ucx_rdma` and on Kubernetes).
-- Custom environment variables may use `ROCM_`, `HIP_`, `HSA_`, and `AITER_` prefixes alongside `VLLM_`, `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, and `SAFETENSORS_`.
+- On SSH hosts, Docker mounts `/dev/kfd` and `/dev/dri` into the engine container. Add the image user to the host's `render` or `video` group ID unless those device nodes are world-accessible. See [Configure GPU access for containers](../deploy/ssh-hosts.md#configure-gpu-access-for-containers).
+- The launcher sets `ROCR_VISIBLE_DEVICES` and uses `rocm` GPU transport over `ucx_tcp`, or `rocm_copy` over `ucx_rdma` and on Kubernetes.
+- Custom environment variables can use `ROCM_`, `HIP_`, `HSA_`, and `AITER_` prefixes in addition to `VLLM_`, `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, and `SAFETENSORS_`.
 
-## Request limits and reserved fields
+<a id="request-limits-and-reserved-fields"></a>
 
-- Setting `include_reasoning` to `false` on `/v1/chat/completions` returns HTTP 400.
-- The router reserves `vllm_xargs.kv_cache_report_mode`, `vllm_xargs.kv_transfer_params`, and `vllm_xargs.ec_transfer_params` for handoff coordination and rejects requests that set them.
+## Request limits
 
-For all completion body checks, see [Completion routes](../reference/http-api/completions.md).
+- The router returns HTTP 400 if `/v1/chat/completions` sets `include_reasoning` to `false` or includes audio, video, or embedding content parts.
+- The router reserves `vllm_xargs.kv_cache_report_mode`, `vllm_xargs.kv_transfer_params`, and `vllm_xargs.ec_transfer_params` for KV handoff and rejects client requests that set them.
+
+See [Completion routes](../reference/http-api/completions.md) for all request validation rules.

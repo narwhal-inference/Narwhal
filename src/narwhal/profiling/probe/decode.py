@@ -1,4 +1,4 @@
-"""Decode probes for the token interval by batch and for the slowdown under prefill."""
+"""Decode latency probes across batch sizes and concurrent prefill load."""
 
 from __future__ import annotations
 
@@ -162,7 +162,7 @@ async def _one_decode_stream(
 
 
 class PrefillLegs:
-    """Random stream of one-token prefill requests sent to an engine while a decode cohort runs."""
+    """Poisson stream of one-token prefill requests sent alongside a decode cohort."""
 
     def __init__(
         self,
@@ -283,7 +283,7 @@ async def _retried_cohort(
 
 
 def stream_kv_tokens(input_len: int, tokens: int, block_tokens: int | None, reserved: int) -> int:
-    """KV tokens held by one decode stream, rounded up to whole blocks."""
+    """Compute KV tokens reserved by one decode stream, rounded up to whole blocks."""
     need = input_len + max(tokens, reserved)
     if block_tokens:
         need = math.ceil(need / block_tokens) * block_tokens
@@ -293,7 +293,7 @@ def stream_kv_tokens(input_len: int, tokens: int, block_tokens: int | None, rese
 def usable_kv_tokens(
     kv_capacity_tokens: int, block_tokens: int | None, reserved_blocks: int = 0
 ) -> int:
-    """KV capacity left after the blocks reserved by the engine."""
+    """Compute usable KV token capacity after subtracting engine-reserved blocks."""
     return kv_capacity_tokens - reserved_blocks * (block_tokens or 0)
 
 
@@ -307,7 +307,7 @@ def decode_cells(
     reserved: int = 0,
     reserved_blocks: int = 0,
 ) -> tuple[int, ...]:
-    """Concurrency points at an input length that fit the KV cache, or none below two points."""
+    """Return concurrency points at `input_len` that fit the KV cache, or `()` below two."""
     if kv_capacity_tokens is None:
         return concurrency
     cells = _fitting_cells(
@@ -342,7 +342,7 @@ def _retry_kv_limit(
     block_tokens: int | None,
     reserved_blocks: int,
 ) -> int:
-    """Longest output at which every stream of a cohort fits the KV cache."""
+    """Compute the maximum output tokens per stream that fit `cohort` in the KV cache."""
     per_stream = usable_kv_tokens(kv_capacity_tokens, block_tokens, reserved_blocks) // cohort
     if block_tokens:
         per_stream -= per_stream % block_tokens
@@ -366,7 +366,7 @@ def _too_few_lengths(
 
 
 def _overlapping_tokens(state: dict[str, float], tokens: int, limit: int | None) -> int | None:
-    """Output length at which a cohort overlaps, or None without full timing or above the limit."""
+    """Estimate the output token count needed for full cohort overlap within `limit`."""
     first, joined, left = state.get("first_at"), state.get("last_join_at"), state.get("left_at")
     if first is None or joined is None or left is None or left <= first:
         return None
@@ -383,7 +383,7 @@ LEVEL_MIN_CELLS = 3
 
 
 def pass_levels(gaps: dict[tuple[int, int], list[float]]) -> list[float]:
-    """Relative speed of each sweep pass, as the median ratio of its gaps to the cell medians."""
+    """Compute each sweep pass's median gap ratio relative to per-cell medians."""
     counts = {len(values) for values in gaps.values()}
     if len(counts) > 1:
         raise ValueError("every decode cell must hold one gap from each pass")
@@ -402,7 +402,7 @@ def _median_evidence(
     replicates: list[tuple[float, float, float]],
     levels: list[float],
 ) -> list[dict[str, object]]:
-    """Evidence rows of a cell, with raw intervals kept for the median pass only."""
+    """Format evidence rows for a cell and keep raw intervals on the median pass only."""
     kept = sorted(range(len(replicates)), key=lambda i: replicates[i][2] / levels[i])[
         (len(replicates) - 1) // 2
     ]
@@ -437,7 +437,7 @@ async def probe_decode(
     skipped: list[dict[str, object]] | None = None,
     max_num_seqs: int | None = None,
 ) -> list[tuple[float, float, float]]:
-    """Token-interval samples measured on an engine at each decode input length and concurrency."""
+    """Measure decode token intervals across `input_lens` and `concurrency` on `url`."""
     reserved = dialect.decode_reserved_tokens
     reserved_blocks = dialect.kv_reserved_blocks
     repeated = [f"isl={n}" for n in input_lens if input_lens.count(n) > 1] + [
@@ -677,7 +677,7 @@ async def probe_decode(
 
 
 def share_cohort(profile: Profile, max_model_len: int | None = None) -> tuple[int, int, int]:
-    """Cohort size, input length and output length of the streams in the prefill share probe."""
+    """Choose `(cohort, input_len, output_len)` for the prefill-share slowdown probe."""
     requests, low, high = (
         profile.decode_max_requests,
         profile.decode_min_kv_tokens,
@@ -712,7 +712,7 @@ async def probe_prefill_share(
     observation_timeout_s: float | None = None,
     evidence: list[dict[str, object]] | None = None,
 ) -> list[tuple[float, float, float]]:
-    """Stall, window and token interval of a decode cohort at each offered prefill share."""
+    """Measure `(stall_s, window_s, interval_s)` for a decode cohort across prefill `shares`."""
     cohort, target, tokens = share_cohort(profile, max_model_len)
     timeout = observation_timeout_s or 30.0
     prompt, input_len = await make_prompt(

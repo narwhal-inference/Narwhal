@@ -1,4 +1,4 @@
-"""KV handoff between llama.cpp engines through saved slot files."""
+"""File-staged KV handoff connector for llama.cpp engines."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ PROPS_TIMEOUT_S = 2.0
 
 
 class SlotFileConnector(KvConnector):
-    """Handoff that saves a producer slot to a shared file and restores it on the consumer."""
+    """Staged KV handoff that saves a prefill slot to a shared file and restores it on decode."""
 
     name = "slot-file"
     contract_name = "slot-file"
@@ -39,26 +39,26 @@ class SlotFileConnector(KvConnector):
         self._router = secrets.token_hex(4)
 
     def handoff_bound(self, lease_s: int) -> float:
-        """Seconds that a saved slot file stays usable under a KV lease."""
+        """Return how long a saved slot file remains usable under `lease_s`, in seconds."""
         return float(lease_s)
 
     def prefill_params(self) -> dict[str, Any]:
-        """Body fields that keep the prompt in the slot after prefill."""
+        """Return request fields that retain prompt KV state in the slot after prefill."""
         return {"cache_prompt": True}
 
     def extract(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Handoff parameters in a payload."""
+        """Extract handoff parameters from a prefill response payload."""
         params = payload.get(self.param_key)
         return dict(params) if isinstance(params, dict) else {}
 
     def attach(self, body: dict[str, Any], params: dict[str, Any]) -> None:
-        """Leave the decode request without handoff fields."""
+        """Leave `body` unchanged because slot restoration happens before decode."""
         return None
 
     def prefill_result(
         self, payload: dict[str, Any], *, url: str, endpoint: str, request_id: str | None
     ) -> PrefillResult:
-        """Handoff descriptor of a prefill, before the slot file is saved."""
+        """Build the initial handoff descriptor before `export` saves the slot file."""
         return PrefillResult(self.name, url, endpoint, request_id, json.dumps({"filename": ""}))
 
     def decode_body(
@@ -70,7 +70,7 @@ class SlotFileConnector(KvConnector):
         url: str,
         endpoint: str,
     ) -> dict[str, Any]:
-        """Request body of the decode leg, with the prompt cache on."""
+        """Build the streaming decode request body with `cache_prompt` enabled."""
         if result is not None:
             self.check_handoff(result, endpoint)
         leg = {**body, "stream": True, "cache_prompt": True}
@@ -78,7 +78,7 @@ class SlotFileConnector(KvConnector):
         return leg
 
     async def claim(self, calls: EngineCalls, url: str, phase: HandoffPhase) -> dict[str, Any]:
-        """Claim a free slot on an engine, waiting for one when all are taken."""
+        """Acquire a free slot on the engine at `url`, waiting until one becomes available."""
         free = self._free.get(url)
         if free is None:
             slots = slot_count(await calls.get(url, PROPS_PATH, timeout_s=PROPS_TIMEOUT_S))
@@ -100,7 +100,7 @@ class SlotFileConnector(KvConnector):
             raise
 
     def release(self, url: str, phase: HandoffPhase, seat: Mapping[str, Any]) -> None:
-        """Return a slot to its engine or to the next waiting request."""
+        """Release a slot back to the engine pool or pass it to the next waiting request."""
         slot = seat.get(SEAT_FIELD)
         free = self._free.get(url)
         if free is not None and type(slot) is int and slot not in free:
@@ -109,7 +109,7 @@ class SlotFileConnector(KvConnector):
         return None
 
     def forget(self, url: str) -> None:
-        """Drop the slots of an engine once no request holds or awaits one."""
+        """Mark an engine departed and drop its slot tables once all active claims finish."""
         self._departed.add(url)
         self._drop_departed(url)
 
@@ -140,7 +140,7 @@ class SlotFileConnector(KvConnector):
         *,
         timeout_s: float,
     ) -> PrefillResult:
-        """Save the prefilled slot to a file and return the result that names it."""
+        """Save the prefilled slot to a shared file and return the updated `PrefillResult`."""
         held = self._held.setdefault(url, set())
         number = next(n for n in range(len(held) + 1) if n not in held)
         held.add(number)
@@ -174,7 +174,7 @@ class SlotFileConnector(KvConnector):
         *,
         timeout_s: float,
     ) -> None:
-        """Restore the saved slot file into the slot of the consumer."""
+        """Restore the saved slot file into the claimed consumer slot before decode."""
         filename = result.parameters().get("filename")
         if not isinstance(filename, str) or not filename:
             raise HandoffStepError(502, "the handoff names no saved slot file")
@@ -187,7 +187,7 @@ class SlotFileConnector(KvConnector):
         return None
 
     def discard(self, result: PrefillResult) -> None:
-        """Free the file number of a finished handoff for reuse."""
+        """Release the file number reserved by a completed handoff."""
         number = result.parameters().get("file")
         if type(number) is int:
             self._held.get(result.producer_url, set()).discard(number)

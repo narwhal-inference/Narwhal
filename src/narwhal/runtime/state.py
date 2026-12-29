@@ -52,7 +52,7 @@ HANDOFF_COUNTERS = (
 
 @dataclass
 class HandoffReport:
-    """Result of applying a handoff: whether it applied, the reason and the state restored."""
+    """Outcome and restored router summary from applying a state handoff."""
 
     applied: bool
     why: str = ""
@@ -69,7 +69,7 @@ class HandoffReport:
 
 
 def snapshot(router: NarwhalRouter, nonce: str | None = None) -> dict[str, Any]:
-    """Handoff document of the current router state, with the nonce of the request it answers."""
+    """Build a versioned handoff document from the router's current state."""
     controller = router.controller
     out = {
         "at": time.time(),
@@ -104,17 +104,17 @@ SIGNATURE_HEADER = "X-Narwhal-Handoff-Signature"
 NONCE_HEADER = "X-Narwhal-Handoff-Nonce"
 NONCE_BYTES = 16
 NONCE = re.compile(r"[0-9a-f]{32}")
-# The only version a standby of an earlier release reads. It is signed over no nonce.
+# Schema version for standbys on earlier releases that verify signatures without a nonce.
 NO_NONCE_VERSION = 2
 
 
 def new_nonce() -> str:
-    """Unpredictable nonce, drawn anew for each handoff request."""
+    """Generate a random hexadecimal nonce for one handoff request."""
     return secrets.token_hex(NONCE_BYTES)
 
 
 def answer(router: NarwhalRouter, nonce: str | None) -> dict[str, Any]:
-    """Handoff for a request, using the current version with a nonce or version 2 without."""
+    """Build a handoff response using schema version 2 when `nonce` is None."""
     doc = snapshot(router, nonce)
     if nonce is None:
         doc["schema_version"] = NO_NONCE_VERSION
@@ -122,19 +122,19 @@ def answer(router: NarwhalRouter, nonce: str | None) -> dict[str, Any]:
 
 
 class HandoffRefused(ValueError):
-    """Handoff rejected by the standby."""
+    """Error raised when the standby rejects a handoff document."""
 
     pass
 
 
 class HandoffIncompatible(HandoffRefused):
-    """Handoff written in a schema version that this router cannot read."""
+    """Error raised when a handoff uses an unsupported schema version."""
 
     pass
 
 
 def incompatibility(doc: dict[str, Any]) -> str:
-    """Reason the schema version of a handoff is unreadable, or an empty string."""
+    """Return an upgrade message if this router cannot read the schema version, else `""`."""
     spec = CONTRACTS[HANDOFF]
     version = doc.get("schema_version")
     if (
@@ -154,7 +154,7 @@ def incompatibility(doc: dict[str, Any]) -> str:
 
 
 def _signed(doc: dict[str, Any], body: bytes) -> bytes:
-    """Bytes covered by the handoff signature: from version 3 on, they include the nonce."""
+    """Build the canonical payload covered by the handoff HMAC signature."""
     fields = [HANDOFF, doc.get("epoch"), doc.get("holder"), doc.get("at")]
     if doc.get("schema_version") != NO_NONCE_VERSION:
         fields.append(doc.get("nonce"))
@@ -162,7 +162,7 @@ def _signed(doc: dict[str, Any], body: bytes) -> bytes:
 
 
 def sign(doc: dict[str, Any], body: bytes, token: str) -> str:
-    """HMAC-SHA256 signature of a handoff body under the control token."""
+    """Compute the HMAC-SHA256 signature for a handoff payload."""
     if not token:
         raise HandoffRefused("no control token to sign the handoff with")
     digest = hmac.new(token.encode(), _signed(doc, body), hashlib.sha256).hexdigest()
@@ -170,7 +170,7 @@ def sign(doc: dict[str, Any], body: bytes, token: str) -> str:
 
 
 def verified(body: bytes, signature: str | None, token: str, nonce: str) -> dict[str, Any]:
-    """Handoff document of the signed answer to the request with this nonce, refused otherwise."""
+    """Parse, authenticate, and validate a signed handoff response for `nonce`."""
     try:
         doc = json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -188,15 +188,15 @@ def verified(body: bytes, signature: str | None, token: str, nonce: str) -> dict
 
 
 def _replay(doc: dict[str, Any], nonce: str) -> str:
-    """Reason a signed handoff does not answer the request with this nonce, or an empty string."""
+    """Return a replay error if the handoff nonce mismatches `nonce`, else `""`."""
     if doc["schema_version"] != NO_NONCE_VERSION:
         given = doc.get("nonce")
         if isinstance(given, str) and hmac.compare_digest(given.encode(), nonce.encode()):
             return ""
         return "handoff is not signed over the nonce of this request: a replay"
     if "nonce" in doc:
-        # Every handoff that a primary of this release builds has the field, and it answers a
-        # request with a nonce in the current version.
+        # Current primaries always include the nonce field and answer nonced requests
+        # using the current schema version.
         return (
             f"handoff version {NO_NONCE_VERSION} from a primary that signs over a nonce: a "
             f"replay, or {NONCE_HEADER} did not reach the primary"
@@ -205,12 +205,12 @@ def _replay(doc: dict[str, Any], nonce: str) -> str:
 
 
 def earlier_release(doc: dict[str, Any]) -> bool:
-    """Whether a handoff comes from a primary of an earlier release, which signs over no nonce."""
+    """Return True when the handoff comes from an older primary without nonce signing."""
     return doc.get("schema_version") == NO_NONCE_VERSION and "nonce" not in doc
 
 
 def validate(doc: Any) -> dict[str, Any]:
-    """Handoff document, checked against its schema and field rules."""
+    """Validate a handoff document against its contract schema and field invariants."""
     validate_document(doc, HANDOFF)
     epoch = doc.get("epoch", 0)
     holder = doc.get("holder", "")
@@ -304,7 +304,7 @@ def _validate_membership(membership: Any) -> None:
 
 
 def membership_of(doc: dict[str, Any]) -> Membership | None:
-    """Engine membership saved in a handoff, or None when the handoff holds none."""
+    """Extract the saved engine membership from a handoff document, or return None."""
     from ..serving.router.membership import Membership
 
     saved = doc.get("membership")
@@ -317,7 +317,7 @@ def membership_of(doc: dict[str, Any]) -> Membership | None:
 
 
 def _merged(router: NarwhalRouter, saved: Membership) -> Membership:
-    """Saved membership with this router's own entry for each engine that it already serves."""
+    """Merge a saved membership while keeping local specs for already-configured engines."""
     from ..serving.router.membership import Membership
 
     current = router.membership
@@ -337,7 +337,7 @@ def _merged(router: NarwhalRouter, saved: Membership) -> Membership:
 
 
 def _adoption_problem(router: NarwhalRouter, saved: Membership) -> tuple[str, ProfileStore | None]:
-    """Reason this router cannot adopt a saved membership, with the profile store when it can."""
+    """Check whether `saved` can be adopted and return `(reason, profile_store)`."""
     current = router.membership
     if saved.generation < current.generation:
         return (
@@ -370,7 +370,7 @@ def _adoption_problem(router: NarwhalRouter, saved: Membership) -> tuple[str, Pr
 
 
 class HandoffWriter:
-    """Handoff file writer that drops a write older than the last one written."""
+    """Sequenced handoff file writer that skips out-of-order snapshots."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -379,12 +379,12 @@ class HandoffWriter:
         self._written = 0
 
     def take(self) -> int:
-        """Next sequence number for a write."""
+        """Issue the next monotonic write sequence number."""
         self._issued += 1
         return self._issued
 
     def write(self, sequence: int, doc: dict[str, Any]) -> None:
-        """Write a handoff unless a later one is already on disk."""
+        """Write `doc` to disk unless a newer sequence number was already written."""
         with self._lock:
             if sequence <= self._written:
                 return
@@ -393,7 +393,7 @@ class HandoffWriter:
 
 
 def writer(router: NarwhalRouter) -> HandoffWriter:
-    """Handoff writer of the router for its state path."""
+    """Return or create the handoff file writer for the router's state path."""
     found = getattr(router, "handoff_writer", None)
     if found is None or found.path != router.cfg.state_path:
         found = HandoffWriter(router.cfg.state_path)
@@ -402,13 +402,13 @@ def writer(router: NarwhalRouter) -> HandoffWriter:
 
 
 def save(router: NarwhalRouter, doc: dict[str, Any]) -> None:
-    """Write a handoff document to the state path of the router."""
+    """Write a handoff document synchronously to the router's state path."""
     handoffs = writer(router)
     handoffs.write(handoffs.take(), doc)
 
 
 async def publish(router: NarwhalRouter, doc: dict[str, Any] | None = None) -> None:
-    """Write the current handoff off the event loop, and finish the write even when cancelled."""
+    """Write the handoff in a background thread and finish the write if cancelled."""
     handoffs = writer(router)
     sequence = handoffs.take()
     written = asyncio.ensure_future(
@@ -424,7 +424,7 @@ async def publish(router: NarwhalRouter, doc: dict[str, Any] | None = None) -> N
 
 
 def persist(router: NarwhalRouter) -> None:
-    """Save the current handoff and log a failed write."""
+    """Snapshot and save the current handoff, and log any write error."""
     try:
         save(router, snapshot(router))
     except OSError as exc:
@@ -448,7 +448,7 @@ def write(path: Path, doc: dict[str, Any]) -> None:
 
 
 def load(path: Path) -> dict[str, Any] | None:
-    """Handoff document at a path, or None when the file is missing or unreadable."""
+    """Read and validate a handoff file, or return None if missing or malformed."""
     try:
         doc = json.loads(path.read_text())
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -464,7 +464,7 @@ def _totals(router: NarwhalRouter) -> dict[str, int]:
 
 
 def _restore_reasons(router: NarwhalRouter, saved: Any) -> None:
-    """Restore the outcome reason counts and count the remainder as unclassified."""
+    """Restore per-reason outcome counts and bucket any remainder under `unclassified`."""
     for terminal, counts in router.outcome_reasons.items():
         counts.clear()
         entries = saved.get(terminal) if isinstance(saved, dict) else None
@@ -482,7 +482,7 @@ def _restore_reasons(router: NarwhalRouter, saved: Any) -> None:
 
 
 def _adopt_builds(router: NarwhalRouter, raw: Any) -> None:
-    """Adopt saved builds whose origin or current build matches fleet contract."""
+    """Adopt saved engine builds when compatible with the configured fleet contract."""
     if raw is None:
         return
     saved = EngineBuilds.restore(raw)
@@ -508,7 +508,7 @@ def _adopt_builds(router: NarwhalRouter, raw: Any) -> None:
 
 
 def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
-    """Restore the router state saved in a handoff and report what was applied."""
+    """Restore router state from a handoff document and return an application report."""
     now_wall = time.time()
     if doc is None:
         return HandoffReport(applied=False, why="no handoff file")

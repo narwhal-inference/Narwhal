@@ -1,4 +1,4 @@
-"""First-token budget estimate from the model shape, and SLO targets derived from profiles."""
+"""Model-shape first-token budget estimates and profile-derived SLO targets."""
 
 from __future__ import annotations
 
@@ -21,17 +21,17 @@ from ..launch_engine.plan import (
 )
 from ..spec import topology
 
-# Fixed delay in seconds and bytes per second of a KV transfer over each transport.
+# Fixed delay (s) and throughput (B/s) for a KV transfer over each transport.
 TRANSFER: dict[str, tuple[float, float]] = {
     "ucx_tcp": (0.3, 1.6e9),
     "ucx_rdma": (0.05, 10e9),
 }
 ONE_HOST_TCP = (0.05, 3e9)
-# One SSH host with NVLink between every pair of engine GPUs. Values come from first-token
-# calibrations of 29 one-host 8x B200 fleets (2026-12-16 to 2026-12-18), excluding each pair's
-# first transfer (up to 0.17 s). vLLM/NIXL fitted delays up to 0.037 s and rates down to
-# 12.9 GB/s; SGLang/Mooncake nvlink_intra fitted up to 0.014 s and down to 324 GB/s. Defaults
-# round up the largest delay and round down the slowest rate.
+# Single SSH host with NVLink across all engine GPUs. Values come from first-token
+# calibrations on 29 single-host 8x B200 fleets (2026-12-16 to 2026-12-18), excluding each
+# pair's first transfer (up to 0.17 s). vLLM/NIXL fitted delays up to 0.037 s and rates down
+# to 12.9 GB/s. SGLang/Mooncake nvlink_intra fitted delays up to 0.014 s and rates down to
+# 324 GB/s. Defaults round up the largest delay and round down the slowest rate.
 ONE_HOST_NVLINK = (0.04, 12e9)
 ONE_HOST, NETWORK = "one host", "network"
 PREFILL_FLOPS_PER_GPU = 100e12
@@ -54,7 +54,7 @@ EIGHT_BIT_KV_CACHE_DTYPES = ("fp8", "fp8_e4m3")
 MODEL_WIDTH = max(_DTYPE_BYTES[dtype] for dtype in MODEL_DTYPES)
 _FULL, _WINDOW, _CHUNK, _STATE, _NO_CACHE = "full", "window", "chunk", "state", "none"
 _LISTS = ("layer_types", "layers_block_type", "hybrid_override_pattern")
-# Values of layer_types and layers_block_type, and the characters of hybrid_override_pattern.
+# Values in layer_types and layers_block_type, plus characters in hybrid_override_pattern.
 _LAYER_KINDS = {
     "full_attention": _FULL,
     "attention": _FULL,
@@ -69,10 +69,9 @@ _LAYER_KINDS = {
     "-": _NO_CACHE,
     "E": _NO_CACHE,
 }
-# Layer kinds of a list or of block_types that keep a recurrent state.
+# Layer kind tokens in layer lists or block_types that carry recurrent state.
 _RECURRENT_KINDS = frozenset({"linear_attention", "mamba", "M", "conv", "recurrent", "hybrid"})
-# Field prefixes of recurrent, interleaved, chunked or windowed layouts that the estimate
-# does not read.
+# Config field prefixes for recurrent, interleaved, chunked, or windowed layouts not parsed here.
 _UNREAD_LAYOUT = (
     "mamba",
     "mb_per_layer",
@@ -86,18 +85,16 @@ _UNREAD_LAYOUT = (
     "hybrid_layer",
     "swa_",
 )
-# Field prefixes of recurrent layers, whose state an every-layer estimate leaves out.
+# Config field prefixes for recurrent layers whose state an all-layer fallback omits.
 _STATE_FIELDS = ("mamba", "mb_per_layer", "ssm_", "linear_", "lru", "conv")
-# Prefixes of the LongCat architectures and model types, whose decoder layers each hold two
-# attention blocks.
+# Architecture and model_type prefixes for LongCat models with two attention blocks per layer.
 _TWO_ATTENTION_BLOCKS = ("Longcat", "longcat")
-# The sparse-attention reference caches each index key in fp8 with an fp32 scale per 128
-# dimensions.
+# Sparse-attention reference models cache index keys in fp8 with one fp32 scale per 128 dims.
 _INDEX_SCALE_DIMS = 128
 
 
 class MissingField(ValueError):
-    """Error for a field missing from the model's config.json."""
+    """Error raised when a required field is missing from the model's config.json."""
 
     def __init__(self, field: str) -> None:
         super().__init__(f"the model's config.json has no {field}")
@@ -113,7 +110,7 @@ def _positive(fields: Mapping[str, Any], *names: str) -> int | None:
 
 
 def _layer_kinds(text: Mapping[str, Any], layers: int) -> list[str] | None:
-    """Kind of each layer, or None when the config names a layout the estimate does not read."""
+    """Classify each model layer by cache kind, or return None for unparsed layouts."""
     listed = next((text[name] for name in _LISTS if text.get(name) is not None), None)
     if listed is not None:
         if not isinstance(listed, (list, str)) or len(listed) != layers:
@@ -129,7 +126,7 @@ def _layer_kinds(text: Mapping[str, Any], layers: int) -> list[str] | None:
         if not isinstance(full, list) or not isinstance(recurrent, list):
             return None
         numbers = full + recurrent
-        # The layer numbers count from 1.
+        # Layer indices in linear_attn_config are 1-based.
         if not all(isinstance(n, int) for n in numbers) or sorted(numbers) != [
             *range(1, layers + 1)
         ]:
@@ -145,13 +142,13 @@ def _layer_kinds(text: Mapping[str, Any], layers: int) -> list[str] | None:
 
 
 def _linear_types(text: Mapping[str, Any]) -> bool:
-    """Whether attn_type_list names a layer other than full attention, which it numbers 1."""
+    """Return True when attn_type_list contains any non-full-attention layer (type != 1)."""
     types = text.get("attn_type_list")
     return isinstance(types, list) and any(kind != 1 for kind in types)
 
 
 def _has_state(text: Mapping[str, Any]) -> bool:
-    """Whether the config may name a recurrent layer, whose state an every-layer estimate omits."""
+    """Return True when the config declares recurrent layers with state outside KV attention."""
     if (
         any(name.startswith(_STATE_FIELDS) for name in text)
         or _linear_types(text)
@@ -168,7 +165,7 @@ def _has_state(text: Mapping[str, Any]) -> bool:
 
 
 def _state_bytes(text: Mapping[str, Any], width: int) -> int | None:
-    """Bytes of the recurrent and convolution state of one linear-attention or Mamba layer."""
+    """Compute recurrent and convolution state bytes for one linear-attention or Mamba layer."""
     dtype = str(text.get("mamba_ssm_cache_dtype") or text.get("mamba_ssm_dtype"))
     state_width = _DTYPE_BYTES.get(dtype, 4)
     if isinstance(linear := text.get("linear_attn_config"), Mapping):
@@ -197,13 +194,13 @@ def _state_bytes(text: Mapping[str, Any], width: int) -> int | None:
 
 
 def _index_bytes(text: Mapping[str, Any]) -> int:
-    """Bytes of the sparse-attention index key of one token in one layer."""
+    """Compute sparse-attention index key bytes per token for one layer."""
     dims = _positive(text, "index_head_dim") or 0
     return dims + dims // _INDEX_SCALE_DIMS * 4
 
 
 def _two_attention_blocks(config: Mapping[str, Any]) -> bool:
-    """Whether each decoder layer of the model holds two attention blocks."""
+    """Return True when each decoder layer contains two attention blocks."""
     architectures = config.get("architectures")
     names = [str(config.get("model_type"))]
     names += map(str, architectures) if isinstance(architectures, list) else []
@@ -226,15 +223,15 @@ def _compressed(
     width: int,
     kv_width: int,
 ) -> _LayerMap | None:
-    """Layer map of a design that keeps a token window and one entry per ratio tokens."""
+    """Build a layer map for models keeping a sliding window plus compressed token entries."""
     window = _positive(text, "sliding_window")
     ratios = ratios[:layers]
     if not window or len(ratios) < layers:
         return None
     if not all(isinstance(r, int) and not isinstance(r, bool) and r >= 0 for r in ratios):
         return None
-    # Keys and values share one head_dim entry, and a ratio of 0 keeps only the window. The
-    # reference caches index keys at the model width, and only in the layers of ratio 4.
+    # Keys and values share one head_dim entry, and ratio 0 keeps only the sliding window.
+    # The reference model caches index keys at model width only in layers with ratio 4.
     entry = head_dim * kv_width
     index = (_positive(text, "index_head_dim") or 0) * width
     compressed = [ratio for ratio in ratios if ratio]
@@ -255,7 +252,7 @@ def _layer_map(
     head_dim: int,
     kv_width: int,
 ) -> _LayerMap | None:
-    """KV bytes per layer kind, or None for unsupported layouts."""
+    """Compute per-token, fixed, and windowed KV sizes across layers, or return None."""
     if isinstance(ratios := text.get("compress_ratios"), list):
         return _compressed(text, ratios, layers, head_dim, width, kv_width)
     kinds = _layer_kinds(text, layers)
@@ -270,7 +267,7 @@ def _layer_map(
         return None
     if _STATE in kinds and state is None:
         return None
-    # The last num_kv_shared_layers layers attend over the KV of earlier layers and store none.
+    # The final num_kv_shared_layers layers reuse earlier layers' KV cache and store none.
     stored = kinds[: max(0, layers - (_positive(text, "num_kv_shared_layers") or 0))]
     index = _index_bytes(text)
     sizes = {_WINDOW: window_kv, _CHUNK: kv_layer}
@@ -288,7 +285,7 @@ def _layer_map(
 
 @dataclass(frozen=True)
 class ModelShape:
-    """Model dimensions used to estimate prefill time and KV cache size."""
+    """Model dimensions used to estimate prefill duration and KV cache size."""
 
     full_layers: float
     heads: int
@@ -303,7 +300,7 @@ class ModelShape:
 
     @classmethod
     def of(cls, config: Mapping[str, Any], kv_width: int = MODEL_WIDTH) -> ModelShape:
-        """Model shape read from a config.json, with KV elements of kv_width bytes."""
+        """Parse a ModelShape from a model config dictionary and KV element byte width."""
         text = config.get("text_config", config)
 
         def number(*names: str, default: int | None = None) -> int:
@@ -316,8 +313,7 @@ class ModelShape:
         layers = number("num_hidden_layers", "n_layer", "num_layers")
         blocks = decoders = layers
         if two_blocks := _two_attention_blocks(config):
-            # num_hidden_layers, when set, counts the attention blocks and num_layers the
-            # decoder layers.
+            # When set, num_hidden_layers counts attention blocks while num_layers counts decoders.
             if _positive(text, "num_hidden_layers") is None:
                 blocks = 2 * layers
             else:
@@ -341,7 +337,7 @@ class ModelShape:
         experts = number("num_experts_per_tok", default=0)
         expert_width = number("moe_intermediate_size", default=0)
         if two_blocks:
-            # Each decoder layer has two attention blocks, two dense MLPs and one expert layer.
+            # Each LongCat decoder layer has two attention blocks, two dense MLPs, and one MoE.
             dense = number("ffn_hidden_size")
             routed = number("moe_topk", default=0) * number("expert_ffn_hidden_size", default=0)
             active = decoders * (2 * attention + 3 * hidden * (2 * dense + routed))
@@ -354,7 +350,7 @@ class ModelShape:
         every_layer = found is None
         if found is None:
             if not lora:
-                # Layers of another kind may have more KV heads or wider heads.
+                # Non-standard layers can declare more KV heads or wider head dimensions.
                 most_heads = max(kv_heads, number("swa_num_key_value_heads", default=0))
                 widest = max(head_dim, number("swa_head_dim", default=0))
                 kv_layer = 2 * most_heads * widest * kv_width
@@ -373,12 +369,12 @@ class ModelShape:
         )
 
     def kv_bytes(self, tokens: int) -> float:
-        """KV bytes of a prompt: its tokens, the part of each window they fill, and the states."""
+        """Compute prompt KV and state bytes across full, windowed, and recurrent layers."""
         windows = sum(min(tokens, window) * size for window, size in self.windows)
         return tokens * self.kv_bytes_per_token + windows + self.kv_fixed_bytes
 
     def prefill_s(self, tokens: int, gpus: int, rate: float = PREFILL_FLOPS_PER_GPU) -> float:
-        """Estimated prefill time of a prompt on a number of GPUs that each reach `rate` FLOP/s."""
+        """Estimate prompt prefill duration in seconds across gpus running at rate FLOP/s."""
         attended = self.full_layers * tokens + sum(min(tokens, w) for w, _ in self.windows)
         per_token = 2 * self.active_parameters + 2 * self.heads * self.head_dim * attended
         return tokens * per_token / (rate * gpus)
@@ -386,7 +382,7 @@ class ModelShape:
 
 @dataclass(frozen=True)
 class Terms:
-    """Terms of the first-token budget for one prompt length."""
+    """First-token latency budget breakdown for one prompt length."""
 
     tokens: int
     deadline_s: float
@@ -396,11 +392,11 @@ class Terms:
 
     @property
     def total_s(self) -> float:
-        """Sum of the terms in seconds."""
+        """Total estimated first-token budget in seconds."""
         return self.deadline_s + self.prefill_s + self.overhead_s
 
     def text(self) -> str:
-        """The terms and their sum as one line."""
+        """Format the budget terms and their sum as a single line."""
         return (
             f"first-token deadline {self.deadline_s:.3f}s + prefill of {self.tokens} tokens "
             f"{self.prefill_s:.3f}s {self.prefill_basis} + router overhead "
@@ -410,7 +406,7 @@ class Terms:
 
 @dataclass(frozen=True)
 class Measured:
-    """KV transfer term of one host, fitted from a first-token calibration."""
+    """Single-host KV transfer delay and bandwidth fitted from first-token calibration."""
 
     fixed_s: float
     bytes_per_s: float
@@ -419,7 +415,7 @@ class Measured:
 
 @dataclass(frozen=True)
 class Settings:
-    """Deployment inputs used by the estimate."""
+    """Deployment topology, SLO, and calibration inputs for a first-token estimate."""
 
     ttft_s: float | None
     overhead_s: float
@@ -435,26 +431,26 @@ class Settings:
     nvlink: bool = False
 
     def prefill_rate(self) -> float | None:
-        """Estimated prefill FLOP/s per GPU for a known GPU model, or None."""
+        """Estimate per-GPU prefill FLOP/s for a recognized GPU model, or return None."""
         for pattern, peak in DENSE_BF16_PEAKS:
             if pattern.search(self.gpu):
                 return PREFILL_PEAK_SHARE * peak
         return None
 
     def prefill_source(self) -> str:
-        """Source of the prefill term: the engine profiles, the GPU model or the default rate."""
+        """Return the prefill estimate source: profile, gpu_model, or default."""
         if self.profiles:
             return PROFILE
         return DEFAULT if self.prefill_rate() is None else GPU_MODEL
 
     def prefill_s(self, shape: ModelShape, tokens: int) -> float:
-        """Prefill time of a prompt on the slowest profiled engine, or from the model shape."""
+        """Estimate prompt prefill time from the slowest engine profile or the model shape."""
         if self.profiles:
             return max(profile.prefill_time(tokens) for profile in self.profiles)
         return shape.prefill_s(tokens, self.gpus, self.prefill_rate() or PREFILL_FLOPS_PER_GPU)
 
     def prefill_basis(self) -> str:
-        """Phrase describing how prefill time is estimated."""
+        """Format a short phrase describing how prefill time was estimated."""
         if self.profiles:
             return "from the profile of the slowest engine"
         rate = self.prefill_rate()
@@ -464,7 +460,7 @@ class Settings:
         return f"at the default {PREFILL_FLOPS_PER_GPU / 1e12:g} TFLOPS for each GPU{unknown}"
 
     def transfer(self) -> tuple[float, float]:
-        """Fixed delay and byte rate of the KV transfer path."""
+        """Return the fixed delay in seconds and bandwidth in B/s for the KV transfer path."""
         if self.transport == "ucx_tcp" and self.path == ONE_HOST:
             if self.measured is not None:
                 return self.measured.fixed_s, self.measured.bytes_per_s
@@ -472,7 +468,7 @@ class Settings:
         return TRANSFER[self.transport]
 
     def kv_path(self) -> str:
-        """Short phrase describing how prompt KV reaches the decode engine."""
+        """Format a short clause describing how prompt KV reaches the decode engine."""
         if self.transport == "ucx_tcp" and self.path == ONE_HOST:
             if self.measured is not None:
                 return (
@@ -489,7 +485,7 @@ class Settings:
 
 @dataclass(frozen=True)
 class Estimate:
-    """First-token budget estimate with its verdict and message."""
+    """First-token budget estimate result with verdict, fit limit, and diagnostic message."""
 
     terms: Terms
     settings: Settings
@@ -498,7 +494,7 @@ class Estimate:
     message: str
 
     def data(self) -> dict[str, Any]:
-        """Estimate as the fields of a command result."""
+        """Serialize the estimate into command-result dictionary fields."""
         return {
             "verdict": self.verdict,
             "tokens": self.terms.tokens,
@@ -518,7 +514,7 @@ class Estimate:
 
 
 def terms(shape: ModelShape, settings: Settings, tokens: int) -> Terms:
-    """First-token budget terms of a prompt length."""
+    """Compute first-token deadline, prefill, and router overhead terms for tokens."""
     fixed, rate = settings.transfer()
     first_token = fixed + shape.kv_bytes(tokens) / rate
     deadline = P99_FACTOR * first_token + CANDIDATE_PAD_S + settings.margin_s
@@ -529,7 +525,7 @@ def terms(shape: ModelShape, settings: Settings, tokens: int) -> Terms:
 def calibrated(
     shape: ModelShape, document: Mapping[str, Any], lengths: tuple[int, ...]
 ) -> Measured | None:
-    """Transfer term whose deadline covers a calibration's candidate deadlines, or None."""
+    """Fit a worst-case KV transfer delay and rate to first-token calibration groups."""
     worst: dict[int, tuple[int, float]] = {}
     for row in document.get("groups") or []:
         if not isinstance(row, dict):
@@ -542,8 +538,7 @@ def calibrated(
         worst[target] = (max(found[0], tokens), max(found[1], candidate))
     if len(worst) < 2 or max(worst) < max(lengths):
         return None
-    # Invert terms() (excluding settings.margin_s) to pair each length's KV bytes with its
-    # worst-case first-token time.
+    # Invert terms() without settings.margin_s to pair KV bytes with worst-case first-token time.
     points = [
         (shape.kv_bytes(tokens), (candidate - CANDIDATE_PAD_S) / P99_FACTOR)
         for tokens, candidate in worst.values()
@@ -561,11 +556,11 @@ def calibrated(
 
 
 def longest_fit(shape: ModelShape, settings: Settings) -> int | None:
-    """Longest prompt length whose estimate fits the TTFT target."""
+    """Find the longest prompt token count whose estimated budget fits within ttft_s."""
     target = settings.ttft_s
     if target is None:
         return None
-    # Without a fleet context length, the launch caps the model's context.
+    # Cap the model context at MAX_DISCOVERED_CONTEXT when the fleet sets no context length.
     context = min(settings.context or MAX_DISCOVERED_CONTEXT, shape.context)
     high = context - MIN_OUTPUT_TOKENS
     if settings.measured is not None:
@@ -589,7 +584,7 @@ def longest_fit(shape: ModelShape, settings: Settings) -> int | None:
 def estimate(
     shape: ModelShape, settings: Settings, name: Callable[[str], str] = lambda n: n
 ) -> Estimate:
-    """Estimate first-token budget for the longest calibration length vs. TTFT."""
+    """Evaluate the first-token budget at the longest calibration length against ttft_s."""
     found = terms(shape, settings, max(settings.lengths))
     ttft, lengths = name("NARWHAL_TTFT_S"), name("NARWHAL_CALIBRATION_INPUT_TOKENS")
     target = settings.ttft_s
@@ -632,7 +627,7 @@ def estimate(
 
 
 def engines(env: Mapping[str, str]) -> list[int]:
-    """Node numbers of the engines named in the environment."""
+    """Return sorted engine node numbers declared in deployment environment variables."""
     engine = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_(SSH|KUBERNETES_NODE)")
     return sorted({int(match[1]) for name in env if (match := engine.fullmatch(name))})
 
@@ -642,7 +637,7 @@ def _value(env: Mapping[str, str], node: int, field: str) -> str:
 
 
 def named(env: Mapping[str, str]) -> bool:
-    """Whether the environment names the GPUs and the transport of every engine."""
+    """Return True when every declared engine specifies its GPU count and KV transport."""
     numbers = engines(env)
     return bool(numbers) and all(
         (_value(env, n, "GPU_IDS") or _value(env, n, "TENSOR_PARALLEL_SIZE"))
@@ -652,17 +647,17 @@ def named(env: Mapping[str, str]) -> bool:
 
 
 def kv_cache_dtype(env: Mapping[str, str]) -> str:
-    """KV cache dtype of the engines in the deployment environment."""
+    """Return the configured KV cache dtype from the deployment environment."""
     return env.get("NARWHAL_KV_CACHE_DTYPE", DEFAULT_KV_CACHE_DTYPE)
 
 
 def kv_width(env: Mapping[str, str]) -> int:
-    """Bytes of one KV cache element under the KV cache dtype of the engines."""
+    """Return the byte width of one KV cache element under the configured dtype."""
     return 1 if kv_cache_dtype(env) in EIGHT_BIT_KV_CACHE_DTYPES else MODEL_WIDTH
 
 
 def declares_eight_bit_kv(config: Mapping[str, Any]) -> bool:
-    """Whether a config.json has an 8-bit KV cache in its quantization_config."""
+    """Return True when quantization_config declares an 8-bit KV cache."""
     quantization = config.get("quantization_config")
     if not isinstance(quantization, Mapping):
         return False
@@ -670,19 +665,19 @@ def declares_eight_bit_kv(config: Mapping[str, Any]) -> bool:
     scheme = quantization.get("kv_cache_scheme")
     return (
         (isinstance(algorithm, str) and algorithm.upper() == "FP8")
-        # AutoFP8 writes the kv_cache_scheme "static" for an FP8 KV cache.
+        # AutoFP8 marks an FP8 KV cache with kv_cache_scheme="static".
         or scheme == "static"
         or (isinstance(scheme, Mapping) and scheme.get("num_bits") == 8)
     )
 
 
 def settings(env: Mapping[str, str]) -> Settings:
-    """Estimate settings read from the deployment environment."""
+    """Parse first-token estimate Settings from deployment environment variables."""
     numbers = engines(env)
     hosts = {_value(env, n, "SSH") or _value(env, n, "KUBERNETES_NODE") for n in numbers}
     ssh = bool(numbers) and all(_value(env, n, "SSH") for n in numbers)
     default = "ucx_rdma" if len(hosts) > 1 else "ucx_tcp"
-    # Index 0 selects the fleet-wide values.
+    # Node index 0 reads fleet-wide default variables.
     priced = numbers or [0]
     transports = {_value(env, n, "TRANSFER_TRANSPORT") or default for n in priced}
     transport = (
@@ -710,7 +705,7 @@ def settings(env: Mapping[str, str]) -> Settings:
 
 @dataclass(frozen=True)
 class Targets:
-    """SLO targets of a fleet, with their origin and the basis of derived targets."""
+    """Fleet TTFT and TPOT SLO targets with their origin and derivation basis."""
 
     ttft_s: float
     tpot_s: float
@@ -719,7 +714,7 @@ class Targets:
     basis: Mapping[str, Any] = field(default_factory=dict)
 
     def fleet(self) -> dict[str, Any]:
-        """Targets as fleet configuration fields."""
+        """Serialize the SLO targets as router fleet configuration fields."""
         return {
             "ttft_s": self.ttft_s,
             "tpot_s": self.tpot_s,
@@ -728,11 +723,11 @@ class Targets:
         }
 
     def evidence(self) -> dict[str, Any]:
-        """Targets as evidence, with the basis of derived targets."""
+        """Serialize the SLO targets and any derivation basis for slo-targets.json."""
         return {**self.fleet(), **({"basis": dict(self.basis)} if self.basis else {})}
 
     def text(self) -> str:
-        """Targets and their origin as one line."""
+        """Format the SLO targets, origin, and derivation summary on one line."""
         line = f"slo.ttft_s {self.ttft_s:g}s, slo.tpot_s {self.tpot_s:g}s, {self.origin}"
         if self.origin != DERIVED:
             return line
@@ -764,7 +759,7 @@ def slo_targets(
     calibration: Mapping[str, Any],
     profiles: Path,
 ) -> Targets:
-    """Configured SLO targets, or targets derived from the slowest profiled engines."""
+    """Return configured SLO targets, or derive them from calibration and engine profiles."""
     if (ttft_s is None) != (tpot_s is None):
         raise ValueError("set both spec.slo.ttftS and spec.slo.tpotS, or neither")
     if ttft_s is not None and tpot_s is not None:

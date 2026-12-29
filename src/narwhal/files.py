@@ -1,4 +1,4 @@
-"""Private file writes and SHA-256 file digests."""
+"""Atomic private file writes and SHA-256 file digests."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _encoded(data: bytes | str) -> bytes:
 
 
 def write_private(path: Path, data: bytes | str) -> None:
-    """Create a file that only its owner can read, and fail when the path exists."""
+    """Create an owner-only (`0600`) file at `path` and fail if `path` already exists."""
     descriptor = os.open(path, FLAGS, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -31,7 +31,7 @@ def write_private(path: Path, data: bytes | str) -> None:
 
 
 def write_once(path: Path, data: bytes | str, mismatch: str) -> None:
-    """Create a private file, or accept an existing file with the same content."""
+    """Create a private file at `path`, or verify an existing file has identical bytes."""
     try:
         write_private(path, data)
     except FileExistsError:
@@ -40,19 +40,19 @@ def write_once(path: Path, data: bytes | str, mismatch: str) -> None:
 
 
 def pending_names(name: str) -> re.Pattern[str]:
-    """Filename pattern for temporary files created by `private_replacement`."""
+    """Compile the filename regex for temporary files created by `private_replacement`."""
     return re.compile(rf"\.{re.escape(name)}\.\d+\.[0-9a-f]{{16}}")
 
 
 def replace_private(path: Path, data: bytes | str) -> None:
-    """Replace a file atomically with private content that is synced to disk."""
+    """Atomically replace `path` with owner-only content synced to disk."""
     with private_replacement(path) as stream:
         stream.write(_encoded(data))
 
 
 @contextlib.contextmanager
 def private_replacement(path: Path) -> Iterator[BinaryIO]:
-    """Open a temporary file that atomically replaces the target on success."""
+    """Yield a synced temporary `0600` file stream that atomically replaces `path` on exit."""
     pending = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}")
     try:
         descriptor = os.open(pending, FLAGS, 0o600)
@@ -71,13 +71,13 @@ def private_replacement(path: Path) -> Iterator[BinaryIO]:
 
 
 def digest(path: Path) -> str:
-    """SHA-256 hex digest of a file."""
+    """Compute the SHA-256 hex digest of `path`."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def regular_file_digest(path: Path) -> str:
-    """SHA-256 hex digest of a regular file, opened without following a symlink."""
+    """Compute the SHA-256 hex digest of regular file `path` without following symlinks."""
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):

@@ -1,4 +1,4 @@
-"""GPU and HCA inventory of an engine host."""
+"""GPU, NVLink, RDMA HCA, and driver inventory probes for an engine host."""
 
 from collections.abc import Callable
 
@@ -6,7 +6,7 @@ HCA_COUNTERS_MISSING = "missing"
 
 
 def nvidia_gpus(rows: str) -> "list[tuple[str, str, str, str]]":
-    """Index, name, UUID and PCI bus ID of each GPU in nvidia-smi --query-gpu output."""
+    """Parse GPU index, name, UUID, and PCI bus ID tuples from nvidia-smi CSV output."""
     found = []
     for row in rows.splitlines():
         parts = [part.strip() for part in row.split(",")]
@@ -17,7 +17,7 @@ def nvidia_gpus(rows: str) -> "list[tuple[str, str, str, str]]":
 
 
 def nvlink_matrix_peers(matrix: str) -> "dict[str, list[str]] | None":
-    """GPU indices that each GPU reaches over NVLink in nvidia-smi topo -p2p n output, or None."""
+    """Parse per-GPU NVLink peer indices from nvidia-smi topo -p2p n output, or None."""
     import re
 
     lines = [line.split() for line in re.sub(r"\x1b\[[0-9;]*m", "", matrix).splitlines()]
@@ -34,7 +34,7 @@ def nvlink_matrix_peers(matrix: str) -> "dict[str, list[str]] | None":
 def gpu_inventory(
     command: "Callable[[list[str]], str]",
 ) -> "tuple[str, list[dict], list[str]]":
-    """GPU runtime, GPUs and shared device nodes of the host."""
+    """Collect the host GPU runtime, device records, and shared device node paths."""
     import re
     from pathlib import Path
 
@@ -53,7 +53,7 @@ def gpu_inventory(
                 if " " in line
             )
             minor = int(properties.get("drm_render_minor", "0"))
-            # DRM render nodes take minors from 128.
+            # DRM render nodes start at minor number 128.
             if minor >= 128:
                 location = int(properties["location_id"])
                 renders.setdefault(location, []).append("/dev/dri/renderD" + str(minor))
@@ -109,7 +109,7 @@ def gpu_inventory(
 
 
 def hca_inventory() -> "list[dict]":
-    """RDMA ports of the host with their state, link layer and GIDs."""
+    """Collect host RDMA ports with their state, link layer, verbs node, and GIDs."""
     from pathlib import Path
 
     def read(path: Path) -> str:
@@ -152,7 +152,7 @@ def hca_inventory() -> "list[dict]":
 
 
 def hca_counter_errors(ports: "list[str]", infiniband: str = "/sys/class/infiniband") -> "dict":
-    """Problem reading the transmit counter of each HCA port, None for a readable counter."""
+    """Check port_xmit_data readability per HCA port, mapping readable ports to None."""
     from pathlib import Path
 
     found: dict = {}
@@ -174,7 +174,7 @@ def hca_counter_errors(ports: "list[str]", infiniband: str = "/sys/class/infinib
 def driver_identity(
     command: "Callable[[list[str]], str]", infiniband: str = "/sys/class/infiniband"
 ) -> "dict":
-    """GPU driver, compute runtime and HCA firmware versions of the host."""
+    """Collect host GPU driver, compute runtime, and HCA firmware versions."""
     import os
     import re
     from pathlib import Path

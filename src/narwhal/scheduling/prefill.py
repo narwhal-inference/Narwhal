@@ -21,14 +21,14 @@ __all__ = [
 
 
 def warm_prefill_time(profile: Profile, input_len: int, cached: int) -> float | None:
-    """Predicted prefill time with a cached prefix, or None when the engine caches no prefix."""
+    """Predict prefill duration with `cached` prefix tokens, or return None without a cache hit."""
     if cached > 0:
         return profile.cached_prefill_time(cached, input_len - cached)
     return None
 
 
 def prefill_seconds(profile: Profile, request: Request) -> float:
-    """Predicted prefill time of a request on the engine of a profile."""
+    """Predict standalone prefill duration in seconds for `request` under `profile`."""
     warm = warm_prefill_time(profile, request.input_len, request.cached_tokens.get(profile.iid, 0))
     if warm is not None:
         return warm
@@ -36,7 +36,7 @@ def prefill_seconds(profile: Profile, request: Request) -> float:
 
 
 def prefill_terms(profile: Profile, request: Request, *, warm: bool = True) -> tuple[float, float]:
-    """Predicted prefill time of a request without the curve constant, and that constant."""
+    """Return `(marginal_s, constant_s)` prefill duration terms for `request` under `profile`."""
     cached = request.cached_tokens.get(profile.iid, 0) if warm else 0
     hit = warm_prefill_time(profile, request.input_len, cached)
     if hit is not None and profile.cached_ttft_c is not None:
@@ -47,7 +47,7 @@ def prefill_terms(profile: Profile, request: Request, *, warm: bool = True) -> t
 
 
 def queue_seconds(profile: Profile, request: Request, *, warm: bool = True) -> float:
-    """Measured queue overhead in seconds added by a request's uncached tokens."""
+    """Return queue overhead in seconds added by `request`'s uncached tokens."""
     if profile.ttft_queue_c is None:
         return 0.0
     cached = request.cached_tokens.get(profile.iid, 0) if warm else 0
@@ -60,8 +60,8 @@ def queue_seconds(profile: Profile, request: Request, *, warm: bool = True) -> f
 def queued_prefill_ends(
     profile: Profile, requests: Iterable[Request], *, warm: bool = True
 ) -> list[float]:
-    """Predicted prefill end of each request queued on the engine of a profile, in queue order."""
-    # The engine prefills queued prompts in shared passes, which pay the curve's constant once.
+    """Predict cumulative prefill completion times in seconds for queued `requests`."""
+    # Batched prefill passes share the fixed curve constant across queued prompts.
     ends: list[float] = []
     total = constant = 0.0
     for request in requests:
@@ -75,20 +75,20 @@ def queued_prefill_ends(
 def queued_prefill_seconds(
     profile: Profile, requests: Iterable[Request], *, warm: bool = True
 ) -> float:
-    """Predicted time to prefill requests queued together on the engine of a profile."""
+    """Predict total seconds to prefill `requests` queued together under `profile`."""
     ends = queued_prefill_ends(profile, requests, warm=warm)
     return ends[-1] if ends else 0.0
 
 
 def resident_prefill_seconds(profile: Profile, inst: Instance, *, warm: bool = True) -> float:
-    """Predicted time to prefill the requests resident on an engine."""
+    """Predict seconds to finish all prefill requests currently resident on `inst`."""
     return queued_prefill_seconds(profile, inst.prefill.values(), warm=warm)
 
 
 def appended_prefill_seconds(
     profile: Profile, inst: Instance, request: Request, *, warm: bool = True
 ) -> float:
-    """Predicted time until an engine finishes `request` queued behind its resident prefills."""
+    """Predict seconds until `inst` finishes `request` behind its resident prefills."""
     own = prefill_seconds(profile, request) if warm else profile.prefill_time(request.input_len)
     alone = resident_prefill_seconds(profile, inst, warm=warm) + own
     if profile.ttft_queue_c is None or not inst.prefill:
@@ -97,7 +97,7 @@ def appended_prefill_seconds(
 
 
 def batched_prefill_seconds(profile: Profile, input_len: int, cached: int = 0) -> float:
-    """Predicted time that a prompt adds to a queue: no batch constant, plus the queue time."""
+    """Predict marginal seconds a prompt adds to an active prefill queue."""
     queue = profile.ttft_queue_c or 0.0
     warm = warm_prefill_time(profile, input_len, cached)
     if warm is not None and profile.cached_ttft_c is not None:

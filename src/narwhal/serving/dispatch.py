@@ -1,4 +1,4 @@
-"""Placement of requests on engines through the prefill and decode queues."""
+"""Prefill and decode queue dispatch onto engines with free seats."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 def placement_hold(router: NarwhalRouter, phase: Phase) -> str:
-    """Reason the router holds placement in a phase, or an empty string."""
+    """Return why the router holds placement in `phase`, or an empty string."""
     if router.lifecycle_blocked:
         return router.lifecycle_blocked
     if phase is Phase.PREFILL and (router.failover_blocked or not control_ready(router)):
@@ -31,7 +31,7 @@ def placement_hold(router: NarwhalRouter, phase: Phase) -> str:
 
 
 class Dispatcher:
-    """Prefill and decode queues that place each request on an engine with a free seat."""
+    """Per-phase admission queues that place requests onto engines with free seats."""
 
     def __init__(self, router: NarwhalRouter) -> None:
         self.router = router
@@ -45,19 +45,19 @@ class Dispatcher:
         self._switch_waiting = False
 
     def notify(self) -> None:
-        """Let the queued requests of both phases try to place."""
+        """Try to place queued prefill and decode requests."""
         self._wake_switches()
         for queue in self.queues.values():
             queue.notify()
 
     def wake_all(self) -> None:
-        """Wake every queued request of both phases."""
+        """Wake every queued prefill and decode request."""
         self._wake_switches()
         for queue in self.queues.values():
             queue.wake_all()
 
     def switch_wake(self) -> asyncio.Event:
-        """Event set the next time engine availability, capacity, or a hold changes."""
+        """Return an event signaled when engine availability, capacity, or holds change."""
         self._switch_waiting = True
         return self._switch_wake
 
@@ -77,7 +77,7 @@ class Dispatcher:
         wait_s: float | None = None,
         check: Callable[[], float | None] | None = None,
     ) -> Instance:
-        """Engine for a request, chosen once an engine of its phase has a free seat."""
+        """Wait for a free seat in the request's phase and schedule an engine."""
         router = self.router
         phase = request.phase
         role = Role.PREFILL if phase is Phase.PREFILL else Role.DECODE
@@ -88,8 +88,7 @@ class Dispatcher:
                 return None
             live = router.scheduler.live_instances()
             base = exclude() if exclude is not None else set()
-            # Stale paths are judged before seat limits, so a request waits for a seat on a fresh
-            # engine instead of taking a stale path.
+            # Exclude stale handoff paths before checking seats so requests wait for a fresh engine.
             base = (
                 base
                 | router.scheduler.stale_prefill_engines(request, base)
@@ -113,8 +112,8 @@ class Dispatcher:
 
             scheduler = router.scheduler
             if phase is Phase.PREFILL and scheduler.prefill_on_decode:
-                # Lending is weighed against every prefill engine, seated or not, and a request
-                # whose choice has no free seat waits for one.
+                # The scheduler compares decode lending against all prefill engines, even full ones.
+                # If the chosen engine has no free seat, the request waits in the queue.
                 scheduler.recheck_evidence(request, 0.0)
                 pool = scheduler.prefill_pool(request, live)[0]
                 candidates = seated(pool)

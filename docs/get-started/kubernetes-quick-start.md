@@ -5,25 +5,20 @@ type: guide
 
 # Kubernetes quick start
 
-Install the `narwhal` chart, stage a checkpoint, deploy a fleet from one NarwhalFleet resource, and send a request. For custom secrets, automatic checkpoint fetching, and router options, see [Deploying to Kubernetes](../deploy/kubernetes.md).
+Install the `narwhal` Helm chart, stage a model checkpoint, deploy a fleet from one NarwhalFleet resource, and send a chat completion. For custom secrets, automatic checkpoint fetching, and router settings, see [Deploying to Kubernetes](../deploy/kubernetes.md).
 
-## What you supply
-
-| Input | Used for |
-| --- | --- |
-| A checkpoint directory with `config.json` at its root | The model loaded by every engine |
-| Storage backing a PersistentVolumeClaim mountable by every engine node | The model volume referenced by the fleet file, with `config.json` at its root |
-| A served model name | `spec.engines.model.name` in the fleet file, and the `model` field of each request |
+<a id="what-you-supply"></a>
 
 ## Prerequisites
 
-- Complete [Get started](index.md) on the workstation.
-- Install `kubectl` and `helm` on the workstation, and select the cluster's kubectl context. The `narwhal deploy` commands call `kubectl`.
-- Check the cluster against the requirements in [Helm chart installation](../deploy/helm-chart.md).
+- Complete [Get started](index.md) on your workstation.
+- Install `kubectl` and `helm` on the workstation and select the target cluster context (`narwhal deploy` invokes `kubectl`).
+- Check the cluster against [Helm chart installation](../deploy/helm-chart.md).
+- Prepare a model checkpoint directory (with `config.json` at its root) and cluster storage for a PersistentVolumeClaim mountable on every GPU node.
 
 ## Install the chart
 
-Replace `<version>` with the output of `narwhal --version` and install the chart into a new `narwhal` namespace:
+Replace `<version>` with the version from `narwhal --version` and install the chart into the `narwhal` namespace:
 
 ```bash
 helm install narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <version> \
@@ -32,13 +27,13 @@ helm install narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <v
 
 ## Stage the checkpoint
 
-Create a PersistentVolumeClaim named `models` in the `narwhal` namespace and copy the checkpoint into it with `config.json` at the root. By default, the chart allows only a PersistentVolumeClaim as the model volume.
+Create a PersistentVolumeClaim named `models` in the `narwhal` namespace and copy the checkpoint into it with `config.json` at the volume root. By default, the chart permits only a PersistentVolumeClaim for `modelVolume`.
 
-The checkpoint must be in the volume before `narwhal deploy run`, because the `discover` stage reads it on every engine node. To have the fleet fetch the checkpoint instead, see [Stage the checkpoint](../deploy/kubernetes.md#stage-the-checkpoint).
+Populate the volume before running `narwhal deploy run`, because the `discover` stage inspects the checkpoint on every GPU node. To fetch the checkpoint automatically during deployment instead, see [Stage the checkpoint](../deploy/kubernetes.md#stage-the-checkpoint).
 
 ## Write the fleet file
 
-Save this resource as `narwhal-fleet.yaml`. Set `spec.engines.model.name` to the served model name and `claimName` to the checkpoint claim:
+Save this manifest as `narwhal-fleet.yaml`. Set `spec.engines.model.name` to the model name clients will send in requests, and `claimName` to your checkpoint claim:
 
 ```yaml
 apiVersion: narwhal-inference.com/v1alpha1
@@ -55,7 +50,7 @@ spec:
         claimName: models
 ```
 
-The controller derives the remaining settings automatically. It schedules engines on every Ready, schedulable GPU node and pins the checkpoint digest. It also computes SLO targets and generates Secrets for the router token and engine key. For every field, see [NarwhalFleet](../reference/configuration/narwhalfleet.md).
+The controller schedules engines on every Ready, schedulable GPU node and pins the checkpoint digest. It also derives SLO targets and generates Secrets for the router token and engine key. See [NarwhalFleet](../reference/configuration/narwhalfleet.md) for all resource fields.
 
 ## Deploy the fleet
 
@@ -63,9 +58,9 @@ The controller derives the remaining settings automatically. It schedules engine
 narwhal deploy run --target kubernetes
 ```
 
-`run` applies `narwhal-fleet.yaml` with server-side apply and follows the controller until the fleet is ready. It copies the run record to `.narwhal/runs/narwhal`. When ready, the last line reads `The fleet is ready: every stage up to <stage> passed, engines <count>.`
+`run` applies `narwhal-fleet.yaml` with server-side apply, watches the controller reconcile the fleet, and copies the run record to `.narwhal/runs/narwhal`. When the fleet is ready, `run` prints `The fleet is ready: every stage up to <stage> passed, engines <count>.`
 
-If you interrupt `run`, the controller keeps reconciling the fleet. Run the command again to reconnect. When a stage fails, `run` prints the stage name, a recovery link, and its evidence directory. For common causes, see [Kubernetes fleets](../troubleshooting/kubernetes.md).
+If you interrupt `run`, the controller continues reconciling in the cluster, and rerunning the command reconnects to it. On a stage failure, `run` reports the stage, recovery link, and local evidence path. See [Kubernetes fleets](../troubleshooting/kubernetes.md) for common causes.
 
 ## Check the fleet
 
@@ -73,25 +68,23 @@ If you interrupt `run`, the controller keeps reconciling the fleet. Run the comm
 narwhal deploy status --target kubernetes --run .narwhal/runs/narwhal
 ```
 
-`status` refreshes the copied evidence, prints the fleet conditions and each stage's state from the run record, and checks whether each recorded pod is still running.
+`status` refreshes local evidence, prints fleet conditions and stage states from the run record, and checks that recorded pods are running.
 
 ## Send a request
 
-The `haproxy` Service forwards completion traffic to the active router. Forward local port 18000 to it in a second terminal:
+Forward local port 18000 to the `haproxy` Service, which routes traffic to the active router. Leave this running in a second terminal:
 
 ```bash
 kubectl port-forward --address 127.0.0.1 --namespace narwhal svc/haproxy 18000:8000
 ```
 
-Check through HAProxy that the fleet is ready:
+Check that the router is ready:
 
 ```bash
 curl -fsS http://127.0.0.1:18000/ready
 ```
 
-A ready fleet returns `status: ready`. Until then, `curl` exits with an error.
-
-Send a chat completion with the model name from the fleet file:
+`curl` exits with an error until the router returns `status: ready`. Then send a chat completion using `spec.engines.model.name`:
 
 ```bash
 curl http://127.0.0.1:18000/v1/chat/completions \
@@ -99,7 +92,7 @@ curl http://127.0.0.1:18000/v1/chat/completions \
   -d '{"model": "served-model", "messages": [{"role": "user", "content": "What is the capital of France?"}], "max_tokens": 64}'
 ```
 
-The router returns the completion as one JSON object. For the request and response fields, see [Completion routes](../reference/http-api/completions.md).
+See [Completion routes](../reference/http-api/completions.md) for the JSON completion schema.
 
 ## Stop the fleet
 
@@ -107,4 +100,4 @@ The router returns the completion as one JSON object. For the request and respon
 narwhal deploy down --target kubernetes --run .narwhal/runs/narwhal
 ```
 
-`down` stops the fleet through the controller and preserves its volumes. Run `narwhal deploy run --target kubernetes` again to restart it. To delete the NarwhalFleet as well, see the warning in [Delete the fleet](../deploy/kubernetes.md#delete-the-fleet).
+`down` tells the controller to stop the fleet while preserving its volumes. Rerun `narwhal deploy run --target kubernetes` to restart it. To delete the NarwhalFleet resource too, see [Delete the fleet](../deploy/kubernetes.md#delete-the-fleet).

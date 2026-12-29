@@ -5,9 +5,12 @@ type: guide
 
 # Local quick start
 
-Start four llama.cpp engines and a router on one Linux, WSL2, or Apple silicon macOS machine. The demo shifts the workload halfway through so you can watch engines switch between processing prompts (prefill) and generating replies (decode).
+Start four llama.cpp engines and a router locally, watch them switch roles under shifting load, send a prompt, and delete the fleet.
 
-Before you begin, [install Narwhal](index.md) and check the [local fleet requirements](../deploy/local.md). Run the commands below in the Python environment where you installed Narwhal.
+## Prerequisites
+
+- [Install Narwhal](index.md) and activate its Python virtual environment.
+- Check your machine against the [local fleet requirements](../deploy/local.md).
 
 <a id="start-the-fleet-under-load"></a>
 
@@ -17,27 +20,31 @@ Before you begin, [install Narwhal](index.md) and check the [local fleet require
 narwhal dev demo
 ```
 
-The demo writes `runs/dev/fleet.yaml`, downloads the pinned engine build and model from the default template, and starts the fleet. It keeps eight requests in flight, asking for long replies for the first 30 seconds and sending long prompts for the next 30 seconds.
+`demo` writes `runs/dev/fleet.yaml`, downloads the pinned engine build and model from the default template, and starts the fleet. It keeps eight requests in flight: 30 seconds of long replies followed by 30 seconds of long prompts.
 
-In the terminal, watch the role column as the workload shifts. When the demo finishes, the JSON summary reports per-phase request and failure counts, role switches, and the final engine split. If a request fails, the command exits with status 1. For the display fields, see [Reading the live view](../observe/live-view.md).
+Watch the role column in the terminal as the workload shifts. At the end, `demo` prints a JSON summary with per-phase request and failure counts, role switches, and the final split. `demo` exits with status 1 if any request fails. See [Reading the live view](../observe/live-view.md) for the live columns.
 
 <a id="send-a-request"></a>
 
 ## Send your own request
 
+`demo` leaves the fleet running. Send a prompt through the router:
+
 ```bash
 narwhal dev ask "What is the capital of France?"
 ```
 
-The JSON response includes the reply, the prefill and decode engine IDs, TTFT, and output tokens per second.
+`ask` prints a JSON object with the reply, the prefill and decode engine IDs, TTFT, and output tokens per second.
 
 If you found Narwhal useful, [drop a star](https://github.com/narwhal-inference/Narwhal)!
 
-## Remove the fleet
+<a id="remove-the-fleet"></a>
+
+## Stop and delete the fleet
 
 !!! warning
 
-    Copy any logs you want to keep. This command stops the router and engines and deletes `runs/dev`, including the fleet file, downloads, and logs.
+    Copy any logs you want to keep first. `down --delete` stops the router and engines and deletes `runs/dev`, including its fleet file, downloads, and logs.
 
 ```bash
 narwhal deploy down --target local --delete

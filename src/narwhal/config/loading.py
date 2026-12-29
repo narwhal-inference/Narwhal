@@ -1,4 +1,4 @@
-"""Reader of fleet files that reports every invalid field in one error."""
+"""Fleet JSON loader that collects all field validation errors in a single pass."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from .model import (
 
 
 def _defaults(model: type) -> dict[str, Any]:
-    """Default value of each field of a dataclass."""
+    """Extract default field values from a dataclass type."""
     return {field.name: field.default for field in fields(model) if field.default is not MISSING}
 
 
@@ -44,7 +44,7 @@ _ENGINE = _defaults(EngineSpec)
 
 
 def load(path: str | Path) -> FleetConfig:
-    """Configuration read from a fleet file, with every field checked."""
+    """Load and validate a `FleetConfig` from a JSON fleet file."""
     data = Path(path).read_bytes()
     raw = json.loads(data.decode(), parse_constant=_reject_constant)
     try:
@@ -291,7 +291,7 @@ _SHARED_DEVICE_KEYS = {"group", "gpu_uuid", "device_allowance", "gpu_memory_util
 
 
 def read_engine_spec(raw: object, label: str = "engine", *, strict: bool = True) -> EngineSpec:
-    """Engine record read from one engine entry of a fleet file."""
+    """Parse and validate an `EngineSpec` from a raw fleet-file engine entry."""
     problems: list[str] = []
     spec = _read_engine(problems, label, raw, strict=strict)
     if problems or spec is None:
@@ -437,7 +437,7 @@ _HARDWARE_KEYS = {"accelerator", "accelerators_per_engine", "tensor_parallel"}
 
 
 def _contract_connector(engine_raw: dict[str, Any]) -> str:
-    """Contract name of the configured connector, or an empty string when it is unknown."""
+    """Resolve the contract connector name for `engine_raw`, or return an empty string."""
     try:
         backend = load_backend(str(engine_raw.get("backend", _FLEET["backend"])))
         name = str(engine_raw.get("connector", backend.default_connector))
@@ -637,7 +637,7 @@ _FLEET_FIELDS: tuple[tuple[str, str, Reader], ...] = (
 
 
 def section_keys() -> dict[str, frozenset[str]]:
-    """Keys that a fleet file may hold, by section path, with "" for the top level."""
+    """Return valid fleet-file keys grouped by section path (`""` for top level)."""
     return {
         "": frozenset(_KNOWN_KEYS),
         "engines[]": frozenset(_ENGINE_SPEC_KEYS),

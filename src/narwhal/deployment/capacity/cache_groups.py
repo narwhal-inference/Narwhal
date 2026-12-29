@@ -1,4 +1,4 @@
-"""Cache-equivalence groups of the engines that share a fabric budget."""
+"""Cache-equivalence grouping for engines that share a fabric budget."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _node(role: str) -> int:
 def static_inputs(
     role: str, launch: Mapping[str, Any], base: Path | None = None
 ) -> tuple[dict, Path]:
-    """Launch inputs that decide the cache geometry of an engine, with their runtime record."""
+    """Extract cache-geometry launch inputs and resolve the observed runtime record path."""
     source = Path(launch["sources"]["runtime"])
     if base is not None and not source.is_absolute():
         source = base / source
@@ -56,7 +56,7 @@ def static_inputs(
 
 
 def geometry_digest(path: Path) -> str:
-    """Digest of a cache layout without its plan digest."""
+    """Compute the SHA-256 digest of a cache layout excluding plan_sha256."""
     layout = json.loads(path.read_text())
     if not isinstance(layout, dict):
         raise ValueError(f"{path} is not a JSON object")
@@ -64,12 +64,12 @@ def geometry_digest(path: Path) -> str:
 
 
 def signature(inputs: Mapping[str, Any]) -> str:
-    """Short digest of the static inputs of an engine."""
+    """Compute a 16-hex-character digest of an engine's static cache inputs."""
     return _hash(dict(inputs))[:16]
 
 
 def packaged_launch(role: str, package: Path, launch: Mapping[str, Any]) -> Path:
-    """Launch record of a role in the package, checked against the launch records."""
+    """Find and verify a role's packaged launch record against the current launch config."""
     found = sorted(package.glob(f"*/engine-launch.{role}.json"))
     if len(found) != 1:
         raise ValueError(f"{role}: the package {package} holds {len(found)} launch records for it")
@@ -89,7 +89,7 @@ def packaged_launch(role: str, package: Path, launch: Mapping[str, Any]) -> Path
 def layout_geometry(
     role: str, document: Any, inputs: Mapping[str, Any], launch_sha256: str
 ) -> dict:
-    """Cache geometry of an engine from its captured cache layout."""
+    """Extract normalized per-rank cache geometry from a captured cache-layout.json."""
     if not isinstance(document, dict) or document.get("schema_version") != 1:
         raise ValueError(f"{role}: the cache layout is not a version 1 cache-layout.json")
     if document.get("sizing") != LAYOUT_SIZING:
@@ -119,7 +119,7 @@ def layout_geometry(
 
 
 def transfer_geometry(role: str, document: Any, launch_sha256: str) -> dict:
-    """Cache geometry of an engine from its measured KV handoff."""
+    """Extract KV transfer geometry fields from a measured transfer record."""
     if (
         not isinstance(document, dict)
         or document.get("schema") != TRANSFER_SCHEMA
@@ -143,7 +143,7 @@ def derive(
     package: Path,
     out: Path,
 ) -> dict:
-    """Group the engines with equal inputs and cache geometry, and write cache-groups.json."""
+    """Group engines with identical inputs and cache geometry, and write cache-groups.json."""
     out = evidence_directory(out, (EVIDENCE,))
     document = json.loads(launch_config.read_text())
     if document.get("schema") != "narwhal.engine-launch" or document.get("schema_version") != 1:
@@ -233,7 +233,7 @@ def _geometry(
 def captured(
     context: StageContext, backend_name: str | None, engines: Sequence[str]
 ) -> tuple[dict[str, Path], dict[str, Path]]:
-    """Paths to cache layouts and transfer records written by earlier stages."""
+    """Collect cache-layout.json and transfer.json paths from completed stage outputs."""
     backend = launcher(backend_name)
     layouts, transfers = {}, {}
     for role in engines:
@@ -247,7 +247,7 @@ def captured(
 
 
 def representative_layout(context: StageContext, role: str) -> str | None:
-    """KV cache layout captured by the representative of the cache group of another role."""
+    """Return the KV cache layout captured by a peer representative in role's cache group."""
     groups = json.loads((context.outputs("cache-groups") / EVIDENCE).read_text())["groups"]
     group = next(group for group in groups if role in group["roles"])
     representative = group["representative"]
@@ -265,13 +265,13 @@ def representative_layout(context: StageContext, role: str) -> str | None:
 
 
 def group_of(recorded: Path, role: str) -> dict[str, Any] | None:
-    """Recorded cache group of a role, or None for a new role."""
+    """Return the recorded cache group for role, or None when role is new."""
     groups = json.loads((recorded / EVIDENCE).read_text())["groups"]
     return next((group for group in groups if role in group["roles"]), None)
 
 
 def representatives(recorded: Path) -> list[str]:
-    """Representative role of each recorded cache group."""
+    """Return the representative role for each recorded cache group."""
     return [
         group["representative"] for group in json.loads((recorded / EVIDENCE).read_text())["groups"]
     ]

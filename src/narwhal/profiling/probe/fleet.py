@@ -1,4 +1,4 @@
-"""Live profiling sweep across the engines of a fleet."""
+"""Live profiling sweep orchestrator across fleet engines."""
 
 from __future__ import annotations
 
@@ -56,14 +56,14 @@ PHASE_WAIT_S = 3600.0
 
 
 def device_key(spec: EngineSpec) -> str:
-    """Shared-device group name for an engine, or a unique key for a dedicated device."""
+    """Return `spec`'s shared-device group name, or a unique key on a dedicated device."""
     return spec.shared_device.group if spec.shared_device is not None else f"engine:{spec.iid}"
 
 
 def _profile_lanes(
     targets: list[EngineSpec], *, colocated: bool, paired: bool = False
 ) -> list[list[EngineSpec]]:
-    """Engine lanes that run sequentially within each lane and concurrently across lanes."""
+    """Group `targets` into lanes that run sequentially within each lane and in parallel."""
     if colocated or (paired and any(spec.shared_device is not None for spec in targets)):
         return [list(targets)]
     if paired:
@@ -86,7 +86,7 @@ def pool_size(
     limits: dict[str, int] | None = None,
     targets: list[EngineSpec] | None = None,
 ) -> int:
-    """HTTP connection count that the sweep requires at its widest decode concurrency."""
+    """Compute the HTTP connection pool size required at peak decode concurrency."""
     limits = limits or {}
     largest = max(
         (
@@ -172,7 +172,7 @@ def _pair_roles(
     switched: set[str] | None = None,
     key: EngineKey | None = None,
 ) -> Callable[[Role], Awaitable[None]]:
-    """Async callback that assigns prefill and decode roles to an engine and its peer."""
+    """Build an async callback that switches `spec` and `peer` into paired roles."""
     engine_key = key or EngineKey(cfg)
     control_limits = httpx.Limits(keepalive_expiry=dialect.keepalive_expiry_s)
 
@@ -358,7 +358,7 @@ async def run(
     drain_checked: bool = False,
     sweeps: Any = None,
 ) -> int:
-    """Profile the selected engines and write their profiles and the sample sidecar."""
+    """Profile the selected engines and write the profile store and sample sidecar."""
     activity = activity or ToolActivity("profiling")
     if observation_timeout_s is not None and (
         not math.isfinite(observation_timeout_s) or observation_timeout_s <= 0
@@ -612,7 +612,7 @@ class ProfileRejected(RuntimeError):
         self.kept = kept
 
     def __reduce__(self) -> tuple[Any, ...]:
-        """Pickle tuple that reconstructs this exception across worker processes."""
+        """Return a pickle tuple to reconstruct this exception across worker processes."""
         return (_rejection, (str(self), self.remeasure, self.kept))
 
 
@@ -629,7 +629,7 @@ REMEASURE_WITHIN = 2.0
 
 
 def _noise(profile: Profile, max_fit_mape: float, max_cv_mape: float) -> bool:
-    """Whether a rejected profile spans both decode axes with fit errors near their limits."""
+    """Return True when a rejected profile spans both decode axes with near-limit errors."""
     fit, cv = profile.decode_fit_mape, profile.decode_cv_mape
     return (
         profile.decode_min_requests != profile.decode_max_requests
@@ -644,7 +644,7 @@ def _noise(profile: Profile, max_fit_mape: float, max_cv_mape: float) -> bool:
 def attested_limits(
     limits: Mapping[str, int], launches: Mapping[str, dict], identity: EngineIdentityReader
 ) -> dict[str, int]:
-    """Per-engine sequence limits clamped to each engine's attested launch limit."""
+    """Clamp per-engine sequence `limits` to each engine's attested launch limit."""
     bounded = dict(limits)
     for iid, launch in launches.items():
         attested = identity.sequence_limit({"launch": launch})
@@ -654,7 +654,7 @@ def attested_limits(
 
 
 def _prefill_r2(profile: Profile, engine_evidence: Mapping[str, Any]) -> float | None:
-    """Prefill curve R^2 when the evidence includes measured prefill samples, or None."""
+    """Compute prefill curve R^2 from measured prefill samples, or return None."""
     samples = engine_evidence.get("prefill") or engine_evidence.get("prefill_samples")
     if not isinstance(samples, list) or len(samples) < 2:
         return None
@@ -715,7 +715,7 @@ class _Profiler:
     sweeps: Any = None
 
     async def profile_engine(self, spec: EngineSpec, lane: list[EngineSpec]) -> None:
-        """Measure one engine and record its profile or its failure."""
+        """Measure `spec` and write its profile or failure record."""
         if self.sweeps is not None:
             self.sweeps[spec.iid] = {
                 "stage": "sweeping",
@@ -988,7 +988,7 @@ class _Profiler:
 
 @dataclass
 class _Colocation:
-    """Shared-device neighbours and neighbour load of one target engine."""
+    """Shared-device peers and background load generator for one target engine."""
 
     group: str | None = None
     members: list[EngineSpec] = field(default_factory=list)
@@ -1020,7 +1020,7 @@ class _KeptRoles:
         self.error: str | None = None
 
     def control(self) -> httpx.AsyncClient:
-        """HTTP client for role control requests."""
+        """Open an authenticated HTTP client for engine role-control requests."""
         return self.key.client(
             timeout=self.cfg.health_timeout_s,
             limits=httpx.Limits(keepalive_expiry=self.keepalive_expiry_s),

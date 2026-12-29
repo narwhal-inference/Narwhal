@@ -1,4 +1,4 @@
-"""Prompt client for the router of a local fleet (`narwhal dev ask`)."""
+"""Prompt client for a local fleet router (`narwhal dev ask`)."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ class Answer:
 
 
 def _body(model: str, prompt: str, max_tokens: int, extra: dict[str, Any]) -> dict[str, Any]:
-    """Request payload for one streamed chat completion."""
+    """Build the request payload for one streamed chat completion."""
     return {
         **extra,
         "model": model,
@@ -63,7 +63,7 @@ def _body(model: str, prompt: str, max_tokens: int, extra: dict[str, Any]) -> di
 
 
 def _piece(chunk: dict[str, Any]) -> tuple[str, bool]:
-    """Reply text from one stream chunk, and whether the chunk carries output."""
+    """Extract reply text from one stream chunk and report if it carries output."""
     text, output = "", False
     choices = chunk.get("choices")
     for choice in choices if isinstance(choices, list) else []:
@@ -131,7 +131,7 @@ async def ask(
 
 
 def percentile(values: list[float], fraction: float) -> float | None:
-    """Nearest-rank percentile of the values, or None when the list is empty."""
+    """Return the nearest-rank percentile of `values`, or None when empty."""
     if not values:
         return None
     ordered = sorted(values)
@@ -143,12 +143,12 @@ def _round(value: float | None, digits: int) -> float | None:
 
 
 def _spread(values: list[float]) -> dict[str, float | None]:
-    """Median and 95th percentile of the values."""
+    """Return the median and 95th percentile of `values`."""
     return {"p50": _round(percentile(values, 0.5), 4), "p95": _round(percentile(values, 0.95), 4)}
 
 
 def _rows(journal: Path) -> list[dict]:
-    """Parsed JSON objects from the tail of the journal, newest first."""
+    """Parse JSON objects from the tail of `journal`, newest first."""
     try:
         with journal.open("rb") as stream:
             stream.seek(0, 2)
@@ -168,7 +168,7 @@ def _rows(journal: Path) -> list[dict]:
 
 
 def _legs(journal: Path, request_id: str | None) -> dict[str, Any]:
-    """Prefill and decode engine IDs for one request from the journal."""
+    """Read the prefill and decode engine IDs for `request_id` from `journal`."""
     deadline = time.monotonic() + JOURNAL_WAIT_S
     while request_id is not None:
         for file in reversed(journal_files(journal)):

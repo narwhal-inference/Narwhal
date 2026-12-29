@@ -1,4 +1,4 @@
-"""Serving exceptions, outcome reasons and error responses."""
+"""Serving exceptions, outcome classification, and JSON error responses."""
 
 from __future__ import annotations
 
@@ -18,31 +18,31 @@ from .admission import PlacementRefused, QueueExpired
 
 
 class RequestExpired(Exception):
-    """Expiry of the original request deadline."""
+    """Timeout raised when the original request deadline expires."""
 
     pass
 
 
 class NoEngine(Exception):
-    """Lack of a schedulable engine for a request."""
+    """Placement failure when no engine is schedulable for a request."""
 
     pass
 
 
 class NoBuildDecode(NoEngine):
-    """Lack of a schedulable decode engine in the engine build of a request's prefill engine."""
+    """Placement failure when the prefill engine's build has no schedulable decode engine."""
 
     pass
 
 
 class RouterHeld(Exception):
-    """Hold on placement while the router is not ready."""
+    """Placement hold raised while the router is not ready to dispatch."""
 
     pass
 
 
 class ResponseLimitExceeded(ValueError):
-    """Response larger than the configured limit."""
+    """Error raised when an upstream response exceeds the configured byte or frame limit."""
 
     pass
 
@@ -98,7 +98,7 @@ CLIENT_ERROR_TYPES = {
     413: "request_too_large",
     422: "invalid_request_error",
 }
-# _ADDRESS is slow on long text.
+# Cap scanned message length to bound _ADDRESS regex runtime on large error payloads.
 _MAX_SEARCHED = 1000
 _ADDRESS = re.compile(
     r"\b[a-z][a-z0-9+.-]*://\S+"
@@ -159,7 +159,7 @@ def _error_location(detail: str) -> str:
 def client_rejection(
     exc: BaseException, router_fields: Iterable[str], engine_urls: Iterable[str] = ()
 ) -> str | None:
-    """Engine message for a rejected request, or None."""
+    """Extract a sanitized client error message from an engine 4xx reply, or return None."""
     if not (
         isinstance(exc, EngineError)
         and exc.leg in ("tokenize", "prefill", "decode")
@@ -172,7 +172,7 @@ def client_rejection(
     except RecursionError:
         unescaped = re.sub(r"\\[bfnrt]", " ", exc.reply)
         location, message = _ECHOED_VALUE.sub("", unescaped), ""
-    # UTF-8 cannot encode unpaired surrogates.
+    # Replace unpaired surrogates that UTF-8 cannot encode.
     message = message[:_MAX_SEARCHED].encode(errors="replace").decode()
     # SGLang messages use "bootstrap room" for bootstrap_room.
     names = "|".join(re.escape(name).replace("_", "[_ ]") for name in router_fields)
@@ -194,7 +194,7 @@ def error_response(
     headers: dict[str, str] | None = None,
     **fields: Any,
 ) -> JSONResponse:
-    """JSON error response for a registered status and error type."""
+    """Build a JSON error response for a registered HTTP status and error type."""
     if (status, error_type) not in ERROR_RESPONSES:
         raise ValueError(f"unregistered error response: HTTP {status} {error_type}")
     return JSONResponse(
@@ -205,7 +205,7 @@ def error_response(
 
 
 def failure_reason(exc: BaseException, *, deadline_passed: bool) -> str:
-    """Outcome reason of the exception that ended a request or an attempt."""
+    """Classify the outcome reason for `exc` when a request or attempt fails."""
     if isinstance(exc, RequestExpired):
         return "deadline"
     if isinstance(exc, QueueExpired):

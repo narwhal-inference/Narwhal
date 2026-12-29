@@ -1,4 +1,4 @@
-"""Cache events published by engines and their decoders."""
+"""Engine KV cache events and batch decoders."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ GPU_MEDIUM = "GPU"
 
 @dataclass(frozen=True)
 class StoredBlocks:
-    """Event for cache blocks stored by an engine."""
+    """KV cache event for blocks stored on an engine."""
 
     block_hashes: tuple[Hashable, ...]
     parent_hash: Hashable | None
@@ -31,12 +31,12 @@ class StoredBlocks:
 
     @property
     def block_count(self) -> int:
-        """Number of whole blocks filled by the tokens."""
+        """Number of whole cache blocks covered by `token_ids`."""
         return len(self.token_ids) // self.block_size
 
     @property
     def complete(self) -> bool:
-        """Whether the event carries one hash for each whole block of tokens."""
+        """Whether the event carries an aligned token list and one hash per whole block."""
         return (
             self.block_size > 0
             and len(self.token_ids) == self.block_count * self.block_size
@@ -46,7 +46,7 @@ class StoredBlocks:
 
 @dataclass(frozen=True)
 class RemovedBlocks:
-    """Event for cache blocks removed by an engine."""
+    """KV cache event for blocks removed from an engine."""
 
     block_hashes: tuple[Hashable, ...]
     group: int | None = None
@@ -55,7 +55,7 @@ class RemovedBlocks:
 
 @dataclass(frozen=True)
 class CacheCleared:
-    """Event for an engine that cleared its whole cache."""
+    """KV cache event for a full engine cache reset."""
 
     ...
 
@@ -92,7 +92,7 @@ def _cache_salt(event: StoredBlocks) -> tuple[bool, str | None]:
 def stored_identities(
     event: StoredBlocks, model: str, tokenizer: str, parent: bytes | None
 ) -> list[bytes] | None:
-    """Block identities of a stored event, or None when the event cannot be mapped."""
+    """Compute prefix block identities for a stored event, or return None if unmappable."""
     if not event.complete or (event.parent_hash is not None and parent is None):
         return None
     supported, salt = _cache_salt(event)
@@ -108,31 +108,31 @@ def stored_identities(
 
 
 def matched_identities(event: StoredBlocks, known: dict[Hashable, bytes]) -> list[bytes | None]:
-    """Known identity of each block hash in an event."""
+    """Resolve each block hash in a stored event against known prefix identities."""
     return [known.get(block_hash) for block_hash in event.block_hashes]
 
 
 def block_hashes(values: Any) -> tuple[Hashable, ...]:
-    """Validated block hashes of an event."""
+    """Validate and convert a list of raw block hashes into a tuple."""
     if not isinstance(values, list) or not all(isinstance(v, bytes | int) for v in values):
         raise ValueError("block hashes must be a list of bytes or integers")
     return tuple(values)
 
 
 class KvEventDecoder(ABC):
-    """Decoder of the cache event batches of an engine backend."""
+    """Decoder for KV cache event batches published by an engine backend."""
 
     recomputes_final_token: ClassVar[bool] = True
     min_block_tokens: ClassVar[int | None] = None
 
     @abstractmethod
     def decode_batch(self, payload: bytes) -> list[CacheEvent | None]:
-        """Cache events of one published batch, with None for each unsupported event."""
+        """Decode a raw event batch and emit None for each unsupported event type."""
         ...
 
 
 class MsgpackKvEvents(KvEventDecoder):
-    """Decoder of cache event batches encoded with msgpack."""
+    """MessagePack decoder for engine KV cache event batches."""
 
     batch_shape: ClassVar[str] = "[timestamp, events, ...]"
 
@@ -140,15 +140,15 @@ class MsgpackKvEvents(KvEventDecoder):
     def stored(
         self, item: dict[str, Any], parent: Hashable | None, tokens: list[int]
     ) -> StoredBlocks:
-        """Stored-blocks event built from one decoded item."""
+        """Build a StoredBlocks event from a decoded MessagePack map."""
         ...
 
     def removed_group(self, item: dict[str, Any]) -> int | None:
-        """Cache group of a removed-blocks item."""
+        """Extract the cache group ID from a BlockRemoved event item, if present."""
         return None
 
     def decode_batch(self, payload: bytes) -> list[CacheEvent | None]:
-        """Cache events of one published batch, with None for each unsupported event."""
+        """Unpack a MessagePack batch and decode each cache event."""
         try:
             batch = msgpack.unpackb(payload, raw=False, strict_map_key=False)
             if not isinstance(batch, list) or len(batch) < 2 or not isinstance(batch[1], list):

@@ -1,4 +1,4 @@
-"""Dashboard JSON shipped in the Helm chart."""
+"""Grafana dashboard JSON generator for the Narwhal Helm chart."""
 
 from __future__ import annotations
 
@@ -11,6 +11,6 @@ SOURCE = BASE / "grafana-narwhal.json"
 
 
 def chart_dashboard(source: Path = SOURCE) -> str:
-    """JSON text of the rendered dashboard for the chart."""
+    """Render the Grafana dashboard JSON string packaged in the Helm chart."""
     shipped = json.loads(source.read_text(encoding="utf-8"))
     return json.dumps(narwhal_dashboard(shipped), indent=2) + "\n"

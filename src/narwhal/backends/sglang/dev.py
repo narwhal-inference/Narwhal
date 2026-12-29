@@ -1,4 +1,4 @@
-"""Runtime settings and checks of an SGLang engine in a development fleet."""
+"""Development fleet runtime settings and import check for SGLang."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ IMPORT_CHECK = "from sglang.srt.server_args import ServerArgs\n"
 
 
 def runtime(template: dict, model_dir: Path, memory_fraction: float) -> dict:
-    """Runtime settings of a development engine from a template."""
+    """Build SGLang runtime settings for a local development engine from `template`."""
     return {
         "backend": "sglang",
         "connector": template.get("connector", "mooncake"),
@@ -35,5 +35,5 @@ def runtime(template: dict, model_dir: Path, memory_fraction: float) -> dict:
 
 
 def check_imports() -> None:
-    """Check that SGLang imports its server arguments."""
+    """Verify that SGLang can import `ServerArgs` in the local Python environment."""
     run_import_check(IMPORT_CHECK, "SGLang")

@@ -1,4 +1,4 @@
-"""The `narwhal dev demo` command, which loads a local fleet until its engines change roles."""
+"""Two-phase load generator for `narwhal dev demo` that triggers engine role switches."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ LONG_PROMPT = "Summarize these notes in one word. " + " ".join(
 
 @dataclass
 class Phase:
-    """Load phase of the demo with its request counts."""
+    """One demo load phase and its request counts."""
 
     name: str
     max_tokens: int
@@ -71,7 +71,7 @@ class Load:
         self._running: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]] | None = None
 
     def note(self) -> str | None:
-        """Progress line of the current phase for the live view."""
+        """Format the current phase progress line for the live view."""
         phase = self.current
         if phase is None or phase.started is None:
             return "load finished" if self.done.is_set() else None
@@ -91,11 +91,11 @@ class Load:
                 loop.call_soon_threadsafe(task.cancel)
 
     def settled(self) -> bool:
-        """Whether the settle time has passed since the load ended."""
+        """Return True when the settle window has elapsed after the load ended."""
         return self.ended is not None and self.clock() - self.ended >= SETTLE_S
 
     async def _phase(self, phase: Phase) -> None:
-        """Send the requests of one phase until its time is up."""
+        """Send requests for `phase` until its deadline expires or cancellation."""
         if (task := asyncio.current_task()) is not None:
             self._running = (asyncio.get_running_loop(), task)
         phase.started = self.clock()
@@ -151,7 +151,7 @@ def run(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
-    """Load the fleet under live view; report requests, switches, and final split."""
+    """Drive demo traffic under the live view and return request and role-switch counts."""
     if not seconds > 0 or concurrency < 1:
         raise ValueError("--phase-seconds and --concurrency must be positive")
     config = lifecycle.instance(root)

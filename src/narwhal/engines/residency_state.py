@@ -1,4 +1,4 @@
-"""Persist a sidecar's residency index across restarts beside its engine."""
+"""On-disk MessagePack persistence for a sidecar's prefix residency index."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ log = logging.getLogger("narwhal.residency")
 
 
 def _pack(packer: Any, stream: BinaryIO, value: Any) -> None:
-    # Produces the same MessagePack bytes as packing each `Records` object as a list.
+    # Stream `Records` entries in chunks so the output matches a standard MessagePack array.
     if isinstance(value, Records):
         packer.pack_array_header(len(value))
         for count, record in enumerate(value, start=1):
@@ -42,7 +42,7 @@ def _pack(packer: Any, stream: BinaryIO, value: Any) -> None:
 
 
 class ResidencyState:
-    """Saved residency index of a sidecar, bound to the engine process whose events built it."""
+    """Persisted residency index file bound to a specific engine version and start time."""
 
     def __init__(self, path: Path, engine: EngineIdentity) -> None:
         self.path = path
@@ -54,7 +54,7 @@ class ResidencyState:
         self.failing = False
 
     def restore(self, index: ResidencyIndex) -> bool:
-        """Load the saved index of the same engine process into an empty index."""
+        """Load persisted residency state into `index` if it matches the bound engine process."""
         pending = pending_names(self.path.name)
         with contextlib.suppress(OSError):
             for stale in self.path.parent.iterdir():
@@ -68,7 +68,7 @@ class ResidencyState:
             document = msgpack.unpackb(raw, raw=False, strict_map_key=False)
         except (ValueError, TypeError, msgpack.UnpackException) as exc:
             raise ValueError(f"unreadable msgpack: {exc}") from exc
-        del raw  # frees the file contents before the index is rebuilt from the decoded copy
+        del raw  # Release raw file bytes before rebuilding the in-memory index.
         validate_document(document, RESIDENCY_STATE)
         if document.get("engine") != self.engine:
             raise ValueError("it belongs to another engine process")
@@ -77,7 +77,7 @@ class ResidencyState:
         return True
 
     def save(self, index: ResidencyIndex) -> None:
-        """Write the index when it is known and has applied a batch since the last write."""
+        """Persist the index atomically when known and advanced past the last saved sequence."""
         if index.sequence == self.saved:
             return
         contents = index.contents()

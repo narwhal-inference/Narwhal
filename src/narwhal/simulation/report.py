@@ -1,4 +1,4 @@
-"""Self-contained offline HTML reports, Markdown summaries, and NarwhalFleet YAML output."""
+"""Offline HTML reports, Markdown scorecards, and `NarwhalFleet` YAML manifests."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def build_fleet_document(
     model_claim: str = "models",
     release_version: str | None = None,
 ) -> dict[str, Any]:
-    """Build and schema-validate a Kubernetes or SSH `NarwhalFleet` dictionary."""
+    """Build and validate a Kubernetes or SSH `NarwhalFleet` manifest dictionary."""
     if target not in ("kubernetes", "ssh"):
         raise ValueError(f"unsupported target {target!r}; expected 'kubernetes' or 'ssh'")
     summary, resolved_slo = _resolve_winner_and_slo(source, slo)
@@ -217,7 +217,7 @@ def render_fleet_yaml(
     model_claim: str = "models",
     release_version: str | None = None,
 ) -> str:
-    """Render a schema-validated `NarwhalFleet` YAML manifest with guidance header comments."""
+    """Render a validated `NarwhalFleet` YAML manifest with target-specific header comments."""
     summary, _ = _resolve_winner_and_slo(source, slo)
     document = build_fleet_document(
         source,
@@ -257,7 +257,7 @@ def write_fleet_yaml(
     release_version: str | None = None,
     overwrite: bool = False,
 ) -> Path:
-    """Write a schema-validated `NarwhalFleet` YAML file to disk."""
+    """Write a validated `NarwhalFleet` YAML manifest to `path` and return the path."""
     destination = Path(path)
     if not overwrite and (destination.exists() or destination.is_symlink()):
         raise FileExistsError(f"{destination} already exists")
@@ -276,7 +276,7 @@ def write_fleet_yaml(
 
 
 def render_markdown_summary(report: CounterfactualReport | Mapping[str, Any]) -> str:
-    """Compact Markdown scorecard suitable for terminal copy or pull-request notes."""
+    """Render a Markdown strategy scorecard for terminal output or pull requests."""
     doc = (
         report.to_document(include_timelines=False)
         if isinstance(report, CounterfactualReport)
@@ -560,7 +560,7 @@ def render_html_report(
     card: ProfileCard | None = None,
     target: FleetTarget = "kubernetes",
 ) -> str:
-    """Render a self-contained offline HTML5 counterfactual report with inline SVG charts."""
+    """Render an offline HTML5 counterfactual report with inline SVG charts."""
     doc = (
         report.to_document(include_timelines=True)
         if isinstance(report, CounterfactualReport)
@@ -713,7 +713,7 @@ def write_html_report(
     target: FleetTarget = "kubernetes",
     overwrite: bool = True,
 ) -> Path:
-    """Write a self-contained offline HTML5 counterfactual report to disk."""
+    """Write an offline HTML5 counterfactual report to `path` and return the path."""
     destination = Path(path)
     if not overwrite and (destination.exists() or destination.is_symlink()):
         raise FileExistsError(f"{destination} already exists")

@@ -1,4 +1,4 @@
-"""Bundled maintainer-qualified profile cards for offline fleet simulation."""
+"""Bundled profile cards verified from raw samples for offline fleet simulation."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class BundledCard:
     card: ProfileCard
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-serializable summary of the bundled card's environment and bounds."""
+        """Return a JSON-serializable summary of the card's environment and bounds."""
         env = self.card.environment
         prof = self.card.profile
         return {
@@ -63,7 +63,7 @@ class BundledCard:
 
 
 def card_slug(name: str | Path) -> str:
-    """Validated lowercase catalog slug stripped of any .card.json suffix."""
+    """Validate and return the lowercase catalog slug without any `.card.json` suffix."""
     raw = name.name if isinstance(name, Path) else str(name).strip()
     if "/" in raw or "\\" in raw:
         raise ValueError(f"invalid bundled card slug {raw!r}")
@@ -105,18 +105,18 @@ def _verify_entry(entry: Traversable | Path) -> ProfileCard:
 
 
 def bundled_card_slugs(*, root: Traversable | Path | None = None) -> tuple[str, ...]:
-    """Sorted catalog slugs of all bundled profile cards."""
+    """Return sorted catalog slugs for all bundled profile cards."""
     return tuple(slug for slug, _ in _catalog_entries(root))
 
 
 def bundled_card_paths(*, root: Path | None = None) -> tuple[Path, ...]:
-    """Sorted filesystem paths of all bundled profile card files."""
+    """Return sorted filesystem paths for all bundled profile card files."""
     resolved_root = Path(str(resources.files(__name__))) if root is None else Path(root)
     return tuple(Path(str(entry)) for _, entry in _catalog_entries(resolved_root))
 
 
 def list_bundled_cards(*, root: Traversable | Path | None = None) -> tuple[BundledCard, ...]:
-    """All bundled profile cards sorted by slug and verified from raw samples."""
+    """Load and verify all bundled profile cards, sorted by catalog slug."""
     return tuple(
         BundledCard(slug=slug, filename=entry.name, card=_verify_entry(entry))
         for slug, entry in _catalog_entries(root)
@@ -124,7 +124,7 @@ def list_bundled_cards(*, root: Traversable | Path | None = None) -> tuple[Bundl
 
 
 def load_bundled_card(slug: str, *, root: Traversable | Path | None = None) -> ProfileCard:
-    """Verified bundled profile card matching a catalog slug or filename."""
+    """Load and verify the bundled profile card for `slug`."""
     wanted = card_slug(slug)
     entries = dict(_catalog_entries(root))
     entry = entries.get(wanted)

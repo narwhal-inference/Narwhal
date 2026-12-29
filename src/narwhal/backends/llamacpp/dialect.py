@@ -1,4 +1,4 @@
-"""HTTP dialect of the llama.cpp server."""
+"""HTTP dialect for the llama.cpp server."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .identity import PROPS_PATH, context_tokens
 
 
 class LlamacppDialect(EngineDialect):
-    """Paths, request fields and response formats of the llama.cpp server."""
+    """HTTP routes, request fields, and response parsers for `llama-server`."""
 
     name = "llamacpp"
     render_path = "/apply-template"
@@ -21,42 +21,42 @@ class LlamacppDialect(EngineDialect):
     reserved_fields = (SEAT_FIELD, "cache_prompt", "n_predict")
 
     def request_id(self, rid: str) -> tuple[dict[str, str], dict[str, Any]]:
-        """Headers and body fields that carry a request ID to the engine."""
+        """Return the headers and body fields that attach `rid` to an engine request."""
         return {"x-request-id": rid}, {}
 
     def token_id_fields(self) -> dict[str, Any]:
-        """Body fields for token IDs, which llama.cpp does not stream."""
+        """Return no body fields because llama.cpp does not stream token IDs."""
         return {}
 
     def tokenize_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:
-        """Body of a tokenize request for a completion prompt."""
+        """Build a tokenize request body for a completion prompt."""
         return {"content": body.get("prompt", ""), "add_special": True, "parse_special": True}
 
     def rendered_tokenize_request(
         self, model: str | None, prompt: str, body: dict[str, Any]
     ) -> dict[str, Any]:
-        """Body of a tokenize request for a rendered prompt."""
+        """Build a tokenize request body for an already-rendered prompt."""
         return {"content": prompt, "add_special": True, "parse_special": True}
 
     def tokenize_response(self, payload: dict[str, Any]) -> int | None:
-        """Token count in a tokenize response."""
+        """Extract the token count from a tokenize response payload."""
         tokens = payload.get("tokens") if isinstance(payload, dict) else None
         return len(tokens) if isinstance(tokens, list) else None
 
     def context_limit(self, payload: dict[str, Any], model: str) -> int | None:
-        """Context size in the engine properties."""
+        """Extract the context token limit from a `/props` payload."""
         return context_tokens(payload)
 
     def stream_output_tokens(self, payload: dict[str, Any]) -> int | None:
-        """Output token count in the timings of a stream frame."""
+        """Extract the generated token count from a stream chunk's `timings` block."""
         timings = payload.get("timings")
         count = timings.get("predicted_n") if isinstance(timings, dict) else None
         return count if type(count) is int and count >= 0 else None
 
     def decode_probe_extras(self, tokens: int) -> dict[str, Any]:
-        """Body fields that keep a probe decoding past the end of sequence."""
+        """Return request body fields that keep a decode probe running past EOS."""
         return {"ignore_eos": True}
 
     def cold_probe_extras(self) -> dict[str, Any]:
-        """Body fields for a cold probe, which llama.cpp does not need."""
+        """Return extra body fields for a cold probe (unused on llama.cpp)."""
         return {}

@@ -1,4 +1,4 @@
-"""Role changes of SGLang engines through their role switch route."""
+"""HTTP role switcher for SGLang engines via `/pd_role_switch`."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from .runtime import PENDING_RELEASES
 
 SWITCH_PATH = "/pd_role_switch"
 IDLE_WAIT_S = 10.0
-# SGLang releases the KV memory of an aborted transfer within 30 s.
+# SGLang releases KV memory from an aborted transfer within 30 s.
 RELEASE_WAIT_S = 45.0
 IDLE_POLL_S = 0.2
 
@@ -29,13 +29,13 @@ def _scheduler(info: Any) -> dict[str, Any]:
 
 
 def current_role(info: Any) -> str | None:
-    """Role in the server information of an engine."""
+    """Extract `disaggregation_mode` (`prefill` or `decode`) from `/server_info`."""
     mode = _scheduler(info).get("disaggregation_mode")
     return mode if mode in (Role.PREFILL.value, Role.DECODE.value) else None
 
 
 def graph_memory(info: Any, launch: Mapping[str, Any] | None) -> float | None:
-    """CUDA graph memory for decode, from the engine or its launch record."""
+    """Resolve `decode_cuda_graph_memory_gb` from `/server_info` or the launch record."""
     value = _scheduler(info).get("decode_cuda_graph_memory_gb")
     if not (isinstance(value, int | float) and value > 0) and launch is not None:
         value = launch.get("decode_cuda_graph_memory_gb")
@@ -43,14 +43,14 @@ def graph_memory(info: Any, launch: Mapping[str, Any] | None) -> float | None:
 
 
 class SglangRoleSwitch(EngineHeldRoles):
-    """Role switcher that asks an idle SGLang engine to change role."""
+    """Role switcher that transitions idle SGLang engines through `/pd_role_switch`."""
 
     requires_idle = True
     connectors = frozenset(ROLE_SWITCH_CONNECTORS)
     write_paths = (SWITCH_PATH,)
 
     async def role(self, client: httpx.AsyncClient, base: str) -> Role | None:
-        """Role reported by an engine."""
+        """Fetch the current role reported by an SGLang engine."""
         mode = current_role(await server_info(client, base))
         return None if mode is None else Role(mode)
 
@@ -63,7 +63,7 @@ class SglangRoleSwitch(EngineHeldRoles):
         *,
         wait_releases: bool = False,
     ) -> bool:
-        """Ask an engine to change role once it is idle, and return whether the role changed."""
+        """Switch an engine to `role` once idle and return True when the role changed."""
         state = await server_info(client, base)
         if current_role(state) == role.value:
             return False

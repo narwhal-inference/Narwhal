@@ -65,7 +65,7 @@ class Sample:
 
 
 def parse(at: float, state: dict[str, Any], metrics: str, router: str = "") -> Sample:
-    """Parsed `Sample` from a router state payload and Prometheus metrics text."""
+    """Parse router state and Prometheus metrics text into a `Sample`."""
     buckets: dict[str, dict[float, float]] = {"ttft": {}, "tpot": {}}
     counters: dict[str, float] = {}
     for found in families.samples(metrics):
@@ -80,7 +80,7 @@ def parse(at: float, state: dict[str, Any], metrics: str, router: str = "") -> S
 
 
 def quantile(counts: dict[float, float], fraction: float) -> float | None:
-    """Estimated quantile from cumulative histogram buckets, or None when total count is zero."""
+    """Estimate `fraction` from cumulative histogram buckets, or return None when empty."""
     bounds = sorted(counts)
     total = counts[bounds[-1]] if bounds else 0.0
     if total <= 0:
@@ -98,7 +98,7 @@ def quantile(counts: dict[float, float], fraction: float) -> float | None:
 
 
 def restarted(old: Sample, new: Sample) -> bool:
-    """Whether the router changed or its counters fell between two samples."""
+    """Return True when the router identity changed or any counter decreased."""
     return (
         old.router != new.router
         or any(new.counters.get(name, 0.0) < count for name, count in old.counters.items())
@@ -111,7 +111,7 @@ def restarted(old: Sample, new: Sample) -> bool:
 
 
 def _spread(old: Sample | None, new: Sample, key: str) -> dict[str, float | None]:
-    """Median and 95th percentile of a latency histogram between two samples."""
+    """Compute median and 95th-percentile latency between two samples."""
     counts = {
         bound: count - (old.buckets[key].get(bound, 0.0) if old else 0.0)
         for bound, count in new.buckets[key].items()
@@ -120,14 +120,14 @@ def _spread(old: Sample | None, new: Sample, key: str) -> dict[str, float | None
 
 
 def _rate(old: Sample | None, new: Sample, name: str) -> float | None:
-    """Per-second rate of counter `name` between two samples, or None."""
+    """Compute the per-second rate of counter `name` between two samples, or None."""
     if old is None or new.at <= old.at:
         return None
     return max(0.0, new.counters.get(name, 0.0) - old.counters.get(name, 0.0)) / (new.at - old.at)
 
 
 def _slo_attainment(old: Sample | None, new: Sample) -> float | None:
-    """Fraction of served requests that met the SLO over the window or router lifetime."""
+    """Compute the fraction of served requests meeting the SLO, or return None."""
     if old is not None:
         delta_served = new.counters.get(SERVED, 0.0) - old.counters.get(SERVED, 0.0)
         if delta_served > 0 and (SLO_MET in new.counters or SLO_MET in old.counters):
@@ -141,7 +141,7 @@ def _slo_attainment(old: Sample | None, new: Sample) -> float | None:
 
 
 def _cached_entries(value: Any) -> int | None:
-    """Number of prefix-cache entries for one engine, or None when absent."""
+    """Extract the prefix-cache entry count for one engine, or return None."""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, dict | list | tuple | set):
@@ -150,14 +150,14 @@ def _cached_entries(value: Any) -> int | None:
 
 
 def _window_label(seconds: float) -> str:
-    """Short duration label (such as `30s` or `5m`) for a rolling window."""
+    """Format `seconds` as a compact window label such as `30s` or `5m`."""
     if seconds >= 60 and seconds % 60 == 0:
         return f"{int(seconds // 60)}m"
     return f"{int(seconds)}s"
 
 
 def _baseline(window: deque[Sample], current: Sample, active_window_s: float) -> Sample | None:
-    """Oldest sample in `window` within `active_window_s` before `current`, or None."""
+    """Return the oldest sample in `window` within `active_window_s` of `current`."""
     if len(window) < 2:
         return None
     for candidate in window:
@@ -169,7 +169,7 @@ def _baseline(window: deque[Sample], current: Sample, active_window_s: float) ->
 
 
 def view(old: Sample | None, new: Sample) -> dict[str, Any]:
-    """Metrics dictionary for one watch frame: engines, latency, throughput, and role switches."""
+    """Build one watch frame of engine states, latency, throughput, and role switches."""
     state = new.state
     pools = state.get("pools") or {}
     roles = {iid: role for role, members in pools.items() for iid in members}
@@ -259,7 +259,7 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
 
 
 def _decision(state: dict[str, Any]) -> dict[str, Any] | None:
-    """Summary fields from the latest controller decision, or None when absent."""
+    """Extract summary fields from the latest controller decision, or return None."""
     decision = (state.get("control") or {}).get("last_decision")
     if not isinstance(decision, dict):
         return None
@@ -274,7 +274,7 @@ def _split(prefill: Any, decode: Any) -> str:
 
 
 def decision_text(decision: dict[str, Any] | None) -> str | None:
-    """Formatted one-line summary of a controller decision, or None when absent."""
+    """Format a one-line summary of a controller decision, or return None."""
     if not decision or not decision.get("result"):
         return None
     target = _split(decision.get("prefill"), decision.get("decode"))
@@ -305,7 +305,7 @@ def _per_second(value: float | None) -> str:
 
 
 def render(shown: dict[str, Any], router: str, title: str = "narwhal dev watch") -> str:
-    """Plain-text rendering of one watch frame for non-TTY output."""
+    """Render one watch frame as plain text for non-TTY output."""
     counts = {
         role: sum(e["role"] == role for e in shown["engines"]) for role in ("prefill", "decode")
     }
@@ -346,7 +346,7 @@ def render(shown: dict[str, Any], router: str, title: str = "narwhal dev watch")
 
 
 def trend(values: list[float | None]) -> str:
-    """Sparkline of the values, with a space for each missing value."""
+    """Render `values` as a sparkline string with spaces for missing entries."""
     read = [value for value in values if value is not None]
     low, high = (min(read), max(read)) if read else (0.0, 0.0)
     middle = TICKS[len(TICKS) // 2 - 1]
@@ -362,7 +362,7 @@ def trend(values: list[float | None]) -> str:
 
 @dataclass(frozen=True)
 class Context:
-    """Fleet metadata for the heading of the live watch view."""
+    """Fleet metadata shown in the live watch heading."""
 
     instance: Path | None
     router: str
@@ -389,7 +389,7 @@ class Tail:
 
 
 class HistoryHeading:
-    """Column heading for role history showing the covered time span in seconds."""
+    """Column heading for role history with the covered time span in seconds."""
 
     def __init__(self, interval: float) -> None:
         self.interval = interval
@@ -403,12 +403,12 @@ class HistoryHeading:
 
 
 def logo() -> Text:
-    """Small logo for the heading of the live view."""
+    """Return the compact Narwhal logo for the live watch heading."""
     return art(SMALL)
 
 
 def history_cells(roles: list[str | None]) -> list[tuple[str, str]]:
-    """Styled character cells for one engine's role history, marking each role switch."""
+    """Build styled character cells for an engine's role history and role switches."""
     cells = []
     for at, role in enumerate(roles):
         before = roles[at - 1] if at else None
@@ -450,7 +450,7 @@ def _guard(value: Any) -> str:
 
 
 def _controller_drawer(detail: dict[str, Any] | None) -> Table:
-    """Rich table of controller split scoring, demand evidence, and safety guards."""
+    """Build a Rich table of controller split scoring, demand evidence, and guards."""
     table = Table(
         title="Controller & Split Scoring",
         title_justify="left",
@@ -525,7 +525,7 @@ def panel(
     interactive: bool = False,
     once: bool = False,
 ) -> Panel:
-    """Rich panel for one frame of the live watch view."""
+    """Build the Rich panel for one frame of the live watch view."""
     switched = switched or set()
     counts = {role: sum(e["role"] == role for e in shown["engines"]) for role in ROLE_STYLES}
     window = shown.get("window_s")
@@ -671,7 +671,7 @@ def panel(
 
 
 def local_context(root: Path, config: dict[str, Any], interval: float = 1.0) -> Context:
-    """Watch heading `Context` built from a local run directory."""
+    """Build the watch heading `Context` from a local run directory."""
     try:
         spec = lifecycle.read(root / "template.json")
     except (OSError, ValueError):
@@ -707,7 +707,7 @@ def print_once(
 
 
 def http_fetch(url: str, token: str) -> tuple[dict[str, Any], str]:
-    """Router state dictionary and Prometheus metrics text read over HTTP."""
+    """Fetch router state JSON and Prometheus metrics text over HTTP."""
     with httpx.Client(
         timeout=FETCH_TIMEOUT_S, trust_env=False, headers=control_token.headers(token)
     ) as client:
@@ -755,7 +755,7 @@ def run(
 
 
 def local_fetch(root: Path) -> Fetch:
-    """Router `Fetch` callable authenticated with the control token in `root`."""
+    """Build a router `Fetch` callable authenticated with the control token in `root`."""
     from .launch import router_token
 
     token = router_token(root)
@@ -777,7 +777,7 @@ def follow(
     keys: KeyReader | None = None,
     interactive: bool | None = None,
 ) -> dict:
-    """Poll a router and redraw the watch view until stopped, returning the last frame."""
+    """Poll a router, redraw the watch view until stopped, and return the last frame."""
     interval = context.interval
 
     def read() -> Sample:

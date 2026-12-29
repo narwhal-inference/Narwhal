@@ -1,4 +1,4 @@
-"""Fleet configuration: model, loading, validation and serialization."""
+"""Fleet configuration models, loading, validation, and serialization."""
 
 from ..scheduling.control import SLO, Thresholds
 from .model import (

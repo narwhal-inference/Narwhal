@@ -12,7 +12,7 @@ ROUTER_ROLES = ("active", "standby", "fenced")
 
 
 def render_runtime(state: dict) -> Iterator[Metric]:
-    """Metrics for readiness, lease, monitor failures, and engine lifecycle."""
+    """Yield Prometheus metrics for router readiness, lease, monitoring, and drains."""
     ha = state.get("ha") or {}
     yield gauge(
         "narwhal_router_ready",
@@ -117,7 +117,7 @@ def render_runtime(state: dict) -> Iterator[Metric]:
 
 
 def render_membership(state: dict) -> Iterator[Metric]:
-    """Metric families for the membership generation and the engine joins and removals."""
+    """Yield Prometheus metrics for membership generation and engine joins and leaves."""
     membership = state.get("membership") or {}
     yield gauge(
         "narwhal_membership_generation",

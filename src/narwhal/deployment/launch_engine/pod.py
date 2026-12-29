@@ -1,4 +1,4 @@
-"""Steps that run inside an engine pod: checkpoint, runtime check and serve."""
+"""In-pod init and container entrypoints for checkpoint, runtime-check, and serve."""
 
 from __future__ import annotations
 
@@ -36,18 +36,18 @@ NODE_NAME_ENV = "NARWHAL_NODE_NAME"
 
 
 class StepFailure(Exception):
-    """Failure of a pod step."""
+    """Error raised when an in-pod check or startup step fails."""
 
     pass
 
 
 def local(path: Path) -> Path:
-    """Location of a pod path under the directory that holds the mounts."""
+    """Resolve an absolute pod mount path relative to ROOT."""
     return ROOT / path.relative_to("/")
 
 
 def file_digest(path: Path) -> str:
-    """SHA-256 of a file."""
+    """Compute the streaming SHA-256 hex digest of a file."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -56,7 +56,7 @@ def file_digest(path: Path) -> str:
 
 
 def delivered_files() -> dict[str, dict[str, str]]:
-    """Digests of the files in the hook and tool mounts."""
+    """Compute SHA-256 digests for all files in the hook and tool mounts."""
     return {
         str(root): {
             name: file_digest(local(root) / name)
@@ -68,13 +68,13 @@ def delivered_files() -> dict[str, dict[str, str]]:
 
 
 def launch_plan() -> tuple[dict, str]:
-    """Launch plan delivered to the pod and its digest."""
+    """Read launch.json from the hook mount and return the plan and its SHA-256."""
     path = local(HOOKS) / "launch.json"
     return json.loads(path.read_text()), file_digest(path)
 
 
 def record_header(plan_sha256: str) -> dict:
-    """Plan digest, pod, node and delivered files named by every pod record."""
+    """Build the common metadata header linking a pod record to its plan and pod UID."""
     return {
         "plan_sha256": plan_sha256,
         "pod_uid": os.environ[POD_UID_ENV],
@@ -84,14 +84,14 @@ def record_header(plan_sha256: str) -> dict:
 
 
 def write_record(name: str, record: dict) -> None:
-    """Write a pod record atomically to the state volume."""
+    """Write a JSON pod record file atomically into the shared state volume."""
     pending = local(STATE) / f".{name}.{os.getpid()}"
     pending.write_text(json.dumps(record, indent=2) + "\n")
     os.replace(pending, local(STATE) / name)
 
 
 def network_device(plan: dict) -> dict:
-    """Transfer device record of a plan that transfers over network devices."""
+    """Build the transfer device record for a TCP/network-device Kubernetes plan."""
     return {
         "verbs_device": None,
         "hca": None,
@@ -101,7 +101,7 @@ def network_device(plan: dict) -> dict:
 
 
 def transfer_device(plan: dict) -> dict:
-    """Transfer device of the container, the one allocated HCA under RDMA."""
+    """Resolve and verify the container's allocated RDMA HCA or network device."""
     if plan["kubernetes"]["hca"] is None:
         return network_device(plan)
     names = sorted(path.name for path in local(VERBS_DEVICES).glob("uverbs*"))
@@ -128,7 +128,7 @@ def transfer_device(plan: dict) -> dict:
 
 
 def delivered_module(name: str) -> ModuleType:
-    """Python module loaded from the tool mount."""
+    """Load a delivered Python module from the pod tool mount."""
     path = local(TOOLS) / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"narwhal_pod_{name}", path)
     if spec is None or spec.loader is None:
@@ -139,32 +139,32 @@ def delivered_module(name: str) -> ModuleType:
 
 
 def probe_environment(device: dict) -> dict[str, str]:
-    """Environment of the runtime check with the transfer device selected."""
+    """Return the process environment with UCX_NET_DEVICES set to the transfer device."""
     return {**os.environ, "UCX_NET_DEVICES": device["ucx_net_devices"]}
 
 
 def judge(plan: dict, device: dict, output: str) -> dict:
-    """Verdict of the delivered verdict module on runtime check output."""
+    """Evaluate runtime check output using the delivered verdict and probe_reader."""
     return delivered_module("verdict").verdict(
         delivered_module("probe_reader"), plan, probe_environment(device), output
     )
 
 
 def fail(message: str) -> int:
-    """Print a failure and return exit code 1."""
+    """Print an error message to stderr and return exit status 1."""
     print(f"narwhal: {message}", file=sys.stderr)
     return 1
 
 
 def hand_over(user: int) -> None:
-    """Give the user of the attestation sidecar write access to the state volume."""
+    """Grant the attestation sidecar UID ownership and group-write mode on /narwhal-state."""
     directory = local(STATE)
     os.chown(directory, user, -1)
     directory.chmod(0o775)
 
 
 def checkpoint(user: int) -> int:
-    """Record the digests of the model files and compare them with the plan."""
+    """Hash pod model files, write checkpoint.json, and verify model_tree_sha256."""
     hand_over(user)
     plan, plan_sha256 = launch_plan()
     header = record_header(plan_sha256)
@@ -190,7 +190,7 @@ def checkpoint(user: int) -> int:
 
 
 def runtime_check(seconds: float, probe: list[str]) -> int:
-    """Run the runtime check and record its output and verdict."""
+    """Run the pod runtime check subprocess and record its output and verdict."""
     plan, plan_sha256 = launch_plan()
     header = record_header(plan_sha256)
     try:
@@ -247,7 +247,7 @@ def _text(output: str | bytes | None) -> str:
 
 
 def passed_records(plan: dict, plan_sha256: str) -> dict:
-    """Runtime record of this pod, after checks that both earlier steps passed."""
+    """Verify that checkpoint.json and runtime-check.json both passed for this pod."""
     records = {}
     for name in (CHECKPOINT_RECORD, RUNTIME_RECORD):
         try:
@@ -274,14 +274,14 @@ def passed_records(plan: dict, plan_sha256: str) -> dict:
 
 
 def process_name() -> str:
-    """Name of this process from its PID and start time."""
+    """Build a unique <pid>-<start_ticks> identifier for the current process."""
     stat = local(PROC / "self" / "stat").read_text()
-    # Field 22 of /proc/<pid>/stat is the start time of the process.
+    # Field 22 of /proc/<pid>/stat (index 19 after comm) is process start ticks.
     return f"{stat.split(' ', 1)[0]}-{stat.rsplit(')', 1)[1].split()[19]}"
 
 
 def process_directory() -> Path:
-    """Create the directory of this engine process and remove those of earlier processes."""
+    """Create a fresh per-process record directory under /narwhal-engine."""
     root = local(ENGINE)
     name = process_name()
     for entry in root.iterdir():
@@ -297,7 +297,7 @@ def process_directory() -> Path:
 
 
 def inspect(plan: dict, plan_sha256: str, device: dict, directory: Path) -> None:
-    """Run the inspections of the engine backend and record their output."""
+    """Run backend pod inspections if present and write inspections.json."""
     if not (local(TOOLS) / f"{INSPECTIONS_MODULE}.py").exists():
         return
     commands = delivered_module(INSPECTIONS_MODULE).inspections(plan, plan_sha256)
@@ -380,7 +380,7 @@ emit(pending)
 
 
 def tee_command(path: Path, variables: Sequence[str]) -> list[str]:
-    """Command that copies engine output to the startup log with credentials redacted."""
+    """Build the Python subprocess command that logs and redacts engine output."""
     full = STARTUP_LOG_FULL.decode()
     return [
         sys.executable,
@@ -396,7 +396,7 @@ def tee_command(path: Path, variables: Sequence[str]) -> list[str]:
 
 
 def tee(path: Path, variables: Sequence[str]) -> None:
-    """Send the output of this process through the startup log copier."""
+    """Pipe this process's stdout and stderr through the redacting startup log writer."""
     reader, writer = os.pipe()
     subprocess.Popen(tee_command(path, variables), stdin=reader)
     os.close(reader)
@@ -406,7 +406,7 @@ def tee(path: Path, variables: Sequence[str]) -> None:
 
 
 def serve(variables: list[str], arguments: list[str]) -> int:
-    """Replace this process with the engine once the pod records pass."""
+    """Re-verify pod records, run inspections, attach log redaction, and exec the engine."""
     if not all(VARIABLE.fullmatch(name) for name in variables):
         return fail("the credential variables must be environment variable names")
     plan, plan_sha256 = launch_plan()
@@ -441,7 +441,7 @@ def serve(variables: list[str], arguments: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
-    """Run the pod step named in the arguments."""
+    """Dispatch the checkpoint, runtime-check, or serve pod step from CLI arguments."""
     if argv[:1] == ["checkpoint"] and len(argv) == 2 and argv[1].isdigit():
         return checkpoint(int(argv[1]))
     if argv[:1] == ["runtime-check"] and len(argv) > 2:

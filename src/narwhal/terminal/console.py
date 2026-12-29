@@ -16,7 +16,7 @@ _color_mode: ContextVar[ColorMode] = ContextVar("narwhal_color_mode", default="a
 
 
 def color_mode() -> ColorMode:
-    """Active terminal color mode for the current command."""
+    """Return the active terminal color mode for the current command."""
     return _color_mode.get()
 
 
@@ -31,7 +31,7 @@ def reset_color_mode(token: Token[ColorMode]) -> None:
 
 
 def no_color_active(mode: ColorMode | None = None) -> bool:
-    """Whether the active color mode or `NO_COLOR` disables ANSI color output."""
+    """Return True when the active color mode or `NO_COLOR` disables ANSI color output."""
     effective = _color_mode.get() if mode is None else mode
     if effective == "never":
         return True
@@ -41,7 +41,7 @@ def no_color_active(mode: ColorMode | None = None) -> bool:
 
 
 def interactive_console(*, json: bool = False, file: TextIO | None = None) -> Console | None:
-    """Interactive Rich console for terminal output, or None for JSON, pipes, or --color never."""
+    """Create an interactive Rich console, or return None for JSON, pipes, or `--color never`."""
     if json:
         return None
     mode = _color_mode.get()
@@ -69,7 +69,7 @@ def interactive_console(*, json: bool = False, file: TextIO | None = None) -> Co
 
 
 def render_console(*, file: TextIO | None = None, width: int | None = None) -> Console:
-    """Rich console for text output that respects `--color` and `NO_COLOR`."""
+    """Create a Rich console for text output that honors `--color` and `NO_COLOR`."""
     stream = sys.stdout if file is None else file
     mode = _color_mode.get()
     if no_color_active(mode):
@@ -102,7 +102,7 @@ def render_console(*, file: TextIO | None = None, width: int | None = None) -> C
 
 
 def chip(label: str, color: str, *, no_color: bool = False) -> tuple[str, str]:
-    """Styled `(text, style)` pair for a compact status badge."""
+    """Format a styled `(text, style)` pair for a compact status badge."""
     if no_color:
         return (f"[{label}]", "")
     return (f" {label} ", f"bold black on {color}")

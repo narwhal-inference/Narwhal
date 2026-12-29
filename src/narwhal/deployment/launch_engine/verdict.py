@@ -1,4 +1,4 @@
-"""Verdict on the output of an engine runtime check."""
+"""Runtime check output validation against a launch plan."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from types import ModuleType
 
 
 def verdict(reader: ModuleType, plan: dict, environment: dict[str, str], output: str) -> dict:
-    """Evidence and notes of a runtime check whose output agrees with the launch plan."""
+    """Parse probe output via reader and verify version, prefix caching, and KV events."""
     result = reader.probe_result(plan, environment, output)
     version = result["version"]
     if not isinstance(version, str) or not version.strip():

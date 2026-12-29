@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 
 class OutcomeWindow:
-    """Bucketed counts of the requests that met the TTFT and TPOT targets."""
+    """Time-bucketed history of request TTFT and TPOT SLO outcomes."""
 
     def __init__(self, clock: Callable[[], float], bucket_s: float, retained_s: float) -> None:
         self._clock = clock
@@ -43,7 +43,7 @@ class OutcomeWindow:
             self.pruned_outcomes += self.buckets.pop(index)[2]
 
     def outcome_counts(self, since_s: float) -> tuple[int, int, int]:
-        """TTFT passes, TPOT passes and total outcomes since a time."""
+        """Return `(ttft_ok, tpot_ok, total)` outcome counts since `since_s`."""
         start = math.floor(since_s / self.bucket_s)
         ttft_ok = tpot_ok = total = 0
         for index, bucket in self.buckets.items():
@@ -54,7 +54,7 @@ class OutcomeWindow:
         return ttft_ok, tpot_ok, total
 
     def outcome_summary(self) -> dict[str, int | float]:
-        """Size and coverage of the retained outcome history."""
+        """Return bucket counts, outcome totals, and time coverage for retained history."""
         outcomes = sum(bucket[2] for bucket in self.buckets.values())
         covered_s = 0.0
         if self.buckets:

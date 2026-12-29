@@ -1,4 +1,4 @@
-"""Metrics of the llama.cpp server."""
+"""Prometheus metric definitions and Grafana queries for llama.cpp."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ _CACHED_TOKENS = Series("llamacpp:prompt_tokens_cached_total")
 
 
 class LlamacppMetrics(EngineMetrics):
-    """Metric names and dashboard queries of the llama.cpp server."""
+    """Prometheus metric series and dashboard queries for `llama-server`."""
 
     kv_capacity_series = None
     block_tokens_series = None

@@ -1,4 +1,4 @@
-"""Duplicated router socket listeners and address bind checks."""
+"""Duplicated router socket listeners and listen-address bind checks."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ async def add_listeners(
     ssl: SSLContext | None = None,
     count: int = ACCEPT_LISTENERS,
 ) -> list[asyncio.Server]:
-    """Duplicate each server socket so `count` total listeners accept connections on it."""
+    """Duplicate each server socket so `count` listeners accept connections on it."""
     loop = asyncio.get_running_loop()
     added: list[asyncio.Server] = []
     socks = [sock for server in servers for sock in server.sockets for _ in range(count - 1)]
@@ -47,7 +47,7 @@ async def add_listeners(
 
 
 def check_http_bind(host: str, port: int) -> None:
-    """Bind and release the router's HTTP address on the event loop used by uvicorn."""
+    """Bind and release the router HTTP address on uvicorn's configured event loop."""
 
     async def check() -> None:
         server = await asyncio.get_running_loop().create_server(asyncio.Protocol, host, port)
@@ -60,7 +60,7 @@ def check_http_bind(host: str, port: int) -> None:
 
 
 def check_engine_bind(host: str, port: int, *, dual_stack: bool = False) -> None:
-    """Bind and release the listen address of an engine to prove that it is free."""
+    """Bind and release an engine listen address to verify that the port is free."""
     try:
         ipaddress.IPv6Address(host)
     except ValueError:

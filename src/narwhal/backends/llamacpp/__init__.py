@@ -1,4 +1,4 @@
-"""The llama.cpp engine backend."""
+"""Backend registration for llama.cpp engines."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _direct() -> DirectStart:
 
 
 def backend() -> EngineBackend:
-    """Build the llama.cpp backend."""
+    """Build and return the llama.cpp engine backend."""
     return EngineBackend(
         name="llamacpp",
         label="llama.cpp",

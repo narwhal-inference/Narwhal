@@ -19,14 +19,14 @@ from .outcomes import DEADLINE_MESSAGE
 
 @dataclass
 class RelayBatch:
-    """SSE text for the client and the events it was built from."""
+    """Formatted SSE payload chunk and its parsed upstream events."""
 
     text: str
     events: list[SseEvent] = field(default_factory=list)
 
 
 class RequestStreamResponse(StreamingResponse):
-    """Streaming response that ends the decode stream and the request with it."""
+    """SSE streaming response that enforces the request deadline and closes upstream decode."""
 
     def __init__(
         self,
@@ -83,7 +83,7 @@ class RequestStreamResponse(StreamingResponse):
             await self._close_upstream()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Send the stream and end the request when the stream ends."""
+        """Stream the SSE response within the request deadline and finalize the lifecycle."""
         started = False
         finished = False
         error_sent = False
@@ -104,8 +104,8 @@ class RequestStreamResponse(StreamingResponse):
             async with timer:
                 if self.lifecycle.ingress_timer is not None:
                     self.lifecycle.ingress_timer.reschedule(None)
-                # Write the response head and first batch before Starlette starts its task group,
-                # avoiding an extra event loop turn before the client receives the first token.
+                # Send the response head and first batch before Starlette opens its task group.
+                # That saves an extra event-loop turn on the first token.
                 try:
                     await self._send_head(record_send)
                 except OSError:

@@ -1,4 +1,4 @@
-"""`narwhal journal` subcommands for summarizing and tailing router request journals."""
+"""`narwhal journal` subcommands for router request journals."""
 
 from __future__ import annotations
 
@@ -175,7 +175,7 @@ def _latest_journal_in(directory: Path) -> Path | None:
 
 
 def resolve_journal(journal: Path | None, run_dir: Path | None, *, cwd: Path | None = None) -> Path:
-    """Active journal path resolved from --journal, --run, or workspace defaults."""
+    """Resolve the active journal path from `--journal`, `--run`, or workspace defaults."""
     if journal is not None:
         if not journal_files(journal):
             raise FileNotFoundError(f"journal not found: {journal}")
@@ -196,7 +196,7 @@ def resolve_journal(journal: Path | None, run_dir: Path | None, *, cwd: Path | N
 def _parse_rows(
     paths: Sequence[Path],
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Request rows, event count, and count of malformed lines across journal files."""
+    """Parse request rows and count events and malformed lines across `paths`."""
     requests: list[dict[str, Any]] = []
     events = 0
     malformed = 0
@@ -275,7 +275,7 @@ def summarize(
     ttft_s: float = DEFAULT_TTFT_S,
     tpot_s: float = DEFAULT_TPOT_S,
 ) -> dict[str, Any]:
-    """Summary statistics, SLO attainment, handoffs, and replay command for a journal."""
+    """Compute outcome counts, SLO attainment, latencies, and handoffs for `path`."""
     files = journal_files(path)
     requests, events, malformed = _parse_rows(files)
     outcomes = Counter(str(row.get("terminal") or "unknown") for row in requests)

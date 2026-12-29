@@ -1,4 +1,4 @@
-"""Health and inference probes of engines suspected after failed legs."""
+"""Background health and inference probes for suspect engines."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ log = logging.getLogger("narwhal.server")
 
 
 class SuspectVerifier:
-    """Verifier that probes suspect engines and clears or ejects them."""
+    """Background probe runner that clears or ejects suspect engines."""
 
     def __init__(self, router: NarwhalRouter) -> None:
         self.router = router
@@ -54,7 +54,7 @@ class SuspectVerifier:
             log.exception("probe journal event write failed")
 
     def forget(self, iid: str) -> None:
-        """Drop the probe state of an engine that left the membership."""
+        """Drop recorded probe sources, timestamps, and counters for `iid`."""
         self.sources.pop(iid, None)
         self.verified_at.pop(iid, None)
         for peers in self.sources.values():
@@ -65,7 +65,7 @@ class SuspectVerifier:
             del self.probes[key]
 
     def probe_counts(self) -> list[dict[str, Any]]:
-        """Probe counts by engine, kind and outcome."""
+        """Return sorted verification probe counts grouped by engine, kind, and outcome."""
         return [
             {"iid": iid, "kind": kind, "outcome": outcome, "count": count}
             for (iid, kind, outcome), count in sorted(self.probes.items())
@@ -79,7 +79,7 @@ class SuspectVerifier:
         prefill_iid: str | None = None,
         decode_leg: bool = False,
     ) -> None:
-        """Record a failed leg against an engine and start the verification that it calls for."""
+        """Record a leg failure on `iid` and start any required verification probe."""
         if isinstance(exc, httpx.PoolTimeout):
             log.info("%s leg waited out the local HTTP pool; no breaker evidence", iid)
             return
@@ -124,7 +124,7 @@ class SuspectVerifier:
                 self.start(iid, verdict)
 
     def start(self, iid: str, kind: str) -> None:
-        """Start a background verification of an engine."""
+        """Schedule a background verification task of `kind` for `iid`."""
         task = asyncio.create_task(self._verify_suspect(iid, kind))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -193,7 +193,7 @@ class SuspectVerifier:
         log.info("suspect %s passed inference verification; failures cleared", iid)
 
     def producers(self, iid: str, recorded: str) -> list[str]:
-        """Producers to try for an inference probe of a suspect, the recorded one first."""
+        """Order candidate prefill engines for an inference probe of `iid` with `recorded` first."""
         scheduler = self.router.scheduler
         if not recorded and not scheduler.availability.roles_bound:
             return [""]

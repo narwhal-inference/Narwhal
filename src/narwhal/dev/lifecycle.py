@@ -55,7 +55,7 @@ class LifecycleOperationError(RuntimeError):
 
 
 def read(path: Path) -> dict:
-    """JSON object parsed from `path`."""
+    """Read and return a JSON object from `path`."""
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
         raise ValueError(f"expected a JSON object: {path}")
@@ -81,7 +81,7 @@ def _read_identity(path: Path) -> dict:
 
 
 def read_state(root: Path) -> dict:
-    """Lifecycle state dictionary from `lifecycle.json` after schema checks."""
+    """Read and validate the lifecycle state from `lifecycle.json` in `root`."""
     path = root / "lifecycle.json"
     try:
         state = read(path)
@@ -114,12 +114,12 @@ _read_state = read_state
 
 
 def write(path: Path, value: dict) -> None:
-    """Atomically write a JSON object to `path` with private permissions."""
+    """Write a JSON object atomically to `path` with private permissions."""
     replace_private(path, json.dumps(value, indent=2) + "\n")
 
 
 def instance(root: Path) -> dict:
-    """Instance settings from `instance.json`, checked against the active Python executable."""
+    """Load `instance.json` from `root` and verify the active Python executable."""
     value = read(root / "instance.json")
     if value.get("schema") != "narwhal.dev-instance" or value.get("schema_version") != 1:
         raise ValueError("instance requires narwhal.dev-instance schema version 1")
@@ -147,7 +147,7 @@ def locked(root: Path) -> Iterator[None]:
 
 
 def _busy(root: Path) -> bool:
-    """Whether another command holds the lifecycle lock."""
+    """Return True when another process holds the instance lifecycle lock."""
     try:
         with locked(root):
             return False
@@ -203,7 +203,7 @@ def memory_samples(run: Path, gpus: list[str], name: str) -> Iterator[None]:
 
 
 def _helper_records(run: Path) -> list[tuple[Path, dict]]:
-    """Stage records for helpers that still run, need recovery, or left surviving processes."""
+    """Find stage records with active helpers, pending recovery, or surviving processes."""
     records = []
     for path in sorted(run.rglob("*.stage.json")):
         record = read(path)
@@ -215,7 +215,7 @@ def _helper_records(run: Path) -> list[tuple[Path, dict]]:
 
 
 def _engine_records(run: Path, *, every_attempt: bool) -> list[dict]:
-    """Engine process identities from the latest startup attempt or from all attempts."""
+    """Collect engine process identities from the latest attempt or all attempts."""
     from . import launch
 
     records = []
@@ -266,12 +266,12 @@ def _stop(root: Path, state: dict) -> None:
 
 
 def _mark(root: Path) -> str:
-    """Marker file name for this run directory in the host fleet registry."""
+    """Return the host fleet-registry marker filename for `root`."""
     return f"fleet-{hashlib.sha256(str(root).encode()).hexdigest()[:16]}"
 
 
 def _started_elsewhere(root: Path, record: bool) -> list[Path]:
-    """Run directories of other active fleets on this host."""
+    """List run directories of other active local fleets on this host."""
     try:
         directory = host_process._records()
     except (OSError, ValueError):
@@ -305,7 +305,7 @@ def _started_elsewhere(root: Path, record: bool) -> list[Path]:
 
 
 def _fleet_up(root: Path) -> bool:
-    """Whether the fleet in `root` is starting or owns a live process."""
+    """Return True when the fleet in `root` is starting or owns a live process."""
     if not root.is_dir():
         return False
     if _busy(root):
@@ -386,7 +386,7 @@ def up(root: Path, alongside: bool = False, *, observer: Any = None) -> dict:
 
 
 def _launch_checks(root: Path, config: dict, spec: dict) -> set[int]:
-    """Check the engine binary and model files against the instance and return the fleet ports."""
+    """Verify engine and model files against the instance and return fleet ports."""
     if starts_directly(config):
         from . import direct
 
@@ -418,7 +418,7 @@ def _remove_earlier_runs(root: Path, previous: dict | None) -> None:
 
 
 def status(root: Path) -> dict:
-    """Fleet state from processes, health endpoints, and verification evidence."""
+    """Inspect processes, health endpoints, and evidence to report fleet status."""
     config = instance(root)
     if not (root / "lifecycle.json").exists():
         return {"status": "stopped"}

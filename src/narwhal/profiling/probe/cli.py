@@ -44,7 +44,7 @@ def _int_list(text: str) -> tuple[int, ...]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run narwhal-profile and return its exit status."""
+    """Run `narwhal-profile` and return its exit status."""
     return results.invoke("narwhal-profile", argv, _main, operation="profile")
 
 
@@ -222,7 +222,7 @@ def _main(argv: list[str]) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser for `narwhal-profile`."""
+    """Build the `narwhal-profile` argument parser."""
     ap = argparse.ArgumentParser(
         description="Measure the prefill and decode curves of running engines and write a "
         "profile for each to the profiles.path of the fleet config. The command also supports "

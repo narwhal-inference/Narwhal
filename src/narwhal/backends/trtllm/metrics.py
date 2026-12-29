@@ -1,4 +1,4 @@
-"""Metrics of the TensorRT-LLM server."""
+"""Prometheus metric definitions and Grafana queries for TensorRT-LLM."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ _CACHED_TOKENS = Series("trtllm_prompt_cached_tokens_total")
 
 
 class TrtllmMetrics(EngineMetrics):
-    """Metric names and dashboard queries of the TensorRT-LLM server."""
+    """Prometheus metric series and dashboard queries for TensorRT-LLM."""
 
     path = METRICS_PATH
     kv_capacity_series = _MAX_BLOCKS
@@ -43,7 +43,7 @@ class TrtllmMetrics(EngineMetrics):
     }
 
     def kv_capacity(self, metrics: str) -> int | None:
-        """KV cache capacity in tokens, from the block count and the tokens in a block."""
+        """Compute total KV cache capacity in tokens from max blocks and tokens per block."""
         tokens = self.cache_block_tokens(metrics)
         blocks = [int(value) for value in _MAX_BLOCKS.values(samples(metrics))]
         if tokens is None or not blocks or min(blocks) <= 0:

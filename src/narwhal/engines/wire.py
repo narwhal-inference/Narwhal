@@ -25,23 +25,22 @@ Vouch = Callable[[float], Awaitable[None]]
 
 log = logging.getLogger("narwhal.engines")
 
-# EADDRNOTAVAIL is left out. A connect raises it when the router runs out of local ports, but
-# also when the host has no usable source address for the engine's address, as with an IPv6
-# address still in duplicate address detection, which is a host setting to surface.
+# Exclude EADDRNOTAVAIL. Ephemeral port exhaustion can raise it, but so can a missing source
+# route (such as an IPv6 address in duplicate address detection), which operators must see.
 LOCAL_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM})
 LOCAL_FAULT_LOG_INTERVAL_S = 10.0
 
 
 class LocalResourceError(httpx.TransportError):
-    """Connection that the router could not open because it ran out of descriptors or memory."""
+    """Connection failure caused by router file-descriptor or memory exhaustion."""
 
 
 class LocalFailure(str):
-    """Error of an engine call that the router could not make for lack of local resources."""
+    """Failure description for an engine call blocked by router resource exhaustion."""
 
 
 def local_resource_failure(exc: BaseException | None) -> bool:
-    """Whether an error, or the first OS error in its cause chain, is a local resource error."""
+    """Return True when `exc` or its first underlying OSError is a local FD or memory failure."""
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -56,7 +55,7 @@ def local_resource_failure(exc: BaseException | None) -> bool:
 
 
 def descriptors_exhausted() -> OSError | None:
-    """Local resource OSError raised when opening a test socket, or None."""
+    """Probe local socket allocation and return the OSError on FD or memory exhaustion, or None."""
     try:
         socket.socket().close()
     except OSError as exc:
@@ -66,10 +65,10 @@ def descriptors_exhausted() -> OSError | None:
 
 
 def local_failure(exc: BaseException) -> bool:
-    """Whether an engine call failed because the router ran out of local resources."""
-    # With no descriptors left, DNS resolution can fail to read /etc/resolv.conf and raise
-    # gaierror, so treat a resolver error as local while a test socket cannot open. Known limit:
-    # a genuinely unknown hostname also counts as local until descriptors are free again.
+    """Return True when an engine call failed due to router FD or memory exhaustion."""
+    # When FDs are exhausted, the resolver cannot open /etc/resolv.conf and raises gaierror.
+    # Treat gaierror as local while a test socket fails. Until FDs recover, an unknown hostname
+    # also classifies as local.
     if local_resource_failure(exc):
         return True
     seen: set[int] = set()
@@ -83,7 +82,7 @@ def local_failure(exc: BaseException) -> bool:
 
 
 class LocalFaultLog:
-    """Warning about local connection failures, written at most once in each interval."""
+    """Rate-limited logger for router-local engine connection failures."""
 
     def __init__(self, interval_s: float = LOCAL_FAULT_LOG_INTERVAL_S) -> None:
         self.interval_s = interval_s
@@ -92,7 +91,7 @@ class LocalFaultLog:
         self._logged_at = -math.inf
 
     def note(self, exc: BaseException) -> None:
-        """Count a local connection failure and log a warning if the interval has elapsed."""
+        """Record a local connection failure and emit a warning once per interval."""
         self.count += 1
         self._unreported += 1
         now = time.monotonic()
@@ -277,7 +276,7 @@ class _Connection(asyncio.Protocol):
 
 
 class WireResponse:
-    """Engine response read from a pooled connection."""
+    """HTTP/1.1 engine response backed by a pooled connection."""
 
     def __init__(self, connection: _Connection) -> None:
         self._connection = connection
@@ -286,22 +285,22 @@ class WireResponse:
         self.body = b""
 
     async def aiter_bytes(self) -> AsyncIterator[bytes]:
-        """Body chunks as they arrive."""
+        """Yield response body chunks as they arrive from the socket."""
         async for chunk in self._connection.chunks():
             yield chunk
 
     async def aread(self) -> bytes:
-        """Read the rest of the body and return the whole body."""
+        """Read any remaining response chunks and return the complete body bytes."""
         self.body += b"".join([chunk async for chunk in self._connection.chunks()])
         return self.body
 
     @property
     def text(self) -> str:
-        """Body decoded as UTF-8."""
+        """Response body decoded as UTF-8."""
         return self.body.decode("utf-8", "replace")
 
     def json(self) -> Any:
-        """Body parsed as JSON."""
+        """Parse the buffered response body as JSON."""
         return json.loads(self.body)
 
 
@@ -431,7 +430,7 @@ class _Pool:
 
 
 class WireClient:
-    """Client that posts JSON to engines over pooled keep-alive connections."""
+    """HTTP/1.1 client that posts JSON to engines over pooled keep-alive connections."""
 
     def __init__(
         self,
@@ -519,7 +518,7 @@ class WireClient:
         on_connected: Callable[[], None] | None = None,
         vouch: Vouch | None = None,
     ) -> WireResponse:
-        """Post a JSON body and return the response with its body read."""
+        """Post a JSON body, read the full response body, and return the WireResponse."""
         async with self.stream(
             url,
             body,
@@ -534,7 +533,7 @@ class WireClient:
         return response
 
     async def aclose(self) -> None:
-        """Close the idle connections of every pool."""
+        """Close all idle connections and clear every endpoint pool."""
         for pool in self._pools.values():
             pool.close()
         self._pools.clear()

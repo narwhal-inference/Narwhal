@@ -1,4 +1,4 @@
-"""Launcher of SGLang engines."""
+"""Engine launcher for SGLang."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ BOOTSTRAP_HOST_ENV = "NARWHAL_SGLANG_BOOTSTRAP_HOST"
 
 
 class SglangLauncher(EngineLauncher, TransferMeasurement):
-    """Launch plan, runtime check and attestation captures of an SGLang engine."""
+    """Launch planning, runtime checks, and attestation captures for SGLang engines."""
 
     runtime_script = LAUNCHER
     transfer_tool = Path(__file__).with_name("transfer_measure.py")
@@ -43,23 +43,23 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
     live_probe = LiveProbe(None, completion=False)
 
     def validate_runtime(self, runtime: dict) -> None:
-        """Validate the runtime settings of a launch."""
+        """Validate runtime settings for an SGLang launch."""
         policy.validate_runtime(runtime)
 
     def discovered_runtime(
         self, observed: dict, setting: Callable[[str, str], str], connector: str
     ) -> dict:
-        """Runtime settings for the discovered image and model."""
+        """Derive SGLang runtime settings from the inspected image and model."""
         return discovery.runtime(observed, setting, connector)
 
     def sequence_limit(self, runtime: dict) -> int:
-        """Maximum running requests in the runtime settings."""
+        """Return the maximum concurrent request count from `runtime`."""
         return discovery.sequence_limit(runtime)
 
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None
     ) -> dict[str, str]:
-        """Environment that sets the bootstrap address and the API key of an engine."""
+        """Build environment variables for the SGLang bootstrap endpoint and engine API key."""
         bootstrap = host if bind_host in (None, "0.0.0.0", "::") else bind_host
         return {
             BOOTSTRAP_HOST_ENV: bootstrap,
@@ -70,7 +70,7 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
         }
 
     def side_channel_address(self, env: Mapping[str, str]) -> tuple[str, int]:
-        """Host and port of the bootstrap server in an engine environment."""
+        """Extract the bootstrap host and port from an engine environment."""
         return env[BOOTSTRAP_HOST_ENV], int(env[BOOTSTRAP_PORT_ENV])
 
     def serve(
@@ -84,27 +84,27 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
         kv_events: dict | None,
         evict_peers: bool,
     ) -> tuple[list[str], dict]:
-        """Serving arguments and transfer settings of an engine."""
+        """Build serving CLI arguments and transfer metadata for an SGLang engine."""
         return policy.serve_args(
             record, model=model, served_name=served_name, host=host, port=port, kv_events=kv_events
         )
 
     def memory_fraction(self, args: list[str]) -> str | None:
-        """GPU memory fraction in the serving arguments."""
+        """Extract `--mem-fraction-static` from the serving arguments, if present."""
         return policy.memory_fraction(args)
 
     def runtime_probe(self, context: CheckContext) -> list[str]:
-        """Python arguments of the runtime check."""
+        """Build the Python command arguments for the SGLang runtime check."""
         return launcher_probe(context)
 
     def transfer_package(self, plan: dict) -> str | None:
-        """Name of the transfer engine package pinned in a launch plan."""
+        """Return the pinned transfer package name from `plan`, or None."""
         return policy.transfer_package(
             plan["connector"]["transfer_backend"], plan["expected_packages"]
         )
 
     def colocated_roll_problem(self, host_id: str, record: Mapping[str, Any]) -> str:
-        """Reason a colocated SGLang launch record blocks rolling one engine, or an empty string."""
+        """Return the reason a colocated launch blocks single-engine rolling, or `""`."""
         runtime = record.get("runtime") or {}
         merged_env = {**(runtime.get("environment") or {}), **(record.get("environment") or {})}
         if (

@@ -1,4 +1,4 @@
-"""Runtime settings and checks of a TensorRT-LLM engine in a development fleet."""
+"""Development fleet runtime settings and import check for TensorRT-LLM."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ IMPORT_CHECK = "import tensorrt_llm\n"
 
 
 def runtime(template: dict, model_dir: Path, memory_fraction: float) -> dict:
-    """Runtime settings of a development engine from a template."""
+    """Build TensorRT-LLM runtime settings for a local development engine from `template`."""
     return {
         "backend": "trtllm",
         "connector": template.get("connector", "ucx"),
@@ -36,5 +36,5 @@ def runtime(template: dict, model_dir: Path, memory_fraction: float) -> dict:
 
 
 def check_imports() -> None:
-    """Check that TensorRT-LLM imports."""
+    """Verify that `tensorrt_llm` imports in the local Python environment."""
     run_import_check(IMPORT_CHECK, "TensorRT-LLM")

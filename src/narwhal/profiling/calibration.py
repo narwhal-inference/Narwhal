@@ -1,4 +1,4 @@
-"""First-token calibration evidence and its checks against the fleet."""
+"""First-token calibration evidence and fleet verification checks."""
 
 from __future__ import annotations
 
@@ -22,8 +22,7 @@ from .generation import read_generation
 
 MIN_OUTPUT_TOKENS = 2
 MIN_SAMPLES_PER_GROUP = 10
-# Raise when a change alters what the first-token calibration measures, so that deployments
-# calibrate again.
+# Increment when first-token calibration measurements change so deployments recalibrate.
 METHOD_VERSION = 1
 
 SCHEMA = "narwhal.first-token-calibration"
@@ -33,7 +32,7 @@ EngineLabel = Literal["measured", "reused", "uncalibrated"]
 
 
 def group_key(row: Any) -> tuple[str, str, int] | None:
-    """Producer, consumer and target input length of a calibration row, or None if malformed."""
+    """Extract `(producer, consumer, target_input_tokens)` from `row`, or return None."""
     if not isinstance(row, dict):
         return None
     source = row.get("producer")
@@ -45,7 +44,7 @@ def group_key(row: Any) -> tuple[str, str, int] | None:
 
 
 def is_finite(value: Any) -> TypeGuard[float]:
-    """Whether a value is a finite number."""
+    """Return True when `value` is a finite `int` or `float` (excluding `bool`)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
@@ -54,7 +53,7 @@ CANDIDATE_PAD_S = 0.5
 
 
 def candidate_deadline(samples: list[float]) -> tuple[float, float, float]:
-    """The p99, the maximum and the candidate first-token deadline of completed timings."""
+    """Compute the p99, maximum, and padded candidate deadline from completed timings."""
     if not samples or any(not math.isfinite(value) or value < 0 for value in samples):
         raise ValueError("candidate deadline requires finite completed timings")
     ordered = sorted(samples)
@@ -70,7 +69,7 @@ def evidence_problems(
     engines: Sequence[EngineSpec] | None = None,
     contract: EngineContract | None = None,
 ) -> list[str]:
-    """Problems that stop a calibration document from covering engines under a contract."""
+    """Validate `document` against `cfg`, `engines`, and `contract` and return any problems."""
     engines = cfg.engines if engines is None else engines
     contract = cfg.engine_contract if contract is None else contract
     problems: list[str] = []
@@ -234,7 +233,7 @@ def evidence_problems(
 def build_evidence(
     document: dict[str, Any], contract: EngineContract | None
 ) -> dict[str, Any] | None:
-    """Calibration document of a contract: the top level or its `builds` entry, or None."""
+    """Return the calibration entry matching `contract` at top level or under `builds`."""
     fingerprint = contract.fingerprint() if contract else None
     if document.get("contract_fingerprint") == fingerprint:
         return document
@@ -244,7 +243,7 @@ def build_evidence(
 
 
 def _read_document(path: Path) -> dict[str, Any] | str:
-    """Calibration document read from its file, or the problem with the file."""
+    """Read and parse a JSON calibration file, or return an error message."""
     try:
         document = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
@@ -257,7 +256,7 @@ def _read_document(path: Path) -> dict[str, Any] | str:
 def next_build_problem(
     cfg: FleetConfig, contract: EngineContract, engines: Sequence[EngineSpec]
 ) -> str:
-    """Problem with next-build calibration for its engines, or empty string."""
+    """Return any validation failure in the next-build calibration entry, or `""`."""
     path = cfg.first_token_calibration_path
     if path is None:
         return ""
@@ -341,7 +340,7 @@ def promote_build_evidence(path: Path, fingerprint: str) -> None:
 def _build_groups(
     cfg: FleetConfig, engines: Sequence[EngineSpec], builds: EngineBuilds | None
 ) -> list[tuple[str, EngineContract | None, list[EngineSpec]]]:
-    """Engines grouped by the build that each runs, with the contract of the build."""
+    """Group `engines` by active build and pair each group with its engine contract."""
     if builds is None or builds.next is None:
         return [("current", cfg.engine_contract, list(engines))]
     groups: dict[str, list[EngineSpec]] = {}
@@ -367,7 +366,7 @@ def _status(engines: Mapping[str, EngineLabel]) -> EngineLabel:
 
 @dataclass(frozen=True)
 class CalibrationCheck:
-    """Result of checking the first-token calibration against the running engines."""
+    """First-token calibration check result against running engines."""
 
     status: Literal["uncalibrated", "rejected", "measured", "reused"]
     problems: tuple[str, ...] = ()
@@ -379,7 +378,7 @@ class CalibrationCheck:
     longest_input_tokens: int | None = None
 
     def at_starts(self, starts: Mapping[str, float]) -> CalibrationCheck:
-        """Copy of the check that marks engines restarted since capture as reused."""
+        """Return a copy marking engines restarted since capture as `reused`."""
         if not self.engines:
             return self
         covered = {iid: start for iid, start in starts.items() if iid in self.process_starts}
@@ -387,7 +386,7 @@ class CalibrationCheck:
         return replace(self, status=_status(engines), engines=engines)
 
     def view(self) -> dict[str, Any]:
-        """Status, capture time, candidate deadline and engine labels for a report."""
+        """Format status, capture time, candidate deadline, and engine labels for reports."""
         return {
             "status": self.status,
             "captured_at_unix": self.captured_at_unix,
@@ -396,7 +395,7 @@ class CalibrationCheck:
         }
 
     def summary(self, deadline_s: float) -> str:
-        """One-line summary of the calibration against the configured deadline."""
+        """Format a one-line summary comparing calibration timings against `deadline_s`."""
         limits = f"candidate {self.candidate_deadline_s:.3f}s, deadline {deadline_s:g}s"
         reused = [iid for iid, label in self.engines.items() if label == "reused"]
         if reused:
@@ -416,7 +415,7 @@ async def verify_calibration(
     key: EngineKey | None = None,
     builds: EngineBuilds | None = None,
 ) -> CalibrationCheck:
-    """Check of the fleet's calibration file against the fleet and the running engines."""
+    """Verify the configured calibration file against the fleet and running engines."""
     engines = cfg.engines if engines is None else engines
     path = cfg.first_token_calibration_path
     if path is None:
@@ -430,8 +429,8 @@ async def verify_calibration(
     for build, contract, members in _build_groups(cfg, engines, builds):
         part = build_evidence(document, contract)
         if build == NEXT:
-            # The router refuses a pair join, a promotion and a next-build join or readmission
-            # until this document covers every engine of the next build.
+            # The router blocks pair joins, promotions, and next-build admissions until this
+            # calibration covers every next-build engine.
             urls = None if part is None else part.get("engine_urls")
             covered = [spec for spec in members if isinstance(urls, dict) and spec.iid in urls]
             for spec in members:

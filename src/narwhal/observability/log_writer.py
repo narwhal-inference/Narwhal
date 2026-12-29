@@ -42,7 +42,7 @@ class LogWriter:
         self._records.put((handler, record))
 
     def stop(self) -> None:
-        """Restore the original handlers and wait for the writer thread to drain queued records."""
+        """Restore original handlers and wait for the writer thread to drain the queue."""
         for logger in self._loggers:
             logger.handlers = [
                 handler.target if isinstance(handler, DeferredHandler) else handler
@@ -63,5 +63,5 @@ class LogWriter:
 
 
 def defer_handlers(loggers: Iterable[logging.Logger]) -> LogWriter:
-    """Wrap each logger's handlers so one background thread writes their records until `stop`."""
+    """Wrap each logger's handlers to write records on a background thread until `stop`."""
     return LogWriter(loggers)

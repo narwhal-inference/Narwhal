@@ -27,14 +27,14 @@ class Cohort(Generic[T]):
 
 
 def _since(row: Cohort[T], cutoff: float) -> Cohort[T]:
-    """Copy of a cohort last seen since a time, without its observations before that time."""
+    """Return a copy of `row` trimmed to observations at or after `cutoff`."""
     times: Sequence[float] = (row.first,) if row.times is None else row.times
     start = bisect_left(times, cutoff)
     return Cohort(row.value, times[start], row.last, row.count - start, row.overflow)
 
 
 class DemandWindow(Generic[T]):
-    """Bucketed history of observations with a bounded number of distinct values in each bucket."""
+    """Time-bucketed observation history with bounded distinct values per bucket."""
 
     def __init__(
         self,
@@ -64,7 +64,7 @@ class DemandWindow(Generic[T]):
         self._head = math.floor(clock() / bucket_s)
 
     def prune(self, now: float | None = None) -> None:
-        """Remove the buckets older than the retention period."""
+        """Drop buckets older than the retention window."""
         index = math.floor((self._clock() if now is None else now) / self.bucket_s)
         if index <= self._head:
             return
@@ -107,7 +107,7 @@ class DemandWindow(Generic[T]):
         return row
 
     def replace(self, row: Cohort[T] | None, value: T, *, at: float) -> Cohort[T] | None:
-        """Move one observation from its cohort to the cohort of a new value."""
+        """Move one observation at `at` from `row` into the cohort for `value`."""
         self.prune()
         index = math.floor(at / self.bucket_s)
         bucket = self._buckets.get(index)
@@ -131,7 +131,7 @@ class DemandWindow(Generic[T]):
         return self.add(value, at=at)
 
     def _cut(self, index: int, cutoff: float) -> Iterator[Cohort[T]]:
-        """Cohorts of one bucket without their observations before a time."""
+        """Yield cohorts in bucket `index` trimmed to observations at or after `cutoff`."""
         for row in self._buckets[index].values():
             if row.last >= cutoff:
                 yield row if row.first >= cutoff else _since(row, cutoff)
@@ -140,7 +140,7 @@ class DemandWindow(Generic[T]):
             yield overflow if overflow.first >= cutoff else _since(overflow, cutoff)
 
     def rows(self, since: float | None = None) -> Iterator[Cohort[T]]:
-        """Cohorts of the observations since a time."""
+        """Yield cohorts with observations at or after `since`, or across the retention window."""
         self.prune()
         cutoff = self._clock() - self.retained_s if since is None else since
         position = cutoff / self.bucket_s
@@ -153,7 +153,7 @@ class DemandWindow(Generic[T]):
                 yield from self._cut(index, cutoff)
 
     def count(self, since: float | None = None) -> int:
-        """Number of observations since a time."""
+        """Return the observation count at or after `since`, or across the retention window."""
         self.prune()
         cutoff = self._clock() - self.retained_s if since is None else since
         if not math.isfinite(cutoff / self.bucket_s):
@@ -165,18 +165,18 @@ class DemandWindow(Generic[T]):
         return total
 
     def evidence(self, since: float) -> tuple[int, float | None]:
-        """Number and earliest time of the observations at or after a time."""
+        """Return `(count, earliest_timestamp)` for observations at or after `since`."""
         rows = list(self.rows(since))
         return sum(row.count for row in rows), min((row.first for row in rows), default=None)
 
     def clear(self) -> None:
-        """Remove every observation."""
+        """Clear all buckets and counts."""
         self._buckets.clear()
         self._overflow.clear()
         self._totals.clear()
 
     def summary(self) -> dict[str, int | float]:
-        """Size and bounds of the retained history."""
+        """Return bucket settings, cell usage, and observation counts."""
         rows = list(self.rows())
         return {
             "bucket_s": self.bucket_s,
@@ -189,7 +189,7 @@ class DemandWindow(Generic[T]):
 
 
 def weighted_median(values: list[tuple[float, int]]) -> float:
-    """Median of values weighted by their counts."""
+    """Compute the weighted median of `(value, weight)` pairs."""
     count = sum(weight for _, weight in values)
     if not count:
         raise ValueError("median requires observations")

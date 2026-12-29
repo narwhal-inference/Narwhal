@@ -1,4 +1,4 @@
-"""Opening split: how many engines prefill when a router starts without a state handoff."""
+"""Initial prefill/decode engine split when a router starts without state handoff."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ REFERENCE_OUTPUT_TOKENS = 256
 
 
 def reference_prompts(profiles: Sequence[Profile]) -> tuple[int, ...] | None:
-    """Prompt lengths for sizing the opening split, or None for disjoint measured ranges."""
+    """Return prompt lengths for sizing the opening split, or None for disjoint ranges."""
     shortest = [p.prefill_min_tokens for p in profiles]
     longest = [p.prefill_max_tokens for p in profiles]
     if None in shortest or None in longest:
@@ -39,8 +39,8 @@ def reference_prompts(profiles: Sequence[Profile]) -> tuple[int, ...] | None:
 
 
 def _served_rps(profiles: Sequence[Profile], tpot_s: float, prompt: int) -> list[float] | None:
-    """Reference requests per second served at each prefill engine count, or None if unpriced."""
-    # The role controller prices the prefill and decode of an arrival with the same formulas.
+    """Return reference throughput in requests/s for each prefill count, or None if unpriced."""
+    # Match the prefill and decode capacity formulas used by DemandModel.
     if not all(
         p.covers_prefill(prompt) and p.covers_output(REFERENCE_OUTPUT_TOKENS) for p in profiles
     ):
@@ -59,7 +59,7 @@ def _served_rps(profiles: Sequence[Profile], tpot_s: float, prompt: int) -> list
 def profiled_prefill(
     profiles: Sequence[Profile], tpot_s: float, *, low: int, high: int
 ) -> int | None:
-    """Prefill engine count in [low, high] with the highest worst-case throughput share."""
+    """Choose the prefill count in `[low, high]` that maximizes worst-case throughput share."""
     engines = len(profiles)
     if not profiles or low > high or high >= engines or low < 1:
         return None
@@ -85,7 +85,7 @@ def profiled_prefill(
 
 
 def opening_target(scheduler: GlobalScheduler, configured: int) -> tuple[int, str] | None:
-    """Opening prefill engine count and its source, or None to keep the fleet file's roles."""
+    """Return `(prefill_count, source)` for the opening split, or None to keep current roles."""
     # The router counts unavailable engines in the split by their current role.
     instances = list(scheduler.monitor.instances.values())
     engines = len(instances)
@@ -112,7 +112,7 @@ def _host(inst: Instance) -> str:
 
 
 def _donor(scheduler: GlobalScheduler) -> Instance | None:
-    """Live unpinned decode engine on the URL host with the fewest prefill engines, or None."""
+    """Select a live unpinned decode engine on the host with the fewest prefill engines."""
     prefill = Counter(_host(inst) for inst in scheduler.monitor.pool(Role.PREFILL))
     donors = [
         inst for inst in scheduler.live_instances(Role.DECODE) if inst.iid not in scheduler.pinned
@@ -121,7 +121,7 @@ def _donor(scheduler: GlobalScheduler) -> Instance | None:
 
 
 def open_split(scheduler: GlobalScheduler, prefill: int) -> int:
-    """Switch live decode engines to prefill up to the target count; return count."""
+    """Switch live decode engines to prefill up to `prefill` and return the final prefill count."""
     for _ in scheduler.monitor.instances:
         donor = _donor(scheduler)
         if len(scheduler.monitor.pool(Role.PREFILL)) >= prefill or donor is None:
@@ -132,7 +132,7 @@ def open_split(scheduler: GlobalScheduler, prefill: int) -> int:
 
 
 def open_fleet(scheduler: GlobalScheduler, configured: int) -> None:
-    """Move engines to the opening split, from the configured count or the profiles."""
+    """Apply the opening prefill/decode split from configuration or engine profiles."""
     found = opening_target(scheduler, configured)
     if found is None:
         log.info("opening split: keeping the current roles")

@@ -167,7 +167,7 @@ class ToolActivity:
             self._completed = completed
 
     def snapshot(self, now: float | None = None) -> dict[str, Any]:
-        """Thread-safe snapshot of operation progress, gates, pairs, sweeps, and trial metrics."""
+        """Capture a thread-safe snapshot of progress, gates, pairs, sweeps, and trials."""
         completed, total = self._progress()
         with self._lock:
             reader = self._sweep_reader
@@ -206,7 +206,7 @@ class ToolActivity:
         return completed, total
 
     def render(self) -> Iterator[Metric]:
-        """Prometheus gauge metrics for the active operation, target engines, and step counts."""
+        """Yield Prometheus gauges for the active operation, target engines, and step counts."""
         with self._lock:
             engines = sorted(self._engines)
         completed, total = self._progress()
@@ -228,7 +228,7 @@ class ToolActivity:
 
 
 def listen_address(url: str, source: str = METRICS_URL_ENV) -> tuple[str, int]:
-    """Host and port of a tool metrics URL."""
+    """Parse and validate the `(host, port)` bind address from a tool metrics URL."""
     try:
         parsed = urlsplit(url)
         port = parsed.port

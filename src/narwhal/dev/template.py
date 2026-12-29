@@ -29,12 +29,12 @@ NCCL_ABOVE_SIDE_CHANNEL = 100
 
 
 def reference() -> dict:
-    """Installed reference dev template."""
+    """Load the installed reference dev template."""
     return _read_template("reference-v1.json")
 
 
 def default_template() -> dict:
-    """Default installed dev template."""
+    """Load the default installed dev template."""
     return _read_template("small-cuda-v1.json")
 
 
@@ -47,7 +47,7 @@ def _read_template(filename: str) -> dict:
 
 
 def _gpu_rows() -> list[dict[str, str]]:
-    """Product name and UUID for each GPU that `nvidia-smi` reports."""
+    """Query `nvidia-smi` and return the product name and UUID for each GPU."""
     # WSL2 installs nvidia-smi under /usr/lib/wsl/lib.
     executable = shutil.which("nvidia-smi") or "/usr/lib/wsl/lib/nvidia-smi"
     try:
@@ -91,7 +91,7 @@ _Ifaddrs._fields_ = [
 
 
 def _ipv4_addresses(interface: str) -> list[str]:
-    """IPv4 addresses of a network interface and its aliases."""
+    """List IPv4 addresses bound to `interface` and its aliases."""
     libc = ctypes.CDLL(None, use_errno=True)
     name = os.fsencode(interface)
     head = ctypes.POINTER(_Ifaddrs)()
@@ -116,7 +116,7 @@ def _ipv4_addresses(interface: str) -> list[str]:
 
 
 def _address(interface: str) -> str:
-    """IPv4 address of the fabric interface, or 127.0.0.1 on lo."""
+    """Resolve the IPv4 address of `interface`, or `127.0.0.1` on `lo`."""
     if not interface or not all(char.isalnum() or char in "_.-" for char in interface):
         raise ValueError("fabric interface must be a Linux network interface name")
     try:
@@ -145,7 +145,7 @@ def _check_packages(packages: dict[str, str]) -> None:
 
 
 def pinned_model_files(model: dict) -> dict[str, str]:
-    """Expected SHA-256 digest of each model file, keyed by filename."""
+    """Return expected SHA-256 digests for `model` files keyed by filename."""
     if "filename" not in model:
         return dict(model["files_sha256"])
     files = {model["filename"]: model["sha256"]}
@@ -155,13 +155,13 @@ def pinned_model_files(model: dict) -> dict[str, str]:
 
 
 def model_files(model: dict, model_path: Path) -> dict[Path, str]:
-    """Expected SHA-256 digest of each model file, keyed by file path."""
+    """Return expected SHA-256 digests for `model` files keyed by local path."""
     directory = model_path.parent if "filename" in model else model_path
     return {directory / name: expected for name, expected in pinned_model_files(model).items()}
 
 
 def _port_layout(template: dict, count: int) -> tuple[dict[str, int], set[int]]:
-    """Port mapping and allocated TCP ports for `count` engines, checked for collisions."""
+    """Validate and return the port mapping and allocated TCP ports for `count` engines."""
     ports = template["ports"]
     if not 2 <= count <= 8:
         raise ValueError("Narwhal shared-device fleet requires 2 to 8 engines")
@@ -204,12 +204,12 @@ _MIB = ("engine_memory_mib", "device_memory_mib")
 
 
 def _sized_in_mib(spec: dict) -> bool:
-    """Whether the template specifies engine memory budgets in MiB."""
+    """Return True when `spec` defines engine memory budgets in MiB."""
     return any(name in spec["allocation"] for name in _MIB)
 
 
 def _fraction(mib: int, total_mib: int) -> float:
-    """Fraction of total GPU memory for `mib`, rounded up to four decimal places."""
+    """Convert `mib` to a fraction of `total_mib`, rounded up to four decimal places."""
     share = (Decimal(mib) / Decimal(total_mib)).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
     return float(min(share, Decimal(1)))
 
@@ -228,14 +228,14 @@ def _check_budgets(allocation: dict, count: int) -> None:
 
 
 def instance_gpus(value: dict) -> list[str]:
-    """GPU UUIDs of an instance: one shared GPU, or one GPU for each engine."""
+    """Return the GPU UUID list for an instance (shared GPU or one per engine)."""
     return list(value["gpu_uuids"]) if "gpu_uuids" in value else [value["gpu_uuid"]]
 
 
 def _select_gpus(
     rows: list[dict[str, str]], gpu_uuid: str | None, gpu_uuids: list[str] | None, count: int
 ) -> list[dict[str, str]]:
-    """Selected GPU rows: one shared GPU or one dedicated GPU per engine."""
+    """Select one shared GPU or one dedicated GPU per engine from discovered rows."""
     if gpu_uuids is None:
         selected = [row for row in rows if gpu_uuid is None or row["uuid"] == gpu_uuid]
         if len(selected) != 1:
@@ -262,7 +262,7 @@ def _check_gpu_list(gpu_uuids: list[str], count: int) -> None:
 
 
 def starts_directly(value: dict) -> bool:
-    """Whether the template or instance starts its engines directly from a binary."""
+    """Return True when `value` starts engines directly from a binary."""
     return value.get("start") == "direct"
 
 
@@ -448,7 +448,7 @@ def _apply_settings(spec: dict, allocation: dict[str, Any], port_base: int | Non
 def _check_model(
     model: dict, model_dir: Path | None, model_path: Path | None
 ) -> tuple[Path, Path, Path]:
-    """Resolved tokenizer directory, model path, and config path after SHA-256 checks."""
+    """Resolve and verify the tokenizer directory, model path, and `config.json`."""
     hub = Path.home() / ".cache/huggingface/hub"
     snapshot = hub / ("models--" + model["repository"].replace("/", "--")) / "snapshots"
     model_path = model_path or snapshot / model["revision"] / model.get("filename", "")
@@ -491,7 +491,7 @@ def _check_model(
 def _allocate_gpus(
     spec: dict, gpu_uuid: str | None, gpu_uuids: list[str] | None, count: int
 ) -> list[dict[str, str]]:
-    """Selected GPU rows after checking product match, total VRAM, and free VRAM."""
+    """Validate GPU product and VRAM requirements and return the selected GPU rows."""
     if gpu_uuids is not None:
         _check_gpu_list(gpu_uuids, count)
     per_gpu = count if gpu_uuids is None else 1
@@ -555,7 +555,7 @@ def _documents(
     count: int,
     fabric_interface: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Generated `engine-launch.json` and `fleet.json` mappings for the instance."""
+    """Build the `engine-launch.json` and `fleet.json` mappings for the instance."""
     launch: dict[str, Any] = {
         "schema": "narwhal.engine-launch",
         "schema_version": 1,
@@ -636,7 +636,7 @@ def _documents(
 def _write_instance(
     output: Path, spec: dict, fleet: dict, launch: dict, instance: dict[str, Any]
 ) -> None:
-    """Write the instance files, and remove them all when one write fails."""
+    """Write all instance files or remove any partial files on failure."""
     written: list[Path] = []
     try:
         for name, document in (

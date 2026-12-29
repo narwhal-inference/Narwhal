@@ -50,7 +50,7 @@ _active: ContextVar[_Result | None] = ContextVar("command_result", default=None)
 
 
 def json_mode() -> bool:
-    """Whether the active command emits a JSON result document."""
+    """Return True when the active command emits a JSON result document."""
     return _active.get() is not None
 
 
@@ -76,7 +76,7 @@ def add_color(parser: argparse.ArgumentParser) -> None:
 
 
 def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
-    """Arguments without valid `--color` flags, plus the selected color mode."""
+    """Strip valid `--color` flags from `argv` and return the remaining args and color mode."""
     stripped: list[str] = []
     selected: ColorMode = "auto"
     index = 0
@@ -101,13 +101,13 @@ def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
 
 
 def protect_environment(name: str) -> None:
-    """Register an environment variable's value for redaction from the active result."""
+    """Mark an environment variable's value for redaction in the active result."""
     if (result := _active.get()) is not None and name and (value := os.environ.get(name)):
         result.secrets.add(value)
 
 
 def protect_value(value: str | None) -> None:
-    """Register a secret value for redaction from the active result."""
+    """Mark a secret string for redaction in the active result."""
     if (result := _active.get()) is not None and value:
         result.secrets.add(value)
 
@@ -133,7 +133,7 @@ def set_status(status: str) -> None:
 
 
 def _signature(path: Path) -> tuple[int, int] | None:
-    """File modification time in nanoseconds and byte size, or None if absent."""
+    """Return a file's `(mtime_ns, size)` tuple, or None if `path` is missing or unreadable."""
     try:
         stat = path.stat()
         return stat.st_mtime_ns, stat.st_size
@@ -173,7 +173,7 @@ def record_error(
 
 
 class _RedactedStream:
-    """Line-buffered text stream that redacts secrets and records the last argument error."""
+    """Line-buffered stream wrapper that redacts secrets and captures the last argument error."""
 
     def __init__(self, stream: TextIO, redact: Callable[[str], str]) -> None:
         self.stream = stream
@@ -200,7 +200,7 @@ class _RedactedStream:
         self.stream.flush()
 
     def isatty(self) -> bool:
-        """Whether the stream is an interactive terminal (always False)."""
+        """Return False because the redacted wrapper is never an interactive terminal."""
         return False
 
 
@@ -237,7 +237,7 @@ def _child_stdout(diagnostics: _RedactedStream) -> Iterator[None]:
 
 
 def output_arguments(argv: list[str]) -> tuple[list[str], bool]:
-    """Arguments without `--format`, plus whether `--format json` appears."""
+    """Strip `--format` flags from `argv` and return the remaining args and JSON-mode flag."""
     stripped: list[str] = []
     requested = False
     index = 0
@@ -258,7 +258,7 @@ def output_arguments(argv: list[str]) -> tuple[list[str], bool]:
 
 
 def _exception(exc: BaseException) -> tuple[str, str]:
-    """Result status and error code mapped from `exc`."""
+    """Map `exc` to a `(status, error_code)` pair."""
     if isinstance(exc, KeyboardInterrupt):
         return "interrupted", "stage_cancelled" if hasattr(exc, "stage") else "interrupted"
     if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) or (

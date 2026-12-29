@@ -33,7 +33,7 @@ PAIR_MIN_HOSTS = 3
 
 
 def wizard_eligible(raw_argv: Sequence[str] | None) -> bool:
-    """Whether `raw_argv` equals `['deploy', 'init']` with no extra flags."""
+    """Return True when `raw_argv` is `['deploy', 'init']` with no extra flags."""
     return raw_argv is not None and list(raw_argv) == ["deploy", "init"]
 
 

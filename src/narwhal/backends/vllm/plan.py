@@ -1,4 +1,4 @@
-"""Launch settings, runtime validation and serving arguments of vLLM."""
+"""Launch settings, runtime validation, and serving argument builders for vLLM."""
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ SETTINGS = LaunchSettings(
 
 
 def validate_runtime(runtime: dict) -> None:
-    """Validate the runtime settings of a vLLM launch."""
+    """Validate runtime settings, package pins, flags, and environment for vLLM."""
     packages = runtime.get("expected_packages", {})
     if not packages.get("vllm") or not any(name in packages for name in ("nixl", "nixl-rocm")):
         raise ValueError("runtime.expected_packages requires pinned vLLM and NIXL versions")
@@ -123,7 +123,7 @@ def validate_runtime(runtime: dict) -> None:
 
 
 def runtime_pins(runtime: dict) -> dict:
-    """GGUF plugin digests pinned in the runtime settings."""
+    """Return pinned GGUF plugin SHA-256 digests from `runtime`."""
     return {name: runtime[name] for name in GGUF_PLUGIN_PINS if name in runtime}
 
 
@@ -137,7 +137,7 @@ def serve_args(
     kv_events: dict | None,
     evict_peers: bool,
 ) -> tuple[list[str], dict]:
-    """Serving arguments and NIXL connector configuration of an engine."""
+    """Build vLLM serving arguments and NIXL `KVTransferConfig` settings."""
     runtime = record["runtime"]
     connector = {
         "kv_connector": "NixlConnector",
@@ -176,5 +176,5 @@ def serve_args(
 
 
 def memory_fraction(args: list[str]) -> str | None:
-    """GPU memory fraction in the serving arguments."""
+    """Extract `--gpu-memory-utilization` from `args`, if present."""
     return option(args, "--gpu-memory-utilization")

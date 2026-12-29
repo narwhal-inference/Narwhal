@@ -1,4 +1,4 @@
-"""Python scripts that inspect the connector and model of a vLLM engine."""
+"""In-container Python inspection scripts for vLLM connectors and models."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ print({HANDSHAKE_POLICY_TAG!r} + json.dumps({{
 
 
 def connector_config(plan: dict) -> dict:
-    """Connector configuration in the serving arguments of a plan."""
+    """Extract and validate `--kv-transfer-config` against `plan['connector']`."""
     arguments = plan["args"]
     connector = json.loads(arguments[arguments.index("--kv-transfer-config") + 1])
     if connector != plan["connector"]:
@@ -139,10 +139,10 @@ _ARGUMENTS = {
 
 
 def inspection(plan: dict, plan_sha256: str, name: str) -> list[str]:
-    """Python arguments of a named inspection."""
+    """Build the Python `-c` arguments for inspection `name`."""
     return _ARGUMENTS[name](plan, plan_sha256)
 
 
 def inspections(plan: dict, plan_sha256: str) -> dict[str, list[str]]:
-    """Python arguments of every inspection, by name."""
+    """Build Python `-c` arguments for all registered vLLM inspections."""
     return {name: inspection(plan, plan_sha256, name) for name in _ARGUMENTS}

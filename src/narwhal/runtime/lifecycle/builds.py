@@ -1,4 +1,4 @@
-"""Acceptance, promotion and withdrawal of the next engine build."""
+"""Acceptance, promotion, and withdrawal of staged engine builds."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 def builds_document(router: NarwhalRouter, *, error: str = "") -> dict[str, Any]:
-    """Versioned document of the accepted engine builds and the build of each member."""
+    """Build the versioned status document for accepted and per-engine builds."""
     builds = router.builds
     current, upcoming = builds.current, builds.next
     return versioned(
@@ -44,7 +44,7 @@ def builds_document(router: NarwhalRouter, *, error: str = "") -> dict[str, Any]
 
 
 def engines_problem(engines: list[str]) -> str:
-    """Problem with the engine IDs bound to a next build, or an empty string."""
+    """Validate engine IDs bound to a staged build and return any error message."""
     if not engines:
         return "engines must name at least one engine"
     if any(not IID.fullmatch(iid) for iid in engines):
@@ -55,7 +55,7 @@ def engines_problem(engines: list[str]) -> str:
 
 
 def accept_build(router: NarwhalRouter, contract: EngineContract, engines: list[str]) -> None:
-    """Accept a next build bound to the named engines, or raise the reason it is refused."""
+    """Accept a staged engine build bound to `engines`, or raise LifecycleError."""
     cfg, builds = router.cfg, router.builds
     if router.standby_peer or router.lease is not None:
         raise LifecycleError(
@@ -87,7 +87,7 @@ def accept_build(router: NarwhalRouter, contract: EngineContract, engines: list[
 
 
 def promote_build(router: NarwhalRouter) -> None:
-    """Make the next build the current one if every member runs it."""
+    """Promote the staged build to current once every member engine runs it."""
     builds = router.builds
     if builds.next is None:
         raise LifecycleError("no next build is accepted")
@@ -105,7 +105,7 @@ def promote_build(router: NarwhalRouter) -> None:
 
 
 def withdraw_build(router: NarwhalRouter) -> None:
-    """Withdraw the next build if every member runs the current build."""
+    """Withdraw the staged build once every member engine runs the current build."""
     builds = router.builds
     if builds.next is None:
         raise LifecycleError("no next build is accepted")

@@ -1,4 +1,4 @@
-"""KV handoff between TensorRT-LLM engines through the cache transceiver."""
+"""Cache-transceiver KV handoff connector for TensorRT-LLM engines."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _ints(values: object) -> bool:
 
 
 class TransceiverConnector(KvConnector):
-    """KV handoff from context-only to generation-only requests."""
+    """KV handoff connector between context-only prefill and generation-only decode."""
 
     param_key = PARAMS
     diagnostics_fields: ClassVar[tuple[str, ...]] = ("ctx_request_id",)
@@ -29,11 +29,11 @@ class TransceiverConnector(KvConnector):
         self.contract_name = contract_name
 
     def handoff_bound(self, lease_s: int) -> float:
-        """Seconds that a handoff stays usable before the transfer timeout nears."""
+        """Return how long a handoff remains usable within its lease margin, in seconds."""
         return float(lease_s - lease_s // self.renewal_divisor)
 
     def prefill_params(self) -> dict[str, Any]:
-        """Body fields that make the engine run a context-only request."""
+        """Return `disaggregated_params` fields for a `context_only` prefill request."""
         return {
             PARAMS: {
                 "request_type": "context_only",
@@ -42,7 +42,7 @@ class TransceiverConnector(KvConnector):
         }
 
     def extract(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Validated transfer parameters in a prefill response, or a recompute marker."""
+        """Extract and validate handoff parameters or a recompute marker from a prefill reply."""
         if not isinstance(payload, dict):
             raise ValueError("prefill response must be an object")
         choices = payload.get("choices")
@@ -79,7 +79,7 @@ class TransceiverConnector(KvConnector):
             raise ValueError("encoded_opaque_state must be a string")
 
     def attach(self, body: dict[str, Any], params: dict[str, Any]) -> None:
-        """Add the transfer parameters and the prompt token IDs to a decode request."""
+        """Attach `generation_only` handoff parameters and prompt token IDs to a decode body."""
         if params == {RECOMPUTE: True}:
             return
         self._validate(params)
@@ -99,7 +99,7 @@ class TransceiverConnector(KvConnector):
         url: str,
         endpoint: str,
     ) -> dict[str, Any]:
-        """Request body of the decode leg, with the parameters of a handoff from another engine."""
+        """Build the streaming decode body, attaching handoff fields for remote prefills."""
         leg = {**body, "stream": True}
         leg.pop(PARAMS, None)
         leg.pop(PROMPT_IDS, None)

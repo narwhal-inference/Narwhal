@@ -1,4 +1,4 @@
-"""Checks of a fleet configuration across its fields."""
+"""Cross-field validation rules for `FleetConfig` and `EngineContract`."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 def validate(config: FleetConfig, source: str = "config") -> None:
-    """Check a fleet configuration and raise one error that lists every problem."""
+    """Validate `config` across all sections and raise `ValueError` listing every problem."""
     problems: list[str] = []
     _check_limits(config, problems)
     _check_reactive(config, problems)
@@ -344,7 +344,7 @@ def _check_contract(config: FleetConfig, problems: list[str]) -> None:
 def contract_problems(
     contract: EngineContract, attested: frozenset[str] | None, backend: str, label: str = ""
 ) -> list[str]:
-    """Problems with the fields of an engine contract for the engines of a backend."""
+    """Validate `contract` against `attested` fields for `backend` and return any errors."""
     label = label or "engine_contract"
     problems = []
     if not contract.engine_version:

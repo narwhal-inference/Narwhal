@@ -36,7 +36,7 @@ def _stage(
     after: tuple[str, ...] = (),
     produces: tuple[str, ...] = (),
 ) -> Stage:
-    """Deploy stage of that name, with the scope, order and recovery page of the local target."""
+    """Build a local-target `Stage` from the shared deploy stage definition."""
     return replace(
         _DEPLOY_STAGES[name],
         scope=scope,
@@ -49,7 +49,7 @@ def _stage(
 
 
 def _shared(name: str, stages: tuple[Stage, ...], scope: str | None = None) -> Fact:
-    """Deploy fact of that name, with only the reruns of the local stages."""
+    """Adapt a shared deploy `Fact` to rerun only stages present in `stages`."""
     fact = _DEPLOY_FACTS[name]
     names = {stage.name for stage in stages}
     return replace(
@@ -75,7 +75,7 @@ def _verify() -> Stage:
 
 
 def _verified(what: str) -> Fact:
-    """Fact that reruns `verify` when the verified router restarted or is not ready."""
+    """Build the verification `Fact` that reruns `verify` when router readiness lapses."""
     return Fact(
         "verification",
         LIVE,
@@ -87,13 +87,13 @@ def _verified(what: str) -> Fact:
 
 
 def _router_restarted(stages: tuple[Stage, ...]) -> Fact:
-    """Fact for a restarted router, which also reruns `verify`."""
+    """Build the `router_identity` `Fact` configured to rerun `verify` on restart."""
     fact = _shared("router_identity", stages, scope=RUN)
     return replace(fact, reruns=(*fact.reruns, Rerun("verify")))
 
 
 def _inputs(files: str) -> tuple[Fact, ...]:
-    """Input facts whose change reruns every stage from `package` onward."""
+    """Build the input `Fact` entries that rerun `package` and downstream stages."""
     return (
         Fact(
             "instance",
@@ -124,7 +124,7 @@ def _inputs(files: str) -> tuple[Fact, ...]:
 
 
 def _engines_restarted(reruns: tuple[Rerun, ...]) -> Fact:
-    """Fact for an engine process that restarted."""
+    """Build the `engine_identity` `Fact` for restarted engine processes."""
     return replace(
         _DEPLOY_FACTS["engine_identity"],
         scope=RUN,

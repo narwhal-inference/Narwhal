@@ -1,4 +1,4 @@
-"""Engine builds that the router accepts, and the build that each engine runs."""
+"""Accepted engine build contracts and per-engine build tracking."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ FIXED_FIELDS = (
 
 
 def fixed_change(current: EngineContract, proposed: EngineContract) -> str:
-    """Refusal naming a changed model or cache-geometry field, or an empty string."""
+    """Describe the first changed model or KV geometry field, or return an empty string."""
     for name in FIXED_FIELDS:
         kept, changed = getattr(current, name), getattr(proposed, name)
         if kept != changed:
@@ -36,7 +36,7 @@ def fixed_change(current: EngineContract, proposed: EngineContract) -> str:
 def build_problem(
     current: EngineContract, proposed: EngineContract, attested: Collection[str] | None
 ) -> str:
-    """Reason a contract cannot become the next build, or an empty string."""
+    """Validate a proposed next build contract and return a refusal reason or empty string."""
     if missing := proposed.missing(attested):
         return f"the next build leaves contract field(s) unset: {', '.join(missing)}"
     if change := fixed_change(current, proposed):
@@ -48,38 +48,38 @@ def build_problem(
 
 @dataclass
 class EngineBuilds:
-    """Current engine build, the next build and its bound engines, and the build of each engine."""
+    """Active and staged engine build contracts and per-engine build assignments."""
 
     current: EngineContract | None
     next: EngineContract | None = None
     bound: tuple[str, ...] = ()
     on_next: set[str] = field(default_factory=set)
-    # Fingerprint of the engine contract in the router's fleet file. promote leaves it unchanged.
+    # Fingerprint of the initial fleet-file contract. promote() leaves this value unchanged.
     origin: str | None = None
 
     @classmethod
     def of_fleet(cls, contract: EngineContract | None) -> EngineBuilds:
-        """Builds of a router that starts from the fleet file's engine contract."""
+        """Initialize build state from the fleet configuration's engine contract."""
         return cls(contract, origin=None if contract is None else contract.fingerprint())
 
     def alternate(self, iid: str) -> EngineContract | None:
-        """Next build when an engine is bound to it, or None."""
+        """Return the staged next contract if the engine is bound to it, or None."""
         return self.next if iid in self.bound else None
 
     def build(self, iid: str) -> str:
-        """Build that an engine last attested: `current` or `next`."""
+        """Return the build slot (`current` or `next`) that the engine last attested."""
         return NEXT if iid in self.on_next else CURRENT
 
     def contract(self, build: str) -> EngineContract | None:
-        """Contract of a build."""
+        """Return the engine contract for the named build slot."""
         return self.next if build == NEXT else self.current
 
     def running(self, specs: Iterable[EngineSpec], build: str) -> list[EngineSpec]:
-        """Engine entries of the engines whose latest attestation matched a build."""
+        """Filter engine specs to those last attested on the named build."""
         return [spec for spec in specs if self.build(spec.iid) == build]
 
     def record(self, iid: str, contract: EngineContract | None) -> bool:
-        """Record the build that an engine attests, and return whether the build changed."""
+        """Record which build an engine attested and return True if its build slot changed."""
         runs_next = self.next is not None and contract == self.next
         if runs_next == (iid in self.on_next):
             return False
@@ -90,19 +90,19 @@ class EngineBuilds:
         return True
 
     def forget(self, iid: str) -> bool:
-        """Drop the build of an engine, and return whether it ran the next build."""
+        """Clear build tracking for an engine and return True if it was on the next build."""
         if iid not in self.on_next:
             return False
         self.on_next.discard(iid)
         return True
 
     def accept(self, contract: EngineContract, engines: Iterable[str]) -> None:
-        """Accept a next build for the engines bound to it."""
+        """Stage a next build contract and bind the target engines to it."""
         self.next = contract
         self.bound = tuple(engines)
 
     def promote(self) -> EngineContract:
-        """Make the next build the current one and return it."""
+        """Promote the staged next build to current and return its contract."""
         if self.next is None:
             raise ValueError("no next build is accepted")
         self.current, self.next, self.bound = self.next, None, ()
@@ -110,18 +110,18 @@ class EngineBuilds:
         return self.current
 
     def withdraw(self) -> None:
-        """Drop the next build."""
+        """Clear the staged next build and all bindings to it."""
         self.next, self.bound = None, ()
         self.on_next.clear()
 
     def placement(self, members: Iterable[str]) -> dict[str, str] | None:
-        """Build of each member while two builds are accepted, or None with one build."""
+        """Map each member engine ID to its build slot when a next build is staged, else None."""
         if self.next is None:
             return None
         return {iid: self.build(iid) for iid in members}
 
     def handoff(self) -> dict[str, Any]:
-        """Accepted builds in the form of the handoff's builds field."""
+        """Serialize the build state for router state handoff."""
         return {
             "current": None if self.current is None else self.current.fields(),
             "next": None if self.next is None else self.next.fields(),
@@ -132,7 +132,7 @@ class EngineBuilds:
 
     @classmethod
     def restore(cls, raw: Any) -> EngineBuilds:
-        """Accepted builds read from a state handoff."""
+        """Deserialize and validate build state from a router handoff payload."""
         if not isinstance(raw, dict) or set(raw) != {
             "current",
             "next",

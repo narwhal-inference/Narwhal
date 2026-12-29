@@ -1,4 +1,4 @@
-"""Request and response models of the router HTTP API."""
+"""Pydantic request and response models for the router HTTP API."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ class HealthOut(BaseModel):
 
 
 class ModelOut(BaseModel):
-    """The model served by the router."""
+    """Model entry served by the router."""
 
     id: str = Field(description="Served model name, from the `model` key of the router fleet file")
     object: str = Field(description="Always `model`")
@@ -28,14 +28,14 @@ class ModelOut(BaseModel):
 
 
 class ModelsOut(BaseModel):
-    """List that contains the model served by the router."""
+    """List response containing the served model."""
 
     object: str = Field(description="Always `list`")
     data: list[ModelOut] = Field(description="List that contains the model served by the router")
 
 
 class AdmissionOut(BaseModel):
-    """Admission seats, queue depths, saturation and refusal counts."""
+    """Admission seats, queue depths, saturation, and refusal counts."""
 
     inflight: int = Field(description="Number of requests with an admission seat")
     queued: int = Field(default=0, description="Number of requests in the admission queue")
@@ -112,7 +112,7 @@ class AdmissionOut(BaseModel):
 
 
 class AttemptFailuresOut(BaseModel):
-    """Count of failed attempts for one phase and reason."""
+    """Failed attempt count for one request phase and failure reason."""
 
     phase: str = Field(
         description="Phase of the request when the attempt failed, such as `prefill` or `decode`"
@@ -122,7 +122,7 @@ class AttemptFailuresOut(BaseModel):
 
 
 class EngineSeatsOut(BaseModel):
-    """Prefill and decode seat limits of one engine."""
+    """Prefill and decode seat limits for one engine."""
 
     prefill: int = Field(
         default=0,
@@ -142,7 +142,7 @@ class EngineSeatsOut(BaseModel):
 
 
 class SeatsOut(BaseModel):
-    """Mean prompt length and seat limits of each engine."""
+    """Mean prompt length and per-engine seat limits."""
 
     mean_input_len: float | None = Field(
         default=None,
@@ -155,7 +155,7 @@ class SeatsOut(BaseModel):
 
 
 class EngineHandoffOut(BaseModel):
-    """KV lease, renewal margin and handoff bound of one engine, in seconds."""
+    """KV lease, renewal margin, and handoff bound in seconds for one engine."""
 
     kv_lease_s: int | None = Field(
         default=None,
@@ -228,7 +228,7 @@ class ServingOut(BaseModel):
 
 
 class HttpPoolsOut(BaseModel):
-    """Connection limits and pool timeout of the router's HTTP pools to the engines."""
+    """Connection limits and pool timeout for router-to-engine HTTP pools."""
 
     data_connections: int = Field(
         description="Most connections the router opens to each engine for request legs, "
@@ -246,14 +246,14 @@ class HttpPoolsOut(BaseModel):
 
 
 class PoolsOut(BaseModel):
-    """Engines in the prefill pool and in the decode pool."""
+    """Engine IDs assigned to the prefill and decode pools."""
 
     prefill: list[str] = Field(description="Engines in the prefill role, available or not, sorted")
     decode: list[str] = Field(description="Engines in the decode role, available or not, sorted")
 
 
 class LoadOut(BaseModel):
-    """Load of the prefill pool and of the decode pool."""
+    """Observed load ratios for the prefill and decode pools."""
 
     prefill: float = Field(
         description="Mean prefill load of the available engines that do prefill work, as a "
@@ -268,7 +268,7 @@ class LoadOut(BaseModel):
 
 
 class ThresholdsOut(BaseModel):
-    """Role control thresholds from the configuration."""
+    """Configured role-control thresholds."""
 
     expand: float = Field(
         description="Pressure threshold for expanding a role pool, `controller.thresholds.expand`"
@@ -313,14 +313,14 @@ class SLOOut(BaseModel):
 
 
 class ResidentOut(BaseModel):
-    """Requests resident on an engine in each phase."""
+    """Resident prefill and decode legs on one engine."""
 
     prefill: int = Field(description="Prefill legs resident on the engine")
     decode: int = Field(description="Decode legs resident on the engine")
 
 
 class FlipOut(BaseModel):
-    """One role change of an engine."""
+    """Recorded engine role change."""
 
     at: float = Field(description="Router monotonic clock reading at the role change, in seconds")
     iid: str = Field(description="Engine ID")
@@ -335,7 +335,7 @@ class FlipOut(BaseModel):
 
 
 class FlipRefusedOut(BaseModel):
-    """One role change that the scheduler refused."""
+    """Role change blocked by a scheduler guard or advisory mode."""
 
     at: float = Field(description="Router monotonic clock reading at the refusal, in seconds")
     to: str = Field(description="Role of the refused move: `prefill` or `decode`")
@@ -374,7 +374,7 @@ class AttainmentOut(BaseModel):
 
 
 class DemandEvidenceOut(BaseModel):
-    """Demand evidence that gates a move of an engine from decode to prefill."""
+    """Demand evidence gating a decode-to-prefill role move."""
 
     span_s: float = Field(
         default=0.0, description="Seconds from the oldest arrival counted in the evidence to now"
@@ -438,7 +438,7 @@ class DemandEvidenceOut(BaseModel):
 
 
 class MonitoringStageOut(BaseModel):
-    """Failure counts of one monitoring stage."""
+    """Failure counters for one monitoring stage."""
 
     failures: int = Field(default=0, description="Failures of the stage")
     consecutive: int = Field(
@@ -455,7 +455,7 @@ class MonitoringStageOut(BaseModel):
 
 
 class MonitoringOut(BaseModel):
-    """Health of the monitoring loop, event loop load and failures of each stage."""
+    """Monitoring loop health, event-loop lag, and per-stage failure counts."""
 
     degraded: bool = Field(
         default=False,
@@ -493,7 +493,7 @@ class MonitoringOut(BaseModel):
 
 
 class DecodeFloorOut(BaseModel):
-    """Decode engine minimum and the moves made to restore it."""
+    """Decode engine floor status and restoration move count."""
 
     min_decode: int = Field(
         default=1,
@@ -511,7 +511,7 @@ class DecodeFloorOut(BaseModel):
 
 
 class ControllerDecisionOut(BaseModel):
-    """One role controller decision with the measurements behind it."""
+    """Role controller decision record and supporting demand measurements."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -910,7 +910,7 @@ class ControllerDecisionOut(BaseModel):
 
 
 class ControlOut(BaseModel):
-    """Role controller decision and role change counts, with the last decision."""
+    """Role controller decision counters, flip counts, and latest decision."""
 
     advisory: bool = Field(
         default=False,
@@ -944,7 +944,7 @@ class ControlOut(BaseModel):
 
 
 class BelowFloorOut(BaseModel):
-    """Breaches of the prefill engine minimum and the time spent below it."""
+    """Prefill engine floor status and cumulative breach duration."""
 
     active: bool = Field(
         description="True while a breach of `controller.min_prefill` is active. Breaches start "
@@ -969,7 +969,7 @@ class BelowFloorOut(BaseModel):
 
 
 class MembershipStateOut(BaseModel):
-    """Membership generation and counts of join and leave outcomes."""
+    """Membership generation, join and leave counters, and attested builds."""
 
     generation: int = Field(
         default=0,
@@ -994,7 +994,7 @@ class MembershipStateOut(BaseModel):
 
 
 class HAOut(BaseModel):
-    """Lease role, epoch and holder of the router."""
+    """Router high-availability lease role, epoch, and holder."""
 
     ready: bool = Field(
         description="True when the router controls the fleet with healthy monitoring, verified "
@@ -1025,7 +1025,7 @@ class HAOut(BaseModel):
 
 
 class DrainIn(BaseModel):
-    """Engines to drain, as one engine or a whole-wave drain."""
+    """Drain request payload for individual engines or a whole wave."""
 
     engines: list[str] = Field(
         default_factory=list,
@@ -1047,7 +1047,7 @@ class DrainIn(BaseModel):
 
 
 class SharedDeviceIn(BaseModel):
-    """GPU share of an engine that runs on a shared device."""
+    """GPU memory allocation for an engine in a shared-GPU group."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1062,7 +1062,7 @@ class SharedDeviceIn(BaseModel):
 
 
 class EngineSpecIn(BaseModel):
-    """Engine entry to add to the fleet."""
+    """Candidate engine specification for a fleet join request."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1100,7 +1100,7 @@ class PairDecodeIn(EngineSpecIn):
 
 
 class EnginePairIn(BaseModel):
-    """Prefill and decode engines of the next build that join as a pair."""
+    """Next-build prefill and decode engine pair to join together."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1111,7 +1111,7 @@ class EnginePairIn(BaseModel):
 
 
 class EngineSpecOut(BaseModel):
-    """Engine entry in the membership."""
+    """Configured engine entry in fleet membership."""
 
     iid: str = Field(description="Engine ID")
     url: str = Field(description="Base URL of the engine's OpenAI-compatible server")
@@ -1131,7 +1131,7 @@ class EngineSpecOut(BaseModel):
 
 
 class JoinOut(BaseModel):
-    """Result of one engine's join, with the checks passed and failed."""
+    """Validation outcome for a single joining engine."""
 
     iid: str = Field(description="Engine ID of the candidate")
     joined: bool = Field(description="True when the candidate joined the membership")
@@ -1143,7 +1143,7 @@ class JoinOut(BaseModel):
 
 
 class MembershipOut(BaseModel):
-    """Membership document: generation, engines and the result of the request."""
+    """Versioned fleet membership document and join outcome."""
 
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -1173,7 +1173,7 @@ class MembershipOut(BaseModel):
 
 
 class EngineBuildIn(BaseModel):
-    """Next engine build and the engines that may attest it."""
+    """Next engine build contract and allowed engine IDs."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1184,7 +1184,7 @@ class EngineBuildIn(BaseModel):
 
 
 class CurrentBuildOut(BaseModel):
-    """Current engine build and its contract fingerprint."""
+    """Current engine build contract and SHA-256 fingerprint."""
 
     fingerprint: str = Field(
         description="Contract fingerprint: first 16 hex digits of its SHA-256 digest"
@@ -1193,13 +1193,13 @@ class CurrentBuildOut(BaseModel):
 
 
 class NextBuildOut(CurrentBuildOut):
-    """Engine contract of the next build and the engines bound to it."""
+    """Next engine build contract, fingerprint, and bound engine IDs."""
 
     engines: list[str] = Field(description="Engine IDs that may attest the next build")
 
 
 class EngineBuildsOut(BaseModel):
-    """Engine builds document: accepted builds, the build of each member and the request result."""
+    """Accepted engine build contracts and per-member build assignments."""
 
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -1221,7 +1221,7 @@ class EngineBuildsOut(BaseModel):
 
 
 class ReadmitIn(BaseModel):
-    """Engines to validate and readmit, as one engine or the active wave."""
+    """Readmission request payload for individual engines or the active wave."""
 
     engines: list[str] = Field(
         default_factory=list,
@@ -1234,7 +1234,7 @@ class ReadmitIn(BaseModel):
 
 
 class LifecycleWaveOut(BaseModel):
-    """Active restart wave and whether its engines can stop."""
+    """Active whole-wave operation status and stop readiness."""
 
     id: str = Field(
         description="ID of the active whole-wave drain, recovery or restart. Empty when none is "
@@ -1266,7 +1266,7 @@ class LifecycleRouterOut(BaseModel):
 
 
 class LifecycleEngineOut(BaseModel):
-    """Drain and readmission state of one engine."""
+    """Drain, validation, and process-identity state for one engine."""
 
     state: str = Field(
         description="Lifecycle state: `active`, `draining`, `drained`, `deadline_exceeded`, "
@@ -1320,7 +1320,7 @@ class LifecycleEngineOut(BaseModel):
 
 
 class LifecycleViewOut(BaseModel):
-    """Lifecycle state of the router, the wave and every engine."""
+    """Lifecycle snapshot covering the router, active wave, and member engines."""
 
     engine_restart_policy: Literal["individual", "whole_wave"] = Field(
         default="individual",
@@ -1342,7 +1342,7 @@ class LifecycleViewOut(BaseModel):
 
 
 class HealthEngineOut(BaseModel):
-    """Decode drift window counts of one engine."""
+    """Decode drift window counters for one engine."""
 
     scored: int = Field(default=0, description="Drift windows that closed with a score")
     undersampled: int = Field(
@@ -1365,7 +1365,7 @@ class HealthEngineOut(BaseModel):
 
 
 class EngineStreaksOut(BaseModel):
-    """Consecutive failures of one engine by failure class."""
+    """Consecutive failure streaks for one engine by failure class."""
 
     connection: int = Field(
         default=0,
@@ -1397,14 +1397,14 @@ class EngineStreaksOut(BaseModel):
 
 
 class VerifyingOut(BaseModel):
-    """Verification in progress on one engine."""
+    """In-progress verification probe on one engine."""
 
     iid: str = Field(description="Engine ID")
     kind: str = Field(description="`verify_health` or `verify_inference`")
 
 
 class EjectionCountOut(BaseModel):
-    """Count of ejections of one engine for one cause."""
+    """Ejection count for one engine and cause."""
 
     iid: str = Field(description="Engine ID")
     cause: str = Field(
@@ -1415,7 +1415,7 @@ class EjectionCountOut(BaseModel):
 
 
 class HoldStartCountOut(BaseModel):
-    """Count of placement holds started on one engine, by kind."""
+    """Count of placement holds started on one engine by hold kind."""
 
     iid: str = Field(description="Engine ID")
     kind: Literal["timed", "inference"] = Field(
@@ -1426,7 +1426,7 @@ class HoldStartCountOut(BaseModel):
 
 
 class HoldEndCountOut(BaseModel):
-    """Count of placement holds ended on one engine, by kind and cause."""
+    """Count of placement holds ended on one engine by hold kind and cause."""
 
     iid: str = Field(description="Engine ID")
     kind: Literal["timed", "inference"] = Field(description="`timed` or `inference`")
@@ -1439,7 +1439,7 @@ class HoldEndCountOut(BaseModel):
 
 
 class ProbeCountOut(BaseModel):
-    """Count of probes of one engine, by kind and outcome."""
+    """Verification probe count for one engine, kind, and outcome."""
 
     iid: str = Field(description="Engine ID")
     kind: str = Field(description="`verify_health` or `verify_inference`")
@@ -1451,7 +1451,7 @@ class ProbeCountOut(BaseModel):
 
 
 class ReadmissionCountOut(BaseModel):
-    """Count of readmissions of one engine, by evidence."""
+    """Readmission count for one engine and evidence source."""
 
     iid: str = Field(description="Engine ID")
     evidence: str = Field(
@@ -1462,7 +1462,7 @@ class ReadmissionCountOut(BaseModel):
 
 
 class BreakerOut(BaseModel):
-    """Failure streaks, verifications, holds, probes, ejections and readmissions of the engines."""
+    """Circuit-breaker failure streaks, active probes, holds, ejections, and readmissions."""
 
     failures: dict[str, EngineStreaksOut] = Field(
         default_factory=dict,
@@ -1489,7 +1489,7 @@ class BreakerOut(BaseModel):
 
 
 class TimedHoldOut(BaseModel):
-    """Timed placement hold on one engine."""
+    """Active timed quarantine hold on one engine."""
 
     iid: str = Field(description="Engine ID")
     held_s: float | None = Field(
@@ -1500,7 +1500,7 @@ class TimedHoldOut(BaseModel):
 
 
 class InferenceHoldOut(BaseModel):
-    """Placement hold on one engine until an inference probe passes."""
+    """Active placement hold awaiting an inference probe on one engine."""
 
     iid: str = Field(description="Engine ID")
     held_s: float | None = Field(
@@ -1515,7 +1515,7 @@ class InferenceHoldOut(BaseModel):
 
 
 class RoleSwitchHoldOut(BaseModel):
-    """Engine kept out of placement until the router can send its role change."""
+    """Engine held out of placement while a role-switch call retries."""
 
     iid: str = Field(description="Engine ID")
     role: str = Field(description="Role that the router assigned to the engine")
@@ -1527,7 +1527,7 @@ class RoleSwitchHoldOut(BaseModel):
 
 
 class HoldsOut(BaseModel):
-    """Placement holds in effect."""
+    """Active timed, inference, and role-switch placement holds."""
 
     timed: list[TimedHoldOut] = Field(
         default_factory=list,
@@ -1546,7 +1546,7 @@ class HoldsOut(BaseModel):
 
 
 class ResidencyOut(BaseModel):
-    """Router view of the prefix cache of one engine."""
+    """Router prefix-cache residency view for one engine."""
 
     known: bool = Field(
         description="True when the engine's prefix cache view is known. Unknown views report no "
@@ -1580,7 +1580,7 @@ class ResidencyOut(BaseModel):
 
 
 class PeerReleaseOut(BaseModel):
-    """Peer release rounds run for one engine and seconds to the next."""
+    """Peer-release round counter and next-round delay for one engine."""
 
     rounds: int = Field(
         description="Peer release rounds started for the engine since it went out of service "
@@ -1593,7 +1593,7 @@ class PeerReleaseOut(BaseModel):
 
 
 class FirstTokenCalibrationOut(BaseModel):
-    """First-token deadline calibration and its status on each engine."""
+    """First-token deadline calibration summary and per-engine status."""
 
     status: Literal["measured", "reused", "uncalibrated"] = Field(
         description="`measured` when every engine runs the calibrated process, `reused` when an"
@@ -1615,7 +1615,7 @@ class FirstTokenCalibrationOut(BaseModel):
 
 
 class StateOut(BaseModel):
-    """Current router and scheduler state."""
+    """Versioned router and scheduler state snapshot."""
 
     model_config = ConfigDict(serialize_by_alias=True)
 

@@ -1,4 +1,4 @@
-"""Prompt sizing and prefix cache evidence of a request."""
+"""Prompt token counting and prefix-cache matching for incoming requests."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ Sizing = tuple[int, dict[str, int], dict[str, int], dict[str, dict[int, list[byt
 
 
 def _slow(exc: EngineError) -> bool:
-    """Whether a count failed because the engine answered too late."""
+    """Return True when a tokenize call failed due to a read or write timeout."""
     return isinstance(exc.__cause__, TimeoutError | httpx.ReadTimeout | httpx.WriteTimeout)
 
 
@@ -48,7 +48,7 @@ def _hash_prompt(
 
 
 class RequestSizer:
-    """Sizer that counts prompt tokens and matches the prompt against the engine caches."""
+    """Prompt token counter and prefix-cache matcher across fleet engines."""
 
     def __init__(self, router: NarwhalRouter) -> None:
         self.router = router
@@ -64,7 +64,7 @@ class RequestSizer:
         self._estimates_logged = (0, float("-inf"))
 
     async def size(self, body: dict[str, Any]) -> Sizing:
-        """Prompt token count, per-engine prefix cache evidence, and count source."""
+        """Count or estimate prompt tokens and match prefix-cache blocks across engines."""
         prompt = body.get("prompt")
         if (
             "messages" not in body
@@ -97,7 +97,8 @@ class RequestSizer:
                     )
                 except EngineError as exc:
                     if media and _slow(exc):
-                        # Slow media tokenization backs off without penalizing engine health.
+                        # Back off from an engine after slow media tokenization without penalizing
+                        # its health.
                         self._back_off(engine)
                         self._estimated(exc)
                         break
@@ -109,8 +110,8 @@ class RequestSizer:
                         for inst in live
                         if inst.iid in self.router.membership and inst.iid not in tried
                     ]
-                    # transient() is False for local failures, but another engine may have an idle
-                    # keep-alive socket (no new FD), and media can fall back to an estimate.
+                    # Retry local resource errors on another engine that may hold an idle keep-alive
+                    # socket, or use the pixel estimate for media requests.
                     retryable = local or transient(exc)
                     if attempt < attempts and retryable and untried:
                         continue
@@ -165,7 +166,7 @@ class RequestSizer:
     def prefix_cache_evidence(
         self, body: dict[str, Any], token_ids: Sequence[int]
     ) -> tuple[dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]]]:
-        """Cached tokens, view sequences and matched identities of a tokenized prompt."""
+        """Match `token_ids` against engine residency views and return cache hit evidence."""
         cached: dict[str, int] = {}
         sequences: dict[str, int] = {}
         identities: dict[str, dict[int, list[bytes]]] = {}
@@ -257,7 +258,7 @@ class RequestSizer:
         return inputs
 
     def recheck_cache_evidence(self, request: Request, fresh_s: float = 0.0) -> None:
-        """Match a request against the cache views again unless its last check is fresh."""
+        """Refresh `request` prefix-cache hits unless its last check is within `fresh_s`."""
         now = self.router._clock()
         checked = request.cache_checked_at
         if (
@@ -303,7 +304,7 @@ class RequestSizer:
             self.router.controller.demand.reprice_arrival(request)
 
     def estimate_length(self, body: dict[str, Any]) -> int:
-        """Prompt token count estimated from the text and the media parts of a body."""
+        """Estimate prompt token length from character count and media pixel dimensions."""
         raw = body.get("prompt")
         if isinstance(raw, list):
             return len(raw)

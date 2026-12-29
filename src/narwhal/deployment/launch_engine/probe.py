@@ -1,4 +1,4 @@
-"""Live HTTP probe of a started engine."""
+"""Live HTTP health, version, model, metrics, and completion probe for an engine."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ COMPLETION = {"prompt": "The sea is", "max_tokens": 32, "temperature": 0}
 
 
 def responses(live: LiveProbe) -> tuple[str, ...]:
-    """Names of the response files written by a probe."""
+    """Return response artifact filenames expected for a LiveProbe configuration."""
     return (
         "health.txt",
         "version.json",
@@ -43,7 +43,7 @@ def probe(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict:
-    """Check the live engine of a checked plan over HTTP and write probe.json."""
+    """Probe a started engine over HTTP and write response artifacts and probe.json."""
     if plan.get("backend") == "kubernetes":
         raise ValueError("probe does not apply to a Kubernetes plan; the kubelet starts its pod")
     require_checked(run, plan)
@@ -157,7 +157,7 @@ async def _requests(
 
 
 def summary(record: Mapping[str, Any]) -> str:
-    """One-line summary of the checks that a probe passed."""
+    """Format a one-line pass summary listing every HTTP check completed by probe."""
     parts = ["health", "version", "model"]
     if "process_start_time_seconds" in record:
         parts.append("process start")

@@ -113,7 +113,7 @@ LOCAL_FLEET = local_target.FLEET_FILE
 
 
 def forward_ports(value: str) -> tuple[int, int]:
-    """Local and remote ports parsed from LOCAL_PORT:REMOTE_PORT."""
+    """Parse local and remote ports from `LOCAL_PORT:REMOTE_PORT`."""
     if not re.fullmatch(r"[0-9]{1,5}:[0-9]{1,5}", value):
         raise argparse.ArgumentTypeError("Use LOCAL_PORT:REMOTE_PORT")
     local, remote = map(int, value.split(":"))
@@ -143,7 +143,7 @@ def _gpus_per_engine(value: str) -> int:
 
 
 def role_file(value: str) -> tuple[str, Path]:
-    """Engine role and path parsed from ROLE=PATH."""
+    """Parse an engine role and file path from `ROLE=PATH`."""
     role, separator, path = value.partition("=")
     if not separator or not re.fullmatch(r"engine-[1-9][0-9]*", role) or not path:
         raise argparse.ArgumentTypeError("Use ROLE=PATH with an engine-<n> role")

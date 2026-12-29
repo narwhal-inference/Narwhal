@@ -1,4 +1,4 @@
-"""Role control settings, role change records and the prefill floor."""
+"""Role control settings, role-switch records, and prefill floor tracking."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ log = logging.getLogger("narwhal.scheduler")
 
 @dataclass
 class Flip:
-    """Record of one engine role change and the work the engine carried."""
+    """Completed engine role switch and the in-flight work carried across it."""
 
     at: float
     iid: str
@@ -62,7 +62,7 @@ class Thresholds:
 
 
 class PrefillFloor:
-    """Tracker of the time the live prefill pool spends below its minimum."""
+    """Tracker for time the live prefill pool spends below `min_prefill`."""
 
     def __init__(
         self,
@@ -85,7 +85,7 @@ class PrefillFloor:
         self._met = live() >= minimum
 
     def refresh(self) -> None:
-        """Record the start or the end of a breach of the prefill minimum."""
+        """Update `min_prefill` breach state and emit floor events on transitions."""
         now = self._clock()
         below = self.prefill_live() < self.minimum
         if not below:
@@ -127,7 +127,7 @@ class PrefillFloor:
                 )
 
     def snapshot(self) -> dict:
-        """Breach state and totals of the prefill floor."""
+        """Return current `min_prefill` breach state and cumulative duration."""
         return {
             "active": self._breach_since is not None,
             "live_prefill": self.prefill_live(),

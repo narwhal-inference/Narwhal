@@ -1,4 +1,4 @@
-"""Versioned engine membership of a fleet."""
+"""Versioned fleet engine membership."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from ...config import EngineSpec
 
 @dataclass(frozen=True)
 class Membership:
-    """Engine set of a fleet at one generation."""
+    """Immutable fleet engine set at a single membership generation."""
 
     generation: int
     specs: tuple[EngineSpec, ...]
@@ -28,31 +28,31 @@ class Membership:
 
     @classmethod
     def initial(cls, specs: Iterable[EngineSpec]) -> Membership:
-        """Membership at generation 0 for the configured engines."""
+        """Create the generation-0 membership from the configured engine specs."""
         return cls(0, tuple(specs))
 
     @property
     def ids(self) -> list[str]:
-        """Engine ids in membership order."""
+        """Engine IDs in membership order."""
         return [spec.iid for spec in self.specs]
 
     def spec(self, iid: str) -> EngineSpec:
-        """Entry of an engine."""
+        """Return the `EngineSpec` for `iid`."""
         return self._by_id[iid]
 
     def by_id(self) -> dict[str, EngineSpec]:
-        """Engine entries by id."""
+        """Return a copy of the engine specs keyed by engine ID."""
         return dict(self._by_id)
 
     def joined(self, *specs: EngineSpec) -> Membership:
-        """Next generation with engines added."""
+        """Return the next membership generation with `specs` appended."""
         for spec in specs:
             if spec.iid in self._by_id:
                 raise ValueError(f"engine {spec.iid!r} is already a member")
         return Membership(self.generation + 1, (*self.specs, *specs))
 
     def left(self, iid: str) -> Membership:
-        """Next generation with an engine removed."""
+        """Return the next membership generation without `iid`."""
         if iid not in self._by_id:
             raise ValueError(f"engine {iid!r} is not a member")
         return Membership(self.generation + 1, tuple(s for s in self.specs if s.iid != iid))

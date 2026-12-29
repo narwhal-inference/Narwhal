@@ -1,4 +1,4 @@
-"""Discrete-event virtual engine pool driving scheduling and role control on a virtual clock."""
+"""Discrete-event virtual engine pool for placement, prefix caching, and role control."""
 
 from __future__ import annotations
 
@@ -60,6 +60,8 @@ _TUPLE_NEW = tuple.__new__
 
 
 class _SimRequest(Request):
+    """Request subclass with class-level defaults for fast `object.__new__` allocation."""
+
     phase: Phase = Phase.PREFILL
     prefill_instance: str | None = None
     output_len: int = 0
@@ -227,7 +229,7 @@ class SimulationConfig:
         return cls(**params)
 
     def handoff_seconds(self, input_tokens: int) -> float:
-        """Predicted KV handoff duration in seconds for a prompt length."""
+        """Return the predicted KV handoff duration in seconds for `input_tokens`."""
         delay = self.handoff_base_s + self.handoff_per_token_s * max(0, input_tokens)
         if self.kv_bytes_per_token > 0 and self.handoff_bandwidth_gb_s > 0.0:
             transfer_bytes = self.kv_bytes_per_token * max(0, input_tokens)
@@ -278,7 +280,7 @@ class SplitSample(NamedTuple):
 
 @dataclass(frozen=True)
 class SimulationResult:
-    """Aggregate counters, role timeline, and per-request outcomes of a simulation run."""
+    """Aggregate counters, role timeline, and per-request outcomes for a simulation run."""
 
     offered: int
     completed: int
@@ -319,7 +321,7 @@ class _SimQueueWaiter(Generic[T]):
 
 
 class SimAdmissionQueue(AdmissionQueue[T]):
-    """FIFO `AdmissionQueue` subclass executing timeouts and rechecks on `EventLoop`."""
+    """FIFO `AdmissionQueue` subclass that runs timeouts and rechecks on `EventLoop`."""
 
     def __init__(self, capacity: int, wait_s: float, *, loop: EventLoop) -> None:
         super().__init__(capacity, wait_s, clock=loop.clock)
@@ -384,7 +386,7 @@ class SimAdmissionQueue(AdmissionQueue[T]):
         self._arm_timer(waiter, recheck_at)
 
     def notify(self) -> None:
-        """Grant reservations in FIFO order until a head waiter cannot yet reserve."""
+        """Grant reservations in FIFO order until the head waiter cannot reserve."""
         if self._draining:
             self._drain_again = True
             return
@@ -477,7 +479,7 @@ class SimAdmissionQueue(AdmissionQueue[T]):
 
 @dataclass
 class _SimInstance(Instance):
-    """Virtual engine instance answering `decode_tokens()` in O(1) and tracking role changes."""
+    """Virtual engine instance with O(1) `decode_tokens()` lookup and role-epoch tracking."""
 
     _token_map: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
     _role_epoch: list[int] = field(default_factory=lambda: [0], repr=False, compare=False)
@@ -491,7 +493,7 @@ class _SimInstance(Instance):
         object.__setattr__(self, name, value)
 
     def decode_tokens(self) -> int:
-        """Total tokens of the decode requests on the engine."""
+        """Return total tokens held by active decode requests on this engine."""
         rt = self._rt
         if rt is not None:
             return rt.decode_tokens
@@ -499,7 +501,7 @@ class _SimInstance(Instance):
 
 
 class _SimProfileStore(ProfileStore):
-    """ProfileStore with O(1) direct instance lookup when no colocated role-mix profiles exist."""
+    """ProfileStore with O(1) engine lookup when no colocated role-mix profiles exist."""
 
     def get(
         self,
@@ -508,7 +510,7 @@ class _SimProfileStore(ProfileStore):
         role_mix: tuple[int, int] | None = None,
         role: Role | None = None,
     ) -> Profile | None:
-        """Profile of an engine in O(1) when not sharing a device across colocated mixes."""
+        """Return the profile for engine `iid` directly when no device shares colocated mixes."""
         if not self._mix_iids:
             return self._by_id.get(iid)
         return super().get(iid, role_mix=role_mix, role=role)
@@ -516,7 +518,7 @@ class _SimProfileStore(ProfileStore):
 
 @dataclass(frozen=True)
 class _CachedProfile(Profile):
-    """Profile subclass with per-instance memoization of pure prefill and decode curves."""
+    """Profile subclass that memoizes per-engine prefill and decode latency curves."""
 
     _prefill_cache: dict[int, float] = field(
         default_factory=dict, init=False, repr=False, compare=False, hash=False
@@ -538,7 +540,7 @@ class _CachedProfile(Profile):
     )
 
     def prefill_time(self, input_len: int) -> float:
-        """Predicted cold prefill time of a prompt in seconds."""
+        """Return the predicted cold prefill duration in seconds for `input_len`."""
         found = self._prefill_cache.get(input_len)
         if found is None:
             found = super().prefill_time(input_len)
@@ -547,7 +549,7 @@ class _CachedProfile(Profile):
         return found
 
     def cached_prefill_time(self, prefix_tokens: int, suffix_tokens: int) -> float | None:
-        """Predicted prefill time of a prompt with a cached prefix, or None outside the warm fit."""
+        """Return the predicted warm prefill time in seconds, or None outside the warm fit."""
         key = (prefix_tokens, suffix_tokens)
         if key in self._cached_prefill_cache:
             return self._cached_prefill_cache[key]
@@ -557,7 +559,7 @@ class _CachedProfile(Profile):
         return found
 
     def max_tokens(self, tpot_slo_s: float, batch_requests: float = 0.0) -> float:
-        """Largest KV token batch that keeps the token interval within the TPOT target."""
+        """Return the largest KV token batch that keeps TPOT within `tpot_slo_s`."""
         key = (tpot_slo_s, batch_requests)
         found = self._max_tokens_cache.get(key)
         if found is None:
@@ -575,7 +577,7 @@ class _CachedProfile(Profile):
         correction: float = 1.0,
         first_token_wait_s: float = 0.0,
     ) -> float:
-        """Predicted single-engine decode request rate at a context and output length."""
+        """Return the predicted single-engine decode request rate within `tpot_slo_s`."""
         key = (tpot_slo_s, context_tokens, output_tokens, correction, first_token_wait_s)
         found = self._decode_rps_cache.get(key)
         if found is None:
@@ -593,7 +595,7 @@ class _CachedProfile(Profile):
     def prefill_metrics(
         self, input_len: int, cached: int, *, warm: bool
     ) -> tuple[float, float, float, float]:
-        """Memoized `(own_s, batched_s, own_c, queue_s)` tuple for one prompt and hit length."""
+        """Return memoized `(own_s, batched_s, own_c, queue_s)` prefill terms."""
         eff_cached = cached if warm and cached > 0 else 0
         key = (input_len, eff_cached, warm)
         found = self._metrics_cache.get(key)
@@ -628,7 +630,7 @@ class _CachedProfile(Profile):
         return result
 
     def physical_metrics(self, input_len: int, matched: int) -> tuple[float, float, float, float]:
-        """Memoized physical `(solo_s, batched_s, own_c, q_s)` tuple with warm extrapolation."""
+        """Return memoized `(solo_s, batched_s, own_c, q_s)` terms with warm extrapolation."""
         key = (input_len, matched)
         found = self._physical_cache.get(key)
         if found is not None:
@@ -686,7 +688,7 @@ def _compute_physical_prefill_terms(
 
 @dataclass(slots=True)
 class _IncrementalPrefillQueue:
-    """Amortized O(1) FIFO prefill queue summary tracking sum(b+q) and sliding max(c)."""
+    """Amortized O(1) FIFO prefill queue summary for `sum(b + q)` and sliding `max(c)`."""
 
     order: deque[tuple[str, float, float, float]] = field(default_factory=deque)
     sum_bq: float = 0.0
@@ -968,7 +970,7 @@ class _SimMonitor(InstanceMonitor):
             self._min_headroom_base = min_hb if min_hb < math.inf else 0.0
 
     def roll_interval(self) -> None:
-        """Roll per-interval windows and invalidate cached decode handoff mean."""
+        """Roll per-interval windows and invalidate the cached decode handoff mean."""
         if self._lite_active:
             self._flush_decode_wins()
         self._handoff_roll_epoch += 1
@@ -995,7 +997,7 @@ class _SimMonitor(InstanceMonitor):
         return self._cached_handoff_s
 
     def cold_start(self, iid: str) -> None:
-        """Reset warm handoff watermark on an engine entering cold start."""
+        """Reset the warm handoff watermark for an engine entering cold start."""
         super().cold_start(iid)
         rt = self._runtimes_ref.get(iid)
         if rt is not None:
@@ -1051,7 +1053,7 @@ class _SimMonitor(InstanceMonitor):
         return self._role_tuples[role]
 
     def stalled_gap(self, iid: str) -> float:
-        """Longest time since the last token among the running streams of an engine."""
+        """Return the longest time since the last token across active streams on an engine."""
         if self._lite_active:
             rt = self._runtimes_ref.get(iid)
             if rt is None or (not rt.active_streams and not rt.pending_joins):
@@ -1078,7 +1080,7 @@ class _SimMonitor(InstanceMonitor):
         return super().stalled_gap(iid)
 
     def seat_waiting(self) -> set[str]:
-        """IDs of requests whose decode leg currently waits for a sequence seat."""
+        """Return request IDs whose decode leg waits for a sequence seat."""
         if not self._seat_overflow_engines:
             return set()
         cached = self._cached_seat_waiting
@@ -1088,20 +1090,20 @@ class _SimMonitor(InstanceMonitor):
         return cached
 
     def seat_legs(self, iid: str, unattested: int = 0) -> tuple[list[Request], list[Request]]:
-        """Decode legs holding a sequence seat and legs waiting for one."""
+        """Return seated decode requests and decode requests that wait for a sequence seat."""
         if not self._seat_overflow_engines and unattested == 0:
             return list(self.instances[iid].decode.values()), []
         return super().seat_legs(iid, unattested)
 
     def awaiting_first_token(self, iid: str) -> int:
-        """Number of decode legs on an engine that have not produced their first token."""
+        """Return how many decode legs on engine `iid` have not emitted a first token."""
         if self._lite_active:
             rt = self._runtimes_ref.get(iid)
             return len(rt.inflight_decode_ctxs) if rt is not None else 0
         return super().awaiting_first_token(iid)
 
     def pending_handoffs(self, producer: str) -> int:
-        """Number of decode legs that have not yet pulled their KV cache from a prefill engine."""
+        """Return how many remote decode legs still need KV cache from `producer`."""
         if self._lite_active:
             total = 0
             for rt in self._runtimes_ref.values():
@@ -1117,7 +1119,7 @@ class _SimMonitor(InstanceMonitor):
         return super().pending_handoffs(producer)
 
     def pending_handoff_tokens(self, producer: str) -> int:
-        """Prompt tokens whose KV a prefill engine holds until decode legs elsewhere pull it."""
+        """Return prompt tokens held on `producer` until remote decode legs pull KV cache."""
         if self._lite_active:
             total = 0
             for rt in self._runtimes_ref.values():
@@ -1135,7 +1137,7 @@ class _SimMonitor(InstanceMonitor):
     def remaining_handoff_s(
         self, iid: str, rid: str, handoff_s: float, *, prefilling: bool = False
     ) -> float:
-        """Seconds of KV handoff delay left before a request's first decoded token."""
+        """Return remaining KV handoff seconds before request `rid` emits its first token."""
         if self._lite_active:
             if handoff_s <= 0.0:
                 return 0.0
@@ -1162,7 +1164,7 @@ class _SimMonitor(InstanceMonitor):
         return super().remaining_handoff_s(iid, rid, handoff_s, prefilling=prefilling)
 
     def decode_stalled(self, iid: str) -> bool:
-        """Whether an engine missed a first-token deadline and still has a leg awaiting one."""
+        """Return True when engine `iid` missed a first-token deadline and has legs waiting."""
         if self._lite_active:
             rt = self._runtimes_ref.get(iid)
             return (
@@ -1171,7 +1173,7 @@ class _SimMonitor(InstanceMonitor):
         return super().decode_stalled(iid)
 
     def first_token_slack(self, iid: str) -> float:
-        """Seconds left before the earliest calibrated first-token deadline on an engine."""
+        """Return seconds left before the earliest calibrated first-token deadline on `iid`."""
         if self._lite_active:
             rt = self._runtimes_ref.get(iid)
             if rt is None or not rt.inflight_decode_ctxs:
@@ -1194,7 +1196,7 @@ class _SimMonitor(InstanceMonitor):
         return super().first_token_slack(iid)
 
     def current_token_interval(self, iid: str) -> float:
-        """Mean token interval of an engine over the open interval."""
+        """Return the mean token interval in seconds on engine `iid` for the open window."""
         window = self._windows[iid]
         if self._lite_active:
             rt = self._runtimes_ref.get(iid)
@@ -1204,7 +1206,7 @@ class _SimMonitor(InstanceMonitor):
         return window.total_s / window.count if window.count else 0.0
 
     def decode_profile_eligible(self, iid: str) -> bool:
-        """Whether the decode timing of an engine is free of prefill interference."""
+        """Return True when decode timing on engine `iid` has no prefill overlap."""
         if self._lite_active:
             inst = self.instances[iid]
             rt = self._runtimes_ref.get(iid)
@@ -1237,11 +1239,11 @@ class _SimMonitor(InstanceMonitor):
         return super().decode_profile_eligible(iid)
 
     def pool(self, role: Role) -> list[Instance]:
-        """Engines in a role."""
+        """Return tracked engines currently assigned to `role`."""
         return list(self._pool_tuple(role))
 
     def running_prefill_seconds(self, iid: str, waiting: set[str] | None = None) -> float:
-        """Corrected prefill time remaining on an engine, excluding seat-waiting requests."""
+        """Return corrected remaining prefill seconds on `iid` without seat-waiting requests."""
         inst = self.instances[iid]
         p_len = len(inst.prefill)
         if p_len == 0:
@@ -1259,7 +1261,7 @@ class _SimMonitor(InstanceMonitor):
         return super().running_prefill_seconds(iid, waiting)
 
     def dispatched(self, iid: str, request: Request) -> None:
-        """Record a request placed on an engine for its phase."""
+        """Record `request` as dispatched to engine `iid` for its current phase."""
         if request.phase is Phase.DECODE:
             inst_pre = self.instances[iid]
             limit_pre = self._seq_limits.get(iid, 0)
@@ -1288,7 +1290,7 @@ class _SimMonitor(InstanceMonitor):
         self._recount_totals()
 
     def first_token(self, iid: str, rid: str) -> None:
-        """Record the first token of a request, which ends its prefill."""
+        """Record the first token for request `rid` and finish its prefill phase."""
         super().first_token(iid, rid)
         rt = self._runtimes_ref.get(iid)
         if rt is not None:
@@ -1321,7 +1323,7 @@ class _SimMonitor(InstanceMonitor):
 
 
 class _SimScheduler(GlobalScheduler):
-    """GlobalScheduler maintaining amortized O(1) incremental FIFO prefill queue totals."""
+    """GlobalScheduler subclass with amortized O(1) FIFO prefill queue accounting."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -1340,7 +1342,7 @@ class _SimScheduler(GlobalScheduler):
         self._last_prefill_metrics: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
 
     def handoff_s(self) -> float:
-        """Mean decode handoff delay in the last interval."""
+        """Return the mean decode handoff delay from the last completed interval."""
         if self._sim_monitor is not None:
             return self._sim_monitor._mean_decode_handoff_s()
         return super().handoff_s()
@@ -1418,7 +1420,7 @@ class _SimScheduler(GlobalScheduler):
         return alone if alone >= queued else queued
 
     def prefill_ready_s(self, request: Request, inst: Instance) -> float:
-        """Seconds until an engine would finish the prefill of a request."""
+        """Return predicted seconds until engine `inst` finishes prefilling `request`."""
         profile = self.profiles.get(inst.iid)
         if profile is None:
             return 0.0
@@ -1453,7 +1455,7 @@ class _SimScheduler(GlobalScheduler):
         exclude: set[str] | None = None,
         seated: Any = None,
     ) -> Instance | None:
-        """Choose an engine for `request` in its phase, or None when it must wait for a seat."""
+        """Select an engine for `request` in its current phase, or return None if unseated."""
         if not self._fast_place_ready(exclude, seated):
             return super().place(request, exclude, seated)
 
@@ -1660,7 +1662,7 @@ class _SimScheduler(GlobalScheduler):
         warm: bool = True,
         probation: Any = None,
     ) -> tuple[float, float]:
-        """Placement cost of a request on an engine for its phase."""
+        """Return the placement cost tuple for `request` on engine `inst`."""
         if request.phase is not Phase.PREFILL:
             return super().cost(request, inst, warm=warm, probation=probation)
         profile = self.profiles.get(inst.iid)
@@ -1677,7 +1679,7 @@ class _SimScheduler(GlobalScheduler):
         return (float(inst.decode_tokens()), prefill_s + penalty)
 
     def pool_load(self, role: Role) -> float:
-        """Mean load of the live engines in a role, using O(N) direct slots in steady state."""
+        """Return the mean load across live engines in `role`."""
         sim_mon = self._sim_monitor
         if sim_mon is None or not sim_mon._lite_active or not self._fast_place_ready(None, None):
             return super().pool_load(role)
@@ -1732,7 +1734,7 @@ class _SimScheduler(GlobalScheduler):
 
 
 class _ReqContext:
-    """Mutable execution state of one simulated request across prefill, handoff, and decode."""
+    """Mutable execution state for one simulated request across prefill, handoff, and decode."""
 
     __slots__ = (
         "admission_began_s",
@@ -1907,7 +1909,7 @@ class _EngineRuntime:
 
 
 class VirtualEnginePool:
-    """Discrete-event fleet simulator wiring scheduler and controller to `VirtualClock`."""
+    """Discrete-event fleet simulator that runs scheduling and role control on `VirtualClock`."""
 
     _FAST_ADMIT_OK = DecodeCheck(None, 0.0)
 
@@ -2422,7 +2424,7 @@ class VirtualEnginePool:
             self._outcomes_extra[idx] = outcome
 
     def result(self) -> SimulationResult:
-        """Compiled summary, timeline, and ordered outcomes of the simulation."""
+        """Compile and return aggregate counters, role timeline, and request outcomes."""
         if self._lite_monitor:
             self._flush_lite_counters()
         if not self._retain_outcomes:

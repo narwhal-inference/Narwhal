@@ -1,4 +1,4 @@
-"""Entry point of the host image, with the checks of its container."""
+"""Host-image entry point with container user-namespace and `/dev` checks."""
 
 from __future__ import annotations
 
@@ -8,18 +8,18 @@ from collections.abc import Sequence
 from pathlib import Path
 
 HOST_DEV_ENV = "NARWHAL_HOST_DEV"
-# The initial user namespace of Linux maps all 4294967295 IDs to themselves.
+# Linux's initial user namespace maps all 4294967295 IDs to themselves.
 IDENTITY = ("0", "0", "4294967295")
 
 
 def identity_map(text: str) -> bool:
-    """Whether an ID map is the identity map of the host."""
+    """Return True when `text` matches the host's initial user-namespace ID map."""
     rows = [line.split() for line in text.splitlines() if line.strip()]
     return rows == [list(IDENTITY)]
 
 
 def device_number(value: str) -> str:
-    """Device number as major:minor."""
+    """Format a numeric device ID as `major:minor` and return other values unchanged."""
     if value.isdigit():
         number = int(value)
         try:
@@ -30,7 +30,7 @@ def device_number(value: str) -> str:
 
 
 def host_dev(mountinfo: str, host_device: str = "") -> bool:
-    """Whether /dev is the /dev of the host, mounted read-only."""
+    """Return True when `mountinfo` shows the host `/dev` mounted read-only at `/dev`."""
     found = False
     for line in mountinfo.splitlines():
         head, separator, tail = line.partition(" - ")
@@ -46,7 +46,7 @@ def host_dev(mountinfo: str, host_device: str = "") -> bool:
 
 
 def problems(proc: Path = Path("/proc/self")) -> list[str]:
-    """Reasons that keep the container from running a host step."""
+    """Collect container namespace or `/dev` mount problems that block a host step."""
     found = []
     for name in ("uid_map", "gid_map"):
         try:
@@ -76,7 +76,7 @@ def problems(proc: Path = Path("/proc/self")) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run a command in the host image after checking the container."""
+    """Verify container namespace and `/dev` mounts, then exec the requested command."""
     command = list(sys.argv[1:] if argv is None else argv)
     if not command:
         print("narwhal-host: name the command to run", file=sys.stderr)

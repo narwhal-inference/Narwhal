@@ -1,4 +1,4 @@
-"""Model dimension and cache sizing commands that run inside the vLLM engine image."""
+"""In-container model-dimension and KV cache sizing commands for vLLM."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ WINDOW_MANAGERS = frozenset(
 
 
 def digest(path: Path) -> str:
-    """SHA-256 digest of a file."""
+    """Compute the SHA-256 hex digest of `path`."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def write_private(path: Path, data: str, mode: int = 0o600) -> None:
-    """Write a new file with private permissions."""
+    """Create a new file at `path` with exclusive write mode `mode`."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     os.fchmod(fd, mode)
     with os.fdopen(fd, "w") as stream:
@@ -33,7 +33,7 @@ def write_private(path: Path, data: str, mode: int = 0o600) -> None:
 
 
 def write_once(path: Path, text: str, mismatch: str, mode: int = 0o600) -> None:
-    """Write a file once and reject a later write with other content."""
+    """Write `text` to `path` once, raising ValueError if an existing file differs."""
     try:
         write_private(path, text, mode)
     except FileExistsError:
@@ -42,7 +42,7 @@ def write_once(path: Path, text: str, mismatch: str, mode: int = 0o600) -> None:
 
 
 def cache_groups(groups: list) -> list[dict]:
-    """Block size, page size and extra blocks of each cache layer."""
+    """Build block-size, page-byte, and extra-block records for transferable cache layers."""
     result = []
     for group in groups:
         if not getattr(group, "enable_kv_transfer", True):
@@ -87,7 +87,7 @@ def cache_groups(groups: list) -> list[dict]:
 
 
 def engine_arguments(plan: dict) -> list[str]:
-    """Engine arguments of a plan without the entrypoint and API server options."""
+    """Strip the entrypoint and API-server-only flags from `plan['args']`."""
     arguments = iter(plan["args"][2:])
     result = []
     for argument in arguments:
@@ -99,7 +99,7 @@ def engine_arguments(plan: dict) -> list[str]:
 
 
 def runtime_config(plan: dict) -> Any:
-    """Engine configuration that vLLM resolves from the arguments of a plan."""
+    """Verify the model config digest and build vLLM's `VllmConfig` for `plan`."""
     from vllm.engine.arg_utils import EngineArgs  # type: ignore[import-not-found]
     from vllm.utils.argparse_utils import FlexibleArgumentParser  # type: ignore[import-not-found]
 
@@ -113,7 +113,7 @@ def runtime_config(plan: dict) -> Any:
 
 
 def runtime_model_dimensions(plan_path: Path) -> dict:
-    """Model dimensions that vLLM resolves for a plan."""
+    """Resolve and return model contract dimensions for the plan at `plan_path`."""
     plan = json.loads(plan_path.read_text())
     model = runtime_config(plan).model_config
     methods = {
@@ -137,7 +137,7 @@ def runtime_model_dimensions(plan_path: Path) -> dict:
 
 
 def runtime_cache_probe(plan_path: Path) -> None:
-    """Record the KV cache layout that vLLM allocates for a plan, without loading the model."""
+    """Allocate and record vLLM's KV cache layout for `plan_path` without loading weights."""
     from vllm.v1.engine.core import EngineCore  # type: ignore[import-not-found]
     from vllm.v1.executor.abstract import Executor  # type: ignore[import-not-found]
 
@@ -195,7 +195,7 @@ def runtime_cache_probe(plan_path: Path) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the vLLM launcher commands."""
+    """Build the argument parser for the in-container vLLM helper commands."""
     parser = argparse.ArgumentParser(
         description="Record the KV cache layout or print the model dimensions that vLLM resolves "
         "for a launch plan."
@@ -220,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the cache probe or the model dimension command."""
+    """Dispatch `_cache-probe` or `_model-dimensions` inside the vLLM container."""
     parser = build_parser()
     args = parser.parse_args(argv)
     os.umask(0o077)

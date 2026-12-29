@@ -9,7 +9,7 @@ SETTINGS_TAG = "NARWHAL_IMAGE_RUNTIME="
 
 
 def probe_result(plan: dict, environment: dict[str, str], output: str) -> dict:
-    """Version and cache settings from the output of the runtime check."""
+    """Parse the SGLang version and cache settings from runtime check output."""
     records = [
         json.loads(line.removeprefix(SETTINGS_TAG))
         for line in output.splitlines()

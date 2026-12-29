@@ -1,4 +1,4 @@
-"""Collection of router snapshots and run artifacts into a redacted diagnostic bundle."""
+"""Redacted diagnostic bundle builder for router snapshots and run artifacts."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ class Redactor(redaction.Redactor):
         self.include_request_content = include_request_content
 
     def text(self, value: str, extra: Iterable[str] = ()) -> str:
-        """Text with its credentials and request content redacted."""
+        """Return `value` with credentials and excluded request content redacted."""
         if match := _SENSITIVE_TEXT.search(value):
             value = value[: match.start()] + redaction.REDACTED
         if not self.include_request_content and (match := _REQUEST_TEXT.search(value)):
@@ -86,7 +86,7 @@ class Redactor(redaction.Redactor):
         return _BASIC.sub(r"\1" + redaction.REDACTED, super().text(value, extra))
 
     def value(self, value: Any, keep: Callable[[str, str], bool] | None = None) -> Any:
-        """JSON value with its credentials and request fields redacted."""
+        """Return `value` with credentials and excluded request fields redacted."""
         if isinstance(value, dict) and not self.include_request_content:
             value = {
                 key: redaction.REDACTED
@@ -97,7 +97,7 @@ class Redactor(redaction.Redactor):
         return super().value(value, keep)
 
     def body(self, data: bytes) -> bytes:
-        """Redacted bytes of a source that holds JSON, JSON lines or plain text."""
+        """Redact credentials and request fields from JSON, JSONL, or plain-text bytes."""
         text = data.decode("utf-8", errors="replace")
         try:
             value = json.loads(text)
@@ -146,7 +146,7 @@ class _Read:
 
 
 def _read(path: Path, maximum: int, deadline: float) -> _Read:
-    """Read a regular file up to a byte limit, following no symbolic link in its path."""
+    """Read up to `maximum` bytes from a regular file without following symlinks."""
     with contextlib.ExitStack() as stack:
         parent = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
         stack.callback(os.close, parent)
@@ -175,7 +175,7 @@ def _read(path: Path, maximum: int, deadline: float) -> _Read:
 
 
 def _selected(run: Path, include_request_content: bool) -> list[Path]:
-    """Files of a run directory that belong in the bundle."""
+    """Select run-directory files to include in the diagnostic bundle."""
     names = ["fleet.json", "profiles.json", "teardown.json", "router-state.json"]
     files = [run / name for name in names if (run / name).exists()]
     for pattern in (
@@ -226,7 +226,7 @@ async def collect(
     transport: httpx.AsyncBaseTransport | None = None,
     token: str = "",
 ) -> dict[str, Any]:
-    """Collect router snapshots and artifacts into a new private bundle and return its manifest."""
+    """Collect router snapshots and artifacts into a private bundle and return its manifest."""
     parsed = urlsplit(router)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("--router requires an absolute HTTP or HTTPS URL")

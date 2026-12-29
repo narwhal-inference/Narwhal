@@ -1,4 +1,4 @@
-"""Cache event decoder of the vLLM backend."""
+"""Msgpack KV cache event decoder for vLLM."""
 
 from __future__ import annotations
 
@@ -9,16 +9,16 @@ from ...engines.kv_events import MsgpackKvEvents, StoredBlocks, block_hashes
 
 
 class VllmKvEvents(MsgpackKvEvents):
-    """Decoder of the cache event batches published by vLLM."""
+    """Decoder for vLLM msgpack KV cache event batches."""
 
     def removed_group(self, item: dict[str, Any]) -> int | None:
-        """Cache group of a removed-blocks item."""
+        """Extract the cache group index from a removed-blocks payload."""
         return item.get("group_idx")
 
     def stored(
         self, item: dict[str, Any], parent: Hashable | None, tokens: list[int]
     ) -> StoredBlocks:
-        """Stored-blocks event built from one vLLM item."""
+        """Build a `StoredBlocks` event from a decoded vLLM event payload."""
         extras = item.get("extra_keys")
         if extras is not None and not isinstance(extras, list):
             raise ValueError("extra keys must be a list")

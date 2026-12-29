@@ -1,4 +1,4 @@
-"""Router drain check for the engines used by a sweep."""
+"""Router drain verification for engines targeted by a profiling sweep."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ DRAIN_PAGE = "https://docs.narwhal-inference.com/concepts/engine-lifecycle/#drai
 
 
 async def _endpoints(url: str, timeout_s: float) -> set[tuple[str, int]]:
-    """Host and resolved addresses of a URL, each with its port."""
+    """Resolve `url` into `(host_or_ip, port)` endpoint pairs."""
     parsed = httpx.URL(url)
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     named = {(parsed.host, port)}
@@ -58,7 +58,7 @@ def _refusal(response: httpx.Response) -> str:
 
 
 def _held(record: Mapping[str, Any]) -> bool:
-    """Whether a lifecycle record shows an engine drained, or blocked and idle."""
+    """Return True when `record` shows the engine drained, or blocked and idle."""
     resident = record.get("resident")
     idle = isinstance(resident, Mapping) and not any(resident.values())
     if record.get("state") == "drained":
@@ -72,7 +72,7 @@ def _held(record: Mapping[str, Any]) -> bool:
 
 
 def router_headers() -> dict[str, str]:
-    """Authorization header with the control token in NARWHAL_ROUTER_TOKEN."""
+    """Build authorization headers from `NARWHAL_ROUTER_TOKEN`."""
     return headers(read_token())
 
 

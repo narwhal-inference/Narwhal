@@ -1,4 +1,4 @@
-"""Bounded first-in, first-out admission queue and its refusals."""
+"""Bounded first-in, first-out admission queue and refusal exceptions."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ T = TypeVar("T")
 
 
 class QueueFull(Exception):
-    """Refusal of a request that finds the queue at capacity."""
+    """Admission refusal raised when the queue is at capacity."""
 
     pass
 
 
 class PlacementRefused(Exception):
-    """Refusal of a request whose cheapest placement fails an admission check."""
+    """Admission refusal raised when the cheapest placement fails an admission check."""
 
     def __init__(self, predicted_s: float, *, cause: str) -> None:
         super().__init__(f"{cause} refusal; cheapest placement prices TTFT at {predicted_s:.2f}s")
@@ -28,7 +28,7 @@ class PlacementRefused(Exception):
 
 
 class QueueExpired(Exception):
-    """Expiry of a request that waited in the queue to its wait limit or deadline."""
+    """Timeout raised when a queued request reaches its wait limit or deadline."""
 
     def __init__(self, *, at_deadline: bool = False) -> None:
         super().__init__()
@@ -45,7 +45,7 @@ class _Waiter(Generic[T]):
 
 
 class AdmissionQueue(Generic[T]):
-    """Queue of requests that wait in arrival order for a reservation."""
+    """Arrival-ordered wait queue for request reservations."""
 
     def __init__(
         self,
@@ -66,7 +66,7 @@ class AdmissionQueue(Generic[T]):
         return len(self._pending)
 
     def notify(self) -> None:
-        """Grant reservations from the head of the queue until one is unavailable."""
+        """Grant reservations from the queue head until the next waiter cannot reserve."""
         if self._passing:
             self._again = True
             return
@@ -95,7 +95,7 @@ class AdmissionQueue(Generic[T]):
             waiter.wake.set()
 
     def wake_all(self) -> None:
-        """Wake every queued request so that it checks its admission again."""
+        """Wake every queued waiter to re-run its admission check."""
         for waiter in self._pending:
             waiter.wake.set()
 
@@ -107,7 +107,7 @@ class AdmissionQueue(Generic[T]):
         wait_s: float | None = None,
         check: Callable[[], float | None] | None = None,
     ) -> T:
-        """Reservation for a request, taken at once or after a wait in the queue."""
+        """Acquire a reservation immediately or wait in the queue until one opens."""
         now = self._clock()
         if now >= deadline:
             raise QueueExpired(at_deadline=True)

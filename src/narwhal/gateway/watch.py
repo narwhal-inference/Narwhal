@@ -1,4 +1,4 @@
-"""Watches that feed the Lease and the router pods to the picker."""
+"""Kubernetes Lease and Pod watch loops for the endpoint picker."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ RELEASED_SILENCE_S = 30.0
 
 
 class WatchClient(Protocol):
-    """Kubernetes API operations used by a watch."""
+    """Protocol for Kubernetes `get` and `watch` calls consumed by `NamedWatch`."""
 
     def get(
         self, kind: k.Kind, name: str, *, namespace: str | None = None
     ) -> dict[str, Any] | None:
-        """Object by name, or None when it does not exist."""
+        """Fetch a Kubernetes resource by `kind` and `name`, or return None if not found."""
         ...
 
     def watch(
@@ -39,7 +39,7 @@ class WatchClient(Protocol):
         timeout_s: float = k.WATCH_TIMEOUT_S,
         read_timeout_s: float | None = None,
     ) -> Iterator[k.WatchEvent]:
-        """Watch events of a kind since a resource version."""
+        """Stream watch events for `kind` starting after `resource_version`."""
         ...
 
 
@@ -48,7 +48,7 @@ def _version(obj: Mapping[str, Any]) -> str:
 
 
 class NamedWatch:
-    """Watch of one named object that delivers each change to a callback."""
+    """Resilient Kubernetes watch loop for a single named resource."""
 
     def __init__(
         self,
@@ -74,7 +74,7 @@ class NamedWatch:
         self._silence = silence
 
     def run(self, stop: threading.Event) -> None:
-        """Read the object and follow its changes until the stop event is set."""
+        """Read the target resource and stream watch updates until `stop` is set."""
         failures = 0
         while not stop.is_set():
             try:
@@ -121,7 +121,7 @@ class NamedWatch:
 
 
 def lease_silence(lease: Mapping[str, Any], picker: Picker) -> float | None:
-    """Seconds a Lease watch may stay silent before it is read again, or None for no bound."""
+    """Return the watch read-timeout in seconds for `lease`, or None if unbounded."""
     spec = lease.get("spec") or {}
     duration = spec.get("leaseDurationSeconds")
     if not isinstance(duration, int | float) or isinstance(duration, bool) or duration <= 0:
@@ -132,7 +132,7 @@ def lease_silence(lease: Mapping[str, Any], picker: Picker) -> float | None:
 
 
 def watches(clients: Callable[[], WatchClient], picker: Picker, lease: str) -> list[NamedWatch]:
-    """Watches of the Lease and of each router pod, each with its own client."""
+    """Create `NamedWatch` instances for the router Lease and each router pod."""
 
     def lease_seen(obj: dict[str, Any] | None, written: bool) -> None:
         picker.observe_lease(obj, written=written)

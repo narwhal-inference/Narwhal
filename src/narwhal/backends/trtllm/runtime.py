@@ -1,4 +1,4 @@
-"""Serve and check commands that run inside the TensorRT-LLM engine image."""
+"""In-container server wrapper, cache pool sizing, and runtime checks for TensorRT-LLM."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ WEIGHT_PATTERNS = ("model*.safetensors", "*.safetensors", "pytorch_model*.bin")
 
 
 def server_command(args: list[str]) -> list[str]:
-    """Command line of the TensorRT-LLM server found on the path."""
+    """Resolve `trtllm-serve` on `PATH` and prepend it to `args`."""
     server = shutil.which(SERVER)
     if server is None:
         raise ValueError(f"{SERVER} is not on the engine's PATH")
@@ -30,7 +30,7 @@ def server_command(args: list[str]) -> list[str]:
 
 
 def weight_bytes(model: str) -> int:
-    """Size of the weight files of a model."""
+    """Sum the on-disk byte size of all weight shards for `model`."""
     path = Path(model)
     if path.is_file():
         return path.stat().st_size
@@ -47,14 +47,14 @@ def weight_bytes(model: str) -> int:
 
 
 def gpu_total_bytes() -> int:
-    """Total memory of the first GPU."""
+    """Return total VRAM bytes on CUDA device 0."""
     import torch  # type: ignore[import-not-found]
 
     return int(torch.cuda.get_device_properties(0).total_memory)
 
 
 def shared_gpu_args(args: list[str], total: int | None = None) -> list[str]:
-    """Serving arguments with the KV cache pool sized for a shared GPU."""
+    """Replace `--narwhal_shared_gpu_reserve_mib` with an explicit KV cache byte cap."""
     if SHARED_GPU_FLAG not in args:
         return args
     reserve = option(args, SHARED_GPU_FLAG)
@@ -75,13 +75,13 @@ def shared_gpu_args(args: list[str], total: int | None = None) -> list[str]:
 
 
 def serve(args: list[str]) -> None:
-    """Replace this process with the TensorRT-LLM server."""
+    """Replace the current process with `trtllm-serve`."""
     command = server_command(shared_gpu_args(args))
     os.execv(command[0], command)
 
 
 def option(args: list[str], name: str) -> str | None:
-    """Value of an argument that appears once."""
+    """Return the value following `name` when `name` appears exactly once in `args`."""
     positions = [i for i, arg in enumerate(args) if arg == name]
     if len(positions) != 1 or positions[0] + 1 >= len(args):
         return None
@@ -89,7 +89,7 @@ def option(args: list[str], name: str) -> str | None:
 
 
 def settings(expected: dict[str, str], args: list[str]) -> dict:
-    """Version and block reuse setting of the image, after checking its packages."""
+    """Verify package pins and `--config`, then return version and block-reuse settings."""
     import importlib.metadata as metadata
 
     observed = {name: metadata.version(name) for name in expected}
@@ -115,7 +115,7 @@ def settings(expected: dict[str, str], args: list[str]) -> dict:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the TensorRT-LLM launcher commands."""
+    """Build the argument parser for the in-container TensorRT-LLM launcher."""
     parser = argparse.ArgumentParser(
         description="Run the TensorRT-LLM server or check the engine image. serve passes the "
         "arguments after it to the TensorRT-LLM server, without parsing them."
@@ -132,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the serve or the check command."""
+    """Dispatch `serve` or `_check` inside the TensorRT-LLM engine container."""
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["serve"]:
         serve(argv[1:])

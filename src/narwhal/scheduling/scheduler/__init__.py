@@ -1,1 +1,1 @@
-"""Request placement, role changes and decode occupancy."""
+"""Request placement, role changes, and decode occupancy."""

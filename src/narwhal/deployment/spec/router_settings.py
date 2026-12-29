@@ -1,4 +1,4 @@
-"""Router settings of a fleet: their schema, environment variable and checks."""
+"""Fleet router settings schema, stage-environment encoding, and validation."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ _DECIMAL = r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$"
 
 @dataclass(frozen=True)
 class Setting:
-    """One router setting with its type, default and description."""
+    """Router setting metadata with dotted path, type, default, and description."""
 
     path: tuple[str, ...]
     kind: str
@@ -36,12 +36,12 @@ class Setting:
 
     @property
     def field(self) -> str:
-        """Camel-case path of the setting in the fleet spec."""
+        """Camel-case dotted path for this setting in a `NarwhalFleet` spec."""
         return ".".join(camel(part) for part in self.path)
 
 
 def camel(name: str) -> str:
-    """Camel-case form of a snake-case name."""
+    """Convert a `snake_case` identifier to `camelCase`."""
     head, *rest = name.split("_")
     return head + "".join(part[:1].upper() + part[1:] for part in rest)
 
@@ -49,7 +49,7 @@ def camel(name: str) -> str:
 def _s(
     path: str, kind: str, default: Any, description: str, *choices: str, minimum: int = 0
 ) -> Setting:
-    """Setting declared by its dotted path."""
+    """Construct a `Setting` from a dotted `snake_case` path."""
     return Setting(tuple(path.split(".")), kind, default, description, choices, minimum)
 
 
@@ -362,7 +362,7 @@ SETTINGS: tuple[Setting, ...] = (
 
 
 def _leaf(setting: Setting, max_length: int = 16) -> dict[str, Any]:
-    """Schema of one setting."""
+    """Build the OpenAPI JSON Schema leaf object for `setting`."""
     description = f"{setting.description}. Default {json.dumps(setting.default)}"
     if setting.kind == "bool":
         return {"type": "boolean", "description": description}
@@ -392,7 +392,7 @@ def _leaf(setting: Setting, max_length: int = 16) -> dict[str, Any]:
 
 
 def schema(section: str, description: str) -> dict[str, Any]:
-    """Schema of one settings section of the fleet spec."""
+    """Build the OpenAPI JSON Schema object for top-level spec `section`."""
     root: dict[str, Any] = {"type": "object", "description": description, "properties": {}}
     for setting in SETTINGS:
         if setting.path[0] != section:
@@ -414,7 +414,7 @@ def _value(setting: Setting, value: Any) -> Any:
 
 
 def sections(spec: Mapping[str, Any]) -> dict[str, Any]:
-    """Settings set in a fleet spec, keyed as in the fleet configuration."""
+    """Extract router settings from `spec`, converted to `snake_case` `FleetConfig` keys."""
     found: dict[str, Any] = {}
     for setting in SETTINGS:
         node: Any = spec
@@ -430,7 +430,7 @@ def sections(spec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def env(spec: Mapping[str, Any]) -> dict[str, str]:
-    """Environment variables carrying fleet spec settings, split by stage rerun scope."""
+    """Encode router settings from `spec` into stage-scoped environment variables."""
     found = sections(spec)
     limits = found.pop("profiles", None)
     variables = {}
@@ -459,7 +459,7 @@ def merge(fleet: dict[str, Any], settings: Mapping[str, Any]) -> None:
 
 
 def read(env: Mapping[str, str]) -> dict[str, Any]:
-    """Settings carried by the stage environment."""
+    """Decode router settings from `NARWHAL_FLEET_SETTINGS` and `NARWHAL_PROFILE_LIMITS`."""
     text = env.get(ENV)
     found = json.loads(text) if text else {}
     if not isinstance(found, dict) or set(found) - set(SECTIONS):
@@ -472,7 +472,7 @@ def read(env: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _option(args: Sequence[str], name: str) -> str | None:
-    """Last value of an option in the router arguments."""
+    """Return the last value passed for CLI flag `name` in `args`, or None."""
     found = None
     for index, argument in enumerate(args):
         if argument == name and index + 1 < len(args):
@@ -483,7 +483,7 @@ def _option(args: Sequence[str], name: str) -> str | None:
 
 
 def drain_seconds(fleet: Mapping[str, Any], args: Sequence[str] = ()) -> float:
-    """Seconds a router takes to drain: its graceful timeout plus its shutdown drain."""
+    """Compute total router drain time (`graceful_timeout_s` plus `--shutdown-drain`)."""
     from ...config.model import FleetConfig
 
     serving = fleet.get("serving")
@@ -504,7 +504,7 @@ def drain_seconds(fleet: Mapping[str, Any], args: Sequence[str] = ()) -> float:
 
 
 def lease_safety_margin(args: Sequence[str] = ()) -> float:
-    """Lease safety margin of a router, from its arguments or the default."""
+    """Read `--lease-safety-margin` from router `args`, or return the default margin."""
     from ...runtime.lease import DEFAULT_SAFETY_MARGIN_S
 
     value = _option(args, "--lease-safety-margin")
@@ -526,7 +526,7 @@ def _engine_count(env: Mapping[str, str], controller: Mapping[str, Any]) -> int:
 
 
 def problems(env: Mapping[str, str], engines: int | None = None) -> list[str]:
-    """Problems of the settings in the environment, in the terms of the fleet spec."""
+    """Validate router settings in `env` via `FleetConfig` and map errors to `spec.` fields."""
     try:
         found = read(env)
     except ValueError as error:

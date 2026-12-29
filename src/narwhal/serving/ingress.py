@@ -1,4 +1,4 @@
-"""ASGI middleware that admits completion requests and authenticates every other request."""
+"""ASGI middleware for completion admission bounds and control-plane authentication."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ MAX_JSON_DEPTH = 500
 
 
 class BodyTooLarge(Exception):
-    """Request body over the byte limit."""
+    """Error raised when a request body exceeds the configured byte limit."""
 
     pass
 
@@ -67,15 +67,15 @@ async def _overloaded(
 
 
 class ServingIngress:
-    """Middleware that bounds completions in flight and requires the token off the open routes."""
+    """ASGI middleware that enforces in-flight limits and control-token authentication."""
 
     def __init__(self, app: ASGIApp, router: NarwhalRouter, control_token: str = "") -> None:
         self.app, self.router, self.control_token = app, router, control_token
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Handle a request under the in-flight limit and the control token check."""
+        """Enforce control-token authentication and in-flight limits on an ASGI request."""
         if scope["type"] == "websocket":
-            # The router serves no WebSocket route, and one would bypass the token check below.
+            # Reject WebSockets outright so they cannot bypass the HTTP control-token check below.
             await send({"type": "websocket.close", "code": 1008})
             return
         if scope["type"] == "http" and scope["path"] not in COMPLETION_PATHS:
@@ -170,7 +170,7 @@ class ServingIngress:
 
 
 async def bounded_body(request: Request, limit: int) -> bytes:
-    """Request body, read up to a byte limit."""
+    """Read the request body up to `limit` bytes, or raise `BodyTooLarge`."""
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > limit:
@@ -201,7 +201,7 @@ def _too_deep(value: Any) -> bool:
 
 
 def parsed_json(body: bytes) -> Any:
-    """Parsed JSON body."""
+    """Decode and validate a JSON request body with finite numbers and bounded depth."""
     text = body.decode(json.detect_encoding(body))
     value = json.loads(text, parse_float=_finite, parse_constant=_finite)
     if text.count("[") + text.count("{") > MAX_JSON_DEPTH and _too_deep(value):
@@ -214,7 +214,7 @@ def parsed_json(body: bytes) -> Any:
 async def serve_connected(
     router: NarwhalRouter, request: Request, body: dict, headers: dict[str, str]
 ) -> Response:
-    """Serve a completion and cancel it when the client disconnects before the response."""
+    """Serve a completion request and cancel execution if the client disconnects early."""
     serving = asyncio.create_task(
         router.serve(request.url.path, body, headers, lifecycle=request.scope[LIFECYCLE])
     )
@@ -247,8 +247,8 @@ async def serve_connected(
             watching.result()
             raise ClientDisconnect from None
         handed_off = True
-        # Cancel the watcher without awaiting it so its pending receive aborts immediately,
-        # letting the streaming response read disconnects without another loop turn.
+        # Cancel the watcher without awaiting it so its pending receive aborts immediately and
+        # the streaming response can read disconnects on the same loop turn.
         watching.cancel()
         return response
     finally:

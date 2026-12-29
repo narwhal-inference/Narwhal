@@ -1,4 +1,4 @@
-"""HTTP routes that drain engines and readmit them."""
+"""HTTP routes for draining and readmitting fleet engines."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ NOT_CONTROLLING = "this router does not control the fleet"
 
 
 def lifecycle_error(router: NarwhalRouter, status_code: int, message: str) -> Response:
-    """Response that carries the lifecycle document with an error message."""
+    """Return a JSON response containing the lifecycle document and an error message."""
     return JSONResponse(status_code=status_code, content=router.lifecycle.document(error=message))
 
 

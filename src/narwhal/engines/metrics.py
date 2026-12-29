@@ -1,4 +1,4 @@
-"""Readers of the Prometheus metrics exposed by an engine."""
+"""Prometheus metric extractors for engine backends."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ from ..observability.metrics.families import samples
 
 @dataclass(frozen=True)
 class Series:
-    """Metric series with its value in the sample or in a label."""
+    """Selector that reads a numeric value from a Prometheus sample or label."""
 
     name: str | None = None
     label: str | None = None
 
     def values(self, among: Iterable[Sample]) -> list[float]:
-        """Finite values of the series in the samples."""
+        """Extract finite float values for this series from an iterable of samples."""
         found = []
         for sample in among:
             if self.name is not None and sample.name != self.name:
@@ -39,7 +39,7 @@ class Series:
 
 
 class EngineMetrics(ABC):
-    """Metric names and readers of an engine backend."""
+    """Prometheus metric definitions and parsers for an engine backend."""
 
     path: ClassVar[str] = "/metrics"
     dashboard_series: ClassVar[Mapping[str, str]] = {}
@@ -49,22 +49,22 @@ class EngineMetrics(ABC):
     prefix_hits_series: ClassVar[Series | None]
 
     def kv_capacity(self, metrics: str) -> int | None:
-        """KV cache capacity reported by the engine."""
+        """Extract the minimum reported KV cache capacity from Prometheus text."""
         values = [int(value) for value in _read(self.kv_capacity_series, metrics)]
         return min(values) if values else None
 
     def cache_block_tokens(self, metrics: str) -> int | None:
-        """Tokens in a cache block, when the engine reports one size."""
+        """Extract the cache block size in tokens when all reported series agree."""
         values = {int(value) for value in _read(self.block_tokens_series, metrics)}
         return values.pop() if len(values) == 1 and min(values) > 0 else None
 
     def prefix_cache_hits(self, metrics: str) -> int | None:
-        """Total prefix cache hits reported by the engine."""
+        """Sum total prefix-cache hits from Prometheus text, or return None if absent."""
         values = _read(self.prefix_hits_series, metrics)
         return round(sum(values)) if values else None
 
     def transfer_totals(self, metrics: str) -> tuple[float, float] | None:
-        """Count and total seconds of the KV transfers reported by the engine."""
+        """Extract total KV transfer count and duration in seconds from Prometheus text."""
         if self.transfer_series is None:
             return None
         found = self.transfer_samples(samples(metrics))
@@ -75,7 +75,7 @@ class EngineMetrics(ABC):
         return sum(count), sum(seconds)
 
     def transfer_samples(self, found: list[Sample]) -> list[Sample]:
-        """Samples that count toward the transfer totals."""
+        """Filter Prometheus samples that contribute to KV transfer totals."""
         return found
 
 

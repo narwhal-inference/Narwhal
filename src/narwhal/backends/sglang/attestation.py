@@ -1,4 +1,4 @@
-"""Attestation captures and contract evidence of an SGLang engine."""
+"""Live attestation captures and contract evidence for SGLang engines."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ LAUNCH_VARYING_FLAGS = frozenset(
 
 
 def server_fields(client: httpx.Client, base: str, checked: dict) -> dict[str, Any]:
-    """Version and server settings reported by the live engine."""
+    """Fetch and validate `/server_info` fields against the checked runtime version."""
     info = client.get(f"{base}{SERVER_INFO_PATH}")
     info.raise_for_status()
     payload = info.json()
@@ -59,12 +59,12 @@ def server_fields(client: httpx.Client, base: str, checked: dict) -> dict[str, A
 
 
 def capture_server(run: Path, out: Path) -> Path:
-    """Record the version and server settings of the live engine."""
+    """Record `/server_info` fields from the live engine into the capture directory."""
     return evidence.capture_server(run, out, server_fields)
 
 
 def attestation_captures(context: CaptureContext) -> list[Capture]:
-    """Captures that an attestation of an SGLang engine needs."""
+    """Build the attestation capture list for an SGLang engine."""
     run, attempt = context.run, context.attempt
     return [Capture("server-info", "server-info.json", lambda: capture_server(run, attempt))]
 
@@ -73,7 +73,7 @@ _STARTUP_CAP = re.compile(r"\bmax_running_requests=(\d+)")
 
 
 def request_cap(args: list[str], startup_log: str, *, chosen: bool) -> int | None:
-    """Running request limit that the engine serves, checked against its launch arguments."""
+    """Resolve the effective `max_running_requests` limit from startup logs and launch flags."""
     requested = option(args, "--max-running-requests")
     served = {int(value) for value in _STARTUP_CAP.findall(startup_log)}
     if requested is None:
@@ -95,7 +95,7 @@ def request_cap(args: list[str], startup_log: str, *, chosen: bool) -> int | Non
 
 
 def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
-    """Contract fields of an SGLang engine with the capture that backs each."""
+    """Assemble contract fields, provenance paths, and launch metadata for SGLang."""
     run, plan = context.run, context.plan
     transfer = plan["connector"]
     served = request_cap(

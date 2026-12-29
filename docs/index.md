@@ -12,42 +12,42 @@ hide:
   <img src="assets/social-card-dark.png#only-dark" alt="The dithered Narwhal logo beside the name Narwhal and the line &quot;Adaptive disaggregated inference on a role-free fleet&quot;">
 </div>
 
-Narwhal serves large language model (LLM) requests on separate prefill and decode engines. The router sends each request to a prefill engine to process the prompt, then to a decode engine that pulls the prompt's KV cache and generates the reply. When traffic shifts, engines switch roles without reloading model weights.
+Narwhal serves large language model (LLM) requests across separate prefill and decode engines. The router sends each prompt to a prefill engine. A decode engine then pulls the prompt's KV cache and generates the reply.
 
 | Component | Description |
 | --- | --- |
-| Router | One router, or a pair for failover. Serves `/v1/completions` and `/v1/chat/completions`. |
-| Engines | vLLM, SGLang, TensorRT-LLM, or llama.cpp servers. |
+| Router | Single router, or a primary and standby pair for failover. Serves `/v1/completions` and `/v1/chat/completions`. |
+| Engines | vLLM, SGLang, TensorRT-LLM, or llama.cpp model servers. |
 
 ## Role changes without a reload
 
-A fixed prefill/decode split fits only one traffic mix. When prompts or replies grow longer, the controller measures the workload and reassigns an engine to the other role. Model weights stay in memory, so the switch takes effect with no restart. In the diagram, one decode engine switches to prefill, shifting the split from 2:2 to 3:1.
+A fixed prefill/decode split fits only one traffic mix. When prompts or replies grow longer, the role controller measures demand and reassigns an engine to the bottleneck role. Model weights stay in memory, so the engine switches roles without a restart. In the diagram, one decode engine switches to prefill and changes the split from 2:2 to 3:1.
 
 <div class="narwhal-figure">
   <img src="assets/architectures/hotswap.svg" alt="A controller reads load telemetry and relabels one engine from decode to prefill while its weights stay loaded, which changes the split from 2:2 to 3:1.">
 </div>
 
-[Architecture](concepts/architecture.md) compares this design with aggregated serving, fixed splits, and restart-based resizing. [Role control](concepts/role-control.md) explains how the controller decides when to switch. [Technical FAQ](concepts/faq.md) covers KV fabrics, fleet constraints, and regimes where disaggregation does not help.
+See [Architecture](concepts/architecture.md) to compare this design with aggregated serving, fixed splits, and restart-based resizing. See [Role control](concepts/role-control.md) for switching logic, and the [Technical FAQ](concepts/faq.md) for KV fabrics, fleet limits, and workloads where disaggregation does not help.
 
 ## One command to a running fleet
 
-`narwhal deploy run` deploys a fleet to SSH hosts from a management workstation. It inspects hosts, starts and profiles engines, launches the router, and prints the router, Prometheus, and Grafana addresses. The recording ends with `narwhal fleet watch` showing engines switching roles under load.
+`narwhal deploy run` deploys a fleet to SSH hosts from a management workstation. It inspects hosts, starts and profiles engines, and starts the router and monitoring. When finished, it prints the router, Prometheus, and Grafana addresses. In the recording below, `narwhal fleet watch` then shows engines switching roles under load.
 
 <div class="narwhal-figure narwhal-figure--banner">
   <img src="assets/demo/narwhal-deploy.gif" alt="A terminal session in fast forward. pip installs Narwhal, then narwhal deploy run takes a fleet of eight engines on one SSH host through every stage from Discover to Serve and measure, and its summary shows the router, Prometheus and Grafana addresses. narwhal fleet watch then shows the controller switching three engines from prefill to decode under load.">
 </div>
 
-To run it on your own hosts, see the [SSH quick start](get-started/ssh-quick-start.md). On Kubernetes, the chart's controller deploys the fleet from one NarwhalFleet resource: see the [Kubernetes quick start](get-started/kubernetes-quick-start.md).
+To deploy on your own hosts, follow the [SSH quick start](get-started/ssh-quick-start.md). On Kubernetes, deploy a fleet from one NarwhalFleet resource with the [Kubernetes quick start](get-started/kubernetes-quick-start.md).
 
 ## Try it on one machine
 
-After you [install Narwhal](get-started/index.md) on Linux, WSL2, or Apple silicon macOS, run this command to start four llama.cpp engines and a router, then shift load to trigger role changes:
+[Install Narwhal](get-started/index.md) on Linux, WSL2, or Apple silicon macOS, then run the local demo:
 
 ```bash
 narwhal dev demo
 ```
 
-It runs on an NVIDIA GPU, an Apple silicon GPU, or the CPU alone. The [local quick start](get-started/local-quick-start.md) covers the rest.
+`demo` starts four llama.cpp engines and a router, then shifts traffic to trigger role changes. It runs on an NVIDIA GPU, Apple silicon GPU, or CPU. Follow the [local quick start](get-started/local-quick-start.md) to send prompts and clean up.
 
 ## Documentation
 
@@ -57,7 +57,7 @@ It runs on an NVIDIA GPU, an Apple silicon GPU, or the CPU alone. The [local qui
 
     ---
 
-    Install Narwhal and launch your first fleet on a workstation, SSH hosts, or Kubernetes.
+    Install Narwhal and start your first fleet on a workstation, SSH hosts, or Kubernetes.
 
 -   [Deploy](deploy/index.md)
 
@@ -81,13 +81,13 @@ It runs on an NVIDIA GPU, an Apple silicon GPU, or the CPU alone. The [local qui
 
     ---
 
-    Set up Prometheus and Grafana, and inspect live fleet views and dashboards.
+    Configure Prometheus and Grafana, and inspect live fleet views and dashboards.
 
 -   [Operate](operate/index.md)
 
     ---
 
-    Check fleet state, drain and restart engines, recover a router, and upgrade a fleet.
+    Inspect fleet state, drain and restart engines, recover a router, and upgrade a fleet.
 
 -   [Troubleshooting](troubleshooting/index.md)
 

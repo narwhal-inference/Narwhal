@@ -173,10 +173,9 @@ def test_role_model_table_has_a_row_for_each_role_model():
     tables = backend_tables([backends.load("sglang")])
     roles = tables[tables.index("## Role models") + 1]
     assert roles.splitlines()[2:] == [
-        "| `fixed` | Roles fixed when the engines launch. |",
-        "| `router` | Roles assigned by the router with no change on the engine. |",
-        "| `engine` | Roles held by the engines, with the producer generations seen by each "
-        "consumer. |",
+        "| `fixed` | Roles fixed at engine launch. |",
+        "| `router` | Roles assigned by the router without engine-side role changes. |",
+        "| `engine` | Roles held by each engine, with tracked producer generations per consumer. |",
     ]
     assert (
         "| `mooncake` | `sglang` | Yes | concurrent | engine, idle engines only |"

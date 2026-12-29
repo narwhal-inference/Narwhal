@@ -1,4 +1,4 @@
-"""HAProxy configuration of the load balancer in front of the router pair."""
+"""HAProxy configuration for the router-pair load balancer."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ CONFIG = "haproxy.cfg"
 CONTAINER_CONFIG = "/usr/local/etc/haproxy/haproxy.cfg"
 CONTAINER_CERTIFICATE = "/usr/local/etc/haproxy/tls.pem"
 ROUTES = "serving-routes.json"
-# Without it, a bind accepts HTTP/2: through ALPN over TLS, or from a connection that opens
-# with the HTTP/2 preface.
+# Force HTTP/1.1 on each listener. Without `proto h1`, HAProxy accepts HTTP/2 via TLS ALPN or
+# a client connection preface.
 HTTP1 = "proto h1"
 
 
@@ -24,12 +24,12 @@ PRIVATE_ROUTES = tuple(route["path"] for route in _routes() if not route.get("ga
 
 
 def shipped() -> str:
-    """HAProxy configuration shipped with the package."""
+    """Read the HAProxy configuration template shipped with the package."""
     return resources.files(__package__).joinpath(CONFIG).read_text()
 
 
 def route_rules() -> str:
-    """HAProxy rules that deny every request outside the serving routes."""
+    """Build HAProxy ACL rules that deny requests outside the serving routes."""
     lines = []
     methods = sorted({method for method, _ in SERVING_ROUTES})
     for method in methods:
@@ -42,7 +42,7 @@ def route_rules() -> str:
 
 
 def render(text: str, bind: str, routers: tuple[str, str], tls_bind: str = "") -> str:
-    """HAProxy configuration with bind addresses, router addresses, and HTTP/1 route rules."""
+    """Render an HAProxy configuration with bind addresses, routers, and HTTP/1 route rules."""
     for name, address in zip(("A", "B"), routers, strict=True):
         placeholder = f"ROUTER_{name}_ADDRESS:8000"
         if text.count(placeholder) != 1:

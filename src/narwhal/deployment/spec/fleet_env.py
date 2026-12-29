@@ -1,4 +1,4 @@
-"""Stage environment of a NarwhalFleet on Kubernetes and the checks of its model volume."""
+"""Kubernetes `NarwhalFleet` stage-environment builder and model-volume policy checks."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ _TYPES: dict[str, tuple[type, ...]] = {
 def structural_problems(
     value: Any, schema: Mapping[str, Any] = SCHEMA, path: str = ""
 ) -> list[str]:
-    """Problems of a value against the structural schema of a NarwhalFleet."""
+    """Validate `value` against the `NarwhalFleet` structural schema and return any errors."""
     where = path or "the fleet"
     kind = schema.get("type")
     if kind is not None:
@@ -139,12 +139,12 @@ def _joined(env: dict[str, str], name: str, block: Mapping[str, Any], field: str
 
 
 def stage_timeout_env(stage: str) -> str:
-    """Name of the environment variable that carries the timeout of a stage."""
+    """Format the `NARWHAL_STAGE_<STAGE>_TIMEOUT_SECONDS` variable name for `stage`."""
     return "NARWHAL_STAGE_" + re.sub(r"[^A-Z0-9]", "_", stage.upper()) + "_TIMEOUT_SECONDS"
 
 
 def normalized(path: str) -> bool:
-    """Whether a path is absolute and normalized, with no dot segments."""
+    """Return True when `path` is normalized, absolute, and free of `.` or `..` segments."""
     return bool(re.fullmatch(NORMALIZED, path)) and not re.search(DOT_SEGMENT, path)
 
 
@@ -176,7 +176,7 @@ class VolumePolicy:
 
     @classmethod
     def from_values(cls, values: Mapping[str, Any]) -> VolumePolicy:
-        """Policy read from the chart values."""
+        """Build a `VolumePolicy` from Helm chart values."""
         default = cls()
         return cls(
             tuple(values.get("modelVolumeSources", default.sources)),
@@ -189,7 +189,7 @@ class VolumePolicy:
 
 
 def _unescaped(field: str) -> str:
-    """Mountinfo field with its octal escapes decoded."""
+    """Decode octal escape sequences in a `/proc/self/mountinfo` token."""
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
 
 
@@ -198,7 +198,7 @@ def _host(server: str) -> str:
 
 
 def state_exports(mountinfo: str, mount_point: str) -> tuple[tuple[str, str], ...]:
-    """NFS server and path pairs of the export mounted at a mount point, read from mountinfo."""
+    """Extract `(server, path)` NFS export pairs for `mount_point` from `mountinfo`."""
     found: list[str] | None = None
     for line in mountinfo.splitlines():
         fields = line.split()
@@ -235,7 +235,7 @@ def _path_of(*parts: str) -> str:
 
 
 def _overlaps(path: str, other: str) -> bool:
-    """Whether one path equals, holds or lies in the other."""
+    """Return True when `path` equals, contains, or lies inside `other`."""
     if path == other or "/" in (path, other):
         return True
     return path.startswith(other + "/") or other.startswith(path + "/")
@@ -252,7 +252,7 @@ def _check_state_exports(field: str, server: str, path: str, policy: VolumePolic
 
 
 def check_model_volume(fleet: Mapping[str, Any], policy: VolumePolicy) -> None:
-    """Check the model volume of a fleet against the policy of the cluster admin."""
+    """Validate `fleet`'s `engines.modelVolume` against the cluster `VolumePolicy`."""
     source = block(block(block(fleet, "spec"), "engines"), "modelVolume")
     if len(source) != 1 or next(iter(source)) not in MODEL_VOLUME_SOURCES:
         raise ValueError("engines.modelVolume: set exactly one of " + MODEL_VOLUME_CHOICE)
@@ -332,7 +332,7 @@ def _check_host_path(path: str, prefixes: Sequence[str]) -> None:
 
 
 def model_volume(spec: Mapping[str, Any]) -> dict:
-    """Kubernetes volume source for a fleet's model."""
+    """Build the Kubernetes pod volume source dictionary from `spec['modelVolume']`."""
     [(kind, settings)] = block(spec, "modelVolume").items()
     settings = dict(settings) if isinstance(settings, Mapping) else {}
     if kind == "hostPath":
@@ -343,14 +343,14 @@ def model_volume(spec: Mapping[str, Any]) -> dict:
 
 
 def node_ports(engines: Mapping[str, Any], engine: int) -> dict[str, Any]:
-    """Ports of an engine, from its own entry, the shared ports and the defaults."""
+    """Resolve ports for `engine` from defaults, shared `engines.ports`, and node overrides."""
     nodes = engines.get("nodes") or []
     own = block(nodes[engine - 1], "ports") if engine <= len(nodes) else {}
     return {**default_ports(engine), **block(engines, "ports"), **own}
 
 
 def check_router_margin(fleet: Mapping[str, Any], picker_margin: float) -> None:
-    """Check that the lease safety margin of the routers fits within the endpoint picker's."""
+    """Verify that the router `--lease-safety-margin` does not exceed `picker_margin`."""
     routers = block(block(fleet, "spec"), "routers")
     margin = router_settings.lease_safety_margin([str(a) for a in routers.get("args") or ()])
     if margin > picker_margin:
@@ -363,7 +363,7 @@ def check_router_margin(fleet: Mapping[str, Any], picker_margin: float) -> None:
 
 
 def gpu_ids_problems(engines: Mapping[str, Any]) -> list[str]:
-    """Problems of the GPU ID launch entries that disagree with gpusPerEngine."""
+    """Check `GPU_IDS` launch entries for counts that disagree with `gpusPerEngine`."""
     per = engines.get("gpusPerEngine")
     if per is None:
         return []
@@ -387,7 +387,7 @@ def spec_env(
     policy: VolumePolicy,
     picker_margin: float | None = None,
 ) -> dict[str, str]:
-    """Stage environment variables of a fleet on Kubernetes."""
+    """Translate a Kubernetes `NarwhalFleet` resource into stage environment variables."""
     metadata = block(fleet, "metadata")
     if metadata.get("name") != NAME:
         raise ValueError(f"a namespace holds one {KIND}, and it is named {NAME}")
@@ -551,7 +551,7 @@ VARIABLE_FACTS: tuple[tuple[str, str | None], ...] = (
 
 
 def variable_fact(name: str) -> str | None:
-    """Fact that a fleet variable feeds, when it feeds one."""
+    """Return the stage-graph fact invalidated by fleet variable `name`, or None."""
     for pattern, fact in VARIABLE_FACTS:
         if re.fullmatch(pattern, name):
             return fact
@@ -592,12 +592,12 @@ _EITHER = re.compile(r"\bNARWHAL_([A-Z][A-Z0-9_]*[A-Z0-9]) or NARWHAL_NODE_([1-9
 
 
 def _launch(name: str) -> bool:
-    """Whether a variable can be a launch entry."""
+    """Return True when `name` is permitted in `spec.engines.launch`."""
     return re.fullmatch(LAUNCH_REFUSED, name) is None
 
 
 def _field(node: str | None, name: str) -> str | None:
-    """Fleet field that sets a variable, or its launch entry when no field does."""
+    """Map a `NARWHAL_` variable suffix to its `NarwhalFleet` field or launch entry."""
     if node is not None and name in NODE_FIELDS:
         return f"spec.engines.nodes[{int(node) - 1}].{NODE_FIELDS[name]}"
     if node is None and name in SHARED_FIELDS:
@@ -609,7 +609,7 @@ def _field(node: str | None, name: str) -> str | None:
 
 
 def fleet_terms(message: str) -> str:
-    """Message with each environment variable replaced by the fleet field that sets it."""
+    """Rewrite `NARWHAL_` variable names in `message` to their `NarwhalFleet` spec fields."""
 
     def either(match: re.Match[str]) -> str:
         name, node = match[1], match[2]

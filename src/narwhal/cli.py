@@ -1,4 +1,4 @@
-"""Command line of `narwhal-serve`, which runs a router over an engine fleet."""
+"""CLI entry point for `narwhal-serve`."""
 
 from __future__ import annotations
 
@@ -42,8 +42,8 @@ SHUTDOWN_DRAIN_S = 0.5
 # A client that sends a request as the router closes an idle socket loses that request.
 KEEP_ALIVE_S = 620
 STARTUP_FAILED_EXIT = 1
-# macOS can report an unlimited hard limit of open files, but refuses a soft limit above
-# OPEN_MAX. Linux reports a finite hard limit, and refuses one above fs.nr_open.
+# macOS can report an unlimited hard open-file limit while rejecting soft limits above
+# OPEN_MAX. Linux reports a finite hard limit capped by fs.nr_open.
 OPEN_MAX = 10240
 NR_OPEN_PATH = Path("/proc/sys/fs/nr_open")
 
@@ -59,7 +59,7 @@ LOG_LEVELS = {
 
 
 def _first_start(lease: RouterLease, args: argparse.Namespace) -> bool:
-    """Whether the lease is absent, free, or stale enough to start as primary."""
+    """Return True when the lease is absent, free, or stale enough to start as primary."""
     try:
         record = lease.read()
     except (LeaseError, ValueError):
@@ -74,7 +74,7 @@ def _first_start(lease: RouterLease, args: argparse.Namespace) -> bool:
 
 
 def serve(argv: list[str] | None = None) -> int:
-    """Run a router over the fleet named on the command line and return its exit status."""
+    """Run the router for the configured fleet and return its exit status."""
     ap = build_parser()
     args = ap.parse_args(argv if argv is not None else sys.argv[1:])
     if not 0 <= args.port <= 65535:
@@ -132,7 +132,7 @@ def serve(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Parser of narwhal-serve."""
+    """Build the argument parser for `narwhal-serve`."""
     ap = argparse.ArgumentParser(
         description="Run a router over the engines of a router fleet file."
     )
@@ -291,7 +291,7 @@ def _configure_logging(level: str) -> None:
 
 
 def _open_file_targets(hard: int, unlimited: int) -> list[int]:
-    """Soft limits of open files to try, highest first: the hard limit, fs.nr_open and OPEN_MAX."""
+    """Return candidate soft open-file limits (`hard`, `fs.nr_open`, `OPEN_MAX`), highest first."""
     targets = [OPEN_MAX] if hard == unlimited else [hard, OPEN_MAX]
     with contextlib.suppress(OSError, ValueError):
         targets.append(int(NR_OPEN_PATH.read_text()))
@@ -299,7 +299,7 @@ def _open_file_targets(hard: int, unlimited: int) -> list[int]:
 
 
 def raise_open_file_limit() -> int | None:
-    """Soft open-file limit after raising it toward the hard limit, or None without `resource`."""
+    """Raise the soft open-file limit toward the hard limit, or return None without `resource`."""
     try:
         import resource
     except ImportError:
@@ -328,7 +328,7 @@ def raise_open_file_limit() -> int | None:
 
 
 def _lease_options(ap: argparse.ArgumentParser, args: argparse.Namespace) -> LeaseOptions:
-    """Lease options of the command line, checked together with the standby options."""
+    """Validate lease and standby CLI flags and return the parsed `LeaseOptions`."""
     for name in ("standby_probe_interval", "standby_max_handoff_age"):
         value = getattr(args, name)
         if value is not None and not math.isfinite(value):
@@ -379,8 +379,8 @@ def _run(app: FastAPI, cfg: FleetConfig, args: argparse.Namespace) -> int:
     )
     server = YieldingServer(config, drain_s=args.shutdown_drain)
     app.state.stop_server = functools.partial(setattr, server, "should_exit", True)
-    # uvicorn.Config set up its loggers above. A write to a full pipe or a busy disk would
-    # otherwise stall the event loop, and the saturation check would refuse requests.
+    # Wrap loggers after uvicorn.Config configures them so a full pipe or slow disk
+    # cannot stall the event loop and trigger the saturation check.
     logs = defer_handlers(logging.getLogger(name) for name in LOGGERS)
     try:
         server.run()
@@ -400,14 +400,14 @@ def _run(app: FastAPI, cfg: FleetConfig, args: argparse.Namespace) -> int:
 
 
 class YieldingServer(uvicorn.Server):
-    """Uvicorn server that serves through a drain period and hands over control when it stops."""
+    """Uvicorn server that drains connections and hands over control on shutdown."""
 
     def __init__(self, config: uvicorn.Config, *, drain_s: float = SHUTDOWN_DRAIN_S) -> None:
         super().__init__(config)
         self.drain_s = drain_s
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
-        """Start serving with duplicated socket listeners so a busy event loop handles bursts."""
+        """Start serving and attach duplicated socket listeners for connection bursts."""
         await super().startup(sockets=sockets)
 
         def protocol() -> asyncio.Protocol:
@@ -430,7 +430,7 @@ class YieldingServer(uvicorn.Server):
             sys.exit(STARTUP_FAILURE)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        """Stop the router after the drain period and the handover of control."""
+        """Drain connections, hand over control, and stop the router."""
         state = getattr(self.config.app, "state", None)
         yield_control = getattr(state, "yield_control", None)
         if yield_control is None:
@@ -466,7 +466,7 @@ class YieldingServer(uvicorn.Server):
 
 
 def _port_in_use(port: int, host: str = "127.0.0.1") -> str | None:
-    """Reason that the router cannot bind the address, or None when it can."""
+    """Return the bind error message for `host:port`, or None if binding succeeds."""
     try:
         check_http_bind(host, port)
     except OSError as error:

@@ -1,4 +1,4 @@
-"""Choice of the router that holds the Lease and is ready to serve."""
+"""Router endpoint selection backed by Kubernetes Lease and Pod watch state."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ REASONS = (
 
 @dataclass(frozen=True)
 class LeaseView:
-    """Router Lease as last seen by the picker."""
+    """Snapshot of the router Kubernetes Lease observed by the picker."""
 
     uid: str
     version: str
@@ -47,18 +47,18 @@ class LeaseView:
 
     @property
     def pod(self) -> str:
-        """Name of the router pod that holds the Lease."""
+        """Router pod name extracted from `holder`."""
         return holder_router(self.holder)
 
     @property
     def term(self) -> tuple[str, str, int]:
-        """Identity of one holding of the Lease: object, holder and epoch."""
+        """Tuple `(uid, holder, epoch)` identifying one Lease term."""
         return (self.uid, self.holder, self.epoch)
 
 
 @dataclass(frozen=True)
 class PodView:
-    """Endpoint, readiness and router container of a router pod."""
+    """Pod endpoint, readiness flag, and running router container ID."""
 
     endpoint: str
     ready: bool
@@ -67,7 +67,7 @@ class PodView:
 
 @dataclass(frozen=True)
 class Pick:
-    """Router chosen for a request, or the reason none was chosen."""
+    """Selected router and endpoint for a request, or the refusal reason."""
 
     router: str
     endpoint: str = ""
@@ -75,12 +75,12 @@ class Pick:
 
 
 def endpoint(address: str, port: int) -> str:
-    """Host and port of a pod address, with an IPv6 address in brackets."""
+    """Format `address` and `port` as `host:port` (with brackets around IPv6 addresses)."""
     return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
 
 def pod_view(pod: Mapping[str, Any], port: int) -> PodView:
-    """View of a router pod built from its Pod object."""
+    """Extract a `PodView` from a Kubernetes Pod resource mapping."""
     metadata = pod.get("metadata") or {}
     status = pod.get("status") or {}
     address = str(status.get("podIP") or "")
@@ -105,7 +105,7 @@ def pod_view(pod: Mapping[str, Any], port: int) -> PodView:
 
 
 def lease_view(lease: Mapping[str, Any], written_at: float | None) -> LeaseView:
-    """View of the router Lease built from its Lease object."""
+    """Extract a `LeaseView` from a Kubernetes Lease resource mapping."""
     metadata = lease.get("metadata") or {}
     spec = lease.get("spec") or {}
     holder = spec.get("holderIdentity") or ""
@@ -128,7 +128,7 @@ def lease_view(lease: Mapping[str, Any], written_at: float | None) -> LeaseView:
 
 
 class Picker:
-    """Picker of the router that holds the Lease, fed by the Lease and pod watches."""
+    """Thread-safe selector for the ready router pod holding the active Kubernetes Lease."""
 
     def __init__(
         self,
@@ -159,17 +159,17 @@ class Picker:
         self.held = 0
 
     def stale_after(self, duration_s: float) -> float:
-        """Seconds after a Lease write at which the picker stops picking its holder."""
+        """Return seconds after a Lease write before the picker treats the holder as stale."""
         return duration_s - self.safety_margin_s - EVENT_DELAY_S
 
     @property
     def synced(self) -> bool:
-        """Whether the picker has read the Lease and every router pod."""
+        """Sync status flag after reading the Lease and every configured router pod."""
         with self._lock:
             return self._lease_read and all(name in self._pods for name in self.pods)
 
     def observe_lease(self, lease: Mapping[str, Any] | None, *, written: bool) -> None:
-        """Record the Lease as read or as delivered by a watch event."""
+        """Update cached Lease state from a direct read or watch event."""
         with self._lock:
             now = self._clock()
             old = self._lease
@@ -187,7 +187,7 @@ class Picker:
             self._bind()
 
     def observe_pod(self, name: str, pod: Mapping[str, Any] | None) -> None:
-        """Record the current state of a router pod."""
+        """Update cached state for router pod `name`."""
         if name not in self.pods:
             raise ValueError(f"{name} is not a router pod the picker follows")
         with self._lock:
@@ -195,7 +195,7 @@ class Picker:
             self._bind()
 
     def _bind(self) -> None:
-        """Bind the Lease term to the router container that is ready when the term is first seen."""
+        """Pin the current Lease term to the container ID of the first ready holder pod."""
         lease = self._lease
         if lease is None or not lease.holder:
             return
@@ -206,7 +206,7 @@ class Picker:
             self._bound = (lease.term, pod.container)
 
     def pick(self, subset: Collection[str] | None = None, *, count: bool = True) -> Pick:
-        """Router for a request, or the reason no router can take it."""
+        """Select the active ready router within `subset`, or return a refusal `Pick`."""
         with self._lock:
             found = self._choose(subset)
             if count:
@@ -214,7 +214,7 @@ class Picker:
             return found
 
     def record(self, found: Pick, *, held: bool = False) -> None:
-        """Count a pick or a refusal, and a request that was held."""
+        """Increment pick, refusal, and held-request counters for `found`."""
         with self._lock:
             self._count(found)
             if held:
@@ -250,6 +250,6 @@ class Picker:
         return Pick(holder, pod.endpoint)
 
     def counts(self) -> tuple[dict[str, int], dict[str, int], int, int]:
-        """Picks by router, refusals by reason, Lease changes and held requests."""
+        """Return copies of picks by router, refusals by reason, Lease changes, and held count."""
         with self._lock:
             return dict(self.picks), dict(self.refusals), self.lease_changes, self.held

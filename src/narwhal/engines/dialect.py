@@ -1,4 +1,4 @@
-"""Dialect of an engine backend's HTTP API."""
+"""Backend-specific HTTP paths, request fields, and response formats."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from .prefix import non_negative_ints
 
 
 class EngineDialect(ABC):
-    """Paths, request fields and response formats of an engine backend's HTTP API."""
+    """HTTP endpoint paths, request parameters, and response parsers for an engine backend."""
 
     name: ClassVar[str]
     health_path: ClassVar[str] = "/health"
@@ -41,26 +41,26 @@ class EngineDialect(ABC):
     decode_reserved_tokens: ClassVar[int] = 0
     kv_reserved_blocks: ClassVar[int] = 0
     render_passthrough: ClassVar[tuple[str, ...]] = ()
-    # Media types in chat messages that Narwhal is tested with on the backend.
+    # Chat media types tested with Narwhal on this backend.
     media_types: ClassVar[tuple[str, ...]] = ()
     transfer_report_headers: ClassVar[Mapping[str, str]] = {}
 
     @abstractmethod
     def request_id(self, rid: str) -> tuple[dict[str, str], dict[str, Any]]:
-        """Headers and body fields that carry a request ID to the engine."""
+        """Return the HTTP headers and body fields that propagate a request ID to the engine."""
         ...
 
     @abstractmethod
     def token_id_fields(self) -> dict[str, Any]:
-        """Body fields that make the engine return token IDs."""
+        """Return request body fields that ask the engine to emit token IDs."""
         ...
 
     def leg_transfer_seconds(self, payloads: list[dict[str, Any]]) -> float | None:
-        """KV transfer time reported in the payloads of a leg."""
+        """Extract KV transfer duration in seconds from leg response payloads, if reported."""
         return None
 
     def stream_refused_fields(self, endpoint: str) -> tuple[str, ...]:
-        """Body fields that the engine refuses on a streaming endpoint."""
+        """Return request body fields that the backend rejects on streaming endpoints."""
         return ()
 
     def refused_request(self, endpoint: str, body: dict[str, Any]) -> tuple[str, str] | None:
@@ -68,19 +68,19 @@ class EngineDialect(ABC):
         return None
 
     def silent_tools(self, endpoint: str, body: dict[str, Any]) -> bool:
-        """Whether the engine may generate a tool call without emitting any output."""
+        """Return True when the engine may generate a tool call without intermediate output."""
         return False
 
     def counts_by_usage(self, endpoint: str) -> bool:
-        """Whether output tokens can only be counted from the usage frame."""
+        """Return True when output tokens must be counted from the final usage frame."""
         return False
 
     def streams_token_ids(self, endpoint: str) -> bool:
-        """Whether the engine streams token IDs on an endpoint."""
+        """Return True when the engine streams token IDs on the given endpoint."""
         return self.token_ids
 
     def tokenize_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:
-        """Body of a tokenize request for a completion or chat request."""
+        """Build a tokenize request payload from a completion or chat request body."""
         payload: dict[str, Any] = {"model": model}
         if "messages" in body:
             payload["messages"] = body["messages"]
@@ -94,7 +94,7 @@ class EngineDialect(ABC):
         return payload
 
     def render_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:
-        """Body of a request that renders chat messages into a prompt."""
+        """Build a request payload that renders chat messages into a prompt string."""
         payload: dict[str, Any] = {"model": model, "messages": body["messages"]}
         for field_name in self.render_passthrough:
             if field_name in body:
@@ -102,18 +102,18 @@ class EngineDialect(ABC):
         return payload
 
     def render_response(self, payload: dict[str, Any]) -> str | None:
-        """Rendered prompt in a render response."""
+        """Extract the rendered prompt string from a render endpoint response."""
         prompt = payload.get("prompt")
         return prompt if isinstance(prompt, str) else None
 
     def rendered_tokenize_request(
         self, model: str | None, prompt: str, body: dict[str, Any]
     ) -> dict[str, Any]:
-        """Body of a tokenize request for a rendered prompt."""
+        """Build a tokenize request payload for an already-rendered prompt."""
         return {"model": model, "prompt": prompt, "add_special_tokens": False}
 
     def tokenize_response(self, payload: dict[str, Any]) -> int | None:
-        """Token count in a tokenize response."""
+        """Extract a non-negative token count from a tokenize response."""
         value = payload.get("count") if isinstance(payload, dict) else None
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             return None
@@ -124,12 +124,12 @@ class EngineDialect(ABC):
         return count if count >= 0 else None
 
     def context_limit(self, payload: dict[str, Any], model: str) -> int | None:
-        """Context length of a model in the engine's reply."""
+        """Extract the positive model context length from an engine metadata response."""
         limit = payload.get("max_model_len")
         return limit if type(limit) is int and limit > 0 else None
 
     def tokenize_token_ids(self, payload: dict[str, Any]) -> list[int] | None:
-        """Token IDs in a tokenize response, when they agree with its count."""
+        """Extract token IDs from a tokenize response when their length matches the token count."""
         tokens = payload.get("tokens")
         if (
             not isinstance(tokens, list)
@@ -140,28 +140,28 @@ class EngineDialect(ABC):
         return tokens
 
     def stream_output_tokens(self, payload: dict[str, Any]) -> int | None:
-        """Output token count reported in a stream frame."""
+        """Extract the output token count reported in a stream frame, if present."""
         return None
 
     @staticmethod
     def usage_output_tokens(payload: dict[str, Any]) -> int | None:
-        """Output token count from a usage frame."""
+        """Extract `completion_tokens` from a response usage object."""
         usage = payload.get("usage")
         count = usage.get("completion_tokens") if isinstance(usage, dict) else None
         return count if type(count) is int and count >= 0 else None
 
     def decode_probe_extras(self, tokens: int) -> dict[str, Any]:
-        """Body fields that make a probe decode an exact number of tokens."""
+        """Return request fields that force an inference probe to generate an exact token count."""
         return {"min_tokens": tokens, "ignore_eos": True}
 
     def peerless_fields(self) -> dict[str, Any] | None:
-        """Body fields that let an engine serve a request without a handoff peer."""
+        """Return request fields that run an engine standalone without a KV handoff peer."""
         return None
 
     def cache_reset_params(self, wait_s: float) -> dict[str, Any]:
-        """Query parameters of a cache reset request."""
+        """Return query parameters for a prefix-cache reset request."""
         return {}
 
     def cold_probe_extras(self) -> dict[str, Any]:
-        """Body fields that keep a probe from hitting the prefix cache."""
+        """Return request fields that bypass the prefix cache during a cold probe."""
         return {"cache_salt": secrets.token_urlsafe(32)}
