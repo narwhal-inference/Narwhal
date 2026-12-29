@@ -1104,16 +1104,16 @@ def test_wait_fleet_requests_forward_wait_and_scale_timeout_and_job_deadline(
 
     assert len(captured_jobs) == 3
     assert captured_jobs[0][1]["wait"] is True
-    assert captured_jobs[0][1]["timeout_s"] == 1260.0
-    assert captured_jobs[0][0] >= 1320
+    assert captured_jobs[0][1]["timeout_s"] == 1320.0
+    assert captured_jobs[0][0] >= 1380
     assert captured_jobs[1][1]["wave"] is True
     assert captured_jobs[1][1]["wait"] is True
-    assert captured_jobs[1][1]["timeout_s"] == 960.0
-    assert captured_jobs[1][0] >= 1020
+    assert captured_jobs[1][1]["timeout_s"] == 1020.0
+    assert captured_jobs[1][0] >= 1080
     assert captured_jobs[2][1]["verb"] == "remove"
     assert captured_jobs[2][1]["wait"] is True
-    assert captured_jobs[2][1]["timeout_s"] == 1560.0
-    assert captured_jobs[2][0] >= 1620
+    assert captured_jobs[2][1]["timeout_s"] == 1620.0
+    assert captured_jobs[2][0] >= 1680
 
 
 def test_watches_run_concurrently_with_fleet_requests_and_clean_up_on_stop_or_expiry(
@@ -1218,3 +1218,91 @@ def test_watches_run_concurrently_with_fleet_requests_and_clean_up_on_stop_or_ex
     clock.sleep(6.0)
     ran.watches.watch_once()
     assert api.get(JOB, expiring_job["metadata"]["name"]) is None
+
+
+def test_wait_fleet_requests_respect_explicit_timeout_and_default_600s(
+    ran, api, run_directory, clock
+):
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(json.dumps({"engines": [{"iid": "n1"}, {"iid": "n2"}]}))
+    captured: list[tuple[int, dict]] = []
+
+    def run_job(job):
+        import shlex as _shlex
+
+        script = job["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+        req_payload = json.loads(_shlex.split(script.split("--request ", 1)[1])[0])
+        captured.append((job["spec"]["activeDeadlineSeconds"], req_payload))
+        result = json.dumps({"action": req_payload["verb"], "outcome": "ok"}).encode()
+        return "Complete", gate_log({"result.json": result})
+
+    api.run_job = run_job
+    for index, req in enumerate(
+        (
+            kubernetes_fleet.Request("4" * 32, "drain", ("n1",), wait=True),
+            kubernetes_fleet.Request("5" * 32, "drain", ("n1",), 300.0, wait=True, timeout_s=900.0),
+            kubernetes_fleet.Request("6" * 32, "remove", ("n2",), 60.0, wait=True, timeout_s=20.0),
+        )
+    ):
+        if index:
+            clock.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS + 1.0)
+        request(api, ran, req.value())
+        assert ran.fleet_requests.fleet_once() == 1
+
+    assert captured[0][1]["timeout_s"] == 600.0
+    assert captured[0][0] >= 660
+    assert captured[1][1]["timeout_s"] == 900.0
+    assert captured[1][0] >= 960
+    assert captured[2][1]["timeout_s"] == 20.0
+    assert captured[2][0] >= 360
+
+
+def test_watches_forget_defers_job_deletion_when_lease_invalid_and_skips_configmap_delete(
+    ran, api, run_directory
+):
+    from narwhal.runtime.kubernetes_api import CONFIG_MAP, JOB
+
+    add_stage(run_directory, "router-start")
+    limits = add_stage(run_directory, "fleet-limits")
+    (limits / "fleet.json").write_text(json.dumps({"engines": [{"iid": "n1"}]}))
+    api.run_job = None
+
+    fleet_obj = api.get(FLEET, "fleet")
+    fleet_obj["metadata"]["annotations"] = {
+        kubernetes_fleet.WATCH_REQUEST: kubernetes_fleet.WatchRequest(
+            "e" * 32, interval_s=1.0, ttl_s=30.0
+        ).value()
+    }
+    api.put(FLEET, fleet_obj, event="MODIFIED")
+    ran.pump()
+    assert ran.watches.watch_once() == 1
+    [watch_job] = [
+        job
+        for job in api.list(JOB).items
+        if "watch" in " ".join(job["spec"]["template"]["spec"]["containers"][0]["command"])
+    ]
+    job_name = watch_job["metadata"]["name"]
+
+    delete_calls: list[tuple[object, str]] = []
+    orig_delete = ran.writer.delete
+
+    def record_delete(kind, name, **kwargs):
+        delete_calls.append((kind, name))
+        if not ran.lease.valid():
+            raise RuntimeError("unfenced delete while lease invalid")
+        return orig_delete(kind, name, **kwargs)
+
+    ran.writer.delete = record_delete  # type: ignore[method-assign]
+    ran.lease.is_valid = False
+    api.put(FLEET, fleet_obj, event="DELETED")
+    api.objects.pop(("narwhalfleets", "fleet"), None)
+    ran.pump()
+    assert delete_calls == []
+    assert api.get(JOB, job_name) is not None
+
+    ran.lease.is_valid = True
+    ran.watches.watch_once()
+    assert api.get(JOB, job_name) is None
+    assert (JOB, job_name) in delete_calls
+    assert not any(kind == CONFIG_MAP for kind, _ in delete_calls)

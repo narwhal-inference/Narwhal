@@ -509,6 +509,24 @@ def test_fleet_request_carries_wait_and_detects_stale_controller():
     )
     assert fleet.required_controller_release("drain", wait=True) == "0.66.0"
 
+    timed_wait = fleet.Request(NONCE, "drain", ("n1",), 300.0, wait=True, timeout_s=900.0)
+    assert fleet.Request.parse(timed_wait.value()) == timed_wait
+    assert json.loads(timed_wait.value())["timeoutS"] == 900.0
+    assert "timeoutS" not in json.loads(plain_drain.value())
+    assert "timeoutS" not in json.loads(drain_wait.value())
+
+    with pytest.raises(ValueError, match="timeoutS goes with wait only"):
+        fleet.Request(NONCE, "drain", ("n1",), 120.0, wait=False, timeout_s=60.0)
+    for bad_timeout in (0.0, -5.0, float("inf")):
+        with pytest.raises(ValueError, match="timeoutS must be positive"):
+            fleet.Request(NONCE, "drain", ("n1",), 120.0, wait=True, timeout_s=bad_timeout)
+    with pytest.raises(ValueError, match="timeoutS"):
+        fleet.Request.parse(
+            json.dumps(
+                {"nonce": NONCE, "verb": "drain", "engines": ["n1"], "wait": True, "timeoutS": True}
+            )
+        )
+
 
 def test_watch_request_parses_the_value_it_writes_and_validates_bounds():
     bounded = fleet.WatchRequest(NONCE, interval_s=1.5, ttl_s=30.0, samples=2)

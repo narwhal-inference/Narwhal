@@ -783,6 +783,9 @@ def follow(
     def read() -> Sample:
         at = clock()
         state, metrics = fetch(url)
+        scraped = getattr(getattr(fetch, "__self__", None), "sample_at", None)
+        if scraped is not None:
+            at = float(scraped)
         return parse(at, state, metrics, source() if source else url)
 
     if once:
@@ -953,6 +956,9 @@ def _live(
                         try:
                             at = clock()
                             state, metrics = fetch(url)
+                            scraped = getattr(getattr(fetch, "__self__", None), "sample_at", None)
+                            if scraped is not None:
+                                at = float(scraped)
                             sample = parse(at, state, metrics, source() if source else url)
                             current_router = sample.router
                             if window and restarted(window[-1], sample):

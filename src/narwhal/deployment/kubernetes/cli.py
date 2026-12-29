@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -680,7 +681,7 @@ class Session:
         wait: bool = False,
     ) -> tuple[kubernetes_fleet.Request, dict[str, Any]]:
         """Send a fleet request to the controller and return the request and result document."""
-        deadline = self.clock() + timeout_s
+        deadline = self.clock() + (timeout_s + 30.0 if wait else timeout_s)
         while True:
             request = kubernetes_fleet.Request(
                 uuid.uuid4().hex,
@@ -692,6 +693,7 @@ class Session:
                 role=role,
                 allow_outage=allow_outage,
                 wait=wait,
+                timeout_s=timeout_s if wait else None,
             )
             self.ws.annotate(FLEET, NAME, {kubernetes_fleet.FLEET_REQUEST: request.value()})
             answer = self._fleet_answer(request.nonce, deadline)
@@ -1144,7 +1146,9 @@ class KubernetesWatchReader:
         self._url = ""
         self._nonces: list[str] = []
         self._last_renewed = 0.0
+        self._last_job = ""
         self._last_seq = 0
+        self._sample_at: float | None = None
         self._buffer: deque[dict[str, Any]] = deque()
         self._ever_answered = False
         self._closed = False
@@ -1153,6 +1157,15 @@ class KubernetesWatchReader:
     def url(self) -> str:
         """Base URL of the most recent responding router."""
         return self._url
+
+    @property
+    def sample_at(self) -> float | None:
+        """Router scrape timestamp of the most recent popped sample."""
+        return self._sample_at
+
+    def sample_clock(self) -> float:
+        """Return the router scrape timestamp of the current sample, or the session clock."""
+        return self._sample_at if self._sample_at is not None else self.session.clock()
 
     def _send_request(self, *, stop: bool = False) -> str:
         nonce = uuid.uuid4().hex
@@ -1213,6 +1226,13 @@ class KubernetesWatchReader:
         if not self._buffer:
             self._fill_buffer(deadline=self.session.clock() + self.timeout_s)
         sample = self._buffer.popleft()
+        raw_at = sample.get("at")
+        if (
+            not isinstance(raw_at, bool)
+            and isinstance(raw_at, int | float)
+            and math.isfinite(raw_at)
+        ):
+            self._sample_at = float(raw_at)
         if sample.get("router"):
             self._url = str(sample["router"])
         if sample.get("error"):
@@ -1245,6 +1265,10 @@ class KubernetesWatchReader:
                         raise NoController(error)
                     raise FleetRequestError(f"the controller ran no watch: {error}")
                 if "result" in latest:
+                    job_name = str(latest.get("job") or "")
+                    if job_name and job_name != self._last_job:
+                        self._last_job = job_name
+                        self._last_seq = 0
                     try:
                         parsed = json.loads(latest["result"])
                     except (TypeError, ValueError):
