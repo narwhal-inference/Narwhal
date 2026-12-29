@@ -88,6 +88,104 @@ document = {
 }
 out_path.write_text(json.dumps(document, indent=2) + "\\n")
 """.strip()
+_COPIED_WARMUP_SCRIPT = """
+import asyncio
+import sys
+from pathlib import Path
+
+import httpx
+
+from narwhal.backends import load as load_backend
+from narwhal.config import FleetConfig
+from narwhal.engines.attestation import attested_launches
+from narwhal.engines.engine_key import EngineKey
+from narwhal.engines.role_switch import current_roles, restore_roles
+from narwhal.profiling.probe.engine import (
+    completion_body,
+    engine_context_limit,
+    make_prompt,
+)
+from narwhal.types import Role
+
+
+async def _warm() -> None:
+    cfg = FleetConfig.load(Path(sys.argv[1]))
+    requests = max(int(sys.argv[2]), 2)
+    input_target = max(int(sys.argv[3]), 1)
+    wanted = set(sys.argv[4:])
+    targets = [spec for spec in cfg.engines if spec.iid in wanted]
+    if not targets:
+        return
+    backend = load_backend(cfg.backend)
+    dialect = backend.dialect
+    switcher = backend.role_switcher(cfg.connector)
+    kv = backend.connector(cfg.connector)
+    if kv.concurrent and dialect.peerless_fields() is None:
+        return
+    key = EngineKey(cfg)
+    launches = await attested_launches(targets, timeout_s=cfg.health_timeout_s)
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(300.0, connect=10.0),
+        headers=key.headers,
+        event_hooks=key.hooks(),
+    ) as client:
+        url_launches = {spec.url: launches.get(spec.iid) for spec in targets}
+        saved = (
+            await current_roles(switcher, client, url_launches)
+            if switcher.engine_held
+            else {}
+        )
+        try:
+            for spec in targets:
+                limit = await engine_context_limit(
+                    client,
+                    spec.url,
+                    cfg.model,
+                    dialect,
+                    timeout_s=30.0,
+                    launch=launches.get(spec.iid),
+                )
+                phases = (
+                    ((Role.PREFILL, 1), (Role.DECODE, 32))
+                    if switcher.engine_held
+                    else ((spec.role, 32),)
+                )
+                for role, out_tokens in phases:
+                    if switcher.engine_held:
+                        await switcher.switch(
+                            client, spec.url, role, launches.get(spec.iid)
+                        )
+                    target_in = max(1, min(input_target, limit - out_tokens - 1))
+                    prompt, _ = await make_prompt(
+                        client,
+                        spec.url,
+                        cfg.model,
+                        target_in,
+                        dialect,
+                        timeout_s=30.0,
+                        prefix="narwhal warm-up ",
+                        max_input_tokens=target_in if dialect.tokenize_path is not None else None,
+                    )
+                    for _ in range(requests):
+                        extras = dialect.cold_probe_extras()
+                        if kv.concurrent:
+                            extras.update(dialect.peerless_fields() or {})
+                        resp = await client.post(
+                            f"{spec.url}/v1/completions",
+                            json=completion_body(cfg.model, prompt, out_tokens, dialect, extras),
+                        )
+                        if resp.status_code != 200:
+                            raise RuntimeError(
+                                f"warm-up failed on {spec.iid} ({resp.status_code}): "
+                                f"{resp.text[:200]}"
+                            )
+        finally:
+            if saved:
+                await restore_roles(switcher, client, saved)
+
+
+asyncio.run(_warm())
+""".strip()
 
 
 def _iid_sort_key(iid: str) -> tuple[int, int | str]:
@@ -134,13 +232,20 @@ def _drop_path(document: dict[str, Any], path: tuple[str, ...]) -> None:
         cursor.pop(path[-1], None)
 
 
-def _comparable_fleet(fleet: Mapping[str, Any], *, strip_timeout: bool) -> dict[str, Any]:
+def _comparable_fleet(
+    fleet: Mapping[str, Any],
+    *,
+    strip_timeout: bool,
+    strip_derived_slo: bool = False,
+) -> dict[str, Any]:
     cleaned: dict[str, Any] = copy.deepcopy(dict(fleet))
     cleaned.pop("engines", None)
     for path in _STRIPPED_FLEET_PATHS:
         _drop_path(cleaned, path)
     if strip_timeout:
         _drop_path(cleaned, ("engine", "first_token_timeout_s"))
+    if strip_derived_slo:
+        cleaned.pop("slo", None)
     for section in ("profiles", "engine", "recovery"):
         if cleaned.get(section) == {}:
             cleaned.pop(section, None)
@@ -160,11 +265,15 @@ def can_adopt_fleet_change(
     new_fleet: Mapping[str, Any],
     *,
     margin_unchanged: bool = True,
+    slo_unchanged: bool = True,
+    fits_active_slo: bool = True,
     new_candidate: float | None = None,
     before_urls: Mapping[str, Mapping[str, str]] | None = None,
     new_urls: Mapping[str, Mapping[str, str]] | None = None,
 ) -> bool:
     """Whether a running router can adopt the change from `before_fleet` to `new_fleet` live."""
+    if not slo_unchanged or not fits_active_slo:
+        return False
     for doc in (before_fleet, new_fleet):
         recovery = doc.get("recovery")
         if isinstance(recovery, Mapping) and recovery.get("engine_restart_policy") == "whole_wave":
@@ -221,8 +330,24 @@ def can_adopt_fleet_change(
             or (math.isfinite(new_candidate) and float(before_timeout) > float(new_candidate))
         )
     )
-    return _comparable_fleet(before_fleet, strip_timeout=strip_timeout) == _comparable_fleet(
-        new_fleet, strip_timeout=strip_timeout
+    before_slo = before_fleet.get("slo")
+    new_slo = new_fleet.get("slo")
+    strip_derived_slo = bool(
+        strip_timeout
+        and isinstance(before_slo, Mapping)
+        and isinstance(new_slo, Mapping)
+        and before_slo.get("origin") == "derived"
+        and new_slo.get("origin") == "derived"
+        and before_slo.get("router_overhead_s") == new_slo.get("router_overhead_s")
+    )
+    return _comparable_fleet(
+        before_fleet,
+        strip_timeout=strip_timeout,
+        strip_derived_slo=strip_derived_slo,
+    ) == _comparable_fleet(
+        new_fleet,
+        strip_timeout=strip_timeout,
+        strip_derived_slo=strip_derived_slo,
     )
 
 
@@ -633,6 +758,21 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
     backend_name = env.get("NARWHAL_ENGINE_BACKEND")
     paired_sweep = transfer_measurement(launcher(backend_name)) is not None
     controlling = find_controlling_router(deployment, context)
+    warm_requests = max(values.warmup_requests, 2)
+    warm_tokens = min(int(x) for x in values.input_tokens.split(",") if x.strip())
+
+    def warm_cmd(iids: Sequence[str]) -> str:
+        return shlex.join(
+            [
+                "python",
+                "-c",
+                _COPIED_WARMUP_SCRIPT,
+                f"{work}/fleet.json",
+                str(warm_requests),
+                str(warm_tokens),
+                *iids,
+            ]
+        )
 
     if paired_sweep and controlling is not None:
         copy_cmds: list[str] = []
@@ -650,7 +790,9 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
         all_exist = " && ".join(
             f"test -f {shlex.quote(f'{work}/added-{iid}.json')}" for iid in missing
         )
-        copy_cmds.append(f"{{ {all_exist} && {shlex.join(merge_args)} || true; }}")
+        copy_cmds.append(
+            f"if {all_exist}; then {shlex.join(merge_args)} && {warm_cmd(missing)}; fi"
+        )
         deployment.routers.router_step(
             context,
             "copy matching saved profiles to added engines",
@@ -690,6 +832,7 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
         if len(active_members) < 2 or any(iid in member_rows for iid in missing):
             return False
         still_missing = [iid for iid in missing if not (host_dir / f"added-{iid}.json").is_file()]
+        copied_only = [iid for iid in missing if iid not in still_missing]
         peer_iid = sorted(
             active_members,
             key=lambda iid: (member_rows[iid].get("role") == "prefill", _iid_sort_key(iid)),
@@ -715,6 +858,8 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
             live_args += ["--router-url", controlling, "--only", iid, "--out", added_out]
             sweep_cmds.append(shlex.join(live_args))
         sweep_cmds.append(shlex.join(merge_args))
+        if copied_only:
+            sweep_cmds.append(warm_cmd(copied_only))
         drained = _run_fleet_http(
             deployment,
             context,
@@ -784,8 +929,15 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
         else:
             live_args.append("--no-router")
         live_args += ["--only", iid, "--out", added_out]
-        clean_cmd = f"rm -f -- {shlex.quote(added_out)} {shlex.quote(added_samples)}"
-        commands.append(f"{{ {donor_chain} || {{ {clean_cmd} && {shlex.join(live_args)}; }}; }}")
+        copied_flag = f"{work}/copied-{iid}.flag"
+        clean_cmd = (
+            f"rm -f -- {shlex.quote(added_out)} {shlex.quote(added_samples)} "
+            f"{shlex.quote(copied_flag)}"
+        )
+        commands.append(
+            f"{{ {{ {clean_cmd} && {{ {donor_chain}; }} && : > {shlex.quote(copied_flag)}; }} "
+            f"|| {{ {clean_cmd} && {shlex.join(live_args)}; }}; }}"
+        )
         merge_inputs.append(added_out)
 
     merge_args = ["narwhal-profile", "--fleet", f"{work}/fleet.json"]
@@ -793,6 +945,9 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
         merge_args += ["--merge", src]
     merge_args += ["--out", f"{work}/profiles.json"]
     commands.append(shlex.join(merge_args))
+    for iid in missing:
+        copied_flag = f"{work}/copied-{iid}.flag"
+        commands.append(f"if test -f {shlex.quote(copied_flag)}; then {warm_cmd([iid])}; fi")
 
     deployment.routers.router_step(
         context,
@@ -1087,6 +1242,108 @@ def _margin_unchanged(
     )
 
 
+def _slo_unchanged(
+    deployment: Deployment,
+    context: StageContext,
+    before: Mapping[str, Any],
+    before_fleet: Mapping[str, Any],
+    new_fleet: Mapping[str, Any],
+) -> bool:
+    recorded_slo = before.get("slo_digest")
+    if isinstance(recorded_slo, str) and recorded_slo:
+        return recorded_slo == context.input_digest("slo")
+    before_slo = before_fleet.get("slo")
+    new_slo = new_fleet.get("slo")
+    if before_slo == new_slo:
+        return True
+    return bool(
+        settings(deployment.env).ttft_s is None
+        and isinstance(before_slo, Mapping)
+        and isinstance(new_slo, Mapping)
+        and before_slo.get("origin") == "derived"
+        and new_slo.get("origin") == "derived"
+        and before_slo.get("router_overhead_s") == new_slo.get("router_overhead_s")
+    )
+
+
+def profiles_fit_active_slo(
+    before_fleet: Mapping[str, Any],
+    new_fleet: Mapping[str, Any],
+    profiles_path: Path,
+    calibration_path: Path | None = None,
+) -> bool:
+    """Whether all engines in `new_fleet` meet the active router SLO and deadline."""
+    before_slo = before_fleet.get("slo")
+    if not isinstance(before_slo, Mapping):
+        return True
+    ttft_s = before_slo.get("ttft_s")
+    tpot_s = before_slo.get("tpot_s")
+    overhead_s = before_slo.get("router_overhead_s", 0.0)
+    if (
+        not isinstance(ttft_s, (int, float))
+        or not isinstance(tpot_s, (int, float))
+        or not isinstance(overhead_s, (int, float))
+    ):
+        return False
+    if not profiles_path.is_file():
+        return True
+    try:
+        store = ProfileStore(profiles_path)
+    except (OSError, ValueError):
+        return False
+    engine_iids = [
+        str(entry["iid"])
+        for entry in new_fleet.get("engines", [])
+        if isinstance(entry, Mapping) and "iid" in entry
+    ]
+    rows = []
+    for iid in engine_iids:
+        row = store.get(iid)
+        if row is None:
+            return False
+        requests, tokens = row.decode_min_requests, row.decode_min_kv_tokens
+        if requests is None or tokens is None:
+            return False
+        if row.token_interval(tokens, requests) > float(tpot_s):
+            return False
+        if float(ttft_s) <= row.prefill_time(1):
+            return False
+        rows.append(row)
+    before_timeout = (before_fleet.get("engine") or {}).get("first_token_timeout_s")
+    if (
+        rows
+        and isinstance(before_timeout, (int, float))
+        and calibration_path is not None
+        and calibration_path.is_file()
+    ):
+        cal_doc = ssh_target.read_json(calibration_path)
+        lengths = cal_doc.get("input_tokens") if isinstance(cal_doc, Mapping) else None
+        if (
+            isinstance(lengths, list)
+            and lengths
+            and all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in lengths)
+        ):
+            longest = max(lengths)
+            slowest_prefill = max(row.prefill_time(longest) for row in rows)
+            if float(before_timeout) + slowest_prefill + float(overhead_s) > float(ttft_s):
+                return False
+    return True
+
+
+def _adopted_preflight_fleet(
+    before_fleet: Mapping[str, Any], new_fleet: Mapping[str, Any]
+) -> dict[str, Any]:
+    merged: dict[str, Any] = copy.deepcopy(dict(before_fleet))
+    merged["engines"] = copy.deepcopy(new_fleet.get("engines", []))
+    new_profiles_path = (new_fleet.get("profiles") or {}).get("path")
+    if isinstance(new_profiles_path, str) and new_profiles_path:
+        merged.setdefault("profiles", {})["path"] = new_profiles_path
+    new_cal_path = (new_fleet.get("engine") or {}).get("first_token_calibration_path")
+    if isinstance(new_cal_path, str) and new_cal_path:
+        merged.setdefault("engine", {})["first_token_calibration_path"] = new_cal_path
+    return merged
+
+
 def can_adopt_in_context(
     deployment: Deployment, context: StageContext, host_id: str | None = None
 ) -> bool:
@@ -1109,6 +1366,10 @@ def can_adopt_in_context(
         if isinstance(cand, (int, float)):
             new_candidate = float(cand)
     margin_unchanged = _margin_unchanged(deployment, context, before, active_dir)
+    slo_unchanged = _slo_unchanged(deployment, context, before, before_fleet, new_fleet)
+    fits_active_slo = profiles_fit_active_slo(
+        before_fleet, new_fleet, new_limits / "profiles.json", new_cal_path
+    )
     _, _, package = deployment.package_of(context)
     role_name = deployment.router_role(target_host)
     router_env = deployment.role_env(package, role_name)
@@ -1118,6 +1379,8 @@ def can_adopt_in_context(
         before_fleet,
         new_fleet,
         margin_unchanged=margin_unchanged,
+        slo_unchanged=slo_unchanged,
+        fits_active_slo=fits_active_slo,
         new_candidate=new_candidate,
         before_urls=before_urls if isinstance(before_urls, Mapping) else None,
         new_urls=new_urls if isinstance(before_urls, Mapping) else None,
@@ -1131,14 +1394,24 @@ def preflight_adopted(deployment: Deployment, context: StageContext) -> bool:
     host = deployment.host(context.instance)
     if find_controlling_router(deployment, context, host=host) is None:
         return False
+    before = _recorded_router_before(deployment, context.instance)
+    if before is None:
+        return False
+    active_dir = active_limits_dir(deployment.directory, before)
+    adopted_dir = adopted_limits_dir(deployment.directory, before)
+    if active_dir is None or adopted_dir is None:
+        return False
+    before_fleet = active_router_fleet(active_dir, adopted_dir)
+    new_fleet = ssh_target.read_json(context.outputs("fleet-limits") / "fleet.json")
+    staged_local = context.directory / "adopted-preflight-fleet.json"
+    ssh_target.write_json(staged_local, _adopted_preflight_fleet(before_fleet, new_fleet))
     work = deployment.remote(context)
-    limits = deployment.measurement.limits_path(context)
     command = shlex.join(
         [
             "python",
             "-c",
             _LIVE_PREFLIGHT_SCRIPT,
-            limits,
+            f"{work}/adopted-preflight-fleet.json",
             f"{work}/preflight-evidence.json",
         ]
     )
@@ -1146,6 +1419,7 @@ def preflight_adopted(deployment: Deployment, context: StageContext) -> bool:
         context,
         "check profiles, calibration, and SLO targets for live membership adoption",
         command,
+        {"adopted-preflight-fleet.json": staged_local},
     )
     return True
 
@@ -1265,6 +1539,10 @@ def adopt_on_router(
         if isinstance(cand, (int, float)):
             new_candidate = float(cand)
     margin_unchanged = _margin_unchanged(deployment, context, before, active_dir)
+    slo_unchanged = _slo_unchanged(deployment, context, before, before_fleet, new_fleet)
+    fits_active_slo = profiles_fit_active_slo(
+        before_fleet, new_fleet, new_limits_dir / "profiles.json", new_cal_path
+    )
     env, remote_dir, package = deployment.package_of(context)
     router_env = deployment.role_env(package, deployment.router_role(host.id))
     new_urls = resolved_url_map(new_fleet, router_env)
@@ -1273,6 +1551,8 @@ def adopt_on_router(
         before_fleet,
         new_fleet,
         margin_unchanged=margin_unchanged,
+        slo_unchanged=slo_unchanged,
+        fits_active_slo=fits_active_slo,
         new_candidate=new_candidate,
         before_urls=before_urls if isinstance(before_urls, Mapping) else None,
         new_urls=new_urls if isinstance(before_urls, Mapping) else None,
@@ -1431,6 +1711,7 @@ def adopt_on_router(
             "active_limits_rel": active_rel,
             "adopted_limits_rel": adopted_rel,
             "deadline_margin_digest": context.input_digest("deadline_margin"),
+            "slo_digest": context.input_digest("slo"),
             "resolved_urls": new_urls,
         },
     )
@@ -1462,6 +1743,7 @@ def router_record_extras(
         deployment.supervised.stop_removed_engines(context, ssh)
     extras: dict[str, Any] = {
         "deadline_margin_digest": context.input_digest("deadline_margin"),
+        "slo_digest": context.input_digest("slo"),
     }
     limits_dir = context.outputs("fleet-limits")
     if limits_dir.is_relative_to(run_dir):
@@ -1562,15 +1844,17 @@ def planned_engines(
             if name not in inputs:
                 inputs_hold = False
                 break
+            router_digest_key = {
+                "deadline_margin": "deadline_margin_digest",
+                "slo": "slo_digest",
+            }.get(name)
             if (
-                name == "deadline_margin"
+                router_digest_key is not None
                 and isinstance(router_before, Mapping)
-                and isinstance(router_before.get("deadline_margin_digest"), str)
+                and isinstance(router_before.get(router_digest_key), str)
                 and salt is not None
             ):
-                if router_before["deadline_margin_digest"] != run_record.keyed(
-                    salt, inputs[name].digest
-                ):
+                if router_before[router_digest_key] != run_record.keyed(salt, inputs[name].digest):
                     inputs_hold = False
                     break
                 continue

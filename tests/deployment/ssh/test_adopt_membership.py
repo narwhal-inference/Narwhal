@@ -113,6 +113,9 @@ class FakeSSHCluster:
         self.profile_commands: list[str] = []
         self.calibrate_commands: list[str] = []
         self.preflight_commands: list[str] = []
+        self.preflight_uploads: list[dict[str, bytes]] = []
+        self.candidate_deadline_s: float = 1.2
+        self.profile_overrides: dict[str, dict[str, Any]] = {}
         self.fleet_requests: list[dict[str, Any]] = []
         self.stopped_engines: list[str] = []
         self.stopped_sidecars: list[str] = []
@@ -320,6 +323,7 @@ class FakeSSHCluster:
                 "schema_version": 2,
                 "model": "served-model",
                 "engines": fleet_engines,
+                "slo": {"ttft_s": 10.0, "tpot_s": 0.125},
                 "profiles": {"path": "profiles.json"},
                 "engine": {
                     "attestation_key_path": "runs/deployment/attestation.key",
@@ -547,14 +551,15 @@ class FakeSSHCluster:
         store = ProfileStore(hdir / "profiles.json", load=False)
         engines_ev: dict[str, Any] = {}
         for iid in iids:
+            overrides = self.profile_overrides.get(iid, {})
             prof = Profile(
                 iid=iid,
-                ttft_a=0.0,
-                ttft_b=0.0001,
-                ttft_c=0.01,
-                tpot_slope=0.00001,
-                tpot_intercept=0.01,
-                tpot_request_slope=0.0001,
+                ttft_a=overrides.get("ttft_a", 0.0),
+                ttft_b=overrides.get("ttft_b", 0.0001),
+                ttft_c=overrides.get("ttft_c", 0.01),
+                tpot_slope=overrides.get("tpot_slope", 0.00001),
+                tpot_intercept=overrides.get("tpot_intercept", 0.01),
+                tpot_request_slope=overrides.get("tpot_request_slope", 0.0001),
                 kv_capacity_tokens=65536,
                 decode_min_requests=1,
                 decode_max_requests=64,
@@ -822,7 +827,7 @@ class FakeSSHCluster:
                 "process_starts": dict.fromkeys(iids, 10.0),
                 "input_tokens": [256, 8192],
                 "samples_per_group": 100,
-                "candidate_deadline_s": 1.2,
+                "candidate_deadline_s": self.candidate_deadline_s,
                 "groups": [],
                 "attempts": [],
             }
@@ -904,8 +909,9 @@ class FakeSSHCluster:
             upload: Mapping[str, Path] | None = None,
             host_id: str | None = None,
         ) -> None:
-            _ = (operation, upload, host_id)
+            _ = (operation, host_id)
             self.preflight_commands.append(command)
+            self.preflight_uploads.append({k: p.read_bytes() for k, p in (upload or {}).items()})
             hdir = ctx.directory / "host"
             hdir.mkdir(mode=0o700, exist_ok=True)
             ssh_target.write_json(hdir / "preflight-evidence.json", {"ok": True})
@@ -1522,7 +1528,7 @@ def test_calibrate_incremental_drains_and_readmits_one_peer_at_a_time(
                 "process_starts": dict.fromkeys(iids, 10.0),
                 "input_tokens": [256, 8192],
                 "samples_per_group": 100,
-                "candidate_deadline_s": 1.2,
+                "candidate_deadline_s": cluster.candidate_deadline_s,
                 "groups": [],
                 "attempts": [],
             }
@@ -2001,3 +2007,248 @@ def test_paired_routers_adopt_membership_via_standby_lease_holder_and_sync_both_
         assert any(
             [e["iid"] for e in doc["engines"]] == ["n1", "n2", "n3", "n4"] for doc in adopted_fleets
         )
+
+
+def _derived_slo_env(base_env: Mapping[str, str], count: int) -> dict[str, str]:
+    values = _node_env(base_env, count)
+    values.pop("NARWHAL_TTFT_S", None)
+    values.pop("NARWHAL_TPOT_S", None)
+    return values
+
+
+def test_derived_slo_adopts_live_when_candidate_shifts_and_restarts_when_slo_violated(
+    env: dict[str, str], manifest: Manifest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    cluster = FakeSSHCluster(tmp_path, manifest)
+
+    cluster.candidate_deadline_s = 0.6465
+    env3 = _derived_slo_env(env, 3)
+    dep3 = ssh_target.Deployment(run_dir, env3, release=manifest, concurrency=1)
+    cluster.bind(dep3, monkeypatch)
+    dep3.runner().run(ssh_inputs.inputs(env3), until="monitoring")
+    initial_router = dict(cluster.router_containers["node-1"])
+    run1_limits = ssh_target.read_json(run_dir / "stages/fleet-limits/attempt-1/fleet.json")
+    assert run1_limits["slo"]["origin"] == "derived"
+    run1_ttft = run1_limits["slo"]["ttft_s"]
+    run1_timeout = run1_limits["engine"]["first_token_timeout_s"]
+
+    cluster.candidate_deadline_s = 0.6201
+    cluster.fleet_requests.clear()
+    cluster.preflight_uploads.clear()
+    env4 = _derived_slo_env(env, 4)
+    dep4 = ssh_target.Deployment(run_dir, env4, release=manifest, concurrency=1)
+    cluster.bind(dep4, monkeypatch)
+    dep4.runner().run(ssh_inputs.inputs(env4), until="monitoring")
+
+    run2_limits = ssh_target.read_json(run_dir / "stages/fleet-limits/attempt-2/fleet.json")
+    assert run2_limits["slo"]["origin"] == "derived"
+    assert run2_limits["slo"]["ttft_s"] != run1_ttft
+    assert cluster.router_containers["node-1"] == initial_router
+    assert [r["verb"] for r in cluster.fleet_requests if r["verb"] in ("join", "remove")] == [
+        "join"
+    ]
+    assert cluster.preflight_uploads[-1]
+    staged_preflight = json.loads(
+        cluster.preflight_uploads[-1]["adopted-preflight-fleet.json"].decode()
+    )
+    assert staged_preflight["slo"] == run1_limits["slo"]
+    assert staged_preflight["engine"]["first_token_timeout_s"] == run1_timeout
+    assert [e["iid"] for e in staged_preflight["engines"]] == ["n1", "n2", "n3", "n4"]
+
+    cluster.candidate_deadline_s = 0.635
+    cluster.fleet_requests.clear()
+    dep3_back = ssh_target.Deployment(run_dir, env3, release=manifest, concurrency=1)
+    cluster.bind(dep3_back, monkeypatch)
+    dep3_back.runner().run(ssh_inputs.inputs(env3), until="monitoring")
+    assert cluster.router_containers["node-1"] == initial_router
+    assert [r["verb"] for r in cluster.fleet_requests if r["verb"] in ("join", "remove")] == [
+        "remove"
+    ]
+
+    cluster.profile_overrides["n4"] = {"tpot_intercept": 0.5}
+    cluster.candidate_deadline_s = 0.6201
+    dep4_slow = ssh_target.Deployment(run_dir, env4, release=manifest, concurrency=1)
+    cluster.bind(dep4_slow, monkeypatch)
+    dep4_slow.runner().run(ssh_inputs.inputs(env4), until="monitoring")
+    restarted_router = dict(cluster.router_containers["node-1"])
+    assert restarted_router != initial_router
+
+    cluster.profile_overrides.clear()
+    env5_explicit_slo = _node_env(env, 5)
+    dep5_explicit = ssh_target.Deployment(
+        run_dir, env5_explicit_slo, release=manifest, concurrency=1
+    )
+    cluster.bind(dep5_explicit, monkeypatch)
+    dep5_explicit.runner().run(ssh_inputs.inputs(env5_explicit_slo), until="monitoring")
+    assert cluster.router_containers["node-1"] != restarted_router
+
+
+@pytest.mark.parametrize("backend", ["vllm", "sglang"])
+def test_profile_incremental_copy_from_warms_copied_added_engine(
+    env: dict[str, str],
+    manifest: Manifest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    run_dir = tmp_path / "run"
+    cluster = FakeSSHCluster(tmp_path, manifest)
+
+    env3 = _node_env(env, 3)
+    env3["NARWHAL_ENGINE_BACKEND"] = backend
+    dep3 = ssh_target.Deployment(run_dir, env3, release=manifest, concurrency=1)
+    cluster.bind(dep3, monkeypatch)
+    dep3.runner().run(ssh_inputs.inputs(env3), until="monitoring")
+    cluster.profile_commands.clear()
+
+    env4 = _node_env(env, 4)
+    env4["NARWHAL_ENGINE_BACKEND"] = backend
+    dep4 = ssh_target.Deployment(run_dir, env4, release=manifest, concurrency=1)
+    cluster.bind(dep4, monkeypatch)
+    dep4.runner().run(ssh_inputs.inputs(env4), until="profile")
+
+    assert len(cluster.profile_commands) == 1
+    cmd = cluster.profile_commands[0]
+    assert "--copy-from n1" in cmd
+    assert "_warm()" in cmd
+    assert " n4" in cmd or "'n4'" in cmd
+    for kept in ("n1", "n2", "n3"):
+        warm_tail = cmd.split("_warm()", 1)[1]
+        assert f" {kept}" not in warm_tail
+        assert f"'{kept}'" not in warm_tail
+
+
+@pytest.mark.parametrize(
+    ("backend", "connector", "expected_max_tokens"),
+    [
+        ("vllm", "nixl", [32, 32]),
+        ("sglang", "mooncake", [1, 1, 32, 32]),
+    ],
+)
+def test_copied_warmup_script_sends_single_engine_completions_only_to_selected_iid(
+    tmp_path: Path,
+    backend: str,
+    connector: str,
+    expected_max_tokens: list[int],
+) -> None:
+    import os
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from narwhal.deployment.ssh.target.membership import _COPIED_WARMUP_SCRIPT
+
+    received: list[tuple[str, str, dict[str, Any]]] = []
+
+    def start_server(
+        tag: str, initial_role: str
+    ) -> tuple[ThreadingHTTPServer, int, dict[str, str]]:
+        state = {"role": initial_role}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                received.append((tag, self.path, {}))
+                if self.path.startswith("/v1/attestation"):
+                    doc: dict[str, Any] = {"launch": {"max_model_len": 4096}}
+                elif self.path.startswith("/v1/models"):
+                    doc = {"data": [{"id": "served-model", "max_model_len": 4096}]}
+                elif self.path.startswith("/server_info"):
+                    doc = {
+                        "served_model_name": "served-model",
+                        "context_length": 4096,
+                        "max_req_input_len": 4096,
+                        "internal_states": [{"disaggregation_mode": state["role"]}],
+                    }
+                else:
+                    doc = {"status": "ok"}
+                raw = json.dumps(doc).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode() or "{}")
+                received.append((tag, self.path, body))
+                if self.path.startswith("/tokenize"):
+                    tokens = list(range(max(1, len(str(body.get("prompt", ""))) // 4)))
+                    doc: dict[str, Any] = {
+                        "tokens": tokens,
+                        "count": len(tokens),
+                        "max_model_len": 4096,
+                    }
+                elif self.path.startswith("/pd_role_switch"):
+                    state["role"] = str(body.get("new_role", state["role"]))
+                    doc = {"success": True}
+                else:
+                    out_n = int(body.get("max_tokens", 1))
+                    doc = {
+                        "choices": [{"text": "ok"}],
+                        "usage": {"prompt_tokens": 16, "completion_tokens": out_n},
+                    }
+                raw = json.dumps(doc).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, int(srv.server_address[1]), state
+
+    srv_n1, port_n1, _ = start_server("n1", "prefill")
+    srv_n4, port_n4, state_n4 = start_server("n4", "prefill")
+    try:
+        fleet_path = tmp_path / "fleet.json"
+        ssh_target.write_json(
+            fleet_path,
+            {
+                "schema": "narwhal.fleet",
+                "schema_version": 2,
+                "model": "served-model",
+                "engines": [
+                    {
+                        "iid": "n1",
+                        "url": f"http://127.0.0.1:{port_n1}",
+                        "attestation_url": f"http://127.0.0.1:{port_n1}/v1/attestation",
+                        "role": "prefill",
+                    },
+                    {
+                        "iid": "n4",
+                        "url": f"http://127.0.0.1:{port_n4}",
+                        "attestation_url": f"http://127.0.0.1:{port_n4}/v1/attestation",
+                        "role": "decode",
+                    },
+                ],
+                "slo": {"ttft_s": 5.0, "tpot_s": 0.1},
+                "profiles": {"path": str(tmp_path / "profiles.json")},
+                "engine": {"backend": backend, "connector": connector},
+            },
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", _COPIED_WARMUP_SCRIPT, str(fleet_path), "2", "64", "n4"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": f"{Path.cwd() / 'src'}:{Path.cwd()}"},
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert [tag for tag, _, _ in received if tag == "n1"] == []
+        n4_completions = [
+            body for tag, path, body in received if tag == "n4" and path == "/v1/completions"
+        ]
+        assert [body.get("max_tokens") for body in n4_completions] == expected_max_tokens
+        if backend == "sglang":
+            assert all("bootstrap_room" in body for body in n4_completions)
+            assert state_n4["role"] == "prefill"
+    finally:
+        srv_n1.shutdown()
+        srv_n4.shutdown()
