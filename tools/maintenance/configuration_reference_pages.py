@@ -1104,7 +1104,9 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "Network policy",
                 "helm:networkPolicy",
-                before="`networkPolicy.enabled` renders the NetworkPolicy of the routers.",
+                before="`networkPolicy.enabled` renders `<release>-routers` for router ingress "
+                "and, unless `networkPolicy.engineEgress.enabled` is `false`, "
+                "`<release>-engines` for engine pod egress.",
             ),
             Section(
                 "Gateway",
