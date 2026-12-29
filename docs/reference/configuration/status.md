@@ -66,6 +66,11 @@ State the controller observed. Per-instance detail stays in the run record.
 | `fleetRequests[].outcome` | `ok`, `degraded`, `refused` or `failed` | The result's outcome. |
 | `fleetRequests[].result` | Text, at most 32768 characters | The result document, as JSON. |
 | `fleetRequests[].error` | Text, at most 1024 characters | Reason the request failed. |
+| `watch` | List of up to 4, unique by `nonce` | The controller's responses to the latest narwhal-inference.com/watch-request values. |
+| `watch[].nonce` | 32 lower-case hex digits | The request's nonce. Required. |
+| `watch[].job` | Text, at most 63 characters | The router-check Job's name. |
+| `watch[].result` | Text, at most 32768 characters | The latest watch samples, as JSON. |
+| `watch[].error` | Text, at most 1024 characters | Reason the watch request failed. |
 
 - `fleetRequests[].verb` is one of `status`, `drain`, `readmit`, `join`, `remove`, `restart` and `reset`.
 - `<stage>` is one of `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight` and `router-start`.

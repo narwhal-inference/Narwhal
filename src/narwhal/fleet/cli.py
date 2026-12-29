@@ -53,10 +53,10 @@ DESCRIPTIONS = {
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
-    "watch": "Display each engine's role and in-flight requests on an SSH or local fleet "
-    "from the state and metrics of its router. Each frame also shows the time to first "
-    "token and the time per output token at the median and the 95th percentile, the throughput "
-    "and the role switches. After a takeover, the view reads the router that holds the lease.",
+    "watch": "Display each engine's role and in-flight requests from the state and metrics of "
+    "the primary router. Each frame also shows the time to first token and the time per output "
+    "token at the median and the 95th percentile, the throughput and the role switches. After a "
+    "takeover, the view reads the router that holds the lease.",
     "explain": "Show the controller split scoring, demand evidence, active guards, and recent "
     "role flips from the router that holds the lease.",
     "logs": "Stream redacted, multiplexed logs from routers, engines, or all fleet roles.",
@@ -233,8 +233,6 @@ def add_commands(commands: Any) -> None:
                 action="store_true",
                 help="print one frame from two readings one interval apart and exit",
             )
-            verb.set_defaults(namespace=None, timeout=None)
-            continue
         if name == "logs":
             verb.add_argument(
                 "--namespace",
@@ -271,10 +269,9 @@ def add_commands(commands: Any) -> None:
         if name in ("drain", "remove"):
             wait_help = (
                 "wait until the engine is drained, the wave is ready to stop, or the drain "
-                "deadline passes. Applies on SSH and local fleets"
+                "deadline passes"
                 if name == "drain"
-                else "wait until the engine leaves the membership or passes its drain deadline. "
-                "Applies on SSH and local fleets"
+                else "wait until the engine leaves the membership or passes its drain deadline"
             )
             verb.add_argument(
                 "--wait",
@@ -353,21 +350,11 @@ def _check(args: argparse.Namespace) -> None:
                 "narwhal deploy run --target local"
             )
         return
-    if args.action == "watch" and args.target == "kubernetes":
-        raise ValueError(
-            "watch reads each router's /narwhal/state and /metrics, which the workstation does "
-            "not reach on Kubernetes. Watch a Kubernetes fleet in Grafana"
-        )
     if args.target == "kubernetes":
         if args.router:
             raise ValueError(
                 "--router names a router on SSH hosts; on Kubernetes the controller reaches the "
                 "routers"
-            )
-        if getattr(args, "wait", False):
-            raise ValueError(
-                "--wait follows a drain or removal on SSH hosts; on Kubernetes run narwhal fleet "
-                "status --target kubernetes"
             )
         if args.fleet is None and args.namespace is None and args.run is None:
             raise ValueError(
@@ -687,8 +674,10 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         return perform()
 
 
-def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
-    """Submit the fleet action to the Kubernetes fleet controller and return its result."""
+def _kubernetes_session(
+    args: argparse.Namespace,
+) -> tuple[Any, str | None, dict[str, str]]:
+    """Kubernetes `Session`, resolved namespace, and loaded fleet variables for `args`."""
     from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.kubernetes import cluster as cluster_client
     from ..deployment.pipeline.runner.contract import check_directory
@@ -696,14 +685,14 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
     from ..deployment.spec.fleet_resource import identity as fleet_resource
 
     env = fleet_spec.workstation(os.environ)
-    namespace = _loaded(args).get(cluster_client.NAMESPACE)
+    loaded = _loaded(args)
+    namespace = loaded.get(cluster_client.NAMESPACE)
     if args.namespace and namespace and args.namespace != namespace:
         raise ValueError(
             f"--namespace {args.namespace} differs from the fleet file's metadata.namespace; "
             "give one of them"
         )
     namespace = namespace or args.namespace
-    session: kubernetes_cli.Session | None = None
     if args.run is not None:
         directory = args.run.resolve()
         check_directory(directory)
@@ -722,6 +711,12 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         session = kubernetes_cli.Session(
             Path("runs"), {**env, cluster_client.NAMESPACE: str(namespace)}, logs=logs.resolve()
         )
+    return session, namespace, loaded
+
+
+def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
+    """Submit the fleet action to the Kubernetes fleet controller and return its result."""
+    session, namespace, _ = _kubernetes_session(args)
     entry = read_entry(args.entry, os.environ) if getattr(args, "entry", None) is not None else None
     engines = (
         [args.engine]
@@ -731,6 +726,7 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
     wave = bool(getattr(args, "wave", False))
     role = getattr(args, "role", None)
     allow_outage = bool(getattr(args, "allow_outage", False))
+    wait = bool(getattr(args, "wait", False))
     if wave:
         print(WAVE_WARNING, file=sys.stderr)
     extra: dict[str, Any] = {}
@@ -740,6 +736,8 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         extra["role"] = str(role)
     if allow_outage:
         extra["allow_outage"] = True
+    if wait:
+        extra["wait"] = True
     request, document = session.fleet_request(
         args.action,
         engines,
@@ -806,6 +804,7 @@ def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
 
 def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
     """Stream live metrics from the primary router and return the final frame."""
+    from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.spec import fleet_spec
     from ..dev import watch
 
@@ -828,10 +827,36 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
             source=lambda: url,
         )
         return {"router": url, **shown}
+
+    directory = None if args.run is None else args.run.resolve()
+    if args.target == "kubernetes":
+        timeout = args.timeout or TIMEOUT_SECONDS
+        session, namespace, loaded = _kubernetes_session(args)
+        with kubernetes_cli.KubernetesWatchReader(
+            session,
+            interval_s=args.interval,
+            once=once,
+            timeout_s=timeout,
+        ) as k8s_reader:
+            context = watch.Context(
+                instance=directory or args.fleet,
+                router=k8s_reader.url,
+                model=loaded.get("NARWHAL_ENGINE_MODEL_NAME"),
+                slots=None,
+                interval=args.interval,
+            )
+            shown = watch.follow(
+                k8s_reader.url,
+                context,
+                once=once,
+                fetch=k8s_reader.fetch,
+                title="narwhal fleet watch",
+                source=lambda: k8s_reader.url,
+            )
+            return {"router": k8s_reader.url, "namespace": namespace, **shown}
     loaded = _loaded(args)
     token = _token(args, loaded)
     urls = _urls(args, loaded)
-    directory = None if args.run is None else args.run.resolve()
     with contextlib.ExitStack() as stack:
         sockets: Mapping[str, Path] | None = None
         check = None
@@ -861,6 +886,8 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
 
 def _watch(args: argparse.Namespace) -> int:
     """Run `narwhal fleet watch` and return its exit status."""
+    from ..deployment.kubernetes import cli as kubernetes_cli
+    from ..deployment.kubernetes.target import deployment as kubernetes_target
     from ..dev import watch
 
     context = "fleet watch"
@@ -874,6 +901,12 @@ def _watch(args: argparse.Namespace) -> int:
         return 130
     except Unreachable as error:
         return _failed("operation_failed", error)
+    except kubernetes_cli.FleetRequestError as error:
+        return _failed("follow_timeout" if error.timeout else "operation_failed", error)
+    except kubernetes_target.ClusterError as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
     except httpx.HTTPError as error:
         return _failed(
             "no_controller" if isinstance(error, NoController) else "operation_failed", error
@@ -1523,7 +1556,12 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "ask":
         return _ask_action(args)
     context = f"fleet {args.action}"
-    timeout = args.timeout or TIMEOUT_SECONDS
+    default_timeout = (
+        max(TIMEOUT_SECONDS, float(args.deadline) + 120.0)
+        if getattr(args, "wait", False) and getattr(args, "deadline", None) is not None
+        else TIMEOUT_SECONDS
+    )
+    timeout = args.timeout or default_timeout
     started = datetime.now(UTC).isoformat()
     from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.kubernetes.target import deployment as kubernetes_target

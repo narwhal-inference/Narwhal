@@ -21,7 +21,7 @@ For policy settings, see [Engine recovery](../reference/configuration/recovery.m
 - Check engine IDs and the primary router URL with `narwhal fleet status`. See [Checking fleet state](state.md).
 - Run commands from the directory containing `narwhal-fleet.yaml`, or pass `--fleet FILE`.
 - On SSH hosts, ensure the fleet's `narwhal deploy run` directory is available (or pass `--run RUN`).
-- On Kubernetes, add `--target kubernetes` to every `narwhal fleet` command and omit `--wait`.
+- On Kubernetes, add `--target kubernetes` to every `narwhal fleet` command.
 
 ## Restart one engine
 
@@ -99,23 +99,19 @@ Run `narwhal fleet drain --wave` even if the primary router already started the 
 
     `narwhal fleet drain --wave` takes the entire fleet out of placement. The primary router returns HTTP 503 for completion requests until every engine restarts and passes readmission.
 
-On SSH hosts:
-
 1. Drain all member engines and wait until the wave is ready to stop:
 
     ```bash
     narwhal fleet drain --wave --wait
     ```
 
-    To change the 300-second drain limit, pass `--deadline SECONDS` (maximum `86400`). If an engine exceeds the deadline during `--wait`, `drain` reports `degraded` and exits with status `3`.
-
-On Kubernetes (`narwhal fleet drain` rejects `--wait` with `--target kubernetes`):
-
-1. Start the wave drain:
+    On Kubernetes, add `--target kubernetes` to wait through the fleet controller:
 
     ```bash
-    narwhal fleet drain --wave --target kubernetes
+    narwhal fleet drain --wave --wait --target kubernetes
     ```
+
+    To change the 300-second drain limit, pass `--deadline SECONDS` (maximum `86400`). If an engine exceeds the deadline during `--wait`, `drain` reports `degraded` and exits with status `3`.
 
 For HTTP fields and lifecycle state details, see [Control routes](../reference/http-api/control.md).
 

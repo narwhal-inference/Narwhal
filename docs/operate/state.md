@@ -92,9 +92,7 @@ On SSH hosts, `narwhal fleet` opens an SSH forward to each router host automatic
 
 ### Watch the fleet
 
-`narwhal fleet watch` renders a live terminal view of engine roles, in-flight requests, latency percentiles, and role switches. It supports SSH hosts and `--target local` fleets. See [Reading the live view](../observe/live-view.md).
-
-`narwhal fleet watch` rejects `--target kubernetes`. Monitor Kubernetes fleets in Grafana instead (see [Reading the dashboard](../observe/dashboard.md)), or run `narwhal fleet explain --target kubernetes` for a controller snapshot.
+`narwhal fleet watch` draws a live terminal view of engine roles, in-flight requests, latency percentiles, and role switches across SSH hosts, Kubernetes (`--target kubernetes`), and `--target local` fleets. See [Reading the live view](../observe/live-view.md). For historical metrics in Grafana, see [Reading the dashboard](../observe/dashboard.md).
 
 ## Check the deployment
 
@@ -147,12 +145,7 @@ Each router serves `GET /health` and `GET /ready` without authentication.
 
 On SSH hosts, call the routes from the router host, or open a local forward with `narwhal deploy tunnel --service router` (see [Collecting diagnostics](diagnostics.md#forward-a-router-port)).
 
-On Kubernetes, query the pod IP from inside the router container. Replace `<namespace>` with your fleet namespace (wrap IPv6 addresses in brackets):
-
-```bash
-kubectl exec --namespace <namespace> router-0 -c router -- python3 -c \
-  'import os, httpx; r = httpx.get("http://" + os.environ["NARWHAL_POD_IP"] + ":8000/ready"); print(r.status_code, r.text)'
-```
+On Kubernetes, `narwhal fleet status --target kubernetes` reads `/ready` on each router pod and prints its state and reason. You can also forward the router port locally with `narwhal deploy tunnel --target kubernetes --service router`.
 
 ### `/health`
 
@@ -185,27 +178,3 @@ Load balancers route client traffic to a router while `/ready` returns HTTP 200.
 `control_ready` is `true` whenever the router holds the lease and its monitoring loop is healthy, even with zero available engines. `epoch` and `holder` report the router's current lease view.
 
 While `/ready` returns HTTP 503, completion routes also return HTTP 503. See [Completion routes](../reference/http-api/completions.md).
-
-## Call a control route on Kubernetes
-
-Control routes require the bearer token mounted at `/narwhal-credentials/NARWHAL_ROUTER_TOKEN` inside each router pod.
-
-1. Identify the primary router pod (`router-0` or `router-1`) with `narwhal fleet status --target kubernetes`.
-2. Replace `<namespace>` and `<router pod>`, then run:
-
-    ```bash
-    kubectl exec --namespace <namespace> <router pod> -c router -- python3 -c '
-    import os, sys, httpx
-    token = open("/narwhal-credentials/NARWHAL_ROUTER_TOKEN").read().strip()
-    response = httpx.request(
-        sys.argv[1],
-        "http://" + os.environ["NARWHAL_POD_IP"] + ":8000" + sys.argv[2],
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-        content=sys.argv[3] if len(sys.argv) > 3 else None,
-        timeout=600,
-    )
-    print(response.status_code, response.text)
-    ' GET /narwhal/lifecycle
-    ```
-
-3. To call another control route, replace `GET` and `/narwhal/lifecycle`. Append a JSON string as a third argument when sending a request body.

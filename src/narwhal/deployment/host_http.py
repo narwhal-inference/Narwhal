@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -50,9 +51,11 @@ DESCRIPTIONS = {
     "readmit": "Request the readmission of restarted engines at a router and wait until the "
     "router serves the new process of each engine. Return readmission.json.",
     "fleet": "Run one narwhal fleet request at the routers and return result.json.",
+    "watch": "Stream compact router state and metrics samples as narwhal-watch lines.",
 }
 
 CAUSE = "narwhal-host: "
+WATCH = "narwhal-watch "
 ROUTES = (
     ("health.json", "/health"),
     ("ready.json", "/ready"),
@@ -514,6 +517,285 @@ def fleet(request: dict[str, Any], bases: list[str]) -> int:
     return 0
 
 
+_DECISION_KEYS = (
+    "result",
+    "prefill",
+    "decode",
+    "current_prefill",
+    "current_decode",
+    "reason",
+    "by",
+    "projected_ttft_s",
+    "candidate_projected_ttft_s",
+    "current_decode_ratio",
+    "candidate_decode_ratio",
+    "evidence_arrivals",
+    "evidence_span_s",
+    "decode_capacity_safe",
+    "role_floors_safe",
+    "source_pressure_safe",
+    "evidence_blocked_gate",
+)
+
+
+def _compact_watch_state(state: dict[str, Any]) -> dict[str, Any]:
+    """Compact `/narwhal/state` fields consumed by the live watch view."""
+    from narwhal.dev.watch import RECENT_SWITCHES
+
+    pools_raw = state.get("pools")
+    pools = (
+        {
+            str(role): [str(iid) for iid in members]
+            for role, members in pools_raw.items()
+            if isinstance(members, list)
+        }
+        if isinstance(pools_raw, dict)
+        else {}
+    )
+    resident_raw = state.get("resident")
+    resident = (
+        {
+            str(iid): {
+                str(phase): int(count)
+                for phase, count in counts.items()
+                if not isinstance(count, bool) and isinstance(count, int | float)
+            }
+            for iid, counts in resident_raw.items()
+            if isinstance(counts, dict)
+        }
+        if isinstance(resident_raw, dict)
+        else {}
+    )
+    load_raw = state.get("load")
+    load = (
+        {
+            str(k): float(v)
+            for k, v in load_raw.items()
+            if not isinstance(v, bool) and isinstance(v, int | float)
+        }
+        if isinstance(load_raw, dict)
+        else {}
+    )
+    residency_raw = state.get("residency")
+    residency: dict[str, int] = {}
+    if isinstance(residency_raw, dict):
+        for iid, item in residency_raw.items():
+            if isinstance(item, int) and not isinstance(item, bool):
+                residency[str(iid)] = item
+            elif isinstance(item, dict):
+                blocks = item.get("resident_blocks")
+                count = sum(blocks.values()) if isinstance(blocks, dict) else len(item)
+                residency[str(iid)] = count
+            elif isinstance(item, list | tuple | set):
+                residency[str(iid)] = len(item)
+    flips_raw = state.get("flips")
+    flips = (
+        [
+            {"iid": item.get("iid"), "to": item.get("to")}
+            for item in flips_raw[-RECENT_SWITCHES:]
+            if isinstance(item, dict)
+        ]
+        if isinstance(flips_raw, list)
+        else []
+    )
+    control_raw = state.get("control")
+    control: dict[str, Any] = {}
+    if isinstance(control_raw, dict):
+        if isinstance(control_raw.get("advisory"), bool):
+            control["advisory"] = control_raw["advisory"]
+        for map_key in ("flips", "decisions", "flip_inflight"):
+            if isinstance(control_raw.get(map_key), dict):
+                control[map_key] = {
+                    str(k): int(v)
+                    for k, v in control_raw[map_key].items()
+                    if not isinstance(v, bool) and isinstance(v, int | float)
+                }
+        refused = control_raw.get("flips_refused")
+        if not isinstance(refused, bool) and isinstance(refused, int | float):
+            control["flips_refused"] = int(refused)
+        decision = control_raw.get("last_decision")
+        if isinstance(decision, dict):
+            control["last_decision"] = {
+                key: decision[key] for key in _DECISION_KEYS if key in decision
+            }
+    compact: dict[str, Any] = {
+        "pools": pools,
+        "resident": resident,
+        "ejected": [str(iid) for iid in (state.get("ejected") or [])],
+        "draining": [str(iid) for iid in (state.get("draining") or [])],
+        "quarantined": [str(iid) for iid in (state.get("quarantined") or [])],
+        "flips": flips,
+        "control": control,
+    }
+    if load:
+        compact["load"] = load
+    if residency:
+        compact["residency"] = residency
+    ha_raw = state.get("ha")
+    if isinstance(ha_raw, dict):
+        compact["ha"] = {
+            key: ha_raw.get(key) for key in ("role", "epoch", "holder", "blocked") if key in ha_raw
+        }
+    for int_key in ("served", "slo_met", "min_prefill", "min_decode"):
+        val = state.get(int_key)
+        if not isinstance(val, bool) and isinstance(val, int | float):
+            compact[int_key] = int(val)
+    if isinstance(state.get("demand_evidence"), dict):
+        compact["demand_evidence"] = dict(state["demand_evidence"])
+    return compact
+
+
+def _compact_watch_metrics(metrics: str) -> str:
+    """Filtered Prometheus lines for TTFT and TPOT buckets and watch counters."""
+    from narwhal.dev.watch import COUNTERS
+
+    wanted = {"narwhal_ttft_seconds_bucket", "narwhal_tpot_seconds_bucket", *COUNTERS}
+    kept: list[str] = []
+    for raw in metrics.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name = line.split("{", 1)[0].split(None, 1)[0]
+        if name in wanted:
+            kept.append(line)
+    return "\n".join(kept) + ("\n" if kept else "")
+
+
+def _discover_watch_router(bases: list[str]) -> tuple[str | None, str]:
+    """Primary router base URL from `/ready`, or `None` with failure details."""
+    answers: dict[str, tuple[bool, str]] = {}
+    for base in bases:
+        try:
+            code, content = _request(base + READY, timeout=5)
+        except OSError:
+            answers[base] = (False, "nothing")
+            continue
+        controls_now = False
+        detail = f"HTTP {code}"
+        try:
+            doc = json.loads(content)
+            if isinstance(doc, dict):
+                controls_now = doc.get("controls_fleet") is True
+                if doc.get("reason"):
+                    detail = f"HTTP {code} ({doc['reason']})"
+        except ValueError:
+            pass
+        answers[base] = (controls_now, detail)
+    serving = [base for base, (controlling, _) in answers.items() if controlling]
+    if len(serving) == 1:
+        return serving[0], ""
+    if len(serving) > 1:
+        return None, f"{' and '.join(serving)} all report controls_fleet in {READY}"
+    return None, ", ".join(f"{base} answered {detail}" for base, (_, detail) in answers.items())
+
+
+def _read_watch_router(base: str, token: str) -> tuple[dict[str, Any] | None, str, int]:
+    """Compact state, filtered metrics or error text, and HTTP status for one router."""
+    try:
+        state_code, state_bytes = _request(base + "/narwhal/state", timeout=5, token=token)
+    except OSError as exc:
+        return None, str(exc), 0
+    if state_code != 200:
+        detail = f"/narwhal/state returned HTTP {state_code}"
+        with contextlib.suppress(ValueError):
+            parsed = json.loads(state_bytes)
+            if isinstance(parsed, dict) and parsed.get("reason"):
+                detail = str(parsed["reason"])
+        return None, detail, state_code
+    try:
+        raw_state = json.loads(state_bytes)
+    except ValueError:
+        return None, f"router {base} did not return a JSON object from /narwhal/state", 502
+    if not isinstance(raw_state, dict):
+        return None, f"router {base} did not return a JSON object from /narwhal/state", 502
+    try:
+        metrics_code, metrics_bytes = _request(base + "/metrics", timeout=5, token=token)
+    except OSError as exc:
+        return None, str(exc), 0
+    if metrics_code != 200:
+        return None, f"/metrics returned HTTP {metrics_code}", metrics_code
+    return (
+        _compact_watch_state(raw_state),
+        _compact_watch_metrics(metrics_bytes.decode(errors="replace")),
+        200,
+    )
+
+
+def watch(
+    bases: list[str],
+    *,
+    interval: float,
+    duration: float,
+    samples: int | None = None,
+    start_seq: int = 1,
+) -> int:
+    """Stream compact watch samples from the primary router as `narwhal-watch` lines."""
+    token = read_token()
+    deadline = time.monotonic() + max(0.0, duration)
+    current: str | None = None
+    seq = max(1, start_seq)
+    emitted = 0
+    while True:
+        started = time.monotonic()
+        at = round(time.time(), 6)
+        detail = ""
+        if current is None:
+            current, detail = _discover_watch_router(bases)
+        if current is None:
+            payload: dict[str, Any] = {
+                "seq": seq,
+                "at": at,
+                "error": f"no router controls the fleet: {detail}",
+            }
+        else:
+            state, text, code = _read_watch_router(current, token)
+            if state is None and code in (0, 503):
+                rediscovered, detail = _discover_watch_router(bases)
+                if rediscovered is not None and rediscovered != current:
+                    current = rediscovered
+                    state, text, code = _read_watch_router(current, token)
+                elif rediscovered is None:
+                    current = None
+            if state is not None and current is not None:
+                payload = {
+                    "seq": seq,
+                    "at": at,
+                    "router": current,
+                    "state": state,
+                    "metrics": text,
+                }
+            elif current is None or code == 503:
+                why = detail or text
+                current = None
+                payload = {
+                    "seq": seq,
+                    "at": at,
+                    "error": f"no router controls the fleet: {why}",
+                }
+            else:
+                failed_router = current
+                current = None
+                payload = {
+                    "seq": seq,
+                    "at": at,
+                    "router": failed_router,
+                    "error": f"router {failed_router}: {text}",
+                }
+        print(
+            WATCH + json.dumps(payload, sort_keys=True, separators=(",", ":")),
+            flush=True,
+        )
+        emitted += 1
+        seq += 1
+        if samples is not None and emitted >= samples:
+            return 0
+        now = time.monotonic()
+        if now >= deadline:
+            return 0
+        sleep_s = min(max(0.0, interval - (now - started)), max(0.0, deadline - now))
+        time.sleep(sleep_s)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Argument parser for the host HTTP check CLI."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
@@ -581,6 +863,14 @@ def build_parser() -> argparse.ArgumentParser:
     requested = add("fleet")
     requested.add_argument("--request", required=True, help="fleet action payload in JSON")
     requested.add_argument("bases", nargs="+", metavar="BASE", help="base URL for each router")
+    watched = add("watch")
+    watched.add_argument("--interval", type=float, default=1.0, help="seconds between readings")
+    watched.add_argument("--duration", type=float, default=60.0, help="seconds to stream readings")
+    watched.add_argument(
+        "--samples", type=int, default=None, help="maximum number of readings to emit"
+    )
+    watched.add_argument("--start-seq", type=int, default=1, help="initial sequence number")
+    watched.add_argument("bases", nargs="+", metavar="BASE", help="base URL for each router")
     return parser
 
 
@@ -613,6 +903,14 @@ def main(argv: list[str] | None = None) -> int:
             return responses(args.base.rstrip("/"), args.completion, serving=args.serving)
         if args.command == "fleet":
             return fleet(json.loads(args.request), [base.rstrip("/") for base in args.bases])
+        if args.command == "watch":
+            return watch(
+                [base.rstrip("/") for base in args.bases],
+                interval=args.interval,
+                duration=args.duration,
+                samples=args.samples,
+                start_seq=args.start_seq,
+            )
         return readmit(args.base.rstrip("/"), args.engines, args.seconds)
     except (OSError, ValueError) as error:
         return _fail(str(error))

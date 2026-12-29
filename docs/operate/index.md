@@ -19,7 +19,7 @@ Use these guides to inspect, drain, resize, restart, upgrade, and debug a runnin
 | Kubernetes | Pass `--target kubernetes` (or let target inference select Kubernetes). Your workstation requires write access to `NarwhalFleet` (see [Helm chart installation](../deploy/helm-chart.md#grant-write-access-to-the-fleet)), and the controller runs requests in a cluster Job. |
 | Local fleets | Targets `runs/dev` automatically when `runs/dev` holds a local fleet and `narwhal-fleet.yaml` is absent, or when you pass `--target local`. |
 
-`narwhal fleet watch`, `drain --wait`, and `remove --wait` support SSH and `--target local` fleets, and reject `--target kubernetes`. `narwhal fleet restart` supports SSH and Kubernetes fleets, and rejects `--target local`. For all options, see [`narwhal fleet`](../reference/cli/fleet.md).
+`narwhal fleet watch`, `drain --wait`, `drain --wave --wait`, and `remove --wait` work across SSH, Kubernetes, and `--target local` fleets. `narwhal fleet restart` supports SSH and Kubernetes fleets, and rejects `--target local`. For all options, see [`narwhal fleet`](../reference/cli/fleet.md).
 
 ### Inspect state, logs, and traffic
 
@@ -27,7 +27,7 @@ Use these guides to inspect, drain, resize, restart, upgrade, and debug a runnin
 | --- | --- | --- |
 | Read routers, lease epoch, and engine placement | `narwhal fleet status` | A fleet file, local run, or `--router` |
 | Explain controller split scores and guards | `narwhal fleet explain` | A running router on SSH, Kubernetes, or local |
-| Watch live roles, latency, and switches | `narwhal fleet watch` | A running SSH or `--target local` fleet |
+| Watch live roles, latency, and switches | `narwhal fleet watch` | A running fleet on SSH, Kubernetes, or local |
 | Stream redacted router and engine logs | `narwhal fleet logs`, `narwhal deploy logs` | A run directory or Kubernetes namespace |
 | Send a test prompt or concurrency burst | `narwhal fleet ask` | A running fleet on SSH, Kubernetes, or local |
 | Read deployment stages and host checks | `narwhal deploy status` | The run directory of `narwhal deploy run` |

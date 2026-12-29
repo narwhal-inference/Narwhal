@@ -14,27 +14,40 @@ from ...config.serialization import engine_row
 from ..spec.fleet_resource import identity as fleet_resource
 
 FLEET_REQUEST = fleet_resource.FLEET_REQUEST
+WATCH_REQUEST = fleet_resource.WATCH_REQUEST
 VERBS = ("status", "drain", "readmit", "join", "remove", "restart", "reset")
 ACTIONS = ("drain", "readmit", "join", "remove", "restart", "reset")
 ROUTER_ROLES = ("router", "standby-router")
 JOIN_RELEASE = "0.66.0"
 ROUTER_RESTART_RELEASE = "0.66.0"
+WAIT_RELEASE = "0.66.0"
+WATCH_RELEASE = "0.66.0"
 NONCE = re.compile(r"[0-9a-f]{32}")
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ENTRY_IID = re.compile(r"[A-Za-z0-9._-]+")
 MAX_ENGINES = 256
 REQUEST_MAX_BYTES = 16 * 1024
+WATCH_MAX_BYTES = 1024
 KEPT_ANSWERS = 4
 RESULT_MAX_BYTES = 32 * 1024
 ERROR_MAX_BYTES = 1024
 REQUEST_INTERVAL_SECONDS = 5.0
 RUNNING = "a fleet request is running; retry"
 MAX_DEADLINE_SECONDS = 86400.0
+DEFAULT_WAIT_TIMEOUT_SECONDS = 600.0
+MAX_WAIT_TIMEOUT_SECONDS = 7 * MAX_DEADLINE_SECONDS
+WATCH_TTL_SECONDS = 30.0
+WATCH_MAX_TTL_SECONDS = 600.0
+WATCH_MAX_INTERVAL_SECONDS = 3600.0
+WATCH_MAX_SAMPLES = 10000
+WATCH_JOB_SECONDS = 180.0
+WATCH_MAX_JOB_SAMPLES = 240
+WATCH_LOG_BYTES = 2 * 1024 * 1024
 
 
 @dataclass(frozen=True)
 class Request:
-    """Fleet request carrying nonce, verb, engines, deadline, join entry, wave, or router role."""
+    """Fleet request carrying nonce, verb, engines, deadline, join entry, wave, role, or wait."""
 
     nonce: str
     verb: str
@@ -44,6 +57,8 @@ class Request:
     wave: bool = False
     role: str | None = None
     allow_outage: bool = False
+    wait: bool = False
+    timeout_s: float | None = None
 
     def __post_init__(self) -> None:
         problems, canonical = _check_request(
@@ -54,6 +69,8 @@ class Request:
             self.wave,
             self.role,
             self.allow_outage,
+            self.wait,
+            self.timeout_s,
         )
         if canonical is not None:
             object.__setattr__(self, "entry", canonical)
@@ -80,6 +97,10 @@ class Request:
             payload["role"] = self.role
         if self.allow_outage:
             payload["allowOutage"] = True
+        if self.wait:
+            payload["wait"] = True
+        if self.timeout_s is not None:
+            payload["timeoutS"] = self.timeout_s
         return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
@@ -100,10 +121,12 @@ class Request:
             "wave",
             "role",
             "allowOutage",
+            "wait",
+            "timeoutS",
         }:
             raise ValueError(
-                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry, wave, role "
-                "and allowOutage"
+                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry, wave, role, "
+                "allowOutage, wait and timeoutS"
             )
         engines = found.get("engines", [])
         deadline = found.get("deadlineS")
@@ -111,6 +134,8 @@ class Request:
         wave = found.get("wave", False)
         role = found.get("role")
         allow_outage = found.get("allowOutage", False)
+        wait = found.get("wait", False)
+        timeout = found.get("timeoutS")
         if (
             not isinstance(engines, list)
             or (
@@ -121,11 +146,16 @@ class Request:
             or not isinstance(wave, bool)
             or (role is not None and not isinstance(role, str))
             or not isinstance(allow_outage, bool)
+            or not isinstance(wait, bool)
+            or (
+                timeout is not None
+                and (isinstance(timeout, bool) or not isinstance(timeout, int | float))
+            )
         ):
             raise ValueError(
-                f"{FLEET_REQUEST}: engines must be a list, deadlineS a number of seconds, "
-                "entry must be an engine entry object, wave must be a boolean, allowOutage must "
-                "be a boolean and role must be a string"
+                f"{FLEET_REQUEST}: engines must be a list, deadlineS and timeoutS numbers of "
+                "seconds, entry must be an engine entry object, wave must be a boolean, "
+                "allowOutage must be a boolean, wait must be a boolean and role must be a string"
             )
         return cls(
             str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
@@ -136,6 +166,94 @@ class Request:
             wave,
             role,
             allow_outage,
+            wait,
+            None if timeout is None else float(timeout),
+        )
+
+
+@dataclass(frozen=True)
+class WatchRequest:
+    """Watch lease request with nonce, polling interval, lease TTL, and optional sample limit."""
+
+    nonce: str
+    interval_s: float = 1.0
+    ttl_s: float = WATCH_TTL_SECONDS
+    samples: int | None = None
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not NONCE.fullmatch(self.nonce):
+            problems.append("nonce must be 32 lowercase hex digits")
+        if (
+            isinstance(self.interval_s, bool)
+            or not isinstance(self.interval_s, int | float)
+            or not (
+                math.isfinite(self.interval_s) and 0 < self.interval_s <= WATCH_MAX_INTERVAL_SECONDS
+            )
+        ):
+            problems.append(
+                f"intervalS must be positive seconds, at most {WATCH_MAX_INTERVAL_SECONDS:g}"
+            )
+        if (
+            isinstance(self.ttl_s, bool)
+            or not isinstance(self.ttl_s, int | float)
+            or not (math.isfinite(self.ttl_s) and 0 <= self.ttl_s <= WATCH_MAX_TTL_SECONDS)
+        ):
+            problems.append(
+                f"ttlS must be 0 or positive seconds, at most {WATCH_MAX_TTL_SECONDS:g}"
+            )
+        if self.samples is not None and (
+            isinstance(self.samples, bool)
+            or not isinstance(self.samples, int)
+            or not (1 <= self.samples <= WATCH_MAX_SAMPLES)
+        ):
+            problems.append(f"samples must be an integer from 1 to {WATCH_MAX_SAMPLES}")
+        if not problems and len(self.value().encode()) > WATCH_MAX_BYTES:
+            problems.append(f"must be JSON of at most {WATCH_MAX_BYTES} bytes")
+        if problems:
+            raise ValueError(f"{WATCH_REQUEST}: " + "; ".join(problems))
+
+    def value(self) -> str:
+        """Compact canonical JSON string encoding this watch request."""
+        payload: dict[str, Any] = {
+            "nonce": self.nonce,
+            "intervalS": float(self.interval_s),
+            "ttlS": float(self.ttl_s),
+        }
+        if self.samples is not None:
+            payload["samples"] = self.samples
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    @classmethod
+    def parse(cls, text: object) -> WatchRequest:
+        """Validated `WatchRequest` parsed from a JSON annotation string."""
+        if not isinstance(text, str) or len(text.encode()) > WATCH_MAX_BYTES:
+            raise ValueError(f"{WATCH_REQUEST} must be JSON of at most {WATCH_MAX_BYTES} bytes")
+        try:
+            found = json.loads(text)
+        except ValueError:
+            raise ValueError(f"{WATCH_REQUEST} is not JSON") from None
+        if not isinstance(found, dict) or set(found) - {"nonce", "intervalS", "ttlS", "samples"}:
+            raise ValueError(f"{WATCH_REQUEST} holds only nonce, intervalS, ttlS and samples")
+        interval = found.get("intervalS", 1.0)
+        ttl = found.get("ttlS", WATCH_TTL_SECONDS)
+        samples = found.get("samples")
+        if (
+            isinstance(interval, bool)
+            or not isinstance(interval, int | float)
+            or isinstance(ttl, bool)
+            or not isinstance(ttl, int | float)
+            or (samples is not None and (isinstance(samples, bool) or not isinstance(samples, int)))
+        ):
+            raise ValueError(
+                f"{WATCH_REQUEST}: intervalS and ttlS must be numbers of seconds, and samples "
+                "must be an integer"
+            )
+        return cls(
+            str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
+            float(interval),
+            float(ttl),
+            samples,
         )
 
 
@@ -147,9 +265,13 @@ def check(
     wave: bool = False,
     role: str | None = None,
     allow_outage: bool = False,
+    wait: bool = False,
+    timeout_s: float | None = None,
 ) -> list[str]:
     """Validation error messages for fleet request arguments."""
-    return _check_request(verb, engines, deadline_s, entry, wave, role, allow_outage)[0]
+    return _check_request(
+        verb, engines, deadline_s, entry, wave, role, allow_outage, wait, timeout_s
+    )[0]
 
 
 def _check_request(
@@ -160,6 +282,8 @@ def _check_request(
     wave: bool = False,
     role: str | None = None,
     allow_outage: bool = False,
+    wait: bool = False,
+    timeout_s: float | None = None,
 ) -> tuple[list[str], dict[str, Any] | None]:
     problems = []
     canonical: dict[str, Any] | None = None
@@ -173,6 +297,10 @@ def _check_request(
         problems.append("allowOutage must be a boolean")
     elif allow_outage and (verb != "restart" or role is None):
         problems.append("allowOutage goes with restart and role only")
+    if not isinstance(wait, bool):
+        problems.append("wait must be a boolean")
+    elif wait and verb not in ("drain", "remove"):
+        problems.append("wait goes with drain or remove only")
     if role is not None:
         if not isinstance(role, str) or role not in ROUTER_ROLES:
             problems.append("role must be router or standby-router")
@@ -233,6 +361,13 @@ def _check_request(
             problems.append("deadlineS goes with drain, remove or restart only")
         elif not (math.isfinite(deadline_s) and 0 < deadline_s <= MAX_DEADLINE_SECONDS):
             problems.append(f"deadlineS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
+    if timeout_s is not None:
+        if not wait:
+            problems.append("timeoutS goes with wait only")
+        elif not (math.isfinite(timeout_s) and 0 < timeout_s <= MAX_WAIT_TIMEOUT_SECONDS):
+            problems.append(
+                f"timeoutS must be positive seconds, at most {MAX_WAIT_TIMEOUT_SECONDS:g}"
+            )
     if entry is not None:
         if verb != "join":
             problems.append("entry goes with join only")
@@ -257,18 +392,31 @@ def _check_request(
     return problems, canonical
 
 
-def required_controller_release(verb: str, *, wave: bool = False, role: str | None = None) -> str:
+def required_controller_release(
+    verb: str, *, wave: bool = False, role: str | None = None, wait: bool = False
+) -> str:
     """Minimum controller release required for a fleet request."""
     _ = wave
+    if wait:
+        return WAIT_RELEASE
     if verb == "restart" and role is not None:
         return ROUTER_RESTART_RELEASE
     return JOIN_RELEASE
 
 
 def stale_controller_error(
-    verb: str, error: str, *, wave: bool = False, role: str | None = None
+    verb: str,
+    error: str,
+    *,
+    wave: bool = False,
+    role: str | None = None,
+    wait: bool = False,
 ) -> bool:
     """Whether a request refusal comes from an older controller release."""
+    if wait and verb in ("drain", "remove"):
+        return "holds only nonce, verb, engines" in error or (
+            "verb must be one of" in error and f"not {verb!r}" in error
+        )
     if verb == "restart" and role is not None:
         return (
             "holds only nonce, verb, engines and deadlineS" in error
@@ -319,3 +467,33 @@ def refused(nonce: str, verb: str, message: str) -> dict[str, Any]:
     """Status answer entry recording a refused request and its truncated error message."""
     found = {"nonce": nonce, "error": message[:ERROR_MAX_BYTES]}
     return {**found, "verb": verb} if verb in VERBS else found
+
+
+def watch_answer(
+    nonce: str, samples: Sequence[Mapping[str, Any]], job: str | None = None
+) -> dict[str, Any]:
+    """Watch status entry carrying up to the two newest samples as JSON."""
+    kept_samples = [dict(sample) for sample in samples[-2:]]
+    text = json.dumps(kept_samples, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    found: dict[str, Any] = {"nonce": nonce, **({"job": job} if job else {})}
+    if len(text.encode()) > RESULT_MAX_BYTES:
+        return {
+            **found,
+            "error": f"the watch samples hold more than {RESULT_MAX_BYTES} bytes",
+        }
+    return {**found, "result": text}
+
+
+def watch_refused(nonce: str, message: str, job: str | None = None) -> dict[str, Any]:
+    """Status answer entry recording a failed or refused watch request."""
+    return {
+        "nonce": nonce,
+        **({"job": job} if job else {}),
+        "error": message[:ERROR_MAX_BYTES],
+    }
+
+
+def kept_watches(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Bounded watch status list keeping up to `KEPT_ANSWERS` newest entries."""
+    found = [dict(entry) for entry in entries]
+    return found[-KEPT_ANSWERS:]

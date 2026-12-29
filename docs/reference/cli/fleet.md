@@ -53,10 +53,10 @@ narwhal fleet drain [-h] [--format {text,json}] [--wave] [--target {ssh,kubernet
 | `--wave` | flag | | Drain every member engine together as one whole-wave restart. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
-| `--wait` | flag | | Wait until the engine is drained, the wave is ready to stop, or the drain deadline passes. Applies on SSH and local fleets. |
+| `--wait` | flag | | Wait until the engine is drained, the wave is ready to stop, or the drain deadline passes. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the drain to finish with `--wait` and for the response of the fleet controller. |
 
-The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not both. `--deadline` is positive and at most 86400. `drain` rejects `--wait` with `--target kubernetes`. `--timeout` is positive.
+The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not both. `--deadline` is positive and at most 86400. `--timeout` is positive.
 
 With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it prints an HTTP 503 warning on stderr and drains every member as one whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` for each target, adding the router's reason when the outcome is not `ok`. When `drain` fails before finding the primary router, it omits ` at <router>`.
 
@@ -135,10 +135,10 @@ narwhal fleet remove [-h] [--format {text,json}] [--target {ssh,kubernetes,local
 | `ENGINE` | string | | Engine ID. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
-| `--wait` | flag | | Wait until the engine leaves the membership or passes its drain deadline. Applies on SSH and local fleets. |
+| `--wait` | flag | | Wait until the engine leaves the membership or passes its drain deadline. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the removal to finish with `--wait` and for the response of the fleet controller. |
 
-The target rules of `status` apply. `--deadline` is positive and at most 86400. `remove` rejects `--wait` with `--target kubernetes`. `--timeout` is positive.
+The target rules of `status` apply. `--deadline` is positive and at most 86400. `--timeout` is positive.
 
 `remove` sends `DELETE /narwhal/engines/<engine>` and prints `remove <engine> at <router>: <outcome>`. Without `--wait`, `remove` prints `ok (leaving)` when the router returns HTTP 202. Once the engine leaves, `remove` prints the step to stop its process and sidecar. When `remove` succeeds and the fleet file still lists the engine, it warns that `narwhal fleet reset` and the next deployment add it back.
 
@@ -198,19 +198,22 @@ The target rules of `status` apply. With `--target ssh`, `reset` needs a run dir
 
 ## `narwhal fleet watch`
 
-Display each engine's role and in-flight requests on an SSH or local fleet from the state and metrics of its router.
+Display each engine's role and in-flight requests from the state and metrics of the primary router.
 
 ```text
 narwhal fleet watch [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
-                    [--run RUN] [--router URL] [--interval SECONDS] [--once]
+                    [--run RUN] [--router URL] [--interval SECONDS] [--once] [--namespace NAME]
+                    [--timeout SECONDS]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--interval` | float | `1.0` | Seconds between redraws. |
 | `--once` | flag | | Print one frame from two readings one interval apart and exit. |
+| `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
+| `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
 
-`watch` rejects `--target kubernetes`. With `--target ssh`, it requires `--fleet` or `--router`, and `--run` requires `--fleet`. With `--target local`, it reads `--run` (default `runs/dev`) and rejects `--router`. `--interval` is positive.
+The target rules of `status` apply. `--interval` and `--timeout` are positive.
 
 ## `narwhal fleet explain`
 

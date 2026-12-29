@@ -466,3 +466,97 @@ def test_fleet_kept_keeps_the_newest_answers_and_one_in_flight():
     answers = [{"nonce": "flying"}, *({"nonce": str(n), "result": "{}"} for n in range(5))]
 
     assert [a["nonce"] for a in fleet.kept(answers)] == ["flying", "2", "3", "4"]
+
+
+def test_fleet_request_carries_wait_and_detects_stale_controller():
+    drain_wait = fleet.Request(NONCE, "drain", ("n1",), 120.0, wait=True)
+    wave_wait = fleet.Request(NONCE, "drain", deadline_s=600.0, wave=True, wait=True)
+    remove_wait = fleet.Request(NONCE, "remove", ("n1",), 120.0, wait=True)
+    plain_drain = fleet.Request(NONCE, "drain", ("n1",), 120.0)
+
+    assert fleet.Request.parse(drain_wait.value()) == drain_wait
+    assert json.loads(drain_wait.value())["wait"] is True
+    assert "wait" not in json.loads(plain_drain.value())
+    assert fleet.Request.parse(wave_wait.value()) == wave_wait
+    assert fleet.Request.parse(remove_wait.value()) == remove_wait
+
+    for bad_verb, engines in (
+        ("status", ()),
+        ("readmit", ("n1",)),
+        ("join", ("n1",)),
+        ("restart", ("n1",)),
+        ("reset", ()),
+    ):
+        with pytest.raises(ValueError, match="drain or remove only"):
+            fleet.Request(NONCE, bad_verb, engines, wait=True)
+
+    with pytest.raises(ValueError, match="wait must be a boolean"):
+        fleet.Request.parse(
+            json.dumps({"nonce": NONCE, "verb": "drain", "engines": ["n1"], "wait": "yes"})
+        )
+
+    assert fleet.JOIN_RELEASE == "0.66.0"
+    assert fleet.stale_controller_error(
+        "drain",
+        "narwhal-inference.com/fleet-request holds only nonce, verb, engines and deadlineS",
+        wait=True,
+    )
+    assert fleet.stale_controller_error(
+        "remove",
+        "narwhal-inference.com/fleet-request holds only nonce, verb, engines, deadlineS, entry, "
+        "wave, role and allowOutage",
+        wait=True,
+    )
+    assert fleet.required_controller_release("drain", wait=True) == "0.66.0"
+
+    timed_wait = fleet.Request(NONCE, "drain", ("n1",), 300.0, wait=True, timeout_s=900.0)
+    max_deadline_wait = fleet.Request(
+        NONCE, "drain", ("n1",), 86400.0, wait=True, timeout_s=86520.0
+    )
+    assert fleet.Request.parse(timed_wait.value()) == timed_wait
+    assert fleet.Request.parse(max_deadline_wait.value()) == max_deadline_wait
+    assert json.loads(timed_wait.value())["timeoutS"] == 900.0
+    assert "timeoutS" not in json.loads(plain_drain.value())
+    assert "timeoutS" not in json.loads(drain_wait.value())
+
+    with pytest.raises(ValueError, match="timeoutS goes with wait only"):
+        fleet.Request(NONCE, "drain", ("n1",), 120.0, wait=False, timeout_s=60.0)
+    for bad_timeout in (0.0, -5.0, float("inf")):
+        with pytest.raises(ValueError, match="timeoutS must be positive"):
+            fleet.Request(NONCE, "drain", ("n1",), 120.0, wait=True, timeout_s=bad_timeout)
+    with pytest.raises(ValueError, match="timeoutS"):
+        fleet.Request.parse(
+            json.dumps(
+                {"nonce": NONCE, "verb": "drain", "engines": ["n1"], "wait": True, "timeoutS": True}
+            )
+        )
+
+
+def test_watch_request_parses_the_value_it_writes_and_validates_bounds():
+    bounded = fleet.WatchRequest(NONCE, interval_s=1.5, ttl_s=30.0, samples=2)
+    stop = fleet.WatchRequest(NONCE, interval_s=1.0, ttl_s=0.0)
+
+    assert fleet.WatchRequest.parse(bounded.value()) == bounded
+    assert json.loads(bounded.value()) == {
+        "nonce": NONCE,
+        "intervalS": 1.5,
+        "ttlS": 30.0,
+        "samples": 2,
+    }
+    assert fleet.WatchRequest.parse(stop.value()) == stop
+    assert "samples" not in json.loads(stop.value())
+
+    for bad, match in (
+        ({"nonce": "bad"}, "nonce"),
+        ({"nonce": NONCE, "intervalS": 0}, "intervalS"),
+        ({"nonce": NONCE, "intervalS": True}, "intervalS"),
+        ({"nonce": NONCE, "ttlS": -1}, "ttlS"),
+        ({"nonce": NONCE, "samples": 0}, "samples"),
+        ({"nonce": NONCE, "samples": True}, "samples"),
+        ({"nonce": NONCE, "extra": 1}, "holds only"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            fleet.WatchRequest.parse(json.dumps({"intervalS": 1.0, "ttlS": 10.0, **bad}))
+
+    with pytest.raises(ValueError, match="bytes"):
+        fleet.WatchRequest.parse("x" * (fleet.WATCH_MAX_BYTES + 1))

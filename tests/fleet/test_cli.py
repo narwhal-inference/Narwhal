@@ -953,16 +953,149 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
     assert (status, result["errors"][0]["code"]) == (4, "operation_failed")
 
 
+def test_kubernetes_watch_and_wait_commands_report_frames_and_outcomes(monkeypatch, capsys):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
+
+    captured_requests: list[tuple[str, list[str], float | None, dict]] = []
+
+    def fake_request(self, verb, engines, deadline_s, timeout_s, entry=None, **kwargs):
+        captured_requests.append((verb, list(engines), deadline_s, dict(kwargs)))
+        req = kubernetes_fleet.Request(
+            "0" * 32,
+            verb,
+            tuple(engines),
+            deadline_s,
+            entry,
+            wave=kwargs.get("wave", False),
+            wait=kwargs.get("wait", False),
+        )
+        if verb == "drain" and kwargs.get("wave"):
+            doc = {
+                "action": "drain",
+                "wave": True,
+                "engines": ["n1", "n2"],
+                "router": HOLDER,
+                "outcome": "ok",
+                "changes": [
+                    {"action": "drain", "engine": "n1", "router": HOLDER, "outcome": "ok"},
+                    {"action": "drain", "engine": "n2", "router": HOLDER, "outcome": "ok"},
+                ],
+                "error": None,
+            }
+        elif verb == "remove":
+            doc = {
+                "action": "remove",
+                "engines": list(engines),
+                "router": HOLDER,
+                "outcome": "ok",
+                "changes": [
+                    {
+                        "action": "remove",
+                        "engine": engines[0],
+                        "router": HOLDER,
+                        "outcome": "ok",
+                        "left": True,
+                        "in_fleet_file": True,
+                    }
+                ],
+                "error": None,
+            }
+        else:
+            doc = {
+                "action": "drain",
+                "engines": list(engines),
+                "router": HOLDER,
+                "outcome": "degraded",
+                "changes": [
+                    {
+                        "action": "drain",
+                        "engine": engines[0],
+                        "router": HOLDER,
+                        "outcome": "degraded",
+                        "error": f"{engines[0]} passed its drain deadline",
+                    }
+                ],
+                "error": f"drain {engines[0]}: {engines[0]} passed its drain deadline",
+            }
+        return req, doc
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", fake_request)
+
+    drain_code = command.main(
+        ["fleet", "drain", "n1", "--wait", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    drain_io = capsys.readouterr()
+    wave_code = command.main(
+        ["fleet", "drain", "--wave", "--wait", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    wave_io = capsys.readouterr()
+    remove_code = command.main(
+        ["fleet", "remove", "n2", "--wait", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    remove_io = capsys.readouterr()
+
+    assert drain_code == 3
+    assert "passed its drain deadline" in drain_io.out
+    assert wave_code == 0
+    assert "HTTP 503" in wave_io.err
+    assert f"drain n1 at {HOLDER}: ok" in wave_io.out
+    assert remove_code == 0
+    assert "NarwhalFleet owns n2's pod and sidecar." in remove_io.out
+    assert captured_requests == [
+        ("drain", ["n1"], None, {"wait": True}),
+        ("drain", [], None, {"wave": True, "wait": True}),
+        ("remove", ["n2"], None, {"wait": True}),
+    ]
+
+    class FakeWatchReader:
+        def __init__(self, session, *, interval_s, once, timeout_s):
+            self.url = HOLDER
+            self._calls = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def fetch(self, _url):
+            self._calls += 1
+            return (
+                {"pools": {"prefill": ["n1"], "decode": ["n2"]}, "resident": {"n1": {"p": 1}}},
+                f"narwhal_served_total {self._calls * 5}\n",
+            )
+
+    monkeypatch.setattr(kubernetes_cli, "KubernetesWatchReader", FakeWatchReader)
+    watch_code = command.main(
+        [
+            "fleet",
+            "watch",
+            "--once",
+            "--interval",
+            "0.001",
+            "--target",
+            "kubernetes",
+            "--namespace",
+            "ns",
+        ]
+    )
+    watch_out = capsys.readouterr().out
+    assert watch_code == 0
+    assert HOLDER in watch_out
+    assert "n1" in watch_out
+    assert "prefill" in watch_out
+
+
 @pytest.mark.parametrize(
     ("argv", "named"),
     [
         (["status", "--target", "kubernetes", "--router", HOLDER], "--router"),
-        (["drain", "d0", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
-        (["drain", "--wave", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
-        (["remove", "d0", "--target", "kubernetes", "--namespace", "n", "--wait"], "--wait"),
+        (["watch", "--target", "kubernetes", "--router", HOLDER], "--router"),
         (["status", "--target", "kubernetes"], "--namespace"),
-        (["watch", "--target", "kubernetes"], "Grafana"),
+        (["watch", "--target", "kubernetes"], "--namespace"),
         (["status", "--namespace", "n"], "--target kubernetes"),
+        (["watch", "--namespace", "n", "--router", HOLDER], "--target kubernetes"),
         (["status"], "--router"),
         (["status", "--router", HOLDER, "--run", "r1"], "--fleet"),
         (["reset", "--router", HOLDER], "--run"),
@@ -971,12 +1104,11 @@ def test_watch_without_a_router_that_answers_exits_4(narwhal_fleet, fleet, monke
     ],
     ids=[
         "kubernetes-router",
-        "kubernetes-wait",
-        "kubernetes-wave-wait",
-        "kubernetes-remove-wait",
+        "kubernetes-watch-router",
         "kubernetes-unnamed",
-        "kubernetes-watch",
+        "kubernetes-watch-unnamed",
         "ssh-namespace",
+        "ssh-watch-namespace",
         "ssh-unnamed",
         "run-without-fleet",
         "reset-without-run",

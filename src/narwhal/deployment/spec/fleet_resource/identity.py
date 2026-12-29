@@ -1,4 +1,4 @@
-"""Names, annotations, environment variables and limits of the NarwhalFleet resource."""
+"""Names, annotations, environment variables, and limits for the `NarwhalFleet` resource."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ SCHEMA_SHA256 = qualified("schema-sha256")
 REQUESTED_AT = qualified("requested-at")
 EXPORT_REQUEST = qualified("export-request")
 FLEET_REQUEST = qualified("fleet-request")
+WATCH_REQUEST = qualified("watch-request")
 CONTROLLER_LEASE = f"controller.{GROUP}"
 CLI_MANAGER = "narwhal-cli"
 CRD_LABELS = {"app.kubernetes.io/name": "narwhal", "app.kubernetes.io/part-of": "narwhal"}

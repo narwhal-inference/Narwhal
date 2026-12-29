@@ -1,0 +1,1 @@
+**Live engine membership and scaling:** `narwhal fleet` joins and removes engines live. `narwhal deploy run` scales vLLM SSH fleets from 3 to 4 engines and back on 8x NVIDIA B200 (254/254 requests, 0 errors).

@@ -450,3 +450,126 @@ def test_fleet_runs_wave_drain_request(monkeypatch, capsys):
     result = json.loads(remote.files(capsys.readouterr().out)["result.json"])
     assert (result["action"], result["wave"], result["outcome"]) == ("drain", True, "ok")
     assert sent == [("/narwhal/lifecycle/drain", {"wave": True, "deadline_s": 600.0})]
+
+
+def test_watch_streams_compact_state_and_filtered_metrics_and_tracks_failover(
+    web, clock, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    tick = 0
+
+    def base_ready(_url, _headers):
+        return ready(tick == 0)
+
+    def other_ready(_url, _headers):
+        return ready(tick == 1)
+
+    def base_state(_url, _headers):
+        if tick != 0:
+            return Answer(503, b'{"reason":"not lease holder"}')
+        return Answer(
+            200,
+            json.dumps(
+                {
+                    "pools": {"prefill": ["n1"], "decode": ["n2"]},
+                    "resident": {"n1": {"prefill": 2}, "n2": {"decode": 3}},
+                    "load": {"prefill": 0.4, "decode": 0.6, "n1": 0.4},
+                    "residency": {"n1": {"resident_blocks": {"g1": 7}}, "n2": 3},
+                    "ha": {"role": "active", "epoch": 9, "holder": "router-0", "blocked": ""},
+                    "served": 12,
+                    "slo_met": 11,
+                    "ejected": [],
+                    "draining": ["n2"],
+                    "quarantined": [],
+                    "flips": [{"iid": f"n{i}", "to": "decode", "extra": i} for i in range(7)],
+                    "control": {
+                        "advisory": False,
+                        "flips": {"n1": 2},
+                        "last_decision": {
+                            "result": "applied",
+                            "by": "reactive",
+                            "prefill": 1,
+                            "decode": 1,
+                            "current_prefill": 1,
+                            "current_decode": 1,
+                            "reason": "balanced",
+                            "projected_ttft_s": 0.12,
+                            "candidate_projected_ttft_s": 0.09,
+                            "decode_capacity_safe": True,
+                            "unused": "drop",
+                        },
+                        "extra": "drop",
+                    },
+                    "large_unneeded": "x" * 2048,
+                }
+            ).encode(),
+        )
+
+    def other_state(_url, _headers):
+        if tick != 1:
+            return Answer(503, b'{"reason":"fenced"}')
+        return Answer(
+            200,
+            json.dumps(
+                {
+                    "pools": {"prefill": ["n1"], "decode": ["n2"]},
+                    "resident": {"n1": {"prefill": 1}, "n2": {"decode": 1}},
+                    "ejected": ["n2"],
+                    "draining": [],
+                    "quarantined": [],
+                    "flips": [],
+                    "control": {},
+                }
+            ).encode(),
+        )
+
+    metrics_body = (
+        b"# HELP narwhal_served_total Requests served.\n"
+        b"# TYPE narwhal_served_total counter\n"
+        b"narwhal_served_total 12\n"
+        b"narwhal_output_tokens_total 240\n"
+        b"narwhal_failed_total 1\n"
+        b'narwhal_ttft_seconds_bucket{le="0.1",slo="2"} 10\n'
+        b'narwhal_ttft_seconds_bucket{le="+Inf",slo="2"} 12\n'
+        b'narwhal_tpot_seconds_bucket{le="0.05",slo="0.1"} 200\n'
+        b'narwhal_tpot_seconds_bucket{le="+Inf",slo="0.1"} 240\n'
+        b"narwhal_unrelated_gauge 999\n"
+    )
+
+    def advance_sleep(seconds: float) -> None:
+        nonlocal tick
+        tick += 1
+        clock.sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", advance_sleep)
+    web.add(f"{BASE}/ready", base_ready)
+    web.add(f"{OTHER}/ready", other_ready)
+    web.add(f"{BASE}/narwhal/state", base_state)
+    web.add(f"{OTHER}/narwhal/state", other_state)
+    web.add(f"{BASE}/metrics", Answer(200, metrics_body))
+    web.add(f"{OTHER}/metrics", Answer(200, metrics_body))
+
+    code = host_http.main(
+        ["watch", "--interval", "0.5", "--duration", "10", "--samples", "3", BASE, OTHER]
+    )
+
+    assert code == 0
+    lines = [
+        json.loads(line.removeprefix("narwhal-watch "))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("narwhal-watch ")
+    ]
+    assert [item["seq"] for item in lines] == [1, 2, 3]
+    assert lines[0]["router"] == BASE
+    assert "large_unneeded" not in lines[0]["state"]
+    assert lines[0]["state"]["ha"]["epoch"] == 9
+    assert lines[0]["state"]["load"]["n1"] == pytest.approx(0.4)
+    assert lines[0]["state"]["residency"] == {"n1": 7, "n2": 3}
+    assert lines[0]["state"]["control"]["last_decision"]["decode_capacity_safe"] is True
+    assert len(lines[0]["state"]["flips"]) == 5
+    assert "unused" not in lines[0]["state"]["control"]["last_decision"]
+    assert "narwhal_unrelated_gauge" not in lines[0]["metrics"]
+    assert "narwhal_served_total 12" in lines[0]["metrics"]
+    assert lines[1]["router"] == OTHER
+    assert lines[1]["state"]["ejected"] == ["n2"]
+    assert lines[2]["error"].startswith("no router controls the fleet:")

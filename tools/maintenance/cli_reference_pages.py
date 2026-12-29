@@ -590,8 +590,8 @@ PAGES: tuple[Page, ...] = (
                 (
                     "drain",
                     "The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not "
-                    "both. `--deadline` is positive and at most 86400. `drain` rejects `--wait` "
-                    "with `--target kubernetes`. `--timeout` is positive.\n\n"
+                    "both. `--deadline` is positive and at most 86400. `--timeout` is "
+                    "positive.\n\n"
                     "With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it "
                     "prints an HTTP 503 warning on stderr and drains every member as one "
                     "whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` "
@@ -625,8 +625,7 @@ PAGES: tuple[Page, ...] = (
                 (
                     "remove",
                     "The target rules of `status` apply. `--deadline` is positive and at most "
-                    "86400. `remove` rejects `--wait` with `--target kubernetes`. `--timeout` is "
-                    "positive.\n\n"
+                    "86400. `--timeout` is positive.\n\n"
                     "`remove` sends `DELETE /narwhal/engines/<engine>` and prints "
                     "`remove <engine> at <router>: <outcome>`. Without `--wait`, `remove` "
                     "prints `ok (leaving)` when the router returns HTTP 202. Once the engine "
@@ -659,10 +658,8 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "watch",
-                    "`watch` rejects `--target kubernetes`. With `--target ssh`, it requires "
-                    "`--fleet` or `--router`, and `--run` requires `--fleet`. With `--target "
-                    "local`, it reads `--run` (default `runs/dev`) and rejects `--router`. "
-                    "`--interval` is positive.",
+                    "The target rules of `status` apply. `--interval` and `--timeout` are "
+                    "positive.",
                 ),
                 (
                     "explain",

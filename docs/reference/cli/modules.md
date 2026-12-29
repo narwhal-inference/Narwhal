@@ -433,6 +433,24 @@ python -m narwhal.deployment.host_http fleet [-h] --request REQUEST BASE [BASE .
 | `--request` | string | | Fleet action payload in JSON. Required. |
 | `BASE` | list of strings | | Base URL for each router. |
 
+### `python -m narwhal.deployment.host_http watch`
+
+Stream compact router state and metrics samples as narwhal-watch lines.
+
+```text
+python -m narwhal.deployment.host_http watch [-h] [--interval INTERVAL] [--duration DURATION]
+                                             [--samples SAMPLES] [--start-seq START_SEQ] BASE
+                                             [BASE ...]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--interval` | float | `1.0` | Seconds between readings. |
+| `--duration` | float | `60.0` | Seconds to stream readings. |
+| `--samples` | integer | | Maximum number of readings to emit. |
+| `--start-seq` | integer | `1` | Initial sequence number. |
+| `BASE` | list of strings | | Base URL for each router. |
+
 ## `python -m narwhal.backends.vllm.runtime`
 
 Record the KV cache layout or print the model dimensions that vLLM resolves for a launch plan.

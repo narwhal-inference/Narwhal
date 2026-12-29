@@ -134,19 +134,23 @@ class Reconciler:
             uid, generation = fleets.uid(fleet), fleets.generation(fleet)
             status = fleet.get("status")
             live: dict[str, Any] = dict(status) if isinstance(status, dict) else {}
-            if self.controller.written.get(uid) is None:
-                self.controller.written[uid] = dict(live)
-                self.controller.export_records.setdefault(uid, list(live.get("exports") or []))
-                self.controller.fleet_answers.setdefault(uid, list(live.get("fleetRequests") or []))
-                ready = next(
-                    (c for c in live.get("conditions") or [] if c.get("type") == READY), None
-                )
-                if (
-                    ready
-                    and ready.get("status") == "True"
-                    and ready.get("observedGeneration") == generation
-                ):
-                    self.controller.ready.setdefault(uid, generation)
+            with self.controller.status_lock:
+                if self.controller.written.get(uid) is None:
+                    self.controller.written[uid] = dict(live)
+                    self.controller.export_records.setdefault(uid, list(live.get("exports") or []))
+                    self.controller.fleet_answers.setdefault(
+                        uid, list(live.get("fleetRequests") or [])
+                    )
+                    self.controller.watch_records.setdefault(uid, list(live.get("watch") or []))
+                    ready = next(
+                        (c for c in live.get("conditions") or [] if c.get("type") == READY), None
+                    )
+                    if (
+                        ready
+                        and ready.get("status") == "True"
+                        and ready.get("observedGeneration") == generation
+                    ):
+                        self.controller.ready.setdefault(uid, generation)
             self.controller.notes = passes.PassNotes(self.controller.clock())
             self.controller.progress_at = self.controller.monotonic()
             self.controller.stuck_said = False
