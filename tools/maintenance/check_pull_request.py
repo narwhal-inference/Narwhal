@@ -402,9 +402,6 @@ def main() -> int:
             parser.error("--gate cannot be used with offline validation")
         if args.title is None or args.body_file is None:
             parser.error("offline validation requires --title and --body-file")
-        if args.files is None and args.base is None:
-            parser.error("offline validation requires either --files or --base")
-
         if args.base is not None:
             try:
                 result = subprocess.run(
@@ -417,7 +414,7 @@ def main() -> int:
                 parser.error(f"could not get changed files from git: {error}")
             changed_files = result.stdout.splitlines()
         else:
-            changed_files = args.files
+            changed_files = args.files or []
 
         try:
             return offline(args.title, args.body_file, changed_files)
