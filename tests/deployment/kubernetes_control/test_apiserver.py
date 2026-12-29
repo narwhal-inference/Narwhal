@@ -516,7 +516,7 @@ def test_watch_and_wait_options_run_end_to_end_against_the_api_server(
 
     ctrl = Controller(
         controller_client,
-        writer=client,
+        writer=controller_client,
         settings=settings,
         lease=FakeLease(),
         state=state_root,

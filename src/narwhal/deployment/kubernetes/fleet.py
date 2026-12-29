@@ -34,6 +34,7 @@ ERROR_MAX_BYTES = 1024
 REQUEST_INTERVAL_SECONDS = 5.0
 RUNNING = "a fleet request is running; retry"
 MAX_DEADLINE_SECONDS = 86400.0
+DEFAULT_WAIT_TIMEOUT_SECONDS = 600.0
 WATCH_TTL_SECONDS = 30.0
 WATCH_MAX_TTL_SECONDS = 600.0
 WATCH_MAX_INTERVAL_SECONDS = 3600.0
@@ -56,6 +57,7 @@ class Request:
     role: str | None = None
     allow_outage: bool = False
     wait: bool = False
+    timeout_s: float | None = None
 
     def __post_init__(self) -> None:
         problems, canonical = _check_request(
@@ -67,6 +69,7 @@ class Request:
             self.role,
             self.allow_outage,
             self.wait,
+            self.timeout_s,
         )
         if canonical is not None:
             object.__setattr__(self, "entry", canonical)
@@ -95,6 +98,8 @@ class Request:
             payload["allowOutage"] = True
         if self.wait:
             payload["wait"] = True
+        if self.timeout_s is not None:
+            payload["timeoutS"] = self.timeout_s
         return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
@@ -116,10 +121,11 @@ class Request:
             "role",
             "allowOutage",
             "wait",
+            "timeoutS",
         }:
             raise ValueError(
                 f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry, wave, role, "
-                "allowOutage and wait"
+                "allowOutage, wait and timeoutS"
             )
         engines = found.get("engines", [])
         deadline = found.get("deadlineS")
@@ -128,6 +134,7 @@ class Request:
         role = found.get("role")
         allow_outage = found.get("allowOutage", False)
         wait = found.get("wait", False)
+        timeout = found.get("timeoutS")
         if (
             not isinstance(engines, list)
             or (
@@ -139,11 +146,15 @@ class Request:
             or (role is not None and not isinstance(role, str))
             or not isinstance(allow_outage, bool)
             or not isinstance(wait, bool)
+            or (
+                timeout is not None
+                and (isinstance(timeout, bool) or not isinstance(timeout, int | float))
+            )
         ):
             raise ValueError(
-                f"{FLEET_REQUEST}: engines must be a list, deadlineS a number of seconds, "
-                "entry must be an engine entry object, wave must be a boolean, allowOutage must "
-                "be a boolean, wait must be a boolean and role must be a string"
+                f"{FLEET_REQUEST}: engines must be a list, deadlineS and timeoutS numbers of "
+                "seconds, entry must be an engine entry object, wave must be a boolean, "
+                "allowOutage must be a boolean, wait must be a boolean and role must be a string"
             )
         return cls(
             str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
@@ -155,6 +166,7 @@ class Request:
             role,
             allow_outage,
             wait,
+            None if timeout is None else float(timeout),
         )
 
 
@@ -253,9 +265,12 @@ def check(
     role: str | None = None,
     allow_outage: bool = False,
     wait: bool = False,
+    timeout_s: float | None = None,
 ) -> list[str]:
     """Validation error messages for fleet request arguments."""
-    return _check_request(verb, engines, deadline_s, entry, wave, role, allow_outage, wait)[0]
+    return _check_request(
+        verb, engines, deadline_s, entry, wave, role, allow_outage, wait, timeout_s
+    )[0]
 
 
 def _check_request(
@@ -267,6 +282,7 @@ def _check_request(
     role: str | None = None,
     allow_outage: bool = False,
     wait: bool = False,
+    timeout_s: float | None = None,
 ) -> tuple[list[str], dict[str, Any] | None]:
     problems = []
     canonical: dict[str, Any] | None = None
@@ -344,6 +360,11 @@ def _check_request(
             problems.append("deadlineS goes with drain, remove or restart only")
         elif not (math.isfinite(deadline_s) and 0 < deadline_s <= MAX_DEADLINE_SECONDS):
             problems.append(f"deadlineS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
+    if timeout_s is not None:
+        if not wait:
+            problems.append("timeoutS goes with wait only")
+        elif not (math.isfinite(timeout_s) and 0 < timeout_s <= MAX_DEADLINE_SECONDS):
+            problems.append(f"timeoutS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
     if entry is not None:
         if verb != "join":
             problems.append("entry goes with join only")

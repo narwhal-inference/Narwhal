@@ -175,6 +175,7 @@ class FleetRequests:
                         request.entry,
                         wave=request.wave,
                         wait=request.wait,
+                        timeout_s=request.timeout_s,
                     )
             except (
                 InputError,

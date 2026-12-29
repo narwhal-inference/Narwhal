@@ -332,17 +332,28 @@ class Routers:
         *,
         wave: bool = False,
         wait: bool = False,
+        timeout_s: float | None = None,
         restart: bool = False,
     ) -> dict[str, Any]:
         """Execute a fleet request against the routers in a gate Job and return the result."""
         from ....fleet import actions as fleet_actions
+        from .. import fleet as kubernetes_fleet
 
         self.deployment.recorded("router-start")
-        wait_timeout = (
-            max(FLEET_REQUEST_SECONDS, math.ceil(deadline_s) + 60)
-            if wait and deadline_s is not None
-            else FLEET_REQUEST_SECONDS
-        )
+        if wait:
+            if timeout_s is not None:
+                wait_timeout = float(timeout_s)
+            elif restart and deadline_s is not None:
+                wait_timeout = float(max(FLEET_REQUEST_SECONDS, math.ceil(deadline_s) + 60))
+            elif deadline_s is not None:
+                wait_timeout = max(
+                    kubernetes_fleet.DEFAULT_WAIT_TIMEOUT_SECONDS,
+                    float(deadline_s) + 120.0,
+                )
+            else:
+                wait_timeout = kubernetes_fleet.DEFAULT_WAIT_TIMEOUT_SECONDS
+        else:
+            wait_timeout = float(FLEET_REQUEST_SECONDS)
         request: dict[str, Any] = {
             "verb": verb,
             "engines": list(engines),
@@ -373,7 +384,7 @@ class Routers:
         )
         script += f"exec {tool} fleet --request {shlex.quote(json.dumps(request))} {urls}\n"
         context = cast(StageContext, FleetContext(self.deployment.directory, instance=nonce))
-        gate_seconds = max(jobs.JOB_SECONDS["router-check"], wait_timeout + 60)
+        gate_seconds = max(jobs.JOB_SECONDS["router-check"], math.ceil(wait_timeout) + 60)
         result = self.deployment.gates.gate(
             context,
             jobs.Gate("router-check", verb, ["sh", "-c", script], plain=True, seconds=gate_seconds),

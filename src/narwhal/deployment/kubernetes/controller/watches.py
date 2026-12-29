@@ -80,13 +80,18 @@ class Watches:
         self._watch_seen: dict[str, str] = {}
         self._watch_wake = threading.Event()
         self._active: dict[str, _ActiveWatch] = {}
+        self._forgotten: list[tuple[str, str]] = []
 
     def forget(self, uid: str) -> None:
-        """Stop and delete any active watch Job for a deleted or replaced fleet UID."""
+        """Queue any active watch Job for deletion on the watch worker thread."""
+        wake = False
         with self.controller.lock:
             active = self._active.pop(uid, None)
-        if active is not None:
-            self._delete_watch_job(active.job_name, active.job_uid)
+            if active is not None:
+                self._forgotten.append((active.job_name, active.job_uid))
+                wake = True
+        if wake:
+            self._watch_wake.set()
 
     def take_watch(self, object_key: str, fleet: Mapping[str, Any], *, deleted: bool) -> None:
         """Enqueue a changed fleet watch request annotation for the watch worker."""
@@ -118,8 +123,11 @@ class Watches:
         if not self.controller.lease.valid():
             return 0
         with self.controller.lock:
+            forgotten, self._forgotten = self._forgotten, []
             pending, self._watch_pending = self._watch_pending, {}
             self._watch_wake.clear()
+        for job_name, job_uid in forgotten:
+            self._delete_watch_job(job_name, job_uid)
         for object_key, fleet in pending.items():
             try:
                 self._handle_request(object_key, fleet)
@@ -457,12 +465,6 @@ class Watches:
                     name,
                     propagation=kubernetes_objects.BACKGROUND,
                 )
-        with contextlib.suppress(NotFound, Conflict, KubernetesError):
-            self.controller.writer.delete(
-                kubernetes_target.CONFIG_MAP,
-                name,
-                propagation=kubernetes_objects.BACKGROUND,
-            )
 
     def _write_watch(self, fleet: Mapping[str, Any], answer: dict[str, Any]) -> None:
         """Patch a watch answer entry into `status.watch` on the fleet."""
