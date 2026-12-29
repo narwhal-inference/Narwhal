@@ -62,7 +62,7 @@ For local deployment commands, see [Running a local fleet](../deploy/local.md). 
 `run` or `narwhal dev demo` fails with `<binary> cannot load the shared library <library>: install the library or check the library search path` when the dynamic loader cannot find or read a required shared library.
 
 1. For `libgomp.so.1`, `libssl.so.3`, or `libcrypto.so.3`, install the matching system package. On Debian and Ubuntu, `libgomp1` provides `libgomp.so.1` and `libssl3` or `libssl3t64` provides the OpenSSL libraries.
-2. For libraries starting with `libllama`, `libggml`, or `libmtmd`, keep the binary at `spec.local.engineBinary` alongside the sibling libraries from its archive, or omit `spec.local.engineBinary` to use the managed build in `runs/dev/assets`.
+2. For libraries starting with `libllama`, `libggml`, or `libmtmd`, keep the binary at `spec.local.engineBinary` alongside the sibling libraries from its archive. Alternatively, omit `spec.local.engineBinary` to use the managed build in `runs/dev/assets`.
 3. Run `narwhal deploy run --target local` again. Repeat if the loader reports another missing library.
 
 <a id="the-run-directory-already-holds-a-different-fleet"></a>

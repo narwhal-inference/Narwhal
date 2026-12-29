@@ -109,7 +109,7 @@ See [Running preflight and calibration](../../measure/preflight.md).
 | `repeats` | integer | Transfers executed per pair (at least 1). |
 | `pairs` | list | One record per transfer attempt. |
 | `failed`, `skipped` | list of strings | Preflight gates that failed or were skipped. |
-| `hca_unchecked` | list of strings | Engines with a same-host peer whose host channel adapter (HCA) lacks counter files for same-host KV traffic verification. |
+| `hca_unchecked` | list of strings | Engines with a same-host peer whose host channel adapter (HCA) does not expose counter files for same-host KV traffic verification. |
 | `status` | string | `passed` when both `failed` and `skipped` are empty, `failed` otherwise. |
 
 Each `pairs` entry contains:
@@ -305,4 +305,4 @@ The link fingerprint (`link_sha256`) is the canonical JSON SHA-256 digest of `li
 
 `narwhal deploy` populates the `fabric` rows of [deployment status](run-record.md#deployment-status) from `edge-results.json`.
 
-`narwhal deploy fabric` writes the same budget and edge files under `fabric-budget/<representative>/` and `fabric-edge/<edge>/`, plus a top-level `fabric.json` (`narwhal.fabric-qualification`, version 1) containing input digests in `inputs`, per-group `roles` and `required_gbps` in `budgets`, and sample results in `edges`. See [Qualifying the transfer fabric](../../deploy/fabric.md).
+`narwhal deploy fabric` writes the same budget and edge files under `fabric-budget/<representative>/` and `fabric-edge/<edge>/`. It also writes `fabric.json` (`narwhal.fabric-qualification`, version 1) with input digests in `inputs`, per-group `roles` and `required_gbps` in `budgets`, and sample results in `edges`. See [Qualifying the transfer fabric](../../deploy/fabric.md).

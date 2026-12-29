@@ -5,7 +5,7 @@ type: guide
 
 # Prometheus Operator and DCGM
 
-Connect a Narwhal fleet to an existing Prometheus Operator stack (`kube-prometheus-stack`), route alerts to Alertmanager, and scrape GPU utilization, memory, and power from the NVIDIA Data Center GPU Manager (DCGM) exporter.
+Connect a Narwhal fleet to an existing Prometheus Operator stack (`kube-prometheus-stack`) and route alerts to Alertmanager. Scrape GPU utilization, memory, and power from the NVIDIA Data Center GPU Manager (DCGM) exporter.
 
 For Narwhal's bundled Prometheus and Grafana stack, see [Setting up monitoring](../observe/monitoring.md). For dashboard panels and alert expressions, see [Reading the dashboard](../observe/dashboard.md) and [Alert rules](../reference/telemetry/alerts.md).
 
@@ -92,7 +92,7 @@ The `monitoring` stage adds one `gpus` scrape target per engine GPU using UUIDs 
 
 ### On Kubernetes
 
-To scrape the NVIDIA GPU Operator's DCGM exporter with the bundled Prometheus, the Helm caller needs permission to read pods and create a Role and RoleBinding in the exporter namespace.
+To scrape the NVIDIA GPU Operator's DCGM exporter with the bundled Prometheus, grant the Helm caller permission to read pods in the exporter namespace. The caller also needs permission to create a Role and RoleBinding there.
 
 !!! warning
 

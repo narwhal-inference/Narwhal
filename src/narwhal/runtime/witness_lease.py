@@ -143,7 +143,7 @@ class WitnessLease:
             return LeaseRecord(view["epoch"], view["holder"], now + remaining, now)
 
     def claim(self) -> bool:
-        """Claim the lease when it is free, expired, or already held by this router."""
+        """Acquire the lease when it is free, expired, or already held by this router."""
         with self._lock:
             body = {"holder": self.holder, "ttl_s": self.ttl_s, "after_epoch": self._seen_epoch}
             sent = self._monotonic_clock()

@@ -90,7 +90,7 @@ Discovery also adds model- and version-specific flags automatically:
 
 Narwhal rejects a `spec.engines.launch` entry when:
 
-- Another fleet field already sets the variable (such as `NARWHAL_ENGINE_IMAGE`, `NARWHAL_MODEL_DIR`, or `NARWHAL_FABRIC_INTERFACE`). The validation error names that field. See [Environment variables](environment.md) for the full mapping.
+- Another fleet field already sets the variable (such as `NARWHAL_ENGINE_IMAGE`, `NARWHAL_MODEL_DIR`, or `NARWHAL_FABRIC_INTERFACE`). Narwhal names the conflicting field in the validation error. See [Environment variables](environment.md) for the full mapping.
 - The variable name contains a credential word such as `SECRET`, `PASSWORD`, `TOKEN`, or `KEY`. Set the engine API key in `spec.engines.apiKeySecret` or the secrets file, and set the control token in `spec.controlTokenSecret` or the secrets file.
 
 ## The `narwhal.engine-launch` document
@@ -261,7 +261,7 @@ SGLang requires an admin key to switch roles, so Narwhal passes the engine API k
 
 The launcher passes `--max_num_tokens 8192` unless `extra_args` sets `--max_num_tokens`. Allowed `environment` prefixes are `TRTLLM_` and `TLLM_`. The TensorRT-LLM launcher also reserves `TRTLLM_UCX_INTERFACE`, `NARWHAL_TRTLLM_TRANSFER_HOST`, `NARWHAL_TRTLLM_TRANSFER_PORT`, and `NARWHAL_TRTLLM_API_KEY`.
 
-Structured output requires `guided_decoding: true`. If `xgrammar` does not support the model's tokenizer, or the model directory lacks a tokenizer, the engine fails to start. Set `guided_decoding` to `false` for those models. The engine then ignores `response_format`.
+Structured output requires `guided_decoding: true`. If `xgrammar` does not support the model's tokenizer, or the model directory is missing a tokenizer, the engine fails to start. Set `guided_decoding` to `false` for those models. The engine then ignores `response_format`.
 
 TensorRT-LLM requires a model directory and rejects single-file checkpoints.
 

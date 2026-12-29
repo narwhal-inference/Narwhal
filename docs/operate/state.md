@@ -130,7 +130,7 @@ monitoring_identity: holds
 
 `deploy status` also prints the fleet's SLO targets and any unrecorded Narwhal containers on the hosts. The next `narwhal deploy run` or `narwhal deploy down` removes unrecorded containers.
 
-On SSH hosts, `deploy status` exits with status `1` when any stage failed or timed out, and status `3` when any live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. Run `narwhal deploy run` to restart missing or changed processes (see [Rerunning a deployment](../deploy/rerun.md)).
+On SSH hosts, `deploy status` exits with status `1` when any stage failed or timed out. It exits with status `3` when any live check reports a state other than `holds`, `restarted and checked`, or `not recorded`. Run `narwhal deploy run` to restart missing or changed processes (see [Rerunning a deployment](../deploy/rerun.md)).
 
 ### Kubernetes output
 
@@ -149,11 +149,11 @@ The router sets `status` on `/health` from the first matching row below. It retu
 
 | `status` | Meaning |
 | --- | --- |
-| `ok` | The router holds the lease, finished identity checks, and has at least one live engine. |
+| `ok` | The router controls the fleet, finished identity checks, and has at least one live engine. |
 | `fenced` | The router lost its lease, or a failure blocks takeover. |
 | `maintenance` | A whole-wave drain, recovery, or restart blocks request placement. |
 | `standby` | The router runs as standby. |
-| `degraded` | The router holds the lease and cannot serve requests. |
+| `degraded` | The router controls the fleet and cannot serve requests. |
 
 ### `/ready`
 
@@ -171,6 +171,6 @@ Load balancers route client traffic to a router while `/ready` returns HTTP 200.
 | `engine identity validation pending` | The router is checking engine process identities. |
 | `no available engines` | Zero healthy engines are available for placement. |
 
-`control_ready` is `true` whenever the router holds the lease and its monitoring loop is healthy, even with zero available engines. `epoch` and `holder` report the router's current lease view.
+`control_ready` is `true` whenever the router controls the fleet (holds the lease, or runs without a lease store) and its monitoring loop is healthy, even with zero available engines. `epoch` and `holder` report the router's current lease view.
 
 While `/ready` returns HTTP 503, completion routes also return HTTP 503 (see [Completion routes](../reference/http-api/completions.md)).

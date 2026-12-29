@@ -92,7 +92,7 @@ For `ejected` and `quarantined`, see [Engine health](../concepts/engine-health.m
 
 ## Read the latency and throughput figures
 
-The figures table reports median and 95th-percentile TTFT and TPOT, served requests per second, and output tokens per second. `watch` computes each value from router histogram and counter deltas across the active rolling window. The `trend` column plots earlier frames scaled between the lowest and highest values in view.
+`watch` prints median and 95th-percentile TTFT and TPOT, served requests per second, and output tokens per second in the figures table. `watch` computes each value from router histogram and counter deltas across the active rolling window. The `trend` column plots earlier frames scaled between the lowest and highest values in view.
 
 When zero requests complete during the window, `watch` prints `-`.
 

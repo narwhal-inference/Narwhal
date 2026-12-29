@@ -87,7 +87,7 @@ Both `ucx` and `nixl` transfer KV caches sequentially on TensorRT-LLM. The prefi
 
 The launcher enables `xgrammar` (`guided_decoding: true`) by default to support `response_format` structured output requests.
 
-If a checkpoint lacks a tokenizer file or uses a tokenizer that `xgrammar` does not support, TensorRT-LLM fails during startup. Disable guided decoding for those models:
+If a checkpoint is missing a tokenizer file or uses a tokenizer that `xgrammar` does not support, TensorRT-LLM fails during startup. Disable guided decoding for those models:
 
 ```yaml
 spec:

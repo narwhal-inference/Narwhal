@@ -470,7 +470,7 @@ async def _take_control(
     misses: int,
     last_good: float,
 ) -> None:
-    """Apply the handoff state, verify engine identities, and begin serving as primary."""
+    """Load saved state, verify engine identities, and begin serving as primary."""
     router.taking_over = True
     router.opening_due = False
     try:

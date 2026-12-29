@@ -11,7 +11,7 @@ Inspect, drain, resize, restart, upgrade, and debug a running fleet on SSH hosts
 
 ## Commands and routes
 
-`narwhal fleet` sends control requests to the primary (the router holding the lease). Run commands from the directory containing `narwhal-fleet.yaml`, or pass `--fleet FILE`.
+`narwhal fleet` sends control requests to the router controlling the fleet (the lease holder in a router pair, or the single router). Run commands from the directory containing `narwhal-fleet.yaml`, or pass `--fleet FILE`.
 
 | Target | How `narwhal fleet` connects |
 | --- | --- |

@@ -280,10 +280,8 @@ def _check_build_decode(state: RequestLifecycle, *, switching: bool = False) -> 
 
 
 def _seated_decode_engines(router: NarwhalRouter, request: Request, exclude: set[str]) -> set[str]:
-    """Return full decode engines, excluding the earliest to free a seat when all are full.
-
-    Break ties (for example, when output lengths are unknown) by queued legs beyond the seat limit.
-    """
+    """Return full decode engines, omitting the earliest to free a seat when all are full."""
+    # Break ties (such as unknown output lengths) by queued legs beyond the seat limit.
     builds = router.scheduler.builds
     build = None if builds is None else builds.get(request.prefill_instance or "")
     if build is not None:

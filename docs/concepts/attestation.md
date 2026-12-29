@@ -20,7 +20,7 @@ When you omit `engine_contract` from the fleet file, the router skips attestatio
 
 ## Process generation
 
-An engine's version and process start time together identify one running process generation at a URL. Suppose engine `n1` restarts with the same URL, image, model, arguments, engine ID, contract, and launch digest. Its new start time marks a new generation. The router ejects `n1` with reason `process_identity` and requires fresh attestation before readmission.
+An engine's version and process start time together identify one running process generation at a URL. Suppose engine `n1` restarts with the same URL, image, model, arguments, engine ID, contract, and launch digest. Its new start time marks a new generation. The router ejects `n1` (`"reason": "process_identity"`) and requires fresh attestation before readmission.
 
 vLLM reports its process start time over HTTP. SGLang, TensorRT-LLM, and llama.cpp do not, so `narwhal-attest` reads the start time locally and serves it at `/v1/process`. For those backends, `narwhal-attest` exits at startup unless you pass one of three flags:
 
@@ -101,7 +101,7 @@ The router attests active engines at four points:
 
 When an attestation read fails, the router acts according to the error (see [Engine health](engine-health.md) for other ejection causes):
 
-- On a verification error, unreachable sidecar, or changed process start time, the router ejects the engine with reason `process_identity`. It also logs `process_excluded` with the previous and observed timestamps. Under `whole_wave`, this blocks the fleet for a wave restart.
+- On a verification error, unreachable sidecar, or changed process start time, the router ejects the engine (`"reason": "process_identity"`). It also logs `process_excluded` with the previous and observed timestamps. Under `whole_wave`, this blocks the fleet for a wave restart.
 - On a refused engine connection, the router keeps the engine out of placement until it re-attests.
 - On file-descriptor or memory exhaustion on the router, the router skips ejection and retries on the next pass.
 

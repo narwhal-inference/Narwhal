@@ -160,7 +160,7 @@ def _lent_spans(
 
 
 def _published_mean(windows: list[_Window]) -> float:
-    """Return the sample-weighted mean across published windows."""
+    """Return the mean across all samples in the published windows."""
     count = sum(w.published_count for w in windows)
     return math.fsum(w.published * w.published_count for w in windows) / count if count else 0.0
 
@@ -810,7 +810,7 @@ class InstanceMonitor:
         return max(0.0, handoff_s - max(0.0, self._clock() - since))
 
     def mean_handoff_delay(self, iids: Iterable[str]) -> float:
-        """Return the sample-weighted mean KV handoff delay across `iids` from the last window."""
+        """Return the mean KV handoff delay across all samples for `iids` in the last window."""
         return _published_mean([self._handoffs[iid] for iid in iids])
 
     def mean_slot_lead(self, iids: Iterable[str]) -> float:

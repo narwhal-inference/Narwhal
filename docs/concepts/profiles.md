@@ -50,7 +50,7 @@ Single-prompt sweeps miss the batching overhead added when prompts queue on a bu
 
 - It sends `--prefill-repeats` bursts of 16 concurrent cold prompts and times each burst until all 16 complete. Each prompt uses a distinct prefix so bursts do not hit the prefix cache.
 - It tests the shortest sweep length and the longest sweep length within four times the shortest.
-- To avoid KV preemption skew, it skips any length where 16 prompts exceed reported KV capacity (when an engine reports no KV capacity, it tests only the shortest length).
+- To avoid KV preemption skew, it skips any length where 16 prompts exceed reported KV capacity. When an engine does not report KV capacity, `narwhal-profile` tests only the shortest length.
 
 From each length's median burst duration, `narwhal-profile` fits the per-prompt queue overhead added after the first prompt:
 
@@ -73,7 +73,7 @@ token_interval = tpot_slope * kv_tokens + tpot_request_slope * requests + tpot_i
 
 Using this plane and `slo.tpot_s`, the scheduler finds the largest batch that stays within the TPOT target ([decode headroom](placement.md#decode-price)). The role controller caps an engine's request rate at the smaller of batch size divided by generation time or [request limit](#measured-domain) divided by slot time. Slot time spans [decode placement](kv-handoff.md#connectors), [KV transfer](admission.md#ttft-check), and token generation.
 
-When `serving.prefill_on_decode` is enabled, `narwhal-profile` also measures decode intervals during concurrent prefill and records `decode_prefill_slowdown` (extra decode seconds per second of concurrent prefill) and `decode_prefill_max_share` (the highest prefill time share measured).
+When `serving.prefill_on_decode` is enabled, `narwhal-profile` also measures decode intervals during concurrent prefill. It records `decode_prefill_slowdown` (extra decode seconds per second of concurrent prefill) and `decode_prefill_max_share` (the highest measured prefill time share).
 
 ## Measured domain
 
@@ -141,9 +141,11 @@ The estimator breaks a prompt's KV state into three components:
 
 | Component | How the estimator counts bytes |
 | --- | --- |
-| `kv_bytes_per_token` | Full-attention layers store KV for every token, while a compressed layer with ratio `R` stores one entry per `R` tokens. When `index_head_dim` is set, full-retention layers add `index_head_dim` bytes of FP8 index keys per token plus a 4-byte scale per 128 dimensions, and compressed layers with ratio `4` add `index_head_dim` values at the checkpoint's `torch_dtype` width per four tokens. |
+| `kv_bytes_per_token` | Full-attention layers store KV for every token. A compressed layer with ratio `R` stores one entry per `R` tokens. |
 | `window_bytes` | Each window layer retains up to the prompt length, capped at `sliding_window` (for sliding-window and compressed layers) or `attention_chunk_size` (for chunked-attention layers). When configured, sliding-window layers use `swa_num_key_value_heads` KV heads of dimension `swa_head_dim`. |
 | `kv_fixed_bytes` | Prompt-independent state for each linear-attention or Mamba layer. |
+
+When `index_head_dim` is set, full-retention layers add `index_head_dim` bytes of FP8 index keys per token plus a 4-byte scale per 128 dimensions. Compressed layers with ratio `4` add `index_head_dim` values at the checkpoint's `torch_dtype` width per four tokens.
 
 The estimator counts 1 byte per KV element when `NARWHAL_KV_CACHE_DTYPE` in `spec.engines.launch` is `fp8` or `fp8_e4m3`. When `NARWHAL_KV_CACHE_DTYPE` is `auto`, it counts 2 bytes per element (`bfloat16` or `float16`), even if `torch_dtype` is 8-bit. Index keys and `kv_fixed_bytes` keep their byte width regardless of `NARWHAL_KV_CACHE_DTYPE`. Under `auto`, an engine can still run an 8-bit KV cache when `quantization_config` in `config.json` or `quantization` in `hf_quant_config.json` sets either condition:
 
@@ -194,10 +196,10 @@ The command picks the first available prefill estimate, prints it, and writes it
 | `prefill_source` | How the command estimates prefill time |
 | --- | --- |
 | `profile` | On SSH hosts, uses the slowest engine's profiled prefill time when a passing `profile` stage matches the current definition, outputs, and checked inputs across all engines. |
-| `gpu_model` | On SSH hosts, detects the GPU model via the release's host image and applies its per-GPU rate to the engine with the fewest GPUs. If the host lacks that image and `spec.slo.ttftS` is set, the command queries `nvidia-smi` instead and defaults unset cross-host transports to `ucx_tcp`. |
+| `gpu_model` | On SSH hosts, detects the GPU model via the release's host image and applies its per-GPU rate to the engine with the fewest GPUs. If the host doesn't have that image and `spec.slo.ttftS` is set, the command queries `nvidia-smi` instead and defaults unset cross-host transports to `ucx_tcp`. |
 | `default` | Applies 100 TFLOPS per GPU on the engine with the fewest GPUs (used on Kubernetes, when GPU detection is unavailable, or for unlisted GPU models). |
 
-Each listed GPU family uses 40% of its slowest variant's dense BF16 peak (B200 engines prefilled a 16,382-token prompt on a 27B hybrid model at 38% to 44% of B200 peak):
+Each listed GPU family uses 40% of its slowest variant's dense BF16 peak. B200 engines prefilled a 16,382-token prompt on a 27B hybrid model at 38% to 44% of B200 peak:
 
 | GPU model name | Dense BF16 peak | Prefill rate for each GPU |
 | --- | --- | --- |
@@ -214,7 +216,7 @@ The command estimates KV transfer duration from these transport defaults:
 | `ucx_tcp`, every engine on one SSH host | 0.05 s | 3 GB/s |
 | `ucx_tcp`, every engine on one SSH host with NVLink between their GPUs | 0.04 s | 12 GB/s |
 
-On SSH hosts, the command checks NVLink connectivity across engine hosts like `discover` and records `nvlink`. If `nvidia-smi` returns no NVLink topology matrix, the command uses the non-NVLink rate. The NVLink defaults come from single-host B200 calibrations on vLLM and SGLang. Those calibrations drop each pair's first transfer (up to 0.17 s), round the highest delay up, and round the lowest rate down.
+On SSH hosts, the command checks NVLink connectivity across engine hosts like `discover` and records `nvlink`. If `nvidia-smi` does not return an NVLink topology matrix, the command uses the non-NVLink rate. The NVLink defaults come from single-host B200 calibrations on vLLM and SGLang. Those calibrations drop each pair's first transfer (up to 0.17 s), round the highest delay up, and round the lowest rate down.
 
 For single-host `ucx_tcp` fleets, the command replaces those defaults with a delay-and-rate fit over the slowest pair deadlines from [first-token calibration](#first-token-calibration) when all three conditions hold:
 

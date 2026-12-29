@@ -102,7 +102,7 @@ A `NarwhalFleet` pins its release manifest in `spec.release` (see [NarwhalFleet]
 
 If `spec.release` is unset when you pass a manifest on the command line, the command stops and prints the `version` and `manifestSha256` values to configure.
 
-For SSH hosts, `narwhal deploy init` loads the manifest for `--release` (or the installed Narwhal version), fails if that version differs from the installed package, verifies the signature, and writes `spec.release` into the fleet file.
+For SSH hosts, `narwhal deploy init` loads the manifest for `--release` (or the installed Narwhal version) and fails if that version differs from the installed package. It then verifies the signature and writes `spec.release` into the fleet file.
 
 On Kubernetes, the controller runs checks 2 through 4 against `releaseManifest`. For controller image checks, see [Verifying a release](../../deploy/release.md).
 

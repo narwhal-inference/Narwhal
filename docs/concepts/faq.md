@@ -34,7 +34,7 @@ Prefill engines transfer prompt KV blocks directly to decode engines without sen
 | --- | --- | --- |
 | Single-host GPUs | `ucx_tcp` with peer GPU IPC | Uses NVLink (`cuda_ipc` on vLLM and TensorRT-LLM, or intra-node NVLink on SGLang Mooncake) and host shared memory. |
 | Multi-host RDMA | `ucx_rdma` | Selected automatically when engines span hosts and every host has an active InfiniBand or RoCE host channel adapter (HCA) port. |
-| Multi-host Ethernet | `ucx_tcp` | Selected when any host lacks an active RDMA HCA port. `narwhal deploy init` caps context at `8,192` tokens unless overridden. |
+| Multi-host Ethernet | `ucx_tcp` | Selected when any host doesn't have an active RDMA HCA port. `narwhal deploy init` caps context at `8,192` tokens unless overridden. |
 | Local `llamacpp` | `slot-file` | Saves and restores engine prompt slots through a shared local directory. |
 
 Before traffic opens, `fabric-budget`, `fabric-edge`, and `preflight` verify that every directed host and engine pair meets the transfer budget. See [KV handoff](kv-handoff.md), [KV transfer and fabrics](../integrations/kv-transfer.md), and [Fabric qualification](fabric-qualification.md).
@@ -55,7 +55,7 @@ The one temporary exception is a rolling image upgrade (`narwhal deploy roll`). 
 
 No. `narwhal-serve` handles HTTP admission, prompt sizing, engine placement, and SSE token relay without touching KV cache tensors. Intra-host checks measure about `1` to `3 ms` of median per-request HTTP overhead.
 
-For high availability, run a primary and standby `narwhal-serve` pair behind a health-checking load balancer. Both routers share one lease store (`narwhal-witness`, a Kubernetes `Lease`, or a shared lease file), and the standby pulls HMAC-SHA256 signed state handoffs from the primary. If the primary loses lease contact, it stops controlling the fleet one `--lease-safety-margin` before expiry. Once the lease expires, the standby claims the next epoch, fences sidecars against stale role writes, restores the handoff, and takes over. See [Router lease and failover](router-failover.md) and [Architecture](architecture.md#path-of-one-request).
+For high availability, run a primary and standby `narwhal-serve` pair behind a health-checking load balancer. Both routers share one lease store (`narwhal-witness`, a Kubernetes `Lease`, or a shared lease file), and the standby pulls HMAC-SHA256 signed state handoffs from the primary. If the primary loses lease contact, it stops controlling the fleet one `--lease-safety-margin` before expiry. Once the lease expires, the standby acquires the next epoch, fences sidecars against stale role writes, restores the handoff, and takes over. See [Router lease and failover](router-failover.md) and [Architecture](architecture.md#path-of-one-request).
 
 ## When does disaggregation or dynamic role switching give little or no gain?
 

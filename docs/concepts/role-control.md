@@ -32,7 +32,7 @@ The router keeps the fleet file's initial roles when any of these conditions hol
 
 - The fleet file already assigns at least as many prefill engines as the opening split.
 - Engines share a device, or every available decode engine is pinned.
-- `controller.opening_prefill` is `0`, and any engine lacks a profile, measured profile ranges do not overlap, a reference prompt falls outside a profile, or engines cannot meet the TPOT target.
+- `controller.opening_prefill` is `0`, and any engine doesn't have a profile, measured profile ranges do not overlap, a reference prompt falls outside a profile, or engines cannot meet the TPOT target.
 
 ## Evaluation timing
 
@@ -60,7 +60,7 @@ Before scoring splits, the controller checks four hold conditions in order and r
 1. A role has configured engines, but none are available for placement (`fleet health is changing`).
 2. Window arrivals are below `controller.reactive.min_arrivals`.
 3. Demand is complete, and prefill plus decode work is below `controller.reactive.demand_floor` engines.
-4. Demand is incomplete, and either an available engine lacks a profile or observed load is below `controller.thresholds.expand` in both roles.
+4. Demand is incomplete, and either an available engine doesn't have a profile or observed load is below `controller.thresholds.expand` in both roles.
 
 ## Split score
 
@@ -199,20 +199,20 @@ On router-assigned backends, a role change applies immediately. The router place
 On engine-held backends, an engine must finish active work before switching roles. When every engine in the source role is busy, the controller withholds new placements from the least-loaded one for `3 * controller.reactive.step_s`, renews that hold while work remains, and records `blocked`. Once the engine is idle, the router withholds placements and sends the switch request:
 
 - If the engine refuses or times out, the router ejects it with cause `role_switch`.
-- If the router hits file-descriptor or memory exhaustion, it places the engine under `holds.role_switch` (see [Holds](../reference/http-api/state.md#holds)) and retries after 1, 2, 4, 8, and then every 15 s until confirmed. Other role changes wait during retries. The router cancels retries if the engine drains, leaves, switches roles, or gets ejected, or if the router loses its lease.
+- If the router hits file-descriptor or memory exhaustion, it places the engine under `holds.role_switch` (see [Holds](../reference/http-api/state.md#holds)). It retries after 1, 2, 4, 8, and then every 15 s until confirmed. Other role changes wait during retries. The router cancels retries if the engine drains, leaves, switches roles, or gets ejected, or if the router loses its lease.
 
 ## Role floors
 
 `controller.min_prefill` and `controller.min_decode` set minimum available engine counts per role. Idle engines transitioning into a role (including engines under `holds.role_switch`) count toward that floor, though ejections can still drop a role below its minimum:
 
 - If available decode engines fall below `min_decode`, the monitoring pass moves one prefill engine to decode, bypasses cooldown, and skips regular evaluation for that pass. It never drops prefill below `min_prefill`.
-- If available prefill engines fall below `min_prefill`, the controller moves the least-loaded unpinned decode engine to prefill at the start of its next call, bypasses cooldown and dwell time, and returns immediately. It never drops decode below `min_decode`.
+- If available prefill engines fall below `min_prefill`, the controller moves the least-loaded unpinned decode engine to prefill at the start of its next call. It bypasses cooldown and dwell time, returns immediately, and never drops decode below `min_decode`.
 
 In router state, `below_floor` and `decode_floor` report floor status. For prefill drops, the router appends `below_floor` and `below_floor_recovered` (with breach duration) to the journal.
 
 ## Urgent recovery
 
-Both urgent paths run between regular passes and record `held` if any available engine lacks a profile.
+Both urgent paths run between regular passes and record `held` if any available engine doesn't have a profile.
 
 ### Projected TTFT
 

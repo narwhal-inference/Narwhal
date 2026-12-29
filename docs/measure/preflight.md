@@ -109,9 +109,10 @@ One directed pair at one input length forms a calibration group (`n * (n - 1)` p
 
 For each group, the candidate deadline is the larger of the slowest sample and 1.2 times the 99th percentile, plus 0.5 s. `candidate_deadline_s` is the maximum across all groups. `narwhal-check` prints completed and failed sample counts per group, followed by `candidate deadline: above <seconds>s`.
 
-`narwhal-check` marks the calibration file `complete` when all four conditions hold:
+`narwhal-check` marks the calibration file `complete` when all five conditions hold:
 
 - `--samples` is at least 10.
+- Every eligible group in the fleet is measured.
 - Every sample of every group succeeds.
 - No engine process changes during the run.
 - `candidate_deadline_s` stays below `serving.request_timeout_s`.

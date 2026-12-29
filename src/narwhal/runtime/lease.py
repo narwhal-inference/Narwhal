@@ -76,7 +76,7 @@ class RouterLease(Protocol):
         ...
 
     def claim(self) -> bool:
-        """Claim the lease when it is free, expired, or already held by this router."""
+        """Acquire the lease when it is free, expired, or already held by this router."""
         ...
 
     def renew(self) -> bool:
@@ -84,7 +84,7 @@ class RouterLease(Protocol):
         ...
 
     def release(self) -> None:
-        """Release the lease so another router can claim it immediately."""
+        """Release the lease so another router can acquire it immediately."""
         ...
 
 
@@ -130,7 +130,7 @@ class FileLease:
 
     @property
     def owned(self) -> bool:
-        """Lease ownership state from the last claim or renewal."""
+        """Lease ownership state from the last acquisition or renewal."""
         return self._owned
 
     def valid(self) -> bool:
@@ -138,7 +138,7 @@ class FileLease:
         return self._owned and self._monotonic_clock() < self._valid_until
 
     def serving_delay(self) -> float:
-        """Return seconds to wait after a claim before serving requests."""
+        """Return seconds to wait after acquiring the lease before serving requests."""
         return 0.0
 
     def remove_orphans(self) -> list[Path]:
@@ -182,7 +182,7 @@ class FileLease:
             raise LeaseError(f"cannot read lease {self.path}: {exc}") from exc
 
     def claim(self) -> bool:
-        """Claim the lease when it is free, expired, or already held by this router."""
+        """Acquire the lease when it is free, expired, or already held by this router."""
         epoch = 0
         valid_until = 0.0
         try:

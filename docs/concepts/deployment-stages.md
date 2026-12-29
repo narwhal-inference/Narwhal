@@ -37,8 +37,8 @@ When `profile` passes, the runner writes one digest per fact (or one per engine 
 On the next run, the runner recomputes those digests from the current fleet file and upstream stage products, then compares them against `run.json`:
 
 - If every digest matches and all output files are intact, the runner skips `profile` and keeps its passed result.
-- If the fleet file changes the sweep, `profiling` differs and `profile` reruns with reason `profiling changed`.
-- If engine `n1` restarted with different settings, `binding[n1]` differs and `profile` reruns with reason `binding[n1] changed`.
+- If the fleet file changes the sweep, `profiling` differs and `profile` reruns, recording `profiling changed`.
+- If engine `n1` restarted with different settings, `binding[n1]` differs and `profile` reruns, recording `binding[n1] changed`.
 
 ## The stage graph
 

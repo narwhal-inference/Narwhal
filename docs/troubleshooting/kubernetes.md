@@ -29,11 +29,11 @@ Each stage also publishes a `stage.narwhal-inference.com/<stage>` condition with
 | --- | --- |
 | `run` prints `the API server refused the fleet` and exits without applying the resource | [The API server refuses the fleet](#the-api-server-refuses-the-fleet) |
 | `status` prints `no status yet` | [The fleet has no status](#the-fleet-has-no-status) |
-| `Stalled` is `True` with reason `NameRefused`, `SchemaStale`, `AdmissionPolicyMissing`, `InputRefused`, `RouterStorageImmutable`, or `SecretNotOwned` | [`Stalled` is `True` with an input reason](#stalled-is-true-with-an-input-reason) |
-| `Stalled` is `True` with reason `StageFailed` | [`Stalled` is `True` with `StageFailed`](#stalled-is-true-with-stagefailed), then [A gate Job fails](#a-gate-job-fails) or [An engine pod does not start](#an-engine-pod-does-not-start) |
-| `Reconciling` has reason `Retrying` | [`Reconciling` has the reason `Retrying`](#reconciling-has-the-reason-retrying) |
-| `Ready` is `False` with reason `EngineNodeNotReady` | [An engine node is not Ready](#an-engine-node-is-not-ready) |
-| `Ready` is `False` with reason `EnginesHeld` | [The routers keep engines out of placement](#the-routers-keep-engines-out-of-placement) |
+| `Stalled` is `True` (`NameRefused`, `SchemaStale`, `AdmissionPolicyMissing`, `InputRefused`, `RouterStorageImmutable`, or `SecretNotOwned`) | [`Stalled` is `True` with an input reason](#stalled-is-true-with-an-input-reason) |
+| `Stalled` is `True` (`"reason": "StageFailed"`) | [`Stalled` is `True` with `StageFailed`](#stalled-is-true-with-stagefailed), then [A gate Job fails](#a-gate-job-fails) or [An engine pod does not start](#an-engine-pod-does-not-start) |
+| `Reconciling` sets `"reason": "Retrying"` | [`Reconciling` has the reason `Retrying`](#reconciling-has-the-reason-retrying) |
+| `Ready` is `False` (`"reason": "EngineNodeNotReady"`) | [An engine node is not Ready](#an-engine-node-is-not-ready) |
+| `Ready` is `False` (`"reason": "EnginesHeld"`) | [The routers keep engines out of placement](#the-routers-keep-engines-out-of-placement) |
 | `run` prints `the fleet was neither ready nor stalled` | [`run` stops following the fleet](#run-stops-following-the-fleet) |
 
 ## The API server refuses the fleet
@@ -154,7 +154,7 @@ Any stage that requires the unavailable node waits with `Job <name> cannot run: 
 
 ## The routers keep engines out of placement
 
-All deployment stages passed, `Ready` is `False` with reason `EnginesHeld`, and the condition message reports `the routers hold <engines> out of placement: <engine> <reason>; ...`. The fleet's `engines` count includes only engines in placement. Follow [Engines](engines.md) for each engine's reported reason.
+All deployment stages passed, `Ready` is `False` (`"reason": "EnginesHeld"`), and the condition message reports `the routers hold <engines> out of placement: <engine> <reason>; ...`. The fleet's `engines` count includes only engines in placement. Follow [Engines](engines.md) for each engine's reported reason.
 
 ## `run` stops following the fleet
 

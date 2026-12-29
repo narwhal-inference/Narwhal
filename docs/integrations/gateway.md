@@ -12,7 +12,7 @@ See [Deploying to Kubernetes](../deploy/kubernetes.md) to deploy the fleet, and 
 ## Prerequisites
 
 - A ready Kubernetes fleet (see [Deploying to Kubernetes](../deploy/kubernetes.md)).
-- A Gateway API controller in the cluster, tested with Istio 1.32.0, Gateway API v1.7.0 standard-channel custom resource definitions (CRDs), and Inference Extension v1.6.2 (`InferencePool` CRD).
+- A Gateway API controller in the cluster. Narwhal is tested with Istio 1.32.0, Gateway API v1.7.0 standard-channel custom resource definitions (CRDs), and Inference Extension v1.6.2 (`InferencePool` CRD).
 - `helm`, `kubectl`, and (for Istio) `istioctl` on your workstation.
 
 ## Choose a mode
@@ -96,7 +96,7 @@ EOF
 
 To serve HTTPS only, omit the `http` listener or attach the route exclusively to `https` with `"sectionName":"https"` in `gateway.parentRefs`.
 
-Istio creates a `LoadBalancer` Service for the Gateway by default. On clusters without a load balancer, the Gateway stays `Programmed=False` with reason `AddressNotAssigned`, even though its ClusterIP serves routes. Annotate the Gateway with `networking.istio.io/service-type: ClusterIP` to create a `ClusterIP` Service instead.
+Istio creates a `LoadBalancer` Service for the Gateway by default. On clusters without a load balancer, the Gateway keeps `Programmed=False` (`"reason": "AddressNotAssigned"`), even though its ClusterIP serves routes. Annotate the Gateway with `networking.istio.io/service-type: ClusterIP` to create a `ClusterIP` Service instead.
 
 ## Attach the fleet
 

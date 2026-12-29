@@ -228,7 +228,7 @@ class KubernetesLease:
         return self._seen
 
     def claim(self) -> bool:
-        """Claim the lease when it is free, expired, or already held by this router."""
+        """Acquire the lease when it is free, expired, or already held by this router."""
         with self._lock:
             try:
                 return self._claim()

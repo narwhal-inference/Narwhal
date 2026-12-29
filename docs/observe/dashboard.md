@@ -61,7 +61,7 @@ Vertical event markers appear across time-series panels:
 
 | Panel | Shows |
 | --- | --- |
-| **Requests** | Ended requests in the displayed range (**Offered**, **Served**, **Cancelled**, **Refused**, **Rejected**, **Failed**, **Expired**). **Within SLO** is the share meeting both TTFT and TPOT targets. **Dropped** is the share refused, rejected, failed, or expired. |
+| **Requests** | Ended requests in range (**Offered**, **Served**, **Cancelled**, **Refused**, **Rejected**, **Failed**, **Expired**). **Within SLO** is the share within TTFT and TPOT. **Dropped** is refused, rejected, failed, or expired. |
 | **Latency** | 95th-percentile latency against each SLO target. **TTFT %SLO** and **TPOT %SLO** show target shares (amber from 80%, red from 100%). **TTFT p95** and **TPOT p95** report seconds. |
 | **Router** | Readiness of each router scraped in the last 15 seconds, plus the count of firing Narwhal alerts. |
 
@@ -112,7 +112,7 @@ The target line reads `SLO (configured)` or `SLO (derived)` depending on how the
 | --- | --- |
 | **Request outcomes** | Offered rate alongside completed, failed, refused (predictive), rejected (capacity), rejected (not ready), expired, cancelled, and invalid rates. See [Requests and latency](../troubleshooting/requests.md). |
 | **Fleet events** | Firing alerts by alert name and engine (red for `page`, amber for `warn`). See [Alert rules](../reference/telemetry/alerts.md). |
-| **Engine joins and leaves** | Membership Join and Leave counts over the displayed range. **Completed** counts engines that joined or left, **Refused** counts refused requests, and **Cancelled** counts leaves ended by readmission or a whole-wave hold. |
+| **Engine joins and leaves** | Membership Join and Leave counts. **Completed** counts engines that joined or left. **Refused** counts refused requests. **Cancelled** counts leaves ended by readmission or a whole-wave hold. |
 
 ## Read the Pool assignments row
 

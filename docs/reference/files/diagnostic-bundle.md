@@ -72,7 +72,7 @@ Each `sources` entry contains:
 | `error` | Source read failed. |
 | `write_error` | Bundle file write failed. |
 
-`collect` exits with status `0` for a `success` bundle and `3` for a `partial` bundle. It exits with `2` without writing a manifest on invalid options, or when `--out` already exists or lacks a parent directory. It exits with `4` on other filesystem errors.
+`collect` exits with status `0` for a `success` bundle and `3` for a `partial` bundle. It exits with `2` without writing a manifest on invalid options, when `--out` already exists, or when its parent directory does not exist. It exits with `4` on other filesystem errors.
 
 ## Selected files
 
@@ -113,7 +113,7 @@ Before redacting content, `collect` builds a list of known secrets from:
 - Environment variables whose names contain `KEY`, `TOKEN`, `PASSWORD`, `PASSWD`, `SECRET`, `CREDENTIAL`, or `AUTHORIZATION` (case-insensitive).
 - String values of credential fields in selected JSON files, plus environment variables named by JSON fields ending in `_env`.
 
-A field counts as a credential field when its name equals, or ends after `_` or `-` in, `password`, `passwords`, `passwd`, `secret`, `token`, `api_key`, `authorization`, `private_key`, `credential`, `credentials`, `access_key`, or `engine_key`. CamelCase names match on their trailing word.
+A field counts as a credential field when its name matches one of these words, either in full or after `_` or `-`: `password`, `passwords`, `passwd`, `secret`, `token`, `api_key`, `authorization`, `private_key`, `credential`, `credentials`, `access_key`, or `engine_key`. CamelCase names match on their trailing word.
 
 When redacting a JSON document, `collect`:
 
@@ -131,7 +131,7 @@ When redacting plain text, `collect` replaces:
 - Non-numeric values in assignments whose key ends in `key`, `token`, `password`, `passwd`, `secret`, `credential`, or `authorization`.
 - Everything from the first credential word followed by `:` or `=` through the end of the string.
 
-Sources that are not a single JSON document are processed line by line. Lines that parse as JSON follow the JSON rules. On any non-JSON line where a credential word (or an excluded request-content field) is followed by `:` or `=`, `collect` truncates that line at the match and drops all remaining lines in the file.
+Sources that are not a single JSON document are processed line by line. Lines that parse as JSON follow the JSON rules. If a non-JSON line has `:` or `=` after a credential word or excluded content field, `collect` truncates at the match and drops later lines.
 
 ### Request content
 

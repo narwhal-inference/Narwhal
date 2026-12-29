@@ -74,7 +74,7 @@ When an ejected engine fails readmission checks, `narwhal fleet status` lists `<
 | `fabric <source>-><target>: <error class>: <error>` | A KV handoff probe between this engine and a peer failed. |
 | `final health failed after fabric validation` | `/health` stopped responding during readmission checks. |
 | `identity changed or unavailable during validation: <error class>` | The engine process or its attestation changed mid-check. |
-| `readmission requires a complete engine_contract` | The router fleet file lacks a complete `engine_contract`. |
+| `readmission requires a complete engine_contract` | The router fleet file does not define a complete `engine_contract`. |
 
 1. Read `engines.<engine>.error` in `/narwhal/lifecycle` or the `narwhal fleet status` output, and fix each reported cause. For attestation details, see [Engine attestation](../concepts/attestation.md).
 2. If `narwhal fleet status` prints `<engine> needs a relaunch: its peers' KV transfers to its process fail, as after a long freeze.`, every failure was a KV fabric error and the engine process must restart. On SSH hosts, stop the engine container on its host and run `narwhal deploy run --run <run>`. On Kubernetes, delete the engine pod.
@@ -129,7 +129,7 @@ The router logs `health: probation <engine> - drift <score>x over its own <band>
 
 1. Compare the engine against other decode engines. When most engines drift together, the router does not single out one engine because fleet-wide load or profiling is the cause.
 2. Check the engine host for another process sharing the GPU.
-3. Inspect `health.<engine>` in `/narwhal/state`. Rising `undersampled` counts with a flat `scored` count mean windows lack enough decode samples for a verdict. The engine stays on probation until it decodes more traffic.
+3. Inspect `health.<engine>` in `/narwhal/state`. Rising `undersampled` counts with a flat `scored` count mean windows have too few decode samples for a verdict. The engine stays on probation until it decodes more traffic.
 4. If the engine configuration or host changed after profiling, reprofile the engine. See [Profiling engines](../measure/profiling.md).
 
 If a drifting engine is the only live engine in its role, the router keeps it on probation and logs `health: <engine> drifts past the band but alone serves its role; probation stands, eviction refused`. Eviction waits until another engine joins that role.

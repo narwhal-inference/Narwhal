@@ -13,7 +13,7 @@ For all manifest fields, see [NarwhalFleet](../reference/configuration/narwhalfl
 
 - Complete [Helm chart installation](helm-chart.md) in the fleet namespace.
 - Install `narwhal` (see [Get started](../get-started/index.md)) and `kubectl` on your workstation. `narwhal deploy` uses the current kubeconfig context, or `NARWHAL_KUBERNETES_CONTEXT` if set.
-- Bind Role `<release>-fleet-editor` to your Kubernetes identity (see [Grant write access to the fleet](helm-chart.md#grant-write-access-to-the-fleet)), and grant `get` on `pods` and `pods/log` so `narwhal deploy` can read run evidence from export Job pod logs.
+- Bind Role `<release>-fleet-editor` to your Kubernetes identity (see [Grant write access to the fleet](helm-chart.md#grant-write-access-to-the-fleet)). Also grant `get` on `pods` and `pods/log` so `narwhal deploy` can read run evidence from export Job pod logs.
 - For `kubectl port-forward` testing, also grant `get` on `services`, `get` and `list` on `pods`, and `create` on `pods/portforward`.
 - Create a model volume accessible from every engine node, such as a PersistentVolumeClaim in the fleet namespace.
 

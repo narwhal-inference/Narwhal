@@ -37,7 +37,7 @@ spec:
 On vLLM, SGLang, and TensorRT-LLM fleets, `discover` picks the UCX transport from the host topology:
 
 - `discover` selects `ucx_rdma` when engines span multiple hosts and every engine host has an active remote direct memory access (RDMA) host channel adapter (HCA) port.
-- `discover` selects `ucx_tcp` on single-host fleets or when any engine host lacks an active HCA port.
+- `discover` selects `ucx_tcp` on single-host fleets or when any engine host doesn't have an active HCA port.
 
 Override the selection with `--transport ucx_tcp` or `--transport ucx_rdma` during `narwhal deploy init`, or set `NARWHAL_TRANSFER_TRANSPORT` in `spec.engines.launch`.
 

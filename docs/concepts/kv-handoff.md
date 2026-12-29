@@ -9,7 +9,7 @@ A prefill engine builds the prompt's KV cache, and a decode engine transfers tha
 
 ## Two legs
 
-The router executes a normal disaggregated request as two engine calls. On the prefill leg, the router calls a prefill engine with `max_tokens: 1` and `stream: false`. The prefill engine builds the prompt's KV cache, and the router discards the returned token. On the decode leg, the router sends the original prompt to a decode engine with `stream: true`, and the decode engine pulls the KV cache from prefill to generate the reply.
+The router executes a normal disaggregated request as two engine calls. On the prefill leg, the router calls a prefill engine with `max_tokens: 1` and `stream: false`. The prefill engine builds the prompt's KV cache, and the router discards the returned token. On the decode leg, the router sends the original prompt to a decode engine with `stream: true`. The decode engine pulls the KV cache from prefill and generates the reply.
 
 On TensorRT-LLM, requests capped at 1 output token bypass the decode leg and run as a single call to the prefill engine (see [Sequential connectors](#sequential-connectors)).
 
@@ -99,7 +99,7 @@ After the first token (or first chat chunk on SGLang), if the decode engine send
 
 SGLang engines track their own roles, and decode engines cache transfer endpoints for each prefill engine they pull from. Each time an SGLang engine switches back into prefill, it opens a fresh endpoint. A decode engine holding the cached endpoint cannot pull from it and times out after 30 s. Backends with router-assigned roles do not develop stale paths.
 
-To avoid stale endpoints on SGLang, the router increments a prefill engine's generation on every entry into prefill and marks a path stale whenever the decode engine last pulled from an older generation:
+To avoid stale endpoints on SGLang, the router increments a prefill engine's generation on every entry into prefill. It marks a path stale whenever the decode engine last pulled from an older generation:
 
 - Whenever a fresh prefill-to-decode path exists, the scheduler skips stale pairs and waits for seats on fresh engines.
 - In the monitoring loop, `transfer_refresh` refreshes one idle stale decode engine at a time by toggling it to prefill and back to decode. If no other engine serves decode, requests wait for the toggle to finish.

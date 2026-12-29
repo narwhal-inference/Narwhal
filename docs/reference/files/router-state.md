@@ -109,7 +109,7 @@ The standby rejects a handoff in any of these cases:
 - A version 3 handoff carries a `nonce` different from the request header. This check blocks replay of captured responses.
 - A version 2 handoff contains a `nonce` key. Current primaries write `nonce` and always reply to current standbys with version 3, so a version 2 payload with `nonce` indicates a replay or a stripped `X-Narwhal-Handoff-Nonce` header.
 
-When an earlier-release primary serves a version 2 handoff without a `nonce` key, the standby accepts it, logs a warning identifying the primary, and validates it by age, sequence order, and lease record as described in [Standby](../../concepts/router-failover.md#standby). The next major release drops version 2 support.
+When an earlier-release primary serves a version 2 handoff without a `nonce` key, the standby accepts it and logs a warning naming the primary. It validates the handoff by age, sequence order, and lease record as described in [Standby](../../concepts/router-failover.md#standby). The next major release drops version 2 support.
 
 ## Lease file
 
@@ -122,7 +122,7 @@ Both routers mount the shared filesystem holding the lease file. To update the l
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `epoch` | integer | Monotonic fencing token (`>= 1`). Claiming a free or expired lease increments `epoch` by `1`. |
+| `epoch` | integer | Monotonic fencing token (`>= 1`). Acquiring a free or expired lease increments `epoch` by `1`. |
 | `holder` | string | Holder identity: `<router_id>:<32_hex_digits>`, regenerated each time the router process starts. |
 | `expires_at` | float | Wall-clock expiry timestamp. Claims and renewals set `expires_at` to `now + --lease-ttl`. Releases set it to `now`. |
 | `updated_at` | float | Wall-clock timestamp of the write. |

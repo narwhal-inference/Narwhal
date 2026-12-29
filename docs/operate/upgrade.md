@@ -103,7 +103,7 @@ Pass `--stop-after N` (`N >= 2`) to pause after `N` engines, then rerun `narwhal
 
 ## Upgrade a fleet on Kubernetes
 
-Helm installs CRDs on first install but does not update existing ones. Always apply the new CRD before upgrading the chart, then update the NarwhalFleet. Until the installed CRD matches the upgraded controller's schema, the controller marks the fleet `Stalled` with reason `SchemaStale`.
+Helm installs CRDs on first install but does not update existing ones. Always apply the new CRD before upgrading the chart, then update the NarwhalFleet. Until the installed CRD matches the upgraded controller's schema, the controller sets `Stalled` to `True` (`"reason": "SchemaStale"`).
 
 <a id="apply-the-crd-of-the-new-release"></a>
 
