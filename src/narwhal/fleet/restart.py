@@ -1,13 +1,15 @@
-"""Single-engine restart workflow and pre-drain safety checks."""
+"""Engine and router restart workflows and pre-restart safety checks."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shlex
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -23,6 +25,12 @@ from . import actions
 from .routers import RouterClient
 
 VERIFY_SECONDS = 30.0
+ROUTER_ROLES = ("router", "standby-router")
+ROUTER_ROLE_PODS = {"router": "router-0", "standby-router": "router-1"}
+OUTAGE_WARNING = (
+    "narwhal: fleet restart: warning: restarting a single router stops serving requests until "
+    "the router starts again."
+)
 
 
 def _read_json(path: Path) -> Any:
@@ -225,7 +233,8 @@ def format_step(step: Mapping[str, Any]) -> list[str]:
         where = f" on {step['host']}"
     elif step.get("pod"):
         where = f" ({step['pod']})"
-    line = f"restart {step['engine']} {step['step']}{where}: {step['outcome']}"
+    target = step.get("engine") or step.get("role") or "target"
+    line = f"restart {target} {step['step']}{where}: {step['outcome']}"
     if step.get("reason"):
         line += f" ({step['reason']})"
     if step.get("error"):
@@ -261,6 +270,125 @@ def build_document(
         "continue_with": continue_with,
         "error": error,
     }
+
+
+def build_router_document(
+    role: str,
+    steps: Sequence[Mapping[str, Any]],
+    *,
+    outcome: str,
+    router: str | None = None,
+    shadowing: str | None = None,
+    lease: Mapping[str, Any] | None = None,
+    routers: Sequence[Mapping[str, Any]] | None = None,
+    error: str | None = None,
+    continue_with: str | None = None,
+) -> dict[str, Any]:
+    """Result document recording steps, router state, and outcome for router restart."""
+    copied = [dict(step) for step in steps]
+    cleaned = [{k: v for k, v in step.items() if k != "printed"} for step in copied]
+    found_router = router or next(
+        (str(step["router"]) for step in reversed(cleaned) if step.get("router")), None
+    )
+    return {
+        "action": "restart",
+        "role": role,
+        "engines": [],
+        "router": found_router,
+        "shadowing": shadowing,
+        "lease": dict(lease) if isinstance(lease, Mapping) else None,
+        "routers": [dict(row) for row in routers] if routers is not None else None,
+        "outcome": outcome,
+        "steps": copied,
+        "changes": [{"action": "restart", **step} for step in cleaned],
+        "continue_with": continue_with,
+        "error": error,
+    }
+
+
+def precheck_router_status(
+    role: str,
+    status_doc: Mapping[str, Any],
+    urls: Sequence[str],
+    *,
+    allow_outage: bool = False,
+) -> tuple[str | None, bool]:
+    """Pre-stop refusal message and single-router outage warning flag for `role`."""
+    if role not in ROUTER_ROLES:
+        return f"role must be router or standby-router, not {role!r}", False
+    if len(urls) < 2:
+        if role == "standby-router":
+            return "the fleet has no standby-router; it runs a single router", False
+        if not allow_outage:
+            return (
+                "restarting a single router stops serving requests until it starts again; "
+                "pass --allow-outage to accept the outage",
+                False,
+            )
+        return None, True
+    target_url = urls[0] if role == "router" else urls[1]
+    other_role = "standby-router" if role == "router" else "router"
+    other_url = urls[1] if role == "router" else urls[0]
+    rows_by_url = {
+        str(row["url"]): row
+        for row in (status_doc.get("routers") or [])
+        if isinstance(row, Mapping) and "url" in row
+    }
+    other_row = rows_by_url.get(other_url)
+    holder_url = status_doc.get("router")
+    if other_url == holder_url and other_row is not None and bool(other_row.get("ready")):
+        return None, False
+    if target_url == holder_url and other_row is not None and actions._standing_by(other_row):
+        return None, False
+    detail = (
+        str(other_row.get("reason") or "not ready")
+        if isinstance(other_row, Mapping)
+        else "no answer"
+    )
+    return (
+        f"cannot restart {role} while {other_role} at {other_url} is not ready ({detail})",
+        False,
+    )
+
+
+def check_router_verified(
+    status_doc: Mapping[str, Any], *, paired: bool
+) -> tuple[bool, str | None, str | None, str | None]:
+    """Whether the routers reached ready primary and standby shadowing state, with lease details."""
+    holder_url = status_doc.get("router")
+    routers = [
+        row
+        for row in (status_doc.get("routers") or [])
+        if isinstance(row, Mapping) and "url" in row
+    ]
+    holder_row = next((row for row in routers if row.get("url") == holder_url), None)
+    if not holder_url or holder_row is None or not holder_row.get("ready"):
+        reason = (
+            str(holder_row.get("reason") or "not ready")
+            if holder_row is not None
+            else str(status_doc.get("error") or "no router holds the lease")
+        )
+        return False, str(holder_url) if holder_url else None, None, reason
+    lease = status_doc.get("lease") if isinstance(status_doc.get("lease"), Mapping) else {}
+    epoch = lease.get("epoch") if isinstance(lease, Mapping) else None
+    epoch_part = f"lease epoch {epoch}" if epoch is not None else ""
+    if not paired:
+        return True, str(holder_url), None, epoch_part or None
+    others = [row for row in routers if row.get("url") != holder_url]
+    shadow = next((row for row in others if actions._standing_by(row)), None)
+    if shadow is None:
+        detail = ", ".join(
+            f"{row['url']} is {row.get('reason') or 'not shadowing'}" for row in others
+        )
+        return (
+            False,
+            str(holder_url),
+            None,
+            f"no router shadows {holder_url}" + (f" ({detail})" if detail else ""),
+        )
+    shadow_url = str(shadow["url"])
+    parts = [part for part in (epoch_part, f"{shadow_url} shadowing") if part]
+    return True, str(holder_url), shadow_url, ", ".join(parts)
 
 
 def _ssh_scope(fleet_file: Path | None, directory: Path | None) -> str:
@@ -426,8 +554,8 @@ def stop_ssh_engine(directory: Path, fleet_file: Path, role: str) -> tuple[str, 
     return host.id, None if removed == "running" else "already stopped"
 
 
-def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:
-    """Run the SSH deployment stages that start and readmit the stopped engine."""
+def _run_ssh_deploy(directory: Path, fleet_file: Path) -> Any:
+    """Run the SSH deployment stages that start stopped engines or routers."""
     from ..deployment.pipeline import progress
     from ..deployment.pipeline.deploy_graph import DEPLOY_GRAPH
     from ..deployment.pipeline.runner.contract import StageFailed
@@ -449,8 +577,267 @@ def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:
     except StageFailed as error:
         message = (error.record.get("failure") or {}).get("message") or str(error)
         raise RuntimeError(f"{error.key} {error.record.get('status')}: {message}") from None
+    return deployment
+
+
+def start_ssh_engine(directory: Path, fleet_file: Path, role: str) -> str:
+    """Run the SSH deployment stages that start and readmit the stopped engine."""
+    deployment = _run_ssh_deploy(directory, fleet_file)
     stages = run_record.read(directory).get("stages") or {}
-    return _recorded_host(stages, role) or deployment.owner(role).id
+    return _recorded_host(stages, role) or str(deployment.owner(role).id)
+
+
+def _recorded_router_host(stages: Mapping[str, Any], role: str, deployment: Any = None) -> str:
+    """Recorded SSH host ID for `role`, or an empty string."""
+    if deployment is not None:
+        with contextlib.suppress(StopIteration, ValueError):
+            return str(deployment.owner(role).id)
+    router_hosts = [
+        str(entry.get("instance") or "")
+        for name, entry in stages.items()
+        if name.startswith("router-start[") and isinstance(entry, Mapping) and entry.get("instance")
+    ]
+    return router_hosts[0] if len(router_hosts) == 1 else ""
+
+
+def stop_ssh_router(directory: Path, fleet_file: Path, role: str) -> tuple[str, str | None]:
+    """Stop and remove the router container for `role` on its SSH host."""
+    from ..deployment.pipeline import supervision
+
+    record = run_record.read(directory)
+    stages = record.get("stages") or {}
+    deployment = _load_ssh_deployment(directory, fleet_file)
+    try:
+        host = deployment.owner(role)
+    except StopIteration:
+        raise RuntimeError(f"the fleet file does not list a host for {role}") from None
+    entry = stages.get(run_record.key("router-start", host.id))
+    identity: Mapping[str, Any] | None = None
+    if isinstance(entry, Mapping):
+        product = (entry.get("products") or {}).get("router_identity")
+        processes = entry.get("processes") or []
+        if isinstance(product, Mapping) and product.get("container_id"):
+            identity = product
+        elif processes and isinstance(processes[0], Mapping):
+            identity = processes[0]
+    units = deployment.supervised.supervisor(
+        deployment.live_ssh(role), host, "down", str(record["run_id"])
+    )
+    stopped = False
+    if identity is not None and identity.get("container_id"):
+        with contextlib.suppress(supervision.IdentityMismatch):
+            parsed = supervision.identity_from_record(identity)
+            if isinstance(parsed, supervision.DockerContainer):
+                stopped = units.stop(parsed)
+    stopped = units.discard("router") or stopped
+    return host.id, None if stopped else "already stopped"
+
+
+def start_ssh_router(directory: Path, fleet_file: Path, role: str) -> str:
+    """Run the SSH deployment stages that start the stopped router."""
+    deployment = _run_ssh_deploy(directory, fleet_file)
+    stages = run_record.read(directory).get("stages") or {}
+    return _recorded_router_host(stages, role, deployment)
+
+
+async def verify_router_state(
+    client: RouterClient,
+    *,
+    paired: bool,
+    timeout_s: float,
+    poll_s: float | None = None,
+) -> tuple[str, dict[str, Any], str | None, str | None, str | None]:
+    """Poll the routers until one ready router holds the lease and any standby shadows it."""
+    interval_s = actions.POLL_SECONDS if poll_s is None else poll_s
+    limit_s = min(timeout_s, VERIFY_SECONDS)
+    end = time.monotonic() + limit_s
+    last_doc: dict[str, Any] = {}
+    last_holder: str | None = None
+    last_detail: str | None = "no router holds the lease"
+    while True:
+        remaining = max(end - time.monotonic(), 0.05)
+        last_doc = await actions.status(
+            client, None, timeout_s=min(remaining, actions.READ_SECONDS)
+        )
+        ok, holder, shadow, detail = check_router_verified(last_doc, paired=paired)
+        if holder:
+            last_holder = holder
+        if ok:
+            return actions.OK, last_doc, holder, shadow, detail
+        last_detail = detail
+        if time.monotonic() >= end:
+            return actions.FAILED, last_doc, last_holder, None, last_detail
+        await asyncio.sleep(min(interval_s, max(end - time.monotonic(), 0.0)))
+
+
+def _ssh_restart_router(
+    args: argparse.Namespace,
+    *,
+    urls: Sequence[str],
+    directory: Path,
+    timeout_s: float,
+    open_client: Callable[[], Any],
+) -> dict[str, Any]:
+    """Check router readiness, stop and start the router container, and check lease state."""
+    role = str(args.role)
+    allow_outage = bool(getattr(args, "allow_outage", False))
+    fleet_file = Path(args.fleet)
+    scope = _ssh_scope(fleet_file, directory)
+    outage_flag = " --allow-outage" if allow_outage else ""
+    restart_cmd = f"narwhal fleet restart --role {shlex.quote(role)}{outage_flag}{scope}"
+    deploy_cmd = f"narwhal deploy run{scope}"
+    status_cmd = f"narwhal fleet status{scope}"
+    steps: list[dict[str, Any]] = []
+
+    def emit(step: dict[str, Any]) -> None:
+        if not results.json_mode():
+            for line in format_step(step):
+                print(line, flush=True)
+            step["printed"] = True
+        steps.append(step)
+
+    is_paired = len(urls) >= 2
+
+    async def read_before() -> dict[str, Any]:
+        with open_client() as client_cm:
+            async with client_cm as client:
+                return await actions.status(
+                    client, None, timeout_s=min(timeout_s, actions.READ_SECONDS)
+                )
+
+    with run_record.locked(directory):
+        before_doc = (
+            asyncio.run(read_before())
+            if urls and (is_paired or allow_outage)
+            else {"routers": [], "router": None}
+        )
+        refusal_msg, warn_outage = precheck_router_status(
+            role, before_doc, urls, allow_outage=allow_outage
+        )
+        if refusal_msg:
+            step: dict[str, Any] = {
+                "step": "precheck",
+                "role": role,
+                "outcome": actions.REFUSED,
+                "error": refusal_msg,
+            }
+            emit(step)
+            return build_router_document(
+                role,
+                steps,
+                outcome=actions.REFUSED,
+                router=before_doc.get("router"),
+                routers=before_doc.get("routers"),
+                error=f"restart {role} precheck: {refusal_msg}",
+            )
+        if warn_outage:
+            print(OUTAGE_WARNING, file=sys.stderr, flush=True)
+
+        recorded_host = _recorded_router_host(run_record.read(directory).get("stages") or {}, role)
+        try:
+            host_id, stop_reason = stop_ssh_router(directory, fleet_file, role)
+        except Exception as error:
+            step = {
+                "step": "stop",
+                "role": role,
+                **({"host": recorded_host} if recorded_host else {}),
+                "outcome": actions.FAILED,
+                "error": str(error),
+                "continue_with": restart_cmd,
+            }
+            emit(step)
+            return build_router_document(
+                role,
+                steps,
+                outcome=actions.FAILED,
+                router=before_doc.get("router"),
+                error=f"restart {role} stop: {error}; continue with: {restart_cmd}",
+                continue_with=restart_cmd,
+            )
+        emit(
+            {
+                "step": "stop",
+                "role": role,
+                "host": host_id,
+                "outcome": actions.OK,
+                **({"reason": stop_reason} if stop_reason else {}),
+            }
+        )
+
+    try:
+        started_host = start_ssh_router(directory, fleet_file, role)
+    except Exception as error:
+        step = {
+            "step": "start",
+            "role": role,
+            "host": host_id,
+            "outcome": actions.FAILED,
+            "error": str(error),
+            "continue_with": deploy_cmd,
+        }
+        emit(step)
+        return build_router_document(
+            role,
+            steps,
+            outcome=actions.FAILED,
+            error=f"restart {role} start: {error}; continue with: {deploy_cmd}",
+            continue_with=deploy_cmd,
+        )
+    emit({"step": "start", "role": role, "host": started_host or host_id, "outcome": actions.OK})
+
+    async def run_verify() -> tuple[str, dict[str, Any], str | None, str | None, str | None]:
+        with open_client() as client_cm:
+            async with client_cm as client:
+                return await verify_router_state(client, paired=is_paired, timeout_s=timeout_s)
+
+    try:
+        verify_outcome, verify_doc, holder_url, shadow_url, detail = asyncio.run(run_verify())
+    except Exception as error:
+        verify_outcome, verify_doc, holder_url, shadow_url, detail = (
+            actions.FAILED,
+            {},
+            None,
+            None,
+            str(error),
+        )
+    if verify_outcome != actions.OK:
+        step = {
+            "step": "verify",
+            "role": role,
+            **({"router": holder_url} if holder_url else {}),
+            "outcome": actions.FAILED,
+            "error": detail,
+            "continue_with": status_cmd,
+        }
+        emit(step)
+        return build_router_document(
+            role,
+            steps,
+            outcome=actions.FAILED,
+            router=holder_url,
+            lease=verify_doc.get("lease"),
+            routers=verify_doc.get("routers"),
+            error=f"restart {role} verify: {detail}; continue with: {status_cmd}",
+            continue_with=status_cmd,
+        )
+    emit(
+        {
+            "step": "verify",
+            "role": role,
+            **({"router": holder_url} if holder_url else {}),
+            "outcome": actions.OK,
+            **({"reason": detail} if detail else {}),
+        }
+    )
+    return build_router_document(
+        role,
+        steps,
+        outcome=actions.OK,
+        router=holder_url,
+        shadowing=shadow_url,
+        lease=verify_doc.get("lease"),
+        routers=verify_doc.get("routers"),
+    )
 
 
 def ssh_restart(
@@ -460,9 +847,28 @@ def ssh_restart(
     directory: Path,
     timeout_s: float,
     open_client: Callable[[], Any],
+    urls: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Drain, stop, start, and check placement for one engine across SSH hosts."""
-    iid = str(args.engines[0])
+    """Restart one engine or router across SSH hosts and check readiness."""
+    if getattr(args, "role", None) is not None:
+        router_urls = (
+            list(urls)
+            or list(getattr(args, "router", None) or [])
+            or [
+                loaded[key].rstrip("/")
+                for key in ("NARWHAL_ROUTER_URL", "NARWHAL_STANDBY_ROUTER_URL")
+                if loaded.get(key)
+            ]
+        )
+        return _ssh_restart_router(
+            args,
+            urls=router_urls,
+            directory=directory,
+            timeout_s=timeout_s,
+            open_client=open_client,
+        )
+    raw_engine = getattr(args, "engine", None)
+    iid = str(raw_engine if raw_engine is not None else args.engines[0])
     fleet_file = Path(args.fleet)
     scope = _ssh_scope(fleet_file, directory)
     wave_cmd = f"narwhal fleet drain --wave{scope}"

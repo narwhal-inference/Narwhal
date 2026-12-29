@@ -151,30 +151,34 @@ The target rules of `status` apply. `--deadline` is positive and at most 86400. 
 
 ## `narwhal fleet restart`
 
-Drain one engine, stop its process, start it again and verify that it rejoins placement.
+Drain and restart one engine, or restart one router with `--role`, and check readiness.
 
 ```text
-narwhal fleet restart [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
-                      [--run RUN] [--router URL] [--namespace NAME] [--deadline SECONDS]
-                      [--timeout SECONDS] ENGINE
+narwhal fleet restart [-h] [--format {text,json}] [--role ROLE] [--allow-outage]
+                      [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
+                      [--namespace NAME] [--deadline SECONDS] [--timeout SECONDS] [ENGINE]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `ENGINE` | string | | Engine ID. |
+| `--role` | `router` or `standby-router` | | `router` role: `router` or `standby-router`. |
+| `--allow-outage` | flag | | Allow restarting a single router without a standby. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the restart to finish and for the response of the fleet controller. |
 
-The target rules of `status` apply, except `restart` rejects `--target local`. With `--target ssh`, `restart` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--timeout` is positive.
+The target rules of `status` apply, except `restart` rejects `--target local`. Pass either `ENGINE` or `--role`, not both. With `--target ssh`, `restart` requires a fleet file and a run directory. `--deadline` applies to `ENGINE` only, is positive, and is at most 86400. `--allow-outage` applies with `--role` only, and `--timeout` is positive.
 
-`restart` checks the restart policy and host KV transport before draining. It refuses before the drain under `whole_wave` or host CUDA IPC KV sharing without peer memory release, naming `narwhal fleet drain --wave`. Otherwise it runs `drain`, `stop`, `start`, and `readmit`, printing `restart <engine> <step> ...: <outcome>` for each step. When a step fails, `restart` exits with status 4 and prints `Continue with: <command>`.
+With `ENGINE`, `restart` checks the restart policy and host KV transport before draining. It refuses under `whole_wave` or host CUDA IPC KV sharing without peer memory release, naming `narwhal fleet drain --wave`. Otherwise it runs `drain`, `stop`, `start`, and `readmit`.
+
+With `--role`, `restart` runs `stop`, `start`, and `verify` for `router` or `standby-router` (`router-0` or `router-1` on Kubernetes). It refuses when the peer in a pair is not ready, and requires `--allow-outage` for a single router. When a step fails, `restart` exits with status 4 and prints `Continue with: <command>`.
 
 | Outcome | Exit status | Cause |
 | --- | --- | --- |
-| `ok` | 0 | The engine drained, restarted, and returned to placement as `active`. |
-| `refused` | 1 | `restart` or the primary router refused the request before draining, and prints `narwhal fleet drain --wave` when the fleet requires a wave. |
-| `failed` | 4 | No router controls the fleet or a router did not respond. A step (`drain`, `stop`, `start`, or `readmit`) failed. `restart` prints `Continue with: <command>`. |
+| `ok` | 0 | The engine returned to placement as `active`, or the primary router is ready and any standby shadows it. |
+| `refused` | 1 | A precheck or the primary router refused the request before draining an engine or stopping a router. |
+| `failed` | 4 | No router controls the fleet or a router did not respond. A restart step failed. `restart` prints `Continue with: <command>`. |
 
 ## `narwhal fleet reset`
 

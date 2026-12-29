@@ -1,4 +1,4 @@
-"""Tests for `narwhal fleet restart`: step order, step failures and pre-drain safety refusals."""
+"""Tests for engine and router restarts, step failures, and pre-restart safety refusals."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from narwhal.fleet import actions, cli
 from narwhal.fleet import restart as fleet_restart
 from narwhal.fleet.routers import RouterClient
 
-from .conftest import HOLDER, TOKEN
+from .conftest import HOLDER, STANDBY, TOKEN
 from .test_cli import _passed_stage, _ssh_run
 
 
@@ -764,3 +764,457 @@ def test_ssh_restart_logs_failed_readmit_when_post_start_tunnel_raises_oserror(
     assert "narwhal fleet readmit n2" in doc["data"]["continue_with"]
     [logged] = (run_dir / "fleet/actions.jsonl").read_text().splitlines()
     assert json.loads(logged)["action"] == "restart"
+
+
+@pytest.mark.parametrize(
+    ("role", "stopped_host", "after_holder", "after_epoch", "after_shadow"),
+    [
+        ("router", "host-a", STANDBY, 4, HOLDER),
+        ("standby-router", "host-b", HOLDER, 3, STANDBY),
+    ],
+)
+def test_ssh_restart_router_role_stops_starts_and_verifies_lease_and_shadowing(
+    narwhal_fleet,
+    fleet,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    role,
+    stopped_host,
+    after_holder,
+    after_epoch,
+    after_shadow,
+):
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    events: list[str] = []
+
+    def fake_stop_router(directory, fleet_path, target_role):
+        events.append(f"stop:{target_role}")
+        if target_role == "router":
+            fleet.holder = STANDBY
+            fleet.state["ha"] = {"epoch": 4, "holder": "r1"}
+            fleet.down.add(HOLDER)
+        else:
+            fleet.down.add(STANDBY)
+        return stopped_host, None
+
+    def fake_start_router(directory, fleet_path, target_role):
+        events.append(f"start:{target_role}")
+        fleet.down.clear()
+        return stopped_host
+
+    monkeypatch.setattr(fleet_restart, "stop_ssh_router", fake_stop_router)
+    monkeypatch.setattr(fleet_restart, "start_ssh_router", fake_start_router)
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            role,
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--router",
+            STANDBY,
+        ]
+    )
+
+    out, err = capsys.readouterr()
+    assert (code, err) == (0, "")
+    assert events == [f"stop:{role}", f"start:{role}"]
+    lines = [line for line in out.splitlines() if line.startswith("restart ")]
+    assert lines[0] == f"restart {role} stop on {stopped_host}: ok"
+    assert lines[1] == f"restart {role} start on {stopped_host}: ok"
+    assert lines[2].startswith(f"restart {role} verify at {after_holder}: ok")
+    assert f"epoch {after_epoch}" in lines[2]
+    assert f"{after_shadow} shadowing" in lines[2]
+    [logged] = (run_dir / "fleet/actions.jsonl").read_text().splitlines()
+    saved = json.loads(logged)
+    assert (saved["action"], saved["outcome"], saved["role"]) == ("restart", "ok", role)
+    assert (saved["router"], saved["shadowing"]) == (after_holder, after_shadow)
+    assert saved["lease"]["epoch"] == after_epoch
+
+
+@pytest.mark.parametrize(
+    ("role", "setup_unready"),
+    [
+        ("router", lambda flt: flt.down.add(STANDBY)),
+        (
+            "router",
+            lambda flt: flt.ready.__setitem__(STANDBY, (503, {"reason": "no fresh handoff"})),
+        ),
+        (
+            "standby-router",
+            lambda flt: flt.ready.__setitem__(HOLDER, (503, {"reason": "draining"})),
+        ),
+    ],
+    ids=["standby-down", "standby-not-shadowing", "holder-not-ready"],
+)
+def test_ssh_restart_router_pair_refuses_when_other_router_is_not_ready(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys, role, setup_unready
+):
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    setup_unready(fleet)
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        fleet_restart,
+        "stop_ssh_router",
+        lambda directory, fleet_path, target_role: stopped.append(target_role) or ("host-a", None),
+    )
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            role,
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--router",
+            STANDBY,
+        ]
+    )
+
+    out, _ = capsys.readouterr()
+    assert code == 1
+    assert stopped == []
+    assert f"restart {role} precheck" in out
+    assert "refused" in out
+
+
+def test_ssh_restart_single_router_requires_allow_outage_and_warns_before_stop(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    events: list[str] = []
+
+    def fake_stop_router(directory, fleet_path, target_role):
+        err_so_far = capsys.readouterr().err
+        assert "warning:" in err_so_far
+        events.append(f"stop:{target_role}:{err_so_far.strip()}")
+        fleet.down.add(HOLDER)
+        return "host-a", None
+
+    def fake_start_router(directory, fleet_path, target_role):
+        events.append(f"start:{target_role}")
+        fleet.down.clear()
+        return "host-a"
+
+    monkeypatch.setattr(fleet_restart, "stop_ssh_router", fake_stop_router)
+    monkeypatch.setattr(fleet_restart, "start_ssh_router", fake_start_router)
+
+    refused_code = command.main(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            "router",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    refused_out, _ = capsys.readouterr()
+    assert refused_code == 1
+    assert "--allow-outage" in refused_out
+    assert events == []
+
+    no_standby_code = command.main(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            "standby-router",
+            "--allow-outage",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    capsys.readouterr()
+    assert no_standby_code == 1
+    assert events == []
+
+    ok_code = command.main(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            "router",
+            "--allow-outage",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    ok_out, ok_err = capsys.readouterr()
+    assert (ok_code, ok_err) == (0, "")
+    assert len(events) == 2
+    assert events[0].startswith("stop:router:narwhal: fleet restart: warning:")
+    assert f"restart router verify at {HOLDER}: ok" in ok_out
+
+
+@pytest.mark.parametrize(
+    ("failing_step", "expected_continue"),
+    [
+        ("stop", "narwhal fleet restart --role router"),
+        ("start", "narwhal deploy run"),
+        ("verify", "narwhal fleet status"),
+    ],
+)
+def test_ssh_restart_router_stops_at_failed_step_with_exit_4_and_continuation_command(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys, failing_step, expected_continue
+):
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    monkeypatch.setattr(fleet_restart, "VERIFY_SECONDS", 0.05)
+    monkeypatch.setattr(actions, "POLL_SECONDS", 0.01)
+    ran: list[str] = []
+
+    def fake_stop_router(directory, fleet_path, target_role):
+        ran.append("stop")
+        if failing_step == "stop":
+            raise RuntimeError("ssh connection lost")
+        return "host-a", None
+
+    def fake_start_router(directory, fleet_path, target_role):
+        ran.append("start")
+        if failing_step == "start":
+            raise RuntimeError("router-start[host-a] failed: port in use")
+        if failing_step == "verify":
+            fleet.ready[STANDBY] = (503, {"reason": "no fresh handoff"})
+        return "host-a"
+
+    monkeypatch.setattr(fleet_restart, "stop_ssh_router", fake_stop_router)
+    monkeypatch.setattr(fleet_restart, "start_ssh_router", fake_start_router)
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            "router",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--router",
+            STANDBY,
+        ]
+    )
+
+    out, err = capsys.readouterr()
+    assert code == 4
+    assert f"restart router {failing_step}" in out
+    assert f"Continue with: {expected_continue}" in out
+    assert failing_step in err or "failed" in err
+    if failing_step == "stop":
+        assert ran == ["stop"]
+    else:
+        assert ran == ["stop", "start"]
+
+
+@pytest.mark.parametrize(
+    "extra_argv",
+    [
+        ["--router", HOLDER],
+        ["n2", "--role", "router", "--router", HOLDER],
+        ["--role", "router", "--deadline", "60", "--router", HOLDER],
+        ["n2", "--allow-outage", "--router", HOLDER],
+        ["--role", "router", "--target", "local"],
+    ],
+    ids=[
+        "neither",
+        "both",
+        "deadline-with-role",
+        "allow-outage-with-engine",
+        "local-target-with-role",
+    ],
+)
+def test_restart_cli_rejects_invalid_role_and_engine_combinations(
+    tmp_path, monkeypatch, capsys, extra_argv
+):
+    fleet_file, run_dir = _restart_run(tmp_path)
+    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+
+    try:
+        code = command.main(
+            [
+                "fleet",
+                "restart",
+                *extra_argv,
+                "--fleet",
+                str(fleet_file),
+                "--run",
+                str(run_dir),
+            ]
+        )
+    except SystemExit as exc:
+        code = int(exc.code) if isinstance(exc.code, int) else 1
+
+    capsys.readouterr()
+    assert code == 2
+
+
+def test_kubernetes_cli_restart_role_passes_role_and_names_0_66_0_on_stale_controller(
+    monkeypatch, capsys
+):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
+
+    captured: list[dict] = []
+
+    def fake_request(self, verb, engines, deadline_s, timeout_s, entry=None, **kwargs):
+        captured.append({"verb": verb, "engines": list(engines), "kwargs": kwargs})
+        req = kubernetes_fleet.Request("a" * 32, verb, tuple(engines), deadline_s, **kwargs)
+        doc = {
+            "action": "restart",
+            "role": kwargs.get("role"),
+            "engines": [],
+            "router": STANDBY,
+            "shadowing": HOLDER,
+            "lease": {"router": STANDBY, "epoch": 4, "holder": "router-1"},
+            "outcome": "ok",
+            "steps": [
+                {"step": "stop", "role": "router", "pod": "router-0", "outcome": "ok"},
+                {"step": "start", "role": "router", "pod": "router-0", "outcome": "ok"},
+                {
+                    "step": "verify",
+                    "role": "router",
+                    "router": STANDBY,
+                    "outcome": "ok",
+                    "reason": f"lease epoch 4, {HOLDER} shadowing",
+                },
+            ],
+            "error": None,
+        }
+        return req, doc
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", fake_request)
+    ok_code = command.main(
+        ["fleet", "restart", "--role", "router", "--target", "kubernetes", "--namespace", "ns"]
+    )
+    ok_out = capsys.readouterr().out
+    assert ok_code == 0
+    assert captured == [{"verb": "restart", "engines": [], "kwargs": {"role": "router"}}]
+    assert "restart router stop (router-0): ok" in ok_out
+    assert "restart router start (router-0): ok" in ok_out
+    assert f"restart router verify at {STANDBY}: ok (lease epoch 4, {HOLDER} shadowing)" in ok_out
+
+
+def test_stop_ssh_router_delegates_to_supervised_containers(tmp_path, monkeypatch):
+    from narwhal.deployment.pipeline import supervision
+    from narwhal.deployment.pipeline.commands import stage_limit
+
+    fleet_file, run_dir = _restart_run(tmp_path)
+    record = json.loads((run_dir / "run.json").read_text())
+    router_ident = {
+        "host": "host-a",
+        "kind": supervision.DockerContainer.kind,
+        "container": f"narwhal-{record['run_id']}-router",
+        "container_id": "a1b2c3d4e5f6" + "0" * 52,
+        "image_id": "sha256:" + "4" * 64,
+        "started_at": "2026-01-01T00:00:00Z",
+        "restarts": 0,
+    }
+    record["stages"]["router-start[host-a]"] = {
+        **_passed_stage("router-start"),
+        "scope": "R",
+        "instance": "host-a",
+        "directory": "stages/router-start/host-a/attempt-1",
+        "products": {"router_identity": router_ident},
+        "processes": [{"name": "router", **router_ident}],
+    }
+    (run_dir / "run.json").write_text(json.dumps(record))
+
+    actions_called: list[str] = []
+    seen_stages: list[str] = []
+    fake_host = SimpleNamespace(id="host-a", roles=("router",))
+
+    class FakeUnits:
+        def stop(self, identity):
+            actions_called.append(f"stop:{identity.container}")
+            return True
+
+        def discard(self, name):
+            actions_called.append(f"discard:{name}")
+            return False
+
+    def make_supervisor(_ssh, _host, stage, _run_id):
+        assert stage_limit({}, stage) > 0
+        seen_stages.append(stage)
+        return FakeUnits()
+
+    monkeypatch.setattr(
+        fleet_restart,
+        "_load_ssh_deployment",
+        lambda directory, path: SimpleNamespace(
+            owner=lambda role: fake_host,
+            live_ssh=lambda role: "fake-ssh",
+            supervised=SimpleNamespace(supervisor=make_supervisor),
+        ),
+    )
+
+    host_id, reason = fleet_restart.stop_ssh_router(run_dir, fleet_file, "router")
+
+    assert (host_id, reason) == ("host-a", None)
+    assert seen_stages == ["down"]
+    assert actions_called == [f"stop:narwhal-{record['run_id']}-router", "discard:router"]
+
+
+def test_kubernetes_session_fleet_request_names_0_66_0_when_controller_rejects_role(
+    tmp_path, monkeypatch
+):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+
+    stale_error = (
+        "narwhal.ai/fleet-request holds only nonce, verb, engines, deadlineS, entry and wave"
+    )
+    last_nonce = ""
+
+    class FakeWorkstation:
+        def annotate(self, _kind, _name, annotations):
+            nonlocal last_nonce
+            req = json.loads(next(iter(annotations.values())))
+            last_nonce = req["nonce"]
+            return {}
+
+        def get(self, _kind, _name):
+            return {
+                "metadata": {"name": "fleet", "uid": "11111111-1111-1111-1111-111111111111"},
+                "status": {
+                    "fleetRequests": [
+                        {"nonce": last_nonce, "verb": "restart", "error": stale_error}
+                    ]
+                },
+            }
+
+    monkeypatch.setattr(kubernetes_cli, "connect", lambda _env, _logs: FakeWorkstation())
+    session = kubernetes_cli.Session(
+        tmp_path,
+        {"NARWHAL_KUBERNETES_NAMESPACE": "ns"},
+    )
+    with pytest.raises(kubernetes_cli.FleetRequestError, match=r"restart --role.*0\.66\.0"):
+        session.fleet_request("restart", (), None, 30.0, role="router")
