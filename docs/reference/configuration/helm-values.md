@@ -99,7 +99,9 @@ When `routers.disruptionBudget.enabled` is `true`, the chart creates a PodDisrup
 | `networkPolicy.enabled` | `true` | `true` or `false` | Render the router ingress NetworkPolicy and, unless `engineEgress.enabled` is false, the engine egress NetworkPolicy. Required. |
 | `networkPolicy.monitoring` | `[]` | List | More NetworkPolicy peers that may reach the routers, such as a cluster Prometheus. |
 | `networkPolicy.engineEgress` | | Object | Outbound NetworkPolicy limits for engine pods. |
-| `networkPolicy.engineEgress.enabled` | `true` | `true` or `false` | Restrict engine pod egress to DNS, fleet engines, routers, `modelStore` peers, and `mediaHosts` peers. |
+| `networkPolicy.engineEgress.enabled` | `true` | `true` or `false` | Restrict engine pod egress to DNS, fleet engines, routers, and configured extra peers. |
+| `networkPolicy.engineEgress.dns` | `[]` | List | Extra NetworkPolicy peers allowed on TCP and UDP port 53, such as NodeLocal DNSCache. |
+| `networkPolicy.engineEgress.apiServer` | `[]` | List | NetworkPolicy peers for the Kubernetes API server when policy covers component: engine pods. |
 | `networkPolicy.engineEgress.modelStore` | `[]` | List | NetworkPolicy peers for a networked model store. |
 | `networkPolicy.engineEgress.mediaHosts` | `[]` | List | NetworkPolicy peers for the hosts listed in `spec.serving.mediaDomains`. |
 

@@ -12,7 +12,7 @@ from narwhal.config.serialization import document
 
 OMITTED_AT_DEFAULT = (
     *("hardware", "engine_contract", "slo.router_overhead_s", "slo.origin"),
-    *("engines.*.pin", "engines.*.attestation_url", "engines.*.shared_device"),
+    *("engines.*.pin", "engines.*.attestation_url", "engines.*.shared_device", "engines.*.node"),
 )
 DERIVED_LIMITS = (
     *("engine_count", "control_connections", "data_keepalive_connections"),

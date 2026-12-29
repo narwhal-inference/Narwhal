@@ -1083,8 +1083,8 @@ class EngineSpecIn(BaseModel):
     )
     node: str = Field(
         default="",
-        description="Node or host that runs the engine. Empty uses the host of `url` when "
-        "spreading the opening split",
+        description="Node or host that runs the engine. When empty, the router uses the `url` host "
+        "to spread the opening split",
     )
 
 
@@ -1135,8 +1135,8 @@ class EngineSpecOut(BaseModel):
     )
     node: str = Field(
         default="",
-        description="Node or host that runs the engine. Empty uses the host of `url` when "
-        "spreading the opening split",
+        description="Node or host that runs the engine. When empty, the router uses the `url` host "
+        "to spread the opening split",
     )
 
 

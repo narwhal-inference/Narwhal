@@ -25,7 +25,7 @@ FLEET = """{
 COMPLETE_FLEET = """{
   "schema": "narwhal.fleet", "schema_version": 2, "model": "complete-model",
   "engines": [
-    {"iid": "p0", "url": "http://p0:8000", "role": "prefill", "pin": true,
+    {"iid": "p0", "url": "http://p0:8000", "role": "prefill", "pin": true, "node": "worker-0",
      "attestation_url": "http://p0:8010/v1/attestation",
      "shared_device": {"group": "g0", "gpu_uuid": "GPU-0", "device_allowance": 0.9,
                        "gpu_memory_utilization": 0.4}},

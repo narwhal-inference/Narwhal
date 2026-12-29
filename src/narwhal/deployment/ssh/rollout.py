@@ -1309,6 +1309,7 @@ class SSHHostDriver:
                 "attestation_url": spec.attestation_url,
                 "role": spec.role.value,
                 **({"pin": True} if spec.pin else {}),
+                **({"node": spec.node} if spec.node else {}),
             }
             for spec in specs
         ]

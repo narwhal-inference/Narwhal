@@ -140,7 +140,7 @@ Configured engine entry in fleet membership.
 | `pin` | boolean | True when the engine keeps its initial role. |
 | `attestation_url` | string | Attestation endpoint of the engine's sidecar. Empty when the engine has none. |
 | `shared_device` | object or null | GPU memory share used in a shared-GPU group. Null for dedicated GPUs. |
-| `node` | string | Node or host that runs the engine. Empty uses the host of `url` when spreading the opening split. |
+| `node` | string | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
 
 #### `engines[].shared_device`
 
@@ -197,7 +197,7 @@ Candidate engine specification for a fleet join request.
 | `pin` | boolean | `false` | True when the engine keeps its initial role. |
 | `attestation_url` | string | `""` | Attestation endpoint of the engine's sidecar. A join requires it. |
 | `shared_device` | object or null | | GPU memory share used in a shared-GPU group. Joins setting this field are refused. |
-| `node` | string | `""` | Node or host that runs the engine. Empty uses the host of `url` when spreading the opening split. |
+| `node` | string | `""` | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
 
 #### `shared_device`
 
@@ -371,7 +371,7 @@ Prefill engine entry for a pair join.
 | `pin` | boolean | `false` | True when the engine keeps its initial role. |
 | `attestation_url` | string | `""` | Attestation endpoint of the engine's sidecar. A join requires it. |
 | `shared_device` | object or null | | GPU memory share used in a shared-GPU group. Joins setting this field are refused. |
-| `node` | string | `""` | Node or host that runs the engine. Empty uses the host of `url` when spreading the opening split. |
+| `node` | string | `""` | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
 
 #### `prefill.shared_device`
 
@@ -396,7 +396,7 @@ Decode engine entry for a pair join.
 | `pin` | boolean | `false` | True when the engine keeps its initial role. |
 | `attestation_url` | string | `""` | Attestation endpoint of the engine's sidecar. A join requires it. |
 | `shared_device` | object or null | | GPU memory share used in a shared-GPU group. Joins setting this field are refused. |
-| `node` | string | `""` | Node or host that runs the engine. Empty uses the host of `url` when spreading the opening split. |
+| `node` | string | `""` | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
 
 #### `decode.shared_device`
 

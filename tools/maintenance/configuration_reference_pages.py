@@ -245,8 +245,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engines[].node": Key(
         "Text",
-        "Node or host that runs the engine. Empty uses the host of `url` when spreading the "
-        "opening split.",
+        "Node or host that runs the engine. When empty, the router uses the `url` host to spread "
+        "the opening split.",
     ),
     "engines[].shared_device": Key(
         "Object", "Share of one GPU the engine uses in a group of engines on that GPU."

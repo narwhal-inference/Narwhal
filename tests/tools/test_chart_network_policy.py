@@ -139,3 +139,30 @@ def test_engine_egress_policy_renders_with_earlier_release_values(tmp_path):
     objects = render(values, tmp_path)
 
     assert ("NetworkPolicy", "narwhal-engines") in objects
+
+
+@pytest.mark.slow
+def test_engine_egress_policy_includes_api_server_and_extra_dns_peers(tmp_path):
+    api_server = [{"ipBlock": {"cidr": "192.0.2.1/32"}}]
+    extra_dns = [{"ipBlock": {"cidr": "169.254.20.10/32"}}]
+    values = chart_check.values()
+    values["networkPolicy"] = {
+        "enabled": True,
+        "engineEgress": {
+            "enabled": True,
+            "apiServer": api_server,
+            "dns": extra_dns,
+        },
+    }
+
+    objects = render(values, tmp_path)
+
+    egress = objects["NetworkPolicy", "narwhal-engines"]["spec"]["egress"]
+    assert egress[0] == {
+        "to": [{"namespaceSelector": {}}, *extra_dns],
+        "ports": [
+            {"protocol": "UDP", "port": 53},
+            {"protocol": "TCP", "port": 53},
+        ],
+    }
+    assert {"to": api_server} in egress

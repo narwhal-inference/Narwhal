@@ -189,20 +189,24 @@ If your SSH key has a passphrase, load it into `ssh-agent`. `init` and the first
 
 ## Limit outbound engine traffic
 
-On SSH hosts, engine containers run with `--network host` so remote direct memory access (RDMA) and UCX transports can use host interfaces directly. `narwhal deploy` runs over SSH as an unprivileged user without `sudo`, so it does not modify host `nftables` or `iptables` tables. Apply outbound rules as root on dedicated engine hosts when you want to restrict which addresses engine containers can reach (for example, to limit vLLM media fetches to `spec.serving.mediaDomains`).
+On SSH hosts, engine containers run with `--network host` so RDMA and UCX transports can use host interfaces directly. `narwhal deploy` connects as an unprivileged user without `sudo`, so it does not edit host `nftables` or `iptables` tables. Apply outbound rules as root on dedicated engine hosts to limit the addresses containers can reach, including `spec.serving.mediaDomains`.
 
-The example `nftables` policy below allows loopback traffic, established connections, DNS lookups to configured resolvers, fleet peers, container registries, model stores, and approved media hosts. Replace the placeholder IP sets with your real addresses before loading the table.
+The example IPv4 `nftables` policy allows loopback traffic, established connections, DNS, NTP clock sync, and fleet peers. It also allows HTTP and HTTPS to approved external hosts. Replace the placeholder sets with your real addresses before loading the table.
 
-```nftables
-table inet narwhal_egress {
+!!! warning
+
+    Loading a default-drop output policy with missing DNS, peer, registry, or model-store addresses cuts off outbound traffic and can break running workloads. Keep a root console open while testing. Inbound SSH replies match `ct state established,related accept`, but new outbound SSH connections are dropped unless you add an allow rule.
+
+```text
+table ip narwhal_egress {
   set fleet_peers {
     type ipv4_addr
-    elements = { 10.0.0.1, 10.0.0.2 }
+    elements = { 192.0.2.11, 192.0.2.12 }
   }
 
   set dns_servers {
     type ipv4_addr
-    elements = { 10.0.0.53 }
+    elements = { 192.0.2.53 }
   }
 
   set allowed_external {
@@ -216,6 +220,7 @@ table inet narwhal_egress {
     ct state established,related accept
     ip daddr @dns_servers udp dport 53 accept
     ip daddr @dns_servers tcp dport 53 accept
+    udp dport 123 accept
     ip daddr @fleet_peers accept
     ip daddr @allowed_external tcp dport { 80, 443 } accept
     reject with icmpx type admin-prohibited
@@ -223,4 +228,4 @@ table inet narwhal_egress {
 }
 ```
 
-Include your SSH client subnet, container registry, and model store addresses before applying a default-drop output policy, or keep an active root console open while testing so you do not lock yourself out of the host. Refresh `@allowed_external` when DNS records for allowed domains rotate to new IP addresses. See [Network policy](../concepts/security.md#network-policy) for what IP-based egress rules do not cover.
+Include witness, monitoring, registry, and model-store addresses when they run on separate hosts. Refresh `@allowed_external` when DNS records for allowed domains rotate. On dual-stack or IPv6 hosts, add a matching `table ip6` policy that allows ICMPv6 neighbor discovery instead of using `table inet` with IPv4-only sets. See [Network policy](../concepts/security.md#network-policy) for what IP-based rules do not cover.

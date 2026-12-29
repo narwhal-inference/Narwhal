@@ -899,7 +899,23 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Restrict engine pod egress to DNS, fleet engines, routers, modelStore peers, and mediaHosts peers"
+              "description": "Restrict engine pod egress to DNS, fleet engines, routers, and configured extra peers"
+            },
+            "dns": {
+              "type": "array",
+              "description": "Extra NetworkPolicy peers allowed on TCP and UDP port 53, such as NodeLocal DNSCache",
+              "items": {
+                "type": "object",
+                "minProperties": 1
+              }
+            },
+            "apiServer": {
+              "type": "array",
+              "description": "NetworkPolicy peers for the Kubernetes API server when policy covers component: engine pods",
+              "items": {
+                "type": "object",
+                "minProperties": 1
+              }
             },
             "modelStore": {
               "type": "array",

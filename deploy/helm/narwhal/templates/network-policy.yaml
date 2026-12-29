@@ -55,6 +55,9 @@ spec:
   egress:
     - to:
         - namespaceSelector: {}
+        {{- with $egress.dns }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
         - protocol: UDP
           port: 53
@@ -72,6 +75,10 @@ spec:
             matchLabels:
               app.kubernetes.io/name: narwhal
               app.kubernetes.io/component: router
+    {{- with $egress.apiServer }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
     {{- with $egress.modelStore }}
     - to:
         {{- toYaml . | nindent 8 }}

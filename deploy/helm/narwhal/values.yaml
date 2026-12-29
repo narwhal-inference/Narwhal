@@ -68,6 +68,13 @@ networkPolicy:
   monitoring: []
   engineEgress:
     enabled: true
+    # NetworkPolicy peers for extra DNS resolvers such as NodeLocal DNSCache:
+    # [{"ipBlock": {"cidr": "169.254.20.10/32"}}].
+    dns: []
+    # NetworkPolicy peers for the Kubernetes API server when a CNI enforces policy on
+    # component: engine pods so the attestation sidecar can read its pod:
+    # [{"ipBlock": {"cidr": "192.0.2.1/32"}}].
+    apiServer: []
     # NetworkPolicy peers for a networked model store, such as
     # [{"ipBlock": {"cidr": "198.51.100.10/32"}}].
     modelStore: []
