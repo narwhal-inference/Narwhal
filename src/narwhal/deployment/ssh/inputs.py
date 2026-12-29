@@ -44,7 +44,7 @@ from ..pipeline.runner.contract import Input
 from ..provision import discovery
 from ..remote import mount_layout
 from ..spec import router_settings
-from ..spec.hosts import Host
+from ..spec.hosts import ROUTER_ROLES, Host
 from ..spec.inputs import (
     CALIBRATION,
     FABRIC_TEST,
@@ -70,6 +70,7 @@ _LOOPBACK = re.compile(r"localhost|127\.[0-9.]+|::1|\[::1\]")
 _PORT_RANGE = re.compile(r"([0-9]{1,5})-([0-9]{1,5})")
 _UNBOUND = re.compile(r"[:,\x00-\x1f\x7f]").search
 _IMAGE = re.compile(r"(?:sha256:|[^\s]+@sha256:)[0-9a-f]{64}")
+_NODE_VAR = re.compile(r"^NARWHAL_NODE_[0-9]+_")
 
 
 @dataclass(frozen=True)
@@ -496,12 +497,19 @@ def inputs(env: Mapping[str, str], trial: capacity.Snapshot | None = None) -> di
         for name, value in env.items()
         if name.startswith("NARWHAL_") and claimed_by(name) is None
     }
+    try:
+        intra_host_sensitive = bool(backend.engine_launcher().intra_host_environment)
+    except ValueError:
+        intra_host_sensitive = False
+    destination_instances, discovery_instances = _sliced_inputs(
+        env, hosts, discovered, intra_host_sensitive
+    )
     source = "environment"
     return {
         "access": Input.value(access, "NARWHAL_SSH_KNOWN_HOSTS and the password variables"),
-        "destinations": Input.value(destinations, DESTINATIONS),
+        "destinations": Input.value(destinations, DESTINATIONS, instances=destination_instances),
         "router_hosts": Input.value(router_hosts, DESTINATIONS),
-        "discovery": Input.value(discovered, source),
+        "discovery": Input.value(discovered, source, instances=discovery_instances),
         "model": Input.value(model, source if model else "no NARWHAL_MODEL_SOURCE"),
         "release": Input.value(_values(env, RELEASE), "spec.release"),
         "slo": Input.value(_values(env, (*SLO, router_settings.ENV)), source),
@@ -535,6 +543,67 @@ def inputs(env: Mapping[str, str], trial: capacity.Snapshot | None = None) -> di
 
 
 DESTINATIONS = "the SSH destination variables"
+
+
+def _sliced_inputs(
+    env: Mapping[str, str],
+    hosts: Sequence[Host],
+    discovered: Mapping[str, str],
+    intra_host_sensitive: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    router_host_ids = {host.id for host in hosts if set(host.roles) & set(ROUTER_ROLES)}
+    engine_hosts = [host for host in hosts if any(r.startswith("engine-") for r in host.roles)]
+    destination_instances: dict[str, Any] = {}
+    discovery_instances: dict[str, Any] = {}
+
+    def engine_discovered(role: str) -> dict[str, str]:
+        prefix = f"NARWHAL_NODE_{node_number(role)}_"
+        return {
+            name: value
+            for name, value in discovered.items()
+            if not _NODE_VAR.match(name) or name.startswith(prefix)
+        }
+
+    for host in hosts:
+        host_engines = [role for role in host.roles if role.startswith("engine-")]
+        destination_instances[f"H:{host.id}"] = {
+            "ssh": env[host.ssh_env],
+            "has_engine": bool(host_engines),
+        }
+        for role in host_engines:
+            dest_slice: dict[str, Any] = {
+                "host": host.id,
+                "ssh": env[host.ssh_env],
+                "colocated": len(host_engines) > 1,
+            }
+            if intra_host_sensitive:
+                dest_slice["single_host"] = len(engine_hosts) == 1
+            destination_instances[f"E:{role}"] = dest_slice
+            destination_instances[f"G:{role}"] = dest_slice
+            disc_slice = engine_discovered(role)
+            discovery_instances[f"E:{role}"] = disc_slice
+            discovery_instances[f"G:{role}"] = disc_slice
+        if host.id not in router_host_ids:
+            discovery_instances[f"H:{host.id}"] = {
+                role: engine_discovered(role) for role in host_engines
+            }
+    for src in engine_hosts:
+        for dst in engine_hosts:
+            if src.id == dst.id:
+                continue
+            edge = f"{src.id}-to-{dst.id}"
+            destination_instances[f"X:{edge}"] = {
+                h.id: {
+                    "ssh": env[h.ssh_env],
+                    "roles": [r for r in h.roles if r.startswith("engine-")],
+                }
+                for h in (src, dst)
+            }
+            discovery_instances[f"X:{edge}"] = {
+                h.id: {r: engine_discovered(r) for r in h.roles if r.startswith("engine-")}
+                for h in (src, dst)
+            }
+    return destination_instances, discovery_instances
 
 
 def placed(env: Mapping[str, str], hosts: Sequence[Host], *, engines: bool) -> dict[str, Any]:

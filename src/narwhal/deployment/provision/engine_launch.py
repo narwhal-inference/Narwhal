@@ -115,7 +115,7 @@ def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
 
 
 def expose_colocated_gpus(launches: dict[str, dict], hosts: list[list[str]]) -> None:
-    """Make the GPUs of the other CUDA engines on a host visible to each of them."""
+    """Expose peer host GPUs in `CUDA_VISIBLE_DEVICES` for colocated CUDA engines."""
     for roles in hosts:
         cuda = [
             role
@@ -124,9 +124,21 @@ def expose_colocated_gpus(launches: dict[str, dict], hosts: list[list[str]]) -> 
             and launches[role]["transfer"]["gpu_tls"] == "cuda"
             and "shared_device" not in launches[role]
         ]
+        shared = {
+            gpu
+            for role in roles
+            if role in launches and "shared_device" in launches[role]
+            for gpu in launches[role]["gpu_ids"]
+        }
         for role in cuda:
             own = launches[role]["gpu_ids"]
-            peers = [d for other in cuda for d in launches[other]["gpu_ids"] if d not in own]
+            host_pool = launches[role].get("host_gpu_ids")
+            pool = (
+                host_pool
+                if len(cuda) >= 2 and isinstance(host_pool, list)
+                else [d for other in cuda for d in launches[other]["gpu_ids"]]
+            )
+            peers = [d for d in pool if d not in own and d not in shared]
             launches[role]["environment"]["CUDA_VISIBLE_DEVICES"] = ",".join(
                 [*own, *dict.fromkeys(peers)]
             )

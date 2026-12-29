@@ -324,10 +324,11 @@ def _reruns(*names: str) -> tuple[Rerun, ...]:
     return tuple(Rerun(name) for name in names)
 
 
-def _onward(name: str) -> Rerun:
-    return Rerun(name, onward=True)
+def _onward(name: str, *, besides: tuple[str, ...] = ()) -> Rerun:
+    return Rerun(name, onward=True, besides=besides)
 
 
+_ENGINE_ONWARD_BESIDES = ("witness-start", "load-balancer")
 _SERVING = ("preflight", "router-start", "trial")
 _GEOMETRY_RERUNS = (
     Rerun("cache-groups"),
@@ -351,7 +352,12 @@ FACTS = (
         WORKSTATION,
         "SSH destination or engines of an engine host",
         "Each engine host's SSH destination and engine roles",
-        (Rerun("access"), Rerun("images"), Rerun("model"), _onward("discover")),
+        (
+            Rerun("access"),
+            Rerun("images"),
+            Rerun("model"),
+            _onward("discover", besides=_ENGINE_ONWARD_BESIDES),
+        ),
     ),
     Fact(
         "router_hosts",
@@ -383,7 +389,7 @@ FACTS = (
         "Hardware, model, image, checkpoint, launch policy, route or transport",
         "The engine, model, port, fabric interface and launch fields of the fleet file, the "
         "live image ID and the checkpoint tree digest",
-        (_onward("discover"),),
+        (_onward("discover", besides=_ENGINE_ONWARD_BESIDES),),
     ),
     Fact(
         "model",
@@ -400,18 +406,17 @@ FACTS = (
         WORKSTATION,
         "Staged checkpoint changed or removed on an engine host",
         "The file status fingerprint of each engine host's model directory",
-        (Rerun("model"), _onward("discover")),
+        (Rerun("model"), _onward("discover", besides=_ENGINE_ONWARD_BESIDES)),
     ),
     Fact(
         "topology",
         PRODUCT,
         WORKSTATION,
         "Topology that discover derived",
-        "Each engine's host, GPU IDs, ports, fabric interface and transport, the source of each "
-        "derived value and, for remote direct memory access (RDMA), the host channel adapter "
-        "(HCA) port, the global identifier (GID) index and the mode of RDMA over Converged "
-        "Ethernet (RoCE)",
-        (_onward("roles"),),
+        "Each engine's host, GPU IDs, ports, fabric interface, transport, and value sources. "
+        "For remote direct memory access (RDMA), includes the host channel adapter (HCA) port, "
+        "global identifier (GID) index, and RDMA over Converged Ethernet (RoCE) mode",
+        (_onward("roles", besides=_ENGINE_ONWARD_BESIDES),),
     ),
     Fact(
         "release",

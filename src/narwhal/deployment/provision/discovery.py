@@ -517,6 +517,7 @@ def build_records(
             launches[role] = {
                 "accelerator": product,
                 "gpu_ids": ids,
+                "host_gpu_ids": [str(g["id"]) for g in observed["gpus"] if g["name"] == product],
                 "tensor_parallel_size": tp,
                 "gpu_visibility_env": "ROCR_VISIBLE_DEVICES"
                 if observed["runtime"] == "rocm"

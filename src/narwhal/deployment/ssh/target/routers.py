@@ -33,6 +33,7 @@ from ...spec.inputs import (
 )
 from ..inputs import Pair, pair, paired
 from . import deployment as ssh_target
+from . import membership
 
 if TYPE_CHECKING:
     from .deployment import Deployment
@@ -112,6 +113,8 @@ class Routers:
 
     def preflight(self, context: StageContext) -> None:
         """Run the preflight check of the fleet on a router host."""
+        if membership.preflight_adopted(self.deployment, context):
+            return
         work = self.deployment.remote(context)
         self.router_step(
             context,
@@ -218,6 +221,14 @@ class Routers:
             if kept is not None:
                 self._measure(context, host, env, remote_dir, (url, peer), values)
                 return kept
+            adopted = membership.adopt_on_router(
+                self.deployment, context, host, units, previous, state, url, peer
+            )
+            if adopted is not None:
+                membership.measure_adopted_router(
+                    self.deployment, context, host, env, remote_dir, (url, peer), values, previous
+                )
+                return adopted
         stopped = []
         halted = None
         if primary:
@@ -232,10 +243,13 @@ class Routers:
             raise
         if halted:
             self._remove_standby_router(context, ssh, halted)
+        extras = membership.router_record_extras(
+            self.deployment, context, host, fleet, stop_removed=primary, ssh=ssh
+        )
         journal = self.deployment.remote(context) + "/journal.jsonl"
         ssh_target.write_json(
             context.directory / "router.json",
-            {**state, "url": url, "lease": lease, "journal": journal},
+            {**state, "url": url, "lease": lease, "journal": journal, **extras},
         )
         self._measure(context, host, env, remote_dir, (url, peer), values)
         identity = {"host": host.id, **started.record()}
@@ -475,6 +489,14 @@ class Routers:
             if kept is not None:
                 self._measure(context, host, env, remote_dir, (url,), values)
                 return kept
+            adopted = membership.adopt_on_router(
+                self.deployment, context, host, units, previous, state, url
+            )
+            if adopted is not None:
+                membership.measure_adopted_router(
+                    self.deployment, context, host, env, remote_dir, (url,), values, previous
+                )
+                return adopted
         address = urlsplit(url)
         argv = [
             "narwhal-serve",
@@ -500,10 +522,18 @@ class Routers:
             [(url + "/health", ssh_target.HEALTH_SECONDS)],
             self._router_stop_timeout(fleet),
         )
+        extras = membership.router_record_extras(
+            self.deployment,
+            context,
+            host,
+            fleet,
+            stop_removed=True,
+            ssh=self.deployment.ssh(context, env),
+        )
         journal = self.deployment.remote(context) + "/journal.jsonl"
         ssh_target.write_json(
             context.directory / "router.json",
-            {**state, "url": url, "lease": None, "journal": journal},
+            {**state, "url": url, "lease": None, "journal": journal, **extras},
         )
         self._measure(context, host, env, remote_dir, (url,), values)
         identity = {"host": host.id, **started.record()}
