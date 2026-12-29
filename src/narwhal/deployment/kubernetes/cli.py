@@ -1164,7 +1164,7 @@ class KubernetesWatchReader:
         return self._sample_at
 
     def sample_clock(self) -> float:
-        """Return the router scrape timestamp of the current sample, or the session clock."""
+        """Router scrape timestamp of the current sample, or the session clock."""
         return self._sample_at if self._sample_at is not None else self.session.clock()
 
     def _send_request(self, *, stop: bool = False) -> str:

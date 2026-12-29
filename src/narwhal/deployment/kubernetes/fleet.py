@@ -35,6 +35,7 @@ REQUEST_INTERVAL_SECONDS = 5.0
 RUNNING = "a fleet request is running; retry"
 MAX_DEADLINE_SECONDS = 86400.0
 DEFAULT_WAIT_TIMEOUT_SECONDS = 600.0
+MAX_WAIT_TIMEOUT_SECONDS = 7 * MAX_DEADLINE_SECONDS
 WATCH_TTL_SECONDS = 30.0
 WATCH_MAX_TTL_SECONDS = 600.0
 WATCH_MAX_INTERVAL_SECONDS = 3600.0
@@ -363,8 +364,10 @@ def _check_request(
     if timeout_s is not None:
         if not wait:
             problems.append("timeoutS goes with wait only")
-        elif not (math.isfinite(timeout_s) and 0 < timeout_s <= MAX_DEADLINE_SECONDS):
-            problems.append(f"timeoutS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
+        elif not (math.isfinite(timeout_s) and 0 < timeout_s <= MAX_WAIT_TIMEOUT_SECONDS):
+            problems.append(
+                f"timeoutS must be positive seconds, at most {MAX_WAIT_TIMEOUT_SECONDS:g}"
+            )
     if entry is not None:
         if verb != "join":
             problems.append("entry goes with join only")
