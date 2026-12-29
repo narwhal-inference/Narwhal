@@ -263,7 +263,12 @@ EVERY = set(DEPLOY_GRAPH.order())
         ("profiling", {"profile", "fleet-limits", "preflight", "router-start", "trial"}),
         ("profile_method", {"profile", "fleet-limits", "preflight", "router-start", "trial"}),
         ("calibration_method", {"calibrate", "fleet-limits", "preflight", "router-start", "trial"}),
-        ("topology", EVERY - {"access", "images", "model", "discover"}),
+        ("destinations", EVERY - {"witness-start", "load-balancer"}),
+        ("discovery", EVERY - {"access", "images", "model", "witness-start", "load-balancer"}),
+        (
+            "topology",
+            EVERY - {"access", "images", "model", "discover", "witness-start", "load-balancer"},
+        ),
         ("slo", {"fleet-limits", "preflight", "router-start", "trial"}),
         ("trial", {"trial"}),
         ("launch", {"engine-check", "engine-start"}),

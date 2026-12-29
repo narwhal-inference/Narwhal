@@ -174,14 +174,38 @@ On Kubernetes:
 - For a standalone pod not owned by NarwhalFleet, run `kubectl delete pod <pod>`.
 - Do **not** run `kubectl delete pod` on a pod owned by NarwhalFleet. The StatefulSet recreates the pod immediately and stalls router readmission. Edit the NarwhalFleet manifest instead.
 
-!!! warning
-
-    On SSH hosts, rerunning `narwhal deploy run` after you edit the fleet topology restarts all engines and interrupts serving.
-
-If `narwhal-fleet.yaml` still lists the removed engine, `remove` prints a warning because `narwhal fleet reset` and `narwhal deploy run` will add it back. To make the removal permanent:
+If `narwhal-fleet.yaml` still lists the removed engine, `remove` prints a warning. `narwhal fleet reset` and `narwhal deploy run` add listed engines back. To make the removal permanent:
 
 1. Remove the engine from `narwhal-fleet.yaml`.
-2. Rerun the deployment. See [Rerunning a deployment](../deploy/rerun.md).
+2. Rerun the deployment. See [Add or remove an engine on SSH hosts](../deploy/rerun.md#add-or-remove-an-engine-on-ssh-hosts).
+
+## Change membership through the fleet file
+
+On SSH hosts, update `spec.engines.nodes` in `narwhal-fleet.yaml` to add or remove an engine while the fleet continues to serve:
+
+1. Edit `spec.engines.nodes` in `narwhal-fleet.yaml` to add or remove the engine entry.
+2. Preview the planned engine changes:
+
+    ```bash
+    narwhal deploy plan
+    ```
+
+    `plan` prints `Note: Engines: starts <list>, joins <list>, removes <list>, keeps <list>`.
+
+3. Apply the membership change:
+
+    ```bash
+    narwhal deploy run
+    ```
+
+    On success, `run` keeps the primary router and unchanged engines running in their existing containers.
+
+When only `spec.engines.nodes` changes, `run` updates only the affected engines:
+
+- When you add an engine, `run` starts, profiles, calibrates, and joins only that engine. If the primary router refuses the join, `run` stops, names the failed check, and leaves existing engines serving.
+- When you remove an engine, `run` drains and removes it from router membership, then stops its engine container and sidecar.
+
+If you also change another fleet setting (such as `spec.engines.image` or `spec.slo`), `run` executes every stage that the change requires. For stage reuse details, see [Add or remove an engine on SSH hosts](../deploy/rerun.md#add-or-remove-an-engine-on-ssh-hosts).
 
 ## Return the fleet to its fleet file
 
@@ -206,4 +230,6 @@ To reconcile the fleet:
     - Status `0`: every configured engine is `active` and in membership (`reset` keeps unconfigured members running without failing).
     - Status `3`: at least one configured engine still differs from the fleet file (such as `draining`, `ejected`, or `quarantined`).
 
-3. If an engine was still `draining`, wait for its drain to finish, then run `narwhal fleet reset` again. Automatic recovery handles ejected engines without operator action.
+3. If an engine is still `draining`, wait for its drain to finish, then run `narwhal fleet reset` again.
+
+Automatic recovery handles ejected engines without operator action.

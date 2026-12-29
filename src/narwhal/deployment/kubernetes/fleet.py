@@ -16,7 +16,9 @@ from ..spec.fleet_resource import identity as fleet_resource
 FLEET_REQUEST = fleet_resource.FLEET_REQUEST
 VERBS = ("status", "drain", "readmit", "join", "remove", "restart", "reset")
 ACTIONS = ("drain", "readmit", "join", "remove", "restart", "reset")
+ROUTER_ROLES = ("router", "standby-router")
 JOIN_RELEASE = "0.66.0"
+ROUTER_RESTART_RELEASE = "0.66.0"
 NONCE = re.compile(r"[0-9a-f]{32}")
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ENTRY_IID = re.compile(r"[A-Za-z0-9._-]+")
@@ -32,7 +34,7 @@ MAX_DEADLINE_SECONDS = 86400.0
 
 @dataclass(frozen=True)
 class Request:
-    """Fleet request carrying nonce, verb, target engines, deadline, join entry, and wave flag."""
+    """Fleet request carrying nonce, verb, engines, deadline, join entry, wave, or router role."""
 
     nonce: str
     verb: str
@@ -40,10 +42,18 @@ class Request:
     deadline_s: float | None = None
     entry: Mapping[str, Any] | None = None
     wave: bool = False
+    role: str | None = None
+    allow_outage: bool = False
 
     def __post_init__(self) -> None:
         problems, canonical = _check_request(
-            self.verb, self.engines, self.deadline_s, self.entry, self.wave
+            self.verb,
+            self.engines,
+            self.deadline_s,
+            self.entry,
+            self.wave,
+            self.role,
+            self.allow_outage,
         )
         if canonical is not None:
             object.__setattr__(self, "entry", canonical)
@@ -66,6 +76,10 @@ class Request:
             payload["entry"] = dict(self.entry)
         if self.wave:
             payload["wave"] = True
+        if self.role is not None:
+            payload["role"] = self.role
+        if self.allow_outage:
+            payload["allowOutage"] = True
         return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
@@ -84,14 +98,19 @@ class Request:
             "deadlineS",
             "entry",
             "wave",
+            "role",
+            "allowOutage",
         }:
             raise ValueError(
-                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry and wave"
+                f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry, wave, role "
+                "and allowOutage"
             )
         engines = found.get("engines", [])
         deadline = found.get("deadlineS")
         entry = found.get("entry")
         wave = found.get("wave", False)
+        role = found.get("role")
+        allow_outage = found.get("allowOutage", False)
         if (
             not isinstance(engines, list)
             or (
@@ -100,10 +119,13 @@ class Request:
             )
             or (entry is not None and not isinstance(entry, dict))
             or not isinstance(wave, bool)
+            or (role is not None and not isinstance(role, str))
+            or not isinstance(allow_outage, bool)
         ):
             raise ValueError(
                 f"{FLEET_REQUEST}: engines must be a list, deadlineS a number of seconds, "
-                "entry must be an engine entry object and wave must be a boolean"
+                "entry must be an engine entry object, wave must be a boolean, allowOutage must "
+                "be a boolean and role must be a string"
             )
         return cls(
             str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
@@ -112,6 +134,8 @@ class Request:
             None if deadline is None else float(deadline),
             entry,
             wave,
+            role,
+            allow_outage,
         )
 
 
@@ -121,9 +145,11 @@ def check(
     deadline_s: float | None,
     entry: Mapping[str, Any] | None = None,
     wave: bool = False,
+    role: str | None = None,
+    allow_outage: bool = False,
 ) -> list[str]:
     """Validation error messages for fleet request arguments."""
-    return _check_request(verb, engines, deadline_s, entry, wave)[0]
+    return _check_request(verb, engines, deadline_s, entry, wave, role, allow_outage)[0]
 
 
 def _check_request(
@@ -132,6 +158,8 @@ def _check_request(
     deadline_s: float | None,
     entry: Mapping[str, Any] | None,
     wave: bool = False,
+    role: str | None = None,
+    allow_outage: bool = False,
 ) -> tuple[list[str], dict[str, Any] | None]:
     problems = []
     canonical: dict[str, Any] | None = None
@@ -141,6 +169,19 @@ def _check_request(
         problems.append("wave must be a boolean")
     elif wave and verb != "drain":
         problems.append("wave goes with drain only")
+    if not isinstance(allow_outage, bool):
+        problems.append("allowOutage must be a boolean")
+    elif allow_outage and (verb != "restart" or role is None):
+        problems.append("allowOutage goes with restart and role only")
+    if role is not None:
+        if not isinstance(role, str) or role not in ROUTER_ROLES:
+            problems.append("role must be router or standby-router")
+        if verb != "restart":
+            problems.append("role goes with restart only")
+        if engines:
+            problems.append("restart with role does not take an engine")
+        if deadline_s is not None:
+            problems.append("deadlineS does not apply to restart with role")
     if verb == "drain":
         if wave and engines:
             problems.append("drain with wave names no engine")
@@ -154,15 +195,31 @@ def _check_request(
             problems.append("join takes either one engine ID or entry, not both")
         elif entry is None and len(engines) != 1:
             problems.append("join names one engine or sets entry")
-    elif verb in ("remove", "restart"):
+    elif verb == "remove":
         if len(engines) != 1:
-            problems.append(f"{verb} names one engine")
+            problems.append("remove names one engine")
         elif (
             not isinstance(engines[0], str)
             or not ENTRY_IID.fullmatch(engines[0])
             or engines[0] in (".", "..")
         ):
-            problems.append(f"{verb} engine ID must hold only letters, digits, '.', '_' and '-'")
+            problems.append("remove engine ID must hold only letters, digits, '.', '_' and '-'")
+    elif verb == "restart":
+        if role is None:
+            if len(engines) != 1:
+                problems.append(
+                    "restart names one engine or sets role"
+                    if not engines
+                    else "restart names one engine"
+                )
+            elif (
+                not isinstance(engines[0], str)
+                or not ENTRY_IID.fullmatch(engines[0])
+                or engines[0] in (".", "..")
+            ):
+                problems.append(
+                    "restart engine ID must hold only letters, digits, '.', '_' and '-'"
+                )
     elif engines:
         problems.append(f"{verb} names no engine")
     if len(engines) > MAX_ENGINES or not all(
@@ -200,8 +257,25 @@ def _check_request(
     return problems, canonical
 
 
-def stale_controller_error(verb: str, error: str, *, wave: bool = False) -> bool:
+def required_controller_release(verb: str, *, wave: bool = False, role: str | None = None) -> str:
+    """Minimum controller release required for a fleet request."""
+    _ = wave
+    if verb == "restart" and role is not None:
+        return ROUTER_RESTART_RELEASE
+    return JOIN_RELEASE
+
+
+def stale_controller_error(
+    verb: str, error: str, *, wave: bool = False, role: str | None = None
+) -> bool:
     """Whether a request refusal comes from an older controller release."""
+    if verb == "restart" and role is not None:
+        return (
+            "holds only nonce, verb, engines and deadlineS" in error
+            or "holds only nonce, verb, engines, deadlineS and entry" in error
+            or "holds only nonce, verb, engines, deadlineS, entry and wave" in error
+            or ("verb must be one of" in error and "not 'restart'" in error)
+        )
     if verb in ("join", "remove", "restart"):
         return "holds only nonce, verb, engines and deadlineS" in error or (
             "verb must be one of" in error and f"not {verb!r}" in error

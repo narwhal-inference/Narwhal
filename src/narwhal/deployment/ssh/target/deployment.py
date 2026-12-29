@@ -482,15 +482,23 @@ class Deployment:
 
     def package_of(self, context: StageContext) -> tuple[dict[str, str], str, Path]:
         """Stage environment, remote directory and role files from a stage context."""
-        first = Topology(self).instances(HOST)[0]
-        return self.layout(
-            context.outputs("discover"), context.outputs("roles", first), context.run_id
-        )
+        primary = self.primary()
+        try:
+            rolled = context.outputs("roles", primary)
+        except (ValueError, KeyError):
+            first = Topology(self).instances(HOST)[0]
+            rolled = context.outputs("roles", first)
+        return self.layout(context.outputs("discover"), rolled, context.run_id)
 
     def recorded_package(self) -> tuple[dict[str, str], str, Path]:
         """Stage environment, remote directory and role files from the run record."""
-        first = Topology(self).instances(HOST)[0]
-        return self.layout(self.recorded("discover"), self.recorded("roles", first), self.run_id())
+        primary = self.primary()
+        try:
+            rolled = self.recorded("roles", primary)
+        except Unpassed:
+            first = Topology(self).instances(HOST)[0]
+            rolled = self.recorded("roles", first)
+        return self.layout(self.recorded("discover"), rolled, self.run_id())
 
     def _host_image(self, imaged: Path, host: Host) -> str:
         found = read_json(imaged / images.EVIDENCE)
@@ -721,7 +729,7 @@ class Topology:
     def related(self, relation: str, instance: str) -> Sequence[str]:
         """Instances related to an engine through its cache group."""
         group = cache_groups.group_of(self.deployment.recorded("cache-groups"), instance)
-        if group is None:
+        if group is None or group["representative"] != instance:
             return []
         if relation == "group":
             return [group["representative"]]
