@@ -5,26 +5,26 @@ type: guide
 
 # Gateway API and Istio
 
-Use the Helm chart's `gateway` values to expose a Kubernetes fleet through an existing Gateway API Gateway. No extra deployment stage is needed.
+Set the Helm chart's `gateway` values to expose a Kubernetes fleet through an existing Gateway API Gateway during `helm install` or `helm upgrade`.
 
-For fleet deployment itself, see [Deploying to Kubernetes](../deploy/kubernetes.md). For all `gateway` values, see [Helm chart values](../reference/configuration/helm-values.md).
+See [Deploying to Kubernetes](../deploy/kubernetes.md) to deploy the fleet, and [Helm chart values](../reference/configuration/helm-values.md) for every `gateway` field.
 
 ## Prerequisites
 
 - A ready Kubernetes fleet (see [Deploying to Kubernetes](../deploy/kubernetes.md)).
-- A Gateway API implementation in the cluster. Tested with Istio 1.32.0, Gateway API v1.7.0 standard-channel custom resource definitions (CRDs), and Inference Extension v1.6.2 (`InferencePool` CRD).
+- A Gateway API controller in the cluster. Narwhal is tested with Istio 1.32.0, Gateway API v1.7.0 standard-channel custom resource definitions (CRDs), and Inference Extension v1.6.2 (`InferencePool` CRD).
 - `helm`, `kubectl`, and (for Istio) `istioctl` on your workstation.
 
 ## Choose a mode
 
-Set `gateway.mode` to one of two values. In both modes, you supply the Gateway in `gateway.parentRefs`, and the chart renders `HTTPRoute` `<release>`:
+Set `gateway.mode` and name the target Gateway in `gateway.parentRefs`. In both modes, the chart renders `HTTPRoute` `<release>`:
 
 | Mode | You supply | Chart creates | Request path |
 | --- | --- | --- | --- |
-| `httpRoute` | A Gateway accepting routes from the fleet namespace | `HTTPRoute` targeting Service `haproxy` on port 8000 | Gateway, HAProxy, primary router |
-| `inferencePool` | A Gateway supporting Gateway API Inference Extension, the `InferencePool` CRD, and (with `networkPolicy.enabled`) Gateway pods in `gateway.peers` | `HTTPRoute` targeting `InferencePool` `<release>`, the pool selecting both router pods, and Deployment/Service/ServiceAccount/Role/RoleBinding `<release>-endpoint-picker` (plus a NetworkPolicy under `networkPolicy.enabled` and PodMonitor under `monitoring.serviceMonitors.enabled`) | Gateway forwards directly to the router chosen by the endpoint picker, bypassing HAProxy |
+| `httpRoute` | A Gateway accepting routes from the fleet namespace | `HTTPRoute` targeting Service `haproxy` on port 8000 | Gateway to HAProxy to the primary |
+| `inferencePool` | A Gateway with Inference Extension support, the `InferencePool` CRD, and `gateway.peers` when `networkPolicy.enabled` is `true` | `HTTPRoute` and `InferencePool` `<release>` (both router pods on port 8000), `<release>-endpoint-picker` (`Deployment`, `Service`, `ServiceAccount`, `Role`, `RoleBinding`), plus a `NetworkPolicy` (`networkPolicy.enabled`) and `PodMonitor` (`monitoring.serviceMonitors.enabled`) | Gateway directly to the router selected by the endpoint picker, bypassing HAProxy |
 
-The `HTTPRoute` matches only these methods and exact paths, returning HTTP 404 for everything else (including `/narwhal/*`):
+The `HTTPRoute` matches only these methods and exact paths. The Gateway returns HTTP 404 for all other paths, including `/narwhal/*`:
 
 | Method | Path |
 | --- | --- |
@@ -36,7 +36,7 @@ The `HTTPRoute` matches only these methods and exact paths, returning HTTP 404 f
 
 ## Prepare the Gateway
 
-Skip this section if your cluster already runs a Gateway that accepts routes from the fleet namespace.
+Skip this section if your cluster already has a Gateway that accepts routes from the fleet namespace.
 
 ### Install the Gateway API and Istio
 
@@ -47,7 +47,7 @@ kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/re
 istioctl install -y --set profile=minimal
 ```
 
-For `inferencePool` mode, also install the `InferencePool` CRD, enable Inference Extension in Istio, and disable default HTTP retries:
+For `inferencePool` mode, install the `InferencePool` CRD, enable Inference Extension in Istio, and disable default HTTP retries:
 
 ```bash
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.2/v1-manifests.yaml
@@ -56,11 +56,11 @@ istioctl install -y --set profile=minimal \
   --set meshConfig.defaultHttpRetryPolicy.attempts=0
 ```
 
-`meshConfig.defaultHttpRetryPolicy.attempts=0` turns off Istio's default retries so a retried request won't land on a different router than the one chosen by the endpoint picker.
+Setting `meshConfig.defaultHttpRetryPolicy.attempts=0` disables Istio's automatic retries so Istio never retries a request onto a router that the endpoint picker did not select.
 
 ### Create the Gateway
 
-Create a namespace, a TLS Secret with your serving certificate and private key, and a Gateway using GatewayClass `istio`. The Gateway terminates TLS on port 443 and also serves HTTP on port 80, accepting routes from all namespaces:
+Create the `gateway` namespace, a TLS Secret with your serving certificate and private key, and an `istio` Gateway. This Gateway terminates TLS on port 443, serves HTTP on port 80, and accepts routes from all namespaces:
 
 ```bash
 kubectl create namespace gateway
@@ -94,15 +94,15 @@ spec:
 EOF
 ```
 
-To serve TLS only, omit the `http` listener or attach the route exclusively to `https` using `"sectionName":"https"` in `gateway.parentRefs`.
+To serve HTTPS only, omit the `http` listener or attach the route exclusively to `https` with `"sectionName":"https"` in `gateway.parentRefs`.
 
-Istio creates a `LoadBalancer` Service for the Gateway. On clusters without a load balancer, the Gateway reports `Programmed=False` with reason `AddressNotAssigned`, though its ClusterIP still serves routes. Annotate the Gateway with `networking.istio.io/service-type: ClusterIP` to request a `ClusterIP` Service directly.
+Istio creates a `LoadBalancer` Service for the Gateway by default. On clusters without a load balancer, the Gateway keeps `Programmed=False` (`"reason": "AddressNotAssigned"`), even though its ClusterIP serves routes. Annotate the Gateway with `networking.istio.io/service-type: ClusterIP` to create a `ClusterIP` Service instead.
 
 ## Attach the fleet
 
 ### Route to HAProxy
 
-`gateway.parentRefs` lists the Gateways or listeners the route attaches to. Upgrade release `narwhal` into `httpRoute` mode while keeping existing values:
+Upgrade release `narwhal` to `httpRoute` mode and list the target Gateways or listeners in `gateway.parentRefs`. Replace `<version>` with the installed chart version:
 
 ```bash
 helm upgrade narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <version> \
@@ -111,13 +111,13 @@ helm upgrade narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <v
   --set-json 'gateway.parentRefs=[{"name":"inference","namespace":"gateway"}]'
 ```
 
-Pass the chart version currently installed. To restrict the route to specific hostnames, set `gateway.hostnames`.
+Set `gateway.hostnames` to restrict the route to specific hostnames.
 
 ### Route to the router pool
 
-With `networkPolicy.enabled` (the default), `inferencePool` mode also requires `gateway.peers`. The router and endpoint picker NetworkPolicies allow traffic only from those peers, and the chart refuses to render without them.
+When `networkPolicy.enabled` is `true` (the default), `helm` refuses to render `inferencePool` mode without `gateway.peers`. The router and endpoint picker NetworkPolicies admit traffic only from pods matching `gateway.peers`.
 
-Upgrade the release into `inferencePool` mode and admit pods belonging to Gateway `inference`:
+Upgrade the release to `inferencePool` mode and admit pods belonging to Gateway `inference`:
 
 ```bash
 helm upgrade narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <version> \
@@ -127,21 +127,21 @@ helm upgrade narwhal oci://ghcr.io/narwhal-inference/charts/narwhal --version <v
   --set-json 'gateway.peers=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"gateway"}},"podSelector":{"matchLabels":{"gateway.networking.k8s.io/gateway-name":"inference"}}}]'
 ```
 
-The chart creates `InferencePool` `<release>` (selecting both router pods on port 8000) plus Deployment and Service `<release>-endpoint-picker`. The picker runs `python -m narwhal.gateway.cli` from the Narwhal image, serving Envoy `ext_proc` gRPC on port 9002 and metrics on port 9090. See [Module commands](../reference/cli/modules.md) for its flags.
+`<release>-endpoint-picker` runs `python -m narwhal.gateway.cli` from the Narwhal image, serving Envoy `ext_proc` gRPC on port 9002 and metrics on port 9090. See [Module commands](../reference/cli/modules.md) for CLI flags.
 
 ## How the endpoint picker chooses a router
 
-The picker watches Lease `narwhal-router` and pods `router-0` and `router-1`, routing requests to whichever Ready router holds the Lease.
+The endpoint picker watches Lease `narwhal-router` and pods `router-0` and `router-1`. It routes each request to the Ready router holding the Lease.
 
-If no Ready router holds the Lease, the picker holds the request for up to `gateway.endpointPicker.holdSeconds` (10 by default), then returns HTTP 503. The pool uses `failureMode: FailClose`, so the Gateway rejects requests when the picker is unreachable.
+When neither Ready router holds the Lease, the picker holds requests for up to `gateway.endpointPicker.holdSeconds` (10 by default), then returns HTTP 503. `InferencePool` sets `failureMode: FailClose`, so the Gateway rejects requests if the picker is unreachable.
 
-The picker drops a lease holder if it sees no renewal within the Lease duration minus `gateway.endpointPicker.leaseSafetyMargin` and 0.5 seconds. The controller rejects routers configured with a larger `--lease-safety-margin`. Both default to 1 second, so update `gateway.endpointPicker.leaseSafetyMargin` alongside `--lease-safety-margin` in `spec.routers.args`.
+The picker stops selecting a Lease holder `gateway.endpointPicker.leaseSafetyMargin` plus 0.5 seconds before an unrenewed Lease expires. The controller rejects routers whose `--lease-safety-margin` exceeds `gateway.endpointPicker.leaseSafetyMargin`. Both default to 1 second, so update `gateway.endpointPicker.leaseSafetyMargin` whenever you change `--lease-safety-margin` in `spec.routers.args`.
 
 See [Router lease and failover](../concepts/router-failover.md) and [Deployment and process metrics](../reference/telemetry/process-metrics.md).
 
 ## Check the route
 
-Check the route status:
+Check the `HTTPRoute` status:
 
 ```bash
 kubectl get httproute narwhal --namespace narwhal
@@ -153,7 +153,7 @@ Find the Gateway Service address:
 kubectl get service --namespace gateway
 ```
 
-From a host that can reach that address, verify readiness through the Gateway:
+Verify readiness through the Gateway from a host that can reach that address:
 
 ```bash
 curl -fsS http://<gateway address>/ready
@@ -161,6 +161,6 @@ curl -fsS http://<gateway address>/ready
 
 ## Route by model name
 
-`gateway.headers` adds header matchers required on every route rule, such as `[{"name": "X-Gateway-Model-Name", "value": "<served model>"}]`. Use it when one Gateway serves multiple fleets on separate routes.
+Set `gateway.headers` to require header matches on every route rule, such as `[{"name": "X-Gateway-Model-Name", "value": "<served model>"}]`, when one Gateway serves multiple fleets on separate routes.
 
-Because `HTTPRoute` matches cannot inspect the JSON request body, the Gateway needs a body-based router to copy the model name into that header. Multi-pool routing by model name is outside the tested setup.
+`HTTPRoute` rules cannot inspect the JSON request body, so the Gateway needs a body-based router to copy the model name into that header. Multi-pool routing by model name is outside the tested setup.

@@ -16,7 +16,7 @@ CACHE_S = 15.0
 
 
 def docker_restarts(container: str) -> int | None:
-    """Restart count of a Docker container, or None when Docker reports none."""
+    """Read the restart count of `container` from Docker, or return None on failure."""
     try:
         output = subprocess.run(  # noqa: S603
             ["docker", "inspect", "--format", "{{.RestartCount}}", container],  # noqa: S607
@@ -31,7 +31,7 @@ def docker_restarts(container: str) -> int | None:
 
 
 def pod_restarts(pod: dict) -> dict[str, int]:
-    """Restart count of each container in a pod status."""
+    """Extract the restart count for each container in a Kubernetes `pod` status."""
     return {
         str(status["name"]): int(status.get("restartCount", 0))
         for status in pod.get("status", {}).get("containerStatuses") or []
@@ -40,7 +40,7 @@ def pod_restarts(pod: dict) -> dict[str, int]:
 
 
 class Cached:
-    """Reader of restart counts that keeps each reading for the cache period."""
+    """Cached restart-count reader that refreshes after `CACHE_S` seconds."""
 
     def __init__(
         self,
@@ -53,7 +53,7 @@ class Cached:
         self._at: float | None = None
 
     def __call__(self) -> dict[str, int]:
-        """Restart counts, read again after the cache period."""
+        """Return cached restart counts and refresh them after `CACHE_S` seconds."""
         now = self._clock()
         if self._at is None or now - self._at >= CACHE_S:
             try:
@@ -65,7 +65,7 @@ class Cached:
 
 
 def supervisor(process: str) -> Cached | None:
-    """Cached restart count of the container that runs this process, or None when none is named."""
+    """Build a cached restart reader for this process's Docker container, or return None."""
     container = os.environ.get(CONTAINER_ENV)
     if not container:
         return None
@@ -80,7 +80,7 @@ def supervisor(process: str) -> Cached | None:
 def render_restarts(
     supervised: dict[str, int], kubelet: dict[str, int] | None = None
 ) -> Iterator[Metric]:
-    """Metric families for the restart counts of the supervisor and the kubelet."""
+    """Yield Prometheus gauge families for Docker supervisor and kubelet restart counts."""
     yield gauge(
         "narwhal_supervisor_restarts",
         "Times Docker's restart policy restarted this process's container since it was created",

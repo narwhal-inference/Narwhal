@@ -1,4 +1,4 @@
-"""Identity and records of an engine that runs in a Kubernetes pod."""
+"""Identity and container records for an engine running in a Kubernetes pod."""
 
 from __future__ import annotations
 
@@ -29,28 +29,28 @@ BINDING_FIELDS = (
 
 
 def pod_path(path: Path) -> Path:
-    """Location of an absolute pod path under the pod root."""
+    """Resolve an absolute pod filesystem path under POD_ROOT."""
     return POD_ROOT / path.relative_to("/")
 
 
 @dataclass(frozen=True)
 class PodEngine:
-    """Live engine container of a pod with its allocated transfer device."""
+    """Live Kubernetes pod engine container and its allocated transfer device."""
 
     identity: PodIdentity
     transfer_device: dict
 
     @property
     def directory(self) -> Path:
-        """Record directory of the engine process."""
+        """Per-process record directory written by the engine container."""
         return pod_path(pod_steps.ENGINE) / f"{self.identity.pid}-{self.identity.start_ticks}"
 
     def binding(self) -> dict:
-        """Image and container IDs that bind a capture to the engine."""
+        """Return the image and container IDs that bind a capture to this engine."""
         return {"image_id": self.identity.image_id, "container_id": self.identity.container_id}
 
     def environment(self, values: dict[str, str]) -> dict[str, str]:
-        """Engine environment with the pod address and the allocated HCA filled in."""
+        """Return engine environment variables with the pod IP and allocated HCA substituted."""
         return {
             **{
                 name: value.replace(POD_ADDRESS, self.identity.pod_ip)
@@ -61,7 +61,7 @@ class PodEngine:
 
 
 def live_pod(checked: dict) -> PodEngine:
-    """Engine of the pod that runs this attestation container."""
+    """Read and validate the live PodEngine for the pod running this attestation container."""
     name = os.environ.get(POD_NAME_ENV, "")
     if not name:
         raise ValueError(
@@ -80,12 +80,12 @@ def live_pod(checked: dict) -> PodEngine:
 
 
 def engine_home(pod_evidence: Path, container_id: str) -> Path:
-    """Directory of one engine container in the pod evidence."""
+    """Return the evidence directory for one engine container ID."""
     return pod_evidence / CONTAINERS / container_id
 
 
 def write_identity(engine: PodEngine, attempt: Path) -> Path:
-    """Write the pod identity record of an engine into the attempt."""
+    """Write pod-identity.json for the pod engine into the attempt directory."""
     destination = attempt / IDENTITY_RECORD
     record = {**engine.identity.record(), "transfer_device": engine.transfer_device}
     write_private(destination, json.dumps(record, indent=2) + "\n")
@@ -93,7 +93,7 @@ def write_identity(engine: PodEngine, attempt: Path) -> Path:
 
 
 def require_identity(engine: PodEngine, attempt: Path) -> Path:
-    """Check that the engine still has the identity recorded in the attempt."""
+    """Verify that the live pod engine still matches the attempt's pod-identity.json."""
     path = attempt / IDENTITY_RECORD
     recorded = json.loads(path.read_text())
     live = engine.identity.record()
@@ -107,7 +107,7 @@ def require_identity(engine: PodEngine, attempt: Path) -> Path:
 
 
 def engine_record(engine: PodEngine, name: str) -> Path:
-    """Path of a record written by the serve step of the engine container."""
+    """Return the path to a record file written by the engine container's serve step."""
     path = engine.directory / name
     if not path.is_file():
         raise ValueError(
@@ -118,7 +118,7 @@ def engine_record(engine: PodEngine, name: str) -> Path:
 
 
 def recorded_inspection(engine: PodEngine, name: str, argv: list[str], log: Path) -> str:
-    """Standard output of an inspection recorded by the engine container, saved to a log."""
+    """Verify a recorded pod inspection, save its output to log, and return stdout."""
     records = json.loads(engine_record(engine, pod_steps.INSPECTIONS_RECORD).read_text())
     record = records.get(name)
     if not isinstance(record, dict):
@@ -153,5 +153,5 @@ def require_model_files(checked: dict) -> None:
 
 
 def model_config() -> Path:
-    """Path of the model configuration file in the pod."""
+    """Return the model config.json path inside the pod."""
     return pod_path(pod_steps.MODEL) / "config.json"

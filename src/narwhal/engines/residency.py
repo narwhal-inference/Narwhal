@@ -1,4 +1,4 @@
-"""Index of the cache blocks resident on an engine, built from its cache events."""
+"""In-memory index of resident KV cache blocks built from engine cache events."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from .kv_events import (
 
 MAX_RESIDENT_BLOCKS = 1_000_000
 MAX_TRACKED_PAGES = 4_000_000
-# The sidecar spends about 50 bytes on each retained identity, and a router that falls behind the
-# retained changes reads a snapshot.
+# Each retained block identity costs about 50 bytes in the sidecar. A router that falls behind
+# this change window resynchronizes from a full snapshot.
 MAX_RETAINED_CHANGES = 1_000
 MAX_RETAINED_CHANGE_BLOCKS = 100_000
 FULL_KINDS = frozenset({None, "full_attention", "mla_attention", "sink_full_attention"})
@@ -54,10 +54,10 @@ def _count(value: Any, name: str) -> int:
 
 
 class Records:
-    """Entries of one map of an index, copied as references and built into lists when read."""
+    """Lazy list view over snapshotted dictionary keys and values for serialization."""
 
     def __init__(self, entries: dict[Any, Any], build: Callable[[Any, Any], list[Any]]) -> None:
-        # Two lists of references take about a third of the memory of a copy of the map.
+        # Two reference lists use roughly one-third the memory of a shallow dict copy.
         self._keys = list(entries)
         self._values = list(entries.values())
         self._build = build
@@ -124,7 +124,7 @@ def _page_record(key: Hashable, page: _Page) -> list[Any]:
 
 
 class PageRuns:
-    """Merger of small cache pages into runs of a minimum token count."""
+    """Accumulator that coalesces sub-block cache pages into minimum-token runs."""
 
     def __init__(self, min_tokens: int) -> None:
         self.min_tokens = min_tokens
@@ -134,16 +134,16 @@ class PageRuns:
         return len(self._pages)
 
     def clear(self) -> None:
-        """Forget every tracked page."""
+        """Clear all tracked cache pages."""
         self._pages.clear()
 
     def records(self) -> Records:
-        """Tracked pages formatted for `restore`."""
+        """Snapshot tracked pages as lazy serialization records for `restore`."""
         return Records(self._pages, _page_record)
 
     def restore(self, saved: Any, shared: dict[Any, Any] | None = None) -> None:
         """Replace tracked pages with saved records."""
-        # `shared` maps each decoded hash to the one object that the restored contents keep.
+        # `shared` interns decoded hashes so restored tables share one object per unique hash.
         shared = {} if shared is None else shared
         pages: dict[Hashable, _Page] = {}
         for key, parent, tokens, offset, run_parent, extras, copies in _records(saved, 7, "pages"):
@@ -160,7 +160,7 @@ class PageRuns:
         self._pages = pages
 
     def coarsen(self, events: Sequence[CacheEvent]) -> list[CacheEvent]:
-        """Rewrite page events as events for whole runs of pages."""
+        """Coalesce sub-block page events into whole-run cache events."""
         out: list[CacheEvent] = []
         for event in events:
             if isinstance(event, CacheCleared):
@@ -260,7 +260,7 @@ def _named_record(block_hash: Hashable, identity: bytes) -> list[Any]:
 
 @dataclass(frozen=True)
 class ResidencyChanges:
-    """Residency changes after a sequence number."""
+    """Incremental KV residency deltas after a given event sequence number."""
 
     sequence: int
     block_size: int | None
@@ -269,7 +269,7 @@ class ResidencyChanges:
 
 
 class ResidencyIndex:
-    """Resident cache blocks of an engine by prefix identity, with a bounded change history."""
+    """Thread-safe index of resident prefix blocks and bounded incremental change history."""
 
     def __init__(
         self,
@@ -302,12 +302,12 @@ class ResidencyIndex:
         self.current = True
 
     def set_current(self, current: bool) -> None:
-        """Mark whether the index has caught up with the live event stream."""
+        """Record whether the index is synchronized with the live cache-event stream."""
         with self._lock:
             self.current = current
 
     def apply(self, sequence: int, events: Sequence[CacheEvent | None] | None) -> None:
-        """Apply the cache events of one sequence number."""
+        """Apply a batch of cache events at the given sequence number."""
         with self._lock:
             if self.sequence is not None and sequence <= self.sequence:
                 return
@@ -381,16 +381,16 @@ class ResidencyIndex:
             self._change_blocks -= self._changes.popleft()["size"]
 
     def mark_empty(self) -> None:
-        """Mark the cache as empty when the engine has published no events."""
+        """Initialize the index as known and empty when the engine has not published any events."""
         with self._lock:
             if self.sequence is None:
                 self._reset("no cache events published")
                 self.sequence = -1
 
     def contents(self) -> dict[str, Any] | None:
-        """Index contents wrapped in `Records` objects, or None if unknown."""
-        # Call only from the event thread and read records before applying the next batch; the
-        # lock guards only reference copies.
+        """Snapshot the index tables as `Records` views for streaming serialization, or None."""
+        # Call only from the event thread and consume the Records before the next apply() call.
+        # The lock protects only the shallow key/value list copies.
         with self._lock:
             if not self.known or self.sequence is None:
                 return None
@@ -408,12 +408,12 @@ class ResidencyIndex:
             }
 
     def state(self) -> dict[str, Any] | None:
-        """Index contents as plain values for `restore`, or None if unknown."""
+        """Export the current index state as plain lists and dicts for `restore`, or None."""
         contents = self.contents()
         return None if contents is None else _plain(contents)
 
     def restore(self, state: Any) -> None:
-        """Load contents that `state` returned for the same engine, before any event applies."""
+        """Populate an empty index from saved `state` data before any events arrive."""
         if not isinstance(state, dict):
             raise ValueError("saved index must be a map")
         if (state.get("model"), state.get("tokenizer")) != (self.model, self.tokenizer):
@@ -426,7 +426,7 @@ class ResidencyIndex:
         block_size = state.get("block_size")
         if block_size is not None:
             _count(block_size, "block size")
-        # Decoding makes an object for each occurrence of a hash, and the index keeps one per value.
+        # Unpacking allocates a new object per hash occurrence. Intern hashes to save memory.
         shared: dict[Any, Any] = {}
         groups: dict[int | None, _Group] = {}
         for key, kind, window, blocks in _records(state.get("groups"), 4, "groups"):
@@ -465,7 +465,7 @@ class ResidencyIndex:
             self.reason = f"restored at sequence {sequence}"
 
     def lose(self, reason: str) -> None:
-        """Mark the residency as unknown until the next cache reset."""
+        """Invalidate the index until a full cache reset arrives."""
         with self._lock:
             self._lose(reason)
 
@@ -543,7 +543,7 @@ class ResidencyIndex:
                 self._named.pop(block_hash, None)
 
     def snapshot(self) -> dict[str, Any]:
-        """Resident identities of each cache group, with the sequence of the latest event."""
+        """Return resident block identities per cache group with the latest sequence number."""
         with self._lock:
             groups = []
             if self.known:
@@ -576,7 +576,7 @@ class ResidencyIndex:
             }
 
     def changes_after(self, sequence: int) -> ResidencyChanges | None:
-        """Changes after a sequence number, or None when the reader needs a new snapshot."""
+        """Return incremental block changes after `sequence`, or None if the caller must resync."""
         with self._lock:
             if not self.known or not self.current or self.sequence is None:
                 return None
@@ -606,7 +606,7 @@ class ResidencyIndex:
             return ResidencyChanges(self.sequence, self.block_size, self.reason, changes)
 
     def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
-        """Leading prefix blocks cached by an engine."""
+        """Count leading prefix blocks currently resident across all cache groups."""
         with self._lock:
             if not self.known or not self.current:
                 return 0
@@ -620,7 +620,7 @@ def cached_prefix_blocks(
     identities: Sequence[bytes],
     block_size: int | None,
 ) -> int:
-    """Number of leading blocks of a prefix that every cache group can serve."""
+    """Count the leading prefix blocks that every cache group can serve."""
     groups = list(groups)
     if not groups or any(
         kind not in FULL_KINDS | WINDOW_KINDS | BOUNDARY_KINDS

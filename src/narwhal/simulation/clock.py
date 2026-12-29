@@ -24,7 +24,7 @@ class VirtualClock:
         return self._now
 
     def __call__(self) -> float:
-        """Current virtual timestamp in seconds."""
+        """Return the current virtual timestamp in seconds."""
         return self._now
 
     def advance(self, delta_s: float) -> float:
@@ -35,7 +35,7 @@ class VirtualClock:
         return self._now
 
     def advance_to(self, target_s: float) -> float:
-        """Advance virtual time to a target timestamp and return it."""
+        """Advance virtual time to `target_s` and return the new timestamp."""
         if isinstance(target_s, bool) or not math.isfinite(target_s) or target_s < self._now:
             raise ValueError("virtual clock target must be finite and monotonic")
         self._now = float(target_s)
@@ -59,7 +59,7 @@ class EventHandle:
 
 
 class EventLoop:
-    """Deterministic min-heap discrete-event loop tied by insertion sequence."""
+    """Deterministic min-heap event loop ordered by timestamp and insertion sequence."""
 
     def __init__(self, clock: VirtualClock | None = None) -> None:
         self.clock = VirtualClock() if clock is None else clock
@@ -72,12 +72,12 @@ class EventLoop:
         return self._active_count
 
     def has_pending(self) -> bool:
-        """Whether any non-cancelled event remains scheduled."""
+        """Return True when at least one uncancelled event remains scheduled."""
         self._discard_cancelled_head()
         return bool(self._heap)
 
     def next_time(self) -> float | None:
-        """Timestamp of the earliest pending event, or None when empty."""
+        """Return the timestamp of the earliest pending event, or None when empty."""
         self._discard_cancelled_head()
         return self._heap[0][0] if self._heap else None
 
@@ -116,7 +116,7 @@ class EventLoop:
             self._active_count = max(0, self._active_count - 1)
 
     def step(self) -> bool:
-        """Run the next pending event and return whether one ran."""
+        """Run the next pending event and return True if an event ran."""
         self._discard_cancelled_head()
         if not self._heap:
             return False
@@ -130,7 +130,7 @@ class EventLoop:
         return True
 
     def run_until(self, until_s: float) -> int:
-        """Execute every event scheduled at or before a timestamp and advance the clock to it."""
+        """Run events scheduled through `until_s`, advance the clock, and return the count."""
         if isinstance(until_s, bool) or not math.isfinite(until_s) or until_s < self.clock._now:
             raise ValueError("until_s must be finite and at least the current clock time")
         limit = float(until_s)
@@ -152,7 +152,7 @@ class EventLoop:
         return ran
 
     def run(self, *, max_events: int | None = None) -> int:
-        """Execute pending events until the queue drains and return the executed count."""
+        """Run pending events until the queue drains and return the executed event count."""
         if max_events is not None and max_events < 0:
             raise ValueError("max_events must be nonnegative")
         heap = self._heap

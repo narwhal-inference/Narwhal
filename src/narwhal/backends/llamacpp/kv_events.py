@@ -1,4 +1,4 @@
-"""Cache event decoder of the llama.cpp backend."""
+"""KV cache event decoder stub for llama.cpp."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from ...engines.kv_events import CacheEvent, KvEventDecoder
 
 
 class NoKvEvents(KvEventDecoder):
-    """Decoder for an engine that publishes no cache events."""
+    """Stub decoder for engines that do not publish KV cache events."""
 
     def decode_batch(self, payload: bytes) -> list[CacheEvent | None]:
-        """Reject a batch, since llama.cpp publishes no cache events."""
+        """Raise ValueError because llama.cpp does not publish KV cache events."""
         raise ValueError("llama.cpp publishes no cache events")

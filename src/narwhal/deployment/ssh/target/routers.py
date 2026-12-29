@@ -1,4 +1,4 @@
-"""Router, lease witness and preflight stages of an SSH deployment."""
+"""Preflight, lease witness, and router stages for SSH deployments."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ OVERHEAD_WARMUP = 16
 
 
 class Routers:
-    """Stage actions and live probes of the routers and the lease witness."""
+    """Stage actions and live probes for preflight, the lease witness, and routers."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
@@ -86,7 +86,7 @@ class Routers:
         upload: Mapping[str, Path] | None = None,
         host_id: str | None = None,
     ) -> None:
-        """Run a command on a router host and fetch the files of its attempt directory."""
+        """Run a stage command on a router host and download its attempt directory."""
         env, remote_dir, _ = self.deployment.package_of(context)
         host = self.deployment.host(host_id or context.instance)
         work = self.deployment.remote(context)
@@ -111,7 +111,7 @@ class Routers:
         )
 
     def preflight(self, context: StageContext) -> None:
-        """Run the preflight check of the fleet on a router host."""
+        """Run `narwhal-check` preflight validation on a router host."""
         if membership.preflight_adopted(self.deployment, context):
             return
         work = self.deployment.remote(context)
@@ -184,7 +184,7 @@ class Routers:
         return Outcome({"witness_identity": identity}, ({"name": "witness", **identity},))
 
     def router_start(self, context: StageContext) -> Outcome:
-        """Start the router of a host, or keep a running one and readmit restarted engines."""
+        """Start a host's router, or reuse a running router and readmit restarted engines."""
         values = settings(self.deployment.env)
         host = self.deployment.host(context.instance)
         primary = self.deployment.router_role(host.id) == "router"
@@ -263,7 +263,7 @@ class Routers:
         peer: str,
         fleet: Path,
     ) -> tuple[supervision.DockerContainer, dict[str, Any]]:
-        """Start the router of a pair once the lease lets it start, and return it and the lease."""
+        """Wait for lease eligibility, start a paired router, and return it with the lease."""
         primary = self.deployment.router_role(host.id) == "router"
         url = self.deployment.router_url(host.id)
         env, remote_dir, package = self.deployment.package_of(context)
@@ -345,10 +345,8 @@ class Routers:
         halted: str,
         error: BaseException,
     ) -> None:
-        """Start the halted standby router again unless a router runs on the primary's host.
-
-        The standby shares the run's lease store, so it serves only once it holds the lease.
-        """
+        """Resume the halted standby container unless a router runs on the primary host."""
+        # The standby shares the run's lease store, so it serves only after acquiring the lease.
         standby = self.deployment.owner("standby-router")
         container = halted[:12]
         unchecked = ""
@@ -423,16 +421,13 @@ class Routers:
         state: Mapping[str, Any],
         lease_options: Sequence[str],
     ) -> tuple[bool, str | None]:
-        """Stop the standby host's router when it serves another fleet file or other engines.
-
-        Returns whether it stopped the router and, for a router on the run's lease options,
-        the ID of the container it keeps so that a failed primary start can resume it.
-        """
+        """Halt or discard an outdated standby router and return `(stopped, halted_id)`."""
         before = self._standby_router_record(context)
         if before is None or all(before[1].get(key) == state[key] for key in OWNED_STATE):
             return False, None
         standby = self.deployment.owner("standby-router")
         units = self.deployment.supervised.supervisor(ssh, standby, context.stage, context.run_id)
+        # Keep a same-lease container halted so a failed primary start can resume it.
         if self._same_lease(before[1], lease_options):
             halted = units.halt("router")
             stopped = halted is not None
@@ -719,7 +714,7 @@ class Routers:
         *,
         serving: bool = False,
     ) -> None:
-        """Record the responses of a router, with one completion on request."""
+        """Probe and save a router's HTTP responses, with an optional completion check."""
         fleet = ssh_target.read_json(context.outputs("fleet-limits") / "fleet.json")
         body = json.dumps({"model": fleet["model"], "prompt": _COMPLETION_PROMPT, "max_tokens": 32})
         args = ["responses", url] + (["--completion", body] if completion else [])
@@ -732,7 +727,7 @@ class Routers:
         remote.write(context.directory / "router", remote.files(output))
 
     def router_running(self, instance: str, recorded: Any) -> Any:
-        """Router identity confirmed on its host, with its health checked after a restart."""
+        """Confirm the router container is running and check `/health` after any restart."""
         url = self.deployment.router_url(instance)
         _, remote_dir, _ = self.deployment.recorded_package()
         return self.confirmed(
@@ -749,7 +744,7 @@ class Routers:
         )
 
     def witness_running(self, instance: str, recorded: Any) -> Any:
-        """Witness identity confirmed on its host, with its health checked after a restart."""
+        """Confirm the witness container is running and check `/health` after any restart."""
         url = pair(self.deployment.env).witness_url
         _, remote_dir, _ = self.deployment.recorded_package()
         return self.confirmed(
@@ -766,7 +761,7 @@ class Routers:
         )
 
     def link_now(self, instance: str, recorded: Any) -> Any:
-        """Fingerprint of each sample of a fabric edge as observed now."""
+        """Observe fabric edge `instance` and return its current sample fingerprints."""
         plan = self.deployment.recorded_fabric()
         edge = next(edge for edge in plan.edges() if edge.name == instance)
         return {
@@ -781,7 +776,7 @@ class Routers:
         verify: Callable[[SSH, Host], None],
         instance: str = "",
     ) -> Any:
-        """Identity of a supervised container that runs, or that restarted and passed its check."""
+        """Confirm a supervised container is running, or verify a restarted replacement."""
         host = self.deployment.host(str(recorded["host"]))
         ssh = self.deployment.live_ssh(instance)
         units = self.deployment.supervised.supervisor(ssh, host, stage, self.deployment.run_id())

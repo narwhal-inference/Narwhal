@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser for `narwhal config`."""
+    """Build the argument parser for `narwhal config`."""
     parser = argparse.ArgumentParser(prog="narwhal config")
     configure_parser(parser)
     return parser
@@ -174,7 +174,7 @@ def _run_diff(args: argparse.Namespace) -> int:
 
 
 def _slo_line(slo: dict[str, Any]) -> str:
-    """One-line summary of TTFT, TPOT, and router-overhead SLO targets."""
+    """Format a one-line summary of TTFT, TPOT, and router-overhead SLO targets."""
     ttft = slo.get("ttft_s")
     tpot = slo.get("tpot_s")
     overhead = slo.get("router_overhead_s")

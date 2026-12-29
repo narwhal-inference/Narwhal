@@ -1,4 +1,4 @@
-"""Directed KV evidence: engine process snapshots, the evidence file and its verification."""
+"""Process snapshots and file verification for directed KV transfer evidence."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from .report import Report
 async def pair_snapshot(
     cfg: FleetConfig, iid: str, *, key: EngineKey | None = None
 ) -> dict[str, object]:
-    """Attested identity and KV transfer totals of one engine process."""
+    """Capture the attested identity and KV transfer counters for engine `iid`."""
     if cfg.engine_contract is None:
         raise ValueError("directed KV evidence requires a declared engine contract")
     spec = next(spec for spec in cfg.engines if spec.iid == iid)
@@ -72,7 +72,7 @@ async def pair_snapshot(
 
 
 def same_generation(before: dict[str, object], after: dict[str, object]) -> bool:
-    """Whether two snapshots describe the same engine process and attestation."""
+    """Return True when two snapshots match on engine version, start time, and attestation."""
     return all(
         name in before and name in after and before[name] == after[name]
         for name in ("engine_version", "process_start_time_seconds", "attestation_digest")
@@ -82,7 +82,7 @@ def same_generation(before: dict[str, object], after: dict[str, object]) -> bool
 async def verify_directed_kv_evidence(
     cfg: FleetConfig, fleet_path: Path, evidence_path: Path
 ) -> list[str]:
-    """Problems in saved directed KV evidence against the current fleet, profiles and engines."""
+    """Validate saved directed KV evidence against the current fleet, profiles, and live engines."""
     try:
         document = json.loads(evidence_path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
@@ -179,7 +179,7 @@ async def check_directed_evidence(
     *,
     key: EngineKey | None = None,
 ) -> None:
-    """Fail a run that missed an eligible pair or whose engines, fleet or profiles changed."""
+    """Record failures for missing pair probes or mid-run engine, fleet, or profile changes."""
     expected = validation_pairs(cfg.engines, mesh=True)
     for src, dst in expected:
         passed = sum(
@@ -238,7 +238,7 @@ def write_directed_evidence(
     fleet_hash: str | None,
     profile_hash: str | None,
 ) -> None:
-    """Write the directed KV evidence file from the pair records of a report."""
+    """Write the directed KV evidence JSON file from recorded pair probes."""
     contract = cfg.engine_contract
     if fleet_path is None or contract is None:
         raise ValueError("directed KV evidence has no fleet file or engine contract")

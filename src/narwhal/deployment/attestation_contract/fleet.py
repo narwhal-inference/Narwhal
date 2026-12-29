@@ -1,4 +1,4 @@
-"""Router engine contract derived from the attestation sidecars of a fleet."""
+"""Fleet-wide engine contract verification and router fleet file updates."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from .evidence import read_json, write_private_json
 
 
 def finalize_fleet(path: Path) -> EngineContract:
-    """Verify the sidecar attestation of every engine and write the contract to the fleet file."""
+    """Verify every engine's sidecar attestation and write engine_contract to the fleet file."""
     if path.is_symlink():
         raise ValueError("Fleet configuration must be a regular private file")
     fleet = FleetConfig.load(path)
@@ -76,7 +76,7 @@ def finalize_fleet(path: Path) -> EngineContract:
 
 
 def contract_disagreement(contracts: Mapping[str, EngineContract]) -> str:
-    """Description of each contract field that differs between engines, or an empty string."""
+    """Format contract field mismatches across engines, or return an empty string."""
     rows = {iid: contract.fields() for iid, contract in sorted(contracts.items())}
     found = []
     for name in (field.name for field in dataclasses.fields(EngineContract)):

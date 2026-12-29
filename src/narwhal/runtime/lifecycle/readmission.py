@@ -1,4 +1,4 @@
-"""Validation checks that an engine passes before it returns to service."""
+"""Readmission validation checks for recovering and joining engines."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 def role_bound_pairs(target: str, role: Role, live: list[Instance]) -> list[tuple[str, str]]:
-    """Producer and consumer pair that tests an engine against a live peer in the opposite role."""
+    """Build a `(producer, consumer)` pair testing `target` against a live peer."""
     peer = next((inst.iid for inst in live if inst.role is not role and inst.iid != target), None)
     if peer is None:
         return []
@@ -50,7 +50,7 @@ def _single_pairs(target: EngineSpec, peers: list[EngineSpec]) -> list[tuple[str
 
 
 class _Changed(ValueError):
-    """Process or attestation change seen during validation."""
+    """Error raised when an engine's process or attestation changes mid-validation."""
 
     pass
 
@@ -59,7 +59,7 @@ READ_ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, TypeError)
 
 
 def _local(exc: BaseException) -> bool:
-    """Whether a read failed for lack of the router's resources, re-raising another OSError."""
+    """Return True on local router resource exhaustion, or re-raise non-local OSError."""
     if local_failure(exc):
         return True
     if isinstance(exc, OSError):
@@ -76,13 +76,13 @@ async def validate_readmission(
     candidates: Sequence[EngineSpec] = (),
     profiles: ProfileStore | None = None,
 ) -> ValidationOutcome:
-    """Run the readmission checks on members or joining candidates and return each result."""
+    """Run readmission checks on recovering or joining engines and return the outcome."""
     gates = _Readmission(router, engines, wave, transport, tuple(candidates), profiles)
     return await gates.run()
 
 
 class _Readmission:
-    """One readmission validation, from attestation to the fabric handoff."""
+    """Single readmission validation run covering attestation, model, and KV fabric."""
 
     def __init__(
         self,
@@ -110,7 +110,7 @@ class _Readmission:
         self.fingerprint = ""
 
     async def run(self) -> ValidationOutcome:
-        """Run the checks, and restore the build recorded for each engine if one fails."""
+        """Run validation checks and restore previous engine build records on failure."""
         builds = self.router.builds
         earlier = {iid: builds.contract(builds.build(iid)) for iid in self.engines}
         outcome = await self._validate()
@@ -196,7 +196,7 @@ class _Readmission:
         return True
 
     async def _learn_build(self) -> None:
-        """Attest a bound member first, so the router picks fabric check peers of its build."""
+        """Pre-attest bound members so peer selection matches their running build."""
         router = self.router
         if self.wave or self.candidates or router.builds.next is None:
             return
@@ -204,12 +204,12 @@ class _Readmission:
             if iid in router.membership and router.builds.alternate(iid) is not None:
                 spec = router.membership.spec(iid)
                 router.trust.revoke(spec.url)
-                # _attest attests the engine again and reports its failures.
+                # self._attest() re-runs attestation next and records any failure.
                 with contextlib.suppress(*READ_ERRORS):
                     await attest_member(router, spec, transport=self.transport)
 
     def _next_build_covered(self) -> bool:
-        """Whether the calibration covers the next build, failing each target on that build."""
+        """Verify calibration coverage for the next build and record target failures."""
         builds = self.router.builds
         if builds.next is None:
             return True
@@ -276,7 +276,7 @@ class _Readmission:
         return True
 
     def _wave_pairs(self) -> list[tuple[str, str]]:
-        """Fabric check pairs among the engines of a wave, within each build."""
+        """Build KV fabric validation pairs within each build across a recovery wave."""
         builds = self.router.builds
         groups: dict[str, list[EngineSpec]] = {}
         for spec in self.participants:
@@ -284,7 +284,7 @@ class _Readmission:
         return [pair for group in groups.values() for pair in validation_pairs(group)]
 
     def _wave_paired(self) -> bool:
-        """Whether each engine of a wave has a peer of the build that it attested."""
+        """Verify that every wave engine has a same-build fabric validation peer."""
         router = self.router
         if not self.wave or router.builds.next is None or len(router.membership) == 1:
             return True

@@ -1,4 +1,4 @@
-"""Router of one fleet: engine state, admission, serving and the state document."""
+"""Fleet router for admission, request execution, engine roles, and state snapshots."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ LOCAL_SWITCH_RETRY_S = (1.0, 2.0, 4.0, 8.0, 15.0)
 
 
 class NarwhalRouter:
-    """Router of one fleet, with its scheduler, engine client, counters and control state."""
+    """Fleet router for scheduling, engine dispatch, traffic counters, and lease control."""
 
     def __init__(
         self,
@@ -120,7 +120,7 @@ class NarwhalRouter:
         self.checked_engines: tuple[str, ...] = ()
         self.checked_exact = True
         self.roles_restored = False
-        # Router started without a handoff and has not yet moved engines to the opening split.
+        # True when the router started without a handoff and still owes its opening role split.
         self.opening_due = False
         self._clock = clock
         self.profiles = ProfileStore(cfg.profiles_path)
@@ -343,7 +343,7 @@ class NarwhalRouter:
         return frozenset(spec.iid for spec in self.membership if spec.pin)
 
     def apply_membership(self, membership: Membership) -> None:
-        """Install the next membership generation after a join or a leave."""
+        """Install the next membership generation after a join or leave."""
         current = self.membership
         if membership.generation <= current.generation:
             raise ValueError(
@@ -367,7 +367,7 @@ class NarwhalRouter:
             self.scheduler.roles.joined(spec.iid)
 
     def adopt_membership(self, membership: Membership) -> None:
-        """Install a membership saved by another router."""
+        """Install a membership snapshot from a saved control-plane handoff."""
         current = self.membership
         if membership.generation < current.generation:
             raise ValueError(
@@ -430,7 +430,7 @@ class NarwhalRouter:
 
     @property
     def failover_blocked(self) -> str:
-        """Reason the router cannot take or keep control, or an empty string."""
+        """Reason the router cannot acquire or retain fleet control, or an empty string."""
         return self._failover_blocked
 
     @failover_blocked.setter
@@ -441,7 +441,7 @@ class NarwhalRouter:
 
     @property
     def lifecycle_blocked(self) -> str:
-        """Reason a whole-wave action holds the fleet, or an empty string."""
+        """Reason an active whole-wave operation holds placement, or an empty string."""
         return self._lifecycle_blocked
 
     @lifecycle_blocked.setter
@@ -451,7 +451,7 @@ class NarwhalRouter:
             self.wake_waiters()
 
     def wake_waiters(self) -> None:
-        """Wake every queued request so that it sees a new hold."""
+        """Wake all queued admission and placement waiters to observe a new hold."""
         self.admission_queue.wake_all()
         self.dispatcher.wake_all()
 
@@ -469,14 +469,14 @@ class NarwhalRouter:
         return self.monitoring.degraded
 
     def profile_set_diff(self) -> tuple[list[str], list[str]]:
-        """Engines without a stored profile and stored engines outside the membership."""
+        """Return `(missing, extra)` engine IDs between stored profiles and membership."""
         return self.profiles.engine_set_diff(self.membership.ids)
 
     def _admission_mode(self) -> dict[str, Any]:
         return {"mode": self.cfg.admission, "margin": self.cfg.admission_margin}
 
     def free_role_donors(self) -> None:
-        """Cancel requests on unresponsive engines."""
+        """Expire first-output waits for in-flight legs on unresponsive role-donor engines."""
         lost = self.scheduler.availability.lost
         residents = {
             rid
@@ -535,7 +535,7 @@ class NarwhalRouter:
                 self.scheduler.eject(iid, "role_switch")
 
     def _switch_stopped(self, iid: str, instance: Instance | None, role: Role) -> str:
-        """Reason to stop retrying a pending role switch, or an empty string."""
+        """Return why a pending role switch should stop retrying, or an empty string."""
         availability = self.scheduler.availability
         current = self.monitor.instances.get(iid)
         if self.lease_lost:
@@ -553,24 +553,24 @@ class NarwhalRouter:
         return ""
 
     async def switch_role(self, iid: str, role: Role) -> str | None:
-        """Switch an engine to a role and return the error, or None on success."""
+        """Switch `iid` to `role` and return an error message, or None on success."""
         return await self._engine_side(iid, role, refresh=False)
 
     async def switch_spec_role(self, spec: EngineSpec, role: Role) -> str | None:
-        """Switch the engine of a joining spec to a role and return the error, if any."""
+        """Switch a joining engine spec to `role` and return an error message, or None."""
         return await self._engine_side(
             spec.iid, role, refresh=False, url=spec.url, attestation_url=spec.attestation_url
         )
 
     async def resume_role(self, iid: str) -> str | None:
-        """Set an engine to the role held for it by the router and return the error, if any."""
+        """Reapply the router's assigned role to `iid` and return an error message, or None."""
         instance = self.monitor.instances.get(iid)
         if instance is None:
             return "engine left the fleet"
         return await self.switch_role(iid, instance.role)
 
     async def refresh_transfer_state(self, iid: str, *, wait_releases: bool = False) -> str | None:
-        """Refresh the transfer state of an engine and return the error, if any."""
+        """Refresh KV transfer state on `iid` and return an error message, or None."""
         instance = self.monitor.instances.get(iid)
         if instance is None:
             return "engine left the fleet"
@@ -627,20 +627,20 @@ class NarwhalRouter:
         return None
 
     def stale_handoff(self, producer: str, consumer: str) -> bool:
-        """Whether the handoff path from a producer to a consumer is stale."""
+        """Return True when the KV handoff path from `producer` to `consumer` is stale."""
         instances = self.monitor.instances
         if producer not in instances or consumer not in instances:
             return False
         return self.role_switch.stale_handoff(instances[producer].url, instances[consumer].url)
 
     def note_handoff(self, producer: str, consumer: str) -> None:
-        """Record a handoff from a producer to a consumer."""
+        """Record an active KV handoff path from `producer` to `consumer`."""
         instances = self.monitor.instances
         if producer in instances and consumer in instances:
             self.role_switch.record_handoff(instances[producer].url, instances[consumer].url)
 
     def attested(self, iid: str, payload: Any, *, candidate: bool = False) -> None:
-        """Store the launch settings, sequence limit and KV lease of an attested engine."""
+        """Record attested launch settings, sequence limit, and KV lease for `iid`."""
         if iid not in self.membership and not candidate:
             return
         identity = self.backend.identity
@@ -655,12 +655,12 @@ class NarwhalRouter:
                 values[iid] = value
 
     def record_build(self, iid: str, payload: Any) -> None:
-        """Record the build that an engine attests in a verified attestation payload."""
+        """Record the engine build attested in `payload` for `iid`."""
         if self.builds.record(iid, attested_contract(payload)) and iid in self.membership:
             self.sync_builds()
 
     def sync_builds(self) -> None:
-        """Give the scheduler the build of each member while two builds are accepted."""
+        """Update scheduler build assignments and floor state across current members."""
         self.scheduler.builds = self.builds.placement(self.membership.ids)
         self.scheduler.refresh_floor_state()
         self.monitor.on_capacity_change()
@@ -680,7 +680,7 @@ class NarwhalRouter:
         arrived: float | None = None,
         lifecycle: RequestLifecycle | None = None,
     ) -> StreamingResponse | JSONResponse:
-        """Admit one completion request, serve it and return its response."""
+        """Admit and execute a completion request and return its HTTP response."""
         state = lifecycle or RequestLifecycle.offered(self, headers, arrived=arrived)
         rid, arrived = state.rid, state.arrived
         req = state.request
@@ -772,7 +772,7 @@ class NarwhalRouter:
             self.admission_queue.notify()
 
     def state(self) -> dict[str, Any]:
-        """Versioned state document served by /narwhal/state."""
+        """Build the versioned state document served by `/narwhal/state`."""
         out = {
             "journal_run": self.journal.run,
             "served": self.served,

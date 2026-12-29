@@ -5,18 +5,18 @@ type: guide
 
 # KV transfer and fabrics
 
-Prefill engines transfer prompt KV caches directly to decode engines without passing cache data through the router. Each fleet combines a **KV connector** (the protocol between engines) with a **transfer transport** (the underlying network or GPU interconnect).
+Prefill engines transfer prompt KV caches directly to decode engines without sending cache data through the router. Each fleet pairs a KV connector (the transfer protocol between engines) with a transport (Ethernet, RDMA, intra-node GPU links, or a shared directory).
 
-For how each handoff phase and timeout works, see [KV handoff](../concepts/kv-handoff.md). For re-qualifying a multi-host fabric after network changes, see [Qualifying the transfer fabric](../deploy/fabric.md).
+See [KV handoff](../concepts/kv-handoff.md) for handoff phases and timeouts, and [Qualifying the transfer fabric](../deploy/fabric.md) to re-qualify a multi-host network.
 
 ## Choose a KV connector
 
-Every engine in a fleet runs the same backend and connector. Set `NARWHAL_ENGINE_CONNECTOR` in `spec.engines.launch` (or `engine.connector` in a router fleet file) only when overriding the backend's default:
+Every engine in a fleet runs the same backend and connector. Set `NARWHAL_ENGINE_CONNECTOR` in `spec.engines.launch` (or `engine.connector` in a router fleet file) only when overriding a backend's default:
 
 | Connector | Backends | Transfer pattern | Lease default | Notes |
 | --- | --- | --- | --- | --- |
-| `nixl` | [vLLM](vllm.md) (default), [TensorRT-LLM](trtllm.md) | Sequential | 30 s on vLLM, 60 s on TensorRT-LLM | Decode pulls KV blocks using metadata returned by prefill. Needs `nixl` or `nixl-rocm` in the vLLM image. |
-| `mooncake` | [SGLang](sglang.md) (default) | Concurrent | None | Prefill and decode start together using a bootstrap address and room ID. Needs `mooncake-transfer-engine`. |
+| `nixl` | [vLLM](vllm.md) (default), [TensorRT-LLM](trtllm.md) | Sequential | 30 s on vLLM, 60 s on TensorRT-LLM | Decode pulls KV blocks from metadata returned by prefill. Requires `nixl` or `nixl-rocm` in the vLLM image. |
+| `mooncake` | [SGLang](sglang.md) (default) | Concurrent | None | Prefill and decode start together using a bootstrap address and room ID. Requires `mooncake-transfer-engine`. |
 | `ucx` | [TensorRT-LLM](trtllm.md) (default) | Sequential | 60 s | Native Unified Communication X (UCX) transfer between context and generation calls. |
 | `slot-file` | [llama.cpp](llamacpp.md) (default) | Sequential, staged | None | Saves and restores engine slots through a shared filesystem directory. |
 
@@ -34,41 +34,41 @@ spec:
 
 ## Choose a transfer transport
 
-For vLLM, SGLang, and TensorRT-LLM fleets, `discover` selects the UCX transport automatically:
+On vLLM, SGLang, and TensorRT-LLM fleets, `discover` picks the UCX transport from the host topology:
 
-- **`ucx_rdma`**: Selected automatically when engines span multiple machines and every engine machine has an active remote direct memory access (RDMA) host channel adapter (HCA) port.
-- **`ucx_tcp`**: Selected automatically on single-host fleets or when any engine host doesn't have an active HCA port.
+- `discover` selects `ucx_rdma` when engines span multiple hosts and every engine host has an active remote direct memory access (RDMA) host channel adapter (HCA) port.
+- `discover` selects `ucx_tcp` on single-host fleets or when any engine host doesn't have an active HCA port.
 
-Override the automatic selection with `--transport ucx_tcp` or `--transport ucx_rdma` during `narwhal deploy init`, or set `NARWHAL_TRANSFER_TRANSPORT` in `spec.engines.launch`.
+Override the selection with `--transport ucx_tcp` or `--transport ucx_rdma` during `narwhal deploy init`, or set `NARWHAL_TRANSFER_TRANSPORT` in `spec.engines.launch`.
 
 ## Configure UCX over TCP (`ucx_tcp`)
 
-`ucx_tcp` sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` to transfer KV blocks over standard Ethernet interfaces.
+With `ucx_tcp`, the launcher sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` to move KV blocks over Ethernet interfaces.
 
 ### Select the fabric interface
 
-Set `spec.engines.fabricInterface` (or `spec.engines.nodes[].fabricInterface` per engine) to a dedicated high-bandwidth interface if the default route uses a slower management network. Do not pick a bridge interface such as `docker0`, because UCX excludes bridge devices.
+Set `spec.engines.fabricInterface` (or `spec.engines.nodes[].fabricInterface` per engine) to a dedicated high-bandwidth NIC when the default route uses a slower management network. Do not select a bridge interface such as `docker0`, because UCX ignores bridge devices.
 
 ### Reserve ports and open firewalls
 
-Each engine needs a KV side-channel port (`5600 + n` by default) and a 100-port UCX TCP listener range (`20000 + 100*(n - 1)` by default).
+Each engine requires a KV side-channel port (`5600 + n` by default) and a 100-port UCX TCP listener range (`20000 + 100*(n - 1)` by default).
 
-1. On SSH engine hosts, check whether the UCX TCP range overlaps `net.ipv4.ip_local_port_range`. If it overlaps, reserve the UCX ports with `net.ipv4.ip_local_reserved_ports` so outbound sockets do not occupy them. See [Keep the UCX ports out of the ephemeral range](../deploy/ssh-hosts.md#keep-the-ucx-ports-out-of-the-ephemeral-range).
-2. Allow TCP traffic between engine hosts on the side-channel ports, the UCX TCP ranges, and the fabric test port (`spec.fabric.testPort`, 5201 by default).
-3. On multi-host fleets, `fabric-edge` qualifies every directed host pair using `iperf3` with one stream per tensor-parallel rank.
+1. On SSH engine hosts, check whether the UCX TCP range overlaps `net.ipv4.ip_local_port_range`. Reserve overlapping UCX ports in `net.ipv4.ip_local_reserved_ports` so outbound sockets cannot take them. See [Keep the UCX ports out of the ephemeral range](../deploy/ssh-hosts.md#keep-the-ucx-ports-out-of-the-ephemeral-range).
+2. Allow TCP traffic between engine hosts on the side-channel ports, the UCX TCP ranges, and the fabric test port (`spec.fabric.testPort`, `5201` by default).
+3. On multi-host fleets, `fabric-edge` qualifies every directed host pair with `iperf3` using one stream per tensor-parallel rank.
 
 ## Configure UCX over RDMA (`ucx_rdma`)
 
-`ucx_rdma` sets `UCX_TLS` to `rc,sm,self,<gpu_tls>` and runs over InfiniBand or RDMA over Converged Ethernet (RoCE) v1/v2.
+With `ucx_rdma`, the launcher sets `UCX_TLS` to `rc,sm,self,<gpu_tls>` to run over InfiniBand or RDMA over Converged Ethernet (RoCE) v1/v2.
 
 ### Host and Kubernetes requirements
 
-- **SSH hosts**: Each engine host needs an HCA port in the `ACTIVE` state with a verbs device under `/dev/infiniband`. The engine user must have read/write permission on those device nodes without POSIX access control lists.
-- **Kubernetes**: Install an RDMA device plugin on every engine node and name its extended resource in `spec.engines.resources.rdma`. The namespace must permit the `privileged` Pod Security level because engine pods and fabric Jobs run on the host network with `IPC_LOCK`.
+- On SSH hosts, each engine host needs an `ACTIVE` HCA port with a verbs device under `/dev/infiniband`. Grant the engine user direct read and write permissions on those device nodes without POSIX access control lists.
+- On Kubernetes, install an RDMA device plugin on every engine node and set its extended resource name in `spec.engines.resources.rdma`. Allow the `privileged` Pod Security level on the fleet namespace so engine pods and fabric Jobs can run on the host network with `IPC_LOCK`.
 
 ### Override HCA devices, RoCE mode, or GID index
 
-Discovery selects an active HCA, verbs device, and matching global identifier (GID) index automatically. Override them when a host exposes multiple HCAs or custom RoCE settings:
+Discovery picks an active HCA, verbs device, and matching global identifier (GID) index automatically. Override them when a host exposes multiple HCAs or custom RoCE settings:
 
 ```yaml
 spec:
@@ -86,15 +86,19 @@ spec:
         value: '["/dev/infiniband/uverbs0"]'
 ```
 
-Use `spec.engines.nodes[]` to set per-engine `fabricInterface` or `rdma` values when hosts differ. On multi-host fleets, `fabric-edge` qualifies every directed host edge with `ib_write_bw` (1 MiB messages over a reliable connection) and verifies the device, link layer, and GID index against the link probe. See [Directed edges and samples](../concepts/fabric-qualification.md#directed-edges-and-samples).
+Set per-engine `fabricInterface` or `rdma` values in `spec.engines.nodes[]` when hosts differ. On multi-host fleets, `fabric-edge` tests every directed host edge with `ib_write_bw` using 1 MiB messages over a reliable connection. It verifies the device, link layer, and GID index against the link probe. See [Directed edges and samples](../concepts/fabric-qualification.md#directed-edges-and-samples).
 
 ## Intra-node interconnects and GPU transports
 
-When prefill and decode engines share a host, transfers stay inside the machine:
+When prefill and decode engines share a host, KV transfers stay inside the machine. The launcher selects the UCX GPU transport (`gpu_tls`) from the hardware and deployment target:
 
-- **UCX GPU transport (`gpu_tls`)**: For CUDA engines, `ucx_tcp` allows `cuda` (default) or `cuda_copy`, while `ucx_rdma` and all Kubernetes engine pods use `cuda_copy`. For AMD ROCm engines, `ucx_tcp` uses `rocm`, while `ucx_rdma` and Kubernetes pods use `rocm_copy`.
-- **Single-host NVLink peer visibility**: On SSH hosts with `gpu_tls: cuda` and no `shared_device`, each CUDA engine receives peer GPU IDs in `CUDA_VISIBLE_DEVICES` after its own GPUs.
-- **SGLang intra-node NVLink pooling**: On single-host SSH fleets using `ucx_tcp` with `cuda` transport, no `shared_device`, and detected NVLink peers, Narwhal enables intra-node NVLink pooling automatically. It sets `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1`.
-- **vLLM and NVIDIA IMEX**: When an NVIDIA Internode Memory Exchange (IMEX) channel is available to vLLM 0.34.0+, vLLM uses an extensible KV cache unless you add `--no-enable-extensible-kv-cache` to `NARWHAL_ENGINE_ARGS`.
+| Hardware | `ucx_tcp` on SSH or local | `ucx_rdma` or Kubernetes pods |
+| --- | --- | --- |
+| NVIDIA CUDA | `cuda` (default) or `cuda_copy` | `cuda_copy` |
+| AMD ROCm | `rocm` | `rocm_copy` |
 
-For all launch-document transfer fields, see [Transfer settings](../reference/configuration/engine-launch.md#transfer).
+- On single-host SSH fleets using `gpu_tls: cuda` without `shared_device`, the launcher appends peer GPU IDs to `CUDA_VISIBLE_DEVICES` after the engine's own GPUs.
+- When an SGLang fleet on a single SSH host uses `ucx_tcp`, `cuda` transport, NVLink peers, and no `shared_device`, the launcher sets `MOONCAKE_PROTOCOL=nvlink_intra`, `SGLANG_MOONCAKE_CUSTOM_MEM_POOL=INTRA_NODE_NVLINK`, and `MC_INTRANODE_NVLINK=1`.
+- When vLLM 0.34.0+ detects an NVIDIA Internode Memory Exchange (IMEX) channel, it uses an extensible KV cache unless `NARWHAL_ENGINE_ARGS` includes `--no-enable-extensible-kv-cache`.
+
+See [Transfer settings](../reference/configuration/engine-launch.md#transfer) for all launch-document transfer fields.

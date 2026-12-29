@@ -50,7 +50,7 @@ def private_json(path: Path, value: object) -> None:
 
 
 def provenance() -> dict:
-    """Host, build, and CLI metadata that identify a trial run."""
+    """Collect host, build, and CLI provenance metadata for a trial run."""
     meta = build.stamp()["meta"]
     return {
         "host": platform.node(),
@@ -73,7 +73,7 @@ FIXED_POOL = tuple(range(1000, 2000))
 
 
 def exact_token_ids(backend: str) -> bool:
-    """Whether `backend` streams token IDs rather than one-token chunks."""
+    """Return True when `backend` streams exact token IDs instead of single-token chunks."""
     dialect = backends.load(backend).dialect
     if not dialect.token_ids and not dialect.one_token_chunks:
         raise ValueError(
@@ -84,7 +84,7 @@ def exact_token_ids(backend: str) -> bool:
 
 
 def load_workload(path: Path) -> dict:
-    """Validated workload dictionary loaded from `path`."""
+    """Load and validate a workload JSON file from `path`."""
     return validate_workload(json.loads(path.read_text()))
 
 
@@ -126,7 +126,7 @@ def _tokens(seed: int | str, pool: list[int], count: int) -> list[int]:
 
 
 def prompt_for(workload: dict, sequence: int, run_seed: int = 0) -> list[int]:
-    """Deterministic prompt token IDs for one request in `workload`."""
+    """Generate deterministic prompt token IDs for request `sequence` in `workload`."""
     pool, seed, length = workload["token_pool"], workload["seed"], workload["input_tokens"]
     if workload["kind"] != SHARED_PREFIX:
         return _tokens(seed + sequence, pool, length)
@@ -142,7 +142,7 @@ def prompt_for(workload: dict, sequence: int, run_seed: int = 0) -> list[int]:
 
 
 def body_for(workload: dict, sequence: int, run_seed: int = 0, *, token_ids: bool = True) -> dict:
-    """Streamed `/v1/completions` payload for one request in `workload`."""
+    """Build the streamed `/v1/completions` request body for `sequence` in `workload`."""
     body = {
         "model": workload["model"],
         "prompt": prompt_for(workload, sequence, run_seed),
@@ -162,7 +162,7 @@ def body_for(workload: dict, sequence: int, run_seed: int = 0, *, token_ids: boo
 def warmup_body(
     workload: dict, sequence: int, run_seed: int = 0, *, token_ids: bool = True
 ) -> dict:
-    """Warmup `/v1/completions` payload whose prefix avoids every shared-prefix family."""
+    """Build a warmup `/v1/completions` body whose prefix avoids shared-prefix families."""
     if workload["kind"] == SHARED_PREFIX:
         workload = {**workload, "families": 0}
     return body_for(workload, sequence, run_seed, token_ids=token_ids)
@@ -279,7 +279,7 @@ async def request_one(
 
 
 def idle(state: dict) -> bool:
-    """Whether the router state shows no admitted, retained or resident work."""
+    """Return True when the router state shows no admitted, retained, or resident work."""
     admission = state["admission"]
     return (
         all(
@@ -342,7 +342,7 @@ async def drain(
 
 
 def summary(rows: list[dict], args: argparse.Namespace, elapsed: float) -> dict[str, Any]:
-    """SLO attainment, throughput, and latency percentiles computed for completed trial rows."""
+    """Compute SLO attainment, throughput, and latency percentiles from completed trial rows."""
     valid = len(rows) == args.requests and all(
         r["sent"] and r["schedule_lag_s"] <= args.max_lag for r in rows
     )
@@ -386,7 +386,7 @@ def summary(rows: list[dict], args: argparse.Namespace, elapsed: float) -> dict[
 
 
 async def prepare(client: httpx.AsyncClient, base: str, args: argparse.Namespace) -> None:
-    """Request a seed completion, select the backend's token pool and write the workload files."""
+    """Request a seed completion, select the token pool, and write workload files."""
     response = await client.get(base + "/v1/models")
     response.raise_for_status()
     models = response.json()["data"]
@@ -622,7 +622,7 @@ async def run_trial(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser for the load-trial CLI."""
+    """Build the CLI argument parser for `load_trial`."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument(
         "command",

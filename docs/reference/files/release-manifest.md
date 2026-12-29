@@ -5,7 +5,7 @@ type: reference
 
 # Release manifest
 
-A release manifest pins the container images and the Helm chart of one Narwhal release by digest. `narwhal deploy` reads it to pull and check the images of a fleet. For the steps, see [Verifying a release](../../deploy/release.md).
+A release manifest pins the container images and Helm chart for one Narwhal release by digest. `narwhal deploy` reads the manifest to pull and verify fleet images. For manual verification procedures, see [Verifying a release](../../deploy/release.md).
 
 | | |
 | --- | --- |
@@ -13,13 +13,15 @@ A release manifest pins the container images and the Helm chart of one Narwhal r
 | File name | `narwhal-release-manifest.json` |
 | Signature bundle | `narwhal-release-manifest.json.sigstore.json` |
 | Published at | `https://github.com/narwhal-inference/Narwhal/releases/download/v<version>/` |
-| Size limit | 1 MiB for the manifest and for the bundle |
+| Size limit | 1 MiB for the manifest and 1 MiB for the bundle |
 
-`narwhal deploy plan` and `narwhal deploy run` fetch the manifest over HTTPS from the GitHub release for `spec.release.version`, or read the local file passed to `--release-manifest`. Downloads refuse redirects to non-HTTPS URLs. On Kubernetes, the controller reads the manifest from the `releaseManifest` chart value.
+`narwhal deploy plan` and `narwhal deploy run` fetch the manifest over HTTPS from the GitHub release matching `spec.release.version`, or read a local file passed to `--release-manifest`. `narwhal deploy` rejects redirects to non-HTTPS URLs. On Kubernetes, the controller reads the manifest from the `releaseManifest` chart value.
 
-## From a digest to its checks
+<a id="from-a-digest-to-its-checks"></a>
 
-Trust in an image starts at the manifest file and ends at the image on a host. The entry of the Narwhal image has this form, with placeholders for the digests and one platform as an example:
+## Verification chain
+
+Each image entry records an index or manifest digest plus per-platform digests and image IDs:
 
 ```json
 "narwhal": {
@@ -34,14 +36,14 @@ Trust in an image starts at the manifest file and ends at the image on a host. T
 }
 ```
 
-| Value | Checked against | By |
-| --- | --- | --- |
-| SHA-256 of the manifest file | `spec.release.manifestSha256` of the fleet | `plan`, `run` and the controller. See [Checks](#checks). |
-| The manifest file | Its Sigstore bundle | `cosign verify-blob`. See [Signature](#signature). |
-| `reference` | Image signature in the registry | `cosign verify`, run manually. See [Verify the images and the chart](../../deploy/release.md#verify-the-images-and-the-chart). |
-| `digest`, or platform `image_id` | Local pulled image ID from `docker image inspect` | The `images` stage on SSH hosts. |
+Narwhal and operators verify four values from the manifest file down to the pulled image on each host:
 
-The first two rows verify that the release published this manifest. The last two bind a local image to that manifest.
+| Value | Checked against | Verified by |
+| --- | --- | --- |
+| Manifest file SHA-256 | `spec.release.manifestSha256` on the fleet | `narwhal deploy plan`, `narwhal deploy run`, and the controller. See [Checks](#checks). |
+| Manifest file | Sigstore signature bundle | `cosign verify-blob`. See [Signature](#signature). |
+| `reference` | Registry image signature | `cosign verify`, run manually. See [Verify the images and the chart](../../deploy/release.md#verify-the-images-and-the-chart). |
+| `digest` or platform `image_id` | Local pulled image ID from `docker image inspect` | The `images` stage on SSH hosts. |
 
 ## Fields
 
@@ -49,66 +51,66 @@ The first two rows verify that the release published this manifest. The last two
 | --- | --- | --- | --- |
 | `schema` | yes | string | `narwhal.release-manifest`. |
 | `schema_version` | yes | integer | `1`. |
-| `version` | yes | string | Release version, `MAJOR.MINOR.PATCH`. |
-| `images` | yes | object | The six images of the release, by name. |
-| `engines` | no | object | Tested engine image of each backend, by backend name. |
-| `charts` | yes | object | Charts of the release, by name. Its only name is `narwhal`. |
+| `version` | yes | string | Release version (`MAJOR.MINOR.PATCH`). |
+| `images` | yes | object | The six release images, keyed by name. |
+| `engines` | no | object | Tested engine image per backend, keyed by backend name. |
+| `charts` | yes | object | Release charts, keyed by name (`narwhal` is the only allowed key). |
 
-A reader rejects any other top-level field.
+Readers reject any unknown top-level field.
 
-`images` has exactly these names:
+`images` must contain exactly these six keys:
 
 | Name | Image |
 | --- | --- |
-| `narwhal` | Narwhal image that the Helm chart runs. |
-| `narwhal-host` | Host image that runs the stage commands on SSH hosts. |
+| `narwhal` | Narwhal image used by the Helm chart. |
+| `narwhal-host` | Host tooling image that runs deployment stages on SSH hosts. |
 | `haproxy` | HAProxy load balancer. |
 | `prometheus` | Prometheus. |
 | `grafana` | Grafana. |
 | `grafana-image-renderer` | Grafana image renderer. |
 
-Each entry of `images` and `engines` has these fields and no other:
+Each entry in `images` and `engines` contains only these fields:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `reference` | string | `<repository>@sha256:<64 hex digits>`. Its digest equals `digest`. |
+| `reference` | string | `<repository>@sha256:<64 hex digits>`, where the digest equals `digest`. |
 | `digest` | string | `sha256:` digest of the image index or manifest. |
-| `platforms` | object | At least one platform, by `<os>/<arch>` or `<os>/<arch>/<variant>`. |
-| `platforms.<platform>.manifest` | string | `sha256:` digest of the image manifest of that platform. |
-| `platforms.<platform>.image_id` | string | `sha256:` image ID of that platform. |
+| `platforms` | object | At least one platform entry, keyed by `<os>/<arch>` or `<os>/<arch>/<variant>`. |
+| `platforms.<platform>.manifest` | string | `sha256:` digest of that platform's image manifest. |
+| `platforms.<platform>.image_id` | string | `sha256:` image ID for that platform. |
 
-A host has a pinned image when its local image ID equals `digest` or the platform's `image_id`.
+A host satisfies an image pin when its local image ID matches `digest` or the host platform's `image_id`.
 
-A key of `engines` is a backend name: a lower case letter followed by up to 62 lower case letters, digits or hyphens.
+Each key in `engines` is a backend name starting with a lowercase letter followed by up to 62 lowercase letters, digits, or hyphens.
 
-Each entry of `charts` has these fields and no other:
+Each entry in `charts` contains only these fields:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `reference` | string | `oci://<registry>/<name>:<tag>`. The name equals the key and the tag equals `version`. |
-| `digest` | string | `sha256:` digest of the chart. |
+| `reference` | string | `oci://<registry>/<name>:<tag>`, where `<name>` matches the key and `<tag>` matches `version`. |
+| `digest` | string | `sha256:` digest of the chart artifact. |
 
 ## Checks
 
-A NarwhalFleet pins a manifest in `spec.release`. See [NarwhalFleet](../configuration/narwhalfleet.md). `narwhal deploy plan` and `narwhal deploy run` apply these checks in order and stop at the first that fails:
+A `NarwhalFleet` pins its release manifest in `spec.release` (see [NarwhalFleet](../configuration/narwhalfleet.md)). `narwhal deploy plan` and `narwhal deploy run` run five checks in order and stop at the first failure:
 
-1. `--release`, when given, equals `spec.release.version`.
-2. The SHA-256 of the manifest bytes equals `spec.release.manifestSha256`.
-3. The manifest parses and passes the field rules above.
+1. If `--release` is set, it equals `spec.release.version`.
+2. The manifest's SHA-256 digest equals `spec.release.manifestSha256`.
+3. The JSON parses and satisfies the field schema above.
 4. `version` equals `spec.release.version`.
-5. The signature verifies. `plan` and `run` check the signature for the SSH target only.
+5. On the SSH target only, Cosign verifies the Sigstore signature.
 
-When `spec.release` is unset and the command line passes a manifest, the command stops and prints the `version` and `manifestSha256` to set.
+If `spec.release` is unset when you pass a manifest on the command line, the command stops and prints the `version` and `manifestSha256` values to configure.
 
-`narwhal deploy init` for SSH reads the manifest for `--release` (or the installed Narwhal version), stops on version mismatch with the installed package, verifies the signature, and writes `spec.release` to the fleet file.
+For SSH hosts, `narwhal deploy init` loads the manifest for `--release` (or the installed Narwhal version) and fails if that version differs from the installed package. It then verifies the signature and writes `spec.release` into the fleet file.
 
-The controller runs checks 2 through 4 against `releaseManifest`. For controller image checks, see [Verifying a release](../../deploy/release.md).
+On Kubernetes, the controller runs checks 2 through 4 against `releaseManifest`. For controller image checks, see [Verifying a release](../../deploy/release.md).
 
 ## Signature
 
-The signature bundle is a Sigstore bundle. With `--release-manifest FILE`, the command reads the bundle from `FILE.sigstore.json` beside the file. Otherwise it downloads the bundle from the same GitHub release.
+When you pass `--release-manifest FILE`, `narwhal deploy` reads the Sigstore bundle from `FILE.sigstore.json` next to `FILE`. Otherwise it downloads the bundle from the same GitHub release.
 
-The command runs `cosign` from `PATH` on a private copy of the two files, with a limit of 120 seconds:
+The command copies both files to a private temporary directory and runs `cosign` from `PATH` with a 120-second timeout:
 
 ```bash
 cosign verify-blob narwhal-release-manifest.json \
@@ -117,6 +119,6 @@ cosign verify-blob narwhal-release-manifest.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The check passes when `cosign` exits with status 0. The signing certificate must name the `release.yml` workflow of the Narwhal repository on `main`, issued by the GitHub Actions OpenID Connect (OIDC) issuer.
+Verification passes when `cosign` exits with status `0`. The signing certificate must come from the GitHub Actions OpenID Connect (OIDC) issuer for the `release.yml` workflow on `main` in the Narwhal repository.
 
-`--skip-signature-check` applies to the SSH target only and needs `--release-manifest`. `init`, `plan` and `run` then read that file without this check and print a note. The digest check against `spec.release.manifestSha256` still applies.
+`--skip-signature-check` applies only to the SSH target and requires `--release-manifest`. When set, `init`, `plan`, and `run` skip Cosign verification and print a notice. The `spec.release.manifestSha256` digest check still applies.

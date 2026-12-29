@@ -1,4 +1,4 @@
-"""Container credential files and the loader that exports them to the command's environment."""
+"""Container credential mounts and shell loader for environment export."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ exec "$@"
 
 
 def prefix(required: Iterable[str] = ()) -> tuple[str, ...]:
-    """Loader command that requires a non-empty file for each required credential."""
+    """Build the shell loader prefix that verifies non-empty required credential files."""
     names = sorted(set(required))
     for name in names:
         if not VARIABLE.fullmatch(name):
@@ -43,12 +43,12 @@ def prefix(required: Iterable[str] = ()) -> tuple[str, ...]:
 
 
 def command(argv: Sequence[str], required: Iterable[str] = ()) -> list[str]:
-    """Command that loads the credential files into the environment and then runs argv."""
+    """Build a command that exports mounted credential files and executes `argv`."""
     return [*prefix(required), *argv]
 
 
 def secret_volume(name: str, files: Sequence[tuple[str, str, str]]) -> dict[str, Any]:
-    """Projected volume of Secret keys, each a file named after its variable."""
+    """Build a projected Kubernetes volume that maps Secret keys to variable-named files."""
     return {
         "name": name,
         "projected": {
@@ -62,5 +62,5 @@ def secret_volume(name: str, files: Sequence[tuple[str, str, str]]) -> dict[str,
 
 
 def mount(volume: str = VOLUME) -> dict[str, Any]:
-    """Read-only mount of a credential volume at the credential mount."""
+    """Build a read-only container volume mount at the credential path."""
     return {"name": volume, "mountPath": MOUNT, "readOnly": True}

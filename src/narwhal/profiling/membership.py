@@ -17,7 +17,7 @@ from .store import ProfileStore
 def engine_set_problem(
     store: ProfileStore, engines: Collection[str], noun: str, *, exact: bool = True
 ) -> str | None:
-    """Problem that names engines without a profile and profiles without an engine, or None."""
+    """Describe missing or stale profiles for `engines`, or return None when covered."""
     missing, extra = store.engine_set_diff(engines)
     if not exact:
         extra = []
@@ -46,7 +46,7 @@ async def generation_problems(
     transport: httpx.AsyncBaseTransport | None = None,
     builds: EngineBuilds | None = None,
 ) -> list[str]:
-    """Problems with stored profiles whose generation differs from the running engines."""
+    """Check stored profile generations against live `engines` and return any mismatches."""
     problems: list[str] = []
     for spec in engines:
         if cfg.engine_contract is not None and (problem := nominal_problem(store, spec.iid)):
@@ -77,7 +77,7 @@ async def generation_problems(
 
 @dataclass(frozen=True)
 class EngineSetEvidence:
-    """Profile store, calibration check and problems found for an engine set."""
+    """Loaded profile store, calibration verdict, and validation problems for an engine set."""
 
     profiles: ProfileStore | None
     calibration: CalibrationCheck
@@ -92,7 +92,7 @@ async def check_engine_set(
     transport: httpx.AsyncBaseTransport | None = None,
     builds: EngineBuilds | None = None,
 ) -> EngineSetEvidence:
-    """Profile and calibration evidence for a proposed engine set, with every problem found."""
+    """Validate profiles, generations, and calibration for a proposed `engines` set."""
     ids = [spec.iid for spec in engines]
     try:
         store = ProfileStore(cfg.profiles_path)

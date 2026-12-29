@@ -5,57 +5,38 @@ type: guide
 
 # SSH host preparation
 
-Prepare each SSH host before running `narwhal deploy init`, then record host keys on the management workstation. Package installs, firewall rules, and sysctl changes require root. Deployment itself runs over SSH as an unprivileged user.
+Prepare each SSH host before running `narwhal deploy init`, then record every host's SSH key on the management workstation. Package installation, firewall rules, and `sysctl` changes require root on the hosts. `narwhal deploy` runs over SSH as an unprivileged user.
 
-Once hosts are ready, see [Deploying to SSH hosts](ssh.md).
+Once your hosts are ready, continue to [Deploying to SSH hosts](ssh.md).
+
+<a id="where-each-step-runs"></a>
 
 ## Requirements
 
 | Requirement | Supported |
 | --- | --- |
-| Docker | Docker Engine running as root, with user namespace remapping off |
-| SSH user | One user per host with passwordless access to Docker (no `sudo`) |
-| Home directory | A separate home directory for that user on each host |
-| GPUs | Identical GPU model across all engine hosts, with at least two engines total |
-| GPU access from containers | Docker exposes host GPUs inside containers |
-| Host keys | A workstation known-hosts file listing all deployment hosts and any jump host |
-| Images | Registry access for release images, or images pre-loaded locally |
-| Checkpoint | A directory at the same absolute path on every engine host, or a fetchable remote source |
-| Ports | Ports from [Required ports](#required-ports) free on each host and reachable across hosts |
-| Network interface | One interface per host with an address reachable from the other hosts |
-| Clock | Synchronized clocks across router hosts and the lease witness host |
-
-## Where each step runs
-
-Every step runs on the target hosts except the last, which creates the known-hosts file on the management workstation.
-
-| Step | Runs on | Needs root |
-| --- | --- | :---: |
-| [Install Docker Engine](#install-docker-engine) | Each host | Yes |
-| [Configure Docker access](#configure-docker-access) | Each host | Yes |
-| [Configure GPU access for containers](#configure-gpu-access-for-containers) | Each engine host | Yes, to change Docker or a device node |
-| [Provide the images](#provide-the-images) | Each host | No |
-| [Stage the checkpoint](#stage-the-checkpoint) | Each engine host, unless fetched automatically | No, in a writable directory |
-| [Keep the UCX ports out of the ephemeral range](#keep-the-ucx-ports-out-of-the-ephemeral-range) | Each engine host | Yes |
-| [Open the firewall](#open-the-firewall) | Each host | Yes |
-| [Check the network interface](#check-the-network-interface) | Each host | No |
-| [Synchronize the clocks](#synchronize-the-clocks) | Router hosts and lease witness host | Yes |
-| [Verify the host](#verify-the-host) | Each host, as the SSH user | No |
-| [Record the host keys](#record-the-host-keys) | Management workstation | No |
+| Docker | Docker Engine running as root, with user namespace remapping disabled |
+| SSH user | One unprivileged user per host with a separate home directory and passwordless Docker access (no `sudo`) |
+| GPUs | Identical GPU model across all engine hosts, with at least two engines total and container GPU access |
+| Host keys | A known-hosts file on the management workstation listing all deployment hosts and any jump host |
+| Images | Registry access for release images on each host, or pre-loaded local images |
+| Checkpoint | A directory at the same absolute path on every engine host, or a remote `hf://` or `s3://` source |
+| Network and ports | One routable interface per host, with the [Required ports](#required-ports) free and open across hosts |
+| Clocks | Synchronized clocks across router hosts and the lease witness host |
 
 ## Choose the hosts
 
-Every host with GPUs runs engines, and the first one also hosts the router. Without an explicit engine count, Narwhal places two engines on a single host, or one engine per host across multiple hosts.
+Every host with GPUs runs engines, and the first host also runs the primary router. Without an explicit engine count, Narwhal runs two engines on a single host, or one engine per host across multiple hosts.
 
-Containers or VMs passing through GPUs from one physical machine work as separate hosts, provided no two engines share a GPU. `init` rejects hosts reporting duplicate GPU UUIDs. `discover` rejects them only if engines on both hosts would claim the same GPU. Select distinct GPUs via `NARWHAL_NODE_<n>_GPU_IDS` in `spec.engines.launch`, or remove one host.
+A router pair needs at least three hosts: primary on the first, standby on a second, and HAProxy plus witness on a third. A dedicated load-balancer and witness host needs only Docker (no GPU or checkpoint).
 
-A router pair requires at least three hosts: the standby router runs on a second host, while HAProxy and the lease witness run on a third. That third host needs only Docker (no GPU or checkpoint required).
+Containers or VMs passing through GPUs from one physical machine can act as separate hosts if no two engines share a GPU. `init` rejects hosts reporting duplicate GPU UUIDs. `discover` rejects duplicate UUIDs only when engines on both hosts claim the same GPU. Pin distinct GPUs via `NARWHAL_NODE_<n>_GPU_IDS` in `spec.engines.launch`, or remove one host.
 
 ## Prepare Docker
 
 ### Install Docker Engine
 
-Each host-side deployment step runs inside the release host image with `/var/run/docker.sock` mounted. Install Docker Engine as root and run the daemon as root. Rootless Docker and user namespace remapping are rejected.
+Narwhal runs host-side deployment steps inside the release host container with `/var/run/docker.sock` mounted. Install Docker Engine as root and run the daemon as root on every host. Narwhal rejects rootless Docker and user namespace remapping.
 
 ### Configure Docker access
 
@@ -63,40 +44,36 @@ As root, add the SSH deployment user to the `docker` group on every host. Narwha
 
 ### Configure GPU access for containers
 
-Narwhal inspects engine hosts from a container started with host GPUs. On NVIDIA hosts, it runs `docker run --gpus all`, so Docker must support that flag.
+Narwhal inspects engine hosts from a container with host GPU access. On NVIDIA hosts, Docker must support `docker run --gpus all`.
 
-On ROCm hosts, the container mounts `/dev/kfd` and `/dev/dri`. Unless those devices allow access for all users, the engine image user must belong to the matching host group (`render` or `video`).
+On ROCm hosts, the container mounts `/dev/kfd` and `/dev/dri`. Unless those device nodes allow access for all users, the engine image user must belong to the owning host group (`render` or `video`).
 
-GPU device nodes must grant the engine user access through standard owner, group, or other mode bits. Transfer devices for remote direct memory access (RDMA) must follow the same rule. `engine-inspect` rejects devices with POSIX access control lists.
+Grant the engine user access to GPU and remote direct memory access (RDMA) device nodes through standard owner, group, or other mode bits. `engine-inspect` rejects device nodes with POSIX access control lists (ACLs).
 
 ## Provide the images
 
-`init` pulls the release host image on every host. The `images` stage pulls the remaining images matching each host's role:
+Allow each host to pull release images from the registry, or pre-load the images needed for that host's roles before deployment:
 
+- Release host image on every host (pulled during `init`)
 - Tested engine image on engine hosts
 - HAProxy on the load balancer host
 - Prometheus, Grafana, and the Grafana image renderer on the primary router host
 
-Both commands pull only missing images and fail if any loaded image ID differs from the release manifest.
-
-Ensure each host can reach the registry, or load images manually beforehand. Custom engine images outside the release manifest are never pulled, so pre-load them on every engine host before running `plan`.
-
-See [Verifying a release](release.md) for release images and build steps.
+`init` and the `images` stage pull only missing release images and fail if any loaded image ID differs from the release manifest. Narwhal never pulls custom engine images outside the release manifest, so pre-load custom images on every engine host before running `plan`. See [Verifying a release](release.md).
 
 ## Stage the checkpoint
 
-Supply the model checkpoint in one of two ways:
+Skip this step if you will pass an `hf://` or `s3://` source to `narwhal deploy init --model` and let Narwhal copy the checkpoint from your workstation (see [Configure the checkpoint source](ssh.md#configure-the-checkpoint-source)). Over slow workstation links, stage the checkpoint directly on the engine hosts or on shared storage instead.
 
-- **Local host directory**: Place the checkpoint at the same absolute path on every engine host, with `config.json` at the root. Avoid `:` and `,` in the path. `init` hashes the directory on every host and stops if any host differs.
-- **Remote source**: The workstation fetches an `hf://` or `s3://` source once, and the `model` stage copies it to every engine host. Over slow workstation links, pre-stage the checkpoint manually or use shared storage.
+Place the checkpoint directory at the same absolute path on every engine host, with `config.json` at its root and no `:` or `,` in the path.
 
-To download a Hugging Face checkpoint manually at the same path on each engine host:
+To download a Hugging Face Hub checkpoint onto each engine host:
 
 ```bash
 hf download "$MODEL_REPO_ID" --revision "$MODEL_REVISION" --local-dir "$MODEL_DIR"
 ```
 
-Set `MODEL_REVISION` to the full commit SHA. Do not point Narwhal at a Hugging Face cache `snapshots/<revision>` directory because its symlinks resolve outside that folder.
+Set `MODEL_REVISION` to the full commit SHA. Do not point Narwhal at a Hugging Face cache `snapshots/<revision>` directory, because its symlinks resolve outside that directory.
 
 ## Required ports
 
@@ -120,7 +97,7 @@ See [Engines and model](../reference/configuration/engines.md) and [SSH target](
 
 ### Keep the UCX ports out of the ephemeral range
 
-`plan` rejects a UCX TCP port range overlapping `net.ipv4.ip_local_port_range`. Outbound connections draw source ports from that range and hold them in TIME-WAIT for about a minute after engines stop. If the UCX ports overlap, reserve them as root on each affected engine host:
+`plan` rejects any UCX TCP port range overlapping `net.ipv4.ip_local_port_range`. Outbound connections draw source ports from that range and hold them in `TIME-WAIT` for about a minute after engines stop. Reserve overlapping UCX ports as root on each affected engine host:
 
 !!! warning
 
@@ -130,7 +107,7 @@ See [Engines and model](../reference/configuration/engines.md) and [SSH target](
 sudo sysctl -w net.ipv4.ip_local_reserved_ports=20000-20199
 ```
 
-This example reserves default ranges for engines 1 and 2. Persist the setting across reboots under `/etc/sysctl.d/`.
+This example reserves the default ranges for engines 1 and 2. Save the setting under `/etc/sysctl.d/` so it persists across reboots.
 
 ### Open the firewall
 
@@ -141,40 +118,38 @@ This example reserves default ranges for engines 1 and 2. Persist the setting ac
 | Engine hosts | Each other, on fabric addresses | Fabric test port |
 | Router hosts and load balancer host | Router hosts | Both router ports |
 | Clients | Router host (single-router fleet) | Router port |
-| Clients | Load balancer host | Load balancer port, or only the TLS port when `spec.ssh.loadBalancer.tls` is set |
+| Clients | Load balancer host | Load balancer port, or only the TLS port when you configure `spec.ssh.loadBalancer.tls` |
 | Primary router host | Load balancer host | Load balancer port (scraped by monitoring) |
 | Router hosts | Witness host | Witness port, restricted to both router hosts |
 
-No firewall rule is needed for an SGLang engine's NCCL port because only that engine's own processes connect to it.
+You do not need a firewall rule for an SGLang engine's NCCL port because only local processes of that engine connect to it.
 
 ## Check the network interface
 
-Routers, HAProxy, engines, and sidecars bind to one interface address per host. By default, Narwhal picks the default-route interface, so every host needs a default route unless `--interface` overrides it. That interface needs a single global address, or one matching the default route's IP family.
+Routers, HAProxy, engines, and sidecars bind one interface address per host. By default, Narwhal picks the default-route interface, so every host needs a default route unless you pass `--interface`. The selected interface needs a single global address, or one global address matching the default route's IP family.
 
-List interfaces and addresses on a host:
+List IPv4 interfaces and addresses on a host:
 
 ```bash
 ip -brief -4 address
 ```
 
-The KV handoff transport adds one requirement:
+Check the transport requirement for KV handoffs:
 
-- **`ucx_tcp`**: Avoid bridge interfaces such as `docker0`. UCX does not recognize bridges as TCP devices.
-- **`ucx_rdma`**: Each engine host needs an `ACTIVE` host channel adapter (HCA) port with a verbs device.
+- `ucx_tcp`: Do not pick a bridge interface such as `docker0`. UCX does not recognize bridges as TCP devices.
+- `ucx_rdma`: Each engine host needs an `ACTIVE` host channel adapter (HCA) port with a verbs device.
 
 ## Synchronize the clocks
 
-For router pairs, run NTP or chrony on both router hosts and the witness host. The witness rejects requests signed more than 30 s away from its clock, and `plan` flags any router host drifting that far.
+For router pairs, run NTP or `chrony` on both router hosts and the witness host. The witness rejects requests signed more than 30 s away from its clock, and `plan` flags any router host drifting that far.
 
 ## Verify the host
 
-As the SSH deployment user, print the Docker platform:
+As the SSH deployment user, check Docker access and print the daemon OS and architecture:
 
 ```bash
 docker version --format '{{.Server.Os}}/{{.Server.Arch}}'
 ```
-
-This confirms Docker access and prints the daemon OS and architecture.
 
 Print the daemon security options:
 
@@ -182,19 +157,19 @@ Print the daemon security options:
 docker info --format '{{json .SecurityOptions}}'
 ```
 
-The output must exclude `name=rootless` and `name=userns`.
+Confirm the output excludes `name=rootless` and `name=userns`.
 
-On NVIDIA engine hosts, list GPUs:
+On NVIDIA engine hosts, list the GPUs:
 
 ```bash
 nvidia-smi --query-gpu=index,name,uuid,memory.total,memory.used --format=csv
 ```
 
-All engine hosts must report the same GPU name.
+Every engine host must report the same GPU name.
 
 ## Record the host keys
 
-Run this on the management workstation from your deployment directory. Narwhal reads only `--known-hosts` and ignores other known-hosts files.
+Run these commands on the management workstation from your deployment directory. Narwhal reads only `--known-hosts` and ignores default SSH known-hosts files.
 
 Collect each host's key:
 
@@ -202,7 +177,7 @@ Collect each host's key:
 ssh-keyscan -t ed25519 <host> >> ssh.known_hosts
 ```
 
-Pass `-p <port>` for non-default SSH ports, and include any jump host key.
+Add `-p <port>` for non-default SSH ports, and include any jump host key.
 
 Inspect the fingerprints and verify them against a trusted source such as your provider console:
 
@@ -210,4 +185,4 @@ Inspect the fingerprints and verify them against a trusted source such as your p
 ssh-keygen -lf ssh.known_hosts
 ```
 
-If your SSH key has a passphrase, load it into `ssh-agent`. `init` and the first `run --hosts` cannot prompt for passwords. For password-only hosts, write the fleet and secrets files manually and populate `sshPasswords` (see [SSH target](../reference/configuration/ssh.md)).
+If your SSH key has a passphrase, load it into `ssh-agent`. `init` and the first `run --hosts` require key-based authentication and cannot prompt for passwords. For password-only hosts, write the fleet and secrets files manually and populate `sshPasswords` (see [SSH target](../reference/configuration/ssh.md)).

@@ -31,7 +31,7 @@ Returns the state document of the router. The route requires the control token: 
 
 ### Response
 
-Current router and scheduler state.
+Versioned router and scheduler state snapshot.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ Current router and scheduler state.
 
 #### `control`
 
-Role controller decision and role change counts, with the last decision.
+Role controller decision counters, flip counts, and latest decision.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ Role controller decision and role change counts, with the last decision.
 
 #### `control.last_decision`
 
-One role controller decision with the measurements behind it.
+Role controller decision record and supporting demand measurements.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ One role controller decision with the measurements behind it.
 
 #### `monitoring`
 
-Health of the monitoring loop, event loop load and failures of each stage.
+Monitoring loop health, event-loop lag, and per-stage failure counts.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -203,7 +203,7 @@ Health of the monitoring loop, event loop load and failures of each stage.
 
 #### `monitoring.stages.*`
 
-Failure counts of one monitoring stage.
+Failure counters for one monitoring stage.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -214,7 +214,7 @@ Failure counts of one monitoring stage.
 
 #### `ha`
 
-Lease role, epoch and holder of the router.
+Router high-availability lease role, epoch, and holder.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -227,7 +227,7 @@ Lease role, epoch and holder of the router.
 
 #### `lifecycle`
 
-Lifecycle state of the router, the wave and every engine.
+Lifecycle snapshot covering the router, active wave, and member engines.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ Router control and readiness state.
 
 #### `lifecycle.wave`
 
-Active restart wave and whether its engines can stop.
+Active whole-wave operation status and stop readiness.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -260,7 +260,7 @@ Active restart wave and whether its engines can stop.
 
 #### `lifecycle.engines.*`
 
-Drain and readmission state of one engine.
+Drain, validation, and process-identity state for one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -282,7 +282,7 @@ Drain and readmission state of one engine.
 
 #### `lifecycle.engines.*.resident`
 
-Requests resident on an engine in each phase.
+Resident prefill and decode legs on one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -291,7 +291,7 @@ Requests resident on an engine in each phase.
 
 #### `membership`
 
-Membership generation and counts of join and leave outcomes.
+Membership generation, join and leave counters, and attested builds.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -302,7 +302,7 @@ Membership generation and counts of join and leave outcomes.
 
 #### `admission`
 
-Admission seats, queue depths, saturation and refusal counts.
+Admission seats, queue depths, saturation, and refusal counts.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -326,7 +326,7 @@ Admission seats, queue depths, saturation and refusal counts.
 
 #### `seats`
 
-Mean prompt length and seat limits of each engine.
+Mean prompt length and per-engine seat limits.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -335,7 +335,7 @@ Mean prompt length and seat limits of each engine.
 
 #### `seats.engines.*`
 
-Prefill and decode seat limits of one engine.
+Prefill and decode seat limits for one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -345,7 +345,7 @@ Prefill and decode seat limits of one engine.
 
 #### `handoff.*`
 
-KV lease, renewal margin and handoff bound of one engine, in seconds.
+KV lease, renewal margin, and handoff bound in seconds for one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -376,7 +376,7 @@ Requests held by the HTTP layer, attempt and retry counts, and token totals.
 
 #### `serving.attempt_failures[]`
 
-Count of failed attempts for one phase and reason.
+Failed attempt count for one request phase and failure reason.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -386,7 +386,7 @@ Count of failed attempts for one phase and reason.
 
 #### `http_pools`
 
-Connection limits and pool timeout of the router's HTTP pools to the engines.
+Connection limits and pool timeout for router-to-engine HTTP pools.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -396,7 +396,7 @@ Connection limits and pool timeout of the router's HTTP pools to the engines.
 
 #### `pools`
 
-Engines in the prefill pool and in the decode pool.
+Engine IDs assigned to the prefill and decode pools.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -405,7 +405,7 @@ Engines in the prefill pool and in the decode pool.
 
 #### `load`
 
-Load of the prefill pool and of the decode pool.
+Observed load ratios for the prefill and decode pools.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -414,7 +414,7 @@ Load of the prefill pool and of the decode pool.
 
 #### `thresholds`
 
-Role control thresholds from the configuration.
+Configured role-control thresholds.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -437,7 +437,7 @@ TTFT and TPOT targets and their origin.
 
 #### `first_token_calibration`
 
-First-token deadline calibration and its status on each engine.
+First-token deadline calibration summary and per-engine status.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -448,7 +448,7 @@ First-token deadline calibration and its status on each engine.
 
 #### `resident.*`
 
-Requests resident on an engine in each phase.
+Resident prefill and decode legs on one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -457,7 +457,7 @@ Requests resident on an engine in each phase.
 
 #### `below_floor`
 
-Breaches of the prefill engine minimum and the time spent below it.
+Prefill engine floor status and cumulative breach duration.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -469,7 +469,7 @@ Breaches of the prefill engine minimum and the time spent below it.
 
 #### `peer_release.*`
 
-Peer release rounds run for one engine and seconds to the next.
+Peer-release round counter and next-round delay for one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -478,7 +478,7 @@ Peer release rounds run for one engine and seconds to the next.
 
 #### `health.*`
 
-Decode drift window counts of one engine.
+Decode drift window counters for one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -504,7 +504,7 @@ Coverage of the retained SLO outcome history.
 
 #### `demand_evidence`
 
-Demand evidence that gates a move of an engine from decode to prefill.
+Demand evidence gating a decode-to-prefill role move.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -525,7 +525,7 @@ Demand evidence that gates a move of an engine from decode to prefill.
 
 #### `flips_refused[]`
 
-One role change that the scheduler refused.
+Role change blocked by a scheduler guard or advisory mode.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -535,7 +535,7 @@ One role change that the scheduler refused.
 
 #### `flips[]`
 
-One role change of an engine.
+Recorded engine role change.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -549,7 +549,7 @@ One role change of an engine.
 
 #### `holds`
 
-Placement holds in effect.
+Active timed, inference, and role-switch placement holds.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -559,7 +559,7 @@ Placement holds in effect.
 
 #### `holds.timed[]`
 
-Timed placement hold on one engine.
+Active timed quarantine hold on one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -569,7 +569,7 @@ Timed placement hold on one engine.
 
 #### `holds.inference[]`
 
-Placement hold on one engine until an inference probe passes.
+Active placement hold awaiting an inference probe on one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -579,7 +579,7 @@ Placement hold on one engine until an inference probe passes.
 
 #### `holds.role_switch[]`
 
-Engine kept out of placement until the router can send its role change.
+Engine held out of placement while a role-switch call retries.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -590,7 +590,7 @@ Engine kept out of placement until the router can send its role change.
 
 #### `breaker`
 
-Failure streaks, verifications, holds, probes, ejections and readmissions of the engines.
+Circuit-breaker failure streaks, active probes, holds, ejections, and readmissions.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -604,7 +604,7 @@ Failure streaks, verifications, holds, probes, ejections and readmissions of the
 
 #### `breaker.failures.*`
 
-Consecutive failures of one engine by failure class.
+Consecutive failure streaks for one engine by failure class.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -618,7 +618,7 @@ Consecutive failures of one engine by failure class.
 
 #### `breaker.verifying[]`
 
-Verification in progress on one engine.
+In-progress verification probe on one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -627,7 +627,7 @@ Verification in progress on one engine.
 
 #### `breaker.ejections[]`
 
-Count of ejections of one engine for one cause.
+Ejection count for one engine and cause.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -637,7 +637,7 @@ Count of ejections of one engine for one cause.
 
 #### `breaker.hold_starts[]`
 
-Count of placement holds started on one engine, by kind.
+Count of placement holds started on one engine by hold kind.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -647,7 +647,7 @@ Count of placement holds started on one engine, by kind.
 
 #### `breaker.hold_ends[]`
 
-Count of placement holds ended on one engine, by kind and cause.
+Count of placement holds ended on one engine by hold kind and cause.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -658,7 +658,7 @@ Count of placement holds ended on one engine, by kind and cause.
 
 #### `breaker.probes[]`
 
-Count of probes of one engine, by kind and outcome.
+Verification probe count for one engine, kind, and outcome.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -669,7 +669,7 @@ Count of probes of one engine, by kind and outcome.
 
 #### `breaker.readmissions[]`
 
-Count of readmissions of one engine, by evidence.
+Readmission count for one engine and evidence source.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -679,7 +679,7 @@ Count of readmissions of one engine, by evidence.
 
 #### `residency.*`
 
-Router view of the prefix cache of one engine.
+Router prefix-cache residency view for one engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -693,7 +693,7 @@ Router view of the prefix cache of one engine.
 
 #### `decode_floor`
 
-Decode engine minimum and the moves made to restore it.
+Decode engine floor status and restoration move count.
 
 | Field | Type | Description |
 | --- | --- | --- |

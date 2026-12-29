@@ -1,4 +1,4 @@
-"""Validation and admission of a new engine into the membership."""
+"""Validation and admission of new engines into fleet membership."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ log = logging.getLogger("narwhal.lifecycle")
 
 @dataclass
 class JoinOutcome:
-    """Result of a join request: the generation, the checks and the refusal or failures."""
+    """Join attempt result with membership generation, passed checks, and errors."""
 
     iid: str
     joined: bool
@@ -42,7 +42,7 @@ class JoinOutcome:
 
     @property
     def error(self) -> str:
-        """Refusal or failures of the join as one message."""
+        """Combined refusal reason or validation failure message."""
         return self.refused or "; ".join(self.failures)
 
 
@@ -50,7 +50,7 @@ IID = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def spec_problem(spec: EngineSpec) -> str:
-    """Problem with the iid or the URLs of an engine entry, or an empty string."""
+    """Validate an engine spec's ID and URLs and return any error message."""
     if not IID.fullmatch(spec.iid):
         return "iid must be nonempty and hold only letters, digits, '.', '_' and '-'"
     for name, url, schemes in (
@@ -64,12 +64,12 @@ def spec_problem(spec: EngineSpec) -> str:
 
 
 def _same(first: str, second: str) -> bool:
-    """Whether two URLs are equal after normalization, apart from a trailing slash."""
+    """Return True when two normalized URLs match ignoring trailing slashes."""
     return normalize_url(first).rstrip("/") == normalize_url(second).rstrip("/")
 
 
 def join_refusal(router: NarwhalRouter, spec: EngineSpec) -> str:
-    """Reason an engine cannot join the membership, or an empty string."""
+    """Return a refusal reason if `spec` cannot join membership, or `""`."""
     cfg = router.cfg
     if problem := spec_problem(spec):
         return problem
@@ -96,7 +96,7 @@ def join_refusal(router: NarwhalRouter, spec: EngineSpec) -> str:
 
 
 def pair_refusal(router: NarwhalRouter, specs: tuple[EngineSpec, EngineSpec]) -> str:
-    """Reason two engines cannot join as a pair of the next build, or an empty string."""
+    """Return a refusal reason if two engines cannot join as a staged-build pair."""
     builds = router.builds
     if builds.next is None:
         return "a pair join needs an accepted next build"
@@ -125,7 +125,7 @@ def _refusal(router: NarwhalRouter, specs: tuple[EngineSpec, ...]) -> str:
 
 
 def _forget_candidate(router: NarwhalRouter, spec: EngineSpec) -> None:
-    """Drop the router state kept for a candidate that did not join."""
+    """Clear router state recorded for a candidate engine whose join failed."""
     if spec.iid not in router.membership:
         for table in (router.sequence_limits, router.kv_leases, router.launches):
             table.pop(spec.iid, None)
@@ -161,7 +161,7 @@ async def join_engine(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> JoinOutcome:
-    """Validate a new engine and add it to the membership when every check passes."""
+    """Validate a candidate engine and admit it to membership if all checks pass."""
     return (await _join(router, (spec,), transport))[0]
 
 
@@ -171,7 +171,7 @@ async def join_pair(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[JoinOutcome]:
-    """Validate a prefill and a decode engine of the next build and add both or neither."""
+    """Validate and atomically admit a prefill engine and decode engine on the next build."""
     return await _join(router, specs, transport)
 
 

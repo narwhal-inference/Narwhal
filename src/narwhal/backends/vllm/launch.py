@@ -1,4 +1,4 @@
-"""Launcher of vLLM engines."""
+"""Engine launcher for vLLM."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class VllmLauncher(
     LiveModelDimensions,
     ModelFormats,
 ):
-    """Launch plan, runtime check and attestation captures of a vLLM engine."""
+    """Launch planning, runtime checks, and attestation captures for vLLM engines."""
 
     runtime_script = LAUNCHER
     cache_hook = Path(__file__).with_name("cache_capture_hook.py")
@@ -55,23 +55,23 @@ class VllmLauncher(
     pod_inspections: ClassVar[ModuleType] = inspections
 
     def validate_runtime(self, runtime: dict) -> None:
-        """Validate the runtime settings of a launch."""
+        """Validate runtime settings for a vLLM launch."""
         policy.validate_runtime(runtime)
 
     def discovered_runtime(
         self, observed: dict, setting: Callable[[str, str], str], connector: str
     ) -> dict:
-        """Runtime settings for the discovered image and model."""
+        """Derive vLLM runtime settings from the inspected image and model."""
         return discovery.runtime(observed, setting)
 
     def sequence_limit(self, runtime: dict) -> int:
-        """Maximum concurrent sequences in the runtime settings."""
+        """Return the maximum concurrent sequence count from `runtime`."""
         return discovery.sequence_limit(runtime)
 
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None
     ) -> dict[str, str]:
-        """Environment that sets the NIXL side channel, media redirects and the engine API key."""
+        """Build environment variables for the NIXL side channel, media settings, and API key."""
         return {
             "NIXL_HOST_IP": host,
             "VLLM_NIXL_SIDE_CHANNEL_HOST": host,
@@ -82,11 +82,11 @@ class VllmLauncher(
         }
 
     def side_channel_address(self, env: Mapping[str, str]) -> tuple[str, int]:
-        """Host and port of the NIXL side channel in an engine environment."""
+        """Extract the NIXL side-channel host and port from an engine environment."""
         return env["VLLM_NIXL_SIDE_CHANNEL_HOST"], int(env["VLLM_NIXL_SIDE_CHANNEL_PORT"])
 
     def check_model(self, runtime: dict, model: str) -> None:
-        """Check that the model is a directory or a GGUF file with its pinned plugin."""
+        """Verify that `model` is a directory or a `.gguf` file backed by a pinned plugin."""
         if not model.endswith(".gguf"):
             if not Path(model).is_dir():
                 raise ValueError("vLLM launches take a model directory or a .gguf model file")
@@ -106,7 +106,7 @@ class VllmLauncher(
         kv_events: dict | None,
         evict_peers: bool,
     ) -> tuple[list[str], dict]:
-        """Serving arguments and connector configuration of an engine."""
+        """Build serving CLI arguments and NIXL connector configuration for a vLLM engine."""
         return policy.serve_args(
             record,
             model=model,
@@ -118,41 +118,41 @@ class VllmLauncher(
         )
 
     def runtime_pins(self, runtime: dict) -> dict:
-        """GGUF plugin digests pinned in the runtime settings."""
+        """Return pinned GGUF plugin SHA-256 digests from `runtime`."""
         return policy.runtime_pins(runtime)
 
     def memory_fraction(self, args: list[str]) -> str | None:
-        """GPU memory fraction in the serving arguments."""
+        """Extract `--gpu-memory-utilization` from the serving arguments, if present."""
         return policy.memory_fraction(args)
 
     def runtime_probe(self, context: CheckContext) -> list[str]:
-        """Python arguments of the runtime check."""
+        """Build the Python command arguments for the vLLM runtime check."""
         return runtime_check.probe(context)
 
     def measure_cache(self, run: Path, plan: dict) -> None:
-        """Record the KV cache layout from a sizing container."""
+        """Run a temporary sizing container to record `cache-layout.json`."""
         captures.measure_cache(run, plan)
 
     def capture_cache(self, run: Path, plan: dict) -> None:
-        """Record the KV cache layout of the serving container."""
+        """Copy and validate `cache-layout.json` from the running engine container."""
         captures.capture_cache(run, plan)
 
     def model_dimensions(self, run: Path, plan: dict) -> None:
-        """Record the model dimensions resolved by the engine image."""
+        """Record model contract dimensions resolved by the engine image."""
         captures.model_dimensions(run, plan)
 
     def cache_layout(self, source: Path) -> str:
-        """KV cache layout name in a layout record."""
+        """Extract the common `kv_cache_layout` name from `source`."""
         return captures.resolved_layout(source)
 
     def capture_model_dimensions(self, run: Path, out: Path) -> Path:
-        """Record the model dimensions of the live engine and return the record path."""
+        """Inspect and record live model contract dimensions, then return the capture path."""
         return attestation.capture_model_dimensions(run, out)
 
     def transfer_package(self, plan: dict) -> str | None:
-        """Name of the NIXL package in a launch plan."""
+        """Return `'nixl'` or `'nixl-rocm'` when pinned in `plan['expected_packages']`."""
         return attestation.nixl_package(plan)
 
     def check_dev_files(self, runtime: dict) -> None:
-        """Check the installed GGUF plugin against the pinned digests."""
+        """Verify the local GGUF plugin installation against pinned digests in `runtime`."""
         dev.check_plugin(runtime)

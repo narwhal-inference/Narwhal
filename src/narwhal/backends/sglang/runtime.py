@@ -1,4 +1,4 @@
-"""Serve and check commands that run inside the SGLang engine image."""
+"""In-container server wrapper, import patches, and runtime checks for SGLang."""
 
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ SETTINGS_TAG = "NARWHAL_IMAGE_RUNTIME="
 
 
 def server_args(args: list[str], environ: dict[str, str]) -> list[str]:
-    """Server arguments with the bootstrap port from the environment."""
+    """Append `--disaggregation-bootstrap-port` from `environ` to `args`."""
     return [*args, "--disaggregation-bootstrap-port", environ[BOOTSTRAP_PORT_ENV]]
 
 
 def serve(args: list[str]) -> None:
-    """Run the SGLang server with kept Mooncake registrations and a redacted API key."""
+    """Launch `sglang.launch_server` with persistent Mooncake registrations and log redaction."""
     environ = dict(os.environ)
     key = environ.pop(API_KEY_ENV, "")
     arguments = server_args(args, environ)
@@ -48,7 +48,7 @@ REDACTED = "[REDACTED]"
 
 
 def redact_output(key: str) -> None:
-    """Redact the API key from the logs and the standard streams."""
+    """Install log and stdio filters that redact `key` from engine output."""
     secrets = sorted({key, repr(key)[1:-1], json.dumps(key)[1:-1]}, key=len, reverse=True)
     make_record = logging.getLogRecordFactory()
 
@@ -70,14 +70,14 @@ def redact_output(key: str) -> None:
 
 
 def redact(text: str, secrets: list[str]) -> str:
-    """Text with each secret replaced."""
+    """Replace every occurrence of `secrets` in `text` with `[REDACTED]`."""
     for secret in secrets:
         text = text.replace(secret, REDACTED)
     return text
 
 
 class RedactingStream:
-    """Text stream that redacts secrets, also when a write splits one."""
+    """Stream wrapper that redacts secrets even when split across consecutive writes."""
 
     def __init__(self, stream: Any, secrets: list[str]) -> None:
         self._stream = stream
@@ -86,7 +86,7 @@ class RedactingStream:
         self._lock = threading.RLock()
 
     def write(self, text: str) -> int:
-        """Write the text, holding back a tail that may start a secret."""
+        """Write `text` while buffering any trailing prefix of a secret."""
         with self._lock:
             pending = redact(self._pending + text, self._secrets)
             held = max(
@@ -104,17 +104,17 @@ class RedactingStream:
         return len(text)
 
     def writelines(self, lines: Any) -> None:
-        """Write each line through the redaction."""
+        """Write each line through the redacting buffer."""
         for line in lines:
             self.write(line)
 
     def flush(self) -> None:
-        """Flush the wrapped stream."""
+        """Flush the underlying stream."""
         with self._lock:
             self._stream.flush()
 
     def finish(self) -> None:
-        """Write the tail held back and flush."""
+        """Write any buffered tail and flush the underlying stream."""
         with self._lock:
             if self._pending:
                 self._stream.write(self._pending)
@@ -149,7 +149,7 @@ PENDING_RELEASES = "instance is not idle; deferred KV releases are pending"
 
 
 def registration_environment(environ: dict[str, str]) -> dict[str, str]:
-    """Environment with a site hook that keeps the registrations in child processes."""
+    """Prepend a temporary `sitecustomize.py` directory to `PYTHONPATH` for child processes."""
     site = Path(tempfile.mkdtemp(prefix="narwhal-sglang-site-"))
     (site / "sitecustomize.py").write_text(SITE_HOOK)
     path = environ.get("PYTHONPATH")
@@ -157,7 +157,7 @@ def registration_environment(environ: dict[str, str]) -> dict[str, str]:
 
 
 def run_next_sitecustomize(own: str) -> None:
-    """Run the next sitecustomize module on the path."""
+    """Execute the next `sitecustomize.py` on `sys.path`, if one exists."""
     own_directory = Path(own).resolve().parent
     for entry in sys.path:
         if not entry or Path(entry).resolve() == own_directory:
@@ -171,7 +171,7 @@ def run_next_sitecustomize(own: str) -> None:
 
 
 def missing_registration_targets(sglang_root: Path) -> list[str]:
-    """SGLang functions that the registration patches replace and the installed sources lack."""
+    """Return patch targets missing from the installed SGLang source tree."""
     import ast
 
     missing = []
@@ -196,7 +196,7 @@ def missing_registration_targets(sglang_root: Path) -> list[str]:
 
 
 def keep_mooncake_registrations() -> None:
-    """Patch SGLang on import to keep Mooncake memory registrations across role switches."""
+    """Install import hooks that preserve Mooncake memory registrations across role switches."""
     registered: set[tuple[int, int]] = set()
     buffers: dict[str, Any] = {}
     lock = threading.Lock()
@@ -249,9 +249,9 @@ def keep_mooncake_registrations() -> None:
                 return buffers[key]
 
         def initialized(self: Any, *args: Any, **kwargs: Any) -> None:
-            """Leave a kept instance as `kept` initialized it."""
+            """Keep the cached `MetadataBuffers` instance initialized by `kept`."""
 
-        # SGLang 1.0 reads class attributes of MetadataBuffers, so the class stays in place.
+        # Mutate MetadataBuffers in place because SGLang 1.0 reads attributes directly off it.
         allocate.__new__ = staticmethod(kept)
         allocate.__init__ = initialized
 
@@ -283,7 +283,7 @@ def keep_mooncake_registrations() -> None:
 
 
 def warm_up_sampling() -> None:
-    """Patch SGLang on import to compile its softmax kernels before the server reports healthy."""
+    """Install an import hook that compiles softmax kernels during disaggregation warmup."""
 
     def patch_server(module: Any) -> None:
         send = getattr(module, "_send_disaggregation_warmup_requests", None)
@@ -328,7 +328,7 @@ def warm_up_sampling() -> None:
 
 
 class PatchFinder(importlib.abc.MetaPathFinder):
-    """Import finder that patches named modules when SGLang loads them."""
+    """Meta-path import finder that applies post-load patches to target SGLang modules."""
 
     def __init__(self, patches: dict[str, Any]) -> None:
         self.patches = patches
@@ -336,7 +336,7 @@ class PatchFinder(importlib.abc.MetaPathFinder):
         self.lock = threading.Lock()
 
     def find_spec(self, name: str, path: Any = None, target: Any = None) -> Any:
-        """Spec of a named module with a loader that patches it."""
+        """Wrap the target module's loader so its patch runs immediately after execution."""
         with self.lock:
             if name not in self.patches or name in self.searching:
                 return None
@@ -360,7 +360,7 @@ class PatchFinder(importlib.abc.MetaPathFinder):
 
 
 def ships_code(directory: Path) -> bool:
-    """Whether a model directory names custom code in its configuration."""
+    """Return True when a model directory declares `auto_map` custom code in its config."""
 
     def has_auto_map(value: object) -> bool:
         if isinstance(value, dict):
@@ -377,7 +377,7 @@ def ships_code(directory: Path) -> bool:
 
 
 def settings(expected: dict[str, str], args: list[str]) -> dict:
-    """Version and cache settings of the image, after checking its packages and patch targets."""
+    """Verify package pins and patch targets, then return SGLang version and cache settings."""
     import importlib.metadata as metadata
 
     observed = {name: metadata.version(name) for name in expected}
@@ -415,7 +415,7 @@ def settings(expected: dict[str, str], args: list[str]) -> dict:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the SGLang launcher commands."""
+    """Build the argument parser for the in-container SGLang launcher."""
     parser = argparse.ArgumentParser(
         description="Run the SGLang server or check the engine image. serve passes the "
         "arguments after it to the SGLang server, without parsing them."
@@ -432,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the serve or the check command."""
+    """Dispatch `serve` or `_check` inside the SGLang engine container."""
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["serve"]:
         serve(argv[1:])

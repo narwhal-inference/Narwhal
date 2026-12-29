@@ -17,7 +17,7 @@ VALID_TARGETS = ("ssh", "kubernetes", "local")
 
 
 def target_of_manifest(path: Path) -> str:
-    """Deployment target (`local`, `ssh`, or `kubernetes`) declared in a `NarwhalFleet` manifest."""
+    """Return the target (`local`, `ssh`, or `kubernetes`) declared in a `NarwhalFleet` file."""
     try:
         document = fleet_spec.read_document(path)
     except InputError as error:
@@ -32,7 +32,7 @@ def target_of_manifest(path: Path) -> str:
 
 
 def target_of_run(directory: Path) -> str | None:
-    """Deployment target recorded in `directory`, or `None` when no marker exists."""
+    """Read the deployment target recorded in `directory`, or return None if absent."""
     if (directory / INSTANCE_FILE).is_file() or (directory / LOCAL_FLEET_FILE).is_file():
         return "local"
     record_path = directory / RUN_RECORD_FILE
@@ -48,7 +48,7 @@ def target_of_run(directory: Path) -> str | None:
 
 
 def _has_local_workspace(base: Path) -> bool:
-    """Whether `base/runs/dev` contains a local `fleet.yaml` or `instance.json` file."""
+    """Return True when `base/runs/dev` holds a local `fleet.yaml` or `instance.json`."""
     local_dir = base / LOCAL_RUN_DIR
     return (local_dir / LOCAL_FLEET_FILE).is_file() or (local_dir / INSTANCE_FILE).is_file()
 
@@ -61,7 +61,7 @@ def resolve_target(
     router: Sequence[str] = (),
     cwd: Path | None = None,
 ) -> str:
-    """Deployment target selected from explicit flags, named files, or workspace defaults."""
+    """Resolve the deployment target from flags, named files, or workspace defaults."""
     if explicit is not None:
         return explicit
     if router:

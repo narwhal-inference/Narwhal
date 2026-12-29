@@ -1,4 +1,4 @@
-"""Metric families for request counts, admission, refusals, outcomes and SLO budgets."""
+"""Prometheus metric families for request counts, admission, refusals, and SLOs."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ _ADMISSION = ("rejected", "refused")
 
 @dataclass
 class AdoptedCounts:
-    """Counts adopted from a router handoff and excluded from the counters of this process."""
+    """Request and risk counts inherited from a router handoff and excluded locally."""
 
     exported: Mapping[str, Collection[str]] = field(default_factory=dict)
     totals: Counter[str] = field(default_factory=Counter)
@@ -50,7 +50,7 @@ class AdoptedCounts:
                 self.reasons[terminal][reason] += counts[reason] - previous[reason]
 
     def local(self, state: dict) -> dict:
-        """Router state with the adopted counts subtracted from its counters."""
+        """Return a copy of `state` with adopted handoff counts subtracted."""
         out = dict(state)
         for name in _TOP_LEVEL:
             if name in out:
@@ -90,7 +90,7 @@ def _by_reason(state: dict, terminal: str, label: str) -> list:
 
 
 def render_admission(state: dict) -> Iterator[Metric]:
-    """Metric families for request counts, attempts, admission, queues, seats and KV handoff."""
+    """Yield Prometheus metrics for admission, attempts, queues, seats, and KV handoff."""
     yield gauge(
         "narwhal_contract_info",
         "Machine-readable Narwhal metrics contract version",
@@ -231,7 +231,7 @@ def render_admission(state: dict) -> Iterator[Metric]:
 
 
 def render_refusals(state: dict) -> Iterator[Metric]:
-    """Metric families for refused, rejected and invalid requests."""
+    """Yield Prometheus counters for refused, rejected, standby, and invalid requests."""
     yield counter(
         "narwhal_refused_total",
         "Requests refused by a projected TTFT or decode check of predictive admission, by cause",
@@ -259,7 +259,7 @@ def render_refusals(state: dict) -> Iterator[Metric]:
 
 
 def render_outcomes(state: dict) -> Iterator[Metric]:
-    """Metric families for failed, cancelled and unserved requests and the attainment evidence."""
+    """Yield Prometheus metrics for request failures, cancellations, and SLO evidence."""
     yield counter(
         "narwhal_failed_total",
         "Requests that ended in an error, by reason",
@@ -304,7 +304,7 @@ def render_outcomes(state: dict) -> Iterator[Metric]:
 
 
 def render_slo(state: dict) -> Iterator[Metric]:
-    """Metric families for the TTFT and TPOT budgets."""
+    """Yield the `narwhal_slo_seconds` gauge family for TTFT and TPOT budgets."""
     slo = state.get("slo") or {}
     origin = str(slo.get("origin") or "configured")
     yield gauge(

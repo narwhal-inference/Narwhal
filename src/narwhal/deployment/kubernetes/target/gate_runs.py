@@ -77,7 +77,7 @@ class GateRuns:
 
     @staticmethod
     def attempt_key(context: StageContext) -> tuple[str, str, int]:
-        """Tuple of stage name, instance ID, and attempt number for `context`."""
+        """Return `(stage, instance, attempt)` for `context`."""
         return (context.stage, context.instance, context.attempt)
 
     def begin(self, context: StageContext) -> None:
@@ -87,7 +87,7 @@ class GateRuns:
     def create_job(
         self, cluster: Cluster, job: Mapping[str, Any], *, recorded: str | None = None
     ) -> bool:
-        """Create a gate Job or adopt a recorded Job, and report whether adoption occurred."""
+        """Create a gate Job or adopt `recorded`, and return True when adopted."""
         name = job["metadata"]["name"]
         self._uids.pop(name, None)
         unknown = False
@@ -146,7 +146,7 @@ class GateRuns:
         )
 
     def replaced(self, name: str, job: Mapping[str, Any]) -> str:
-        """Mismatch message when a live Job UID differs from this attempt's Job, or empty string."""
+        """Return an error message when live `job` has an unexpected UID, or `""`."""
         bound = self._uids.get(name)
         uid = str((job.get("metadata") or {}).get("uid") or "")
         if bound is None:
@@ -177,7 +177,7 @@ class GateRuns:
         )
 
     def wait_gone(self, what: str, left: Callable[[], bool]) -> None:
-        """Poll until `left()` returns `False` or raise `ValueError` after the deletion timeout."""
+        """Poll until `left()` returns False, or raise `ValueError` after the timeout."""
         deadline = self.deployment.clock() + GONE_SECONDS
         while left():
             if self.deployment.clock() > deadline:
@@ -185,7 +185,7 @@ class GateRuns:
             self.deployment.pause(jobs.POLL_SECONDS)
 
     def adopt(self, previous: Mapping[str, Any]) -> bool:
-        """Whether Jobs from a previous attempt remain live with readable pods for resumption."""
+        """Return True when Jobs from `previous` remain live with readable pods."""
         cluster = self.deployment.cluster()
         found = False
         where = key(previous["stage"], previous["instance"])
@@ -238,6 +238,7 @@ class GateRuns:
                 )
 
     def _job_name(self, context: StageContext, kind: str) -> str:
+        """Allocate and record the deterministic name for the next gate Job."""
         started = self._jobs.setdefault(self.attempt_key(context), [])
         name = kubernetes_objects.job_name(
             kind,
@@ -251,7 +252,7 @@ class GateRuns:
         return name
 
     def next_job_name(self, context: StageContext, kind: str) -> str:
-        """Deterministic name for the next gate Job without recording it as started."""
+        """Compute the deterministic name for the next gate Job without recording it."""
         started = self._jobs.get(self.attempt_key(context), [])
         return kubernetes_objects.job_name(
             kind,
@@ -263,6 +264,7 @@ class GateRuns:
         )
 
     def _gate_job(self, context: StageContext, gate: jobs.Gate, name: str) -> GateJob:
+        """Build the `GateJob` specification for `gate` within `context`."""
         keep = self.deployment.state_dir(context).removeprefix(f"{STATE}/") + f"/jobs/{name}"
         seconds = int(self.deployment.limited(gate.seconds or jobs.JOB_SECONDS[gate.kind]))
         return self.gate_job_at(gate, name, keep, context.run_id, seconds)
@@ -271,7 +273,7 @@ class GateRuns:
     def gate_job_at(
         gate: jobs.Gate, name: str, keep: str, run: str | None, seconds: int | None = None
     ) -> GateJob:
-        """`GateJob` configuration that tees command output and exit status to the state volume."""
+        """Build a `GateJob` that tees command output and exit status to `keep`."""
         return GateJob(
             name=name,
             kind=gate.kind,
@@ -328,7 +330,7 @@ class GateRuns:
         return names
 
     def job_pods(self, cluster: Cluster, job: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """Pods that `job` owns as controller, sorted from oldest to newest."""
+        """List pods controlled by `job`, sorted from oldest to newest."""
         uid = job["metadata"].get("uid")
         if not uid:
             return []
@@ -343,7 +345,7 @@ class GateRuns:
         return sorted(pods, key=lambda pod: pod["metadata"].get("creationTimestamp", ""))
 
     def job_log(self, cluster: Cluster, job: Mapping[str, Any], *, finished: bool = True) -> str:
-        """Gate container log text from the newest pod of `job`."""
+        """Read gate container log text from the newest pod of `job`."""
         name = job["metadata"]["name"]
         backoff = jobs.POLL_SECONDS
         for attempt in range(LOG_TRIES):
@@ -390,6 +392,7 @@ class GateRuns:
                 backoff = min(backoff * 2, BACKOFF_SECONDS)
 
     def _cancel(self, context: StageContext, cluster: Cluster) -> None:
+        """Delete active Jobs and input ConfigMaps for `context` and raise `Cancelled`."""
         names = self._jobs.get(self.attempt_key(context), [])
         for name in names:
             self.deployment.remove(cluster, JOB, name)
@@ -497,7 +500,7 @@ class GateRuns:
         return jobs.GateResult(name, log, output, files, pod)
 
     def old_pods(self, cluster: Cluster, node: str, pod: Mapping[str, Any]) -> list[str]:
-        """Names of other fleet pods currently terminating on `node`."""
+        """List other fleet pods currently terminating on `node`."""
         uid = (pod.get("metadata") or {}).get("uid")
         found = set()
         for component in (kubernetes_objects.ENGINE, kubernetes_objects.GATE):

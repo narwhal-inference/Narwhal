@@ -1,4 +1,4 @@
-"""Runner of one gate command in a cluster, with its inputs archive and returned files."""
+"""Cluster Job runner for a gate command, its input archive, and returned files."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def unpack(archive: Path, into: Path) -> None:
 
 
 def pack(files: dict[str, bytes], modes: dict[str, int] | None = None) -> bytes:
-    """Reproducible gzip tar archive of files."""
+    """Build a reproducible `.tar.gz` archive from `files`."""
     buffer = io.BytesIO()
     with (
         gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as zipped,
@@ -62,7 +62,7 @@ def pack(files: dict[str, bytes], modes: dict[str, int] | None = None) -> bytes:
 
 
 def returned(names: list[str]) -> dict[str, Path]:
-    """Existing files named by NAME=PATH items, with every file of a named tree."""
+    """Resolve `NAME=PATH` entries to existing files and expand trailing-slash directories."""
     found: dict[str, Path] = {}
     for item in names:
         name, _, path = item.partition("=")
@@ -77,7 +77,7 @@ def returned(names: list[str]) -> dict[str, Path]:
 
 
 def emit(files: dict[str, bytes]) -> None:
-    """Print files as narwhal-file-gz lines, followed by their manifest."""
+    """Print `files` as `narwhal-file-gz` lines followed by a `narwhal-manifest` line."""
     manifest = {}
     for name, data in sorted(files.items()):
         packed = gzip.compress(data, compresslevel=6, mtime=0)
@@ -104,7 +104,7 @@ def run(inputs: Path | None, into: Path | None, names: list[str], command: list[
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the gate runner."""
+    """Build the CLI argument parser for the cluster gate runner."""
     parser = argparse.ArgumentParser(
         prog="python -m narwhal.deployment.kubernetes_gate",
         description="Run one gate command in a cluster Job and print the files it returns.",

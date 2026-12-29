@@ -1,4 +1,4 @@
-"""JSON Lines journal of a process run."""
+"""Background JSON Lines journal for a process run."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ log = logging.getLogger(__name__)
 
 
 def rotated_path(path: Path) -> Path:
-    """Path of the rotated journal file."""
+    """Return the rotated `.1` backup path for `path`."""
     return path.with_name(path.name + ".1")
 
 
 def journal_files(path: Path) -> list[Path]:
-    """Existing journal files, oldest first."""
+    """List existing rotated and active journal files, oldest first."""
     return [file for file in (rotated_path(path), path) if file.exists()]
 
 
@@ -58,7 +58,7 @@ class RunJournal:
         self.run = self.run or f"{int(self.started)}-{uuid.uuid4().hex[:8]}"
 
     def open(self) -> None:
-        """Open the journal for appending and write the metadata row, closing it first if open."""
+        """Close any open handle, open the journal for appending, and write the stamp row."""
         self.close()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         for file in journal_files(self.path):

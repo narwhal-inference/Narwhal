@@ -28,7 +28,7 @@ from . import target as local_target
 
 
 def add_commands(commands: Any) -> None:
-    """Register `narwhal dev` and its `ask`, `watch`, and `demo` subcommands on the parser."""
+    """Register `narwhal dev` and its subcommands on the argument parser."""
     dev = commands.add_parser(
         "dev",
         help="Send prompts, watch live metrics, or run a role-switch demo on a local fleet",
@@ -130,7 +130,7 @@ def add_commands(commands: Any) -> None:
 
 
 def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Check `narwhal dev` arguments and reject invalid combinations or values."""
+    """Validate `narwhal dev` arguments and reject invalid flag combinations."""
     if args.action in ("watch", "demo") and not (
         math.isfinite(args.interval) and args.interval > 0
     ):

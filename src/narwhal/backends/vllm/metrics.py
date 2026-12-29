@@ -1,4 +1,4 @@
-"""Metrics of the vLLM server."""
+"""Prometheus metric definitions and Grafana queries for vLLM."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ TRANSFER_SERIES = "vllm:nixl_xfer_time_seconds"
 
 
 class VllmMetrics(EngineMetrics):
-    """Metric names and dashboard queries of the vLLM server."""
+    """Prometheus metric series and dashboard queries for vLLM."""
 
     transfer_series: ClassVar[str | None] = TRANSFER_SERIES
     kv_capacity_series = Series(label="kv_cache_size_tokens")

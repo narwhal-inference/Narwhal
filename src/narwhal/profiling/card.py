@@ -216,11 +216,11 @@ class CardHandoff:
             raise ValueError("handoff.calibrated_max_tokens must be a positive integer")
 
     def transfer_time(self, tokens: int) -> float:
-        """Predicted KV handoff duration in seconds for a prompt length."""
+        """Predict KV handoff duration in seconds for `tokens`."""
         return max(0.0, float(self.fixed_s) + float(self.per_token_s) * max(0, tokens))
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-serializable dictionary of the handoff terms."""
+        """Serialize the handoff parameters to a JSON-compatible dictionary."""
         row: dict[str, Any] = {
             "transport": self.transport,
             "fixed_s": float(self.fixed_s),
@@ -234,7 +234,7 @@ class CardHandoff:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> CardHandoff:
-        """CardHandoff parsed and validated from a mapping."""
+        """Parse and validate handoff parameters from `raw`."""
         if not isinstance(raw, Mapping):
             raise ValueError("handoff must be an object")
         known = {f.name for f in fields(cls)}
@@ -255,7 +255,7 @@ class CardHandoff:
 
 @dataclass(frozen=True)
 class CardEnvironment:
-    """Hardware, runtime, and model settings under which a profile card was measured."""
+    """Hardware, runtime, and model settings for a measured profile card."""
 
     gpu_model: str
     gpu_memory_gib: float
@@ -299,12 +299,12 @@ class CardEnvironment:
                 raise ValueError(f"environment.{name} must be a positive integer")
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-serializable dictionary of the environment fields."""
+        """Serialize the environment settings to a JSON-compatible dictionary."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> CardEnvironment:
-        """CardEnvironment parsed and validated from a mapping."""
+        """Parse and validate environment settings from `raw`."""
         if not isinstance(raw, Mapping):
             raise ValueError("environment must be an object")
         known = {f.name for f in fields(cls)}
@@ -328,7 +328,7 @@ class ProfileCard:
     method_version: int = METHOD_VERSION
 
     def to_document(self) -> dict[str, Any]:
-        """Versioned narwhal.profile-card JSON document."""
+        """Build a versioned `narwhal.profile-card` JSON document."""
         body: dict[str, Any] = {
             "method_version": self.method_version,
             "environment": self.environment.to_dict(),
@@ -600,7 +600,7 @@ def verify_profile_card(
     *,
     extra_secrets: set[str] | None = None,
 ) -> ProfileCard:
-    """Verify a profile card document, object, or file from its raw samples and return it."""
+    """Verify a profile card against its raw samples, roofline bounds, and redaction rules."""
     if isinstance(source, ProfileCard):
         serialized = json.dumps(source.to_document(), indent=2, allow_nan=False)
         document: Any = json.loads(serialized, parse_constant=_reject_constant)

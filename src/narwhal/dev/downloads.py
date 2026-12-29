@@ -1,4 +1,4 @@
-"""Downloader for engine builds and model files that a dev template pins."""
+"""Asset downloader for engine builds and model files pinned by dev templates."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def watch_downloads(sink: ProgressSink | None) -> Iterator[None]:
 
 
 def format_download_progress(name: str, done: int, total: int, rate_bps: float) -> str:
-    """Progress line with MiB counts, transfer rate, and estimated time remaining."""
+    """Format a download progress line with MiB counts, transfer rate, and ETA."""
     done_mib = done / (1024 * 1024)
     rate_mib = max(rate_bps, 0.0) / (1024 * 1024)
     if total > 0:
@@ -57,7 +57,7 @@ def format_download_progress(name: str, done: int, total: int, rate_bps: float) 
 
 
 def templates() -> dict[str, dict]:
-    """Installed direct-start templates keyed by lowercase model name, default first."""
+    """Return installed direct-start templates keyed by lowercase model name, default first."""
     found = {}
     for entry in resources.files("narwhal.dev").iterdir():
         if entry.name.endswith(".json"):
@@ -128,7 +128,7 @@ def _asset(url: str, path: Path, sha256: str, get: Fetch) -> bool:
 
 
 def _build(engine: dict, accelerator: str) -> str:
-    """Engine build name for the accelerator, or the host match for `auto`."""
+    """Resolve the engine build name for `accelerator`, or detect hardware for `auto`."""
     known = engine["builds"]
     if accelerator == AUTO:
         detected = [
@@ -193,7 +193,7 @@ def _engine(engine: dict, name: str, assets: Path, get: Fetch) -> tuple[Path, li
 
 
 def hub_snapshot(repository: str, revision: str) -> Path:
-    """Path of a model revision in the Hugging Face cache."""
+    """Return the local Hugging Face cache directory for a model revision."""
     hub = Path.home() / ".cache/huggingface/hub"
     return hub / ("models--" + repository.replace("/", "--")) / "snapshots" / revision
 
@@ -201,7 +201,7 @@ def hub_snapshot(repository: str, revision: str) -> Path:
 def pinned_tree(
     repository: str, revision: str, files: dict[str, str], assets: Path, get: Fetch
 ) -> tuple[Path, list[str]]:
-    """Directory of pinned files for a model revision, and names of new downloads."""
+    """Fetch missing files for a pinned model revision and return their directory."""
     cached = hub_snapshot(repository, revision)
     if all(
         (cached / name).is_file() and digest(cached / name) == sha for name, sha in files.items()
@@ -220,7 +220,7 @@ def pinned_tree(
 def direct_engine(
     spec: dict, accelerator: str | None, assets: Path, get: Fetch = fetch
 ) -> tuple[str, Path, list[str]]:
-    """Build name, binary path, and new archive downloads for a direct-start template."""
+    """Prepare the direct-start engine binary and return its build, path, and downloads."""
     if not sys.platform.startswith(("linux", "darwin")):
         raise ValueError("the local target runs on Linux, macOS, and Windows under WSL2")
     if not hasattr(tarfile, "data_filter"):
@@ -231,7 +231,7 @@ def direct_engine(
 
 
 def direct_model(spec: dict, assets: Path, get: Fetch = fetch) -> tuple[Path, list[str]]:
-    """Path to the pinned model file, and names of new downloads."""
+    """Download the pinned direct-start model file if missing and return its path."""
     pinned = spec["model"]
     path = assets / pinned["filename"]
     return path, [pinned["filename"]] if _asset(

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from .placement import GlobalScheduler
 
 
-# Start time, end time and KV tokens of one decode hold.
+# `(start_s, end_s, kv_tokens)` for one projected decode slot hold.
 DecodeSpan = tuple[float, float, int]
 
 
@@ -30,7 +30,7 @@ def decode_span(
     *,
     handoff_s: float = 0.0,
 ) -> DecodeSpan:
-    """Projected decode hold of a request: its start, its end and its KV tokens."""
+    """Project `(start_s, end_s, kv_tokens)` for a request's decode slot hold."""
     held = request.input_len + request.output_len
     left = remaining_output(request, estimate)
     if left is None:
@@ -39,7 +39,7 @@ def decode_span(
 
 
 def remaining_output(request: Request, estimate: Callable[[Request], int]) -> int | None:
-    """Output tokens that a request has left to generate, or None when unknown."""
+    """Estimate remaining output tokens for `request`, or return None when unbounded."""
     expected = estimate(request)
     if expected > request.output_len:
         return expected - request.output_len
@@ -51,7 +51,7 @@ def remaining_output(request: Request, estimate: Callable[[Request], int]) -> in
 def peak_holds(
     spans: Iterable[DecodeSpan], start: float, end: float, *, held: int = 0, held_kv: float = 0.0
 ) -> tuple[int, float]:
-    """Peak number and KV tokens of the holds that overlap a time span."""
+    """Compute peak concurrent holds and KV tokens overlapping `[start, end]`."""
     events = sorted(
         (t, order, kv)
         for first, last, kv in spans
@@ -69,7 +69,7 @@ def peak_holds(
 
 @dataclass(frozen=True)
 class DecodeOccupancy:
-    """Projected decode slot use of the fleet: resident holds, queued handoffs and capacity."""
+    """Projected fleet decode occupancy across resident holds, queued handoffs, and slot limits."""
 
     engines: tuple[Instance, ...]
     slots: int
@@ -89,7 +89,7 @@ class DecodeOccupancy:
     def schedule(
         self, slots: int, joins: tuple[DecodeSpan, ...] = ()
     ) -> tuple[tuple[DecodeSpan, ...], tuple[DecodeSpan, ...]]:
-        """Projected holds of the queued and joining requests as slots free up."""
+        """Schedule queued and joining decode spans onto `slots` as resident holds finish."""
         if slots > 0:
             holds = len(self.queued) + len(joins)
             idle = max(0, slots - len(self.residents))
@@ -120,7 +120,7 @@ class DecodeOccupancy:
 
 
 class SlotWaitHeadroom:
-    """High quantile of how late first tokens arrive after a projected slot wait."""
+    """Rolling high-quantile tracker for first-token lateness past projected slot waits."""
 
     def __init__(
         self,
@@ -144,7 +144,7 @@ class SlotWaitHeadroom:
         self._seconds = None
 
     def seconds(self, limit_s: float = math.inf) -> float:
-        """Headroom to add to a projected slot wait, up to a limit."""
+        """Return quantile lateness headroom in seconds, capped at `limit_s`."""
         cutoff = self._clock() - self.window_s
         if self._samples and self._samples[0][0] < cutoff:
             while self._samples and self._samples[0][0] < cutoff:
@@ -160,7 +160,7 @@ class SlotWaitHeadroom:
 
 
 class SlotRefusals:
-    """Recent requests refused for decode slot wait."""
+    """Rolling window of requests recently refused for decode slot wait."""
 
     def __init__(
         self, clock: Callable[[], float] = time.monotonic, retained_s: float = 60.0
@@ -177,16 +177,16 @@ class SlotRefusals:
         self._rows.append((now, replace(request, phase=Phase.DECODE, output_len=0)))
 
     def since(self, seconds: float) -> list[Request]:
-        """Refusals within a number of seconds before now."""
+        """Return requests refused within the last `seconds`."""
         cutoff = self._clock() - seconds
         return [request for at, request in self._rows if at >= cutoff]
 
     def latest_at(self) -> float | None:
-        """Time of the latest refusal."""
+        """Return the timestamp of the most recent refusal, or None."""
         return self._rows[-1][0] if self._rows else None
 
     def busiest(self, step_s: float, span_s: float) -> list[Request]:
-        """Refusals of the step that had the most within a span."""
+        """Return refused requests from the busiest `step_s` bucket within `span_s`."""
         now = self._clock()
         steps: dict[int, list[Request]] = {}
         for at, request in self._rows:
@@ -198,7 +198,7 @@ class SlotRefusals:
 
 @dataclass(frozen=True)
 class DecodeCheck:
-    """Result of a decode admission check: the refusal reason and the projected slot wait."""
+    """Decode admission verdict with optional refusal reason and projected slot wait."""
 
     refusal: str | None
     slot_wait_s: float = 0.0
@@ -214,7 +214,7 @@ def decode_occupancy(
     build: str | None = None,
     exclude: Collection[str] = (),
 ) -> DecodeOccupancy | None:
-    """Projected decode occupancy (all or one build), or None without limits."""
+    """Project decode occupancy across live decode engines, or return None without limits."""
     builds = scheduler.builds if build is not None else None
     engines = tuple(scheduler.live_instances(Role.DECODE, exclude=frozenset(exclude)))
     if builds is not None:
@@ -352,7 +352,7 @@ def decode_admits(
     post_seat_s: float = 0.0,
     slot_headroom_s: float = 0.0,
 ) -> bool:
-    """Whether the decode pool can admit a request."""
+    """Return True when the decode pool can admit `request` within SLO and capacity limits."""
     return (
         decode_refusal(
             scheduler,
@@ -381,7 +381,7 @@ def decode_refusal(
     post_seat_s: float = 0.0,
     slot_headroom_s: float = 0.0,
 ) -> str | None:
-    """Reason that the decode pool refuses a request, or None when it admits."""
+    """Return the decode refusal reason for `request`, or None when admitted."""
     return decode_check(
         scheduler,
         request,
@@ -409,7 +409,7 @@ def decode_check(
     build: str | None = None,
     exclude: Collection[str] = (),
 ) -> DecodeCheck:
-    """Decode admission check of a request against slot wait, KV capacity and TPOT."""
+    """Check `request` for decode admission against slot wait, KV capacity, and TPOT."""
     estimate = expected_output or (lambda r: r.wanted_len)
     occupancy = decode_occupancy(
         scheduler,

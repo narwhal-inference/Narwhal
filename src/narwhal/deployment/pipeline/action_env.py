@@ -1,4 +1,4 @@
-"""Environment of a `narwhal deploy` action, built from its options and fleet file."""
+"""Environment variable assembly for `narwhal deploy` actions."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ DERIVED_ACTIONS = ("shell", "tunnel")
 
 
 def followed_namespace(run: Path) -> str | None:
-    """Namespace of the Kubernetes fleet followed by a run directory, if recorded."""
+    """Read the Kubernetes namespace recorded in a run directory, or return None."""
     path = run / kubernetes_cli.FLEET_FILE
     try:
         found = json.loads(path.read_text())
@@ -31,7 +31,7 @@ def followed_namespace(run: Path) -> str | None:
 
 
 def environment(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, str] | None:
-    """Environment of a deploy action, or None once invalid input is reported."""
+    """Build the environment for a deploy action, or report invalid input and return None."""
     env = fleet_spec.workstation(environ)
     target = getattr(args, "target", "ssh")
     if args.action in ATTACH_ACTIONS and args.fleet is None:

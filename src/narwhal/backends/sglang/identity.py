@@ -1,4 +1,4 @@
-"""Identity of an SGLang engine from its server information."""
+"""Engine identity and `/server_info` readers for SGLang."""
 
 from __future__ import annotations
 
@@ -24,19 +24,19 @@ ATTESTED_FIELDS = frozenset(EngineContract().fields()) - {
 async def server_info(
     client: httpx.AsyncClient, base: str, headers: Mapping[str, str] | None = None
 ) -> Any:
-    """Server information reported by the engine."""
+    """Fetch the JSON payload from `/server_info`."""
     info = await client.get(f"{base.rstrip('/')}{SERVER_INFO_PATH}", headers=headers)
     info.raise_for_status()
     return info.json()
 
 
 def server_version(payload: Any) -> str:
-    """Version in the server information."""
+    """Extract the engine version string from a `/server_info` payload."""
     return string_field(payload, "version", SERVER_INFO_PATH)
 
 
 class SglangIdentity(HostStartReader):
-    """Identity reader of an SGLang engine."""
+    """Identity reader for an SGLang engine."""
 
     engine_name = "SGLang"
     contract_fields = ATTESTED_FIELDS
@@ -46,11 +46,11 @@ class SglangIdentity(HostStartReader):
     async def version(
         self, client: httpx.AsyncClient, base: str, headers: Mapping[str, str] | None = None
     ) -> str:
-        """Version reported by the engine."""
+        """Fetch the engine version from `/server_info`."""
         return server_version(await server_info(client, base, headers))
 
     def sequence_limit(self, attestation: Any) -> int | None:
-        """Lower of the engine's `--max-running-requests` and the limit it serves."""
+        """Return the lower of `--max-running-requests` and the attested serving cap."""
         flag = super().sequence_limit(attestation)
         served = attested_launch(attestation).get("max_running_requests")
         if type(served) is not int or served < 1:
@@ -58,5 +58,5 @@ class SglangIdentity(HostStartReader):
         return served if flag is None else min(flag, served)
 
     def kv_lease(self, attestation: Any) -> int | None:
-        """KV lease of the engine, which SGLang does not have."""
+        """Return None because SGLang does not configure a KV lease."""
         return None

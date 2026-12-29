@@ -5,9 +5,9 @@ type: guide
 
 # Model storage
 
-Narwhal verifies every checkpoint against cryptographic digests before engines start. You can fetch checkpoints automatically from Hugging Face Hub or S3-compatible object storage during deployment, or point the fleet at pre-staged storage on SSH hosts and Kubernetes.
+Narwhal verifies every checkpoint against SHA-256 digests before starting engines. Deployments can fetch checkpoints from Hugging Face Hub or S3-compatible object storage, or read pre-staged files on SSH hosts and Kubernetes volumes.
 
-For every schema field and validation rule, see [Engines and model](../reference/configuration/engines.md).
+See [Engines and model](../reference/configuration/engines.md) for all schema fields and validation rules.
 
 ## Choose a model source
 
@@ -16,21 +16,24 @@ For every schema field and validation rule, see [Engines and model](../reference
 | `hf://<owner>/<name>` | SSH, Kubernetes | Downloads a pinned 40-character Git commit from Hugging Face Hub or a Hub mirror |
 | `s3://<bucket>/<prefix>` | SSH, Kubernetes | Downloads every object under a bucket prefix from AWS S3 or an S3-compatible endpoint |
 | Pre-staged directory | SSH, Kubernetes (`modelVolume`) | Reads files already present on engine hosts or mounted volumes |
-| Workstation path or `host:<path>` (`spec.engines.model.fetch.source`) | SSH | Copies a local directory from the workstation or stages from a host path |
-| Single `.gguf` file | vLLM (SSH, Kubernetes), llama.cpp (local) | Sets `spec.engines.model.file` and `fileSha256` alongside a tokenizer directory |
+| Workstation path or `host:<path>` (`spec.engines.model.fetch.source`) | SSH | Copies a local directory from the management workstation or stages files from an engine host path |
+| Single `.gguf` file | vLLM (SSH, Kubernetes), llama.cpp (local) | Verifies `spec.engines.model.file` against `fileSha256` alongside a tokenizer directory |
 
 ## Integrity and digest pinning
 
-- **`spec.engines.model.treeSha256`**: Required on SSH fleets and whenever `spec.engines.model.fetch` is set. On Kubernetes without `fetch`, omitting `treeSha256` lets the first successful `discover` pin the mounted tree and record it in `status.model.treeSha256`.
-- **`spec.engines.model.fileSha256`**: Required together with `spec.engines.model.file` for single-file `.gguf` models.
-- **`NARWHAL_MODEL_CONFIG_SHA256`**: Optional launch input that verifies the SHA-256 digest of `config.json` during discovery.
-- **Immutable revisions**: `hf://` fetches accept only a full 40-character hexadecimal commit hash in `revision`. Mutable branches and tags are rejected.
+| Field or variable | When required |
+| --- | --- |
+| `spec.engines.model.treeSha256` | Required on SSH fleets and whenever `spec.engines.model.fetch` is set. On Kubernetes without `fetch`, omitting `treeSha256` lets the first successful `discover` Job pin the mounted tree in `status.model.treeSha256`. |
+| `spec.engines.model.fileSha256` | Required with `spec.engines.model.file` for single-file `.gguf` models. |
+| `NARWHAL_MODEL_CONFIG_SHA256` | Optional launch input that verifies the SHA-256 digest of `config.json` during discovery. |
+
+For `hf://` fetches, `revision` must be a full 40-character hexadecimal commit hash. Narwhal rejects branch and tag names.
 
 ## Hugging Face Hub (`hf://`)
 
 ### Automated fetch on SSH hosts
 
-Pass an `hf://` URI to `narwhal deploy init`. For gated or private repositories, export your Hub token first and name the variable with `--model-token-env`:
+Pass an `hf://` URI to `narwhal deploy init`. For gated or private repositories, export your Hub token and pass the variable name to `--model-token-env`:
 
 ```bash
 export HF_TOKEN=<your-hub-token>
@@ -41,11 +44,11 @@ narwhal deploy init \
   --model-token-env HF_TOKEN
 ```
 
-`init` resolves the `main` commit SHA, downloads the checkpoint once to `runs/models` on the workstation, computes `treeSha256`, and writes `modelToken` into the secrets file. During `narwhal deploy run`, the `model` stage copies files to each engine host under `~/narwhal/models/<name>` and skips hosts that already match.
+`narwhal deploy init` resolves the `main` commit SHA and downloads the checkpoint once to `runs/models` on the management workstation. It computes `treeSha256` and writes `modelToken` to the secrets file. During `narwhal deploy run`, the `model` stage copies files to `~/narwhal/models/<name>` on each engine host and skips hosts that already match.
 
 ### Automated fetch on Kubernetes
 
-Set `spec.engines.model.fetch` with a 40-character `revision` and `treeSha256`, plus an optional `tokenSecret` for private repos and `endpoint` for an internal Hub mirror:
+Set `spec.engines.model.fetch` with a 40-character `revision` and `treeSha256`. Add `tokenSecret` for private repositories and `endpoint` for an internal Hub mirror:
 
 ```yaml
 spec:
@@ -62,29 +65,29 @@ spec:
           key: token
 ```
 
-Only the `model` stage Job mounts the model volume writable and reads `tokenSecret`. Engine pods always mount the volume read-only at `/model`.
+Only the `model` stage Job mounts the model volume read-write and reads `tokenSecret`. Engine pods mount the volume read-only at `/model`.
 
 ### Manual Hub download caveat
 
-When staging a Hugging Face repository manually onto hosts or a PersistentVolumeClaim, download directly into a real directory (`hf download <repo> --revision <commit> --local-dir <dir>`). Do not point Narwhal at a Hugging Face cache `snapshots/<revision>` folder, because its symlinks resolve outside the model directory.
+When pre-staging a Hugging Face repository onto hosts or a PersistentVolumeClaim manually, download directly into a real directory (`hf download <repo> --revision <commit> --local-dir <dir>`). Do not point Narwhal at a Hugging Face cache `snapshots/<revision>` directory, because its symlinks resolve outside the model directory.
 
 ## S3-compatible object storage (`s3://`)
 
-Use `s3://<bucket>/<prefix>` for AWS S3 or any S3-compatible store such as MinIO, Ceph RGW, or Cloudflare R2.
+Use `s3://<bucket>/<prefix>` for AWS S3 or an S3-compatible store such as MinIO, Ceph RGW, or Cloudflare R2.
 
 ### Credential format
 
-Narwhal reads S3 credentials as a single colon-delimited string:
+Format S3 credentials as a colon-delimited string:
 
 ```text
 <access key ID>:<secret access key>
 ```
 
-Append `:<session token>` for temporary Security Token Service (STS) credentials. Store that value in your `--model-token-env` variable on SSH hosts or in `fetch.tokenSecret` on Kubernetes.
+Append `:<session token>` for temporary Security Token Service (STS) credentials. Store that string in the `--model-token-env` variable on SSH fleets or in `fetch.tokenSecret` on Kubernetes.
 
 ### Custom endpoints and regions
 
-Set `fetch.endpoint` to an `https://` URL for non-AWS stores, and `fetch.region` (default `us-east-1`) to match the bucket's signing region:
+Set `fetch.endpoint` to an `https://` URL for non-AWS stores, and set `fetch.region` (default `us-east-1`) to the bucket's signing region:
 
 ```yaml
 spec:
@@ -103,19 +106,19 @@ spec:
 
 ## Kubernetes model volumes
 
-Every Kubernetes `NarwhalFleet` declares exactly one volume source in `spec.engines.modelVolume`. By default, the Helm chart permits only `persistentVolumeClaim`.
+Every Kubernetes NarwhalFleet declares one volume source in `spec.engines.modelVolume`. The Helm chart allows only `persistentVolumeClaim` by default.
 
-To allow other volume types, the cluster administrator enables them in the chart values:
+A cluster administrator can enable additional volume types in the chart values:
 
-| Volume type | Helm chart values to enable | Notes |
+| Volume type | Helm chart values to enable | Behavior |
 | --- | --- | --- |
 | `persistentVolumeClaim` | Enabled by default | Claim in the fleet namespace, mounted read-only on engine pods |
 | `hostPath` | `modelVolumeSources`, `modelHostPathPrefixes` | Existing node directory outside system, kubelet, and runtime paths. Runs one fetch Job per node when `fetch` is set |
-| `nfs` | `modelVolumeSources`, `modelNfsServers`, `modelNfsPathPrefixes` | Must not overlap or contain the NFS export backing `narwhal-state` |
-| `csi` | `modelVolumeSources`, `modelCsiDrivers` | Ephemeral Container Storage Interface (CSI) volume with optional `volumeAttributes`. The driver must not reach `narwhal-state` |
+| `nfs` | `modelVolumeSources`, `modelNfsServers`, `modelNfsPathPrefixes` | Exported NFS directory mounted across engine pods |
+| `csi` | `modelVolumeSources`, `modelCsiDrivers` | Ephemeral Container Storage Interface (CSI) volume with optional `volumeAttributes` |
 
-Do not allow an NFS directory or CSI driver that can reach `narwhal-state` storage, since that volume stores every run's salt. For blocked `hostPath` system directories and Helm install flags, see [Allow the model volume source](../deploy/helm-chart.md#allow-the-model-volume-source).
+Never allow an NFS export that overlaps or contains `narwhal-state`, or a CSI driver that can reach `narwhal-state` storage, because `narwhal-state` stores every run's salt. See [Allow the model volume source](../deploy/helm-chart.md#allow-the-model-volume-source) for blocked `hostPath` system directories and Helm flags.
 
 ## Pre-staged directories on SSH hosts
 
-When links from your management workstation are slow, stage the checkpoint directly on every engine host or mount shared storage at the same absolute path. Keep `config.json` at the root and avoid `:` and `,` in the path, then pass it to `narwhal deploy init --model <path>`. See [Configure the checkpoint source](../deploy/ssh.md#configure-the-checkpoint-source).
+To avoid copying weights over slow links from the management workstation, stage the checkpoint or mount shared storage at the same absolute path on every engine host. Keep `config.json` at the directory root, omit `:` and `,` from the path, and pass `--model <path>` to `narwhal deploy init`. See [Configure the checkpoint source](../deploy/ssh.md#configure-the-checkpoint-source).

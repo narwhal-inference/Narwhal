@@ -1,4 +1,4 @@
-"""FastAPI application of the router: lifespan, inspection routes and completion routes."""
+"""Router FastAPI application, lifespan management, and HTTP routes."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ UNAUTHENTICATED: dict[int | str, dict[str, Any]] = {
 
 
 class Unauthenticated(Exception):
-    """Request without the router control token."""
+    """Authentication error for requests missing a valid router control token."""
 
     pass
 
@@ -114,7 +114,7 @@ def create_app(
     claim_first: bool = False,
     control_token: str | None = None,
 ) -> FastAPI:
-    """Router application for a fleet, with its lease and standby settings."""
+    """Build the router FastAPI application with its lease and standby settings."""
     if control_token is None:
         control_token = read_token()
     elif problem := token_problem(control_token, "control_token"):
@@ -240,7 +240,7 @@ def create_app(
     def begin_shutdown() -> None:
         router.stopping = True
 
-    # FastAPI's telemetry is off for the reason in engines/attestation_server.py.
+    # Disable FastAPI built-in telemetry (see engines/attestation_server.py).
     app = FastAPI(
         title="narwhal",
         version=__version__,
@@ -423,7 +423,7 @@ def create_app(
 async def _completion_body(
     router: NarwhalRouter, request: HTTPRequest
 ) -> dict[str, Any] | JSONResponse:
-    """Parsed completion body, or the error response for an oversized or invalid body."""
+    """Parse and validate a completion request body, or return an error response."""
     state: RequestLifecycle | None = request.scope.get(LIFECYCLE)
     try:
         raw = parsed_json(await bounded_body(request, router.cfg.serving.max_request_bytes))

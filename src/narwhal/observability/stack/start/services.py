@@ -90,7 +90,7 @@ _HOST_NAME = re.compile(
 
 
 def is_address(host: str) -> bool:
-    """Whether a host string is a valid IPv4 or IPv6 address."""
+    """Return True when `host` is a valid IPv4 or IPv6 address."""
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -99,12 +99,12 @@ def is_address(host: str) -> bool:
 
 
 def bindable(host: str) -> bool:
-    """Whether a host is an IP address or a valid host name."""
+    """Return True when `host` is an IP address or a valid hostname."""
     return is_address(host) or _HOST_NAME.fullmatch(host) is not None
 
 
 def loopback(host: str) -> bool:
-    """Whether a host is localhost or a loopback IP address."""
+    """Return True when `host` is `localhost` or a loopback IP address."""
     if host == "localhost":
         return True
     try:
@@ -114,7 +114,7 @@ def loopback(host: str) -> bool:
 
 
 def parse_prometheus_listener(value: str) -> Listener:
-    """Listener parsed from a Prometheus address:port string."""
+    """Parse and validate a `Listener` from a Prometheus `address:port` string."""
     raw = value.strip()
     if raw.startswith("["):
         end = raw.find("]")
@@ -143,7 +143,7 @@ DEFAULT_GRAFANA_BIND_ADDRESS = "127.0.0.1"
 
 
 def grafana_bind_host(value: str) -> str:
-    """Checked bind host for the Grafana server."""
+    """Validate and return the bind host for the Grafana server."""
     raw = value.strip()
     if not raw:
         raise StartupError("NARWHAL_GRAFANA_BIND_ADDRESS requires an address")
@@ -163,7 +163,7 @@ def grafana_bind_host(value: str) -> str:
 
 
 def configured_services(env: Mapping[str, str]) -> tuple[Service, Service]:
-    """Prometheus and Grafana services configured from environment variables."""
+    """Build the Prometheus and Grafana `Service` definitions from `env`."""
     prometheus = parse_prometheus_listener(
         env.get("NARWHAL_PROMETHEUS_LISTEN_ADDRESS", DEFAULT_PROMETHEUS_LISTEN_ADDRESS)
     )
@@ -189,13 +189,13 @@ def configured_services(env: Mapping[str, str]) -> tuple[Service, Service]:
 
 
 def renderer_listener(grafana: Listener) -> Listener:
-    """Listener of the image renderer paired with Grafana."""
+    """Derive the image-renderer `Listener` paired with `grafana`."""
     host = Listener(grafana.host, RENDERER_PORT).authority.rpartition(":")[0].strip("[]")
     return Listener(host, RENDERER_PORT)
 
 
 def renderer_service(grafana: Service) -> Service:
-    """Image renderer service paired with Grafana."""
+    """Build the Grafana image-renderer `Service` paired with `grafana`."""
     return Service(
         "renderer",
         "Grafana image renderer",
@@ -206,7 +206,7 @@ def renderer_service(grafana: Service) -> Service:
 
 
 def stack_services(services: Sequence[Service]) -> tuple[Service, ...]:
-    """Input services plus the paired image renderer whenever the list includes Grafana."""
+    """Return `services` plus the paired image renderer when Grafana is present."""
     names = {service.name for service in services}
     extra = [
         renderer_service(service)
@@ -217,7 +217,7 @@ def stack_services(services: Sequence[Service]) -> tuple[Service, ...]:
 
 
 def configured_listener(config: Mapping[str, object], service: str) -> str:
-    """Configured host:port listener for a service from a Docker container config."""
+    """Extract the configured `host:port` listener for `service` from Docker `config`."""
     if service == "prometheus":
         command = config.get("Cmd")
         for value in command if isinstance(command, list) else []:

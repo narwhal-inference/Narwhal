@@ -1,4 +1,4 @@
-"""HTTP dialect of the SGLang server."""
+"""HTTP dialect for the SGLang server."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from .identity import SERVER_INFO_PATH
 
 
 class SglangDialect(EngineDialect):
-    """Paths, request fields and response formats of the SGLang server."""
+    """HTTP routes, request fields, and response parsers for SGLang."""
 
     name = "sglang"
     cache_reset_path = "/flush_cache"
@@ -29,46 +29,46 @@ class SglangDialect(EngineDialect):
     role_chunk_with_output = True
 
     def request_id(self, rid: str) -> tuple[dict[str, str], dict[str, Any]]:
-        """Headers and body fields that carry a request ID to the engine."""
+        """Return the headers and body fields that attach `rid` to an engine request."""
         return {}, {"rid": rid}
 
     def peerless_fields(self) -> dict[str, Any]:
-        """Bootstrap fields that let an engine serve a request without a handoff peer."""
+        """Return placeholder bootstrap fields so an engine can serve without a handoff peer."""
         return {"bootstrap_host": FAKE_BOOTSTRAP_HOST, "bootstrap_room": secrets.randbits(63)}
 
     def cache_reset_params(self, wait_s: float) -> dict[str, Any]:
-        """Query parameters of a cache flush request."""
+        """Return query parameters for a `/flush_cache` request."""
         return {"timeout": wait_s}
 
     def token_id_fields(self) -> dict[str, Any]:
-        """Body fields that make the engine return token IDs."""
+        """Return request body fields that enable token ID output."""
         return {"return_token_ids": True}
 
     def stream_refused_fields(self, endpoint: str) -> tuple[str, ...]:
-        """Body fields that the engine refuses on the streaming chat endpoint."""
+        """Return request fields that SGLang rejects on streaming chat completions."""
         if endpoint == "/v1/chat/completions":
             return ("return_token_ids", "return_prompt_token_ids", "return_meta_info")
         return ()
 
     def streams_token_ids(self, endpoint: str) -> bool:
-        """Whether the engine streams token IDs on an endpoint."""
+        """Return True when the endpoint streams token IDs."""
         return endpoint != "/v1/chat/completions"
 
     def silent_tools(self, endpoint: str, body: dict[str, Any]) -> bool:
-        """Whether the engine may generate a tool call without emitting any output."""
+        """Return True when a chat request may emit a tool call without streaming text."""
         chat = endpoint == "/v1/chat/completions"
         return chat and bool(body.get("tools")) and body.get("tool_choice") != "none"
 
     def counts_by_usage(self, endpoint: str) -> bool:
-        """Whether output tokens can only be counted from the usage frame."""
+        """Return True when output tokens are reported only in the final usage chunk."""
         return not self.streams_token_ids(endpoint)
 
     def stream_output_tokens(self, payload: dict[str, Any]) -> int | None:
-        """Output token count from a stream frame (read from its usage block)."""
+        """Extract the generated token count from a stream chunk's `usage` block."""
         return self.usage_output_tokens(payload)
 
     def context_limit(self, payload: dict[str, Any], model: str) -> int | None:
-        """Input limit of a model in the server information."""
+        """Extract the effective input token limit for `model` from `/server_info`."""
         if payload.get("served_model_name") != model:
             return None
         context, inputs = payload.get("context_length"), payload.get("max_req_input_len")

@@ -1,4 +1,4 @@
-"""Pod spec, ConfigMaps and runtime check of a Kubernetes engine plan."""
+"""Kubernetes Pod spec, ConfigMap manifests, and pod-record runtime checks."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ UID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
 def resource_name(env: dict[str, str], variable: str) -> str:
-    """Extended resource name read from an environment variable."""
+    """Read and validate a Kubernetes extended device resource name from env."""
     value = env.get(variable, "")
     domain, _, name = value.partition("/")
     if (
@@ -112,7 +112,7 @@ def resource_name(env: dict[str, str], variable: str) -> str:
 
 
 def model_volume(env: dict[str, str]) -> dict:
-    """Volume source of the model in the deployment environment."""
+    """Parse and validate the model volume source JSON from NARWHAL_KUBERNETES_MODEL_VOLUME."""
     try:
         source = json.loads(env.get(MODEL_VOLUME_ENV, ""))
     except ValueError:
@@ -131,7 +131,7 @@ def model_volume(env: dict[str, str]) -> dict:
 
 
 def api_key_secret(env: Mapping[str, str]) -> dict | None:
-    """Secret name and key that hold the engine API key, when one is set."""
+    """Parse the engine API key Secret name and key from env, or return None."""
     reference = env.get(API_KEY_SECRET_ENV, "")
     if env.get("NARWHAL_ENGINE_API_KEY"):
         raise ValueError(
@@ -147,7 +147,7 @@ def api_key_secret(env: Mapping[str, str]) -> dict | None:
 
 
 def pod_files(plan: dict) -> dict[str, Path]:
-    """Source files of the pod steps delivered to an engine pod."""
+    """Collect Python source files for pod init and serve steps."""
     engine = plan_launcher(plan)
     modules = {PROBE_READER: engine.probe_reader}
     if engine.pod_inspections is not None:
@@ -168,7 +168,7 @@ def _non_root(env: Mapping[str, str], variable: str, default: int, what: str) ->
 
 
 def run_as(env: Mapping[str, str]) -> tuple[int, int]:
-    """User and group IDs that the Narwhal containers run as."""
+    """Return the non-root UID and GID for Narwhal Kubernetes containers."""
     return (
         _non_root(env, RUN_AS_USER_ENV, DEFAULT_RUN_AS, "user"),
         _non_root(env, RUN_AS_GROUP_ENV, DEFAULT_RUN_AS, "group"),
@@ -176,7 +176,7 @@ def run_as(env: Mapping[str, str]) -> tuple[int, int]:
 
 
 def sidecar_user(env: Mapping[str, str]) -> int:
-    """User ID of the attestation sidecar."""
+    """Return a dedicated non-root UID for the engine attestation sidecar."""
     user = _non_root(env, SIDECAR_USER_ENV, DEFAULT_SIDECAR_USER, "user")
     taken = {run_as(env)[0]: RUN_AS_USER_ENV, DEFAULT_RUN_AS: "the Narwhal image's own user"}
     if user in taken:
@@ -189,7 +189,7 @@ def sidecar_user(env: Mapping[str, str]) -> int:
 
 
 def sidecar_image(env: dict[str, str]) -> str:
-    """Narwhal image digest that the attestation sidecar runs."""
+    """Read and validate the attestation sidecar image registry digest from env."""
     image = env.get(SIDECAR_IMAGE_ENV, "")
     if not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image):
         raise ValueError(
@@ -200,7 +200,7 @@ def sidecar_image(env: dict[str, str]) -> str:
 
 
 def hca_device(record: dict) -> tuple[str, int]:
-    """HCA and port named by the transfer devices of a launch record."""
+    """Parse the single HCA device name and port from a Kubernetes launch record."""
     net = record["transfer"]["net_devices"]
     match = re.fullmatch(r"([^,:]+):([1-9][0-9]{0,2})", net)
     if match is None:
@@ -215,7 +215,7 @@ ROCM_RESOURCE_PREFIX = "amd.com/"
 
 
 def rocm_launch(record: dict, gpu: str) -> bool:
-    """Whether the launch record selects ROCm GPUs, checked against the GPU resource."""
+    """Return True for a ROCm launch record and verify matching GPU resource prefix."""
     rocm = record["gpu_visibility_env"] == "ROCR_VISIBLE_DEVICES"
     amd = gpu.startswith(ROCM_RESOURCE_PREFIX)
     if rocm and not amd:
@@ -231,7 +231,7 @@ def rocm_launch(record: dict, gpu: str) -> bool:
 
 
 def pod_settings(env: dict[str, str], record: dict, plan: dict) -> dict:
-    """Kubernetes settings of a launch plan read from the deployment environment."""
+    """Build the Kubernetes settings block for a launch plan from env and record."""
     tcp = record["transfer"]["transport"] == "ucx_tcp"
     gpu = resource_name(env, GPU_RESOURCE_ENV)
     rdma = None if tcp else resource_name(env, RDMA_RESOURCE_ENV)
@@ -273,13 +273,13 @@ def pod_settings(env: dict[str, str], record: dict, plan: dict) -> dict:
 
 
 def runtime_probe(run: Path, plan: dict, environment: dict[str, str]) -> list[str]:
-    """Arguments of the runtime check that the engine pod runs."""
+    """Build runtime check probe arguments for an engine pod."""
     context = check_context(run, plan, MANIFESTS, environment)
     return plan_launcher(plan).runtime_probe(context)
 
 
 def delivered_files(plan: dict, plan_sha256: str) -> dict[str, dict[str, str]]:
-    """Pinned digests of the files that each pod mount delivers."""
+    """Build pinned SHA-256 maps for files delivered in pod hook and tool mounts."""
     hooks = {"launch.json": plan_sha256, "launch_engine.py": plan["launcher_sha256"]}
     if "cache_capture_sha256" in plan:
         hooks["sitecustomize.py"] = plan["cache_capture_sha256"]
@@ -292,12 +292,12 @@ def delivered_files(plan: dict, plan_sha256: str) -> dict[str, dict[str, str]]:
 
 
 def literal(value: str) -> str:
-    """Value escaped for a pod command, with references to the pod address kept."""
+    """Escape dollar signs in value while preserving $(NARWHAL_POD_IP) expansion."""
     return POD_ADDRESS.join(part.replace("$", "$$") for part in value.split(POD_ADDRESS))
 
 
 def config_map(name: str, data: dict[str, str]) -> dict:
-    """Immutable ConfigMap manifest."""
+    """Build an immutable Kubernetes v1 ConfigMap manifest."""
     return {
         "apiVersion": "v1",
         "kind": "ConfigMap",
@@ -308,7 +308,7 @@ def config_map(name: str, data: dict[str, str]) -> dict:
 
 
 def pod_env(run: Path, plan: dict) -> list[dict]:
-    """Environment entries of the engine containers."""
+    """Build downward-API and literal environment entries for engine pod containers."""
     credential = plan_launcher(plan).api_key_env
     env: list[dict] = [
         {"name": name, "valueFrom": {"fieldRef": {"fieldPath": field}}}
@@ -326,7 +326,7 @@ def pod_env(run: Path, plan: dict) -> list[dict]:
 
 
 def credential_volume(plan: dict, name: str, variable: str) -> list[dict]:
-    """Volume that delivers the engine API key as a file named after a variable, if it has one."""
+    """Build a Secret volume mounting the engine API key file when configured."""
     secret = plan["kubernetes"].get("api_key_secret")
     if secret is None:
         return []
@@ -334,7 +334,7 @@ def credential_volume(plan: dict, name: str, variable: str) -> list[dict]:
 
 
 def with_credentials(plan: dict, container: dict, volume: str, variable: str) -> dict:
-    """Container that mounts its credential volume and requires the variable's credential file."""
+    """Wrap a container spec to mount and require its API key credential file."""
     if plan["kubernetes"].get("api_key_secret") is None:
         return container
     loader = credential_files.prefix([variable])
@@ -346,12 +346,12 @@ def with_credentials(plan: dict, container: dict, volume: str, variable: str) ->
 
 
 def credential_variables(plan: dict) -> str:
-    """Comma-separated names of the credential variables redacted from the engine output."""
+    """Return comma-separated credential env var names to redact from engine logs."""
     return ",".join(sorted({plan_launcher(plan).api_key_env, ROUTER_TOKEN_ENV}))
 
 
 def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]) -> dict:
-    """Pod spec of an engine with its check steps and attestation sidecar."""
+    """Build the Kubernetes Pod spec with checkpoint, runtime-check, engine, and sidecar."""
     settings = plan["kubernetes"]
     pins = json.dumps(delivered_files(plan, digest(run / "launch.json")), sort_keys=True)
 
@@ -528,7 +528,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
 
 
 def sidecar_env() -> list[dict]:
-    """Environment entries of the attestation sidecar."""
+    """Build downward-API environment entries for the attestation sidecar."""
     return [
         {"name": name, "valueFrom": {"fieldRef": {"fieldPath": field}}}
         for name, field in SIDECAR_ENV
@@ -536,7 +536,7 @@ def sidecar_env() -> list[dict]:
 
 
 def sidecar(plan: dict, mounts: list[dict]) -> dict:
-    """Container spec of the attestation sidecar."""
+    """Build the container spec for the engine attestation sidecar."""
     user = plan["kubernetes"]["sidecar_user"]
     group = plan["kubernetes"]["sidecar_group"]
     launch = {"name": LAUNCH_VOLUME, "mountPath": str(LAUNCH_MOUNT), "readOnly": True}
@@ -573,7 +573,7 @@ def sidecar(plan: dict, mounts: list[dict]) -> dict:
 
 
 def access_objects(plan: dict) -> dict:
-    """Service account, Role and RoleBinding that let the sidecar read its pod."""
+    """Build ServiceAccount, Role, and RoleBinding manifests for pod self-inspection."""
     account = plan["kubernetes"]["service_account"]
     role = f"{account}-pod-reader"
     return {
@@ -600,7 +600,7 @@ def access_objects(plan: dict) -> dict:
 
 
 def write_manifests(run: Path, plan: dict, probe: list[str]) -> None:
-    """Write the ConfigMaps, pod spec and access objects of a plan to kubernetes.json."""
+    """Verify delivered file digests and write Kubernetes manifests to kubernetes.json."""
     plan_sha256 = digest(run / "launch.json")
     hooks = {path.name: path.read_text() for path in sorted((run / "hook").iterdir())}
     steps = {name: path.read_text() for name, path in sorted(pod_files(plan).items())}
@@ -629,7 +629,7 @@ def write_manifests(run: Path, plan: dict, probe: list[str]) -> None:
 
 
 def read_record(path: Path) -> tuple[str, dict]:
-    """Text and parsed object of a JSON record."""
+    """Read a JSON object file and return its raw text and parsed dictionary."""
     text = path.read_text()
     record = json.loads(text)
     if not isinstance(record, dict):
@@ -638,7 +638,7 @@ def read_record(path: Path) -> tuple[str, dict]:
 
 
 def check(run: Path, plan: dict, evidence: Path) -> None:
-    """Check the records of an engine pod against its plan and write checked.json."""
+    """Verify fetched engine pod checkpoint and runtime records and write checked.json."""
     if (run / "checked.json").exists():
         require_checked(run, plan)
     names = (pod.CHECKPOINT_RECORD, pod.RUNTIME_RECORD)

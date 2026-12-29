@@ -1,4 +1,4 @@
-"""Prometheus metrics of the endpoint picker."""
+"""Prometheus metrics endpoint for the Gateway API endpoint picker."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ REQUEST_LIMIT = 8192
 
 
 def render(picker: Picker) -> Iterator[Metric]:
-    """Metric families of the picker, with every router and reason from zero."""
+    """Yield Prometheus metric families for picker routing, refusals, holds, and sync state."""
     picks, refusals, changes, held = picker.counts()
     yield counter(
         PICKS,
@@ -53,7 +53,7 @@ def render(picker: Picker) -> Iterator[Metric]:
 def handler(
     families: CollectorRegistry,
 ) -> Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]:
-    """Connection handler that serves a registry at GET /metrics."""
+    """Build an asyncio TCP connection handler that serves `families` at `GET /metrics`."""
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -79,7 +79,7 @@ def handler(
 
 
 async def serve(picker: Picker, port: int, host: str | None = None) -> asyncio.Server:
-    """Start the metrics server of the picker."""
+    """Start the HTTP `/metrics` listener for `picker` on `host:port`."""
     return await asyncio.start_server(
         handler(registry(lambda: render(picker))), host, port, limit=REQUEST_LIMIT
     )

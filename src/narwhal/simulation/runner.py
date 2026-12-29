@@ -39,7 +39,7 @@ BOTTLENECKS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class SimulationJob:
-    """One self-contained virtual engine pool configuration and arrival stream to evaluate."""
+    """Virtual engine pool configuration and arrival stream for one simulation job."""
 
     job_id: str
     config: SimulationConfig
@@ -89,7 +89,7 @@ def evaluate_jobs(
     *,
     workers: int = 1,
 ) -> tuple[JobEvaluation, ...]:
-    """Evaluate one or more simulation jobs, optionally parallelizing across worker processes."""
+    """Run simulation jobs sequentially or across `workers` spawned worker processes."""
     if not jobs:
         return ()
     if isinstance(workers, bool) or workers < 1:
@@ -184,7 +184,7 @@ def _slo_dict(slo: SLO) -> dict[str, float]:
 
 
 def classify_bottleneck(result: SimulationResult, config: SimulationConfig) -> str:
-    """Dominant failure or SLO-miss cause for one completed simulation run."""
+    """Identify the dominant refusal or SLO-miss bottleneck for a simulation run."""
     if result.offered <= 0:
         return "none"
     missed_total = result.offered - result.within_slo
@@ -259,7 +259,7 @@ def classify_bottleneck(result: SimulationResult, config: SimulationConfig) -> s
 
 @dataclass(frozen=True)
 class StrategySummary:
-    """Throughput, latency, attainment, cache, and cost metrics of one fleet strategy."""
+    """Throughput, latency, attainment, cache, and cost metrics for one fleet strategy."""
 
     strategy_id: str
     label: str
@@ -305,7 +305,7 @@ class StrategySummary:
     usd_per_1m_goodput_tokens: float | None = None
 
     def to_dict(self, *, include_timeline: bool = True) -> dict[str, Any]:
-        """JSON-serializable representation of the strategy scorecard."""
+        """Return a JSON-serializable dictionary for this strategy scorecard."""
         row: dict[str, Any] = {
             "strategy_id": self.strategy_id,
             "label": self.label,
@@ -457,7 +457,7 @@ def _strategy_rank_key(summary: StrategySummary) -> tuple[float, float, int, int
 
 
 def select_winner(strategies: Sequence[StrategySummary]) -> StrategySummary:
-    """Winning strategy ranked by SLO attainment, goodput per GPU, and p95 TTFT."""
+    """Return the top strategy ranked by SLO attainment, GPU goodput, and p95 TTFT."""
     if not strategies:
         raise ValueError("cannot select winner from empty strategy list")
     return max(strategies, key=_strategy_rank_key)
@@ -465,7 +465,7 @@ def select_winner(strategies: Sequence[StrategySummary]) -> StrategySummary:
 
 @dataclass(frozen=True)
 class CounterfactualReport:
-    """Full counterfactual evaluation across Adaptive, Fixed Splits, and Aggregated."""
+    """Counterfactual comparison across adaptive, fixed-split, and aggregated strategies."""
 
     card: dict[str, Any]
     slo: SLO
@@ -485,7 +485,7 @@ class CounterfactualReport:
     adaptive_gain_pp: float | None
 
     def to_document(self, *, include_timelines: bool = True) -> dict[str, Any]:
-        """Versioned `narwhal.simulation-report` document."""
+        """Return a versioned `narwhal.simulation-report` counterfactual document."""
         best_fixed = self.best_fixed_predictive or self.best_fixed_unbounded
         body: dict[str, Any] = {
             "kind": "counterfactual",
@@ -534,7 +534,7 @@ def run_counterfactual(
     workers: int = 1,
     **config_overrides: Any,
 ) -> CounterfactualReport:
-    """Evaluate Adaptive, Fixed Splits, and optional Aggregated on one arrival stream."""
+    """Compare adaptive, fixed-split, and optional aggregated strategies on `arrivals`."""
     if isinstance(num_engines, bool) or num_engines < 2:
         raise ValueError("counterfactual comparison requires num_engines >= 2")
     checked_usd = _require_gpu_hour_usd(gpu_hour_usd)
@@ -681,7 +681,7 @@ class MinEnginesResult:
     trials: tuple[EngineSizingTrial, ...]
 
     def to_document(self) -> dict[str, Any]:
-        """Versioned `narwhal.simulation-report` document for engine sizing."""
+        """Return a versioned `narwhal.simulation-report` document for engine sizing."""
         body: dict[str, Any] = {
             "kind": "min_engines",
             "card": dict(self.card),
@@ -728,7 +728,7 @@ def find_min_engines(
     card_slug: str | None = None,
     **config_overrides: Any,
 ) -> MinEnginesResult:
-    """Smallest engine count in `[min_engines, max_engines]` reaching `target_attainment`."""
+    """Find the smallest engine count in `[min_engines, max_engines]` that meets the target."""
     if (
         isinstance(target_attainment, bool)
         or not math.isfinite(target_attainment)
@@ -777,7 +777,7 @@ def find_min_engines(
         cache[count] = trial
         return trial
 
-    # Exponential bracket followed by exact binary search + lower-neighbor check.
+    # Bracket the passing count exponentially, then binary-search the exact boundary.
     lo_fail = min_engines - 1
     step = 0
     cursor = min_engines
@@ -802,7 +802,7 @@ def find_min_engines(
                 right = mid
             else:
                 left = mid + 1
-        # Confirm left - 1 fails when left > min_engines so non-monotonic blips cannot slip by.
+        # Step downward while left - 1 also meets the target to handle non-monotonic attainment.
         while left > min_engines and probe(left - 1).meets_target:
             left -= 1
         recommended_trial: EngineSizingTrial | None = probe(left)
@@ -825,7 +825,7 @@ def find_min_engines(
 
 @dataclass(frozen=True)
 class RateCliffPoint:
-    """Evaluated strategy summaries at one traffic multiplier."""
+    """Strategy summaries evaluated at one arrival-rate multiplier."""
 
     rate_scale: float
     offered_rps: float
@@ -845,7 +845,7 @@ class RateCliffResult:
     cliff_rps: dict[str, float | None]
 
     def to_document(self) -> dict[str, Any]:
-        """Versioned `narwhal.simulation-report` document for rate-cliff sweeps."""
+        """Return a versioned `narwhal.simulation-report` document for the rate-cliff sweep."""
         body: dict[str, Any] = {
             "kind": "rate_cliff",
             "card": dict(self.card),
@@ -989,7 +989,7 @@ class CardComparisonResult:
     skipped: tuple[dict[str, Any], ...] = ()
 
     def to_document(self) -> dict[str, Any]:
-        """Versioned `narwhal.simulation-report` document for equal-GPU card comparison."""
+        """Return a versioned `narwhal.simulation-report` document for card comparisons."""
         body: dict[str, Any] = {
             "kind": "compare_cards",
             "total_gpus": self.total_gpus,

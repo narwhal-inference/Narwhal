@@ -1,4 +1,4 @@
-"""Profile stores built from saved measurements: refit, merge and copy."""
+"""Offline profile-store operations for refitting, merging, and copying profiles."""
 
 from __future__ import annotations
 
@@ -325,7 +325,7 @@ PER_ENGINE_LAUNCH_FIELDS = frozenset(("launch_sha256", "bootstrap"))
 
 
 def shared_generation(payload: dict[str, Any]) -> str | None:
-    """Launch digest without per-engine launch fields, or None for unverified evidence."""
+    """Compute the launch digest excluding per-engine fields, or return None if invalid."""
     contract, launch = payload.get("contract"), payload.get("launch")
     if not isinstance(contract, dict) or not isinstance(launch, dict):
         return None

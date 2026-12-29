@@ -36,7 +36,7 @@ from .transfer import gate_consume, gate_hca, gate_produce
 async def _live_roles(
     cfg: FleetConfig, live: set[str], switcher: RoleSwitcher, key: EngineKey
 ) -> dict[str, tuple[Role, Mapping[str, Any] | None]]:
-    """Current role and attested startup metadata for each live engine."""
+    """Fetch the current role and attested launch metadata for each live engine."""
     specs = [spec for spec in cfg.engines if spec.iid in live]
     launches = await attested_launches(specs, timeout_s=cfg.health_timeout_s)
     async with key.client(timeout=cfg.health_timeout_s) as control:

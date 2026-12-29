@@ -1,4 +1,4 @@
-"""Host checks before a deployment: Docker, listening ports, addresses and clocks."""
+"""Pre-deployment SSH host checks for Docker, listening ports, addresses, and clocks."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ SCRIPT = _READ + _PRINT
 
 @dataclass(frozen=True)
 class Port:
-    """TCP port that a process of the fleet will listen on."""
+    """TCP port and bind address claimed by a fleet process."""
 
     number: int
     what: str
@@ -107,7 +107,7 @@ class Port:
 
 @dataclass(frozen=True)
 class Listener:
-    """Listening socket found on a host."""
+    """Listening TCP socket observed on a host."""
 
     address: str
     port: int
@@ -127,7 +127,7 @@ def _origin(url: str) -> tuple[str | None, int] | None:
 
 
 def wanted(env: Mapping[str, str], hosts: Sequence[Host]) -> dict[str, list[Port]]:
-    """Ports that the processes of the fleet will listen on, by host."""
+    """Collect the TCP ports claimed by fleet processes on each host."""
     found: dict[str, list[Port]] = {}
     engine_hosts = [host for host in hosts if any(r.startswith("engine-") for r in host.roles)]
     test_port = env.get(TEST_PORT, "") if len(engine_hosts) > 1 else ""
@@ -232,7 +232,7 @@ def _monitoring(env: Mapping[str, str]) -> list[Port]:
 
 @dataclass(frozen=True)
 class Asked:
-    """Extra facts that the host check reads on one host."""
+    """Hostnames, model directories, images, and launches queried on one host."""
 
     names: tuple[str, ...] = ()
     directories: tuple[tuple[str, tuple[str, ...]], ...] = field(default=())
@@ -259,7 +259,7 @@ def asked(
     run: str = "",
     stack: bool = False,
 ) -> Asked:
-    """Names, model directories, engine images and launches to read on a host."""
+    """Build the `Asked` inspection query for `host`."""
     staged = bool(env.get(SOURCE_ENV))
     names = [
         port.address
@@ -293,7 +293,7 @@ def asked(
 
 
 def script(asks: Asked) -> str:
-    """Shell script that reads the state of a host and prints each file."""
+    """Build a shell script that collects host state and base64-encodes each result file."""
     lines = []
     for role in asks.launches:
         where = f"{images.remote_dir(asks.run)}/{images.launches(asks.run, role)}"
@@ -325,7 +325,7 @@ def script(asks: Asked) -> str:
 
 
 def recorded(record: Mapping[str, Any]) -> dict[str, dict[str, set[str]]]:
-    """Container IDs recorded by the passed stages of a run, by host and process."""
+    """Extract recorded container IDs from passed stages, grouped by host and process."""
     found: dict[str, dict[str, set[str]]] = {}
     for entry in record.get("stages", {}).values():
         if entry.get("status") != run_record.PASSED:
@@ -347,7 +347,7 @@ def started(
     tokens: Mapping[str, set[str]],
     stack: bool = False,
 ) -> dict[str, set[str]]:
-    """Containers of the run on a host, by process, from their labels and names."""
+    """Map running containers of `run` on a host to their process names via Docker labels."""
     found: dict[str, set[str]] = {}
     if not run:
         return found
@@ -379,7 +379,7 @@ def _state(run: str) -> str:
 
 
 def shared_project(containers: Sequence[Mapping[str, Any]], project: str, run: str) -> list[str]:
-    """Problem of a Compose project that runs the monitoring stack of another run."""
+    """Return a conflict error when Compose project `project` belongs to another run."""
     for container in containers:
         labels = _labels(container)
         where = labels.get(WORKING_DIR_LABEL, "").rstrip("/")
@@ -395,7 +395,7 @@ def shared_project(containers: Sequence[Mapping[str, Any]], project: str, run: s
 
 
 def parse_ss(text: str) -> list[Listener]:
-    """Listeners in the output of ss."""
+    """Parse listening TCP sockets from `ss -H -ltnp` output."""
     found = []
     for line in text.splitlines():
         fields = line.split()
@@ -414,7 +414,7 @@ _CONTAINER_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
 
 
 def parse_cgroups(text: str) -> dict[int, str]:
-    """Container ID of each listening process, from its cgroups."""
+    """Parse `/proc/<pid>/cgroup` lines and map each PID to its container ID."""
     found = {}
     for line in text.splitlines():
         pid, _, groups = line.partition(" ")
@@ -425,7 +425,7 @@ def parse_cgroups(text: str) -> dict[int, str]:
 
 
 def clashes(ports: Sequence[Port]) -> list[str]:
-    """Problems of ports that two processes of the fleet would take on one host."""
+    """Return conflict errors for ports claimed by two fleet processes on the same host."""
     found = []
     for index, first in enumerate(ports):
         for second in ports[index + 1 :]:
@@ -467,7 +467,7 @@ def _ours(
 
 
 def parse_proc(text: str) -> list[Listener]:
-    """Listeners in /proc/net/tcp and /proc/net/tcp6."""
+    """Parse listening TCP sockets from `/proc/net/tcp` and `/proc/net/tcp6`."""
     found = []
     for line in text.splitlines():
         fields = line.split()
@@ -551,7 +551,7 @@ def _holder(
 
 
 def parse_addresses(text: str) -> set[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    """IP addresses that a host holds."""
+    """Parse local IPv4 and IPv6 addresses from `ip -o addr` or `hostname -I` output."""
     words = re.findall(r"\binet6? ([0-9A-Fa-f:.]+)", text) or text.split()
     found = set()
     for word in words:
@@ -628,7 +628,7 @@ def _roles(roles: Sequence[str]) -> str:
 
 @dataclass(frozen=True)
 class Checked:
-    """Result of one host check."""
+    """Pre-deployment inspection result for one SSH host."""
 
     problems: list[str]
     docker: bool
@@ -637,7 +637,7 @@ class Checked:
 
 
 def clock_offset(text: str, sent: float, answered: float) -> tuple[float, float] | None:
-    """Min and max clock offset between a host and the workstation."""
+    """Bound the clock offset between a remote host and the management workstation."""
     whole, _, fraction = text.strip().partition(".")
     if not whole.isdecimal():
         return None
@@ -651,7 +651,7 @@ def clock_offset(text: str, sent: float, answered: float) -> tuple[float, float]
 def clock_problems(
     hosts: Sequence[Host], offsets: Mapping[str, tuple[float, float] | None]
 ) -> dict[str, str]:
-    """Problems of router hosts whose clocks run too far from the clock of the witness host."""
+    """Return errors for router hosts whose clocks drift too far from the witness host."""
     owner = {role: host.id for host in hosts for role in host.roles}
     witness = owner.get("witness", "")
     them = offsets.get(witness)
@@ -677,7 +677,7 @@ def clock_problems(
 
 
 def local_ports(span: str, reserved: str) -> frozenset[int]:
-    """Ephemeral ports of a host without its reserved ports."""
+    """Compute unreserved ephemeral TCP ports from kernel port-range sysctls."""
     bounds = span.split()
     if len(bounds) != 2 or not all(bound.isdecimal() for bound in bounds):
         return frozenset()
@@ -706,7 +706,7 @@ def ucx_problems(
     local: frozenset[int],
     tcp: Sequence[str],
 ) -> list[str]:
-    """Problems of the UCX TCP port ranges of the engines on a host."""
+    """Return conflict errors for engine UCX TCP port ranges on `host`."""
     problems: list[str] = []
     spans: list[tuple[str, str, range]] = []
     for role in host.roles:
@@ -753,7 +753,7 @@ def inspect_host(
     asks: Asked | None = None,
     clock: Callable[[], float] = time.time,
 ) -> Checked:
-    """Check the Docker daemon, ports, addresses, model directories and engine images of a host."""
+    """Inspect `host`'s Docker daemon, ports, addresses, model directories, and images."""
     asks = asks or Asked()
     sent_at = clock()
     files = remote.files(ssh.run(host, "access", OPERATION, script(asks)))
@@ -803,7 +803,7 @@ def inspect_host(
             f"or give {port.what} {port.move}"
         )
     addresses = parse_addresses(text("addresses"))
-    # getent exits 2 for a name that it cannot resolve.
+    # getent exits 2 when a hostname does not resolve.
     names = {
         name: _resolved(text(f"name.{index}"))
         for index, name in enumerate(asks.names)
@@ -839,14 +839,14 @@ def inspect_host(
 
 
 def recorded_in(directory: Path) -> dict[str, dict[str, set[str]]]:
-    """Container IDs recorded in a run directory, by host and process."""
+    """Load recorded container IDs from `directory`, grouped by host and process."""
     if not (directory / run_record.RECORD).is_file():
         return {}
     return recorded(run_record.read(directory))
 
 
 def run_in(directory: Path) -> tuple[str, bool]:
-    """Run ID of a run directory and whether the run reached monitoring."""
+    """Return the run ID in `directory` and whether the run reached `monitoring`."""
     if not (directory / run_record.RECORD).is_file():
         return "", False
     record = run_record.read(directory)

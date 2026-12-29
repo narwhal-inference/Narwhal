@@ -1,4 +1,4 @@
-"""Launcher of TensorRT-LLM engines."""
+"""Engine launcher for TensorRT-LLM."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ SIDE_CHANNEL_PORT_ENV = "NARWHAL_TRTLLM_TRANSFER_PORT"
 
 
 class TrtllmLauncher(EngineLauncher, CacheCapture):
-    """Launch plan, runtime check and attestation captures of a TensorRT-LLM engine."""
+    """Launch planning, runtime checks, and attestation captures for TensorRT-LLM engines."""
 
     runtime_script = LAUNCHER
     cache_hook = Path(__file__).with_name("cache_capture_hook.py")
@@ -39,23 +39,23 @@ class TrtllmLauncher(EngineLauncher, CacheCapture):
     live_probe = LiveProbe(None, completion=True)
 
     def validate_runtime(self, runtime: dict) -> None:
-        """Validate the runtime settings of a launch."""
+        """Validate runtime settings for a TensorRT-LLM launch."""
         policy.validate_runtime(runtime)
 
     def discovered_runtime(
         self, observed: dict, setting: Callable[[str, str], str], connector: str
     ) -> dict:
-        """Runtime settings for the discovered image and model."""
+        """Derive TensorRT-LLM runtime settings from the inspected image and model."""
         return discovery.runtime(observed, setting, connector)
 
     def sequence_limit(self, runtime: dict) -> int:
-        """Maximum batch size in the runtime settings."""
+        """Return the configured maximum batch size from `runtime`."""
         return discovery.sequence_limit(runtime)
 
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None
     ) -> dict[str, str]:
-        """Environment that sets the transfer address and the API key of an engine."""
+        """Build environment variables for the TensorRT-LLM transfer endpoint and API key."""
         return {
             SIDE_CHANNEL_HOST_ENV: host,
             SIDE_CHANNEL_PORT_ENV: str(side_channel_port),
@@ -63,7 +63,7 @@ class TrtllmLauncher(EngineLauncher, CacheCapture):
         }
 
     def side_channel_address(self, env: Mapping[str, str]) -> tuple[str, int]:
-        """Host and port of the KV transfer in an engine environment."""
+        """Extract the KV transfer host and port from an engine environment."""
         return env[SIDE_CHANNEL_HOST_ENV], int(env[SIDE_CHANNEL_PORT_ENV])
 
     def serve(
@@ -77,26 +77,26 @@ class TrtllmLauncher(EngineLauncher, CacheCapture):
         kv_events: dict | None,
         evict_peers: bool,
     ) -> tuple[list[str], dict]:
-        """Serving arguments and transfer settings of an engine."""
+        """Build serving CLI arguments and transfer metadata for a TensorRT-LLM engine."""
         args = policy.serve_args(record, model=model, served_name=served_name, host=host, port=port)
         return args, policy.transfer(record["runtime"])
 
     def config_files(self, record: dict, directory: str) -> tuple[dict[str, str], list[str]]:
-        """Engine configuration file of a launch and the argument that names it."""
+        """Render `engine.json` and return it alongside the `--config` CLI arguments."""
         return policy.config_files(record, directory)
 
     def memory_fraction(self, args: list[str]) -> str | None:
-        """GPU memory fraction in the serving arguments."""
+        """Extract `--free_gpu_memory_fraction` from the serving arguments, if present."""
         return policy.memory_fraction(args)
 
     def runtime_probe(self, context: CheckContext) -> list[str]:
-        """Python arguments of the runtime check."""
+        """Build the Python command arguments for the TensorRT-LLM runtime check."""
         return launcher_probe(context)
 
     def capture_cache(self, run: Path, plan: dict) -> None:
-        """Record the KV cache layout of the serving engine."""
+        """Collect the serving engine's KV cache layout into `cache-layout.json`."""
         captures.capture_cache(run, plan)
 
     def transfer_package(self, plan: dict) -> str | None:
-        """Name of the package that carries the KV transfer."""
+        """Return `'tensorrt_llm'` when pinned in `plan['expected_packages']`, or None."""
         return "tensorrt_llm" if plan["expected_packages"].get("tensorrt_llm") else None

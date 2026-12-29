@@ -1,4 +1,4 @@
-"""Execution of a request: admission costing, prefill, handoff, decode, and retries."""
+"""Request execution across admission pricing, prefill, KV handoff, decode, and retries."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ SLOT_HEADROOM_SHARE = 0.5
 
 @dataclass
 class PreparedAttempt:
-    """Engines and handoff of an attempt that is ready for decode or its single call."""
+    """Selected engines and KV handoff state for a prepared request attempt."""
 
     prefill: Instance
     decode: Instance
@@ -78,13 +78,13 @@ class PreparedAttempt:
 
 
 def single_leg(router: NarwhalRouter, body: dict[str, Any]) -> bool:
-    """Whether the output limit is below the minimum output of an unstaged sequential connector."""
+    """Return True when the output limit falls below an unstaged sequential connector's floor."""
     kv = router.engines.kv
     return 0 < output_cap(body) < kv.min_output_tokens and not kv.concurrent and not kv.staged
 
 
 def request_error(router: NarwhalRouter, body: dict[str, Any]) -> JSONResponse | None:
-    """Error response for a body that cannot be served across a split, or None."""
+    """Return an error response when `body` cannot run across split legs, or None."""
     asked = body.get("model")
     if asked and asked != router.cfg.model:
         return error_response(
@@ -125,7 +125,7 @@ def _status_of(exc: BaseException) -> int:
 
 
 def _failed_leg(state: RequestLifecycle, inst: Instance, exc: Exception, *, decode: bool) -> None:
-    """Record a failed leg against its engine for retries, the breaker and quarantine."""
+    """Record a failed leg against its engine for retries, the breaker, and quarantine."""
     if isinstance(exc, RequestExpired | ResponseLimitExceeded):
         return
     router = state.router
@@ -156,9 +156,9 @@ def _failed_leg(state: RequestLifecycle, inst: Instance, exc: Exception, *, deco
 
 
 def leg_seat_wait_s(router: NarwhalRouter, state: RequestLifecycle) -> float:
-    """Remaining projected decode seat wait, in seconds, at decode leg dispatch."""
-    # Concurrent legs finish waiting for a decode seat before prefill ends, so their
-    # first-token clock starts after the wait.
+    """Return the remaining projected decode seat wait in seconds at decode dispatch."""
+    # Concurrent connectors acquire the decode seat before prefill ends, so the first-token
+    # timer starts after that wait finishes.
     if router.engines.kv.concurrent or state.decode_seat_at is None:
         return 0.0
     return max(0.0, state.decode_seat_at - router._clock())
@@ -258,7 +258,7 @@ async def _place(
 
 
 def _stranded(state: RequestLifecycle, *, switching: bool = False) -> set[str]:
-    """Engines whose build has no live, non-failed decode engines for a request."""
+    """Return engine IDs whose build has no live, unfailed decode engine for this request."""
     router = state.router
     scheduler = router.scheduler
     builds = scheduler.builds
@@ -273,17 +273,15 @@ def _stranded(state: RequestLifecycle, *, switching: bool = False) -> set[str]:
 
 
 def _check_build_decode(state: RequestLifecycle, *, switching: bool = False) -> None:
-    """Fail the decode leg if its build has no remaining live decode engine."""
-    # Roles hold while two builds are accepted, so a role change cannot add a decode engine.
+    """Raise `NoBuildDecode` when the prefill engine's build has no live decode engine."""
+    # The controller freezes roles while the router holds two builds, so no engine can flip.
     if state.request.prefill_instance in _stranded(state, switching=switching):
         raise NoBuildDecode("no schedulable engines of its build for the decode role")
 
 
 def _seated_decode_engines(router: NarwhalRouter, request: Request, exclude: set[str]) -> set[str]:
-    """Decode engines with no free seat, less the first to free one when all are full.
-
-    Engines that tie, as when no output length is known, are ordered by the legs past their seats.
-    """
+    """Return full decode engines, omitting the earliest to free a seat when all are full."""
+    # Break ties (such as unknown output lengths) by queued legs beyond the seat limit.
     builds = router.scheduler.builds
     build = None if builds is None else builds.get(request.prefill_instance or "")
     if build is not None:
@@ -314,7 +312,7 @@ def _seated_decode_engines(router: NarwhalRouter, request: Request, exclude: set
 
 
 def _price_admission(state: RequestLifecycle, prefill: Instance) -> float:
-    """Projected TTFT of a request on a prefill engine, saved as its admission cost."""
+    """Compute and record projected TTFT for `state` on `prefill`."""
     router, req = state.router, state.request
     scheduler = router.scheduler
     placement = scheduler.prefill_admission_price(req, prefill)
@@ -363,8 +361,8 @@ def _decode_slot_check(
     headroom = router.scheduler.slot_headroom.seconds(SLOT_HEADROOM_SHARE * router.cfg.slo.ttft_s)
     ready_s = router.scheduler.prefill_ready_s(req, prefill)
     builds = router.scheduler.builds
-    # Placement skips decode engines with a stale path from this prefill engine even when every
-    # fresh one is full, so admission must not count their seats.
+    # The dispatcher skips decode engines with a stale handoff path from `prefill`, so
+    # admission must exclude their seats too.
     leg = replace(req, phase=Phase.DECODE, prefill_instance=prefill.iid)
     stale = router.scheduler.stale_decode_engines(leg, state.failed_engines["decode"])
     check = decode_check(
@@ -400,7 +398,7 @@ def _note_slot_refusal(router: NarwhalRouter, req: Request) -> None:
 
 
 def price_waiting(state: RequestLifecycle) -> float | None:
-    """Time by which a queued request must start prefill to meet its TTFT budget, or None."""
+    """Return the deadline by which a queued request must start prefill, or None."""
     router, req = state.router, state.request
     if router.cfg.admission != "predictive" or state.attempts:
         return None
@@ -633,7 +631,7 @@ async def prepare_attempt(
     body: dict[str, Any],
     headers: dict[str, str],
 ) -> PreparedAttempt:
-    """Place prefill and decode and start the prefill leg, with retries after a failure."""
+    """Place the request legs and start prefill, with retries on transient failures."""
     while True:
         try:
             return await _prepare_once(state, endpoint, body, headers)
@@ -739,7 +737,7 @@ async def serve_request(
     body: dict[str, Any],
     headers: dict[str, str],
 ) -> StreamingResponse | JSONResponse:
-    """Serve one sized request and return its stream, its JSON body or its error response."""
+    """Size and execute one request and return its stream, JSON body, or error response."""
     router, req = state.router, state.request
     body = {**body, "model": router.cfg.model}
     engine_headers = forward_headers(headers)
@@ -1003,7 +1001,8 @@ async def _decode_attempt(
             state.phase = "prefill"
             raise cause from cause.__cause__
         if single and first_output_timeout(exc):
-            # A single leg's first token follows the prefill, so a late one is a prefill timeout.
+            # On a single-leg request, first-token latency reflects prefill, so record a
+            # first-output timeout against prefill.
             _failed_leg(state, prepared.decode, TimeoutError(str(exc)), decode=False)
         else:
             _failed_leg(state, prepared.decode, exc, decode=not single)
@@ -1025,7 +1024,7 @@ async def run_decode(
     *,
     streaming: bool = False,
 ) -> AsyncGenerator[RelayBatch, None]:
-    """Relay the output of an attempt, with a new attempt after a retryable failure."""
+    """Yield decode batches for an attempt and retry before output starts on transient failures."""
     try:
         while True:
             buffered: list[RelayBatch] = []

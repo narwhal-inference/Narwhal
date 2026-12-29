@@ -1,4 +1,4 @@
-"""HTTP client for the prefill, decode, tokenize, health and probe requests sent to engines."""
+"""HTTP client for prefill, decode, tokenize, health, and inference probe requests."""
 
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ class _GapBoundStream(httpx.AsyncByteStream):
 
 
 FIRST_OUTPUT_DETAIL = "no first token within"
-# A queued decode leg waits up to this many first-token limits, and rechecks its queue this often.
+# Maximum first-token timeout multiplier and poll interval while a decode leg is queued.
 QUEUED_LIMITS = 3.0
 QUEUED_RECHECK_S = 0.1
 STREAM_SILENCE_DETAIL = "engine went silent between tokens"
@@ -119,12 +119,12 @@ _PROBE_PROMPT = "breaker verification"
 
 
 def first_output_timeout(exc: BaseException) -> TypeGuard[EngineError]:
-    """Whether an error is a first-token timeout of a streamed call."""
+    """Return True when an exception is a first-token timeout on a streamed leg."""
     return isinstance(exc, EngineError) and exc.detail.startswith(FIRST_OUTPUT_DETAIL)
 
 
 def leg_failure_class(exc: BaseException) -> str | None:
-    """Failure class of a leg error, or None when the error does not count against the engine."""
+    """Map a leg exception to a failure class, or return None when the engine is not at fault."""
     if isinstance(exc, httpx.PoolTimeout) or local_resource_failure(exc):
         return None
     if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
@@ -149,7 +149,7 @@ def leg_failure_class(exc: BaseException) -> str | None:
 
 @dataclass(frozen=True)
 class Tokenization:
-    """Token count of a prompt, with the token IDs when the engine returns them."""
+    """Prompt token count and optional token IDs returned by an engine."""
 
     count: int
     token_ids: tuple[int, ...] | None
@@ -157,7 +157,7 @@ class Tokenization:
 
 @dataclass(frozen=True)
 class ProbeLeg:
-    """Outcome of one leg of an inference probe."""
+    """Result for a single prefill or decode probe leg."""
 
     failed: str | None = None
     inconclusive: bool = False
@@ -165,7 +165,7 @@ class ProbeLeg:
 
 @dataclass(frozen=True)
 class InferenceProbe:
-    """Outcomes of the prefill and decode legs of an inference probe."""
+    """Prefill and decode leg results from a one-token inference probe."""
 
     prefill: ProbeLeg
     decode: ProbeLeg
@@ -228,7 +228,7 @@ class _HandoffCalls:
 
 
 class EngineClient:
-    """Client that runs the prefill and decode legs of a request and checks engines."""
+    """HTTP client that executes prefill and decode legs, tokenizes prompts, and probes engines."""
 
     def __init__(
         self,
@@ -322,7 +322,7 @@ class EngineClient:
         await asyncio.shield(found[1])
 
     def guard(self, url: str, headers: dict[str, str]) -> dict[str, Any]:
-        """Request extensions that check the engine process on each new connection."""
+        """Build httpx request extensions that verify engine process identity on connect."""
         gate = self._gate()
         if gate is None:
             return {}
@@ -332,7 +332,7 @@ class EngineClient:
         return {"trace": on_connect(lambda: self._vouch(url, asyncio.get_running_loop().time()))}
 
     def request_hook(self, url: str) -> Callable[[httpx.Request], Awaitable[None]]:
-        """Request hook that applies the process check of an engine."""
+        """Build an httpx request hook that attaches process verification for the engine URL."""
 
         async def hook(request: httpx.Request) -> None:
             headers: dict[str, str] = {}
@@ -361,7 +361,7 @@ class EngineClient:
             raise
 
     async def aclose(self) -> None:
-        """Close the connections to the engines."""
+        """Close pooled data and control connections to all engines."""
         await self._wire.aclose()
         await self._control.aclose()
 
@@ -373,7 +373,7 @@ class EngineClient:
         )
 
     async def healthy(self, url: str) -> bool | None:
-        """Health of an engine, or None when the check is inconclusive."""
+        """Probe the engine health endpoint and return True, False, or None if inconclusive."""
         loop = asyncio.get_running_loop()
         started = [loop.time()]
 
@@ -407,14 +407,14 @@ class EngineClient:
     async def token_count(
         self, url: str, body: dict[str, Any], timeout_s: float, *, strict: bool = False
     ) -> int | None:
-        """Prompt token count of a request, counted by an engine."""
+        """Count prompt tokens on the engine, or return None if tokenization is unavailable."""
         result = await self.tokenize(url, body, timeout_s, strict=strict)
         return None if result is None else result.count
 
     async def tokenize(
         self, url: str, body: dict[str, Any], timeout_s: float, *, strict: bool = False
     ) -> Tokenization | None:
-        """Tokenization of a request's prompt by an engine."""
+        """Tokenize a completion or chat request on the engine."""
         dialect = self.dialect
         if dialect.tokenize_path is None:
             return None
@@ -619,7 +619,7 @@ class EngineClient:
         *,
         producer: Mapping[str, Any] | None = None,
     ) -> HandoffLegs:
-        """Start the prefill leg of a request and return its handoff."""
+        """Start the prefill leg for a request and return the active handoff state."""
 
         def leg(rendezvous: dict[str, Any] | None) -> Awaitable[PrefillResult | None]:
             if rendezvous is None:
@@ -766,7 +766,7 @@ class EngineClient:
             queue_end = None if deadline is None else deadline + (QUEUED_LIMITS - 1) * budget_s
 
         def extend() -> bool:
-            """Move a queued leg's deadline on, or return False to time the leg out."""
+            """Extend the first-token deadline while the leg remains queued, or return False."""
             nonlocal deadline, limit_at
             now = loop.time()
             if waiting or queued is None or queue_end is None or now >= queue_end or not queued():
@@ -971,7 +971,7 @@ class EngineClient:
                         else:
                             metadata += 1
                             ended = sse_finish_reason(event) or ended
-                            # SGLang tool parsers can hold back text after this chunk.
+                            # SGLang tool parsers can buffer text after the initial role chunk.
                             if self.dialect.role_chunk_with_output and sse_role_chunk(event):
                                 started, waiting, deadline = True, False, None
                                 end_queued_wait()
@@ -1150,7 +1150,7 @@ class EngineClient:
 
 
 def client_options(cfg: FleetConfig) -> dict[str, Any]:
-    """Engine client options from a fleet configuration."""
+    """Build EngineClient keyword arguments from a fleet configuration."""
     backend = load_backend(cfg.backend)
     return {
         "timeout_s": cfg.request_timeout_s,

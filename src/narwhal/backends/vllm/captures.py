@@ -1,4 +1,4 @@
-"""Captures of the cache layout, model dimensions and connector policy of a vLLM engine."""
+"""KV cache layout, model dimension, and connector policy captures for vLLM."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from .runtime import LAUNCHER
 
 
 def model_dimensions(run: Path, plan: dict) -> None:
-    """Record the model dimensions resolved by the engine image."""
+    """Run an image container to record model contract dimensions in `model-dimensions.json`."""
     require_checked(run, plan)
     if digest(LAUNCHER) != plan["launcher_sha256"]:
         raise ValueError("launcher changed; prepare and check a fresh launch plan")
@@ -70,19 +70,19 @@ def model_dimensions(run: Path, plan: dict) -> None:
 
 
 def inspection_log(run: Path, out: Path, name: str) -> str:
-    """Path of an inspection log relative to the run directory."""
+    """Return the path of inspection log `name` relative to `run`."""
     return str((out / name).relative_to(run))
 
 
 def layout_record(run: Path, plan: dict, out: Path) -> Path:
-    """Path of the cache layout record of a launch."""
+    """Return the `cache-layout.json` path for `plan`."""
     if plan.get("backend") == "kubernetes":
         return out / "cache-layout.json"
     return run / "cache-layout.json"
 
 
 def resolved_layout(source: Path) -> str:
-    """KV cache layout name shared by every rank of a layout record."""
+    """Extract the common `kv_cache_layout` name shared across all TP ranks in `source`."""
     if not source.is_file():
         raise ValueError(f"the engine has captured no live KV cache layout in {source.name}")
     names = {rank.get("kv_cache_layout") for rank in json.loads(source.read_bytes())["ranks"]}
@@ -92,7 +92,7 @@ def resolved_layout(source: Path) -> str:
 
 
 def inspected(run: Path, plan: dict, out: Path, name: str, image_arguments: list[str]) -> str:
-    """Output of a named inspection run in the engine pod or image."""
+    """Run inspection `name` in the engine pod or image and return stdout."""
     log = out / f"{name}.log"
     if plan.get("backend") == "kubernetes":
         engine = live_pod(read_checked(run))
@@ -106,7 +106,7 @@ def inspected(run: Path, plan: dict, out: Path, name: str, image_arguments: list
 
 
 def registration_layout(run: Path, plan: dict, out: Path) -> None:
-    """Record whether the connector registers cross-layer blocks for the live cache layout."""
+    """Inspect and record whether the connector registers cross-layer KV blocks."""
     require_checked(run, plan)
     destination = out / "cache-registration.json"
     if destination.exists():
@@ -150,7 +150,7 @@ def registration_layout(run: Path, plan: dict, out: Path) -> None:
 
 
 def handshake_policy(run: Path, plan: dict, out: Path) -> None:
-    """Record that the connector enforces handshake compatibility."""
+    """Inspect and record that the NIXL connector enforces handshake compatibility."""
     require_checked(run, plan)
     destination = out / "handshake-policy.json"
     if destination.exists():
@@ -173,14 +173,14 @@ def handshake_policy(run: Path, plan: dict, out: Path) -> None:
 
 
 def tagged_records(output: str, prefix: str) -> list[dict]:
-    """JSON records on the output lines with a prefix."""
+    """Parse JSON objects from lines in `output` that start with `prefix`."""
     return [
         json.loads(line[len(prefix) :]) for line in output.splitlines() if line.startswith(prefix)
     ]
 
 
 def measure_cache(run: Path, plan: dict) -> None:
-    """Record the KV cache layout from a sizing container, then remove the container."""
+    """Run a temporary sizing container to record `cache-layout.json`, then remove it."""
     require_checked(run, plan)
     if digest(LAUNCHER) != plan["launcher_sha256"]:
         raise ValueError("launcher changed; prepare and check a fresh launch plan")
@@ -227,7 +227,7 @@ def measure_cache(run: Path, plan: dict) -> None:
 
 
 def capture_cache(run: Path, plan: dict) -> None:
-    """Record the KV cache layout written by the serving container."""
+    """Copy and validate `cache-layout.json` from the running engine container."""
     require_checked(run, plan)
     destination = run / "cache-layout.json"
     pending = run / "cache-layout.pending.json"
@@ -243,7 +243,7 @@ def capture_cache(run: Path, plan: dict) -> None:
 
 
 def require_live_layout(record: dict, run: Path, plan: dict) -> None:
-    """Require a live cache layout bound to the plan with every rank once."""
+    """Verify that `record` matches `plan` and includes every TP rank once."""
     require_cache_binding(record, run, plan)
     tp = int(plan["args"][plan["args"].index("--tensor-parallel-size") + 1])
     ranks = record["ranks"]
@@ -252,7 +252,7 @@ def require_live_layout(record: dict, run: Path, plan: dict) -> None:
 
 
 def cache_layout_capture(run: Path, plan: dict, out: Path) -> Path:
-    """Copy the cache layout of the live engine pod into the capture directory."""
+    """Copy and validate `cache-layout.json` from a live Kubernetes pod."""
     require_checked(run, plan)
     source = engine_record(live_pod(read_checked(run)), pod_steps.CACHE_LAYOUT)
     text = source.read_text()

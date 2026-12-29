@@ -1,4 +1,4 @@
-"""StatefulSet values rendered from the Kubernetes launch plans of the engines."""
+"""Helm StatefulSet values renderer for Kubernetes engine launch plans."""
 
 from __future__ import annotations
 
@@ -51,12 +51,12 @@ LAUNCHER = (
 
 
 def escape(value: str) -> str:
-    """Value with its dollar signs escaped against Kubernetes variable expansion."""
+    """Escape dollar signs in value against Kubernetes command variable expansion."""
     return value.replace("$", "$$")
 
 
 def role_env() -> dict:
-    """Environment entry that gives a container its pod name as the engine role."""
+    """Build a downward-API env entry mapping metadata.name to NARWHAL_ROLE."""
     return {"name": ROLE_ENV, "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}
 
 
@@ -162,7 +162,7 @@ def _projected(sources: list[tuple[str, str, list[str]]]) -> dict:
 
 
 def spec_map(role: str, data: dict[str, str]) -> str:
-    """Name of the ConfigMap that holds the container specs of one engine."""
+    """Format the immutable ConfigMap name holding container specs for role."""
     return f"narwhal-spec-{role}-{json_digest(data)[:12]}"
 
 
@@ -173,7 +173,7 @@ def check(
     narwhal_image: str,
     api_key_secret: Mapping[str, str] | None,
 ) -> None:
-    """Reject StatefulSet values for another namespace, Narwhal image or API key Secret."""
+    """Validate rendered StatefulSet values against fleet namespace, image, and Secret."""
     if values["namespace"] != namespace:
         raise ValueError(
             f"the engine URLs name namespace {values['namespace']}; run the fleet there, "
@@ -219,7 +219,7 @@ def check(
 
 
 def statefulset_values(runs: Sequence[Path]) -> dict:
-    """Values of the one StatefulSet that runs the engines of the given launch directories."""
+    """Combine per-engine Kubernetes launch directories into one StatefulSet values dict."""
     loaded = sorted((_load(run) for run in runs), key=lambda item: int(item[0].split("-")[1]))
     roles = [role for role, _, _ in loaded]
     if roles != [f"engine-{n}" for n in range(1, len(roles) + 1)]:

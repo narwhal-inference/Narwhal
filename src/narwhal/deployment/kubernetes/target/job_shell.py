@@ -1,4 +1,4 @@
-"""Shell for the fabric tests that runs each command as a Job on a node."""
+"""Job-backed command runner for node fabric probes and bandwidth samples."""
 
 from __future__ import annotations
 
@@ -25,14 +25,14 @@ if TYPE_CHECKING:
 
 
 def model_config(deployment: KubernetesDeployment, role: str) -> bytes:
-    """Model config.json of an engine, as read by discover."""
+    """Read `model-config.json` bytes captured by `discover` for `role`."""
     return (
         deployment.recorded("discover") / "inspection" / role / "model-config.json"
     ).read_bytes()
 
 
 class JobShell:
-    """Shell that runs fabric scripts and samples as Jobs on the engine nodes."""
+    """Remote shell adapter that executes fabric scripts and samples as node Jobs."""
 
     def __init__(
         self,
@@ -48,6 +48,7 @@ class JobShell:
         self.files = dict(files or {})
 
     def _gate(self, host: Host, script: str) -> jobs.Gate:
+        """Build a host-network `Gate` specification to run `script` on `host`."""
         archive = {}
         if self.files:
             archive = {kubernetes_gate.INPUTS: kubernetes_gate.pack(self.files)}
@@ -67,6 +68,7 @@ class JobShell:
         )
 
     def _context(self) -> StageContext:
+        """Return the active `StageContext`, or raise `ValueError` outside a stage."""
         if self.context is None:
             raise ValueError("a live fabric check runs Jobs only within a stage")
         return self.context
@@ -80,7 +82,7 @@ class JobShell:
         payload: Path | None = None,
         reason: str | None = None,
     ) -> str:
-        """Run a script as a Job on a node and return its output."""
+        """Run `script` in a Job on `host` and return stdout."""
         del stage, operation, payload, reason
         context = self.context
         if context is None:
@@ -88,7 +90,7 @@ class JobShell:
         return self.deployment.gates.gate(context, self._gate(host, script)).output
 
     def sample(self, plan: fabric.Fabric, where: str, sample: fabric.Sample) -> bytes:
-        """Run one fabric sample as a server Job and a client Job and return the client report."""
+        """Run a paired fabric server and client Job for `sample` and return the report."""
         context = self._context()
         deployment = self.deployment
         for host in (sample.source.host, sample.destination.host):

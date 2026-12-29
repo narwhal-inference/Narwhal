@@ -1,4 +1,4 @@
-"""Reasons to run a stage again: changed outputs, inputs, products and live facts."""
+"""Stage freshness checks across outputs, inputs, upstream products, and live probes."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ _NODE_VAR = re.compile(r"^NARWHAL_NODE_[0-9]+_")
 def refresh_identity(
     entry: dict[str, Any], fact_key: str, fact: str, value: Any, observed: float
 ) -> None:
-    """Record the new identity of a restarted process as the value of its live fact."""
+    """Update a stage entry with the new identity of a restarted live process."""
     value = json.loads(json.dumps(value))
     old = entry["products"][fact]
     entry["products"][fact] = value
@@ -49,13 +49,13 @@ def refresh_identity(
 
 
 class Freshness:
-    """Compare recorded stage results against current inputs, products, and facts."""
+    """Evaluator comparing recorded stage entries against current inputs and live probes."""
 
     def __init__(self, run: Run) -> None:
         self.run = run
 
     def reasons(self, spec: Stage, instance: str, previous: Mapping[str, Any] | None) -> list[str]:
-        """Reasons for a stage instance to run again, empty when its recorded result holds."""
+        """Return reasons a stage instance must rerun, or an empty list when it holds."""
         if previous is None:
             return ["no attempt yet"]
         if previous["status"] == INVALIDATED:
@@ -133,7 +133,7 @@ class Freshness:
         return reasons
 
     def fresh(self, previous: Mapping[str, Any], fact: str) -> bool:
-        """Whether a live fact was observed within its maximum age."""
+        """Return True when `fact` was observed within its configured maximum age."""
         limit = self.run.runner.max_age.get(fact)
         observed = previous["observed_at"].get(fact)
         if limit is None or observed is None:
@@ -157,7 +157,7 @@ class Freshness:
             run_record.write(self.run.directory, self.run.record)
 
     def invalidate_others(self, spec: Stage, instance: str, previous: Mapping[str, Any]) -> None:
-        """Invalidate the other instances of a stage when a product that reruns them changed."""
+        """Invalidate sibling stage instances when a cross-instance product changes."""
         for fact, _ in self.run.graph.reruns_of(spec.name):
             if fact.kind != PRODUCT or self.run.graph.producer(fact.name) != spec.name:
                 continue
@@ -180,7 +180,7 @@ class Freshness:
     def digests(
         self, spec: Stage, instance: str, *, starting: bool = False, waiting: bool = False
     ) -> dict[str, str]:
-        """Digest of each fact that reruns a stage instance."""
+        """Compute digests for every fact that triggers a rerun of `(spec, instance)`."""
         digests = {}
         for fact, rerun in self.run.graph.reruns_of(spec.name):
             if starting and fact.kind != INPUT and self.run.graph.producer(fact.name) == spec.name:

@@ -1,4 +1,4 @@
-"""Prometheus discovery targets for the routers, sidecars, witness, and GPUs of a deployment."""
+"""Prometheus file-discovery target generator for deployed fleet components."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ GPU_UUID = re.compile(r"GPU-[0-9a-f-]{8,}")
 
 @dataclass(frozen=True)
 class EngineGpu:
-    """GPU of one engine, with the DCGM exporter that reports it."""
+    """Engine GPU UUID paired with its DCGM exporter authority."""
 
     iid: str
     uuid: str
@@ -51,12 +51,12 @@ class TargetContract:
 
     @property
     def engine_targets_url(self) -> str:
-        """URL that serves the engine targets of the fleet."""
+        """HTTP endpoint URL for the fleet's engine discovery targets."""
         return f"http://{self.targets}{ENGINE_TARGETS_PATH}"
 
 
 def metrics_authority(url: str) -> str:
-    """Host and port parsed from a bare HTTP origin URL."""
+    """Validate a bare HTTP origin URL and return its `host:port` authority."""
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -93,12 +93,12 @@ def _write_json(path: Path, value: object) -> None:
 
 
 def router_urls(values: Sequence[str]) -> list[str]:
-    """Trimmed URLs split from repeated or comma-separated option values."""
+    """Split and trim URLs from repeated or comma-separated option values."""
     return [url.strip() for value in values for url in value.split(",") if url.strip()]
 
 
 def alertmanager_origin(url: str) -> tuple[str, str, str]:
-    """Scheme, host-port authority, and normalized path of an Alertmanager URL."""
+    """Parse and validate an Alertmanager URL into `(scheme, authority, path)`."""
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -112,7 +112,7 @@ def alertmanager_origin(url: str) -> tuple[str, str, str]:
 
 
 def engine_gpus(values: Sequence[str]) -> tuple[EngineGpu, ...]:
-    """Engine GPU entries parsed from repeated or comma-separated IID=UUID@ORIGIN values."""
+    """Parse and validate `EngineGpu` entries from `IID=UUID@ORIGIN` arguments."""
     found = []
     for entry in router_urls(values):
         iid, _, rest = entry.partition("=")
@@ -140,7 +140,7 @@ def load_contract(
     witness: str | None = None,
     gpus: Sequence[str] = (),
 ) -> TargetContract:
-    """Target contract built and checked from deployment scrape URLs."""
+    """Validate deployment scrape URLs and build a `TargetContract`."""
     routers = tuple(metrics_authority(url) for url in router_urls(urls))
     if not routers:
         raise ValueError(f"--router-url or {ROUTER_URL_ENV} requires at least one router origin")
@@ -185,7 +185,7 @@ def write_contract(
     contract: TargetContract,
     targets_dir: Path = DEFAULT_TARGETS_DIR,
 ) -> None:
-    """Write Prometheus target files for the routers, sidecars, witness, and GPUs of a contract."""
+    """Write Prometheus JSON target files for routers, sidecars, witness, and GPUs."""
     _write_json(targets_dir / "router.json", [{"targets": list(contract.routers)}])
     _write_json(
         targets_dir / "sidecars.json",
@@ -226,7 +226,7 @@ def write_targets(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser for writing Prometheus target files."""
+    """Build the CLI argument parser for writing Prometheus target files."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument(
         "--router-url",

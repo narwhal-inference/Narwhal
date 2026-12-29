@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Top-level argument parser for `narwhal` with all subcommands registered."""
+    """Build the top-level `narwhal` argument parser with all subcommands."""
     parser = argparse.ArgumentParser(
         prog="narwhal",
         description="Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. "

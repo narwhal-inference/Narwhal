@@ -1,4 +1,4 @@
-"""Request validation for completion bodies and SSE stream reassembly."""
+"""Completion request validation and SSE stream reassembly."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ UNCOUNTED_RENDER_FIELDS = ("truncate_prompt_tokens", "documents", "reasoning_eff
 
 
 def output_cap(body: dict[str, Any]) -> int:
-    """Output token limit from a request body, or 0 when the body omits it."""
+    """Return the requested output token limit, or 0 when unset."""
     for name in ("max_completion_tokens", "max_tokens"):
         value = body.get(name)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
@@ -43,14 +43,14 @@ def _multimodal(body: dict[str, Any]) -> bool:
 
 
 def cacheable_render(body: dict[str, Any]) -> bool:
-    """Whether prefix-cache lookup can match the tokenized prompt of a request body."""
+    """Return True when prefix-cache lookup can match the tokenized prompt."""
     return not _multimodal(body) and all(
         body.get(field) is None for field in UNCOUNTED_RENDER_FIELDS
     )
 
 
 def one_prompt(prompt: list[Any]) -> bool:
-    """Whether a prompt array represents a single string or token-ID prompt."""
+    """Return True when `prompt` holds a single string or one token-ID sequence."""
     if len(prompt) == 1 and isinstance(prompt[0], str):
         return True
     token_ids = prompt[0] if len(prompt) == 1 and isinstance(prompt[0], list) else prompt
@@ -78,7 +78,7 @@ def _decoded(text: Any) -> bytes:
 
 
 def _mpeg_frame(header: bytes) -> bool:
-    """Whether 4 bytes form a valid frame header for MPEG audio."""
+    """Return True when `header` starts with a valid 4-byte MPEG audio frame header."""
     if len(header) < 4 or header[0] != 0xFF or header[1] & 0xE0 != 0xE0:
         return False
     version, layer = header[1] >> 3 & 3, header[1] >> 1 & 3
@@ -87,7 +87,7 @@ def _mpeg_frame(header: bytes) -> bool:
 
 
 def _plain_audio(data: bytes) -> bool:
-    """Whether `data` begins with a valid WAV, FLAC, Ogg, or MP3 header."""
+    """Return True when `data` starts with a valid WAV, FLAC, Ogg, or MP3 header."""
     if data[:4] == b"OggS" or (data[:4] in (b"RIFF", b"RF64", b"BW64") and data[8:12] == b"WAVE"):
         return True
     start = 0
@@ -99,7 +99,7 @@ def _plain_audio(data: bytes) -> bool:
 
 
 def _inline_error(name: str, value: Any) -> str | None:
-    """Validation error message for an inline media field, or None when valid."""
+    """Validate an inline media field and return an error message, or None when valid."""
     if name == "input_audio":
         data = value.get("data") if isinstance(value, dict) else value
         kind = value.get("format") if isinstance(value, dict) else None
@@ -167,7 +167,7 @@ def completion_body_error(
     media_types: Sequence[str] = (),
     backend: str = "the backend",
 ) -> tuple[str, str | None] | None:
-    """Error message and field name for the first invalid entry in a completion body, or None."""
+    """Validate a completion body and return `(message, field)` for the first error, or None."""
     if not isinstance(body, dict):
         return "the request body must be a JSON object", None
     model = body.get("model")
@@ -213,7 +213,7 @@ def completion_body_error(
         return "media_io_kwargs is not supported: engines read media with their own settings", (
             "media_io_kwargs"
         )
-    # The tokenize endpoint ignores this field, so router token counts would miss engine overrides.
+    # Engine tokenize endpoints ignore this field, so router token counts would miss overrides.
     if body.get("mm_processor_kwargs") is not None:
         return (
             "mm_processor_kwargs is not supported: engines process media with their own settings",
@@ -239,7 +239,7 @@ def completion_body_error(
 
 
 def prompt_token_count(payload: dict[str, Any]) -> int | None:
-    """Prompt token count that an engine reports in a stream frame, or None."""
+    """Extract the prompt token count reported in a stream frame, or return None."""
     choices = payload.get("choices")
     choice = choices[0] if isinstance(choices, list) and choices else None
     for found in (payload, choice if isinstance(choice, dict) else {}):
@@ -311,7 +311,7 @@ def _chat_delta(
 def reassemble(
     events: list[SseEvent], *, endpoint: str, choice_fields: tuple[str, ...] = ()
 ) -> dict[str, Any]:
-    """Non-streaming completion response built from the SSE events of the decode stream."""
+    """Build a non-streaming completion response from decode SSE events."""
     chat = endpoint == "/v1/chat/completions"
     merged: dict[str, Any] = {"index": 0, "finish_reason": "stop"}
     message: dict[str, Any] = {"role": "assistant", "content": None}

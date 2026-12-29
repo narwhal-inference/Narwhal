@@ -1,4 +1,4 @@
-"""KV handoff time bounds of each engine."""
+"""Per-engine KV handoff deadlines and first-token timeouts."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ if TYPE_CHECKING:
 
 
 def handoff_bound(router: NarwhalRouter, iid: str) -> float | None:
-    """Seconds within which decode must take the KV of an engine after prefill, or None."""
+    """Return seconds after prefill within which decode must claim `iid`'s KV cache, or None."""
     lease = router.kv_leases.get(iid)
     return None if lease is None else router.engines.kv.handoff_bound(lease)
 
 
 def first_token_limit(router: NarwhalRouter, iid: str, *, seat_wait_s: float = 0.0) -> float:
-    """Decode first-token timeout plus lent prefill and seat wait, or 0 when unbounded."""
+    """Return the decode first-token timeout including lent prefill and seat wait, or 0."""
     limit = router.cfg.first_token_timeout_s
     if not limit:
         return limit
@@ -23,7 +23,7 @@ def first_token_limit(router: NarwhalRouter, iid: str, *, seat_wait_s: float = 0
 
 
 def snapshot(router: NarwhalRouter) -> dict[str, Any]:
-    """KV lease, renewal margin and handoff bound of each engine."""
+    """Return a per-engine snapshot of KV lease, renewal margin, and handoff bound."""
     rows: dict[str, Any] = {}
     for iid in sorted(router.monitor.instances):
         lease = router.kv_leases.get(iid)

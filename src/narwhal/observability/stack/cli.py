@@ -1,4 +1,4 @@
-"""`narwhal observe` subcommands for managing the local monitoring stack."""
+"""`narwhal observe` subcommands for the local monitoring stack."""
 
 from __future__ import annotations
 

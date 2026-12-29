@@ -1,4 +1,4 @@
-"""Controller side of evidence exports: the requests, their Jobs and their answers."""
+"""Controller worker for evidence export requests, export Jobs, and status answers."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 
 class Exports:
-    """Export requests of the fleets and the Jobs that serve them."""
+    """Queue and worker managing fleet evidence export requests and Jobs."""
 
     def __init__(self, controller: Controller) -> None:
         self.controller = controller
@@ -48,11 +48,11 @@ class Exports:
         self._export_last: dict[str, float] = {}
 
     def forget(self, uid: str) -> None:
-        """Drop the time of the last export of a fleet."""
+        """Clear the last export timestamp recorded for fleet `uid`."""
         self._export_last.pop(uid, None)
 
     def take_export(self, object_key: str, fleet: Mapping[str, Any], *, deleted: bool) -> None:
-        """Queue the export request of a fleet event when its annotation is new."""
+        """Enqueue a new export request annotation from a fleet watch event."""
         with self.controller.lock:
             if deleted:
                 self._export_pending.pop(object_key, None)
@@ -67,7 +67,7 @@ class Exports:
         self._export_wake.set()
 
     def export_once(self) -> int:
-        """Serve the pending requests, follow the running Jobs and return the number of requests."""
+        """Process pending export requests, poll active export Jobs, and return the batch count."""
         if not self.controller.lease.valid():
             return 0
         with self.controller.lock:
@@ -98,6 +98,7 @@ class Exports:
         return len(pending)
 
     def _follow_exports(self, fleet: Mapping[str, Any]) -> None:
+        """Poll in-flight export Jobs for `fleet` and record completed answers."""
         for entry in list(self.controller.export_records.get(fleets.uid(fleet)) or []):
             if not entry.get("job") or "sha256" in entry or entry.get("error"):
                 continue
@@ -107,7 +108,7 @@ class Exports:
                 self.controller.answer(fleet, {**answer, **ended})
 
     def _export_ended(self, name: str, uid: str) -> dict[str, Any] | None:
-        """Answer fields of an export Job that ended, or None while it runs."""
+        """Inspect export Job `name` and return its result fields, or None while running."""
         pods = [
             pod
             for pod in self.controller.client.list(
@@ -151,6 +152,7 @@ class Exports:
         return None
 
     def _export_failed(self, fleet: Mapping[str, Any], error: Exception) -> None:
+        """Record an unhandled export failure in `status.exports` for `fleet`."""
         detail = passes.message(f"the export failed: {str(error) or type(error).__name__}")
         try:
             request = kubernetes_export.Request.parse(
@@ -161,7 +163,7 @@ class Exports:
             log.log.exception("failed to record export error for %s", kubernetes_api.key(fleet))
 
     def _export(self, fleet: Mapping[str, Any]) -> bool:
-        """Start or refuse the export Job of a request and return whether it wrote an answer."""
+        """Start or refuse an export Job for `fleet` and return True when answered."""
         uid = fleets.uid(fleet)
         value = ((fleet.get("metadata") or {}).get("annotations") or {}).get(EXPORT_REQUEST)
         try:
@@ -265,7 +267,7 @@ class Exports:
     def _export_running(
         self, fleet: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]
     ) -> bool:
-        """Whether an export Job of the fleet still runs, once the unanswered Jobs are deleted."""
+        """Delete orphaned export Jobs and return True when an answered Job still runs."""
         uid = fleets.uid(fleet)
         by_uid = {str(entry["uid"]): entry for entry in answers if entry.get("uid")}
         running = False
@@ -307,7 +309,7 @@ class Exports:
         log.log.info("deleted export Job %s", name)
 
     def export_work(self, stop: threading.Event) -> None:
-        """Serve export requests until stopped."""
+        """Run the export worker loop until `stop` is set."""
         while not stop.is_set():
             self._export_wake.wait(controller_module.WORK_WAIT_SECONDS)
             try:

@@ -7,9 +7,7 @@ hide:
 
 # Troubleshooting
 
-Use these pages when a fleet fails to deploy or doesn't serve as expected. Before making repairs, save logs, state, and configuration with [Collecting diagnostics](../operate/diagnostics.md).
-
-Find the first symptom you see and follow its link. Stopped deployments and finished deployments with unready routers have different causes, so they appear in separate sections below.
+Before changing a failing fleet, save its logs, live state, and configuration with [Collecting diagnostics](../operate/diagnostics.md). Match the first symptom you observe below to jump to its recovery steps.
 
 | Symptom | Reported by |
 | --- | --- |
@@ -23,18 +21,18 @@ Find the first symptom you see and follow its link. Stopped deployments and fini
 | [`"status": "fenced"`](routers.md#the-router-is-fenced) | Router `/health` |
 | [`Ready` is `False` with reason `EngineNodeNotReady`](kubernetes.md#an-engine-node-is-not-ready) | NarwhalFleet conditions |
 | [`Ready` is `False` with reason `EnginesHeld`](kubernetes.md#the-routers-keep-engines-out-of-placement) | NarwhalFleet conditions |
-| [A live check is `changed`, `gone`, `restarted, not checked`, or `unreadable`, and `status` exits with status 3](deploy.md#status-reports-a-degraded-fleet) | `narwhal deploy status` on SSH hosts |
+| [Live check reports `changed`, `gone`, `restarted, not checked`, or `unreadable` (exit status 3)](deploy.md#status-reports-a-degraded-fleet) | `narwhal deploy status` on SSH hosts |
 | [`<run directory>: degraded`](local.md#status-reports-degraded) | `narwhal deploy status --target local` |
 | **Router** | |
 | [`narwhal-serve` exits with `configure router from`, `load fleet`, or `a startup check failed`](routers.md#router-startup-failures) | `narwhal-serve` stderr |
 | [`no router stands by to take over`](routers.md#the-primary-has-no-standby) | `narwhal fleet status` |
 | [Two routers report `narwhal_router_ready` 1, and `NarwhalMultipleRoutersReady` fires](routers.md#two-routers-are-ready) | Router metrics and alerts |
 | **Engine** | |
-| [An engine is `out of placement` with flag `ejected`](engines.md#an-engine-is-ejected) | `narwhal fleet status` |
-| [An engine is `out of placement` with flag `quarantined`](engines.md#an-engine-is-quarantined) | `narwhal fleet status` |
-| [An engine appears under `Differs from the fleet file:` as `blocked`](engines.md#an-ejected-engine-does-not-return) | `narwhal fleet status` |
+| [Engine is `out of placement` with flag `ejected`](engines.md#an-engine-is-ejected) | `narwhal fleet status` |
+| [Engine is `out of placement` with flag `quarantined`](engines.md#an-engine-is-quarantined) | `narwhal fleet status` |
+| [Engine appears under `Differs from the fleet file:` as `blocked`](engines.md#an-ejected-engine-does-not-return) | `narwhal fleet status` |
 | [`readmit <engine> at <router>: refused: <reason>`](engines.md#a-readmission-request-is-refused) | `narwhal fleet readmit` |
-| [An engine appears under `probation`](engines.md#an-engine-is-on-probation) | `/narwhal/state` |
+| [Engine appears under `probation`](engines.md#an-engine-is-on-probation) | `/narwhal/state` |
 | **Completion request** | |
 | [HTTP 429 with error type `server_overloaded_error`](requests.md#http-429-with-a-projected-ttft) | Completion response |
 | [HTTP 503 with error type `not_ready` or `standby`](requests.md#http-503-with-router-is-not-ready) | Completion response |
@@ -49,36 +47,36 @@ Find the first symptom you see and follow its link. Stopped deployments and fini
 
     ---
 
-    A stage of `narwhal deploy run` fails on SSH hosts.
+    `narwhal deploy run` stops before or during a stage on SSH hosts, or `status` exits with status 3.
 
 -   [Kubernetes fleets](kubernetes.md)
 
     ---
 
-    A NarwhalFleet doesn't reach `Ready`.
+    A NarwhalFleet stalls, retries, or stays `Ready: False`.
 
 -   [Local fleets](local.md)
 
     ---
 
-    A single-machine fleet fails to download, start, or verify.
+    A single-machine fleet fails to download assets, start processes, pass verification, or stop cleanly.
 
 -   [Engines](engines.md)
 
     ---
 
-    The router ejects, quarantines, probates, or refuses to readmit an engine.
+    The router ejects or quarantines an engine, puts it on probation, or refuses readmission.
 
 -   [Routers and failover](routers.md)
 
     ---
 
-    A router fails to start, isn't ready, is fenced, won't take over, or shares readiness with another router.
+    A router exits on startup, returns HTTP 503 on `/ready`, fences itself, fails to take over, or shares readiness with a peer.
 
 -   [Requests and latency](requests.md)
 
     ---
 
-    Completion requests return HTTP 400, 404, 413, 429, 502, 503, or 504, or miss the SLO.
+    Completion requests return HTTP 400, 404, 413, 429, 502, 503, or 504, or miss the latency SLO.
 
 </div>

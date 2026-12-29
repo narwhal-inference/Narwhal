@@ -1,4 +1,4 @@
-"""Load balancer and monitoring stages of an SSH deployment."""
+"""HAProxy load-balancer and monitoring-stack stages for SSH deployments."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 TRUSTED_CERTIFICATES = "tls-certificates.pem"
 
-# Prints each complete CERTIFICATE block of a PEM file and nothing else.
+# Extract only complete CERTIFICATE blocks from a PEM bundle, omitting private keys.
 CERTIFICATE_BLOCKS = (
     "/-----BEGIN CERTIFICATE-----/ {block = $0 ORS; inside = 1; next} "
     "inside {block = block $0 ORS} "
@@ -45,7 +45,7 @@ TLS_SECONDS = 30
 
 
 def engine_gpu_options(discovered: Path, env: Mapping[str, str], roles: Iterable[str]) -> list[str]:
-    """Engine GPU options of the stack command, one for each GPU of each engine."""
+    """Build `--engine-gpu` CLI flags mapping each engine GPU UUID to its exporter URL."""
     port = env.get(GPU_EXPORTER_PORT_ENV)
     if not port:
         return []
@@ -73,7 +73,7 @@ def engine_gpu_options(discovered: Path, env: Mapping[str, str], roles: Iterable
 
 
 class Frontends:
-    """Stage actions and live probes of the load balancer and the monitoring stack."""
+    """Stage actions and live probes for HAProxy and the monitoring stack."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
@@ -195,7 +195,7 @@ class Frontends:
         )
 
     def monitoring(self, context: StageContext) -> Outcome:
-        """Start the monitoring stack on the host of the primary router."""
+        """Start the monitoring stack on the primary router host."""
         from ....observability.stack.start.stack import PROJECT_LABEL, project_name
 
         values = settings(self.deployment.env)
@@ -260,7 +260,7 @@ class Frontends:
         return Outcome({"monitoring_identity": identity}, ())
 
     def balancer_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded load balancer identity when its container still runs."""
+        """Return `recorded` when the HAProxy container is still running."""
         return self.deployment.engine_stages.container_state(
             self.deployment.live_ssh(),
             self.deployment.host(recorded["host"]),
@@ -269,7 +269,7 @@ class Frontends:
         )
 
     def monitoring_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded monitoring identity when every container still runs."""
+        """Return `recorded` when every monitoring container is still running."""
         containers = " ".join(shlex.quote(cid) for cid in recorded["containers"].values())
         output = self.deployment.live_ssh().run(
             self.deployment.host(recorded["host"]),

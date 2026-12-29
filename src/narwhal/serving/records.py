@@ -1,4 +1,4 @@
-"""Refusal, readiness and control responses, each recorded on the request lifecycle."""
+"""Refusal, readiness, and control-plane error responses recorded on request lifecycles."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ log = logging.getLogger("narwhal.request_records")
 
 
 def forward_headers(headers: dict[str, str]) -> dict[str, str]:
-    """Request headers forwarded to the engines."""
+    """Select client request headers to forward to upstream engines."""
     request_id = next(
         (value for name, value in headers.items() if name.lower() == "x-request-id"), None
     )
@@ -36,7 +36,7 @@ def forward_headers(headers: dict[str, str]) -> dict[str, str]:
 
 
 def overloaded_response(state: RequestLifecycle, message: str, *, reason: str) -> JSONResponse:
-    """HTTP 429 response for a request rejected at ingress."""
+    """Finish `state` as rejected and return an HTTP 429 overloaded response."""
     state.finish(
         "rejected", error=message, status=429, reason=reason, error_type="server_overloaded_error"
     )
@@ -46,7 +46,7 @@ def overloaded_response(state: RequestLifecycle, message: str, *, reason: str) -
 def deadline_response(
     state: RequestLifecycle, *, headers: dict[str, str] | None = None
 ) -> JSONResponse:
-    """HTTP 504 response for a request past its deadline."""
+    """Finish `state` as expired and return an HTTP 504 deadline response."""
     state.finish(
         "expired",
         error=DEADLINE_MESSAGE,
@@ -58,7 +58,7 @@ def deadline_response(
 
 
 def monitoring_degraded_reason(router: NarwhalRouter) -> str:
-    """Readiness reason for a degraded monitoring loop, or an empty string."""
+    """Format the readiness reason for a degraded monitoring loop, or return an empty string."""
     degraded = router.monitoring_degraded
     if not degraded:
         return ""
@@ -69,7 +69,7 @@ def monitoring_degraded_reason(router: NarwhalRouter) -> str:
 def not_ready_response(
     router: NarwhalRouter, state: RequestLifecycle | None, *, reason: str = ""
 ) -> JSONResponse:
-    """HTTP 503 response for a request that the router cannot serve."""
+    """Record a readiness rejection and return an HTTP 503 response."""
     backend_unavailable = (
         not reason
         and control_ready(router)
@@ -110,13 +110,13 @@ def not_ready_response(
 
 
 class FleetNotControlled(Exception):
-    """Request for a controlled route on a router that does not control the fleet."""
+    """Control-plane error raised when this router does not hold fleet control."""
 
     pass
 
 
 async def require_control(request: HTTPRequest) -> None:
-    """Refuse the request unless this router controls the fleet."""
+    """Raise `FleetNotControlled` unless this router controls the fleet."""
     router = request.app.state.router
     if router.stopping or not controls_fleet(router):
         raise FleetNotControlled
@@ -130,13 +130,13 @@ async def require_control_or_diagnostic(
         "control the fleet. Diagnostic bundles send it",
     ),
 ) -> None:
-    """Refuse the request unless this router controls the fleet or it is diagnostic."""
+    """Raise `FleetNotControlled` unless this router controls the fleet or serves diagnostics."""
     if not x_narwhal_diagnostic:
         await require_control(request)
 
 
 def control_lost_reason(router: NarwhalRouter) -> str:
-    """Reason this router does not control the fleet."""
+    """Return why this router does not currently control the fleet."""
     return (
         router.failover_blocked
         or ("shutting down" if router.stopping else "")
@@ -145,7 +145,7 @@ def control_lost_reason(router: NarwhalRouter) -> str:
 
 
 async def not_controlling_response(request: HTTPRequest, exc: Exception) -> JSONResponse:
-    """HTTP 503 response for a controlled route on a router without control."""
+    """Return an HTTP 503 standby response when this router does not control the fleet."""
     return error_response(
         503,
         "standby",
@@ -157,7 +157,7 @@ async def not_controlling_response(request: HTTPRequest, exc: Exception) -> JSON
 
 
 def ttft_refusal_cause(router: NarwhalRouter, req: Request, priced_s: float) -> str:
-    """Cause of a TTFT refusal: the prompt alone, the queue or an unpriced engine."""
+    """Classify a TTFT refusal as `aggregate_unpriced`, `prompt`, or `queue`."""
     if math.isinf(priced_s):
         return "aggregate_unpriced"
     budget = router.scheduler.slo.ttft_s * (1.0 + router.cfg.admission_margin)
@@ -166,7 +166,7 @@ def ttft_refusal_cause(router: NarwhalRouter, req: Request, priced_s: float) -> 
 
 
 def refuse_request(state: RequestLifecycle, exc: PlacementRefused) -> JSONResponse:
-    """HTTP 429 or 400 response for a refused request."""
+    """Record a predictive-admission refusal and return an HTTP 429 or 400 response."""
     router, req, rid = state.router, state.request, state.rid
     priced_s, cause = exc.predicted_s, exc.cause
     budget = router.scheduler.slo.ttft_s * (1.0 + router.cfg.admission_margin)

@@ -1,4 +1,4 @@
-"""Attestation contract CLI: capture, serve, verify, fetch, and finalize-fleet."""
+"""Attestation contract CLI for capture, serve, verify, fetch, and finalize-fleet."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ DESCRIPTIONS = {
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the attestation command line."""
+    """Build the argument parser for the attestation CLI."""
     parser = argparse.ArgumentParser(
         description="Capture the attestation of a started engine, serve and verify it, and write "
         "the engine contract of the fleet."
@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the attestation command line and return its exit status."""
+    """Run the attestation CLI and return its exit status."""
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

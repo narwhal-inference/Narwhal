@@ -1,4 +1,4 @@
-"""Router lease held on a narwhal-witness server."""
+"""Router lease backed by a narwhal-witness HTTP server."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ log = logging.getLogger("narwhal.witness_lease")
 
 
 def check_url(url: str) -> str:
-    """Witness URL without a trailing slash, rejected unless it is http://HOST:PORT."""
+    """Validate an http://HOST:PORT witness URL and strip any trailing slash."""
     address = urlsplit(url)
     try:
         port = address.port
@@ -49,7 +49,7 @@ def check_url(url: str) -> str:
 
 
 def check_settings(ttl_s: float, safety_margin_s: float) -> None:
-    """Reject a TTL or safety margin that a witness lease cannot use."""
+    """Validate the TTL and safety margin for a witness lease."""
     if not math.isfinite(ttl_s) or ttl_s <= 0:
         raise ValueError("a witness lease's ttl must be finite and positive")
     if not math.isfinite(safety_margin_s) or not 0 < safety_margin_s < ttl_s:
@@ -60,12 +60,12 @@ def check_settings(ttl_s: float, safety_margin_s: float) -> None:
 
 
 def _stamp_ceiling(started_at: float) -> float:
-    """Witness start time rounded up to the microsecond precision of a request time."""
+    """Round a witness start timestamp up to microsecond precision."""
     return float(Decimal(started_at).quantize(Decimal("0.000001"), rounding=ROUND_CEILING))
 
 
 class _SignedBeforeStart(Exception):
-    """Refusal of a request signed before the witness started."""
+    """Error raised when a request timestamp predates the witness start time."""
 
     def __init__(self, why: str, started_at: float) -> None:
         super().__init__(why)
@@ -111,24 +111,24 @@ class WitnessLease:
         self._stamp_floor = 0.0
 
     def close(self) -> None:
-        """Close the HTTP connections to the witness."""
+        """Close HTTP connections to the witness server."""
         self._client.close()
 
     @property
     def owned(self) -> bool:
-        """Whether this router held the lease at its last claim or renewal."""
+        """Lease ownership state from the last claim or renewal."""
         return self._owned
 
     def valid(self) -> bool:
-        """Whether this router holds the lease and may still serve on it."""
+        """Return True when this router holds an unexpired lease and may serve."""
         return self._owned and self._monotonic_clock() < self._valid_until
 
     def serving_delay(self) -> float:
-        """Seconds to wait after a claim before the router serves."""
+        """Return seconds to wait after a claim before serving requests."""
         return 0.0
 
     def read(self) -> LeaseRecord | None:
-        """Lease record in the store, or None when no lease exists."""
+        """Read the stored lease record, or return None if no lease exists."""
         with self._lock:
             status, body = self._send("GET", "/lease", None)
             if status != 200:
@@ -143,7 +143,7 @@ class WitnessLease:
             return LeaseRecord(view["epoch"], view["holder"], now + remaining, now)
 
     def claim(self) -> bool:
-        """Take the lease when it is free, expired or already held by this router."""
+        """Acquire the lease when it is free, expired, or already held by this router."""
         with self._lock:
             body = {"holder": self.holder, "ttl_s": self.ttl_s, "after_epoch": self._seen_epoch}
             sent = self._monotonic_clock()
@@ -169,7 +169,7 @@ class WitnessLease:
             return True
 
     def renew(self) -> bool:
-        """Extend the lease held by this router."""
+        """Extend the lease currently held by this router."""
         with self._lock:
             if not self._live():
                 return False
@@ -193,7 +193,7 @@ class WitnessLease:
             return True
 
     def release(self) -> None:
-        """Give up the lease so that another router can claim it at once."""
+        """Release the lease so another router can claim it immediately."""
         with self._lock:
             if not self._owned:
                 return

@@ -1,4 +1,4 @@
-"""Environment variables of each role and the helper scripts of an engine."""
+"""Per-role runtime environment exports and engine helper-script descriptors."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ class Helper:
 
 
 def helpers(engine: EngineLauncher) -> list[Helper]:
-    """Helper scripts needed by the engine backend on its host."""
+    """List host helper scripts required by the `engine` launcher backend."""
     selected: list[Helper] = []
     if (capture := cache_capture(engine)) is not None:
         selected.append(
@@ -82,12 +82,12 @@ def helpers(engine: EngineLauncher) -> list[Helper]:
 
 
 def env_file(role: str) -> str:
-    """Path of a role's environment file within the run directory of its host."""
+    """Return the relative path to `role`'s `.env` file inside a host run directory."""
     return f"{ENV_DIRECTORY}/.env.{role}"
 
 
 def attestation_key(router_token: str, own: str = "") -> str:
-    """Attestation key of an SSH fleet: its own, or one derived from its control token."""
+    """Return `own` when set, or derive an HMAC-SHA256 attestation key from `router_token`."""
     if own:
         return own
     derived = hmac.new(router_token.encode(), b"narwhal.attestation-key", hashlib.sha256)
@@ -95,7 +95,7 @@ def attestation_key(router_token: str, own: str = "") -> str:
 
 
 def credential_names(fleet: Mapping[str, Any]) -> frozenset[str]:
-    """Names of the variables with the control token, the engine key or the attestation key."""
+    """Collect credential environment variable names configured for `fleet`."""
     key_name = fleet.get("engine", {}).get("engine_api_key_env")
     return frozenset(
         {ROUTER_TOKEN_ENV, ENGINE_KEY_COPY, ATTESTATION_KEY_ENV, *([key_name] if key_name else [])}
@@ -105,7 +105,7 @@ def credential_names(fleet: Mapping[str, Any]) -> frozenset[str]:
 def select_values(
     role: str, node: int | None, fleet: dict, env: Mapping[str, str], *, by_reference: bool = False
 ) -> dict[str, str]:
-    """Environment variables of a router or engine role, taken from the deployment environment."""
+    """Select and validate runtime environment variables for a `router` or `engine` role."""
     values: dict[str, str] = {}
 
     def include(name: str, source: str | None = None, *, required: bool = True) -> None:
@@ -178,7 +178,7 @@ def select_values(
 
 
 def read_environment(path: Path) -> dict[str, str]:
-    """Variables read from a file of export lines."""
+    """Parse `export NAME=value` lines from `path` into a variable mapping."""
     values = {}
     for number, line in enumerate(path.read_text().splitlines(), start=1):
         words = shlex.split(line)
@@ -190,7 +190,7 @@ def read_environment(path: Path) -> dict[str, str]:
 
 
 def write_environment(path: Path, values: Mapping[str, str]) -> None:
-    """Write variables to a private file of export lines."""
+    """Write `values` as sorted `export NAME=value` lines to a mode-`0600` file."""
     content = "".join(
         f"export {name}={shlex.quote(value)}\n" for name, value in sorted(values.items())
     )

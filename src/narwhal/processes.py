@@ -1,4 +1,4 @@
-"""Process state read from /proc, or from ps and sysctl on macOS."""
+"""Process inspection via `/proc` on Linux or `ps` and `sysctl` on macOS."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ ENDED = frozenset({"Z", "X"})
 
 
 class Stat(NamedTuple):
-    """State, parent, group, session and start time of a process."""
+    """Process state, parent PID, process group, session ID, and start time in clock ticks."""
 
     state: str
     parent: int
@@ -27,7 +27,7 @@ class Stat(NamedTuple):
 
     @property
     def running(self) -> bool:
-        """Whether the process is neither a zombie nor dead."""
+        """Process liveness flag (False for zombie or dead states)."""
         return self.state not in ENDED
 
 
@@ -42,7 +42,7 @@ def _sysctl(name: str) -> str:
 
 
 def darwin_stats(report: str, session: dict[int, int]) -> dict[int, Stat]:
-    """Stat records parsed from `ps -o pid=,state=,ppid=,pgid=,lstart=` output."""
+    """Parse `Stat` records keyed by PID from `ps -o pid=,state=,ppid=,pgid=,lstart=` output."""
     found = {}
     for line in report.splitlines():
         fields = line.split(None, 4)
@@ -84,14 +84,14 @@ def _darwin_table(pid: int | None = None) -> dict[int, Stat]:
 
 
 def boot_id(path: Path = BOOT_ID) -> str:
-    """Boot ID of the running kernel."""
+    """Return the running kernel's boot ID."""
     if DARWIN and path == BOOT_ID:
         return _sysctl("kern.bootsessionuuid")
     return path.read_text().strip()
 
 
 def stat(pid: int, proc: Path = PROC) -> Stat:
-    """Stat record of one process."""
+    """Read the `Stat` record for `pid`."""
     if DARWIN and proc == PROC:
         found = _darwin_table(pid).get(pid)
         if found is None:
@@ -105,7 +105,7 @@ def stat(pid: int, proc: Path = PROC) -> Stat:
 
 
 def table(proc: Path = PROC) -> dict[int, Stat]:
-    """Stat record of every readable process, keyed by PID."""
+    """Read `Stat` records for all accessible processes, keyed by PID."""
     if DARWIN and proc == PROC:
         return _darwin_table()
     found = {}
@@ -119,10 +119,10 @@ def table(proc: Path = PROC) -> dict[int, Stat]:
 
 
 def signal_started(pid: int, start_ticks: int, sig: signal.Signals) -> None:
-    """Send `sig` to `pid` if it is still the process that started at `start_ticks`."""
+    """Send `sig` to `pid` only if its start time still matches `start_ticks`."""
     pidfd_open = getattr(os, "pidfd_open", None)
     if pidfd_open is None:
-        # macOS lacks pidfd, leaving a brief window between start_ticks check and os.kill.
+        # macOS lacks pidfd_open, so a brief window remains between stat(pid) and os.kill.
         if stat(pid).start_ticks == start_ticks:
             os.kill(pid, sig)
         return

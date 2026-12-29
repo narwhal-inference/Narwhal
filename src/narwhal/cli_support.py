@@ -1,4 +1,4 @@
-"""Arguments and failure reporting shared by the Narwhal commands."""
+"""Shared CLI arguments and failure reporting for Narwhal commands."""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ SITE = "https://docs.narwhal-inference.com/"
 
 
 def documentation(page: str) -> str:
-    """Epilog line with the site URL of a command's reference page under docs/."""
+    """Return the help epilog line linking to a command's reference page."""
     return f"Documentation: {SITE}{page.removesuffix('.md')}/"
 
 
 def add_version_argument(parser: argparse.ArgumentParser) -> None:
-    """Add the `--version` option that prints the installed distribution version."""
+    """Add `--version` to print the installed distribution version."""
     try:
         version = provenance.installed_version() + provenance.install_commit()
     except metadata.PackageNotFoundError:
@@ -37,7 +37,7 @@ def add_version_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def positive_seconds(value: str) -> float:
-    """Positive number of seconds parsed from a command-line value."""
+    """Parse a finite positive duration in seconds (below `10**7`) from a CLI argument."""
     try:
         seconds = float(value)
     except ValueError:
@@ -48,7 +48,7 @@ def positive_seconds(value: str) -> float:
 
 
 def add_tool_metrics_argument(parser: argparse.ArgumentParser) -> None:
-    """Add the `--metrics-url` option of a tool that serves its progress as metrics."""
+    """Add `--metrics-url` for tools that expose progress over HTTP metrics."""
     parser.add_argument(
         "--metrics-url",
         help="http://host:port address of a metrics listener. Its /metrics route reports the "
@@ -58,7 +58,7 @@ def add_tool_metrics_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def tool_metrics_url(parser: argparse.ArgumentParser, url: str | None) -> str | None:
-    """Metrics URL of a tool, from the option or the environment, checked as a listen address."""
+    """Resolve and validate the tool metrics listen URL from `--metrics-url` or the environment."""
     source = "--metrics-url"
     if url is None:
         url, source = os.environ.get(METRICS_URL_ENV) or None, METRICS_URL_ENV
@@ -71,7 +71,7 @@ def tool_metrics_url(parser: argparse.ArgumentParser, url: str | None) -> str | 
 
 
 def failure(command: str, operation: str, error: Exception, status: int) -> int:
-    """Print the failure of a command to stderr and return the exit status."""
+    """Write a formatted command error to stderr and return `status`."""
     detail = str(error) or type(error).__name__
     if isinstance(error, httpx.HTTPError):
         try:

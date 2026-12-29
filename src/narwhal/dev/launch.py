@@ -74,7 +74,7 @@ SUPERVISOR = ProcessGroups()
 
 
 def launches(run: Path) -> dict[str, list[Path]]:
-    """Attempt directories for each engine under `engine-prepare`, ordered by attempt number."""
+    """List `engine-prepare` attempt directories per engine in attempt order."""
     found: dict[str, list[tuple[int, Path]]] = {}
     for attempt in (run / RECORD / "stages" / "engine-prepare").glob("engine-*/attempt-*"):
         engine = attempt.parent.name
@@ -86,7 +86,7 @@ def launches(run: Path) -> dict[str, list[Path]]:
 
 
 def supervisor(run: Path, name: str) -> ProcessGroups:
-    """Process supervisor for `name`, using the fleet drain timeout for the router."""
+    """Return the process supervisor for `name`, using the drain timeout for `router`."""
     if name != "router":
         return SUPERVISOR
     try:
@@ -98,17 +98,17 @@ def supervisor(run: Path, name: str) -> ProcessGroups:
 
 
 def process_group(identity: Mapping[str, Any]) -> ProcessGroup:
-    """Process group of a recorded identity."""
+    """Build a `ProcessGroup` from a recorded process identity mapping."""
     return ProcessGroup(identity["pid"], identity["boot_id"], identity["start_ticks"])
 
 
 def _running(identity: Mapping[str, Any]) -> bool:
-    """Whether the recorded process still runs."""
+    """Return True when the recorded process group is still running."""
     return SUPERVISOR.check(process_group(identity)).state == "running"
 
 
 def _started(launch: Path) -> bool:
-    """Whether the engine directory contains native startup records."""
+    """Return True when `launch` contains native engine startup records."""
     return any((launch / name).exists() for name in native_engine.STARTUP_RECORDS)
 
 
@@ -121,7 +121,7 @@ ROUTER_TOKEN_FILE = "router-token"  # noqa: S105
 
 
 def router_token(root: Path) -> str:
-    """Control token for the router from the environment or the run directory."""
+    """Load or generate the router control token from the environment or `root`."""
     if exported := os.environ.get(ROUTER_TOKEN_ENV, ""):
         if problem := token_problem(exported):
             raise ValueError(problem)
@@ -139,7 +139,7 @@ ATTESTATION_KEY_FILE = "attestation-key"
 
 
 def attestation_key_file(root: Path) -> Path:
-    """Path to the attestation key file in the run directory, created if absent."""
+    """Create the attestation key file in `root` if absent and return its path."""
     path = root / ATTESTATION_KEY_FILE
     if not path.is_file():
         write_private(path, secrets.token_hex(32) + "\n")
@@ -147,7 +147,7 @@ def attestation_key_file(root: Path) -> Path:
 
 
 def _key_variable(fleet: dict) -> str | None:
-    """Environment variable name for the engine API key, or None when unset."""
+    """Return the configured engine API key environment variable name, or None."""
     configured = fleet.get("engine", {}).get("engine_api_key_env")
     if configured:
         return str(configured)
@@ -171,7 +171,7 @@ def _wait(url: str, identity: Mapping[str, Any], seconds: float = HEALTH_SECONDS
 
 
 def _free(url: str) -> None:
-    """Check that the port of a URL is free."""
+    """Verify that the TCP port in `url` is free to bind."""
     address = urlsplit(url)
     if address.hostname is None or address.port is None:
         raise ValueError(f"{url} names no host and port")
@@ -259,11 +259,11 @@ class _Launch:
 
     @property
     def graph(self) -> StageGraph:
-        """Stage graph of the instance."""
+        """Stage graph for the fleet instance."""
         return DIRECT_GRAPH if self.direct else LAUNCHED_GRAPH
 
     def runner(self) -> Runner:
-        """Stage runner with the actions and probes of the instance."""
+        """Build a `Runner` wired with this instance's stage actions and live probes."""
         actions: dict[str, Callable[[StageContext], Outcome | None]] = (
             {
                 "package": self.package,
@@ -326,7 +326,7 @@ class _Launch:
         _report_stale(result.stale_lock)
 
     def inputs(self) -> dict[str, Input]:
-        """Stage inputs from instance files, Narwhal source digest, and engine API key."""
+        """Collect stage inputs from instance files, source digest, and engine API key."""
         files: tuple[str, ...] = ("instance.json", "template.json", "fleet.json")
         if not self.direct:
             files += ("engine-launch.json",)
@@ -346,7 +346,7 @@ class _Launch:
     def _announced(
         self, action: Callable[[StageContext], Outcome | None]
     ) -> Callable[[StageContext], Outcome | None]:
-        """Stage wrapper that prints the first executed stage when a run resumes."""
+        """Wrap `action` to print the first executed stage when resuming a run."""
 
         def announced(context: StageContext) -> Outcome | None:
             if self.resuming:
@@ -361,11 +361,11 @@ class _Launch:
         return announced
 
     def process_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded process identity, or None when the process no longer runs."""
+        """Return `recorded` while the process is running, or None after it exits."""
         return recorded if _running(recorded) else None
 
     def verification_holds(self, instance: str, recorded: Any) -> Any:
-        """Recorded verification, or None when the router restarted or is not ready."""
+        """Return `recorded` while the verified router stays running and ready, or None."""
         if not _running(recorded["router"]) or not Path(recorded["evidence"]).is_dir():
             return None
         try:
@@ -376,11 +376,11 @@ class _Launch:
         return recorded if ready else None
 
     def engines_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded engine identities, or None when an engine no longer runs."""
+        """Return `recorded` while every recorded engine is running, or None."""
         return recorded if all(map(_running, recorded.values())) else None
 
     def launch_usable(self, instance: str, recorded: Any) -> Any:
-        """Recorded engine directory, or None if `launch.json` is missing or an engine exited."""
+        """Return `recorded` when `launch.json` exists and any started engines still run."""
         directory = self.run / RECORD / recorded["directory"]
         if not (directory / "launch.json").is_file():
             return None
@@ -717,7 +717,7 @@ class _Launch:
         )
 
     def capture_attestation(self, context: StageContext) -> Outcome:
-        """Capture the attestation of one engine."""
+        """Capture the runtime attestation for one engine."""
         engine_run = self._engine_run(context, context.instance)
         if not (engine_run / PUBLISHED).exists():
             lifecycle._run(
@@ -731,7 +731,7 @@ class _Launch:
         )
 
     def start_sidecar(self, context: StageContext) -> Outcome:
-        """Start the attestation sidecar of one engine."""
+        """Start the attestation sidecar for one engine."""
         number = self.engines.index(context.instance) + 1
         fleet = lifecycle.read(context.outputs("package") / "fleet.json")
         url = fleet["engines"][number - 1]["attestation_url"]
@@ -850,7 +850,7 @@ def run(
 
 
 def planned(root: Path, run: Path, config: dict, spec: dict, state: dict) -> RunResult:
-    """Dry-run stage decisions for the fleet without executing any stage."""
+    """Compute dry-run stage decisions for the fleet without executing stages."""
     launch = _Launch(root, run, config, spec, state, False)
     return launch.runner().plan(launch.inputs())
 
@@ -858,12 +858,12 @@ def planned(root: Path, run: Path, config: dict, spec: dict, state: dict) -> Run
 def inspected(
     root: Path, run: Path, config: dict, spec: dict, state: dict
 ) -> tuple[dict[str, Any], tuple[LiveCheck, ...]]:
-    """Run record and live checks of the fleet."""
+    """Inspect the run record and live checks for the fleet."""
     return _Launch(root, run, config, spec, state, False).runner().inspect(refresh=False)
 
 
 def verification(run: Path) -> str | None:
-    """Evidence directory path from a passed `verify` stage, or None."""
+    """Return the evidence directory path from a passed `verify` stage, or None."""
     from narwhal.deployment.pipeline import run_record
 
     if not (run / RECORD / run_record.RECORD).is_file():

@@ -1,4 +1,4 @@
-"""CustomResourceDefinition of the NarwhalFleet and the digest of its schema."""
+"""NarwhalFleet CustomResourceDefinition builder, schema digest, and defaults."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from .schema import PRINTER_COLUMNS, SCHEMA
 
 
 def crd_spec() -> dict:
-    """Spec of the NarwhalFleet CustomResourceDefinition."""
+    """Build the NarwhalFleet CustomResourceDefinition spec."""
     return {
         "group": GROUP,
         "names": {
@@ -47,23 +47,23 @@ def crd_spec() -> dict:
 
 
 def canonical(document: Any) -> bytes:
-    """Canonical JSON bytes of a document."""
+    """Serialize a document to canonical UTF-8 JSON bytes."""
     return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
 
 
 def schema_digest() -> str:
-    """SHA-256 of the canonical CRD spec."""
+    """Return the SHA-256 hex digest of the canonical CRD spec."""
     return hashlib.sha256(canonical(crd_spec())).hexdigest()
 
 
 def stored_digest(stored: Mapping[str, Any]) -> str:
-    """SHA-256 of the CRD spec stored in the cluster, over the fields set by Narwhal."""
+    """Hash the Narwhal-managed CRD spec fields stored in the cluster."""
     spec = block(stored, "spec")
     return hashlib.sha256(canonical({key: spec.get(key) for key in crd_spec()})).hexdigest()
 
 
 def crd_current(stored: Mapping[str, Any]) -> bool:
-    """Whether the CRD stored in the cluster has the current schema."""
+    """Return True when the cluster CRD matches the current name and schema digest."""
     return (
         block(stored, "metadata").get("name") == CRD_NAME
         and stored_digest(stored) == schema_digest()
@@ -71,7 +71,7 @@ def crd_current(stored: Mapping[str, Any]) -> bool:
 
 
 def crd() -> dict:
-    """CustomResourceDefinition manifest of the NarwhalFleet."""
+    """Build the NarwhalFleet CustomResourceDefinition manifest."""
     return {
         "apiVersion": "apiextensions.k8s.io/v1",
         "kind": "CustomResourceDefinition",
@@ -85,7 +85,7 @@ def crd() -> dict:
 
 
 def with_defaults(value: Any, schema: Mapping[str, Any] = SCHEMA) -> Any:
-    """Copy of a value with the schema defaults filled in."""
+    """Return a copy of `value` populated with defaults from `schema`."""
     if isinstance(value, Mapping) and schema.get("type", "object") == "object":
         filled = dict(value)
         for name, child in (schema.get("properties") or {}).items():
@@ -100,6 +100,6 @@ def with_defaults(value: Any, schema: Mapping[str, Any] = SCHEMA) -> Any:
 
 
 def block(document: Mapping[str, Any], name: str) -> Mapping[str, Any]:
-    """Mapping under a key, empty when the key holds none."""
+    """Return the mapping stored at `name`, or an empty dict when absent."""
     value = document.get(name)
     return value if isinstance(value, Mapping) else {}

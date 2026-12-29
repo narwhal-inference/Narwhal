@@ -1,4 +1,4 @@
-"""Capture attempts of an engine's attestation evidence and their publication."""
+"""Attestation evidence capture and publication for a live engine."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ ATTEMPT_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
 
 @dataclass(frozen=True)
 class CaptureContext:
-    """Launch directory, attempt directory and plan passed to the captures of an engine backend."""
+    """Launch directory, attempt directory, and plan passed to backend capture steps."""
 
     run: Path
     attempt: Path
@@ -62,7 +62,7 @@ class CaptureContext:
 
 @dataclass(frozen=True)
 class Capture:
-    """One named capture step with its output file."""
+    """Named capture step and its output file."""
 
     name: str
     output: str
@@ -70,7 +70,7 @@ class Capture:
 
 
 class CaptureFailed(ValueError):
-    """Failure of one capture step of an attempt."""
+    """Error raised when a capture step fails."""
 
     def __init__(self, capture: Capture, cause: Exception) -> None:
         reason = f"missing field {cause}" if isinstance(cause, KeyError) else str(cause)
@@ -80,7 +80,7 @@ class CaptureFailed(ValueError):
 
 
 class AlreadyPublished(ValueError):
-    """Refusal to capture an engine that has a published attestation."""
+    """Error raised when capturing an engine that already published an attestation."""
 
     def __init__(self, attempt: str) -> None:
         super().__init__(
@@ -94,7 +94,7 @@ CAPTURE_ERRORS = (OSError, ValueError, KeyError, subprocess.SubprocessError, htt
 
 
 def save_startup_log(run: Path, attempt: Path) -> Path:
-    """Save the startup log of the live engine in the attempt, with its credentials redacted."""
+    """Save the live engine's startup log to the attempt directory with secrets redacted."""
     plan, checked, _ = checked_plan(run)
     identity = live_identity(run, plan, checked)
     if isinstance(identity, PodEngine):
@@ -113,14 +113,14 @@ def save_startup_log(run: Path, attempt: Path) -> Path:
 
 
 def live_cache_layout(run: Path, plan: dict, checked: dict) -> Path:
-    """Path of the cache layout record of the live engine."""
+    """Return the cache layout record path for the live engine."""
     if plan.get("backend") == "kubernetes":
         return engine_record(live_pod(checked), pod_steps.CACHE_LAYOUT)
     return run / "cache-layout.json"
 
 
 def captures(run: Path, attempt: Path, representative_layout: str | None = None) -> list[Capture]:
-    """Capture steps of an engine, ending with the attestation document."""
+    """Build the ordered capture steps for an engine, ending with the attestation document."""
     plan, checked, _ = checked_plan(run)
     engine = plan_launcher(plan)
     registration = engine if isinstance(engine, CacheRegistration) else None
@@ -163,7 +163,7 @@ def captures(run: Path, attempt: Path, representative_layout: str | None = None)
 
 
 def attestation_home(run: Path, plan: dict, pod_evidence: Path | None) -> Path:
-    """Directory that holds the attempts and the published attestation of an engine."""
+    """Return the directory holding capture attempts and the published attestation."""
     if not require_pod_evidence(plan, pod_evidence):
         return run
     assert pod_evidence is not None
@@ -172,7 +172,7 @@ def attestation_home(run: Path, plan: dict, pod_evidence: Path | None) -> Path:
 
 
 def require_home(home: Path, attempt: Path) -> None:
-    """Check that the attempt attests the engine container named by its directory."""
+    """Verify that the attempt attests the engine container matching its home directory."""
     bound = read_json(attempt / IDENTITY_RECORD).get("container_id")
     if bound != home.name:
         raise ValueError(
@@ -182,7 +182,7 @@ def require_home(home: Path, attempt: Path) -> None:
 
 
 def require_pod_evidence(plan: dict, pod_evidence: Path | None) -> bool:
-    """Whether the plan's engine runs in a pod, checked against the pod evidence option."""
+    """Return True for a Kubernetes plan after validating the --pod-evidence option."""
     pod = plan.get("backend") == "kubernetes"
     if pod_evidence is not None and not pod:
         raise ValueError(
@@ -198,7 +198,7 @@ def require_pod_evidence(plan: dict, pod_evidence: Path | None) -> bool:
 
 
 def published_attempt(home: Path) -> Path:
-    """Capture attempt named by the published attestation record of an engine."""
+    """Return the verified capture attempt directory named in published-attestation.json."""
     path = home / PUBLISHED
     if not path.is_file():
         raise ValueError(f"{PUBLISHED} is missing; capture the engine's attestation first")
@@ -214,7 +214,7 @@ def published_attempt(home: Path) -> Path:
 
 
 def new_attempt(home: Path) -> Path:
-    """Create a private attempt directory named by the time and a random suffix."""
+    """Create a private attempt directory named with a UTC timestamp and random suffix."""
     attempts = home / ATTEMPTS
     attempts.mkdir(mode=0o700, parents=True, exist_ok=True)
     attempt = attempts / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{uuid.uuid4().hex[:8]}"
@@ -223,13 +223,13 @@ def new_attempt(home: Path) -> Path:
 
 
 def refuse_published(home: Path) -> None:
-    """Raise AlreadyPublished when the engine has a published attestation."""
+    """Raise AlreadyPublished when the engine already has a published attestation."""
     if (home / PUBLISHED).exists():
         raise AlreadyPublished(str(read_json(home / PUBLISHED).get("attempt")))
 
 
 def _share(path: Path, mode: int, *, directory: bool) -> None:
-    """Give the group of the sidecar access to one file or directory written by a capture."""
+    """Grant the sidecar group access to a file or directory written during capture."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else os.O_NONBLOCK)
     try:
         descriptor = os.open(path, flags)
@@ -251,7 +251,7 @@ def _share(path: Path, mode: int, *, directory: bool) -> None:
 
 
 def _tree(attempt: Path) -> Iterator[tuple[Path, bool]]:
-    """Paths under a capture attempt, each with whether it is a directory."""
+    """Yield each path under an attempt directory with a directory flag, rejecting symlinks."""
     yield attempt, True
     for root, directories, files in os.walk(attempt, followlinks=False):
         for name in sorted(directories + files):
@@ -263,7 +263,7 @@ def _tree(attempt: Path) -> Iterator[tuple[Path, bool]]:
 
 
 def holding(attempt: Path, secrets: Collection[str]) -> list[str]:
-    """Files of an attempt that contain one of the secrets."""
+    """Return relative paths of attempt files that contain any non-empty secret."""
     needles = [secret.encode() for secret in secrets if secret]
     found = []
     for path, directory in _tree(attempt):
@@ -273,7 +273,7 @@ def holding(attempt: Path, secrets: Collection[str]) -> list[str]:
 
 
 def share(home: Path, attempt: Path, secrets: Collection[str] = ()) -> None:
-    """Open an attempt to the group, and refuse an attempt that holds the engine's credential."""
+    """Grant group read access to an attempt, refusing publication if any file leaks a secret."""
     for folder in (home.parent, home, home / ATTEMPTS):
         _share(folder, 0o750, directory=True)
     leaked = holding(attempt, secrets)
@@ -292,7 +292,7 @@ def share(home: Path, attempt: Path, secrets: Collection[str] = ()) -> None:
 
 
 def publish(home: Path, attempt: Path, *, shared: bool = False) -> Path:
-    """Record an attempt as the only published attestation of its engine."""
+    """Record an attempt in published-attestation.json as the engine's published attestation."""
     if attempt.parent != home / ATTEMPTS or ATTEMPT_NAME.fullmatch(attempt.name) is None:
         raise ValueError(f"{attempt} is not a capture attempt of {home}")
     destination = home / PUBLISHED
@@ -318,7 +318,7 @@ def publish(home: Path, attempt: Path, *, shared: bool = False) -> Path:
 def capture(
     run: Path, representative_layout: str | None = None, *, pod_evidence: Path | None = None
 ) -> Path:
-    """Run every capture of a started engine in a new attempt and publish the attestation."""
+    """Run all capture steps for a started engine in a new attempt and publish its attestation."""
     require_pod_evidence(read_json(run / "launch.json"), pod_evidence)
     plan, _, _ = checked_plan(run)
     home = attestation_home(run, plan, pod_evidence)

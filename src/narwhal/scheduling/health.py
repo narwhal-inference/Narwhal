@@ -70,7 +70,7 @@ class DriftTracker:
         engine.residuals.append(residual)
 
     def pause_for_prefill(self, iid: str) -> None:
-        """Start a new drift window for an engine that takes prefill work."""
+        """Reset and pause the drift window for an engine running prefill work."""
         engine = self._engines.setdefault(iid, _EngineDrift(window_since=self._clock()))
         if not engine.prefill_paused:
             engine.prefill_pauses += 1
@@ -80,11 +80,11 @@ class DriftTracker:
         engine.over = engine.under = 0
 
     def probation_set(self) -> set[str]:
-        """Engines on probation."""
+        """Return IDs of engines currently on probation."""
         return {iid for iid, e in self._engines.items() if e.on_probation}
 
     def end_probation(self, iid: str) -> None:
-        """End probation for an engine with no decode work."""
+        """Clear probation for an engine that is no longer running decode work."""
         engine = self._engines.get(iid)
         if engine is not None and engine.on_probation:
             engine.on_probation = False
@@ -92,16 +92,16 @@ class DriftTracker:
             log.info("health: %s left probation in the prefill role", iid)
 
     def evicted(self, iid: str) -> None:
-        """Forget the drift history of an evicted engine."""
+        """Remove drift history for an evicted engine."""
         self._engines.pop(iid, None)
 
     def score(self, iid: str) -> float | None:
-        """Latest mean residual of an engine."""
+        """Return the latest window's mean decode residual for `iid`, or None."""
         engine = self._engines.get(iid)
         return engine.score if engine else None
 
     def window_stats(self) -> dict[str, dict[str, float | int | None]]:
-        """Drift window counts and pause state of each engine."""
+        """Return drift window counts and prefill-pause state per engine."""
         now = self._clock()
         return {
             iid: {
@@ -117,7 +117,7 @@ class DriftTracker:
         }
 
     def tick(self, ejected: Collection[str] = ()) -> list[tuple[str, str]]:
-        """Close the expired drift windows."""
+        """Score expired drift windows and return `(verdict, iid)` health transitions."""
         now = self._clock()
         scored: dict[str, float] = {}
         for iid, e in self._engines.items():

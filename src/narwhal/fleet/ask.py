@@ -1,4 +1,4 @@
-"""Prompt streaming and repeated request execution for `narwhal fleet ask` across targets."""
+"""Single-prompt streaming and repeated requests for `narwhal fleet ask`."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ DEFAULT_TIMEOUT_S = dev_ask.REQUEST_TIMEOUT_S
 
 
 def _auth_headers(env: Mapping[str, str]) -> dict[str, str]:
+    """Build the bearer `Authorization` header from `NARWHAL_API_KEY` in `env`."""
     api_key = env.get(API_KEY_ENV, "").strip()
     return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
@@ -31,6 +32,7 @@ async def _discover_model(
     client: httpx.AsyncClient,
     url: str,
 ) -> str:
+    """Fetch `/v1/models` from `url` and return the first listed model ID."""
     response = await client.get(url.rstrip("/") + "/v1/models")
     response.raise_for_status()
     items = response.json().get("data") or []
@@ -195,5 +197,5 @@ def ask_kubernetes(
 
 
 def api_headers_from(env: Mapping[str, str]) -> dict[str, str]:
-    """Optional bearer `Authorization` header dictionary built from `NARWHAL_API_KEY` in `env`."""
+    """Return bearer `Authorization` headers when `NARWHAL_API_KEY` is set in `env`."""
     return _auth_headers(env)

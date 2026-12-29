@@ -1,4 +1,4 @@
-"""Engine selection for fleet recovery."""
+"""Engine pair selection and role assignment for whole-fleet recovery."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class RecoveryGroup:
-    """Engines in a recovery attempt and their new roles."""
+    """Candidate engine group, role assignments, and anchor pair for recovery."""
 
     engines: tuple[str, ...]
     roles: dict[str, Role] = field(default_factory=dict)
@@ -25,7 +25,7 @@ class RecoveryGroup:
 
 
 def serving_pairs(router: NarwhalRouter, engines: list[str]) -> list[RecoveryGroup]:
-    """Engine pairs of one build for prefill and decode."""
+    """Build same-build prefill/decode engine pairs ordered by role-change cost."""
     specs = router.membership.by_id()
     instances = router.monitor.instances
     bound = router.scheduler.availability.roles_bound
@@ -54,7 +54,7 @@ def serving_pairs(router: NarwhalRouter, engines: list[str]) -> list[RecoveryGro
 
 
 def next_group(router: NarwhalRouter, healthy: Iterable[str]) -> RecoveryGroup | None:
-    """Engines in the next recovery attempt."""
+    """Select the next untried recovery group from the healthy engine set."""
     engines = [iid for iid in healthy if iid in router.membership]
     if len(router.membership) == 1:
         return RecoveryGroup(tuple(engines)) if engines else None

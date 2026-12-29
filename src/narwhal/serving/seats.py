@@ -1,4 +1,4 @@
-"""Prefill and decode seat limits of each engine."""
+"""Per-engine prefill and decode concurrency seat limits."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 class InputLengths:
-    """Prompt lengths seen in a sliding time window, with their mean."""
+    """Sliding-window tracker for observed prompt lengths and their mean."""
 
     def __init__(self, window_s: float, clock: Callable[[], float]) -> None:
         self.window_s, self._clock = window_s, clock
@@ -30,7 +30,7 @@ class InputLengths:
         self._total += input_len
 
     def mean(self) -> float | None:
-        """Mean prompt length in the window, or None when the window is empty."""
+        """Return the mean prompt length in the active window, or None when empty."""
         cutoff = self._clock() - self.window_s
         while self._rows and self._rows[0][0] < cutoff:
             self._total -= self._rows.popleft()[1]
@@ -38,7 +38,7 @@ class InputLengths:
 
 
 def decode_seats(router: NarwhalRouter, iid: str) -> int:
-    """Decode seat limit of an engine, or 0 when it has none."""
+    """Return the decode seat limit for `iid`, or 0 when unbounded."""
     profile = router.profiles.get(iid)
     limits = [
         limit
@@ -52,7 +52,7 @@ def decode_seats(router: NarwhalRouter, iid: str) -> int:
 
 
 def prefill_seats(router: NarwhalRouter, iid: str) -> int:
-    """Mean-length prompts that an engine prefills within the TTFT target, or 0 when unknown."""
+    """Estimate how many mean-length prompts `iid` can prefill within TTFT, or return 0."""
     profile = router.profiles.get(iid)
     mean = router.input_lengths.mean()
     if profile is None or mean is None:
@@ -65,8 +65,8 @@ def prefill_seats(router: NarwhalRouter, iid: str) -> int:
     seats = max(1, math.floor(ttft_s / seconds))
     if profile.ttft_queue_c is None:
         return seats
-    # Each prompt after the first adds its time without the curve constant, plus the queue
-    # time, as in the prefill price. A measured queue time only ever lowers the seat count.
+    # Each queued prompt after the first adds batched prefill time (excluding the fixed curve
+    # constant) plus `ttft_queue_c`, which can only lower the seat count.
     length = max(1, round(mean))
     step = batched_prefill_seconds(profile, length) * correction
     if step <= 0:
@@ -75,12 +75,12 @@ def prefill_seats(router: NarwhalRouter, iid: str) -> int:
 
 
 def decode_seat_map(router: NarwhalRouter) -> dict[str, int]:
-    """Decode seat limit of every engine."""
+    """Return a map of engine ID to decode seat limit across monitored engines."""
     return {iid: decode_seats(router, iid) for iid in router.monitor.instances}
 
 
 def slot_wait_s(router: NarwhalRouter, request: Request, ready_s: float) -> float:
-    """Projected wait for a decode slot of a request whose prefill ends in `ready_s` seconds."""
+    """Estimate decode slot wait in seconds for a request finishing prefill in `ready_s`."""
     builds = router.scheduler.builds
     prefill = request.prefill_instance
     stale = (
@@ -101,7 +101,7 @@ def slot_wait_s(router: NarwhalRouter, request: Request, ready_s: float) -> floa
 
 
 def snapshot(router: NarwhalRouter) -> dict[str, Any]:
-    """Mean prompt length and seat limits of each engine."""
+    """Build a snapshot of mean prompt length and per-engine seat limits."""
     mean = router.input_lengths.mean()
     return {
         "mean_input_len": None if mean is None else round(mean, 1),

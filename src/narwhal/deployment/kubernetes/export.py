@@ -1,4 +1,4 @@
-"""Export of a run directory from the state volume: the request, the Job and its script."""
+"""Run-directory evidence export request, Job manifests, and packing script."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ EXPORT_REQUEST = fleet_resource.EXPORT_REQUEST
 EXPORT = "export"
 PARTS = "/narwhal-export"
 PART = "part"
-# A ConfigMap holds at most 1 MiB, and base64 of the part takes four thirds of its size.
+# ConfigMaps cap data at 1 MiB, and base64 encoding expands each chunk by 4/3.
 PART_BYTES = 700 * 1024
 PRINT = """import sys
 for index in range(int(sys.argv[2])):
@@ -134,14 +134,14 @@ print({kubernetes_gate.MANIFEST!r} + json.dumps(manifest, sort_keys=True), flush
 
 @dataclass(frozen=True)
 class Request:
-    """Export request with a nonce, the attempts held by the workstation and a resume point."""
+    """Evidence export request with nonce, held stage attempts, and resume path."""
 
     nonce: str
     held: Mapping[str, Sequence[int]] = field(default_factory=dict)
     after: str = ""
 
     def value(self) -> str:
-        """JSON text of the request."""
+        """Serialize the export request to compact canonical JSON."""
         held = {name: sorted(set(numbers)) for name, numbers in sorted(self.held.items())}
         text = json.dumps(
             {"nonce": self.nonce, "held": held, "after": self.after},
@@ -157,7 +157,7 @@ class Request:
 
     @classmethod
     def parse(cls, text: str) -> Request:
-        """Request parsed from its JSON text."""
+        """Parse and validate an export request from annotation JSON."""
         if not isinstance(text, str) or len(text.encode()) > REQUEST_MAX_BYTES:
             raise ValueError(f"{EXPORT_REQUEST} must be JSON of at most {REQUEST_MAX_BYTES} bytes")
         try:
@@ -187,7 +187,7 @@ class Request:
 
 
 def safe_path(name: str) -> bool:
-    """Whether a name is a relative file path with safe characters and no parent part."""
+    """Return True when `name` is a safe relative path without parent segments."""
     parts = name.split("/")
     return (
         len(name) <= 1024
@@ -197,7 +197,7 @@ def safe_path(name: str) -> bool:
 
 
 def finished_attempts(record: Mapping[str, Any]) -> list[tuple[str, int]]:
-    """Finished attempts of a run record as pairs of stage directory and attempt number."""
+    """List `(stage_directory, attempt)` pairs for finished attempts in `record`."""
     found = []
     for entry in record.get("stages", {}).values():
         directory = str(entry["directory"])
@@ -211,7 +211,7 @@ def finished_attempts(record: Mapping[str, Any]) -> list[tuple[str, int]]:
 
 
 def wanted(record: Mapping[str, Any], request: Request, directory: Path) -> list[str]:
-    """Finished attempt directories not yet held by the workstation."""
+    """List finished attempt directories in `directory` that `request` lacks."""
     attempts = []
     for parent, number in finished_attempts(record):
         if number in request.held.get(parent, ()):
@@ -228,7 +228,7 @@ def wanted(record: Mapping[str, Any], request: Request, directory: Path) -> list
 
 
 def finished(job: Mapping[str, Any]) -> bool:
-    """Whether a Job completed or failed."""
+    """Return True when `job` has a Complete or Failed status condition."""
     conditions = (job.get("status") or {}).get("conditions") or []
     return any(
         c.get("type") in ("Complete", "Failed") and c.get("status") == "True" for c in conditions
@@ -236,12 +236,12 @@ def finished(job: Mapping[str, Any]) -> bool:
 
 
 def in_flight(answer: Mapping[str, Any]) -> bool:
-    """Whether an answer names a Job that has not finished."""
+    """Return True when `answer` names an export Job without a digest or error."""
     return bool(answer.get("job")) and "sha256" not in answer and not answer.get("error")
 
 
 def kept(answers: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Answers that fit the kept count, and the answers dropped."""
+    """Trim export answers to `KEPT_ANSWERS` and return `(kept, dropped)`."""
     found = [dict(answer) for answer in answers]
     dropped = []
     while len(found) > KEPT_ANSWERS:
@@ -251,12 +251,12 @@ def kept(answers: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], li
 
 
 def job_name(uid: str, nonce: str) -> str:
-    """Name of the export Job for a fleet UID and a request nonce."""
+    """Build the deterministic export Job name for `uid` and `nonce`."""
     return f"{EXPORT}-{hashlib.sha256(f'{uid}:{nonce}'.encode()).hexdigest()[:12]}"
 
 
 def render(directory: Path, request: Request, attempts: Sequence[str]) -> bytes:
-    """Export run record and selected attempts as printed by the Job."""
+    """Pack the run record and `attempts` into the export Job stdout stream."""
     capped = len(attempts) > MAX_ATTEMPTS
     env = {
         _ATTEMPTS_ENV: json.dumps(list(attempts)[:MAX_ATTEMPTS]),
@@ -270,7 +270,7 @@ def render(directory: Path, request: Request, attempts: Sequence[str]) -> bytes:
 
 
 def parts(owner: Owner, job: Mapping[str, Any], output: bytes) -> list[dict[str, Any]]:
-    """ConfigMaps that hold the export in order, owned by the export Job that prints them."""
+    """Build ordered ConfigMap manifests owned by `job` for `output` chunks."""
     name, uid = job["metadata"]["name"], job["metadata"]["uid"]
     reference = {"apiVersion": "batch/v1", "kind": "Job", "name": name, "uid": uid}
     documents = []
@@ -293,17 +293,17 @@ def parts(owner: Owner, job: Mapping[str, Any], output: bytes) -> list[dict[str,
 
 
 def part_count(size: int) -> int:
-    """Number of ConfigMaps that an export of a size takes."""
+    """Return the number of ConfigMap chunks needed for `size` bytes."""
     return max(1, -(-size // PART_BYTES))
 
 
 def part_name(job: str, index: int) -> str:
-    """Name of one ConfigMap of an export Job."""
+    """Format the ConfigMap name for chunk `index` of export Job `job`."""
     return f"{job}-{index}"
 
 
 def job(owner: Owner, request: Request, count: int, *, image: str, user: int, group: int) -> dict:
-    """Export Job that prints the parts of an export, mounted from its ConfigMaps, to its log."""
+    """Build the export Job manifest that prints `count` mounted ConfigMap chunks."""
     name = job_name(owner.uid, request.nonce)
     mounts = [
         {"name": f"part-{index}", "mountPath": f"{PARTS}/{index}", "readOnly": True}

@@ -1,4 +1,4 @@
-"""Result rows and printed lines of the `narwhal deploy` commands."""
+"""Structured result rows and terminal output for `narwhal deploy` commands."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from .deploy_graph import DEPLOY_GRAPH, TRIAL_STAGE
 
 
 def access_logs() -> Path:
-    """New log directory for a command that has no run directory."""
+    """Return a fresh log directory path for commands without a run directory."""
     return Path("runs") / f"access-{uuid.uuid4().hex}"
 
 
 def invalid(action: str, problems: Sequence[str]) -> None:
-    """Report the input problems of a deploy action and set the invalid input status."""
+    """Report deploy input errors and set the command status to `invalid_input`."""
     for problem in problems:
         results.record_error("invalid_input", problem, stage="inputs")
         print(f"narwhal: deploy {action}: {problem}", file=sys.stderr)
@@ -30,7 +30,7 @@ def invalid(action: str, problems: Sequence[str]) -> None:
 
 
 def reuse_row(check: Any) -> tuple[dict[str, Any], str]:
-    """Result row and printed phrase of one evidence reuse check."""
+    """Format a result row and status phrase for an evidence reuse check."""
     row = {
         "run_id": check.run_id,
         "reused": check.reusable,
@@ -45,7 +45,7 @@ def reuse_row(check: Any) -> tuple[dict[str, Any], str]:
 
 
 def decision_rows(decisions: Any, console: Any = None) -> list[dict[str, Any]]:
-    """Print the plan decision of each stage and return the result rows."""
+    """Print stage plan decisions and return their structured result rows."""
     rows = []
     shown = []
     for decision in decisions:
@@ -78,7 +78,7 @@ def decision_rows(decisions: Any, console: Any = None) -> list[dict[str, Any]]:
 def stage_rows(
     record: Mapping[str, Any], directory: Path, quiet: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Print the recorded state of each stage and return every row and the stopped rows."""
+    """Print recorded stage states and return all rows alongside failed or timed-out rows."""
     rows = []
     stopped = []
     for name, entry in record["stages"].items():
@@ -110,7 +110,7 @@ def stage_rows(
 
 
 def slo_row(record: Mapping[str, Any], directory: Path) -> dict[str, Any] | None:
-    """Print the SLO targets written by the fleet-limits stage and return them."""
+    """Print and return SLO targets from a passed `fleet-limits` stage, if available."""
     targets = deployment_status.slo(record, directory)
     if targets is not None:
         print(f"slo: ttft {targets['ttft_s']}s, tpot {targets['tpot_s']}s, {targets['origin']}")
@@ -118,7 +118,7 @@ def slo_row(record: Mapping[str, Any], directory: Path) -> dict[str, Any] | None
 
 
 def live_rows(checks: Any, quiet: bool = False) -> list[dict[str, Any]]:
-    """Print each live check and return the checks as result rows."""
+    """Print live check results unless `quiet` is set and return them as result rows."""
     for check in checks:
         if not quiet:
             print(f"{check.key}: {check.state}{': ' + check.detail if check.detail else ''}")
@@ -138,7 +138,7 @@ def stopped_stages(stopped: list[dict[str, Any]]) -> None:
 
 
 def until(args: argparse.Namespace, last_stage: str) -> str:
-    """Stage at which the run stops, from `--until`, `--trial` or the last stage."""
+    """Resolve the final stage to run from `--until`, `--trial`, or `last_stage`."""
     if args.until:
         return str(args.until)
     if args.trial:
@@ -150,7 +150,7 @@ HEALTHY = ("holds", "restarted and checked", "not recorded")
 
 
 def degraded(checks: Any, *, unobserved: bool = False) -> bool:
-    """Whether any live check found a recorded fact that no longer holds."""
+    """Return True when any live check reports a non-healthy state."""
     fine = set(HEALTHY)
     if unobserved:
         fine.add("not observed")
@@ -161,7 +161,7 @@ RUNS = Path(".narwhal/runs")
 
 
 def default_run(args: argparse.Namespace) -> Path:
-    """Run directory named after the fleet of the fleet file."""
+    """Derive the default run directory path from the fleet file."""
     if args.fleet is None:
         raise ValueError("--run: name the run directory that holds the run record")
     try:

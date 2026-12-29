@@ -1,4 +1,4 @@
-"""Retry rules: transient failures, backoff and the shared retry budget."""
+"""Transient failure classification, jittered backoff, and shared retry budget."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .outcomes import NoBuildDecode
 
 
 def transient(exc: BaseException) -> bool:
-    """Whether a failure may succeed on another attempt."""
+    """Return True when `exc` is a transient failure that may succeed on retry."""
     if isinstance(exc, HandoffExpired | NoBuildDecode):
         return True
     if local_resource_failure(exc):
@@ -30,19 +30,19 @@ def transient(exc: BaseException) -> bool:
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """Attempt limit and backoff bounds of request retries."""
+    """Attempt limit and exponential backoff bounds for request retries."""
 
     max_attempts: int = 2
     base_delay_s: float = 0.1
     max_delay_s: float = 1.0
 
     def delay(self, attempts: int, random_value: Callable[[], float] = random.random) -> float:
-        """Jittered backoff in seconds before the next attempt."""
+        """Compute the jittered backoff delay in seconds before the next attempt."""
         return random_value() * min(self.max_delay_s, self.base_delay_s * 2 ** (attempts - 1))
 
 
 class RetryBudget:
-    """Shared credits that cap the retries of all requests."""
+    """Shared credit pool that bounds retries across requests."""
 
     def __init__(self, capacity: int, replenish: float) -> None:
         self.capacity = capacity
@@ -54,11 +54,11 @@ class RetryBudget:
 
     @property
     def available(self) -> float:
-        """Credits that are neither spent nor reserved."""
+        """Unreserved retry credits currently available."""
         return float(self._available - self.reserved)
 
     def reserve(self) -> bool:
-        """Reserve one credit for a retry and return whether one was available."""
+        """Reserve one retry credit and return True when a credit was available."""
         if self._available - self.reserved < 1:
             self.denied += 1
             return False
@@ -66,22 +66,22 @@ class RetryBudget:
         return True
 
     def spend(self) -> None:
-        """Spend a reserved credit when its retry is dispatched."""
+        """Consume one reserved credit when the router dispatches the retry."""
         self.reserved -= 1
         self._available -= 1
         self.spent += 1
 
     def release(self) -> None:
-        """Return a reserved credit that was not used."""
+        """Release an unused reserved credit back to the pool."""
         self.reserved -= 1
 
     def succeeded(self) -> None:
-        """Replenish the budget for a request whose output started or that completed."""
+        """Replenish the credit pool when a request starts output or completes."""
         self._available = min(Fraction(self.capacity), self._available + self.replenish)
 
 
 def leg_failure_reason(exc: BaseException) -> str | None:
-    """Engine fault class of a failed leg, or None for a client error."""
+    """Classify the engine fault for a failed leg, or return None for a client 4xx error."""
     if local_resource_failure(exc):
         return "local_resource"
     if isinstance(exc, EngineError):

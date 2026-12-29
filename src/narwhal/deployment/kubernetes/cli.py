@@ -127,19 +127,19 @@ _CONFLICTS = re.compile(
 
 
 class ExportError(ValueError):
-    """Exception raised when evidence export from the cluster fails."""
+    """Exception raised when cluster evidence export fails."""
 
     pass
 
 
 class ExportBusy(ExportError):
-    """Exception raised when another fleet export Job preempts this export request."""
+    """Exception raised when another fleet export Job preempts this request."""
 
     pass
 
 
 class FleetRequestError(RuntimeError):
-    """Exception raised when a fleet request fails or times out without a result."""
+    """Exception raised when a fleet request fails or times out."""
 
     def __init__(self, message: str, *, timeout: bool = False) -> None:
         super().__init__(message)
@@ -155,7 +155,7 @@ class FleetConflict(RuntimeError):
 
 
 class Workstation(Cluster, Protocol):
-    """Protocol for workstation cluster access with server-side apply and object annotation."""
+    """Workstation cluster client protocol with server-side apply and object annotation."""
 
     def apply_fleet(self, fleet: Mapping[str, Any], *, dry_run: bool) -> dict[str, Any]:
         """Apply the fleet with server-side apply as the CLI field manager."""
@@ -170,6 +170,7 @@ class KubectlWorkstation(KubectlCluster):
     """Workstation cluster client backed by `kubectl`."""
 
     def _run(self, argv: list[str], data: str | None, timeout: float, *, write: bool) -> str:
+        """Run `kubectl` and map apply or validation failures to typed errors."""
         result, log = self._call(
             argv, None if data is None else data.encode(), timeout, write=write
         )
@@ -184,7 +185,7 @@ class KubectlWorkstation(KubectlCluster):
         raise cluster.kubectl_error(argv, result.returncode, cause, log, write=write)
 
     def log(self, pod: str, container: str) -> bytes:
-        """Container log bytes read from a pod."""
+        """Read container log bytes from a pod."""
         context = ["--context", self.context] if self.context else []
         argv = [self.kubectl_path, "logs", *context, "--namespace", self.namespace]
         argv += [f"pod/{pod}", "--container", container, f"--limit-bytes={cluster.LOG_BYTES + 1}"]
@@ -199,7 +200,7 @@ class KubectlWorkstation(KubectlCluster):
         return result.stdout
 
     def get(self, kind: Kind, name: str) -> dict[str, Any] | None:
-        """Named Kubernetes object, including managed fields for a fleet, or `None`."""
+        """Fetch a named object, including managed fields for a fleet, or return None."""
         if kind != FLEET:
             return super().get(kind, name)
         output = self.kubectl(
@@ -254,7 +255,7 @@ connect: Connect = KubectlWorkstation
 
 @dataclass(frozen=True)
 class Built:
-    """Validated fleet manifest ready for apply and any spec fields that Kubernetes ignores."""
+    """Validated fleet manifest ready to apply and any ignored spec fields."""
 
     fleet: dict[str, Any]
     dropped: tuple[str, ...] = ()
@@ -283,7 +284,7 @@ def prepare(
     until: str | None = None,
     reuse_from: str | None = None,
 ) -> Built:
-    """Validated fleet manifest built from the fleet document and CLI options."""
+    """Build and validate a fleet manifest from the fleet document and CLI options."""
     problems: list[str] = []
     if until is not None and until not in STAGES:
         problems.append(f"--until {until}: the Kubernetes stage graph has no stage {until}")
@@ -302,7 +303,7 @@ def prepare(
 
 
 def permissive(fleets: Sequence[Mapping[str, Any]]) -> VolumePolicy:
-    """Volume policy that permits every model volume in the given fleets."""
+    """Build a volume policy that permits every model volume in `fleets`."""
     prefixes, servers, drivers, exports = [], [], [], []
     for fleet in fleets:
         source = ((fleet.get("spec") or {}).get("engines") or {}).get("modelVolume") or {}
@@ -326,7 +327,7 @@ def permissive(fleets: Sequence[Mapping[str, Any]]) -> VolumePolicy:
 def fleet_env(
     fleet: Mapping[str, Any], env: Mapping[str, str], policy: VolumePolicy
 ) -> dict[str, str]:
-    """Derived fleet environment with placeholder values for controller-owned settings."""
+    """Derive the fleet environment with placeholder controller settings."""
     stored = {
         **dict(fleet),
         "metadata": {
@@ -345,7 +346,7 @@ def fleet_env(
 
 
 def _derived_problems(fleet: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
-    """Validation errors found in inputs derived from the fleet manifest."""
+    """Validate inputs derived from the fleet manifest and return any errors."""
     problems: list[str] = []
     try:
         derived = fleet_env(fleet, env, permissive([fleet]))
@@ -366,7 +367,7 @@ def _derived_problems(fleet: Mapping[str, Any], env: Mapping[str, str]) -> list[
 
 
 def spec_managers(fleet: Mapping[str, Any] | None) -> list[str]:
-    """Non-CLI field managers that own fields under `spec` on the fleet."""
+    """List non-CLI field managers that own fields under `spec` on the fleet."""
     found = []
     for entry in ((fleet or {}).get("metadata") or {}).get("managedFields") or []:
         if entry.get("subresource"):
@@ -383,7 +384,7 @@ def spec_managers(fleet: Mapping[str, Any] | None) -> list[str]:
 
 
 def conflicts(error: KubernetesError) -> list[tuple[str, str]]:
-    """Field manager and field path pairs parsed from an apply conflict error."""
+    """Parse `(manager, field_path)` pairs from a server-side apply conflict error."""
     found = [(manager, path) for manager, path in _CONFLICT.findall(error.message)]
     for manager, paths in _CONFLICTS.findall(error.message):
         found += [(manager, path) for path in re.findall(r"- (\S+)", paths)]
@@ -391,13 +392,13 @@ def conflicts(error: KubernetesError) -> list[tuple[str, str]]:
 
 
 def conditions(fleet: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """Fleet status conditions indexed by condition type."""
+    """Index fleet status conditions by condition type."""
     status = (fleet or {}).get("status") or {}
     return {str(item.get("type")): dict(item) for item in status.get("conditions") or []}
 
 
 def summary(fleet: Mapping[str, Any]) -> dict[str, Any]:
-    """Summary dictionary of fleet identity, stage, engine count, serving state, and conditions."""
+    """Build a status summary of fleet identity, stage, engines, and conditions."""
     metadata = fleet.get("metadata") or {}
     status = fleet.get("status") or {}
     found = conditions(fleet)
@@ -419,11 +420,12 @@ def summary(fleet: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _true(found: Mapping[str, Mapping[str, Any]], kind: str) -> bool:
+    """Return True when condition `kind` has status `"True"`."""
     return (found.get(kind) or {}).get("status") == "True"
 
 
 def _current(fleet: Mapping[str, Any]) -> bool:
-    """Whether the controller observes the current fleet generation."""
+    """Return True when the controller has observed the current fleet generation."""
     generation = int((fleet.get("metadata") or {}).get("generation") or 0)
     observed = int(((fleet.get("status") or {}).get("observedGeneration")) or 0)
     return observed >= generation
@@ -449,7 +451,7 @@ class Exported:
     more: bool = False
 
     def data(self) -> dict[str, Any]:
-        """Export counters formatted for CLI result output."""
+        """Format export counters for CLI result output."""
         return {
             "files": self.files,
             "jobs": self.rounds,
@@ -460,6 +462,7 @@ class Exported:
 
 
 def _now() -> str:
+    """Return the current UTC timestamp in ISO 8601 format."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -485,7 +488,7 @@ class Session:
         self.clock: Callable[[], float] = _clock
 
     def binding(self) -> dict[str, Any] | None:
-        """Bound fleet metadata recorded in the run directory, or `None`."""
+        """Read the bound fleet metadata from the run directory, or return None."""
         path = self.directory / FLEET_FILE
         if not path.is_file():
             return None
@@ -536,7 +539,7 @@ class Session:
         write_json(self.directory / FLEET_FILE, document)
 
     def live(self) -> dict[str, Any] | None:
-        """Live `NarwhalFleet` object in the configured namespace, or `None`."""
+        """Fetch the live NarwhalFleet in the configured namespace, or return None."""
         return self.ws.get(FLEET, NAME)
 
     def apply(self, fleet: Mapping[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
@@ -555,7 +558,7 @@ class Session:
             ) from None
 
     def retry(self, live: Mapping[str, Any]) -> str | None:
-        """Annotate a stage-stalled fleet to retry reconciliation and return its stall timestamp."""
+        """Annotate a stage-stalled fleet for retry and return its stall timestamp."""
         stall = conditions(live).get(STALLED) or {}
         if stall.get("status") != "True" or stall.get("reason") != STAGE_FAILED:
             return None
@@ -576,7 +579,7 @@ class Session:
         return self.apply(fleet)
 
     def delete(self, uid: str) -> bool:
-        """Delete the fleet matching `uid` and report whether it existed."""
+        """Delete the fleet matching `uid` and return True when it existed."""
         return self.ws.delete(FLEET, NAME, uid=uid)
 
     def follow(
@@ -663,6 +666,7 @@ class Session:
             self.announce(f"{stage}: {str(reason).lower()} ({passed}/{total} passed)")
 
     def _export_quietly(self) -> None:
+        """Export evidence into the run directory and announce recoverable errors."""
         try:
             self.export()
         except (ExportError, KubernetesError, OSError) as error:
@@ -680,7 +684,7 @@ class Session:
         allow_outage: bool = False,
         wait: bool = False,
     ) -> tuple[kubernetes_fleet.Request, dict[str, Any]]:
-        """Send a fleet request to the controller and return the request and result document."""
+        """Send a fleet request to the controller and return the request and result."""
         deadline = self.clock() + (timeout_s + 30.0 if wait else timeout_s)
         while True:
             request = kubernetes_fleet.Request(
@@ -741,7 +745,7 @@ class Session:
         return request, document
 
     def _fleet_answer(self, nonce: str, deadline: float) -> dict[str, Any]:
-        """Completed controller answer entry for the fleet request matching `nonce`."""
+        """Wait for and return the completed status entry for fleet request `nonce`."""
         replaced = None
         while True:
             live = self.live()
@@ -765,7 +769,7 @@ class Session:
             self.sleep(JOB_POLL_SECONDS)
 
     def held(self, uid: str) -> dict[str, list[int]]:
-        """Exported attempt numbers in the run directory grouped by stage directory."""
+        """Read exported attempt numbers in the run directory grouped by stage."""
         path = self.directory / EXPORT_FILE
         if not path.is_file():
             return {}
@@ -776,6 +780,7 @@ class Session:
         return {str(name): [int(n) for n in numbers] for name, numbers in held.items()}
 
     def _save_held(self, uid: str, held: Mapping[str, list[int]]) -> None:
+        """Record exported attempt numbers in the run directory."""
         path = self.directory / EXPORT_FILE
         if path.is_symlink():
             raise ExportError(f"{path} is not a regular file of the run")
@@ -784,7 +789,7 @@ class Session:
         )
 
     def export(self) -> Exported:
-        """Export the cluster run record and completed stage attempts into the run directory."""
+        """Export the cluster run record and finished stage attempts to the run directory."""
         check_directory(self.directory)
         live = self.live()
         if live is None:
@@ -875,7 +880,7 @@ class Session:
         return files, report
 
     def _answer(self, nonce: str) -> dict[str, Any]:
-        """Completed controller answer entry for the export request matching `nonce`."""
+        """Wait for and return the completed status entry for export request `nonce`."""
         deadline = self.clock() + EXPORT_WAIT_SECONDS
         replaced = None
         while True:
@@ -911,7 +916,7 @@ class Session:
         entries: Sequence[Mapping[str, Any]],
         since: float | None,
     ) -> float | None:
-        """Monotonic timestamp when a request vanished from annotations and status, or `None`."""
+        """Return the monotonic timestamp when `nonce` vanished from the fleet, or None."""
         value = ((live.get("metadata") or {}).get("annotations") or {}).get(annotation)
         try:
             held = json.loads(value).get("nonce") if isinstance(value, str) else None
@@ -922,7 +927,7 @@ class Session:
         return self.clock() if since is None else since
 
     def _job_log(self, answer: Mapping[str, Any]) -> bytes:
-        """Export Job log bytes verified against the controller size and SHA-256 digest."""
+        """Read export Job log bytes and check their size and SHA-256 digest."""
         name, pod_name = str(answer["job"]), str(answer["pod"])
         pod = self.ws.get(POD, pod_name) or {}
         metadata = pod.get("metadata") or {}
@@ -970,7 +975,7 @@ class Session:
             replace_private(path, files[name])
 
     def deployment(self, fleet: Mapping[str, Any]) -> KubernetesDeployment:
-        """Read-only `KubernetesDeployment` bound to this session and its cluster client."""
+        """Build a read-only `KubernetesDeployment` bound to this session."""
         env = fleet_env(fleet, self.env, permissive([fleet]))
         for name in (k8s_inputs.CONTEXT, k8s_inputs.KUBECTL):
             if self.env.get(name):
@@ -987,7 +992,7 @@ class Session:
     def plan(
         self, fleet: Mapping[str, Any], live: Mapping[str, Any] | None, *, until: str
     ) -> tuple[list[Decision], list[str]]:
-        """Stage execution decisions through `until` and operator planning notes."""
+        """Compute stage execution decisions through `until` and planning notes."""
         order = STAGES[: STAGES.index(until) + 1]
         record = None
         if (self.directory / run_record.RECORD).is_file():
@@ -1062,14 +1067,14 @@ class Session:
 
 
 def _stored(fleet: Mapping[str, Any], live: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Copy of `fleet` carrying metadata from the live cluster object when present."""
+    """Return a copy of `fleet` with metadata from `live` when present."""
     if live is None:
         return dict(fleet)
     return {**dict(fleet), "metadata": dict(live.get("metadata") or {})}
 
 
 def failure_of(directory: Path) -> tuple[str, dict[str, Any]] | None:
-    """First failed or timed-out stage name and record entry, or `None`."""
+    """Return the first failed or timed-out stage name and record entry, or None."""
     if not (directory / run_record.RECORD).is_file():
         return None
     record = run_record.read(directory)
@@ -1080,7 +1085,7 @@ def failure_of(directory: Path) -> tuple[str, dict[str, Any]] | None:
 
 
 def exportable(name: str) -> bool:
-    """Whether an export may write this relative file path into the run directory."""
+    """Return True when an export can write `name` into the run directory."""
     if not kubernetes_export.safe_path(name):
         return False
     parts = name.split("/")
@@ -1095,12 +1100,12 @@ def exportable(name: str) -> bool:
 
 
 def input_stall(stall: Mapping[str, Any]) -> bool:
-    """Whether a stall condition reports that the controller refused fleet inputs."""
+    """Return True when `stall` reports that the controller refused fleet inputs."""
     return str(stall.get("reason") or "") in _INPUT_STALLS
 
 
 def stall_result(stall: Mapping[str, Any], failed: Any) -> tuple[str, str, int]:
-    """CLI result status, error code, and exit code for a stalled fleet."""
+    """Return the CLI status, error code, and exit code for a stalled fleet."""
     reason = str(stall.get("reason") or "")
     if input_stall(stall):
         return "invalid_input", "invalid_input", 2
@@ -1164,10 +1169,11 @@ class KubernetesWatchReader:
         return self._sample_at
 
     def sample_clock(self) -> float:
-        """Router scrape timestamp of the current sample, or the session clock."""
+        """Return the latest sample timestamp, or fall back to the session clock."""
         return self._sample_at if self._sample_at is not None else self.session.clock()
 
     def _send_request(self, *, stop: bool = False) -> str:
+        """Write or expire a watch lease request annotation and return its nonce."""
         nonce = uuid.uuid4().hex
         request = kubernetes_fleet.WatchRequest(
             nonce,
@@ -1219,7 +1225,7 @@ class KubernetesWatchReader:
         self.close()
 
     def fetch(self, url: str) -> tuple[dict[str, Any], str]:
-        """Next compact router state dictionary and Prometheus metrics text."""
+        """Return the next router state snapshot and Prometheus metrics payload."""
         _ = url
         if not self.once and self.session.clock() - self._last_renewed >= self._renew_after_s:
             self._send_request()
@@ -1247,6 +1253,7 @@ class KubernetesWatchReader:
         return state, metrics
 
     def _fill_buffer(self, *, deadline: float) -> None:
+        """Poll `status.watch` until at least one unseen watch sample arrives."""
         poll_s = min(WATCH_POLL_SECONDS, max(0.05, self.interval_s * 0.5))
         while not self._buffer:
             if not self.once and self.session.clock() - self._last_renewed >= self._renew_after_s:

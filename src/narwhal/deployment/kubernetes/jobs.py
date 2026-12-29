@@ -83,13 +83,13 @@ class JobReplaced(ValueError):
 
 
 def transient(error: GateFailed) -> bool:
-    """Whether a gate failure reflects a timeout or a prematurely deleted Job."""
+    """Return True when `error` reflects a timeout or a prematurely deleted Job."""
     status = getattr(error, "context", {}).get("exit_status")
     return status == 124 or "the Job is gone before it finished" in str(error)
 
 
 def stage_seconds(env: Mapping[str, str], stage: str) -> float | None:
-    """Stage timeout in seconds configured in `env`, or `None`."""
+    """Read the configured timeout in seconds for `stage` from `env`, or return None."""
     for name in (
         "NARWHAL_STAGE_" + re.sub(r"[^A-Z0-9]", "_", stage.upper()) + "_TIMEOUT_SECONDS",
         fleet_resource.TIMEOUT_ENV,
@@ -120,7 +120,7 @@ STOP_ORDER = (
 
 
 def kind_of(document: Mapping[str, Any]) -> Kind:
-    """Kubernetes API `Kind` matching a fleet manifest document."""
+    """Resolve the Kubernetes API `Kind` for a fleet manifest `document`."""
     found = KINDS.get(str(document.get("kind")))
     if found is None or document.get("apiVersion") != found.api_version:
         raise ValueError(f"{document.get('apiVersion')} {document.get('kind')} is no fleet object")
@@ -165,14 +165,14 @@ TAIL_LINES = 5
 
 
 def output_tail(output: str) -> str:
-    """Trailing non-empty log lines from a Job after stripping file-transfer protocol lines."""
+    """Extract the last non-empty Job log lines without file-transfer protocol lines."""
     protocol = (kubernetes_gate.FILE, kubernetes_gate.FILE_GZ, kubernetes_gate.MANIFEST)
     lines = [line for line in output.splitlines() if line.strip() and not line.startswith(protocol)]
     return " | ".join(lines[-TAIL_LINES:]) or "the Job printed nothing else"
 
 
 def gate_json(result: GateResult, data: bytes | str, what: str, where: str = "cluster") -> Any:
-    """Parsed JSON value from gate Job output, raising `GateFailed` on invalid JSON."""
+    """Parse JSON from gate Job output, or raise `GateFailed` on invalid JSON."""
     try:
         return json.loads(data)
     except ValueError as error:
@@ -186,7 +186,7 @@ def gate_json(result: GateResult, data: bytes | str, what: str, where: str = "cl
 
 
 def gate_files(output: str) -> dict[str, bytes]:
-    """Extracted output files from a Job log verified against the embedded SHA-256 manifest."""
+    """Extract output files from a Job log and verify them against the SHA-256 manifest."""
     manifests = [line for line in output.splitlines() if line.startswith(kubernetes_gate.MANIFEST)]
     if not manifests:
         raise GateOutputError(
@@ -214,7 +214,7 @@ def gate_files(output: str) -> dict[str, bytes]:
 
 
 def gate_command(*, inputs: bool, returns: Mapping[str, str], command: Sequence[str]) -> list[str]:
-    """Argument vector for `kubernetes_gate` to unpack inputs, run `command`, and emit files."""
+    """Build the `kubernetes_gate` argv to unpack inputs, run `command`, and emit files."""
     argv = ["python", "-m", "narwhal.deployment.kubernetes_gate", "run"]
     if inputs:
         argv += ["--inputs", f"{INPUT}/{kubernetes_gate.INPUTS}", "--into", "/tmp/narwhal-in"]
@@ -224,14 +224,14 @@ def gate_command(*, inputs: bool, returns: Mapping[str, str], command: Sequence[
 
 
 def on_state(path: str) -> str:
-    """Relative path inside the state volume stripped of its mount prefix."""
+    """Strip the state-volume mount prefix from `path` and return its relative path."""
     if not path.startswith(f"{STATE}/"):
         raise ValueError(f"{path} is not on the state volume")
     return path.removeprefix(f"{STATE}/")
 
 
 def shell(script: str) -> list[str]:
-    """`sh -c` command vector that runs `script` with `set -eu`."""
+    """Wrap `script` in an `sh -c` command vector with `set -eu`."""
     return ["sh", "-c", "set -eu\n" + script]
 
 
@@ -251,7 +251,7 @@ TOOL_LINE_CHARS = 300
 
 
 def failure_cause(output: str) -> str | None:
-    """Most specific error message extracted from Job output lines, or `None`."""
+    """Extract the most specific error message from Job output lines, or return None."""
     lines = output.splitlines()
     causes = [found[1] for line in lines if (found := CAUSE.fullmatch(line))]
     named = [cause for cause in causes if not EXITED.fullmatch(cause)]
@@ -275,6 +275,7 @@ def failure_cause(output: str) -> str | None:
 
 
 def _tool_line(line: str) -> str:
+    """Sanitize, redact, and truncate a single tool error line from Job output."""
     text = "".join(ch if ch.isprintable() else "?" for ch in line)
     text = redact_secrets(text)
     if len(text) > TOOL_LINE_CHARS:
@@ -283,12 +284,12 @@ def _tool_line(line: str) -> str:
 
 
 def status_conditions(obj: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """Kubernetes status conditions of `obj` indexed by condition type."""
+    """Index Kubernetes status conditions on `obj` by condition type."""
     return {c.get("type"): c for c in (obj.get("status") or {}).get("conditions") or []}
 
 
 def disrupted(pod: Mapping[str, Any]) -> str | None:
-    """Summary of a cluster eviction or node disruption that terminated `pod`, or `None`."""
+    """Describe any cluster eviction or node disruption that ended `pod`, or return None."""
     status = pod.get("status") or {}
     condition = status_conditions(pod).get("DisruptionTarget") or {}
     if condition.get("status") == "True":
@@ -303,12 +304,12 @@ def disrupted(pod: Mapping[str, Any]) -> str | None:
 
 
 def other_pod(uid: str, pod: Mapping[str, Any]) -> bool:
-    """Whether the pod UID differs from `uid`."""
+    """Return True when the `pod` UID differs from `uid`."""
     return (pod.get("metadata") or {}).get("uid") != uid
 
 
 def never_runs(pod: Mapping[str, Any], *, scheduled: bool) -> str | None:
-    """Fatal kubelet, container-config, or scheduling reason preventing pod startup, or `None`."""
+    """Return any fatal kubelet, container, or scheduler error on `pod`, or None."""
     status = pod.get("status") or {}
     if status.get("phase") == "Failed" and status.get("reason") and not disrupted(pod):
         node = (pod.get("spec") or {}).get("nodeName") or "its node"
@@ -331,7 +332,7 @@ def never_runs(pod: Mapping[str, Any], *, scheduled: bool) -> str | None:
 
 
 def refused_check(pod: Mapping[str, Any]) -> str | None:
-    """Failure message from the `runtime-check` init container of an engine pod, or `None`."""
+    """Return the failure message from the `runtime-check` init container, or None."""
     for container in (pod.get("status") or {}).get("initContainerStatuses") or []:
         if container.get("name") != RUNTIME_CHECK_CONTAINER:
             continue
@@ -346,7 +347,7 @@ def refused_check(pod: Mapping[str, Any]) -> str | None:
 
 
 def unschedulable(pod: Mapping[str, Any]) -> str | None:
-    """Scheduler refusal message when no node can place `pod`, or `None`."""
+    """Return the scheduler refusal message when no node can place `pod`, or None."""
     placed = status_conditions(pod).get("PodScheduled") or {}
     if placed.get("status") != "False" or placed.get("reason") != "Unschedulable":
         return None
@@ -403,7 +404,7 @@ print(
 
 
 def same_gate(live: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
-    """Whether a live Job matches the specification digest of the desired Job."""
+    """Return True when `live` carries the same specification digest as `desired`."""
 
     def digest(job: Mapping[str, Any]) -> str | None:
         return (job["metadata"].get("annotations") or {}).get(SPEC_ANNOTATION)
@@ -412,7 +413,7 @@ def same_gate(live: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
 
 
 def finished(job: Mapping[str, Any] | None) -> bool:
-    """Whether a Job is complete, failed, or absent."""
+    """Return True when `job` is absent, Complete, or Failed."""
     if job is None:
         return True
     return any(
@@ -422,7 +423,7 @@ def finished(job: Mapping[str, Any] | None) -> bool:
 
 
 def fresh(work: str, *names: str) -> str:
-    """Shell `rm -f` line removing the named files from `work`."""
+    """Build a shell `rm -f` line that removes `names` from `work`."""
     return "rm -f -- " + " ".join(shlex.quote(f"{work}/{name}") for name in names) + "\n"
 
 

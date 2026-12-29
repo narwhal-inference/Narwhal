@@ -33,7 +33,7 @@ from .spec import fleet_spec
 
 
 def _pick_ready_socket(sockets: Mapping[str, Path], timeout_s: float) -> str:
-    """First forwarded router URL that returns HTTP 200 on /ready, or the first URL."""
+    """Select the first forwarded URL that returns HTTP 200 on `/ready`, or the first URL."""
     probe_timeout = min(timeout_s, 10.0)
     urls = list(sockets)
     for url in urls:

@@ -1,4 +1,4 @@
-"""Shared source of the inspection probes run on engine hosts."""
+"""Shared Python source for inspection probes executed on engine hosts."""
 
 from __future__ import annotations
 

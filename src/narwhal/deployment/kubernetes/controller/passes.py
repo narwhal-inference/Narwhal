@@ -1,4 +1,4 @@
-"""Records of a controller pass and its outcome."""
+"""Reconciliation pass state, outcome records, and status message truncation."""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ MESSAGE_MAX = 32768
 
 
 def message(text: str) -> str:
-    """Text cut to the size limit of a status message."""
+    """Truncate `text` to the maximum status message length."""
     return text if len(text) <= MESSAGE_MAX else text[: MESSAGE_MAX - 3] + "..."
 
 
 @dataclass
 class Pass:
-    """Reconcile pass in progress, with its input digests and stop signal."""
+    """Active reconciliation pass with input digests and cancellation handle."""
 
     key: str
     uid: str
@@ -28,7 +28,7 @@ class Pass:
 
 @dataclass
 class Outcome:
-    """Outcome of a reconcile pass: passed, stalled, retrying, stopping or stopped."""
+    """Reconciliation pass outcome covering stalled, retrying, stopping, or stopped state."""
 
     stalled: tuple[str, str] | None = None
     not_ready: str = "Stalled"
@@ -38,7 +38,7 @@ class Outcome:
 
 
 def outcome_line(outcome: Outcome) -> tuple[int, str]:
-    """Log level and line for the outcome of a pass."""
+    """Format `(log_level, summary_line)` for `outcome`."""
     if outcome.stalled is not None:
         return logging.WARNING, f"stalled: {outcome.stalled[1]}"
     if outcome.stopped:
@@ -52,7 +52,7 @@ def outcome_line(outcome: Outcome) -> tuple[int, str]:
 
 @dataclass
 class Said:
-    """Lines last logged for a fleet, with the time and the number of quiet passes since."""
+    """Last logged lines for a fleet with timestamp and suppressed repeat count."""
 
     lines: tuple[str, ...]
     at: float
@@ -61,7 +61,7 @@ class Said:
 
 @dataclass
 class PassNotes:
-    """Start time and notes of the pass in progress, and whether it announced any work."""
+    """Start timestamp, activity flag, and diagnostic notes for the active pass."""
 
     started: float
     ran: bool = False

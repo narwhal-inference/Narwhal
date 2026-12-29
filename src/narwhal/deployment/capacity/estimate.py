@@ -1,4 +1,4 @@
-"""First-token budget estimate reported by the deploy commands."""
+"""First-token budget estimates for deployment planning commands."""
 
 from __future__ import annotations
 
@@ -31,13 +31,13 @@ ESTIMATE_FIELDS = {
 
 
 def estimate_field(name: str) -> str:
-    """NarwhalFleet field behind an estimate variable."""
+    """Map an estimate environment variable name to its NarwhalFleet spec field."""
     return ESTIMATE_FIELDS.get(name, name)
 
 
 @dataclasses.dataclass
 class Estimated:
-    """Estimate data and notes of one command, with an exit code when the gate fails."""
+    """First-token estimate payload, notes, and optional gate-failure exit code."""
 
     data: dict[str, Any] | None
     notes: list[str]
@@ -45,13 +45,13 @@ class Estimated:
 
 
 def config_path(argument: str) -> Path:
-    """Path of the config.json named by a --model argument."""
+    """Resolve a --model path argument to its config.json path."""
     path = Path(argument)
     return path if path.suffix == ".json" else path / "config.json"
 
 
 def workstation_config(argument: str) -> dict[str, Any]:
-    """Model configuration read from the workstation path named by --model."""
+    """Load the model config.json and adjacent quantization config from --model."""
     path = config_path(argument)
     try:
         config = json.loads(path.read_text())
@@ -65,7 +65,7 @@ def workstation_config(argument: str) -> dict[str, Any]:
 
 
 def quantization_beside(path: Path) -> str:
-    """Text of the hf_quant_config.json beside a config.json, or an empty string."""
+    """Read hf_quant_config.json next to config.json, or return an empty string."""
     try:
         return path.with_name(QUANTIZATION_FILE).read_text(errors="replace")
     except OSError:
@@ -73,7 +73,7 @@ def quantization_beside(path: Path) -> str:
 
 
 def with_quantization(config: dict[str, Any], text: str) -> dict[str, Any]:
-    """Model config with hf_quant_config.json quantization block merged in."""
+    """Merge an hf_quant_config.json quantization block into a model configuration."""
     try:
         block = json.loads(text)["quantization"]
     except (ValueError, TypeError, KeyError):
@@ -81,8 +81,8 @@ def with_quantization(config: dict[str, Any], text: str) -> dict[str, Any]:
     own = config.get("quantization_config") or {}
     if not isinstance(block, dict) or not isinstance(own, dict):
         return config
-    # TensorRT-LLM prefers this file to the quantization_config of config.json, and vLLM and
-    # SGLang read it only when config.json lacks one, so either file can declare the KV cache.
+    # TensorRT-LLM prefers hf_quant_config.json over quantization_config in config.json.
+    # vLLM and SGLang read it only as a fallback, so either file can declare the KV cache.
     merged = block | {key: value for key, value in own.items() if value is not None}
     return {**config, "quantization_config": merged}
 
@@ -101,7 +101,7 @@ def estimate(
     gpu: str = "",
     nvlink: bool = False,
 ) -> Estimated:
-    """Estimate the first-token budget against the TTFT target and record a gate that fails."""
+    """Estimate the first-token budget against the TTFT target and record gate failures."""
     if config is None:
         return Estimated(None, [missing])
     width = feasibility.kv_width(env)
@@ -165,7 +165,7 @@ def estimate(
 def reused(
     directory: Path, stage: str, name: str, inputs: Mapping[str, Input]
 ) -> tuple[Path, bytes] | None:
-    """Path and content of a reusable host file from a stage, or None."""
+    """Return the path and bytes of a valid reusable SSH stage output file, or None."""
     secret = run_record.find_salt(directory)
     record = run_record.read(directory)
     entry = record["stages"].get(stage)
@@ -184,7 +184,7 @@ def reused(
 def calibration(
     run: Path, env: Mapping[str, str], inputs: Mapping[str, Input]
 ) -> dict[str, Any] | None:
-    """First-token calibration that the runner would reuse for a run's engines, or None."""
+    """Load a reusable first-token calibration matching the run's engines, or return None."""
     try:
         found = reused(run.resolve(), "calibrate", "first-token-calibration.json", inputs)
         if found is None:
@@ -208,7 +208,7 @@ def calibration(
 
 
 def profiles(run: Path, env: Mapping[str, str], inputs: Mapping[str, Input]) -> tuple[Profile, ...]:
-    """Reusable profiles for every engine in the run, or an empty tuple."""
+    """Load reusable profiles covering every engine in the run, or return an empty tuple."""
     try:
         found = reused(run.resolve(), "profile", "profiles.json", inputs)
         rows = () if found is None else ProfileStore(found[0]).all_profiles()
@@ -220,7 +220,7 @@ def profiles(run: Path, env: Mapping[str, str], inputs: Mapping[str, Input]) -> 
 
 
 def unchanged(directory: Path, secret: bytes, output: Mapping[str, Any]) -> bytes | None:
-    """Content of a recorded stage output that still matches its record, or None."""
+    """Read a recorded stage output file if its size, mode, and HMAC still match, or None."""
     descriptor = os.open(directory / output["path"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(descriptor)
@@ -239,7 +239,7 @@ def unchanged(directory: Path, secret: bytes, output: Mapping[str, Any]) -> byte
 
 
 def current(entry: Any, secret: bytes, inputs: Mapping[str, Input], stage: str) -> bool:
-    """Whether a stage entry passed and still matches the stage definition and run inputs."""
+    """Return True when a passed stage record still matches the stage definition and inputs."""
     if not isinstance(entry, dict) or entry.get("status") != run_record.PASSED:
         return False
     if entry.get("definition") != DEPLOY_GRAPH.definition(stage):
@@ -261,7 +261,7 @@ UNDERIVED = (
 
 
 def priced(env: Mapping[str, str], source: str) -> str:
-    """Note naming the GPU count and transport used by the estimate."""
+    """Format a note stating the minimum per-engine GPU count and KV transport priced."""
     found = feasibility.settings(env)
     gpus = f"{found.gpus} {'GPU' if found.gpus == 1 else 'GPUs'}"
     one_host = found.transport == "ucx_tcp" and found.path == feasibility.ONE_HOST

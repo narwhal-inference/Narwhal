@@ -1,4 +1,4 @@
-"""Role changes, their guards and the controller decision record."""
+"""Role-switch execution, safety guards, and controller decision records."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ log = logging.getLogger("narwhal.scheduler")
 
 
 class RoleChanges:
-    """Role change executor with cooldown, dwell and floor guards."""
+    """Role-switch executor with cooldown, dwell, and role-floor guards."""
 
     def __init__(self, scheduler: GlobalScheduler, flip_history: int) -> None:
         self.scheduler = scheduler
@@ -41,16 +41,16 @@ class RoleChanges:
         self.held_donor: str | None = None
 
     def joined(self, iid: str) -> None:
-        """Start the dwell of an engine that joined the fleet."""
+        """Start the role-dwell timer for an engine joining the fleet."""
         self._last_flip[iid] = self.scheduler._clock()
 
     def membership_changed(self) -> None:
-        """Reset the panic streak and the held donor after the fleet membership changes."""
+        """Reset the decode panic streak and held donor after fleet membership changes."""
         self._panic_sustained = 0
         self.held_donor = None
 
     def forget(self, iid: str) -> None:
-        """Drop the role change history of an engine that left the fleet."""
+        """Remove role-switch history for an engine that left the fleet."""
         self._last_flip.pop(iid, None)
         self._last_flip_role.pop(iid, None)
         self.flips[:] = [flip for flip in self.flips if flip.iid != iid]
@@ -58,7 +58,7 @@ class RoleChanges:
             self.held_donor = None
 
     def decode_floor_snapshot(self) -> dict:
-        """State of the decode minimum and the number of moves that restored it."""
+        """Return current `min_decode` status and the count of floor-restoration switches."""
         live_decode = self.scheduler.decode_live()
         return {
             "min_decode": self.scheduler.min_decode,
@@ -68,7 +68,7 @@ class RoleChanges:
         }
 
     def control_snapshot(self) -> dict:
-        """Latest decision and counts of decisions, role changes and refusals."""
+        """Return the latest controller decision and counts of decisions, switches, and refusals."""
         return {
             "advisory": self.scheduler.advisory,
             "last_decision": dict(self._last_decision) if self._last_decision else None,
@@ -123,7 +123,7 @@ class RoleChanges:
     def allow_decode_scale_down(
         self, by: str, *, decision_details: dict[str, object] | None = None
     ) -> bool:
-        """Whether a decode engine can leave and keep the decode minimum."""
+        """Return True when removing one decode engine still satisfies `min_decode`."""
         if self.scheduler.decode_live() - 1 >= self.scheduler.min_decode:
             return True
         reason = f"min_decode keeps {self.scheduler.min_decode} live decode engines"
@@ -140,7 +140,7 @@ class RoleChanges:
         return False
 
     def flip_cost(self, inst: Instance) -> Cost:
-        """Cost of moving an engine out of its role, lowest for the least busy engine."""
+        """Compute the drain cost tuple for switching `inst`, lowest for the least busy engine."""
         profile = self.scheduler.profiles.get(inst.iid)
         if inst.role is Role.PREFILL:
             indicator = 0.0 if inst.decode else 1.0
@@ -159,7 +159,7 @@ class RoleChanges:
         bypass_dwell: bool = False,
         hold: bool = False,
     ) -> tuple[Instance | None, str]:
-        """Engine that would change to a role, or the reason that none can."""
+        """Select the donor engine for switching into `target`, or return the blocking reason."""
         source = Role.DECODE if target is Role.PREFILL else Role.PREFILL
         pool = [
             inst
@@ -216,7 +216,7 @@ class RoleChanges:
         bypass_dwell: bool = False,
         decision_details: dict[str, object] | None = None,
     ) -> Instance | None:
-        """Move one engine to a role when every guard allows it."""
+        """Switch one donor engine into `target` when all safety guards pass."""
         take_from = Role.DECODE if target is Role.PREFILL else Role.PREFILL
         now = self.scheduler._clock()
         self.held_donor = None
@@ -354,7 +354,7 @@ class RoleChanges:
         return chosen
 
     def can_assign(self, changes: Mapping[str, Role]) -> bool:
-        """Whether ejected engines can change roles."""
+        """Return True when ejected engines can take the proposed role assignments."""
         fixed = self.scheduler.pinned | self.scheduler.availability.switching
         if self.scheduler.advisory or self.scheduler.builds is not None:
             return False
@@ -378,12 +378,12 @@ class RoleChanges:
             log.info("assigning %s to the %s role during fleet recovery", iid, role.value)
 
     def below_decode_floor(self) -> bool:
-        """Whether decode is below its minimum."""
+        """Return True when live and switching decode engines fall below `min_decode`."""
         decode = self.scheduler.live_instances(Role.DECODE, switching=True)
         return len(decode) < self.scheduler.min_decode
 
     def busy_donors(self, role: Role) -> list[Instance]:
-        """Busy engines that block a role change."""
+        """Return busy donor engines blocking an idle-only switch to restore `role`'s floor."""
         scheduler = self.scheduler
         if not scheduler.switch_requires_idle or scheduler.advisory:
             return []
@@ -399,7 +399,7 @@ class RoleChanges:
         return donors if all(inst.prefill or inst.decode for inst in donors) else []
 
     def restore_decode_floor(self) -> Instance | None:
-        """Move a prefill engine to decode when decode is below its minimum."""
+        """Switch a prefill engine to decode when live decode engines fall below `min_decode`."""
         if not self.below_decode_floor():
             return None
         moved = self.flip(Role.DECODE, "decode_floor", bypass_cooldown=True)
@@ -415,7 +415,7 @@ class RoleChanges:
         return moved
 
     def settle_drains(self) -> None:
-        """Record the drain time of each role change whose carried work has finished."""
+        """Record drain durations for past role switches once their carried requests finish."""
         now = self.scheduler._clock()
         for f in self.flips:
             if f.drained_s is not None:
@@ -428,7 +428,7 @@ class RoleChanges:
                 f.drained_s = now - f.at
 
     def observe_control_load(self, prefill: float, decode: float) -> None:
-        """Count the consecutive evaluations with decode in panic and prefill below shrink."""
+        """Update the consecutive streak of decode panic while prefill stays at most `shrink`."""
         armed = (
             self.scheduler.th.panic_ratio > 0.0
             and decode >= self.scheduler.th.panic_ratio * self.scheduler.th.expand
@@ -437,11 +437,11 @@ class RoleChanges:
         self._panic_sustained = self._panic_sustained + 1 if armed else 0
 
     def start_decode_cooldown(self, at: float) -> None:
-        """Start the decode cooldown at a time on the controller's step grid."""
+        """Anchor the prefill-to-decode cooldown timer at step timestamp `at`."""
         self._last_p2d_flip = at
 
     def decode_move_waits(self) -> bool:
-        """Whether cooldown or dwell blocks a move to decode."""
+        """Return True when decode cooldown or donor dwell blocks a switch to decode."""
         now = self.scheduler._clock()
         if now - self._last_p2d_flip < self.scheduler.th.cooldown_s and not self._panic_now():
             return True
@@ -460,7 +460,7 @@ class RoleChanges:
         )
 
     def _panic_now(self) -> bool:
-        """Whether sustained decode overload allows a move to decode inside the cooldown."""
+        """Return True when sustained decode overload bypasses the decode cooldown."""
         if self.scheduler.th.panic_ratio <= 0.0:
             return False
         if self._panic_sustained < self.scheduler.th.sustained_intervals:

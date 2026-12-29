@@ -27,7 +27,7 @@ T = TypeVar("T")
 
 @dataclass(frozen=True)
 class Pairing:
-    """Role, peer and producer launch of a paired engine."""
+    """Assigned role, peer origin, and producer launch metadata for a paired engine."""
 
     role: Role
     peer: str
@@ -35,7 +35,7 @@ class Pairing:
 
 
 def origin(url: str | httpx.URL) -> str:
-    """Scheme, host and port of a URL."""
+    """Format the `scheme://host:port` origin of `url`."""
     parsed = httpx.URL(url)
     return f"{parsed.scheme}://{parsed.host}:{parsed.port}"
 
@@ -158,7 +158,7 @@ class _Joined(httpx.AsyncByteStream):
 
 
 class PairedTransport(httpx.AsyncBaseTransport):
-    """Transport that sends the other handoff leg of each completion request to the peer engine."""
+    """HTTP transport that dispatches the matching KV handoff leg to a paired peer engine."""
 
     def __init__(
         self, inner: httpx.AsyncBaseTransport, kv: KvHandoff, dialect: EngineDialect
@@ -169,15 +169,15 @@ class PairedTransport(httpx.AsyncBaseTransport):
         self.pairs: dict[str, Pairing] = {}
 
     def pair(self, url: str, role: Role, peer: str, producer: Mapping[str, Any] | None) -> None:
-        """Pair an engine with a peer for the role that it serves."""
+        """Pair `url` with `peer` for `role`."""
         self.pairs[origin(url)] = Pairing(role, origin(peer), producer or {})
 
     def unpair(self, url: str) -> None:
-        """Remove the pairing of an engine."""
+        """Remove any active peer pairing for `url`."""
         self.pairs.pop(origin(url), None)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        """Send a request, with the other handoff leg to the peer when the engine is paired."""
+        """Send `request` and dispatch the matching KV handoff leg when paired."""
         pairing = self.pairs.get(origin(request.url))
         if pairing is None or request.method != "POST" or request.url.path not in COMPLETION_PATHS:
             return await self.inner.handle_async_request(request)
@@ -244,7 +244,7 @@ async def paired_transport(
     *,
     timeout_s: float,
 ) -> tuple[PairedTransport | None, dict[str, dict[str, Any]]]:
-    """Paired transport and attested launches for a concurrent KV connector."""
+    """Build a `PairedTransport` (when `kv` is concurrent) and fetch attested launches."""
     if not kv.concurrent:
         if dialect.context_limit_flag is None:
             return None, {}

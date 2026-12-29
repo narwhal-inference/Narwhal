@@ -1,4 +1,4 @@
-"""Cold prefill probe."""
+"""Cold single-prompt and burst-queue prefill latency probes."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ async def probe_prefill(
     max_model_len: int | None = None,
     observation_timeout_s: float | None = None,
 ) -> list[tuple[float, float]]:
-    """Input length and elapsed time of each cold one-token completion on an engine."""
+    """Measure `(prompt_tokens, elapsed_s)` for cold one-token completions across `lens`."""
     prompts: list[tuple[str, int]] = []
     for target in lens:
         prompt, n = await make_prompt(
@@ -65,7 +65,7 @@ async def probe_prefill_queue(
     chars_per_token: float = 3.8,
     observation_timeout_s: float | None = None,
 ) -> list[tuple[float, float, float]]:
-    """Prompt count, mean prompt length, and elapsed seconds for each distinct-prefix burst."""
+    """Measure `(count, mean_tokens, elapsed_s)` for concurrent distinct-prefix bursts."""
     samples: list[tuple[float, float, float]] = []
     for target in targets:
         bursts = []

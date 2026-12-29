@@ -1,4 +1,4 @@
-"""Attestation sidecar of an engine, with its process, residency, metrics and HCA routes."""
+"""HTTP sidecar for engine attestation, residency, metrics, fence, and HCA routes."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ REPLAY_SOCKET = "replay.sock"
 
 @dataclass(frozen=True)
 class HcaPort:
-    """HCA port that an engine sends KV through."""
+    """InfiniBand HCA device and port used for KV cache transfers."""
 
     device: str
     port: int
@@ -85,14 +85,14 @@ class HcaPort:
 
     @classmethod
     def parse(cls, value: str) -> HcaPort:
-        """HCA port parsed from DEVICE:PORT."""
+        """Parse an HCA port from a DEVICE:PORT string."""
         match = re.fullmatch(r"([A-Za-z0-9_.-]+):([1-9][0-9]{0,2})", value)
         if match is None:
             raise ValueError(f"an HCA port is DEVICE:PORT, such as mlx5_0:1, not {value!r}")
         return cls(match[1], int(match[2]))
 
     def counters(self) -> dict[str, Any]:
-        """Transmit counter reading of the port, with the error when the counter is unreadable."""
+        """Read the port transmit counter from sysfs and include any read error."""
         boot_id = processes.boot_id(BOOT_ID)
         if not boot_id:
             raise ValueError(f"{BOOT_ID} is empty")
@@ -146,10 +146,10 @@ def build_app(
     fence: FenceGate | None = None,
     write_paths: Collection[str] = (),
 ) -> FastAPI:
-    """Build the sidecar app bound to one engine process, signing for its attestation URL."""
-    # FastAPI 0.142 and later mistake OpenTelemetry API 1.46's placeholder logger provider for a
-    # configured one and then call get_logger with arguments that 1.46 refuses. Narwhal exports no
-    # OpenTelemetry data. FastAPI releases before 0.142 keep the setting in FastAPI.extra.
+    """Build the FastAPI sidecar app bound to a specific engine process."""
+    # FastAPI >=0.142 treats OpenTelemetry API 1.46's placeholder logger provider as active and
+    # passes unsupported arguments to get_logger. Narwhal does not export OpenTelemetry data.
+    # Older FastAPI releases store this flag in FastAPI.extra.
     app = FastAPI(
         title="narwhal-engine-attestation",
         telemetry={"tracing": False, "metrics": False, "logs": False},
@@ -345,10 +345,10 @@ def add_fence_routes(
     timeout_s: float,
     transport: httpx.AsyncBaseTransport | None,
 ) -> None:
-    """Add the routes that raise the lease-epoch fence and relay the router's fenced writes."""
+    """Register sidecar routes that advance the lease-epoch fence and relay fenced writes."""
     allowed = frozenset(write_paths)
-    # One router request at a time: a write admitted under an older epoch reaches the engine
-    # before the fence responds to a newer one.
+    # Serialize fenced requests so an admitted write reaches the engine before a newer epoch
+    # advances the fence.
     ordered = asyncio.Lock()
 
     def answer(status: int, content: dict[str, Any]) -> JSONResponse:
@@ -434,7 +434,7 @@ POD_WATCH_S = 1.0
 
 
 def watch_process(process: Callable[[], float]) -> None:
-    """Stop the sidecar when the engine process ends."""
+    """Start a daemon thread that terminates the sidecar when the engine process exits."""
 
     def watch() -> None:
         while True:
@@ -450,7 +450,7 @@ def watch_process(process: Callable[[], float]) -> None:
 
 
 def restore_residency(state: ResidencyState, index: ResidencyIndex) -> None:
-    """Load the saved residency index into an empty index, and report the outcome."""
+    """Restore saved residency state into an empty index and log the result to stderr."""
     try:
         restored = state.restore(index)
     except (OSError, ValueError) as exc:
@@ -470,7 +470,7 @@ def restore_residency(state: ResidencyState, index: ResidencyIndex) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the narwhal-attest command."""
+    """Build the CLI argument parser for narwhal-attest."""
     parser = argparse.ArgumentParser(
         description="Serve the attestation of one engine process, with its process start, cache "
         "residency, HCA counter and metrics routes."
@@ -581,7 +581,7 @@ def main(
     engine_headers: Mapping[str, str] | None = None,
     evidence: Callable[[], dict[str, Any]] | None = None,
 ) -> int:
-    """Run the attestation sidecar of one engine."""
+    """Run the attestation sidecar for one engine process."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.pod is not None and args.pod.count("/") != 1:

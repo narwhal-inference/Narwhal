@@ -1,4 +1,4 @@
-"""Version, commit and source digest that stamp the files written by Narwhal."""
+"""Package version, git commit, and source digest stamps for Narwhal output files."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ DISTRIBUTION = "narwhal-inference"
 
 
 def installed_version() -> str:
-    """Version of the installed Narwhal distribution."""
+    """Return the installed `narwhal-inference` package version."""
     return metadata.version(DISTRIBUTION)
 
 
 def install_commit() -> str:
-    """Short commit of an installation from version control, in parentheses, or an empty string."""
+    """Return the parenthesized 8-char VCS install commit, or an empty string."""
     try:
         recorded = metadata.distribution(DISTRIBUTION).read_text("direct_url.json")
         commit = json.loads(recorded or "{}").get("vcs_info", {}).get("commit_id")
@@ -31,7 +31,7 @@ def install_commit() -> str:
 
 
 def stamp(extra: dict[str, Any] | None = None, *, contract: str | None = None) -> dict[str, Any]:
-    """Build metadata header: package version, git description, and source digest."""
+    """Build a `{"meta": ...}` header with package version, git info, and source digest."""
     meta = {
         "package": DISTRIBUTION,
         "version": version(),
@@ -50,7 +50,7 @@ def stamp(extra: dict[str, Any] | None = None, *, contract: str | None = None) -
 
 @functools.cache
 def source_digest() -> str:
-    """SHA-256 digest of the package's Python source files."""
+    """Compute the `sha256:` digest over all Python source files in `narwhal`."""
     root = Path(__file__).resolve().parent
     read = hashlib.sha256()
     for path in sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts):
@@ -62,13 +62,13 @@ def source_digest() -> str:
 
 
 def stamp_line(extra: dict[str, Any] | None = None, *, contract: str | None = None) -> str:
-    """Metadata header as one JSONL line."""
+    """Serialize the provenance header from `stamp()` as a single JSONL line."""
     return json.dumps(stamp(extra, contract=contract)) + "\n"
 
 
 @functools.cache
 def version() -> str:
-    """Installed version, or `unknown` without distribution metadata."""
+    """Return the installed package version, or `"unknown"` when metadata is missing."""
     try:
         return installed_version()
     except metadata.PackageNotFoundError:
@@ -77,7 +77,7 @@ def version() -> str:
 
 @functools.cache
 def _describe() -> str | None:
-    """Output of `git describe` when the package runs from a Narwhal checkout."""
+    """Run `git describe` when executing inside a Narwhal git checkout, or return None."""
     here = Path(__file__).resolve().parent
     try:
         top = subprocess.run(  # noqa: S603

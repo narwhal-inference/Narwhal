@@ -70,16 +70,18 @@ READMIT_SECONDS = 30.0
 
 
 def _fail(message: str) -> int:
+    """Print a `narwhal-host:` error line to stderr and return exit code 1."""
     print(CAUSE + message, file=sys.stderr)
     return 1
 
 
 def _emit(name: str, content: bytes) -> None:
+    """Write `content` to stdout as a base64-encoded `narwhal-file` line."""
     print(f"narwhal-file {name} {base64.b64encode(content).decode()}")
 
 
 def trusting(ca: str) -> ssl.SSLContext:
-    """TLS context that trusts system root CAs plus certificates from `ca`."""
+    """Build a TLS context that trusts system root CAs and certificates in `ca`."""
     context = ssl.create_default_context()
     context.load_verify_locations(cafile=ca)
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
@@ -93,6 +95,7 @@ def _request(
     token: str | None = None,
     context: ssl.SSLContext | None = None,
 ) -> tuple[int, bytes]:
+    """Send an HTTP request and return its `(status_code, body)` pair."""
     sent = {"content-type": "application/json", **(headers(token) if token else {})}
     request = urllib.request.Request(url, data=data, headers=sent)
     try:
@@ -119,6 +122,7 @@ class _Redirected(http.client.HTTPSConnection):
 
 
 def _redirected_status(url: str, address: str, context: ssl.SSLContext) -> int:
+    """Send a GET request to `url` via override `address` and return the HTTP status."""
     connection = _Redirected(url, address, context)
     try:
         connection.request("GET", urlsplit(url).path or "/")
@@ -191,6 +195,7 @@ def witness(base: str) -> int:
 
 
 def _answer(url: str) -> int:
+    """Fetch `url` and return its HTTP status code, or `0` on transport error."""
     try:
         return _request(url, timeout=5)[0]
     except OSError:
@@ -198,7 +203,7 @@ def _answer(url: str) -> int:
 
 
 def _controls(base: str) -> tuple[bool, str]:
-    """Pair of `(controls_fleet, status_label)` read from `/ready` on `base`."""
+    """Probe `/ready` on `base` and return `(controls_fleet, status_label)`."""
     try:
         code, content = _request(base + READY, timeout=5)
     except OSError:
@@ -211,7 +216,7 @@ def _controls(base: str) -> tuple[bool, str]:
 
 
 def controls(base: str) -> int:
-    """Print whether the router at a base URL controls the fleet."""
+    """Print `true` when the router at `base` controls the fleet, and `false` otherwise."""
     print("true" if _controls(base)[0] else "false")
     return 0
 
@@ -240,6 +245,7 @@ def control(seconds: float, bases: list[str]) -> int:
 
 
 def _metrics(base: str, token: str) -> list[Sample]:
+    """Scrape and parse Prometheus metric samples from `/metrics` on `base`."""
     code, content = _request(base + "/metrics", token=token)
     if code != 200:
         raise OSError(f"GET /metrics answered HTTP {code}")
@@ -247,7 +253,7 @@ def _metrics(base: str, token: str) -> list[Sample]:
 
 
 def overhead_terms(before: list[Sample], after: list[Sample]) -> dict[str, float]:
-    """Per-request router overhead and counter deltas between two `/metrics` scrapes."""
+    """Compute per-request router overhead and counter deltas between two `/metrics` scrapes."""
 
     def delta(name: str, **labels: str) -> float:
         return sum(families.values(after, name, labels)) - sum(
@@ -489,7 +495,7 @@ def readmit(base: str, engines: list[str], seconds: float) -> int:
 
 
 def fleet(request: dict[str, Any], bases: list[str]) -> int:
-    """Execute one `narwhal fleet` action against `bases` and emit `result.json`."""
+    """Run one `narwhal fleet` action against `bases` and emit `result.json`."""
     from narwhal.fleet import actions
     from narwhal.fleet.routers import RouterClient
 
@@ -539,7 +545,7 @@ _DECISION_KEYS = (
 
 
 def _compact_watch_state(state: dict[str, Any]) -> dict[str, Any]:
-    """Compact `/narwhal/state` fields consumed by the live watch view."""
+    """Extract the `/narwhal/state` subset consumed by `narwhal fleet watch`."""
     from narwhal.dev.watch import RECENT_SWITCHES
 
     pools_raw = state.get("pools")
@@ -646,7 +652,7 @@ def _compact_watch_state(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compact_watch_metrics(metrics: str) -> str:
-    """Filtered Prometheus lines for TTFT and TPOT buckets and watch counters."""
+    """Filter Prometheus exposition text to TTFT and TPOT buckets and watch counters."""
     from narwhal.dev.watch import COUNTERS
 
     wanted = {"narwhal_ttft_seconds_bucket", "narwhal_tpot_seconds_bucket", *COUNTERS}
@@ -662,7 +668,7 @@ def _compact_watch_metrics(metrics: str) -> str:
 
 
 def _discover_watch_router(bases: list[str]) -> tuple[str | None, str]:
-    """Primary router base URL from `/ready`, or `None` with failure details."""
+    """Find the single router reporting `controls_fleet` in `/ready` across `bases`."""
     answers: dict[str, tuple[bool, str]] = {}
     for base in bases:
         try:
@@ -690,7 +696,7 @@ def _discover_watch_router(bases: list[str]) -> tuple[str | None, str]:
 
 
 def _read_watch_router(base: str, token: str) -> tuple[dict[str, Any] | None, str, int]:
-    """Compact state, filtered metrics or error text, and HTTP status for one router."""
+    """Fetch compact state and filtered metrics from `base`, or return error details."""
     try:
         state_code, state_bytes = _request(base + "/narwhal/state", timeout=5, token=token)
     except OSError as exc:
@@ -797,7 +803,7 @@ def watch(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser for the host HTTP check CLI."""
+    """Build the argument parser for the host HTTP check CLI."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
 

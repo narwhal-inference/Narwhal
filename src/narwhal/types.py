@@ -1,4 +1,4 @@
-"""Phases, roles, requests and engines shared by the packages."""
+"""Shared request phases, engine roles, and scheduler state models."""
 
 from __future__ import annotations
 
@@ -25,21 +25,21 @@ FAILURE_CLASSES = (*LEG_CLASSES, LIVENESS)
 
 
 class Phase(StrEnum):
-    """Phase of a request."""
+    """Execution phase of an inference request."""
 
     PREFILL = "prefill"
     DECODE = "decode"
 
 
 class Role(StrEnum):
-    """Role of an engine."""
+    """Serving role assigned to an engine."""
 
     PREFILL = "prefill"
     DECODE = "decode"
 
 
 class RoleModel(StrEnum):
-    """Owner of role changes: nobody, the router or the engine."""
+    """Component that controls engine role switches (`fixed`, `router`, or `engine`)."""
 
     FIXED = "fixed"
     ROUTER = "router"
@@ -48,7 +48,7 @@ class RoleModel(StrEnum):
 
 @dataclass
 class Request:
-    """Request as the scheduler tracks it through prefill and decode."""
+    """In-flight request state tracked by the scheduler across prefill and decode."""
 
     rid: str
     input_len: int
@@ -68,13 +68,13 @@ class Request:
 
     @property
     def length(self) -> int:
-        """Input and output tokens of the request."""
+        """Sum of input and output tokens for the request."""
         return self.input_len + self.output_len
 
 
 @dataclass
 class Instance:
-    """Engine with its role and the requests placed on it in each phase."""
+    """Engine endpoint, active role, and in-flight prefill and decode requests."""
 
     iid: str
     url: str
@@ -83,9 +83,9 @@ class Instance:
     decode: dict[str, Request] = field(default_factory=dict)
 
     def decode_tokens(self) -> int:
-        """Total tokens of the decode requests on the engine."""
+        """Return total tokens across all decode requests placed on the engine."""
         return sum(r.length for r in self.decode.values())
 
     def prefill_tokens(self) -> int:
-        """Total tokens of the prefill requests on the engine."""
+        """Return total tokens across all prefill requests placed on the engine."""
         return sum(r.length for r in self.prefill.values())

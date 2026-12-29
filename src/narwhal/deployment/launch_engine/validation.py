@@ -1,4 +1,4 @@
-"""The inspect-host and probe commands of narwhal-engine."""
+"""CLI wiring and runners for narwhal-engine inspect-host and probe."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ OUT_HELP = "directory for the evidence files, created when absent. It must not c
 
 
 def add_arguments(public: dict[str, argparse.ArgumentParser]) -> None:
-    """Add the options of inspect-host and probe to their parsers."""
+    """Register CLI options on the inspect-host and probe subcommand parsers."""
     inspection = public["inspect-host"]
     inspection.add_argument("--out", type=Path, required=True, help=OUT_HELP)
     inspection.add_argument(
@@ -48,7 +48,7 @@ def add_arguments(public: dict[str, argparse.ArgumentParser]) -> None:
 
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Run inspect-host or probe and return the exit code."""
+    """Execute inspect-host or probe and map failures to CLI exit codes."""
     os.umask(0o077)
     out = args.out.resolve()
     context = f"narwhal-engine: {args.command}"

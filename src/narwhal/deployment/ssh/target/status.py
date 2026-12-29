@@ -21,13 +21,13 @@ if TYPE_CHECKING:
 
 
 class Status:
-    """Deployment status of a run and its recorded stage entries."""
+    """Deployment status publisher and stage-record reader for an SSH run."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
 
     def publish_status(self) -> list[str]:
-        """Write the deployment status, upload it to each router host and return the warnings."""
+        """Build `deployment-status.json`, upload it to router hosts, and return warnings."""
         from ...pipeline import run_record
 
         try:
@@ -80,7 +80,7 @@ class Status:
         return warnings
 
     def recorded_entry(self, stage: str, instance: str) -> dict[str, Any]:
-        """Run record entry of a stage instance."""
+        """Return the `run.json` stage entry for `(stage, instance)`."""
         from ...pipeline import run_record
 
         entry: dict[str, Any] = run_record.read(self.deployment.directory)["stages"][

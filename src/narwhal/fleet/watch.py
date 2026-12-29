@@ -17,7 +17,7 @@ READ_SECONDS = 5.0
 
 
 class Reader:
-    """Reader of the state and metrics of the router in control, for the live view."""
+    """Synchronous context manager that polls state and metrics from the primary router."""
 
     def __init__(
         self,
@@ -49,6 +49,7 @@ class Reader:
             self._loop.close()
 
     def _cancel_pending(self) -> None:
+        """Cancel and drain any pending tasks on the private event loop."""
         pending = [task for task in asyncio.all_tasks(self._loop) if not task.done()]
         for task in pending:
             task.cancel()
@@ -61,7 +62,7 @@ class Reader:
         return self.client.url
 
     def fetch(self, url: str) -> tuple[dict[str, Any], str]:
-        """State and metrics text of the router in control."""
+        """Fetch `/narwhal/state` and `/metrics` from the primary router."""
         try:
             return self._loop.run_until_complete(self._read())
         except httpx.HTTPError:
@@ -70,6 +71,7 @@ class Reader:
             raise
 
     async def _read(self) -> tuple[dict[str, Any], str]:
+        """Read the primary router's state JSON and Prometheus metrics text."""
         response = await self.client.read(STATE_PATH, time.monotonic() + self.read_s)
         if response.status_code == 503:
             raise NoController(f"no router controls the fleet: {refusal(response)}")

@@ -9,7 +9,7 @@ UCX_PEER_RELEASE = (1, 22)
 
 
 def releases_peers(ucx_version: str | None, evicts: bool) -> bool:
-    """Whether the UCX version releases the GPU memory of a stopped peer."""
+    """Return True when `ucx_version` is at least 1.22 and peer TTL eviction is enabled."""
     try:
         version = tuple(int(part) for part in (ucx_version or "").split(".")[:2])
     except ValueError:
@@ -18,14 +18,14 @@ def releases_peers(ucx_version: str | None, evicts: bool) -> bool:
 
 
 def tagged(output: str, prefix: str) -> list:
-    """JSON records on the output lines with a prefix."""
+    """Parse JSON objects from lines in `output` that start with `prefix`."""
     return [
         json.loads(line[len(prefix) :]) for line in output.splitlines() if line.startswith(prefix)
     ]
 
 
 def probe_result(plan: dict, environment: dict[str, str], output: str) -> dict:
-    """Version, cache settings and peer release notes from the output of the runtime check."""
+    """Parse version, cache settings, and UCX peer-release notes from runtime check output."""
     records = tagged(output, "NARWHAL_IMAGE_RUNTIME=")
     if len(records) != 1:
         raise ValueError("runtime check requires one runtime version record")

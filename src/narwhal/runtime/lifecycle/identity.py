@@ -1,4 +1,4 @@
-"""Attestation and process identity checks of the engines."""
+"""Engine attestation and process identity checks."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ async def attest_member(
     nonce: str | None = None,
     identify: IdentityRead | None = None,
 ) -> AttestedIdentity:
-    """Attested identity of an engine, with its trust revoked when attestation fails."""
+    """Attest a member engine and revoke trust if attestation fails."""
     transport = router.lifecycle_transport if transport is None else transport
     router.attested_specs[endpoint(spec.url)] = spec
     if payload is None:
@@ -74,7 +74,7 @@ async def attest_member(
 
 
 async def live_process_start(router: NarwhalRouter, url: str) -> float:
-    """Process start time read from the sidecar of an attested engine."""
+    """Read the live process start timestamp from an attested engine's sidecar."""
     spec = router.attested_specs.get(endpoint(url))
     if spec is None:
         raise ValueError(f"{url} is no engine the router attested")
@@ -88,7 +88,7 @@ async def live_process_start(router: NarwhalRouter, url: str) -> float:
 
 
 def exclude_refused(router: NarwhalRouter, url: str) -> None:
-    """Hold the engine at a URL out of placement after it refused a connection."""
+    """Hold an engine out of placement until re-attested after a refused connection."""
     for spec in router.membership:
         if (
             endpoint(spec.url) != endpoint(url)
@@ -111,7 +111,7 @@ def exclude_refused(router: NarwhalRouter, url: str) -> None:
 async def check_process_identities(
     router: NarwhalRouter, engines: list[str] | None = None
 ) -> list[str]:
-    """Attest serving engines; eject any whose process changed or fails verification."""
+    """Attest serving engines and eject any whose process changed or failed checks."""
     from ..standby import controls_fleet
 
     cfg: FleetConfig = router.cfg
@@ -209,7 +209,7 @@ async def capture_process_identities(
     specs: dict[str, EngineSpec],
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[dict[str, float], dict[str, str]]:
-    """Process start times of engines before a drain, with the failure of each unreadable one."""
+    """Capture pre-drain process start timestamps and per-engine read failures."""
     starts: dict[str, float] = {}
     failures: dict[str, str] = {}
     if cfg.engine_contract is None or cfg.contract_missing():
@@ -236,7 +236,7 @@ async def capture_process_identities(
 
 
 async def allow_profile_recovery(router: NarwhalRouter, iid: str) -> bool:
-    """Check that a recovering engine still matches its profiles, and eject it when it does not."""
+    """Verify a recovering engine against its bound profiles, or eject it on mismatch."""
     from ..standby import controls_fleet
 
     manager = router.lifecycle

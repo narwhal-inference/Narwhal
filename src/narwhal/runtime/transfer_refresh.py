@@ -1,4 +1,4 @@
-"""Refresh of the transfer state of decode engines with a stale handoff path."""
+"""KV transfer-state refresh for decode engines with stale handoff paths."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ log = logging.getLogger("narwhal.transfer_refresh")
 
 
 class TransferRefresh:
-    """State of KV transfer refreshes."""
+    """In-flight tasks and held decode engine state for KV transfer refreshes."""
 
     def __init__(self) -> None:
         self.tasks: set[asyncio.Task[None]] = set()
@@ -24,7 +24,7 @@ class TransferRefresh:
 
 
 def stale_consumers(router: NarwhalRouter) -> dict[str, list[str]]:
-    """Decode engines with a stale handoff path, each with the producers of its stale paths."""
+    """Map each decode engine with stale handoff paths to its affected prefill engines."""
     held = router.transfer_refresh.held
     live = router.scheduler.live_instances()
     if held is not None and held in router.monitor.instances:
@@ -61,7 +61,7 @@ async def _refresh(
 
 
 def refresh_consumers(router: NarwhalRouter) -> None:
-    """Refresh an idle stale decode engine, or hold a busy one from placement."""
+    """Refresh an idle stale decode engine, or hold a busy one out of placement."""
     state = router.transfer_refresh
     if not router.role_switch.engine_held or state.tasks:
         return
@@ -74,8 +74,8 @@ def refresh_consumers(router: NarwhalRouter) -> None:
     idle = [iid for iid in stale if not instances[iid].prefill and not instances[iid].decode]
     if idle:
         iid = state.held if state.held in idle else idle[0]
-        # A refused refresh returns the engine to placement with its stale path, so the refresh
-        # waits while SGLang holds KV memory for aborted transfers.
+        # Wait while SGLang releases KV memory from aborted transfers. If SGLang refuses the
+        # refresh, the router returns the engine to placement with its stale path.
         task = asyncio.create_task(_refresh(router, iid, stale[iid], wait_releases=True))
         state.tasks.add(task)
         task.add_done_callback(state.tasks.discard)
@@ -101,7 +101,7 @@ def refresh_consumers(router: NarwhalRouter) -> None:
     for p in {p for producers in stale.values() for p in producers}:
         other = scheduler.other_builds(p)
         own = [inst for inst in decodes if inst.iid not in other]
-        # Keep the last decode engine of a build while another producer can use it.
+        # Keep a build's last decode engine in placement while another prefill engine can use it.
         if len(own) < 2 and any(scheduler.has_fresh_consumer(q, own) for q in serving - other):
             continue
         if not scheduler.has_fresh_consumer(p, own):
@@ -121,7 +121,7 @@ def refresh_consumers(router: NarwhalRouter) -> None:
 
 
 async def refresh_idle_consumers(router: NarwhalRouter) -> None:
-    """Refresh every idle decode engine with a stale handoff path."""
+    """Refresh every idle decode engine that has a stale handoff path."""
     if not router.role_switch.engine_held:
         return
     instances = router.monitor.instances

@@ -1,4 +1,4 @@
-"""Schema names and versions of the documents that Narwhal reads and writes."""
+"""Document schema names and version contracts across Narwhal."""
 
 from __future__ import annotations
 
@@ -39,14 +39,14 @@ API_GROUP = "narwhal-inference.com"
 
 @dataclass(frozen=True)
 class Contract:
-    """Schema name of a document with the versions that this build writes and reads."""
+    """Document schema name and the versions this build writes and reads."""
 
     schema: str
     current: int = 1
     older: tuple[int, ...] = ()
 
     def reads(self) -> tuple[int, ...]:
-        """Schema versions that this build reads."""
+        """Return all schema versions supported for reading."""
         return (*self.older, self.current)
 
 
@@ -56,8 +56,8 @@ CONTRACTS: dict[str, Contract] = {
     PROFILES: Contract("narwhal.profiles"),
     PROFILE_CARD: Contract("narwhal.profile-card"),
     SIMULATION_REPORT: Contract("narwhal.simulation-report"),
-    # Version 2, signed over no nonce, is what a router pair of mixed releases exchanges while it
-    # upgrades one router at a time. The next major release drops it.
+    # Rolling router upgrades exchange v2 handoffs (signed without a nonce) while primary and
+    # standby run mixed releases. Remove v2 support in the next major release.
     HANDOFF: Contract("narwhal.handoff", 3, older=(2,)),
     LEASE: Contract("narwhal.router-lease"),
     LEASE_FENCE: Contract("narwhal.lease-fence"),
@@ -81,24 +81,24 @@ CONTRACTS: dict[str, Contract] = {
 
 
 class ContractVersionError(ValueError):
-    """Error for a document whose schema or version this build does not read."""
+    """Error raised for an unsupported document schema or version."""
 
     pass
 
 
 def current(name: str) -> int:
-    """Schema version that this build writes for a contract."""
+    """Return the schema version this build writes for `name`."""
     return _contract(name).current
 
 
 def versioned(name: str, body: Mapping[str, Any]) -> dict[str, Any]:
-    """Document body with the schema name and current version of its contract."""
+    """Return a copy of `body` stamped with the contract's `schema` and `schema_version`."""
     spec = writer_contract(name, body)
     return {"schema": spec.schema, "schema_version": spec.current, **body}
 
 
 def writer_contract(name: str, body: Mapping[str, Any]) -> Contract:
-    """Contract of a document to write, whose body carries no schema fields of its own."""
+    """Validate that `body` defines no schema fields and return the `Contract` for `name`."""
     if "schema" in body or "schema_version" in body:
         fields = ", ".join(sorted({"schema", "schema_version"} & set(body)))
         raise ValueError(f"{name} body cannot replace {fields}")
@@ -106,13 +106,13 @@ def writer_contract(name: str, body: Mapping[str, Any]) -> Contract:
 
 
 def canonical_digest(value: Any) -> str:
-    """SHA-256 digest of a value in canonical JSON."""
+    """Compute the `sha256:` digest of `value` serialized as canonical JSON."""
     raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     return "sha256:" + sha256(raw).hexdigest()
 
 
 def validate_document(document: Any, name: str) -> int:
-    """Check the schema of a document and return its schema version."""
+    """Validate `document` against contract `name` and return its schema version."""
     if not isinstance(document, Mapping):
         raise ContractVersionError(f"{name} document must be an object")
     spec = _contract(name)
@@ -139,7 +139,7 @@ def validate_document(document: Any, name: str) -> int:
 
 
 def validate_any_document(document: Any, names: tuple[str, ...]) -> tuple[str, int]:
-    """Check a document against the contract of its schema and return the name and version."""
+    """Validate `document` against any contract in `names` and return `(name, version)`."""
     if not names:
         raise ValueError("at least one contract name is required")
     if not isinstance(document, Mapping):
@@ -153,7 +153,7 @@ def validate_any_document(document: Any, names: tuple[str, ...]) -> tuple[str, i
 
 
 def validate_jsonl_row(row: Any, *names: str) -> tuple[str, int]:
-    """Check a JSONL row, or its `meta` header, and return the contract name and version."""
+    """Validate a JSONL row (or its `meta` header) and return `(name, version)`."""
     if not isinstance(row, Mapping):
         raise ContractVersionError("JSONL row must be an object")
     document = row.get("meta") if isinstance(row.get("meta"), Mapping) else row
@@ -161,7 +161,7 @@ def validate_jsonl_row(row: Any, *names: str) -> tuple[str, int]:
 
 
 def read_jsonl(path: Path, *names: str) -> list[dict[str, Any]]:
-    """Rows of a JSONL file, each checked against the contracts."""
+    """Read and validate all non-empty JSONL rows from `path` against `names`."""
     rows: list[dict[str, Any]] = []
     for line_number, line in enumerate(path.read_text().splitlines(), start=1):
         if not line.strip():
@@ -176,7 +176,7 @@ def read_jsonl(path: Path, *names: str) -> list[dict[str, Any]]:
 
 
 def read_json(path: Path, name: str) -> dict[str, Any]:
-    """JSON document of a file, checked against its contract."""
+    """Read a JSON file from `path` and validate it against contract `name`."""
     try:
         document = json.loads(path.read_text())
     except json.JSONDecodeError as exc:
@@ -186,7 +186,7 @@ def read_json(path: Path, name: str) -> dict[str, Any]:
 
 
 def manifest() -> dict[str, Any]:
-    """Manifest of every contract with the versions that this build writes and reads."""
+    """Build the contract version manifest for all registered schemas."""
     rows = {
         name: {
             "schema": spec.schema,

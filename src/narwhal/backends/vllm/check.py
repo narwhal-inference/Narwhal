@@ -1,4 +1,4 @@
-"""Runtime check of a vLLM engine image."""
+"""Runtime check script builder for vLLM engine images."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .runtime import engine_arguments
 
 
 def probe(context: CheckContext) -> list[str]:
-    """Python arguments that check the packages, connector and tokenizer of the image."""
+    """Build Python `-c` arguments that verify image packages, NIXL, and the tokenizer."""
     plan = context.plan
     ds_required = model_conv_state_layers(Path(plan["model_dir"]))
     if ds_required and context.environment.get("VLLM_SSM_CONV_STATE_LAYOUT") != "DS":

@@ -1,4 +1,4 @@
-"""Images stage: the role files of each host and the release images pulled on it."""
+"""Per-host role files and release image pulls for SSH deployments."""
 
 from __future__ import annotations
 
@@ -54,26 +54,26 @@ MONITORING = ("prometheus", "grafana", "grafana-image-renderer")
 
 
 def remote_dir(run_id: str) -> str:
-    """Directory of a run on each host."""
+    """Return the remote run directory path for `run_id`."""
     if not _RUN_ID.fullmatch(run_id):
         raise ValueError("run ID must be 32 lowercase hexadecimal characters")
     return f"{DEPLOY_ROOT}/{run_id}"
 
 
 def launches(run_id: str, role: str) -> str:
-    """Launch directory of an engine role within the run directory of its host."""
+    """Return the remote launch directory path for `role` within `run_id`."""
     return f"{launch_root(run_id)}/{role}"
 
 
 def required(env: Mapping[str, str], name: str, value: str) -> str:
-    """Value of a required environment variable."""
+    """Return `env[name]` or raise `ValueError` when unset or empty."""
     if not env.get(name):
         raise ValueError(f"Set {name} to {value}")
     return env[name]
 
 
 def role_files(host: Host, helper_names: Sequence[str]) -> list[str]:
-    """Names of the role files that a host receives."""
+    """List the role file names staged for `host`."""
     files = [f".env.{role}" for role in host.roles]
     files += [f"engine-launch.{role}.json" for role in host.roles if role.startswith("engine-")]
     if any(role.startswith("engine-") for role in host.roles):
@@ -86,12 +86,12 @@ def role_files(host: Host, helper_names: Sequence[str]) -> list[str]:
 
 
 def attested(host: Host) -> bool:
-    """Whether a host runs a router or an attestation sidecar, which read the attestation key."""
+    """Return True when `host` runs a router or engine role that reads the attestation key."""
     return any(role in ROUTER_ROLES or role.startswith("engine-") for role in host.roles)
 
 
 def target(name: str) -> str:
-    """Destination of a role file within the run directory of a host."""
+    """Map a staged role file name to its relative path inside a host's run directory."""
     if name.startswith(".env."):
         return env_file(name.removeprefix(".env."))
     if name == "fleet.local.json":
@@ -106,7 +106,7 @@ def target(name: str) -> str:
 
 
 def write_roles(hosts: list[Host], env: Mapping[str, str], output: Path, revision: str) -> None:
-    """Write the environment, launch and fleet files for the roles of every host."""
+    """Write per-host environment, launch, helper, and fleet files under `output`."""
     fleet_path = Path(required(env, "NARWHAL_FLEET", "the fleet file that discovery wrote"))
     fleet = json.loads(fleet_path.read_text())
     selected: dict[str, dict[str, str]] = {}
@@ -172,7 +172,7 @@ def write_roles(hosts: list[Host], env: Mapping[str, str], output: Path, revisio
 def wanted(
     host: Host, env: Mapping[str, str], manifest: release_manifest.Manifest
 ) -> dict[str, release_manifest.Image]:
-    """Release images needed by the roles of a host."""
+    """Return the release images required by `host`'s assigned roles."""
     found = {release_manifest.HOST: manifest.images[release_manifest.HOST]}
     if "load-balancer" in host.roles:
         haproxy = manifest.images["haproxy"]
@@ -220,12 +220,12 @@ def _backend(env: Mapping[str, str]) -> str:
 
 
 def engine_name(backend: str) -> str:
-    """Name of the engine image of a backend in the images record."""
+    """Return the images-record key for `backend`'s engine image."""
     return f"engine-{backend}"
 
 
 def recorded(imaged: Path, name: str) -> str:
-    """Image ID recorded by the images stage for an image on a host."""
+    """Read the recorded image ID for `name` from `images.json` in `imaged`."""
     found = json.loads((imaged / EVIDENCE).read_text())["images"]
     if name not in found:
         raise ValueError(f"the images stage pulled no {name} image on this host; run it again")
@@ -233,7 +233,7 @@ def recorded(imaged: Path, name: str) -> str:
 
 
 def pull_script(images: Mapping[str, release_manifest.Image], *, pull: bool = True) -> str:
-    """Shell script that finds each image on a host and pulls the missing ones."""
+    """Build a shell script that inspects images on a host and pulls missing ones."""
     pulls = "\n".join(
         f"find {shlex.quote(name)} {shlex.quote(image.reference)}"
         for name, image in sorted(images.items())
@@ -264,7 +264,7 @@ find() {{
 
 
 def found_images(output: str) -> tuple[str, dict[str, str]]:
-    """Docker platform and image IDs parsed from the output of the pull script."""
+    """Parse the Docker platform and image IDs from `pull_script` output."""
     platform = next((m[1] for m in map(_PLATFORM.fullmatch, output.splitlines()) if m), "")
     images = {m[1]: m[2] for m in map(_FOUND.fullmatch, output.splitlines()) if m}
     return platform, images
@@ -276,7 +276,7 @@ def check(
     found: Mapping[str, str],
     images: Mapping[str, release_manifest.Image],
 ) -> None:
-    """Check the image IDs found on a host against the release manifest."""
+    """Verify that image IDs found on `host` match the release manifest."""
     problems = []
     for name, image in sorted(images.items()):
         image_id = found.get(name)
@@ -292,8 +292,7 @@ def check(
         raise ValueError(f"{host.id}: " + "; ".join(problems))
 
 
-# Role files that a host keeps only while it runs the role that receives them. Releases before
-# the environment directory kept each role's environment in runs/deployment/.env.<role>.
+# Clean up role files for roles removed from the host, including legacy runs/deployment/.env.*.
 STALE = (
     f"runs/deployment/.env.* {ENV_DIRECTORY}/.env.* runs/deployment/fleet.json "
     f"runs/deployment/profiling-limits.json {ATTESTATION_KEY_PATH} config/engine-launch.*.json"
@@ -301,7 +300,7 @@ STALE = (
 
 
 def copy_script(remote: str, files: Mapping[str, str]) -> str:
-    """Shell script that unpacks the role files on a host and verifies their digests."""
+    """Build a shell script that unpacks role files and verifies their SHA-256 digests."""
     checks = "\n".join(
         f"place {shlex.quote(name)} {expected} {shlex.quote(target(name))}"
         for name, expected in sorted(files.items())
@@ -332,7 +331,7 @@ done
 
 
 def archive(directory: Path, names: Sequence[str]) -> bytes:
-    """Tar archive of the named files of a directory."""
+    """Pack `names` from `directory` into an in-memory PAX tar archive."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for name in names:
@@ -346,7 +345,7 @@ def archive(directory: Path, names: Sequence[str]) -> bytes:
 def copy(
     ssh: SSH, host: Host, directory: Path, remote: str, helper_names: Sequence[str]
 ) -> list[str]:
-    """Copy the role files of a host to its run directory and return their paths there."""
+    """Upload `host`'s role files to `remote` and return their installed relative paths."""
     names = role_files(host, helper_names)
     expected = {name: file_digest(directory / name) for name in names}
     with tempfile.TemporaryDirectory(prefix="narwhal-roles-") as folder:
@@ -357,7 +356,7 @@ def copy(
 
 
 def missing_script(remote: str, paths: Sequence[str]) -> str:
-    """Shell script that prints each role file, or the run directory, missing from a host."""
+    """Build a shell script that prints `remote` or any missing role file path."""
     return (
         f"cd {shlex.quote(remote)} 2> /dev/null || {{ echo {shlex.quote(remote)}; exit 0; }}\n"
         f"for path in {' '.join(shlex.quote(path) for path in paths)}; do\n"
@@ -367,6 +366,6 @@ def missing_script(remote: str, paths: Sequence[str]) -> str:
 
 
 def helper_names(env: Mapping[str, str]) -> list[str]:
-    """Names of the helper scripts of the fleet's engine backend."""
+    """Return the helper script filenames for the fleet's engine backend."""
     fleet = json.loads(Path(required(env, "NARWHAL_FLEET", "the fleet file")).read_text())
     return [helper.name for helper in helpers(launcher(fleet.get("engine", {}).get("backend")))]

@@ -1,70 +1,74 @@
 ---
-description: Trace a Narwhal fleet's processes, router components, and request path from arrival to journal row.
+description: Trace a Narwhal fleet's processes, router components, media prompt sizer, monitoring loop, and completion request path.
 type: concept
 ---
 
 # Architecture
 
-A client sends one request to the router. A prefill engine processes the prompt and a decode engine generates the reply. To bring up a fleet, see [Deploy](../deploy/index.md).
+Clients send completion requests to `narwhal-serve`. For each request, a prefill engine processes the prompt and a decode engine generates the reply. To start a fleet, see [Deploy](../deploy/index.md).
 
 ## Disaggregated serving with role changes
 
-A large language model (LLM) request has two phases. Prefill processes the prompt and builds the key-value (KV) cache. Decode generates the output tokens from that cache. The two phases load an engine differently, so a fleet can serve them on the same engines or on separate ones.
+Large language model (LLM) inference runs in two phases. Prefill processes the prompt to build its key-value (KV) cache, and decode generates output tokens from that cache. Because the two phases load an engine differently, a fleet can run them together or split them across dedicated engines.
 
-An aggregated fleet runs both phases on every engine, where they compete for the same compute.
+An aggregated fleet runs both phases on every engine, so prefill and decode compete for the same compute.
 
 ![Requests pass through a round-robin router to four identical engines, and each engine serves both prefill and decode.](../assets/architectures/aggregated.svg)
 
-A disaggregated fleet separates the phases onto dedicated engines, handing each prompt's KV cache from prefill to decode. With a fixed split, one pool can sit idle while the other saturates.
+A disaggregated fleet assigns dedicated engines to each phase and transfers each prompt's KV cache from prefill to decode. With a fixed split, one pool can sit idle while the other saturates.
 
 ![A phase-aware router sends requests to two fixed prefill engines, which hand the KV cache to two fixed decode engines.](../assets/architectures/static.svg)
 
-A fleet can resize its split by re-provisioning, draining and restarting an engine each time it moves between pools.
+Re-provisioning resizes the split by draining and restarting an engine each time it moves between pools.
 
 ![A planner resizes the pools by re-provisioning, and one engine drains and restarts while it moves to the decode pool.](../assets/architectures/coldswap.svg)
 
-Narwhal reassigns roles on running engines. Model weights stay loaded, new requests follow the updated split, and in-flight requests finish on their current engine. See [Role control](role-control.md) for how the router decides when to switch.
+Narwhal reassigns roles on running engines while model weights stay loaded. In-flight requests finish on their current engine, and new arrivals follow the updated split. See [Role control](role-control.md).
 
-![A controller reads load telemetry and relabels one engine from decode to prefill while its weights stay loaded, which changes the split from 2:2 to 3:1.](../assets/architectures/hotswap.svg)
+![A controller reads load telemetry and switches one loaded engine from decode to prefill, changing the split from 2:2 to 3:1.](../assets/architectures/hotswap.svg)
 
-## Processes of a fleet
+<a id="processes-of-a-fleet"></a>
+
+## Fleet processes
 
 | Process | Command | Purpose |
 | --- | --- | --- |
-| Router | `narwhal-serve` | Serves the completion routes for one model, places requests on prefill and decode engines, and runs role control and engine monitoring. |
-| Engine | A vLLM, SGLang, TensorRT-LLM, or llama.cpp server | Runs prefill or decode for requests routed to it. |
-| Attestation sidecar | `narwhal-attest` | Runs beside one engine, reporting its process identity, launch settings, and cached prompt prefixes. |
-| Standby router | `narwhal-serve` | Shadows the primary's state, acquires the lease when released or expired, and takes over. |
-| Witness | `narwhal-witness` | Holds the router lease for a witness-backed router pair. |
+| Router | `narwhal-serve` | Serves completion routes for one model, places requests on prefill and decode engines, and runs role control and health checks. |
+| Engine | vLLM, SGLang, TensorRT-LLM, or llama.cpp server | Runs prefill or decode for requests routed to it. |
+| Attestation sidecar | `narwhal-attest` | Runs beside one engine and reports its process identity, launch settings, and cached prompt prefixes. |
+| Standby router | `narwhal-serve` | Shadows the primary's state, acquires an expired or released lease, and takes over fleet control. |
+| Witness | `narwhal-witness` | Holds the shared lease for a witness-backed router pair. |
 
-A single-router fleet runs only the router and engines. A router pair also needs a lease and a load balancer routing clients to the router returning HTTP 200 on `/ready`. See [Router lease and failover](router-failover.md). On Kubernetes, the chart's controller creates and replaces these processes. See [Kubernetes controller](kubernetes-controller.md).
+A single-router fleet runs without a standby or witness. A primary and standby pair shares a lease and sits behind a load balancer targeting whichever router returns HTTP 200 on `/ready`. See [Router lease and failover](router-failover.md). On Kubernetes, the chart's controller creates and replaces these workloads. See [Kubernetes controller](kubernetes-controller.md).
 
-Every engine in a fleet shares one backend and KV connector. See [Engine backends](../reference/backends.md) for backend capabilities.
+Every engine in a fleet shares one backend and one KV connector. See [Engine backends](../reference/backends.md).
 
-## Path of one request
+<a id="path-of-one-request"></a>
 
-Each request to `POST /v1/completions` or `POST /v1/chat/completions` moves through ten steps, naming each router component where it first acts:
+## Request path
 
-1. **Ingress.** Ingress middleware assigns a request ID and a deadline of `serving.request_timeout_s` from arrival. It rejects the request with HTTP 429 if the in-flight limit is reached or the router is saturated.
-2. **Validation.** The router returns HTTP 503 while unready. It rejects oversized bodies, invalid JSON, wrong model names, and `n` or `best_of` above 1 (the prefill leg generates one token, so higher values would disagree between legs).
-3. **Arrival.** The router records estimated prompt length and requested output length as demand for role control. The estimate divides text and tool characters by `engine.chars_per_token`, plus image tokens sized from dimensions (see [Media prompt sizing](#media-prompt-sizing)). The request then claims or queues for an admission seat.
-4. **Sizing.** Unless the prompt is already token IDs, the sizer asks the least busy live engine to tokenize it. It hashes those IDs into prefix blocks and counts leading cached blocks on each engine. See [Prefix residency](prefix-residency.md). If media tokenization times out after `engine.tokenize_timeout_s`, the sizer keeps the estimate.
-5. **Prefill placement.** The scheduler estimates prefill latency per engine and chooses one. In `predictive` mode, the router refuses requests whose projected TTFT exceeds the budget or that cannot get a decode slot in time. See [Placement](placement.md) and [Admission and retries](admission.md).
-6. **Prefill leg.** The engine client sends the body to the prefill engine with `max_tokens: 1`, `stream: false`, and KV connector fields. The router discards the returned token.
-7. **Decode placement.** The scheduler picks a decode engine, avoiding the request's prefill engine whenever another decode engine is available.
-8. **Decode leg.** The engine client sends the original prompt to the decode engine with handoff parameters and `stream: true`. The decode engine pulls the KV cache from prefill and generates the reply. See [KV handoff](kv-handoff.md).
-9. **Relay.** Streaming clients receive decode events as they arrive. For non-streaming requests, the router collects all events into one JSON response.
-10. **Outcome.** The router releases the request from both engines, records its outcome, and queues a journal row with engines, timings, and attempts for the background writer.
+Each request to `POST /v1/completions` or `POST /v1/chat/completions` passes through ten steps:
 
-With a concurrent connector, the router places decode before starting prefill and runs both legs together.
+1. Ingress middleware assigns a request ID and sets a deadline `serving.request_timeout_s` from arrival. If the router reaches its in-flight limit or saturates, ingress rejects the request with HTTP 429.
+2. While unready, the router returns HTTP 503. Validation rejects oversized bodies, invalid JSON, wrong model names, and `n` or `best_of` above 1. Because prefill generates one token, higher sample counts would disagree across legs.
+3. On arrival, the router estimates prompt tokens by dividing text and tool characters by `engine.chars_per_token` and adding image tokens ([Media prompt sizing](#media-prompt-sizing)). It records prompt and requested output lengths as role-control demand, then claims or queues for an admission seat.
+4. Unless the prompt already contains token IDs, the sizer asks the least busy live engine to tokenize it. If media tokenization exceeds `engine.tokenize_timeout_s`, the sizer keeps the arrival estimate. Otherwise, it hashes token IDs into blocks and counts leading cached blocks per engine ([Prefix residency](prefix-residency.md)).
+5. The scheduler estimates prefill latency per candidate and selects a prefill engine ([Placement](placement.md)). In `predictive` mode, the router refuses requests projected to miss the TTFT budget or wait too long for decode ([Admission and retries](admission.md)).
+6. The engine client sends the request to the prefill engine with `max_tokens: 1`, `stream: false`, and KV connector fields, then discards the returned token.
+7. The scheduler selects a decode engine, skipping the request's prefill engine whenever another decode engine is available.
+8. The engine client sends the original prompt to the decode engine with handoff parameters and `stream: true`. The decode engine pulls the KV cache from the prefill engine and generates the reply ([KV handoff](kv-handoff.md)).
+9. The router streams decode events to streaming clients as they arrive, or collects them into one JSON response.
+10. On completion, the router releases the request from both engines, records the outcome, and queues a journal row with engines, timings, and attempts.
 
-When the prefill engine serves a request alone, `predictive` admission checks only projected TTFT against the budget. The router replaces the prefill leg, decode placement, and decode leg with a single streamed call to the prefill engine, then relays or collects its events. See [Sequential connectors](kv-handoff.md#sequential-connectors).
+With a [concurrent connector](kv-handoff.md#concurrent-connector), the router selects the decode engine before starting prefill and runs both legs together.
 
-If an attempt fails before any output reaches the client, the router can retry on other engines. Failed legs also count against their engine. See [Engine health](engine-health.md).
+When a prefill engine serves a single-leg request alone, the router sends one streamed call to that engine. In `predictive` mode, admission checks only projected TTFT against the budget. See [Sequential connectors](kv-handoff.md#sequential-connectors).
+
+If an attempt fails before any output reaches the client, the router counts the failure against that engine and may retry on peers. See [Admission and retries](admission.md#retries) and [Engine health](engine-health.md).
 
 ## Media prompt sizing
 
-To count an image's tokens, an engine decodes the image and runs the model's image processor. The prefill and decode engines repeat that work during serving, so the router keeps a lightweight token estimator for arrival demand and for tokenization timeouts.
+Counting exact image tokens requires decoding the image and running the model's image processor. Because prefill and decode engines repeat that work during inference, the router keeps a lightweight token estimator for arrival demand and tokenization timeouts.
 
 ### Token estimate and online fit
 
@@ -76,45 +80,49 @@ The estimator sums three non-negative terms:
 | Per-image | Framing tokens such as vision start and end markers | `2` |
 | Per-pixel | Visual patch tokens | `1` token per 28×28 pixels (Qwen2-VL default) |
 
-For a base64 `data:` URL, the router reads image width and height from the PNG, JPEG, GIF, WebP, BMP, or AVIF header. Because image processors rescale inputs to a model-specific pixel range, configure `serving.media_min_pixels` and `serving.media_max_pixels` to match the model's processor limits (see [Serving](../reference/configuration/serving.md#media)). Without those settings, the router uses raw pixel counts, which over- or underestimates tokens for models that rescale images. When image dimensions are unreadable, such as at a web URL, the router substitutes `serving.media_max_pixels`, or 1,048,576 pixels if unset.
+For base64 `data:` URLs, the router reads image width and height from PNG, JPEG, GIF, WebP, BMP, or AVIF headers. Set `serving.media_min_pixels` and `serving.media_max_pixels` to match the model processor's rescale bounds (see [Serving](../reference/configuration/serving.md#media)). When unset, the router uses raw pixel counts, which over- or underestimates tokens for models that rescale images. When dimensions are unreadable, such as at a remote web URL, the router substitutes `serving.media_max_pixels`, or 1,048,576 pixels if unset.
 
-When `engine.tokenize` is `true`, the router refits the three terms from engine tokenize counts whenever image sizes are readable. It subtracts its text-and-tools estimate and runs a non-negative weighted least-squares fit favoring recent counts. Starting values carry weight 0.1, so observed counts dominate after several image sizes. Two bounds limit shifts from a single outlier (such as a tiny image, many tools, or a long system prompt):
+When `engine.tokenize` is `true`, the router refits the three terms from engine tokenize counts whenever image dimensions are readable. It subtracts its text-and-tools estimate and runs a non-negative weighted least-squares fit favoring recent counts. Starting values carry weight 0.1, so observed counts dominate after several image sizes. Two bounds cap the shift from a single outlier, such as a tiny image, many tools, or a long system prompt:
 
-- Observed counts are clamped to between 0.5× and 2× the current estimate.
-- One count shifts the estimate for any image request by at most a factor of 1.5, plus or minus 1 token per image and 1 token per megapixel so a zero term can recover.
+- The fitter clamps each observed count to between 0.5× and 2× the current estimate.
+- One sample shifts any image request's estimate by at most 1.5×, plus or minus 1 token per image and 1 token per megapixel. That additive margin lets a zero term recover.
 
-With `engine.tokenize` set to `false`, the three terms stay at their starting values.
+When `engine.tokenize` is `false`, the three terms stay at their starting values.
 
 ### Tokenization timeouts and reporting
 
-All tokenize attempts for a media request share one `engine.tokenize_timeout_s` deadline, because each engine decodes the media again:
+Because each engine decodes media again, all tokenize attempts for one media request share a single `engine.tokenize_timeout_s` deadline:
 
-- If an engine accepts the connection and misses the deadline, the sizer backs off from that engine without recording a failure and keeps the estimate.
-- If an engine refuses the connection or returns a transient error, the sizer records a failure and tries another live engine while time remains. If every attempt fails or time expires, the sizer keeps the estimate instead of failing the request.
+- If a connected engine misses the deadline, the sizer backs off from that engine without recording a failure and keeps the estimate.
+- If an engine refuses the connection or returns a transient error, the sizer records a failure and tries another live engine while time remains. Once every attempt fails or time expires, the sizer keeps the estimate instead of failing the request.
 
-Each fallback increments `narwhal_media_length_estimates_total` and logs `estimated the length of <n> media prompts` at most once per minute. Each request's journal row records the length source in `input_len_source` and the arrival estimate in `input_estimate`. The router omits `usage` on non-streaming responses when only an estimate is available for a media prompt. See [Responses](../reference/http-api/completions.md#responses) for details, and [Request body](../reference/http-api/completions.md#request-body) for media body and pixel limits.
+Each fallback increments `narwhal_media_length_estimates_total` and logs `estimated the length of <n> media prompts` at most once per minute. The journal row records the length source in `input_len_source` and the arrival estimate in `input_estimate`. When only an estimate is available for a non-streaming media prompt, the router omits `usage` from the response. See [Responses](../reference/http-api/completions.md#responses) and [Request body](../reference/http-api/completions.md#request-body).
 
-## Parts of the router
+<a id="parts-of-the-router"></a>
 
-The router runs as a single process with one event loop. The first four components handle each request, while the role controller and monitoring loop run between requests. The journal records both:
+## Router components
 
-- **Ingress**: Counts completion requests, enforces the in-flight limit, and authenticates control requests.
-- **Sizer**: Counts prompt tokens and matches prompts against engine prefix caches.
-- **Scheduler**: Estimates per-engine latency, picks prefill and decode engines, and tracks excluded engines.
-- **Engine client**: Runs prefill and decode HTTP legs and probes engine health.
-- **Role controller**: Estimates demand and moves engines between prefill and decode.
-- **Monitoring loop**: Runs role control, health checks, readmission, and liveness sweeps. See [Monitoring loop](#monitoring-loop).
-- **Journal**: JSON Lines file storing one row per request and per control event.
+`narwhal-serve` runs in one process on a single `uvloop` event loop:
 
-Latency estimates come from engine profiles measured before the router starts. See [Profiles and cost models](profiles.md).
+| Component | Responsibility |
+| --- | --- |
+| Ingress | Counts in-flight completion requests, rejects overload at arrival, and authenticates control routes. |
+| Sizer | Tokenizes prompts, estimates media lengths, and matches prompts against engine prefix caches. |
+| Scheduler | Estimates per-engine latency, picks prefill and decode engines, and tracks excluded engines. |
+| Engine client | Executes prefill and decode HTTP legs and probes engine health. |
+| Role controller | Tracks sliding-window demand and shifts engines between prefill and decode. |
+| Monitoring loop | Runs periodic role control, drift scoring, readmission probes, and liveness sweeps. |
+| Journal | Appends one JSON Lines row per completed request and per control event. |
 
-Because uvloop accepts only one new connection per listener per event-loop turn, the router duplicates each listening socket across 16 file descriptors and listens on all of them.
+The scheduler and role controller read latency curves from engine profiles measured before startup. See [Profiles and cost models](profiles.md).
+
+Because `uvloop` accepts one new connection per listener per event-loop turn, the router duplicates each listening socket across 16 file descriptors.
 
 The router closes client connections that sit idle for 620 s after a response. Sending a request just as the router closes the socket drops that request. The 620 s window exceeds both AIPerf's default reuse time (300 s) and HAProxy's shipped idle limit (`timeout server 10m`). In `inferencePool` gateway mode, the Gateway connects directly and may hold idle connections open longer than 620 s.
 
 ## Monitoring loop
 
-Only the lease-holding router runs the monitoring loop, once every `controller.monitor_interval_s`. Each pass executes these stages in order:
+Only the lease-holding router runs the monitoring loop, once every `controller.monitor_interval_s`. Each pass runs nine stages in order:
 
 | Stage | Work |
 | --- | --- |
@@ -128,12 +136,12 @@ Only the lease-holding router runs the monitoring loop, once every `controller.m
 | `telemetry` | Updates role-floor state and logs pool loads. |
 | `handoff` | Publishes control state for the standby router. |
 
-A second loop refreshes engine prefix-cache views on the same interval (`residency` stage). Between passes, requests projected to miss TTFT wake the loop for an early role evaluation. With `controller.reactive.decode_recovery` enabled, `slot_wait` refusals do the same.
+A second loop refreshes engine prefix-cache views on the same interval (`residency` stage). Between passes, requests projected to miss TTFT wake the monitoring loop for an early role evaluation. With `controller.reactive.decode_recovery` enabled, `slot_wait` refusals wake the loop as well.
 
-If a stage raises an error, the pass counts as failed. After `controller.monitor_failure_limit` consecutive failures, the router marks monitoring degraded, stops placing new prefill work, and returns HTTP 503 (`monitoring degraded...`) on `/ready`. The next clean pass clears that state.
+Any stage error marks the pass as failed. After `controller.monitor_failure_limit` consecutive failures, the router marks monitoring degraded, stops placing new prefill work, and returns HTTP 503 (`monitoring degraded...`) on `/ready`. The next clean pass clears that state.
 
 ## What the operator observes
 
-- `GET /narwhal/state` exposes live router state: pools, loads, the latest controller decision, excluded engines, and monitoring stages. See [State route](../reference/http-api/state.md).
-- `GET /metrics` exports the same state for Prometheus. See [Traffic metrics](../reference/telemetry/traffic-metrics.md).
-- The journal records one row per request with prefill engine, decode engine, and outcome. See [Request journal](../reference/files/journal.md).
+- `GET /narwhal/state` exposes live pools, loads, the latest controller decision, excluded engines, and monitoring stage health. See [State route](../reference/http-api/state.md).
+- `GET /metrics` exports router and fleet metrics for Prometheus. See [Traffic metrics](../reference/telemetry/traffic-metrics.md).
+- The journal writes one row per request with chosen engines, timings, and outcome. See [Request journal](../reference/files/journal.md).

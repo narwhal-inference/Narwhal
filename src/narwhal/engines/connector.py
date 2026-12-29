@@ -11,13 +11,13 @@ from typing import Any, ClassVar, Literal, Protocol
 
 
 class HandoffExpired(Exception):
-    """KV handoff that outlived its lease before decode used it."""
+    """KV handoff whose lease expired before the decode leg started."""
 
     ...
 
 
 class HandoffStepError(Exception):
-    """Staged handoff error."""
+    """Failure during a staged KV handoff control call."""
 
     def __init__(self, status: int, detail: str, reply: str = "") -> None:
         super().__init__(f"handoff step failed ({status}): {detail[:240]}")
@@ -27,10 +27,10 @@ class HandoffStepError(Exception):
 
 
 class EngineCalls(Protocol):
-    """Control calls made by a handoff to an engine."""
+    """HTTP control interface used by staged KV handoff connectors."""
 
     async def get(self, url: str, path: str, *, timeout_s: float) -> dict[str, Any]:
-        """JSON object fetched from an engine path."""
+        """Fetch a JSON object from an engine endpoint."""
         ...
 
     async def post(
@@ -61,7 +61,7 @@ class PrefillResult:
     continuation: Literal["original_prompt"] = field(default="original_prompt", init=False)
 
     def parameters(self) -> dict[str, Any]:
-        """Handoff parameters decoded from the descriptor."""
+        """Decode and validate the JSON handoff parameters from the descriptor."""
         params = json.loads(self.descriptor_json)
         if not isinstance(params, dict) or not params:
             raise ValueError("handoff parameters must be a nonempty object")
@@ -72,7 +72,7 @@ LegOrder = Literal["sequential", "concurrent"]
 
 
 class KvHandoff(ABC):
-    """Transfer of the KV cache from a prefill engine to a decode engine."""
+    """KV cache transfer protocol between a prefill engine and a decode engine."""
 
     name: str
     contract_name: str
@@ -84,12 +84,12 @@ class KvHandoff(ABC):
 
     @property
     def concurrent(self) -> bool:
-        """Whether the prefill and decode legs run at the same time."""
+        """Whether the prefill and decode legs run concurrently."""
         return self.leg_order == "concurrent"
 
     @abstractmethod
     def handoff_bound(self, lease_s: int) -> float:
-        """Seconds that a handoff stays usable under a KV lease."""
+        """Return how many seconds a handoff descriptor remains valid under a KV lease."""
         ...
 
     async def claim(self, calls: EngineCalls, url: str, phase: HandoffPhase) -> dict[str, Any]:
@@ -97,11 +97,11 @@ class KvHandoff(ABC):
         return {}
 
     def release(self, url: str, phase: HandoffPhase, seat: Mapping[str, Any]) -> None:
-        """Return a claimed seat to its engine."""
+        """Release a previously claimed staged-handoff seat on an engine."""
         return None
 
     def forget(self, url: str) -> None:
-        """Drop the handoff state held for an engine."""
+        """Clear cached handoff state for an engine URL."""
         return None
 
     async def export(
@@ -113,7 +113,7 @@ class KvHandoff(ABC):
         *,
         timeout_s: float,
     ) -> PrefillResult:
-        """Export the prefilled KV state from the producer and return the updated result."""
+        """Export prefilled KV state from the prefill engine and return the updated descriptor."""
         return result
 
     async def restore(
@@ -125,26 +125,26 @@ class KvHandoff(ABC):
         *,
         timeout_s: float,
     ) -> None:
-        """Load the exported KV state into the consumer."""
+        """Load exported KV state into the decode engine."""
         return None
 
     def discard(self, result: PrefillResult) -> None:
-        """Free the exported state of a finished handoff."""
+        """Discard exported KV state after a handoff finishes."""
         return None
 
     def first_token_bound(self, limit: float | None) -> float | None:
-        """First-token time limit of the decode leg."""
+        """Return the effective first-token timeout in seconds for the decode leg."""
         return limit
 
     def rendezvous(self, producer: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Parameters shared by both legs of a concurrent handoff."""
+        """Build rendezvous parameters shared between concurrent prefill and decode legs."""
         return None
 
     @abstractmethod
     def prefill_body(
         self, body: dict[str, Any], rendezvous: dict[str, Any] | None
     ) -> dict[str, Any]:
-        """Request body of the prefill leg."""
+        """Build the request body for the prefill leg."""
         ...
 
     @abstractmethod
@@ -157,17 +157,17 @@ class KvHandoff(ABC):
         url: str,
         endpoint: str,
     ) -> dict[str, Any]:
-        """Request body of the decode leg."""
+        """Build the request body for the decode leg."""
         ...
 
     def prefill_result(
         self, payload: dict[str, Any], *, url: str, endpoint: str, request_id: str | None
     ) -> PrefillResult | None:
-        """Handoff descriptor read from a prefill response."""
+        """Extract the handoff descriptor from a prefill response payload."""
         return None
 
     def check_handoff(self, result: object, endpoint: str) -> None:
-        """Reject a prefill result from another connector or endpoint."""
+        """Validate that a prefill descriptor matches this connector and endpoint."""
         if not isinstance(result, PrefillResult):
             raise ValueError("decode requires the typed result returned by prefill")
         if result.connector != self.name or result.endpoint != endpoint:
@@ -175,7 +175,7 @@ class KvHandoff(ABC):
 
 
 class KvConnector(KvHandoff):
-    """Handoff in which prefill finishes before decode starts."""
+    """Sequential KV handoff where prefill completes before decode starts."""
 
     leg_order: ClassVar[LegOrder] = "sequential"
 
@@ -183,29 +183,29 @@ class KvConnector(KvHandoff):
 
     @abstractmethod
     def prefill_params(self) -> dict[str, Any]:
-        """Body fields that make an engine export its KV cache on prefill."""
+        """Return request body fields that instruct the prefill engine to export KV state."""
         ...
 
     def prefill_body(
         self, body: dict[str, Any], rendezvous: dict[str, Any] | None
     ) -> dict[str, Any]:
-        """Request body of the prefill leg."""
+        """Build the prefill request body with connector export parameters."""
         return {**body, **self.prefill_params()}
 
     @abstractmethod
     def extract(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Handoff parameters in a prefill response."""
+        """Extract connector handoff parameters from a prefill response."""
         ...
 
     @abstractmethod
     def attach(self, body: dict[str, Any], params: dict[str, Any]) -> None:
-        """Add the handoff parameters to a decode request."""
+        """Attach connector handoff parameters to a decode request body."""
         ...
 
     def prefill_result(
         self, payload: dict[str, Any], *, url: str, endpoint: str, request_id: str | None
     ) -> PrefillResult:
-        """Handoff descriptor read from a prefill response."""
+        """Extract and serialize the handoff descriptor from a prefill response."""
         params = self.extract(payload)
         if not params:
             raise ValueError("missing handoff parameters")
@@ -222,7 +222,7 @@ class KvConnector(KvHandoff):
         url: str,
         endpoint: str,
     ) -> dict[str, Any]:
-        """Request body of the decode leg, with the parameters of a handoff from another engine."""
+        """Build the streaming decode body and attach remote prefill handoff parameters."""
         leg = {**body, "stream": True}
         leg.pop(self.param_key, None)
         if result is not None:
@@ -234,16 +234,16 @@ class KvConnector(KvHandoff):
 
 
 class RendezvousConnector(KvHandoff):
-    """Handoff in which prefill and decode run at the same time over shared parameters."""
+    """Concurrent KV handoff that pairs prefill and decode legs via shared parameters."""
 
     leg_order: ClassVar[LegOrder] = "concurrent"
     decode_wait_s: ClassVar[float]
 
     @abstractmethod
     def rendezvous(self, producer: Mapping[str, Any]) -> dict[str, Any]:
-        """Parameters shared by both legs of the handoff."""
+        """Build the rendezvous parameters shared by the prefill and decode legs."""
         ...
 
     def first_token_bound(self, limit: float | None) -> float:
-        """First-token time limit of the decode leg, capped by the decode wait."""
+        """Cap the decode first-token timeout at the connector's decode wait limit."""
         return min(limit or math.inf, self.decode_wait_s)

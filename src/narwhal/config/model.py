@@ -1,4 +1,4 @@
-"""Fleet configuration and the engine, contract and hardware records that it holds."""
+"""Fleet configuration dataclasses for engines, attestation contracts, and hardware."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from ..types import Role
 
 @dataclass(frozen=True)
 class EngineSpec:
-    """Engine of the fleet: its ID, URL, starting role and pin."""
+    """Fleet engine entry with ID, URL, initial role, pin flag, and attestation endpoint."""
 
     iid: str
     url: str
@@ -30,7 +30,7 @@ class EngineSpec:
 
 @dataclass(frozen=True)
 class SharedDeviceAllocation:
-    """Share of one GPU allocated to an engine in a group of engines on that GPU."""
+    """Fractional GPU memory and device allowance for an engine sharing a GPU."""
 
     group: str
     gpu_uuid: str
@@ -40,7 +40,7 @@ class SharedDeviceAllocation:
 
 @dataclass(frozen=True)
 class EngineContract:
-    """Engine build, model layout and KV transfer settings that every engine must attest."""
+    """Build, model layout, and KV transfer fields that every engine must attest."""
 
     engine_version: str = ""
     image_digest: str = ""
@@ -62,15 +62,15 @@ class EngineContract:
     enforce_handshake_compat: bool | None = True
 
     def fields(self) -> dict[str, str | int | bool | None]:
-        """Contract fields by name."""
+        """Return all contract fields as a dictionary keyed by field name."""
         return asdict(self)
 
     def fingerprint(self) -> str:
-        """Short digest of the contract fields."""
+        """Return a 16-hex-character digest of the contract fields."""
         return canonical_digest(self.fields())[7:23]
 
     def missing(self, attested: Collection[str] | None = None) -> list[str]:
-        """Names of the unset contract fields among those attested by the backend."""
+        """Return sorted names of unset optional fields attested by the backend."""
         optional = {
             "transfer_version",
             "connector_version",
@@ -105,7 +105,7 @@ CONTRACT_LAYOUT_FLAGS = ("cross_layers_blocks", "hybrid_kv_cache_manager")
 
 
 def attested_contract_fields(backend: str) -> frozenset[str] | None:
-    """Contract fields attested by the engines of a backend, or None for an unknown backend."""
+    """Return the contract field names attested by `backend`, or None if unknown."""
     try:
         return load_backend(backend).identity.contract_fields
     except ValueError:
@@ -113,20 +113,20 @@ def attested_contract_fields(backend: str) -> frozenset[str] | None:
 
 
 def checks_handshake(attested: Collection[str] | None) -> bool:
-    """Whether the backend attests the handshake compatibility setting."""
+    """Return True when the backend attests `enforce_handshake_compat`."""
     return attested is None or "enforce_handshake_compat" in attested
 
 
 @dataclass(frozen=True)
 class HardwareSpec:
-    """Accelerator type and count of each engine."""
+    """Accelerator model, per-engine accelerator count, and tensor-parallel degree."""
 
     accelerator: str
     accelerators_per_engine: int
     tensor_parallel: int
 
     def fields(self) -> dict[str, str | int]:
-        """Hardware fields by name."""
+        """Return hardware specification fields as a dictionary."""
         return {
             "accelerator": self.accelerator,
             "accelerators_per_engine": self.accelerators_per_engine,
@@ -136,7 +136,7 @@ class HardwareSpec:
 
 @dataclass(frozen=True)
 class ProfileValidationPolicy:
-    """Largest decode fit errors accepted from a profile."""
+    """Maximum decode fit and cross-validation MAPE values accepted for engine profiles."""
 
     max_decode_fit_mape: float = 0.05
     max_decode_cv_mape: float = 0.13
@@ -150,7 +150,7 @@ class ProfileValidationPolicy:
 
 @dataclass
 class FleetConfig:
-    """Configuration of a fleet: model, engines, latency targets and every router setting."""
+    """Router fleet configuration covering model, engines, SLO targets, and runtime policies."""
 
     model: str
     engines: list[EngineSpec]
@@ -243,40 +243,40 @@ class FleetConfig:
         self.dialect = self.dialect or backend.dialect.name
 
     def attested_fields(self) -> frozenset[str] | None:
-        """Contract fields attested by the engines of the configured backend."""
+        """Return the contract field names attested by the configured backend."""
         return attested_contract_fields(self.backend)
 
     def contract_missing(self) -> list[str] | None:
-        """Names of the unset engine contract fields, or None without an engine contract."""
+        """Return unset attested fields on `engine_contract`, or None when unconfigured."""
         if self.engine_contract is None:
             return None
         return self.engine_contract.missing(self.attested_fields())
 
     @staticmethod
     def load(path: str | Path) -> FleetConfig:
-        """Configuration loaded from a fleet file."""
+        """Load and validate a `FleetConfig` from `path`."""
         from .loading import load
 
         return load(path)
 
     def resolved_control_connections(self) -> int:
-        """Control connection limit, derived from the engine count when it is not configured."""
+        """Return the control connection limit, defaulting to `max(4, 2 * len(engines))`."""
         if self.control_connections > 0:
             return self.control_connections
         return max(4, 2 * len(self.engines))
 
     def probe_deadline_s(self) -> float:
-        """Deadline of an engine probe in seconds."""
+        """Return the per-probe timeout in seconds."""
         return max(self.first_token_timeout_s or 0.0, self.health_timeout_s)
 
     def engine_auth_mode(self) -> str:
-        """Name of the way that the router authenticates to the engines."""
+        """Return the engine authentication mode (`"engine-credential"` or `"boundary"`)."""
         if self.engine_api_key_env:
             return "engine-credential"
         return "boundary"
 
     def resolve_engine_key(self) -> str | None:
-        """Engine API key from the environment, or None when none is configured."""
+        """Read the engine API key from `engine_api_key_env`, or return None if unconfigured."""
         if not self.engine_api_key_env:
             return None
         key = os.environ.get(self.engine_api_key_env)
@@ -287,25 +287,25 @@ class FleetConfig:
         return key
 
     def engine_headers(self) -> dict[str, str]:
-        """Authorization headers sent to the engines."""
+        """Build HTTP authorization headers for requests sent to engines."""
         key = self.resolve_engine_key()
         return {"authorization": f"Bearer {key}"} if key is not None else {}
 
     def validate(self, source: str = "config") -> None:
-        """Check the configuration and raise one error that lists every problem."""
+        """Validate all configuration fields and raise `ValueError` listing every violation."""
         from .validation import validate
 
         validate(self, source)
 
     def save(self, path: str | Path) -> None:
-        """Write the configuration as a fleet file."""
+        """Serialize and write this configuration to `path` as JSON."""
         from .serialization import save
 
         save(self, path)
 
     @staticmethod
     def from_env() -> FleetConfig:
-        """Configuration loaded from the fleet file that `NARWHAL_FLEET` names."""
+        """Load the `FleetConfig` at the path in `NARWHAL_FLEET`."""
         path = os.environ.get("NARWHAL_FLEET")
         if not path:
             raise RuntimeError("set NARWHAL_FLEET to a fleet config file")

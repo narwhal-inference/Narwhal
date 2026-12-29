@@ -1,4 +1,4 @@
-"""Direct start of a llama.cpp server on a workstation."""
+"""Local process launcher and startup probe for `llama-server`."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from ...deployment.provision.direct_start import DirectEngine, DirectStart, Nomi
 
 VERSION_TIMEOUT_S = 20
 _BUILD = re.compile(r"\(build (\d+), commit ([0-9a-f]+)\)")
-# Dynamic loader error for a shared library that it cannot open.
 _MISSING_LIBRARY = re.compile(r"error while loading shared libraries: (\S+): cannot open")
 PROBE_PROMPT = " ".join(["The quick brown fox jumps over the lazy dog."] * 12)
 PROBE_OUTPUT_TOKENS = 16
@@ -27,21 +26,20 @@ def _positive(timings: Any, name: str) -> float:
 
 
 class LlamacppDirect(DirectStart):
-    """Command, environment and probe of a llama.cpp server started as a process."""
+    """Local process environment, command builder, and throughput probe for `llama-server`."""
 
-    # llama.cpp reads its API key from LLAMA_API_KEY.
     key_variable = "LLAMA_API_KEY"
 
     def environment(
         self, binary: Path, inherited: Mapping[str, str] | None = None
     ) -> dict[str, str]:
-        """Environment that lets the binary load the libraries next to it."""
+        """Prepend the binary's directory to `LD_LIBRARY_PATH` so bundled libraries load."""
         search = (os.environ if inherited is None else inherited).get("LD_LIBRARY_PATH")
         beside = str(binary.resolve().parent)
         return {"LD_LIBRARY_PATH": os.pathsep.join(filter(None, [beside, search]))}
 
     def check(self, binary: Path, runtime: dict[str, Any]) -> str:
-        """Check the build of the binary against the template and return its version."""
+        """Verify that the binary matches `runtime['build']` and return its version tag."""
         try:
             result = subprocess.run(
                 [str(binary), "--version"],
@@ -69,7 +67,7 @@ class LlamacppDirect(DirectStart):
         return f"b{build}-{found.group(2)}"
 
     def command(self, binary: Path, engine: DirectEngine) -> list[str]:
-        """Command line that starts one engine."""
+        """Build the `llama-server` command line for `engine`."""
         runtime = engine.runtime
         slots = runtime["slots"]
         return [
@@ -101,7 +99,7 @@ class LlamacppDirect(DirectStart):
         ]
 
     def probe(self, served_name: str) -> tuple[str, dict[str, Any]]:
-        """Path and body of the request that measures an engine."""
+        """Build the completion request path and body used to benchmark an engine."""
         body = {
             "model": served_name,
             "prompt": PROBE_PROMPT,
@@ -113,11 +111,11 @@ class LlamacppDirect(DirectStart):
         return "/v1/completions", body
 
     def probe_requests(self, runtime: dict[str, Any]) -> int:
-        """Number of probe requests to send at once."""
+        """Return the number of concurrent probe requests needed to fill all slots."""
         return int(runtime["slots"])
 
     def figures(self, reply: dict[str, Any], runtime: dict[str, Any]) -> NominalFigures:
-        """Nominal speeds and capacity of an engine from a probe reply."""
+        """Compute nominal prefill speed, token interval, and KV capacity from a probe reply."""
         timings = reply.get("timings")
         return NominalFigures(
             prefill_token_s=_positive(timings, "prompt_per_token_ms"),

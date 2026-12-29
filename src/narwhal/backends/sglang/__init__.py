@@ -1,4 +1,4 @@
-"""The SGLang engine backend."""
+"""Backend registration for SGLang engines."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 class SglangFabric(FabricLifecycle):
-    """Fabric of SGLang engines, which needs no peer release."""
+    """Fabric lifecycle for SGLang engines without peer memory release."""
 
     release_after_s = ()
     release_retry_s = 0.0
@@ -32,7 +32,7 @@ def _launcher() -> EngineLauncher:
 
 
 def backend() -> EngineBackend:
-    """Build the SGLang backend."""
+    """Build and return the SGLang engine backend."""
     return EngineBackend(
         name="sglang",
         label="SGLang",

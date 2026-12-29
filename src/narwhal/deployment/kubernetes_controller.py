@@ -1,4 +1,4 @@
-"""Entry point of the controller that runs the stage graph for a NarwhalFleet."""
+"""Kubernetes controller entry point for `NarwhalFleet` stage-graph reconciliation."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _exit_now(signum: int, _frame: object) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the controller."""
+    """Build the CLI argument parser for the Kubernetes controller."""
     parser = argparse.ArgumentParser(
         prog="python -m narwhal.deployment.kubernetes_controller",
         description="Reconcile the NarwhalFleet of the namespace by running its stage graph while "
@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the stage graph for the NarwhalFleet of the namespace under the controller lease."""
+    """Run the namespace `NarwhalFleet` stage graph under the controller lease."""
     parser = build_parser()
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")

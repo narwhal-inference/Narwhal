@@ -1,4 +1,4 @@
-"""Supervision of long-running processes as process groups or Docker containers."""
+"""Process-group and Docker-container supervisors for long-running fleet services."""
 
 from __future__ import annotations
 
@@ -33,14 +33,14 @@ State = Literal["running", "restarted", "pending", "stopped", "mismatch"]
 
 
 def stop_timeout(drain_seconds: float) -> int:
-    """Stop timeout in whole seconds of a process with a drain period."""
+    """Compute the whole-second stop timeout for `drain_seconds` plus `STOP_GRACE_SECONDS`."""
     if not (math.isfinite(drain_seconds) and drain_seconds >= 0):
         raise ValueError(f"a drain of {drain_seconds!r} seconds is not finite and nonnegative")
     return math.ceil(drain_seconds) + STOP_GRACE_SECONDS
 
 
 class SupervisionError(ValueError):
-    """Failure to start, check or stop a supervised process."""
+    """Failure starting, checking, or stopping a supervised process."""
 
     pass
 
@@ -61,7 +61,7 @@ class NotRestarted(SupervisionError):
 
 @dataclass(frozen=True)
 class ProcessSpec:
-    """Name, command, working directory, log, environment and credentials of a process."""
+    """Launch specification for a supervised process or container."""
 
     name: str
     argv: tuple[str, ...]
@@ -97,11 +97,11 @@ class ProcessGroup:
     kind: ClassVar[str] = "process-group"
 
     def leader(self) -> dict[str, int | str]:
-        """Identity of the group leader."""
+        """Return the PID, boot ID, and start ticks of the process-group leader."""
         return {"pid": self.pid, "boot_id": self.boot_id, "start_ticks": self.start_ticks}
 
     def record(self) -> dict[str, int | str]:
-        """Identity as a record that names its kind."""
+        """Serialize this process-group identity to a tagged dictionary."""
         return {"kind": self.kind, **self.leader()}
 
 
@@ -117,7 +117,7 @@ class DockerContainer:
     kind: ClassVar[str] = "container"
 
     def record(self) -> dict[str, int | str]:
-        """Identity as a record that names its kind."""
+        """Serialize this container identity to a tagged dictionary."""
         return {
             "kind": self.kind,
             "container": self.container,
@@ -132,7 +132,7 @@ Identity = TypeVar("Identity", ProcessGroup, DockerContainer)
 
 
 def identity_from_record(record: Mapping[str, object]) -> ProcessGroup | DockerContainer:
-    """Identity of a supervised process, read from its record."""
+    """Parse a `ProcessGroup` or `DockerContainer` identity from a recorded mapping."""
 
     def text(name: str) -> str:
         value = record.get(name)
@@ -162,7 +162,7 @@ def identity_from_record(record: Mapping[str, object]) -> ProcessGroup | DockerC
 
 @dataclass(frozen=True)
 class Observation(Generic[Identity]):
-    """State of a supervised process found by a check."""
+    """Observed liveness state and identity of a supervised process."""
 
     state: State
     detail: str
@@ -171,7 +171,7 @@ class Observation(Generic[Identity]):
 
 
 class Supervisor(ABC, Generic[Identity]):
-    """Supervisor of the processes of one identity kind."""
+    """Abstract lifecycle supervisor for a process or container identity type."""
 
     @abstractmethod
     def start(self, spec: ProcessSpec) -> Identity:
@@ -180,7 +180,7 @@ class Supervisor(ABC, Generic[Identity]):
 
     @abstractmethod
     def check(self, recorded: Identity) -> Observation[Identity]:
-        """Observe the process behind a recorded identity."""
+        """Inspect the live state of `recorded`."""
         ...
 
     @abstractmethod
@@ -190,7 +190,7 @@ class Supervisor(ABC, Generic[Identity]):
         pass
 
     def confirm(self, recorded: Identity, verify: Callable[[Identity], None]) -> Identity:
-        """Verify a restarted process and return the identity that now runs."""
+        """Run `verify` on a restarted process and return its active identity."""
         observation = self.check(recorded)
         if observation.state == "running":
             return recorded
@@ -203,7 +203,7 @@ class Supervisor(ABC, Generic[Identity]):
         return observation.identity
 
     def stop(self, recorded: Identity) -> bool:
-        """Stop a process and return whether it was running."""
+        """Stop `recorded` if running and return True when it was active."""
         observation = self.check(recorded)
         if observation.state == "mismatch":
             raise IdentityMismatch(observation.detail)
@@ -215,7 +215,7 @@ class Supervisor(ABC, Generic[Identity]):
 
 
 class ProcessGroups(Supervisor[ProcessGroup]):
-    """Supervisor of local process groups."""
+    """Supervisor for detached local process groups."""
 
     def __init__(self, grace_seconds: float = STOP_GRACE_SECONDS):
         self.grace_seconds = grace_seconds
@@ -271,7 +271,7 @@ class ProcessGroups(Supervisor[ProcessGroup]):
             error.add_note(f"{spec.name} cleanup: {cleanup_error}")
 
     def check(self, recorded: ProcessGroup) -> Observation[ProcessGroup]:
-        """Observe the process group behind a recorded identity."""
+        """Inspect the live state of a recorded process group."""
         leader = recorded.leader()
         if native_engine.owns_process(leader):
             return Observation("running", f"process group {recorded.pid} is running", recorded)
@@ -301,7 +301,7 @@ class Runner(Protocol):
 
 
 def run_local(argv: Sequence[str], *, input: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a command on this machine with a time limit."""
+    """Run a local subprocess with captured output and a fixed timeout."""
     try:
         return subprocess.run(
             list(argv),
@@ -345,7 +345,7 @@ class _ContainerState:
 
 
 class Containers(Supervisor[DockerContainer]):
-    """Supervisor of the Docker containers of one run."""
+    """Docker container supervisor scoped to a single deployment run."""
 
     def __init__(self, run_id: str, runner: Runner = run_local):
         if not RUN_ID.fullmatch(run_id):
@@ -354,7 +354,7 @@ class Containers(Supervisor[DockerContainer]):
         self.runner = runner
 
     def name(self, name: str) -> str:
-        """Container name of a process of this run."""
+        """Format the run-scoped Docker container name for process `name`."""
         if not NAME.fullmatch(name):
             raise ValueError(f"process name {name!r} must match {NAME.pattern}")
         return f"narwhal-{self.run_id}-{name}"
@@ -404,7 +404,7 @@ class Containers(Supervisor[DockerContainer]):
         )
 
     def discard(self, name: str) -> bool:
-        """Stop and remove the container of a process when this run owns it."""
+        """Stop and remove the container for `name` if owned by this run."""
         return self._discard(self.name(name))
 
     def _discard(self, name: str) -> bool:
@@ -416,7 +416,7 @@ class Containers(Supervisor[DockerContainer]):
         return True
 
     def halt(self, name: str) -> str | None:
-        """Stop the running container of a process of this run, keep it and return its ID."""
+        """Stop a running container owned by this run without removing it and return its ID."""
         container = self.name(name)
         state = self._inspect(container)
         if state is None or state.run != self.run_id or not (state.running or state.restarting):
@@ -425,7 +425,7 @@ class Containers(Supervisor[DockerContainer]):
         return state.container_id
 
     def resume(self, name: str, container_id: str) -> bool:
-        """Start a halted container again while it is still the container of the process."""
+        """Restart a halted container if `container_id` still backs `name`."""
         container = self.name(name)
         state = self._inspect(container)
         if state is None or state.container_id != container_id or state.running:
@@ -434,7 +434,7 @@ class Containers(Supervisor[DockerContainer]):
         return True
 
     def remove(self, name: str, container_id: str) -> bool:
-        """Remove a halted container while it is still the container of the process."""
+        """Stop and remove a container if `container_id` still backs `name`."""
         container = self.name(name)
         state = self._inspect(container)
         if state is None or state.container_id != container_id:
@@ -444,14 +444,14 @@ class Containers(Supervisor[DockerContainer]):
         return True
 
     def running(self, name: str) -> bool:
-        """Whether the container of a process of this run is running or restarting."""
+        """Return True when this run's container for `name` is running or restarting."""
         state = self._inspect(self.name(name))
         if state is None or state.run != self.run_id:
             return False
         return state.running or state.restarting
 
     def check(self, recorded: DockerContainer) -> Observation[DockerContainer]:
-        """Observe the container behind a recorded identity."""
+        """Inspect the live Docker state of `recorded`."""
         name = recorded.container
         if not name.startswith(f"narwhal-{self.run_id}-"):
             raise SupervisionError(f"{name} does not belong to run {self.run_id}")
@@ -553,7 +553,7 @@ class Containers(Supervisor[DockerContainer]):
 
 
 def check_docker_host(runner: Runner = run_local) -> list[str]:
-    """Problems that keep this user from supervising containers with Docker."""
+    """Return host configuration errors preventing Docker container supervision."""
     info = runner(["docker", "info", "--format", "{{json .SecurityOptions}}"])
     if info.returncode == 127:
         return ["docker is not installed; install Docker Engine"]

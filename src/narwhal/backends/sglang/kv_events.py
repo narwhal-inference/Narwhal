@@ -1,4 +1,4 @@
-"""Cache event decoder of the SGLang backend."""
+"""Msgpack KV cache event decoder for SGLang."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from ...engines.kv_events import MsgpackKvEvents, StoredBlocks, block_hashes
 
 
 class SglangKvEvents(MsgpackKvEvents):
-    """Decoder of the cache event batches published by SGLang."""
+    """Decoder for SGLang msgpack KV cache event batches."""
 
     min_block_tokens = 64
     batch_shape = "[timestamp, events, dp_rank]"
@@ -17,7 +17,7 @@ class SglangKvEvents(MsgpackKvEvents):
     def stored(
         self, item: dict[str, Any], parent: Hashable | None, tokens: list[int]
     ) -> StoredBlocks:
-        """Stored-blocks event built from one SGLang item."""
+        """Build a `StoredBlocks` event from a decoded SGLang event payload."""
         adapter = item.get("lora_id")
         if adapter is not None and not isinstance(adapter, str | int):
             raise ValueError("LoRA ID must be a string or an integer")

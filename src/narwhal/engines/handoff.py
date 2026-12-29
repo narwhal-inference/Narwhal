@@ -1,4 +1,4 @@
-"""Prefill and decode legs of the KV handoff of one request."""
+"""Per-request KV handoff state across prefill and decode legs."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ PrefillLeg = Callable[[dict[str, Any] | None], Awaitable[PrefillResult | None]]
 
 
 class HandoffLegs:
-    """State of one request's handoff across its prefill and decode legs."""
+    """Coordinator for one request's prefill execution, KV descriptor, and decode leg."""
 
     def __init__(self, kv: KvHandoff, producer: Mapping[str, Any] | None = None) -> None:
         self.kv = kv
@@ -28,7 +28,7 @@ class HandoffLegs:
         self._closed = False
 
     async def start(self, leg: PrefillLeg) -> HandoffLegs:
-        """Run the prefill leg, in the background for a concurrent connector."""
+        """Execute the prefill leg synchronously, or spawn it as a task for concurrent handoff."""
         started = time.monotonic()
 
         async def run() -> PrefillResult | None:
@@ -45,35 +45,35 @@ class HandoffLegs:
         return self
 
     def prefill_body(self, body: dict[str, Any], dialect: EngineDialect) -> dict[str, Any]:
-        """Request body of the prefill leg."""
+        """Build the one-token request body for the prefill leg."""
         return prefill_leg(body, self.kv, dialect, self.rendezvous)
 
     def decode_body(self, body: dict[str, Any], *, url: str, endpoint: str) -> dict[str, Any]:
-        """Request body of the decode leg."""
+        """Build the streaming request body for the decode leg."""
         return self.kv.decode_body(
             body, result=self.result, rendezvous=self.rendezvous, url=url, endpoint=endpoint
         )
 
     def first_token_bound(self, limit: float | None) -> float | None:
-        """First-token time limit of the decode leg."""
+        """Return the effective first-token timeout for the decode leg."""
         return self.kv.first_token_bound(limit)
 
     def close(self) -> None:
-        """Discard the exported state of the handoff once."""
+        """Discard exported KV state for this handoff at most once."""
         if self._closed or self.result is None:
             return
         self._closed = True
         self.kv.discard(self.result)
 
     def failure(self) -> BaseException | None:
-        """Exception that ended the concurrent prefill leg, if any."""
+        """Return the exception raised by a completed concurrent prefill task, or None."""
         task = self.task
         if task is None or not task.done() or task.cancelled():
             return None
         return task.exception()
 
     async def settle(self, *, cancel: bool) -> BaseException | None:
-        """Wait for the concurrent prefill leg, or cancel it, and return its exception."""
+        """Await or cancel the concurrent prefill task and return any uncanceled exception."""
         task = self.task
         if task is None:
             return None
@@ -85,18 +85,18 @@ class HandoffLegs:
 
     @property
     def descriptor_json(self) -> str:
-        """Handoff descriptor as JSON."""
+        """JSON-encoded handoff descriptor or rendezvous parameters."""
         if self.result is not None:
             return self.result.descriptor_json
         return json.dumps(self.rendezvous or {}, sort_keys=True)
 
     @property
     def parameters(self) -> dict[str, Any]:
-        """Handoff parameters from the prefill result or the rendezvous."""
+        """Handoff parameters from the prefill result or rendezvous state."""
         return self.result.parameters() if self.result is not None else dict(self.rendezvous or {})
 
     def diagnostics(self) -> dict[str, Any]:
-        """Handoff parameters reported by the connector for diagnostics."""
+        """Extract the connector's diagnostic fields from the handoff parameters."""
         parameters = self.parameters
         return {name: parameters.get(name) for name in self.kv.diagnostics_fields}
 
@@ -107,7 +107,7 @@ def prefill_leg(
     dialect: EngineDialect,
     rendezvous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One-token, non-streaming request body of a prefill leg."""
+    """Build a one-token, non-streaming prefill request body stripped of decode-only fields."""
     leg = kv.prefill_body({**body, "max_tokens": 1, "stream": False}, rendezvous)
     for name in dialect.prefill_incompatible:
         leg.pop(name, None)

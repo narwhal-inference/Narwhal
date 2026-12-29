@@ -1,4 +1,4 @@
-"""The narwhal-engine command."""
+"""CLI entry point and subcommand parser for narwhal-engine."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ ACTIONS = (
 
 
 def capture_backends(capability: type) -> list[str]:
-    """Labels of the engine backends that support a capture action."""
+    """Return display labels of engine backends implementing capability."""
     backends = [load_backend(name) for name in names()]
     return [
         backend.label
@@ -74,7 +74,7 @@ def capture_backends(capability: type) -> list[str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Parser of narwhal-engine and its subcommands."""
+    """Build the argument parser for narwhal-engine and its subcommands."""
     parser = argparse.ArgumentParser(
         description="Inspect an engine host, write and check the launch directory of an engine, "
         "and start, probe and stop engines. The launch backend of a plan is container, "

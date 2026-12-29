@@ -1,4 +1,4 @@
-"""CLI entry point of `narwhal-check` for preflight, calibration, KV evidence, and output checks."""
+"""CLI entry point for `narwhal-check` preflight, calibration, KV evidence, and output checks."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser for `narwhal-check`."""
+    """Build the `narwhal-check` argument parser."""
     ap = argparse.ArgumentParser(
         description="Run the preflight gates on the running engines of a fleet and on their "
         "measured profiles. By default, the consume gate probes KV handoffs across every "

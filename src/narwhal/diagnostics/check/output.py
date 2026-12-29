@@ -1,4 +1,4 @@
-"""Output check for requests that are split between two engines."""
+"""Output verification for requests split across prefill and decode engines."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ QUESTION = "\nQuestion: What is the secret code?\nAnswer: The secret code is"
 
 @dataclass(frozen=True)
 class Prompt:
-    """Prompt token IDs and the code that the response must contain."""
+    """Prompt token IDs and the secret code expected in the completion."""
 
     tokens: list[int]
     code: str
@@ -54,10 +54,10 @@ Ask = Callable[[Prompt], Awaitable[str]]
 
 
 def prompt_lengths(block: int, longest: int) -> tuple[int, ...]:
-    """Prompt lengths around a KV block boundary, and one that fills the calibrated length."""
-    # A multiple of the block size, which SGLang can report as one token.
+    """Choose prompt lengths straddling a KV block boundary and filling the calibrated limit."""
+    # Pick a block-size multiple, which SGLang can report as a single token.
     boundary = -(-MIN_PROMPT_TOKENS // block) * block
-    # The calibration leaves room for two output tokens after its longest prompt.
+    # First-token calibration reserves two output tokens beyond its longest prompt.
     return boundary - 1, boundary, boundary + 1, longest + 2 - OUTPUT_TOKENS
 
 
@@ -71,7 +71,7 @@ class PromptMaker:
         self.question: list[int] = []
 
     async def make(self, length: int) -> Prompt:
-        """Prompt with a new code."""
+        """Build an exact-length prompt with a random secret code inserted."""
         if not self.filler:
             self.filler = await self.tokenize(FILLER)
             self.question = await self.tokenize(QUESTION)
@@ -90,18 +90,18 @@ class PromptMaker:
 
 
 def has_code(text: str, code: str) -> bool:
-    """Whether a text contains a code, with or without separators between the digits."""
+    """Return True when `text` contains `code` after stripping whitespace, commas, and hyphens."""
     return code in re.sub(r"[\s,-]", "", text)
 
 
 def split(row: dict[str, Any]) -> bool:
-    """Whether the first attempt of a request used two engines."""
+    """Return True when a request completed on its first attempt across two distinct engines."""
     pair = row.get("prefill_iid"), row.get("decode_iid")
     return None not in pair and pair[0] != pair[1] and row.get("attempts") == 1
 
 
 def journal_rows(journal: Path, wanted: set[str]) -> dict[str, dict[str, Any]]:
-    """Request rows of the current and the rotated journal, by client request ID."""
+    """Read matching rows from the active and rotated request journals, keyed by `client_rid`."""
     rows = {}
     for path in (journal.with_name(journal.name + ".1"), journal):
         if not path.exists():
@@ -119,7 +119,7 @@ def journal_rows(journal: Path, wanted: set[str]) -> dict[str, dict[str, Any]]:
 
 
 async def await_rows(journal: Path, wanted: set[str]) -> dict[str, dict[str, Any]]:
-    """Journal rows for the requests, read until all are written or the wait ends."""
+    """Poll the request journal until all `wanted` IDs appear or the timeout expires."""
     deadline = time.monotonic() + JOURNAL_WAIT_S
     while len(rows := journal_rows(journal, wanted)) < len(wanted):
         if time.monotonic() >= deadline:
@@ -129,7 +129,7 @@ async def await_rows(journal: Path, wanted: set[str]) -> dict[str, dict[str, Any
 
 
 class OutputCheck:
-    """Check code generation by running prompts on one engine, then on pairs via the router."""
+    """End-to-end completion check comparing single-engine and router-split responses."""
 
     def __init__(
         self,
@@ -150,7 +150,7 @@ class OutputCheck:
         self.engine: EngineSpec = cfg.engines[0]
 
     async def run(self) -> int:
-        """Run the check and return the exit status."""
+        """Run the output check and return its exit status."""
         if not self.journal.is_file():
             raise ValueError(f"{self.journal} is not a journal file")
         key = EngineKey(self.cfg, transport=self.transport)
@@ -168,7 +168,7 @@ class OutputCheck:
             return await self.compare(lengths)
 
     async def compare(self, lengths: tuple[int, ...]) -> int:
-        """Send the prompts to one engine and through the router, and report missing codes."""
+        """Send coded prompts to one engine and through the router, and report missing codes."""
         alone = await self.missing(await self.make(lengths, self.requests), self.ask_engine)
         if alone:
             if self.engine.iid not in await self.prefill_engines():
@@ -205,17 +205,17 @@ class OutputCheck:
         )
 
     async def make(self, lengths: tuple[int, ...], count: int) -> list[Prompt]:
-        """Prompts that use each length in turn."""
+        """Generate `count` prompts cycling through `lengths`."""
         return [await self.prompts.make(lengths[n % len(lengths)]) for n in range(count)]
 
     def failed(self, code: str, problem: str) -> int:
-        """Report a problem and return the exit status."""
+        """Record an output-check failure and return exit status 1."""
         print(f"  FAIL  {problem}")
         results.record_error(code, problem, stage="output")
         return 1
 
     async def prefill_engines(self) -> list[str]:
-        """Active engines currently assigned the prefill role."""
+        """Return non-ejected engine IDs currently in the prefill pool."""
         url = f"{self.router_url}/narwhal/state"
         response = await self.router.get(url, headers=router_headers())
         response.raise_for_status()
@@ -227,7 +227,7 @@ class OutputCheck:
         return [iid for iid in held if iid not in ejected]
 
     async def prefill_engine(self) -> EngineSpec:
-        """First engine of the fleet file that can prefill and has the prefill role."""
+        """Return the first configured prefill-capable engine active in the prefill pool."""
         held = await self.prefill_engines()
         for spec in self.cfg.engines:
             if spec.iid in held and can_produce(spec):
@@ -235,7 +235,7 @@ class OutputCheck:
         raise ValueError("none of the prefill engines in the fleet file are in service")
 
     async def lengths(self, key: EngineKey) -> tuple[int, ...]:
-        """Prompt lengths for the engine's KV block size and the fleet's calibration."""
+        """Compute test prompt lengths from the engine's KV block size and fleet calibration."""
         block = await cache_block_tokens(self.engines, self.engine.url, self.backend.metrics)
         if block is None:
             raise ValueError(f"{self.engine.iid} didn't report a KV block size")
@@ -246,7 +246,7 @@ class OutputCheck:
         return prompt_lengths(block, calibration.longest_input_tokens)
 
     async def tokenize(self, text: str, *, special: bool = False) -> list[int]:
-        """Token IDs of a text, with or without the special tokens of a prompt."""
+        """Tokenize `text` on the selected engine, with optional special prompt tokens."""
         dialect = self.backend.dialect
         body = {"prompt": text, "add_special_tokens": special}
         response = await self.engines.post(
@@ -265,7 +265,7 @@ class OutputCheck:
         return found
 
     async def missing(self, prompts: Iterable[Prompt], ask: Ask) -> list[str]:
-        """Description of each response that is missing its code."""
+        """Run `ask` across `prompts` and return failure descriptions for missing codes."""
         slots = asyncio.Semaphore(CONCURRENCY)
 
         async def one(prompt: Prompt) -> str | None:
@@ -282,7 +282,7 @@ class OutputCheck:
         return [answer for answer in answers if answer is not None]
 
     async def ask_engine(self, prompt: Prompt) -> str:
-        """Response from one engine without a KV transfer."""
+        """Run `prompt` directly on the selected engine without KV transfer."""
         dialect = self.backend.dialect
         url = self.engine.url + COMPLETIONS
         alone = dialect.peerless_fields()
@@ -302,7 +302,7 @@ class OutputCheck:
         return text
 
     async def ask_router(self, prompt: Prompt, served: set[str]) -> str:
-        """Send the prompt to the router and return its response, retrying while overloaded."""
+        """Send `prompt` through the router and retry HTTP 429 or 503 until the deadline."""
         body = self.body(prompt.tokens, OUTPUT_TOKENS)
         deadline = time.monotonic() + self.cfg.request_timeout_s
         while True:
@@ -318,7 +318,7 @@ class OutputCheck:
         return text
 
     def body(self, tokens: list[int], output: int) -> dict[str, Any]:
-        """Completion request with greedy sampling."""
+        """Build a greedy-sampling completion request payload."""
         return {
             "model": self.cfg.model,
             "prompt": tokens,
@@ -329,7 +329,7 @@ class OutputCheck:
 
 
 def output_text(response: httpx.Response) -> str:
-    """Text of a completion response."""
+    """Extract the generated text from a `/v1/completions` response."""
     if response.status_code != 200:
         raise ValueError(f"HTTP {response.status_code}: {response.text[:300]}")
     try:

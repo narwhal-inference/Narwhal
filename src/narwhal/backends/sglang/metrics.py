@@ -1,4 +1,4 @@
-"""Metrics of the SGLang server."""
+"""Prometheus metric definitions and Grafana queries for SGLang."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _RUNNING = Series("sglang:num_running_reqs")
 
 
 class SglangMetrics(EngineMetrics):
-    """Metric names and dashboard queries of the SGLang server."""
+    """Prometheus metric series and dashboard queries for SGLang."""
 
     transfer_series: ClassVar[str | None] = TRANSFER_SERIES
     kv_capacity_series = Series("sglang:max_total_num_tokens")
@@ -46,12 +46,12 @@ class SglangMetrics(EngineMetrics):
     }
 
     def prefix_cache_hits(self, metrics: str) -> int | None:
-        """Total cached prompt tokens, or zero for a running engine that reports none yet."""
+        """Return cached prompt tokens, or 0 before a running engine emits the counter."""
         hits = super().prefix_cache_hits(metrics)
         if hits is not None:
             return hits
         return 0 if _RUNNING.values(samples(metrics)) else None
 
     def transfer_samples(self, found: list[Sample]) -> list[Sample]:
-        """Samples of the stage that transfers KV to the decode engine."""
+        """Filter latency samples down to the `decode_transferred` stage."""
         return [s for s in found if s.labels.get("stage") == TRANSFER_STAGE]

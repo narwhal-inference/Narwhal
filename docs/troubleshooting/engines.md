@@ -5,155 +5,131 @@ type: troubleshooting
 
 # Engines
 
-Find the state of the engine first. An engine out of placement and an engine that stays in placement but decodes slowly have different evidence and different recoveries. For the mechanism behind each state, see [Engine health](../concepts/engine-health.md) and [Engine lifecycle and membership](../concepts/engine-lifecycle.md).
+Check the engine's placement state first to separate out-of-placement engines from slow decode engines still serving traffic. For background on failure detection and membership transitions, see [Engine health](../concepts/engine-health.md) and [Engine lifecycle and membership](../concepts/engine-lifecycle.md).
 
 ## Finding the state of an engine
 
-`narwhal fleet status` prints one line per engine as `<engine>: <role>, <state>, in placement` or `out of placement`, followed by any `ejected`, `draining`, `quarantined`, or `leaving` flags. Under `Differs from the fleet file:`, it lists each out-of-service engine as `<engine>: <difference>: <error>`. Exit status is 3 while any engine differs.
+`narwhal fleet status` prints one line per engine as `<engine>: <role>, <state>, in placement` or `out of placement`, followed by any `ejected`, `draining`, `quarantined`, or `leaving` flags. Under `Differs from the fleet file:`, `status` lists each out-of-service engine as `<engine>: <difference>: <error>` and exits with status 3 while any engine differs.
 
-Read the same state from these sources:
+| Symptom | Traffic status | Section |
+| --- | --- | --- |
+| `out of placement` with flag `ejected` | Receives no new requests | [An engine is ejected](#an-engine-is-ejected) |
+| `<engine>: blocked: <error>` under `Differs from the fleet file:` | Fails automatic readmission checks | [An ejected engine does not return](#an-ejected-engine-does-not-return) |
+| `readmit <engine> at <router>: refused: <reason>` | Refused manual readmission | [A readmission request is refused](#a-readmission-request-is-refused) |
+| `out of placement` with flag `quarantined` | Held out pending probe or timer | [An engine is quarantined](#an-engine-is-quarantined) |
+| Listed under `probation` in `/narwhal/state` | Stays in placement with reduced traffic | [An engine is on probation](#an-engine-is-on-probation) |
 
-| Source | Shows |
-| --- | --- |
-| `ejected`, `quarantined` and `probation` of [`/narwhal/state`](../reference/http-api/state.md) | The engines in each state |
-| `breaker.ejections` of `/narwhal/state`, or `narwhal_engine_ejections_total` | The count of ejections of each engine by `cause` |
-| `breaker.failures` of `/narwhal/state`, or `narwhal_engine_breaker_streak` | The consecutive failures of each engine by class |
-| `engines.<engine>.state`, `error` and `checks` of [`/narwhal/lifecycle`](../reference/http-api/control.md) | The lifecycle state, the failed checks and the passed checks |
-| Events `engine_ejected`, `engine_hold_started`, `engine_hold_ended`, `engine_probe` and `engine_readmitted` of the [request journal](../reference/files/journal.md) | The time and cause of each change |
+You can also inspect engine health directly through HTTP routes, metrics, and journal events:
 
-For the metrics, see [Engine and runtime metrics](../reference/telemetry/engine-metrics.md).
-
-Then follow the section for the state.
-
-Out of placement (receives no new requests):
-
-| State | Evidence | Recovery | Section |
-| --- | --- | --- | --- |
-| `out of placement, ejected` | The `cause` label of `narwhal_engine_ejections_total` | Under the `individual` policy, the router readmits the engine automatically once the cause is repaired. | [An engine is ejected](#an-engine-is-ejected) |
-| `blocked` under `Differs from the fleet file:` | `engines.<engine>.error` of `/narwhal/lifecycle` | Repair the failed check, then wait for the next validation or run `narwhal fleet readmit`. | [An ejected engine does not return](#an-ejected-engine-does-not-return) |
-| `out of placement, quarantined` | `holds` and `breaker.probes` of `/narwhal/state` | The hold ends when the router's probe passes or the timed hold expires. | [An engine is quarantined](#an-engine-is-quarantined) |
-
-In placement (decoding slowly):
-
-| State | Evidence | Recovery | Section |
-| --- | --- | --- | --- |
-| Listed under `probation` of `/narwhal/state` | `health.<engine>` of `/narwhal/state` and the `health: probation` line of the router log | The engine leaves probation once its decode token interval returns to its band. | [An engine is on probation](#an-engine-is-on-probation) |
-
-If `narwhal fleet readmit` is refused, see [A readmission request is refused](#a-readmission-request-is-refused).
+- [`/narwhal/state`](../reference/http-api/state.md): `ejected`, `quarantined`, and `probation` engine lists, `holds`, `breaker.ejections`, `breaker.failures`, `breaker.verifying`, `breaker.probes`, and `health.<engine>`.
+- [`/narwhal/lifecycle`](../reference/http-api/control.md): `engines.<engine>.state`, `error` (failed checks), and `checks` (passed checks).
+- [Engine and runtime metrics](../reference/telemetry/engine-metrics.md): `narwhal_engine_ejections_total` (by `cause`) and `narwhal_engine_breaker_streak` (consecutive failures by class).
+- [Request journal](../reference/files/journal.md): `engine_ejected`, `engine_hold_started`, `engine_hold_ended`, `engine_probe`, and `engine_readmitted` events with timestamps and causes.
 
 ## An engine is ejected
 
-`narwhal fleet status` shows the engine as `out of placement, ejected`, and `narwhal_ejected{iid="<engine>"}` is 1. The other engines receive its work. The `cause` label of `narwhal_engine_ejections_total` gives the reason:
+When the router ejects an engine, `narwhal fleet status` reports `out of placement, ejected`, `narwhal_ejected{iid="<engine>"}` equals 1, and remaining engines absorb new requests. The router logs the ejection (for example, `ejected <engine>: /health silent on <n> consecutive sweeps, no traffic needed` or `ejected <engine>: inference probe failed (<leg> leg failed <class>)`).
 
-| `cause` | The router ejected the engine because |
-| --- | --- |
-| `connection` | `recovery.eject_after` consecutive requests could not connect to it. |
-| `liveness` | Its `/health` did not respond on `recovery.liveness_misses` consecutive liveness sweeps. |
-| `health_probe` | Requests to it timed out or were refused as overloaded `recovery.eject_after` consecutive times, and its `/health` then did not respond. |
-| `inference_probe` | Its requests failed `recovery.eject_after` consecutive times, and the router's own probe request through it failed too. |
-| `drift` | Its decode token interval stayed above its profile while it was on probation. See [An engine is on probation](#an-engine-is-on-probation). |
-| `process_identity` | Its attested process changed, or the router could not read its attestation or found that it does not match the engine contract. |
-| `profile_generation` | Its stored profile doesn't match the running engine. |
-| `role_switch` | It didn't complete a role change ordered by the role controller. |
+Read the `cause` label on `narwhal_engine_ejections_total` or the `engine_ejected` journal event and apply the matching fix:
 
-For the settings, see [Engine recovery](../reference/configuration/recovery.md).
+| `cause` | Trigger | Action |
+| --- | --- | --- |
+| `connection` | `recovery.eject_after` consecutive requests could not connect to the engine. | Check that the engine process runs and is reachable from the router host. Save its log before restarting. |
+| `liveness` | `/health` did not respond on `recovery.liveness_misses` consecutive liveness sweeps. | Check that the engine process runs and is reachable from the router host. Save its log before restarting. |
+| `health_probe` | `recovery.eject_after` consecutive requests timed out or returned overload errors, and `/health` then failed to respond. | Check that the engine process runs and is reachable from the router host. Save its log before restarting. |
+| `inference_probe` | `recovery.eject_after` consecutive requests failed, and the router's own probe request through the engine also failed. | Inspect the engine log for the failing request. |
+| `drift` | Decode token intervals stayed above the profiled band while on probation. | Diagnose slow decoding in [An engine is on probation](#an-engine-is-on-probation). |
+| `process_identity` | The attested process changed, the router could not read its attestation, or the attestation mismatched `engine_contract`. | If the engine restarted outside `narwhal deploy`, follow [Restarting engines](../operate/restart-engines.md). |
+| `profile_generation` | The stored profile does not match the running engine. | Reprofile the engine. See [Profiling engines](../measure/profiling.md). |
+| `role_switch` | The engine failed to finish a role change ordered by the role controller. | Inspect the engine log for the failed role-switch request. |
 
-The router log records each ejection, for example `ejected <engine>: /health silent on <n> consecutive sweeps, no traffic needed` or `ejected <engine>: inference probe failed (<leg> leg failed <class>)`.
+For threshold settings, see [Engine recovery](../reference/configuration/recovery.md).
 
-1. Read the cause from the metric or from the `engine_ejected` event of the journal.
-2. For `connection`, `liveness`, and `health_probe`, confirm the engine process is running and reachable from the router host. Save its log before restarting it.
-3. For `inference_probe` and `role_switch`, read the engine log for the failed request.
-4. For `process_identity`, check whether the engine restarted outside `narwhal deploy`. An engine that restarted needs the steps of [Restarting engines](../operate/restart-engines.md).
-5. For `profile_generation`, profile the engine again. See [Profiling engines](../measure/profiling.md).
-6. Wait for the automatic readmission. Every `recovery.readmit_every` monitoring intervals, the router probes `/health` of each ejected engine and validates the engines that respond.
-7. Confirm that `narwhal fleet status` shows the engine as `active, in placement`.
+Under the default `individual` policy, the router probes `/health` on each ejected engine every `recovery.readmit_every` monitoring intervals and runs readmission checks on any engine that responds. Run `narwhal fleet status` afterward to check that the engine returns to `active, in placement`.
 
-When `recovery.engine_restart_policy` is `whole_wave`, the router does not readmit one ejected engine. It blocks every engine with the error `an engine was excluded` until the whole wave restarts. See [Restarting engines](../operate/restart-engines.md).
+When `recovery.engine_restart_policy` is `whole_wave`, the router does not readmit a single ejected engine. Instead, the router blocks every engine with `an engine was excluded` until you restart the entire wave. See [Restarting engines](../operate/restart-engines.md).
 
 ## An ejected engine does not return
 
-`narwhal fleet status` lists the engine under `Differs from the fleet file:` as `<engine>: blocked: <error>`. The router log has `held <engine> out: recovery validation failed: <error>; trying again in <n>s`. The router validates the engine again after 5, 10, 20 and 40 s, and then every 60 s.
+When an ejected engine fails readmission checks, `narwhal fleet status` lists `<engine>: blocked: <error>` under `Differs from the fleet file:`, and the router logs `held <engine> out: recovery validation failed: <error>; trying again in <n>s`. The router retries after 5, 10, 20, and 40 seconds, then every 60 seconds.
 
-The error lists all failed checks, separated by semicolons:
+`engines.<engine>.error` in `/narwhal/lifecycle` joins all failed checks with semicolons, while `checks` lists checks that passed prior to the failure:
 
 | Error | Cause |
 | --- | --- |
-| `health did not answer 200` | The engine's `/health` didn't return HTTP 200. |
+| `health did not answer 200` | The engine's `/health` endpoint did not return HTTP 200. |
 | `attestation_url is not configured` | The engine entry omits `attestation_url`. |
-| `attestation unreadable: <error class>` | The attestation sidecar didn't return a JSON document. |
-| `process identity unreadable: <error class>` | The router couldn't read the attested process identity. |
-| `attestation: <failures>` | The attestation doesn't match the fleet file's `engine_contract`. |
+| `attestation unreadable: <error class>` | The attestation sidecar did not return valid JSON. |
+| `process identity unreadable: <error class>` | The router could not read the attested process identity. |
+| `attestation: <failures>` | The attestation does not match `engine_contract` in the router fleet file. |
 | `<engine> has no loaded profile; reprofile before admission` | The profile store omits this engine. |
-| `engine is not attested for its current process` | The router doesn't have an attestation for the engine's running process. |
-| `model list unreadable: <error class>` | The engine's `/v1/models` didn't respond. |
-| `serves <names>, expected <model>` | The engine serves a model name that doesn't match the fleet. |
-| `model identity: <disagreement>` | The engine loaded a different model than in-service engines. |
-| `role switch failed: <error>` | The engine didn't switch to the requested role. |
-| `engine process did not restart after drain` | The engine was drained for a restart and is still running the old process. |
-| `generation failed: <error class>` | A one-token completion sent to the engine failed. |
-| `fabric validation requires an eligible peer` or `fabric validation requires a peer in the opposite role` | No in-service engine can run a KV handoff with this engine. |
-| `fabric <source>-><target>: <error class>: <error>` | A KV handoff between this engine and a peer failed. |
-| `final health failed after fabric validation` | The engine stopped answering `/health` during validation. |
-| `identity changed or unavailable during validation: <error class>` | The engine process or its attestation changed during validation. |
-| `readmission requires a complete engine_contract` | The router fleet file doesn't define a complete `engine_contract`. |
+| `engine is not attested for its current process` | No attestation matches the engine's running process. |
+| `model list unreadable: <error class>` | The engine's `/v1/models` endpoint did not respond. |
+| `serves <names>, expected <model>` | The engine serves a model name that does not match the fleet. |
+| `model identity: <disagreement>` | The engine loaded different model weights or metadata than in-service engines. |
+| `role switch failed: <error>` | The engine did not switch to the requested role. |
+| `engine process did not restart after drain` | You drained the engine for a restart, and the pre-drain process is still running. |
+| `generation failed: <error class>` | A one-token completion probe to the engine failed. |
+| `fabric validation requires an eligible peer` or `fabric validation requires a peer in the opposite role` | No in-service peer engine is available to test a KV handoff with this engine. |
+| `fabric <source>-><target>: <error class>: <error>` | A KV handoff probe between this engine and a peer failed. |
+| `final health failed after fabric validation` | `/health` stopped responding during readmission checks. |
+| `identity changed or unavailable during validation: <error class>` | The engine process or its attestation changed mid-check. |
+| `readmission requires a complete engine_contract` | The router fleet file does not define a complete `engine_contract`. |
 
-`checks` of `/narwhal/lifecycle` lists checks that passed before the failure.
-
-1. Read `engines.<engine>.error` of `/narwhal/lifecycle`, or the `narwhal fleet status` output.
-2. Repair the cause in the table. For the attestation checks, see [Engine attestation](../concepts/attestation.md).
-3. When `narwhal fleet status` prints `<engine> needs a relaunch: its peers' KV transfers to its process fail, as after a long freeze.`, every failure was a fabric failure and the engine needs a new process. On SSH hosts, stop the engine's container on its host, then run `narwhal deploy run --run <run>`. On Kubernetes, delete the engine pod.
-4. Wait for the next automatic validation, or request it with `narwhal fleet readmit <engine>`.
-5. Confirm that `narwhal fleet status` shows the engine as `active, in placement`.
+1. Read `engines.<engine>.error` in `/narwhal/lifecycle` or the `narwhal fleet status` output, and fix each reported cause. For attestation details, see [Engine attestation](../concepts/attestation.md).
+2. If `narwhal fleet status` prints `<engine> needs a relaunch: its peers' KV transfers to its process fail, as after a long freeze.`, every failure was a KV fabric error and the engine process must restart. On SSH hosts, stop the engine container on its host and run `narwhal deploy run --run <run>`. On Kubernetes, delete the engine pod.
+3. Wait for the next retry or run `narwhal fleet readmit <engine>`.
+4. Run `narwhal fleet status` to check that the engine reports `active, in placement`.
 
 ## A readmission request is refused
 
-`narwhal fleet readmit <engine>` prints `readmit <engine> at <router>: refused: <reason>`.
+`narwhal fleet readmit <engine>` fails with `readmit <engine> at <router>: refused: <reason>`.
 
 | Reason | Cause and action |
 | --- | --- |
-| `<engine> is <state>, expected drained or blocked` | Readmission accepts only `drained` or `blocked` engines. For `draining`, wait or run `narwhal fleet drain --wait`. Active ejected engines return automatically. |
-| `<engine> has no recorded pre-restart process identity` | The drain couldn't record the pre-restart process. Read the engine's `error` in `/narwhal/lifecycle`, fix the attestation sidecar, and drain the engine again. |
-| `readmission must name exactly one engine` | The request named several engines outside a whole wave. `narwhal fleet readmit` sends one request for each engine. |
-| `an active whole wave must be validated and readmitted as one engine set` | A whole-wave restart is in progress on the router. Name every engine of the wave in one `narwhal fleet readmit` command. |
-| `whole-wave readmission must name the active wave's complete engine set` | The request listed engines that don't match the wave. |
-| `readmission validation failed; <error>; passed checks: <checks>` | The engine failed a check. See [An ejected engine does not return](#an-ejected-engine-does-not-return). |
-| `router <url> no longer controls the fleet (<reason>); the request was sent to no other router, so run the command again` | The router lost the lease during the request. Run the command again. See [Routers and failover](routers.md). |
-| `<reason>; the fleet's engines are <engines>` | The command named a non-member engine. Use one of the listed engine IDs. |
+| `<engine> is <state>, expected drained or blocked` | Manual readmission applies only to `drained` or `blocked` engines. For `draining`, wait or run `narwhal fleet drain --wait`. Active ejected engines return automatically. |
+| `<engine> has no recorded pre-restart process identity` | The drain could not record the pre-restart process. Read `engines.<engine>.error` in `/narwhal/lifecycle`, fix the attestation sidecar, and drain the engine again. |
+| `readmission must name exactly one engine` | A request named multiple engines outside a whole-wave restart. `narwhal fleet readmit` sends one request per engine. |
+| `an active whole wave must be validated and readmitted as one engine set` | A whole-wave restart is active on the router. Pass every engine in the wave to a single `narwhal fleet readmit` command. |
+| `whole-wave readmission must name the active wave's complete engine set` | The listed engines do not match the active wave's engine set. |
+| `readmission validation failed; <error>; passed checks: <checks>` | One or more readmission checks failed. Match `<error>` in [An ejected engine does not return](#an-ejected-engine-does-not-return). |
+| `router <url> no longer controls the fleet (<reason>); the request was sent to no other router, so run the command again` | The router lost its lease during the request. Rerun the command. See [Routers and failover](routers.md). |
+| `<reason>; the fleet's engines are <engines>` | The command named an unknown engine ID. Use one of the listed IDs. |
 
-When the command lists only some engines of an active whole wave, it aborts without sending a request and reports `the router holds a whole-wave restart whose members <engines> this readmission does not name`.
+If you pass only a subset of an active whole wave to `narwhal fleet readmit`, the CLI exits without sending a request and prints `the router holds a whole-wave restart whose members <engines> this readmission does not name`.
 
-For the drain and readmission procedure, see [Draining and readmitting engines](../operate/drain.md).
+For the full drain and readmission workflow, see [Draining and readmitting engines](../operate/drain.md).
 
 ## An engine is quarantined
 
-`narwhal fleet status` shows the engine as `out of placement, quarantined`, and `narwhal_engine_quarantined{iid="<engine>"}` is 1. `holds` of `/narwhal/state` lists the engine under one of two kinds, which `narwhal_engine_held` reports in its `kind` label:
+When the router quarantines an engine, `narwhal fleet status` reports `out of placement, quarantined` and `narwhal_engine_quarantined{iid="<engine>"}` equals 1. `holds` in `/narwhal/state` and the `kind` label of `narwhal_engine_held` classify the hold:
 
-- **`inference`**: Requests through the engine failed `recovery.eject_after` consecutive times with an engine error, a failed KV handoff or a broken stream. The router keeps the engine on hold until its own probe request through the engine passes. A failed probe ejects the engine with the cause `inference_probe`.
-- **`timed`**: A request leg on the engine failed, and the router puts the engine on hold for `recovery.failure_quarantine_s` seconds. `remaining_s` is the time left. The default of 0 disables this hold.
+| `kind` | Trigger and release |
+| --- | --- |
+| `inference` | `recovery.eject_after` consecutive requests failed with an engine error, failed KV handoff, or broken stream. The router holds the engine out until its verification probe passes (retrying every `recovery.readmit_every` monitoring intervals). A failed probe ejects the engine with cause `inference_probe`. |
+| `timed` | A single request leg failed on the engine. The router holds the engine out for `recovery.failure_quarantine_s` seconds (`remaining_s` shows time left). The default of `0` disables timed holds. |
 
-The router doesn't hold an engine that is the only one serving its role, logging `<engine> stays live during inference verification: it alone serves its role`.
+If an engine is the sole live engine in its role, the router keeps it in placement during inference verification and logs `<engine> stays live during inference verification: it alone serves its role`.
 
-1. Read `breaker.verifying` and `breaker.probes` of `/narwhal/state`, or `narwhal_engine_probes_total`, for the outcome of each probe: `passed`, `failed`, `inconclusive`, `unavailable`, `producer_failed` or `consumer_failed`.
-2. For `inconclusive` with the reason `no_producer` or `no_consumer` in the `engine_probe` journal event, bring an engine of the opposite role into service. The probe needs a live peer.
-3. For `producer_failed` or `consumer_failed`, the peer's leg of the probe failed. Check the peer engine as well.
-4. Read the engine log for the failed requests.
-5. Confirm that the hold ended: `narwhal_engine_hold_ends_total` counts the end with the cause `verification` for a passed probe, `expired` for a timed hold and `ejected` for an ejection.
-
-The router repeats an inference probe that did not pass every `recovery.readmit_every` monitoring intervals.
+1. Inspect `breaker.verifying` and `breaker.probes` in `/narwhal/state`, or `narwhal_engine_probes_total`, for probe outcomes (`passed`, `failed`, `inconclusive`, `unavailable`, `producer_failed`, or `consumer_failed`).
+2. If the `engine_probe` journal event records `inconclusive` with `no_producer` or `no_consumer`, return an engine in the missing peer role to service so the handoff probe can run.
+3. For `producer_failed` or `consumer_failed`, the peer leg of the probe failed. Check the peer engine log alongside this engine's log.
+4. Inspect the engine log for the original request failures.
+5. Check `narwhal fleet status` and `narwhal_engine_hold_ends_total` (`cause` is `verification` after a passed probe, `expired` after a timed hold, or `ejected` after an ejection) to see that the hold ended.
 
 ## An engine is on probation
 
-When an engine is on probation, it appears under `probation` in `/narwhal/state` and `narwhal_probation_instances{iid="<engine>"}` is 1. It stays in placement, but the scheduler routes less traffic to it.
+An engine on probation appears under `probation` in `/narwhal/state` and sets `narwhal_probation_instances{iid="<engine>"}` to 1. The engine stays in placement, and the scheduler reduces traffic routed to it.
 
 The router logs `health: probation <engine> - drift <score>x over its own <band>x band, <n> windows`, where `<score>` is the observed decode token interval divided by the profiled interval:
 
-- The router puts an engine on probation after `recovery.health.probation_windows` consecutive windows above its drift band.
-- The engine leaves probation after `recovery.health.recovery_windows` consecutive windows within the band (`health: <engine> recovered`), or once its last decode stream finishes after switching to prefill (`health: <engine> left probation in the prefill role`).
+- An engine enters probation after `recovery.health.probation_windows` consecutive windows above its drift band.
+- An engine leaves probation after `recovery.health.recovery_windows` consecutive windows within the band (`health: <engine> recovered`), or after its last decode stream finishes following a switch to prefill (`health: <engine> left probation in the prefill role`).
 - The router ejects the engine with cause `drift` after `recovery.health.evict_windows` consecutive windows above the band.
 
-1. Compare the engine with its peers. If most engines drift together, the router won't single out one engine, because the cause is fleet-wide load or profiling.
-2. Check the engine host for another workload on the same GPU.
-3. Check `health.<engine>` of `/narwhal/state`. A rising `undersampled` count and a constant `scored` count mean that the windows have too few decode samples for a verdict, so the engine can neither recover nor be ejected until it decodes more.
-4. When the engine or its host changed since it was profiled, profile it again. See [Profiling engines](../measure/profiling.md).
+1. Compare the engine against other decode engines. When most engines drift together, the router does not single out one engine because fleet-wide load or profiling is the cause.
+2. Check the engine host for another process sharing the GPU.
+3. Inspect `health.<engine>` in `/narwhal/state`. Rising `undersampled` counts with a flat `scored` count mean windows have too few decode samples for a verdict. The engine stays on probation until it decodes more traffic.
+4. If the engine configuration or host changed after profiling, reprofile the engine. See [Profiling engines](../measure/profiling.md).
 
-The router logs `health: <engine> drifts past the band but alone serves its role; probation stands, eviction refused` when the engine is the sole one in its role, deferring eviction until another engine serves that role.
+If a drifting engine is the only live engine in its role, the router keeps it on probation and logs `health: <engine> drifts past the band but alone serves its role; probation stands, eviction refused`. Eviction waits until another engine joins that role.

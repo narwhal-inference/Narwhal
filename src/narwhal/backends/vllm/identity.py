@@ -1,4 +1,4 @@
-"""Identity of a vLLM engine from its version and metrics routes."""
+"""Engine identity and Prometheus process-start readers for vLLM."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ...observability.metrics.families import samples, values
 
 
 def parse_process_start(metrics: str) -> float:
-    """Process start time in the metrics text of an engine."""
+    """Parse `process_start_time_seconds` from Prometheus metrics text."""
     found = values(samples(metrics), "process_start_time_seconds")
     if not found:
         raise ValueError("/metrics has no process_start_time_seconds")
@@ -30,14 +30,14 @@ def parse_process_start(metrics: str) -> float:
 
 
 class VllmIdentity(EngineIdentityReader):
-    """Identity reader of a vLLM engine."""
+    """Identity reader for a vLLM engine."""
 
     sequence_flag = "--max-num-seqs"
 
     async def version(
         self, client: httpx.AsyncClient, base: str, headers: Mapping[str, str] | None = None
     ) -> str:
-        """Version reported by the engine."""
+        """Fetch the engine version from `/version`."""
         return await read_string(client, base, "/version", "version", headers)
 
     async def read(
@@ -48,12 +48,12 @@ class VllmIdentity(EngineIdentityReader):
         *,
         process_start: float | None = None,
     ) -> EngineIdentity:
-        """Version and process start of the running engine."""
+        """Fetch the version and process start timestamp of a running engine."""
         version = await self.version(client, base, headers)
         return EngineIdentity(version, await self._metrics_start(client, base, headers))
 
     async def process_start(self, client: httpx.AsyncClient, base: str) -> float:
-        """Process start time in the metrics of the engine."""
+        """Fetch `process_start_time_seconds` from `/metrics`."""
         return await self._metrics_start(client, base, None)
 
     async def _metrics_start(
@@ -64,7 +64,7 @@ class VllmIdentity(EngineIdentityReader):
         return parse_process_start(response.text)
 
     def kv_lease(self, attestation: Any) -> int | None:
-        """KV lease in seconds from the attested NIXL connector configuration."""
+        """Extract `kv_lease_duration` in seconds from the attested NIXL transfer config."""
         value = attested_option(attestation, "--kv-transfer-config")
         if value is None:
             return None

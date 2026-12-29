@@ -1,4 +1,4 @@
-"""Engine API key of a fleet and the process check that guards it."""
+"""Engine API key headers and connection-level process identity guards."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ Hooks = dict[str, list[Callable[[httpx.Request], Awaitable[None]]]]
 
 
 class EngineKey:
-    """Engine API key headers with the process check for each connection that carries them."""
+    """Bearer credential headers paired with first-seen process verification per engine."""
 
     def __init__(
         self,
@@ -37,18 +37,18 @@ class EngineKey:
         self.trust = FirstStartTrust(specs, process_start or read) if self.headers else None
 
     def hooks(self) -> Hooks | None:
-        """Event hooks for the process check, when the fleet has an engine key."""
+        """Return httpx event hooks that verify engine process identity when a key is configured."""
         return None if self.trust is None else self.trust.hooks()
 
     def client(self, **options: Any) -> httpx.AsyncClient:
-        """HTTP client that sends the engine key under the process check."""
+        """Build an httpx client configured with the engine API key and process identity hooks."""
         return httpx.AsyncClient(headers=self.headers, event_hooks=self.hooks(), **options)
 
     def transport(self, inner: httpx.AsyncBaseTransport) -> httpx.AsyncBaseTransport:
-        """Transport wrapped with the process check."""
+        """Wrap an httpx transport with engine process verification when a key is configured."""
         return inner if self.trust is None else self.trust.transport(inner)
 
     def engine_options(self) -> dict[str, Any]:
-        """Trust and process start options for an engine client."""
+        """Return trust and process-start keyword arguments for EngineClient."""
         trust = self.trust
         return {"trust": trust, "process_start": None if trust is None else trust.process_start}

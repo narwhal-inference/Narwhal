@@ -5,77 +5,66 @@ type: concept
 
 # Role control
 
-The role controller shifts engines between prefill and decode to match live demand.
-
-Settings appear as router fleet keys such as `controller.reactive.step_s`. For their defaults and NarwhalFleet fields, see [SLO and role control](../reference/configuration/role-control.md).
+The role controller moves engines between prefill and decode to match live traffic. The keys below come from the router fleet file (for example, `controller.reactive.step_s`). For defaults and NarwhalFleet fields, see [SLO and role control](../reference/configuration/role-control.md).
 
 ## Roles and splits
 
-Narwhal divides engines between prefill (processing incoming prompts) and decode (generating output tokens). A split counts the engines in each role. At each evaluation, the role controller shifts at most one engine, keeps at least one engine in each role, and compares the current split against its adjacent splits (one engine away).
+Prefill engines process incoming prompts, and decode engines generate output tokens. A split is the engine count in each role. On each evaluation, the controller compares the current split against adjacent splits one engine away. It moves at most one engine per pass and keeps at least one engine in each role.
 
-Each evaluation ends in one of three results:
+Every evaluation produces one of three outcomes:
 
-- Switches one engine to an adjacent split with a better [score](#split-score).
-- Keeps the current split (`held`, with reason) because demand is too low, every adjacent split fails [eligibility rules](#rules-that-admit-a-move), or a proposal needs more [confirmations](#confirmations).
-- Admits a move that a [guard](#guards-on-the-move) blocks (cooldown, dwell time, or pin), recording `blocked`.
+- The controller switches one engine to an adjacent split with a lower [score](#split-score) (`applied`).
+- The controller keeps the current split (`held`, with a reason) when demand is too low, neither adjacent split passes [eligibility rules](#rules-that-admit-a-move), or a proposal needs more [confirmations](#confirmations).
+- The controller admits a move that a [guard](#guards-on-the-move) then blocks (`blocked`), such as cooldown, dwell time, or a pin.
 
-The backend controls how role changes apply:
-
-- **Router-assigned roles**: The router updates the role locally without contacting the engine (vLLM, TensorRT-LLM, llama.cpp).
-- **Engine-held roles**: The router asks the engine to switch roles (SGLang).
-
-Engines with `pin` set in the fleet file stay in their assigned role.
+Backends apply role switches in two ways. On vLLM, TensorRT-LLM, and llama.cpp (router-assigned roles), the router updates the role locally without contacting the engine. On SGLang (engine-held roles), the router sends a switch request to the engine. Engines with `pin` set in the fleet file stay in their assigned role.
 
 ## Opening split
 
-A router starting or taking over without a [state handoff](../reference/files/router-state.md#state-handoff) shifts decode engines to prefill once to reach an opening split:
+When a router starts or takes over without a [state handoff](../reference/files/router-state.md#state-handoff), it shifts decode engines to prefill once to establish an opening split:
 
-- If `controller.opening_prefill` is above 0, that value sets the prefill count.
-- Otherwise, the router evaluates 256-token outputs at the shortest, geometric mean, and longest prompt lengths within all profiles' overlapping range (or 1,024 tokens without measured ranges). Using profiles and the TPOT target, it picks the split maximizing worst-case throughput share relative to each prompt's optimal split.
+- When `controller.opening_prefill` is above `0`, the router uses that prefill engine count.
+- When `controller.opening_prefill` is `0`, the router evaluates 256-token outputs across three prompt lengths. It uses the shortest, geometric mean, and longest lengths in all profiles' overlapping range (or 1,024 tokens without measured ranges). Using the profiles and TPOT target, it picks the split that maximizes worst-case throughput share relative to each prompt length's optimal split.
 
-The router counts unavailable engines in the split, respects `min_prefill` and `min_decode`, and waits for verified engines and any restart wave. It picks engines first from the URL host holding the fewest prefill engines (or in fleet-file order on Kubernetes, where every engine URL has its own host). Later evaluations adjust splits left short by unavailable engines or [guards](#guards-on-the-move). In advisory mode, only the first move is recorded.
+Before applying the opening split, the router waits for engine verification and any active restart wave. It includes unavailable engines in the split count and obeys `min_prefill` and `min_decode`. The router picks decode engines from the URL host with the fewest prefill engines first. On Kubernetes, every engine URL has a distinct host, so the router uses fleet-file order. If unavailable engines or [guards](#guards-on-the-move) leave the opening split short, later evaluations adjust it. In advisory mode, the router records only the first move.
 
-The router keeps the fleet file's roles when:
+The router keeps the fleet file's initial roles when any of these conditions holds:
 
-- The fleet file already defines at least as many prefill engines as the opening split.
+- The fleet file already assigns at least as many prefill engines as the opening split.
 - Engines share a device, or every available decode engine is pinned.
-- `opening_prefill` is `0` and any engine doesn't have a profile, measured ranges don't overlap, a reference request falls outside a profile, or engines can't meet the TPOT target.
+- `controller.opening_prefill` is `0`, and any engine doesn't have a profile, measured profile ranges do not overlap, a reference prompt falls outside a profile, or engines cannot meet the TPOT target.
 
 ## Evaluation timing
 
-The monitoring loop invokes the controller every `controller.monitor_interval_s`. Regular evaluations run on the first pass of each `controller.reactive.step_s` interval. [Urgent evaluations](#urgent-recovery) can run between regular passes.
+The monitoring loop invokes the controller every `controller.monitor_interval_s`. Regular evaluations run on the first call of each `controller.reactive.step_s` interval. [Urgent evaluations](#urgent-recovery) can run on intermediate calls between regular passes.
 
 ## Demand
 
-The controller tracks arrivals over `controller.reactive.window_s` seconds (prompt length and requested output length) and actual output lengths from completions over four windows.
+The controller records prompt lengths and requested output limits for arrivals over `controller.reactive.window_s`, and tracks actual output lengths from completions across four windows.
 
-From that history, it converts each phase's workload into engine equivalents:
+The controller estimates expected output length by scaling the requested limit by the delivery fraction of similar completed requests. It buckets completions by prompt and output length once a bucket reaches three completions. For requests without an output limit, the controller uses the median output length of completions with similar prompt lengths.
 
-- **Prefill work**: Predicted prefill seconds for window arrivals divided by window duration, scaled by the prefill engines' median [prefill correction](placement.md#prefill-correction). Cached prefixes lower prompt estimates.
-- **Decode work**: Expected decode requests per second divided by the per-engine [request rate](profiles.md#decode-plane) meeting `slo.tpot_s` (accounting for prompt length, expected output length, and slot time). Clamped to at least the fleet's mean resident decode load over the window.
+From this history, the controller expresses each phase's demand in engine equivalents:
 
-Expected output length scales requested output by the delivery fraction seen across completed requests of similar prompt and output length (once three completions exist for that bucket). For requests without an output limit, the controller uses the median output of completions with similar prompt lengths.
+| Phase | Engine-equivalent demand |
+| --- | --- |
+| Prefill work | Predicted prefill seconds for window arrivals divided by `window_s`, multiplied by the median [prefill correction](placement.md#prefill-correction) across prefill engines. Cached prefixes lower predicted prefill time. |
+| Decode work | Expected decode requests per second divided by the per-engine [request rate](profiles.md#decode-plane) that meets `slo.tpot_s` (using prompt length, expected output length, and slot time). The controller clamps decode work to at least the fleet's mean resident decode load over the window. |
 
-If the window includes unsized arrivals, the controller scales both estimates by total arrivals divided by sized arrivals.
+When the window includes unsized arrivals, the controller scales both estimates by total arrivals divided by sized arrivals.
 
-Demand is complete when at least one engine has a profile, the window contains a sized arrival (or zero unsized ones), and decode profiles cover every arrival's expected output. With incomplete demand, the controller relies on observed load instead: every available engine needs a profile, and moving an engine requires observed load of at least `controller.thresholds.expand` in the gaining role. While requests wait for prefill, observed prefill load is at least resident and queued prefill seconds divided by `prefill_engines * slo.ttft_s`.
+Demand is complete when at least one engine has a profile and decode profiles cover every arrival's expected output. If the window contains unsized arrivals, it must also contain at least one sized arrival. When demand is incomplete, the controller uses observed load instead. Every available engine must then have a profile, and moving an engine requires observed load of at least `controller.thresholds.expand` in the gaining role. While requests wait for prefill, observed prefill load is at least resident and queued prefill seconds divided by `prefill_engines * slo.ttft_s`.
 
-The controller records `held` (checked in this order) when:
+Before scoring splits, the controller checks four hold conditions in order and records `held` on the first match:
 
-- A role has configured engines but zero available for placement (`fleet health is changing`).
-- Window arrivals fall below `controller.reactive.min_arrivals`.
-- Complete demand (prefill plus decode work) falls below `controller.reactive.demand_floor` engines.
-- Incomplete demand shows observed load below `controller.thresholds.expand` in both roles, or any available engine is missing a profile.
+1. A role has configured engines, but none are available for placement (`fleet health is changing`).
+2. Window arrivals are below `controller.reactive.min_arrivals`.
+3. Demand is complete, and prefill plus decode work is below `controller.reactive.demand_floor` engines.
+4. Demand is incomplete, and either an available engine doesn't have a profile or observed load is below `controller.thresholds.expand` in both roles.
 
 ## Split score
 
-A split's score is the worst of three ratios, where `1.0` means the phase uses its full target:
-
-- **TTFT ratio**: Prefill work divided by the split's prefill capacity.
-- **TPOT ratio**: Decode work divided by the split's decode capacity.
-- **Decode wait ratio**: Projected decode-slot wait divided by remaining time before `slo.ttft_s`.
-
-The score uses these formulas:
+The controller scores each split by the highest of three ratios, where `1.0` means a phase is at its target utilization:
 
 ```text
 ttft_ratio = prefill_work / (prefill_engines * controller.reactive.utilization)
@@ -83,11 +72,15 @@ tpot_ratio = decode_work / (decode_engines * controller.reactive.utilization)
 objective  = max(ttft_ratio, tpot_ratio, decode_wait_ratio)
 ```
 
-Work already running sets lower bounds on both ratios. The TTFT ratio is at least [corrected](placement.md#prefill-correction) resident and queued prefill seconds divided by `prefill_engines * slo.ttft_s`. The TPOT ratio is at least the profile-predicted ratio for each decode engine's resident tokens. Both are also bounded below by each role's observed load scaled to the split's engine count. Only decode engines count toward observed decode load.
+`decode_wait_ratio` is projected decode-slot wait divided by the time remaining before `slo.ttft_s`. If decode profiles do not cover the per-engine workload of a split, the controller sets `tpot_ratio` to infinity.
 
-If decode profiles don't cover the workload a split would assign each decode engine, that split's TPOT ratio is infinite.
+Active work sets lower bounds on `ttft_ratio` and `tpot_ratio`:
 
-For example, ignoring lower bounds and decode wait, take four engines at 2:2 with `controller.reactive.utilization: 0.8`, `0.3` engines of prefill work, and `2.0` engines of decode work:
+- `ttft_ratio` is at least [corrected](placement.md#prefill-correction) resident and queued prefill seconds divided by `prefill_engines * slo.ttft_s`.
+- `tpot_ratio` is at least the profile-predicted ratio for each decode engine's resident tokens.
+- Both ratios are at least their role's observed load scaled to the split's engine count. The controller counts only decode engines toward observed decode load.
+
+For example, ignoring lower bounds and decode wait, suppose four engines run at 2:2 with `controller.reactive.utilization: 0.8`, `0.3` engines of prefill work, and `2.0` engines of decode work:
 
 | Split (prefill:decode) | TTFT ratio | TPOT ratio | Objective |
 | --- | --- | --- | --- |
@@ -95,164 +88,159 @@ For example, ignoring lower bounds and decode wait, take four engines at 2:2 wit
 | 1:3 | 0.3 / (1 * 0.8) = 0.38 | 2.0 / (3 * 0.8) = 0.83 | 0.83 |
 | 3:1 | 0.3 / (3 * 0.8) = 0.13 | 2.0 / (1 * 0.8) = 2.50 | 2.50 |
 
-At 2:2, decode exceeds target. The controller proposes 1:3, cutting the objective by `0.42`, subject to [eligibility rules](#rules-that-admit-a-move).
+At 2:2, decode exceeds target (`1.25`). Moving to 1:3 drops the objective by `0.42` to `0.83`, so the controller proposes 1:3 if it passes [eligibility rules](#rules-that-admit-a-move).
 
 ## Rules that admit a move
 
-A regular evaluation admits a move to an adjacent split that passes all these checks:
+A regular evaluation admits a move to an adjacent split when all six conditions hold:
 
-- The split keeps `controller.min_prefill` and `controller.min_decode` among available engines.
-- The decode profiles cover the work of the split.
-- For a move to prefill, the tokens on each remaining decode engine fit the KV capacity in the profiles.
-- The objective improves by at least `controller.reactive.movement_margin`.
+- Available engines still satisfy `controller.min_prefill` and `controller.min_decode`.
+- Decode profiles cover the split's workload.
+- For a move to prefill, resident tokens on each remaining decode engine fit within the profile's KV capacity.
+- The objective drops by at least `controller.reactive.movement_margin`.
 - The losing role stays within its pressure limit.
-- For a move to prefill, the [demand evidence](#demand-evidence) allows it.
+- For a move to prefill, [demand evidence](#demand-evidence) allows the move.
 
-The controller records in `eligibility_rule` the first rule whose condition is met:
+The controller sets `eligibility_rule` to the first matching rule:
 
 | Rule | Condition |
 | --- | --- |
 | `projected_ttft_recovery` | An urgent evaluation responds to a request projected to miss `slo.ttft_s`. |
 | `early_decode_recovery` | An urgent evaluation responds to a request refused for decode slot wait. |
-| `mixed_pressure` | To prefill: observed prefill load at or above `controller.thresholds.expand` and resulting decode ratio above `controller.thresholds.shrink`. To decode outside a leading departure: decode ratio at or above `expand` and resulting TTFT ratio above `shrink`. |
-| `settled_departure` | The move is the first move of a [departure](#recent-demand). Later moves of the same departure record `source_shrink`. |
-| `steady_demand` | Demand evidence is closed, and recent demand has matched window demand for `controller.reactive.evidence_span_s`. The losing role's projected ratio is above `shrink` and at most `expand`. |
-| `source_shrink` | No other rule applies. |
+| `mixed_pressure` | Move to prefill: observed prefill load is at or above `controller.thresholds.expand`, and resulting decode ratio is above `controller.thresholds.shrink`. Move to decode outside a leading departure: decode ratio is at or above `expand`, and resulting TTFT ratio is above `shrink`. |
+| `settled_departure` | First move of a [departure](#recent-demand). Later moves of the same departure record `source_shrink`. |
+| `steady_demand` | Demand evidence is closed, recent demand has matched window demand for `controller.reactive.evidence_span_s`, and the losing role's projected ratio is above `shrink` and at most `expand`. |
+| `source_shrink` | Default rule when no other rule matches. |
 
-The losing role's pressure limit is a projected ratio of at most `shrink`, or `expand` for later departure moves. The controller lifts that limit:
+By default, the losing role's pressure limit caps its projected ratio at `shrink` (or `expand` on later departure moves). The controller lifts that pressure limit in three cases:
 
-- During a surge.
-- For `steady_demand` or `mixed_pressure` moves.
-- For a later departure move in either direction that qualifies as `mixed_pressure` on recent demand.
+- During a surge, which lets the controller expand the pressured role while the losing role stays at or below `expand`.
+- On `steady_demand` or `mixed_pressure` moves. Every `mixed_pressure` move requires profiles on all available engines and a positive objective improvement.
+- On a later departure move in either direction that meets `mixed_pressure` conditions on recent demand.
 
-Every `mixed_pressure` move needs profiles for all available engines and a positive objective improvement.
-
-A surge lets the controller expand the pressured role while the losing role stays at or below `expand`:
-
-- **Prefill surge**: The TTFT ratio exceeds `controller.thresholds.expand` on recent demand (or window demand outside a departure). During a departure, two recent arrivals suffice if the window TTFT ratio exceeds `shrink`. When a decode leg misses its calibrated first-token limit, the `risk` gate blocks prefill surges.
-- **Decode surge**: The window or recent decode ratio exceeds `expand`.
+Two conditions trigger a surge. A prefill surge starts when the TTFT ratio exceeds `controller.thresholds.expand` on recent demand (or on window demand outside a departure). During a departure, two recent arrivals suffice when the window TTFT ratio exceeds `shrink`, though a `risk` gate from a missed calibrated first-token limit blocks prefill surges. A decode surge starts when either the window or recent decode ratio exceeds `expand`.
 
 On `settled_departure`, the controller waits one confirmation period before lifting the losing role's pressure limit, unless the move leaves decode load above `expand`.
 
 ### Recent demand
 
-Recent demand covers one confirmation period:
+Recent demand covers arrivals over one confirmation period:
 
 ```text
 confirmation period = controller.reactive.step_s * max(controller.reactive.confirmations, controller.thresholds.sustained_intervals)
 ```
 
-Two demand estimates match when they differ by at most `controller.reactive.demand_rise_tolerance` of the larger one.
+Two demand estimates match when they differ by at most `controller.reactive.demand_rise_tolerance` times the larger estimate.
 
-A split is settled while every adjacent split improves the objective by less than the movement margin. When the split has been settled for `controller.reactive.evidence_span_s`, and recent demand stops matching the window demand and favors an adjacent split by the margin, the controller starts a departure in that direction. A departure that reverses every reactive move of the last `window_s + evidence_span_s` needs one confirmation period less of settled time.
+A split is settled while every adjacent split lowers the objective by less than `controller.reactive.movement_margin`. Suppose the split stays settled for `controller.reactive.evidence_span_s`. If recent demand then stops matching window demand and favors an adjacent split by the movement margin, the controller starts a departure. A departure that reverses every reactive move from the last `window_s + evidence_span_s` requires one confirmation period less of settled time.
 
-While a departure leads, the controller:
+While a departure leads, the controller changes scoring and direction rules:
 
-- Scores the first move on recent demand, and later moves once one confirmation period passes (or at once if the departure reverses recent reactive moves).
-- Blocks the reverse move after the first move, with a reason such as `departure toward decode holds the reverse move`. The controller still allows moves to prefill in a prefill surge or [projected TTFT](#projected-ttft) evaluation.
+- It scores the first move on recent demand, and scores later moves on recent demand once one confirmation period passes (or immediately when reversing recent reactive moves).
+- After the first move, it blocks moves in the reverse direction (such as `departure toward decode holds the reverse move`), except moves to prefill during a prefill surge or [projected TTFT](#projected-ttft) recovery.
 
-A departure ends `controller.reactive.window_s` after it starts, or earlier if recent demand stops favoring its direction before the first move. After the first move, the departure keeps leading even with fewer than `controller.reactive.min_arrivals` recent arrivals. It stops leading once recent demand favors the reverse direction or matches window demand for `controller.reactive.step_s`.
+A departure expires `controller.reactive.window_s` after starting, or earlier if recent demand stops favoring its direction before the first move. Once the first move runs, the departure keeps leading even if recent arrivals drop below `controller.reactive.min_arrivals`. It stops leading when recent demand favors the reverse direction or matches window demand for `controller.reactive.step_s`.
 
 ### Confirmations
 
-A move needs the same proposal in several consecutive evaluations:
+By default, a move must repeat the same proposal across consecutive evaluations:
 
 ```text
 confirmations = max(controller.reactive.confirmations, controller.thresholds.sustained_intervals)
 ```
 
-Until then, the decision is `held` with the reason `waiting for sustained demand`. One evaluation is enough in these cases:
+Earlier evaluations record `held` with `waiting for sustained demand`. A single evaluation is enough in four cases:
 
 - The rule is `projected_ttft_recovery` or `early_decode_recovery`.
-- The rule is `settled_departure`, and the move keeps the losing role at or below `shrink` or leaves decode load above `expand`.
+- The rule is `settled_departure`, and the move either keeps the losing role at or below `shrink` or leaves decode load above `expand`.
 - The rule is `source_shrink` with complete demand, the losing role is at most `controller.thresholds.shrink`, and the gaining role is at or above `controller.thresholds.expand`.
-- The move is a later departure move at least one confirmation period plus `controller.reactive.step_s` into the departure. On recent demand alone, the split one step past the target split must score at least `controller.reactive.movement_margin` lower, with its losing role at most `expand`.
+- The move is a later departure move at least one confirmation period plus `controller.reactive.step_s` after the departure starts. On recent demand alone, the split one step past the target split must also score at least `controller.reactive.movement_margin` lower while keeping its losing role at most `expand`.
 
 ## Demand evidence
 
-A move to prefill removes decode capacity that rising decode demand would need back, so the controller requires evidence first.
+Moving an engine to prefill removes decode capacity that rising decode traffic would need back. Before allowing a move to prefill, the controller collects arrival evidence since the latest restart event, up to `controller.reactive.evidence_max_span_s`. Two restart events reset collection: an engine moving to decode, or a decode leg missing its calibrated [first-token limit](kv-handoff.md#first-token-limit).
 
-Evidence counts arrivals since the latest restart event, up to `controller.reactive.evidence_max_span_s`. Either a decode leg missing its calibrated [first-token limit](kv-handoff.md#first-token-limit) or an engine moving to decode restarts collection. The evidence is closed when one of these is true:
+The controller marks evidence closed when any of these conditions holds:
 
-- The arrivals span at least `controller.reactive.evidence_span_s` and number at least `controller.reactive.evidence_min_arrivals`.
-- The arrivals span `evidence_max_span_s`.
-- The latest restart event is at least `evidence_max_span_s` old.
+- Arrivals span at least `controller.reactive.evidence_span_s` and reach at least `controller.reactive.evidence_min_arrivals`.
+- Arrivals span `evidence_max_span_s`.
+- At least `evidence_max_span_s` has elapsed since the latest restart event.
 
-`blocked_gate` in the `demand_evidence` state identifies the gate that blocks a move to prefill:
+In `demand_evidence`, `blocked_gate` reports which gate blocks moves to prefill:
 
-- **`evidence`**: The evidence is still collecting, and no restart event has occurred.
-- **`risk`**: The evidence is collecting again after a restart event.
-- **`trend`**: The evidence is closed, the last `controller.reactive.evidence_span_s` has at least `evidence_min_arrivals` arrivals, and the decode work over that span exceeds the window estimate by more than the fraction `controller.reactive.demand_rise_tolerance`.
-- **`none`**: The evidence allows the move.
+| `blocked_gate` | Condition |
+| --- | --- |
+| `evidence` | The controller is still collecting initial evidence, with no restart event yet. |
+| `risk` | The controller is collecting evidence again after a restart event. |
+| `trend` | Evidence is closed, the last `controller.reactive.evidence_span_s` has at least `evidence_min_arrivals` arrivals, and decode work over that span exceeds the window estimate by more than `controller.reactive.demand_rise_tolerance`. |
+| `none` | Demand evidence allows moves to prefill. |
 
-For a move to prefill scored on window demand, the controller uses the larger of the two decode estimates. In a regular evaluation, demand gates do not block a move to prefill when window or recent TTFT ratio exceeds `controller.thresholds.shrink`. The one exception is a `risk` gate triggered by a decode leg missing its calibrated first-token limit.
+When scoring a move to prefill on window demand, the controller uses the larger of the two decode estimates. In regular evaluations, the controller bypasses demand gates when the window or recent TTFT ratio exceeds `controller.thresholds.shrink`. It still enforces a `risk` gate triggered by a missed calibrated first-token limit.
 
 ## Guards on the move
 
-Once a move is admitted, the controller picks the engine that changes role. It prefers an engine that already carries work of the other phase, then the engine with the least resident work. These guards can still block the move, with the result `blocked`:
+After admitting a move, the controller chooses an engine to switch. It prefers an engine already carrying work from the target phase, and otherwise chooses the engine with the least resident work. If any guard blocks the move, the controller records `blocked`:
 
-| Guard | Effect |
+| Guard | Behavior |
 | --- | --- |
-| `controller.thresholds.cooldown_s` | Blocks a move to decode for this time after the previous move to decode and after the router starts. |
-| `controller.thresholds.panic_ratio` | When above zero, lets a move to decode skip the cooldown. Decode load must be at least `panic_ratio * expand` and prefill load at most `shrink` for `sustained_intervals` consecutive controller calls. |
-| `controller.thresholds.dwell_s` | Keeps an engine in its role for this time after its last change or its join. |
-| `controller.thresholds.flip_resident_guard` | When above zero, blocks a move to prefill when the chosen decode engine has more requests than this. |
-| Role minimums | Keep `controller.min_prefill` and `controller.min_decode` available engines, and never take the last available engine of a role. |
-| Pins | Exclude every pinned engine. |
+| `controller.thresholds.cooldown_s` | The controller blocks moves to decode for this duration after startup or after a previous move to decode. |
+| `controller.thresholds.panic_ratio` | When above `0`, the controller skips the decode cooldown once decode load stays at or above `panic_ratio * expand` and prefill load stays at or below `shrink` for `sustained_intervals` consecutive calls. |
+| `controller.thresholds.dwell_s` | The controller keeps an engine in its role for this duration after joining or switching roles. |
+| `controller.thresholds.flip_resident_guard` | When above `0`, the controller blocks a move to prefill if the chosen decode engine has more resident requests than this limit. |
+| Role minimums | The controller maintains `controller.min_prefill` and `controller.min_decode` available engines and never moves the last available engine out of a role. |
+| Pins | The controller excludes every engine with `pin` set. |
 
-With `controller.advisory` enabled, the controller records proposed moves as `advisory` without changing roles.
+When `controller.advisory` is enabled, the controller records proposed moves as `advisory` without changing roles.
 
 ## Applying a role change
 
-On router-assigned backends, switches take effect immediately: new requests follow the updated split, resident requests finish, and the router records drain duration in `drained_s`.
+On router-assigned backends, a role change applies immediately. The router places new requests under the updated split, lets resident requests finish, and records drain time in `drained_s`.
 
-On engine-held backends, engines must be idle before switching. If every source-role engine is busy, the controller holds the least busy one out of new placements for `3 * controller.reactive.step_s` (renewing while busy) and records `blocked`. Once idle, the router sends the switch request and keeps the engine out of placement until confirmed:
+On engine-held backends, an engine must finish active work before switching roles. When every engine in the source role is busy, the controller withholds new placements from the least-loaded one for `3 * controller.reactive.step_s`, renews that hold while work remains, and records `blocked`. Once the engine is idle, the router withholds placements and sends the switch request:
 
-- **Engine refuses or times out:** Ejects the engine with cause `role_switch`.
-- **Router hits file-descriptor or memory exhaustion:** Holds the engine under `holds.role_switch` ([Holds](../reference/http-api/state.md#holds)) and retries after 1, 2, 4, 8, and then every 15 s until confirmed. Other role changes wait during retries. Retries cancel if the engine drains, leaves, switches roles, gets ejected, or the router loses its lease.
+- If the engine refuses or times out, the router ejects it with cause `role_switch`.
+- If the router hits file-descriptor or memory exhaustion, it places the engine under `holds.role_switch` (see [Holds](../reference/http-api/state.md#holds)). It retries after 1, 2, 4, 8, and then every 15 s until confirmed. Other role changes wait during retries. The router cancels retries if the engine drains, leaves, switches roles, or gets ejected, or if the router loses its lease.
 
 ## Role floors
 
-`controller.min_prefill` and `controller.min_decode` set minimum engine counts per role. Idle engines transitioning into a role (including those under `holds.role_switch`) count toward that minimum, though ejections can still push a role below its floor.
+`controller.min_prefill` and `controller.min_decode` set minimum available engine counts per role. Idle engines transitioning into a role (including engines under `holds.role_switch`) count toward that floor, though ejections can still drop a role below its minimum:
 
-- If available decode engines drop below `min_decode`, the monitoring pass moves one prefill engine to decode and skips evaluation for that pass. This bypasses cooldown while never dropping prefill below `min_prefill`.
-- If available prefill engines drop below `min_prefill`, the controller moves the least-loaded unpinned decode engine to prefill at the start of its next call and returns immediately. This bypasses cooldown and dwell time while never dropping decode below `min_decode`.
+- If available decode engines fall below `min_decode`, the monitoring pass moves one prefill engine to decode, bypasses cooldown, and skips regular evaluation for that pass. It never drops prefill below `min_prefill`.
+- If available prefill engines fall below `min_prefill`, the controller moves the least-loaded unpinned decode engine to prefill at the start of its next call. It bypasses cooldown and dwell time, returns immediately, and never drops decode below `min_decode`.
 
-`below_floor` and `decode_floor` in state report floor status. Journal events `below_floor` and `below_floor_recovered` (with duration) track prefill drops and recoveries.
+In router state, `below_floor` and `decode_floor` report floor status. For prefill drops, the router appends `below_floor` and `below_floor_recovered` (with breach duration) to the journal.
 
 ## Urgent recovery
 
-Both urgent evaluations record `held` if any available engine is missing a profile.
+Both urgent paths run between regular passes and record `held` if any available engine doesn't have a profile.
 
 ### Projected TTFT
 
-On arrival, the controller projects TTFT starting from the oldest waiting request, choosing the prefill engine finishing earliest after corrected resident work. If projected TTFT exceeds `slo.ttft_s`, it schedules an urgent evaluation.
+When a request arrives, the controller projects TTFT starting from the oldest waiting request, assigning each to the prefill engine that finishes earliest after corrected resident work. If projected TTFT exceeds `slo.ttft_s`, the controller schedules an urgent evaluation.
 
-During urgent evaluation, the controller re-projects the worst waiting request and proceeds only while it still exceeds `slo.ttft_s`. It evaluates moving one decode engine to prefill and admits the move (inside or outside a [departure](#recent-demand)) after one evaluation when:
+During that evaluation, the controller re-projects the worst waiting request and stops if it now fits within `slo.ttft_s`. Otherwise, the controller admits a move of one decode engine to prefill after one evaluation (inside or outside a [departure](#recent-demand)) when all four conditions hold:
 
 - Adding a prefill engine lowers projected TTFT regardless of which decode engine switches.
-- Resulting decode ratio stays at or below `controller.thresholds.shrink`, or the objective improves.
+- Either the resulting decode ratio stays at or below `controller.thresholds.shrink`, or the objective improves.
 - Role floors hold, decode profiles cover the split, and remaining decode engines fit within KV capacity.
-- [Demand evidence](#demand-evidence) isn't blocked by any gate.
+- No gate in [demand evidence](#demand-evidence) blocks the move.
 
-After switching, the controller re-projects and schedules another urgent evaluation if the breach persists.
+After switching, the controller re-projects waiting requests and schedules another urgent evaluation if projected TTFT still exceeds `slo.ttft_s`.
 
 ### Decode slot wait
 
-`controller.reactive.decode_recovery` enables a second urgent evaluation. When [admission](admission.md) refuses a request with `slot_wait`, the controller evaluates moving one prefill engine to decode between monitoring passes. It ignores the refusal while cooldown or dwell blocks moves to decode, or when the latest refusal is older than `controller.reactive.step_s`.
+`controller.reactive.decode_recovery` enables urgent recovery on decode slot waits. When [admission](admission.md) refuses a request with `slot_wait`, the controller evaluates moving one prefill engine to decode before the next regular pass. It ignores the refusal when cooldown or dwell blocks moves to decode, or when the latest `slot_wait` refusal is older than `controller.reactive.step_s`.
 
-The move is admitted when:
+The controller admits the move when all four conditions hold:
 
-- The worse of TPOT ratio and decode wait ratio decreases.
-- Resulting TTFT ratio stays at or below `controller.thresholds.shrink`, or (outside a leading departure) the objective improves.
-- Role floors hold and decode profiles cover the split.
+- The worse of the TPOT ratio and decode wait ratio decreases.
+- Either the resulting TTFT ratio stays at or below `controller.thresholds.shrink`, or (outside a leading departure) the objective improves.
+- Role floors hold, and decode profiles cover the split.
 - No engine switched to prefill during the last confirmation period.
 
-At most one such evaluation runs per `controller.reactive.step_s`. For one confirmation period afterward, `source_shrink` moves back to prefill stay blocked unless allowed by a prefill surge.
+At most one decode-recovery evaluation runs per `controller.reactive.step_s`. For one confirmation period afterward, the controller blocks `source_shrink` moves back to prefill unless a prefill surge overrides the block.
 
 ## What the operator observes
 
-- In `GET /narwhal/state`, `control.last_decision` holds the latest decision: proposed split, `result` (`applied`, `held`, `blocked`, or `advisory`), `reason`, `eligibility_rule`, and ratios. See [State route](../reference/http-api/state.md).
-- `flips` lists executed role changes (engine, new role, carried work). `flips_refused` lists recent blocked moves and reasons.
-- Every decision appends a `controller_decision` event to the journal ([Request journal](../reference/files/journal.md)).
-- For Prometheus metrics, see [Role control metrics](../reference/telemetry/control-metrics.md).
+- In `GET /narwhal/state`, `control.last_decision` reports the proposed split, `result` (`applied`, `held`, `blocked`, or `advisory`), `reason`, `eligibility_rule`, and ratios. `flips` lists executed role switches (engine, target role, and carried work), and `flips_refused` lists recent blocked moves and reasons. See [State route](../reference/http-api/state.md).
+- On every evaluation, the controller appends a `controller_decision` event to the journal (see [Request journal](../reference/files/journal.md)) and updates [Role control metrics](../reference/telemetry/control-metrics.md).

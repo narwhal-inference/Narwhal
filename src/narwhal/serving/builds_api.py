@@ -1,4 +1,4 @@
-"""HTTP routes for engine builds and pair joins of the next build."""
+"""HTTP routes for engine build contracts and next-build pair joins."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def _pair_reply(
 
 
 def _pair_entry(entry: EngineSpecIn, role: str) -> EngineSpec | str:
-    """Engine entry of one engine of a pair join in its role, or the problem with it."""
+    """Validate one engine entry for a pair join, or return an error message."""
     raw = entry.model_dump(exclude_unset=True)
     if raw.get("role", role) != role:
         return f"{role}.role is {raw['role']}; leave it unset or set it to {role}"

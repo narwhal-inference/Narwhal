@@ -1,4 +1,4 @@
-"""Evidence directory and JSON writer of the engine host checks."""
+"""Evidence directory creation and private JSON writing for host checks."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from narwhal.files import write_private
 
 
 class CheckFailed(ValueError):
-    """Failure of a check in a host inspection or an engine probe."""
+    """Error raised when a host inspection or live engine probe check fails."""
 
     pass
 
 
 def evidence_directory(out: Path, names: Iterable[str]) -> Path:
-    """Create the evidence directory and refuse one that holds earlier evidence."""
+    """Create a private evidence directory, failing if any named artifact already exists."""
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name in names:
         path = out / name

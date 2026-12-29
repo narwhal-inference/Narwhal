@@ -1,4 +1,4 @@
-"""Runtime settings and checks of a vLLM engine in a development fleet."""
+"""Development fleet runtime settings and GGUF plugin checks for vLLM."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ KVConnectorFactory.get_connector_class(config)
 
 
 def runtime(template: dict, model_dir: Path, memory_fraction: float) -> dict:
-    """Runtime settings of a development engine from a template."""
+    """Build vLLM runtime settings for a local development engine from `template`."""
     return {
         "expected_packages": template["expected_packages"],
         "model_dtype": template["model_dtype"],
@@ -42,12 +42,12 @@ def runtime(template: dict, model_dir: Path, memory_fraction: float) -> dict:
 
 
 def check_imports() -> None:
-    """Check that the installed vLLM resolves the NIXL connector."""
+    """Verify that the local vLLM installation resolves `NixlConnector`."""
     run_import_check(IMPORT_CHECK, "vLLM/NIXL connector", traceback_fails=True)
 
 
 def gguf_plugin_digests(package: Path) -> dict[str, str]:
-    """Digests of the Python sources and the extension of the GGUF plugin."""
+    """Compute SHA-256 digests of the GGUF plugin's Python sources and compiled extension."""
     import hashlib
 
     sources = hashlib.sha256()
@@ -62,7 +62,7 @@ def gguf_plugin_digests(package: Path) -> dict[str, str]:
 
 
 def check_plugin(runtime: dict) -> None:
-    """Check the installed GGUF plugin against the pinned digests."""
+    """Verify the installed GGUF plugin files against pinned SHA-256 digests in `runtime`."""
     if "gguf_plugin_python_sha256" not in runtime:
         return
     package = Path(str(metadata.distribution("vllm-gguf-plugin").locate_file("vllm_gguf_plugin")))

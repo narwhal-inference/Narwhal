@@ -1,4 +1,4 @@
-"""Steps run on a deployment host over SSH, in the host image."""
+"""Remote step execution and container launch inside the host image over SSH."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _RELATIVE = re.compile(r"(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+")
 
 
 class StepFailed(RuntimeError):
-    """Failure of a step command on a host."""
+    """Non-zero exit from a remote deployment step on an SSH host."""
 
     def __init__(self, host: str, operation: str, status: int, cause: str, log: Path) -> None:
         self.host = host
@@ -54,7 +54,7 @@ _NO_SOCKET = (
 
 @dataclass(frozen=True)
 class Container:
-    """Host image container with the host access granted to a step."""
+    """Host-image container specification and host mounts for a remote step."""
 
     image: str
     remote_dir: str
@@ -77,7 +77,7 @@ class Container:
 
 
 def options(container: Container, *, home: str | None = None) -> str:
-    """Shell lines that build the docker run options of a container."""
+    """Build the shell snippet that assembles `docker run` flags for `container`."""
     base = shlex.quote(home) if home else '"$HOME"'
     socket = shlex.quote(DOCKER_SOCKET)
     lines = [
@@ -134,7 +134,7 @@ def options(container: Container, *, home: str | None = None) -> str:
 
 
 def in_image(container: Container, script: str) -> str:
-    """Script that runs another script in a host image container."""
+    """Wrap `script` in a shell command that runs inside a `container` instance."""
     name = f"narwhal-step-{uuid.uuid4().hex[:16]}"
     return f"""set -eu
 umask 077
@@ -153,7 +153,7 @@ exit "$status"
 
 
 def detached(container: Container, name: str, argv: Sequence[str]) -> str:
-    """Shell lines that start a command in a named detached container."""
+    """Build the shell snippet that starts `argv` in a detached named container."""
     if not re.fullmatch(r"narwhal-[a-z0-9][a-z0-9_.-]*", name):
         raise ValueError(f"container name {name!r} must start with narwhal-")
     return (
@@ -170,17 +170,17 @@ _MOUNT_FLAGS = {"-v": "-v", "--volume": "-v", "--tmpfs": "--tmpfs", "--mount": "
 
 
 def launch_root(run_id: str) -> str:
-    """Directory of the engine launch directories within the run directory of a host."""
+    """Return the engine launch relative path inside a host's run directory."""
     return f"runs/deploy/{run_id}/stages/engine-prepare"
 
 
 def hidden_directories(root: str, run_id: str) -> tuple[str, ...]:
-    """Directories of a host's run directory that a supervised container does not see."""
+    """List host run directories masked from supervised containers."""
     return (f"{root}/{ENV_DIRECTORY}", f"{root}/{CREDENTIAL_ROOT}", f"{root}/{launch_root(run_id)}")
 
 
 def mount_layout() -> str:
-    """Digest of the mount layout that supervised_argv gives a container, apart from paths."""
+    """Compute the path-independent digest of the `supervised_argv` container mount layout."""
     root = "/home/user/remote"
     container = Container(
         "sha256:" + "0" * 64,
@@ -206,7 +206,7 @@ def mount_layout() -> str:
 
 
 def mount_options(script: str) -> list[list[str]]:
-    """Mount options, with the option name and its value, that a docker run script passes."""
+    """Extract `[flag, value]` mount arguments from a generated `docker run` script."""
     head, run = script.split("exec docker run ", 1)
     found = []
     for line in [*(line for line in head.splitlines() if "set -- " in line), run]:
@@ -242,7 +242,7 @@ def supervised_argv(
     credentials: Collection[str],
     exposed: Sequence[str] = (),
 ) -> tuple[str, ...]:
-    """Command that starts a restarting container labeled with the run."""
+    """Build the `/bin/sh` argv that starts a supervised container labeled for `run_id`."""
     from .pipeline.supervision import RUN_LABEL
 
     for path in (*hidden, *exposed, credential_directory):
@@ -273,14 +273,14 @@ def supervised_argv(
 
 
 def source_env(role: str) -> str:
-    """Shell command that loads a role's environment file from the run directory."""
+    """Build the shell snippet that sources `role`'s environment file."""
     path = shlex.quote(env_file(role))
     cause = shlex.quote(f"{HOST_CAUSE}{env_file(role)} is missing; run the roles stage again")
     return f"{{ test -f {path} || {{ echo {cause} >&2; exit 4; }}; . ./{path}; }}"
 
 
 def shell_script(container: Container, role: str) -> str:
-    """Script that opens an interactive shell in the host image with a role environment loaded."""
+    """Build the shell script that opens an interactive `role` shell inside the host image."""
     inner = f"set +x; {source_env(role)} && exec bash --noprofile --norc -i"
     return (
         f"fail() {{ printf '{HOST_CAUSE}%s\\n' \"$1\" >&2; exit 4; }}\n"
@@ -291,7 +291,7 @@ def shell_script(container: Container, role: str) -> str:
 
 
 def prelude(remote_dir: str, role: str | None = None) -> str:
-    """Opening lines of a host script, with the helpers that return files."""
+    """Build the shell prelude with strict flags, file-emit helpers, and optional role env."""
     script = f"""set -eu
 umask 077
 fail() {{ printf '{HOST_CAUSE}%s\\n' "$1" >&2; exit 4; }}
@@ -327,7 +327,7 @@ def _gunzip(data: bytes) -> bytes:
 
 
 def files(output: str) -> dict[str, bytes]:
-    """Files returned by a host as narwhal-file lines in its output."""
+    """Decode files emitted as `narwhal-file` or `narwhal-file-gz` lines in `output`."""
     found = {}
     for line in output.splitlines():
         prefix = next((p for p in (FILE, FILE_GZ) if line.startswith(p)), None)
@@ -354,7 +354,7 @@ def write(directory: Path, returned: Mapping[str, bytes]) -> None:
 
 @dataclass(frozen=True)
 class Step:
-    """One command to run on a host, with the files it returns."""
+    """Remote command specification for one host and the files it returns."""
 
     host: Host
     stage: str
@@ -369,7 +369,7 @@ class Step:
 
 
 def run(ssh: SSH, step: Step, directory: Path) -> str:
-    """Run a step on its host, write the files it returns and return its output."""
+    """Run `step` on its host, save any returned files to `directory`, and return stdout."""
     script = prelude(step.remote_dir, step.role)
     if step.workdir is not None:
         workdir = PurePosixPath(step.workdir)
@@ -435,7 +435,7 @@ ln "$temporary" {path} || fail {shlex.quote(f"{target} already exists")}
 
 
 def replace(ssh: SSH, host: Host, stage: str, source: Path, target: str) -> None:
-    """Copy a file over a path on a host."""
+    """Atomically replace `target` on `host` with `source` after verifying its SHA-256."""
     expected = file_digest(source)
     path = shlex.quote(target)
     temporary = shlex.quote(f"{target}.part-{expected[:16]}")
@@ -455,7 +455,7 @@ mv -f "$temporary" {path}
 
 
 class SSHRunner:
-    """Command runner that returns the status and streams of a command run on a host."""
+    """Callable runner that executes commands over SSH and returns `CompletedProcess`."""
 
     def __init__(self, ssh: SSH, host: Host, stage: str) -> None:
         self.ssh = ssh
@@ -496,18 +496,18 @@ printf '{FILE}stderr %s\\n' "$(base64 -w 0 < "$err")"
 
 
 class ImageShell:
-    """Shell that runs each script in the host image of its host."""
+    """SSH command runner that executes scripts inside each host's host-image container."""
 
     def __init__(self, ssh: SSH, containers: Callable[[Host], Container]) -> None:
         self.ssh = ssh
         self.containers = containers
 
     def log(self, host: Host) -> Path:
-        """Log file path for a host."""
+        """Return the private command-log path for `host`."""
         return self.ssh.log(host)
 
     def cancel(self) -> None:
-        """Cancel the commands in progress."""
+        """Cancel all SSH commands currently in progress."""
         self.ssh.cancel()
 
     def run(

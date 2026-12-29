@@ -1,4 +1,4 @@
-"""Verified reuse of the stage outputs of an earlier run."""
+"""HMAC-verified reuse of stage outputs from an earlier deployment run."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ Fingerprint = Callable[[Read], Mapping[str, Any]]
 
 
 def host_fingerprint(observed: Mapping[str, Any]) -> dict[str, Any]:
-    """Hardware, driver and interface facts of a host that outputs must share to be reused."""
+    """Extract host hardware, driver, and interface facts required for stage reuse."""
     drivers = observed.get("drivers") or {}
     return {
         "hostname": observed.get("hostname"),
@@ -45,20 +45,20 @@ def host_fingerprint(observed: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class Unverified(ValueError):
-    """Recorded output that fails verification against its run record."""
+    """Recorded stage output that fails verification against its run record."""
 
     pass
 
 
 class Undecided(LookupError):
-    """Reuse decision that waits for a stage of the current run."""
+    """Reuse check blocked on a pending stage in the current run."""
 
     pass
 
 
 @dataclass(frozen=True)
 class Evidence:
-    """One verified output file with its path, content and mode."""
+    """Verified stage output file with its relative path, bytes, and file mode."""
 
     path: str
     data: bytes
@@ -67,7 +67,7 @@ class Evidence:
 
 @dataclass(frozen=True)
 class Check:
-    """Result of comparing a stage with its record in an earlier run."""
+    """Comparison result between a stage and its record in an earlier run."""
 
     run_id: str
     run: str
@@ -77,12 +77,12 @@ class Check:
 
     @property
     def reusable(self) -> bool:
-        """Whether the earlier outputs match with nothing pending."""
+        """True when earlier stage outputs match with no pending dependencies."""
         return not self.mismatches and not self.pending
 
 
 def verified(directory: Path, salt: bytes, output: Mapping[str, Any]) -> Evidence:
-    """Recorded output read from a run directory after its size, mode and keyed digest match."""
+    """Read a recorded output file after verifying its size, mode, and HMAC digest."""
     relative = PurePosixPath(output["path"])
     path = directory / relative
     root = directory.resolve()
@@ -124,7 +124,7 @@ def write(directory: Path, files: Sequence[Evidence]) -> None:
 
 
 def read_output(directory: Path, salt: bytes, entry: Mapping[str, Any], path: str) -> bytes:
-    """Verified content of one recorded output of a stage."""
+    """Read and verify the bytes of one recorded stage output file."""
     wanted = str(PurePosixPath(entry["directory"], path))
     output = next((output for output in entry["outputs"] if output["path"] == wanted), None)
     if output is None:
@@ -133,7 +133,7 @@ def read_output(directory: Path, salt: bytes, entry: Mapping[str, Any], path: st
 
 
 class Source:
-    """Earlier run of the same target whose stage outputs can be reused."""
+    """Earlier run of the same target with HMAC-verified stage outputs for reuse."""
 
     def __init__(self, directory: Path, target: str) -> None:
         self.directory = directory.resolve()
@@ -150,19 +150,19 @@ class Source:
         self.run_id: str = self.record["run_id"]
 
     def entry(self, name: str) -> Mapping[str, Any] | None:
-        """Record of a stage in the earlier run."""
+        """Return the stage record for `name` from the earlier run, or None."""
         found: Mapping[str, Any] | None = self.record["stages"].get(name)
         return found
 
     def read(self, name: str, path: str) -> bytes:
-        """Verified content of an output of a passed stage."""
+        """Read and verify `path` from passed stage `name`."""
         entry = self.entry(name)
         if entry is None or entry["status"] != PASSED:
             raise Unverified(f"{name} has not passed in run {self.run_id}")
         return read_output(self.directory, self.salt, entry, path)
 
     def evidence(self, entry: Mapping[str, Any]) -> tuple[Evidence, ...]:
-        """Verified output files of a stage, with paths relative to its attempt directory."""
+        """Verify and return all output files of `entry` relative to its attempt directory."""
         attempt = PurePosixPath(entry["directory"])
         files = []
         for output in entry["outputs"]:

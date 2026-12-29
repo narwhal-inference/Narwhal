@@ -1,4 +1,4 @@
-"""Attestation captures and contract evidence of a vLLM engine."""
+"""Live attestation captures and contract evidence for vLLM engines."""
 
 from __future__ import annotations
 
@@ -48,14 +48,14 @@ __all__ = ["MODEL_DIMENSIONS_CAPTURE", "MODEL_DIMENSIONS_CAPTURE_TAG", "NIXL_CAP
 
 
 def parse_nixl_capture(output: str) -> dict:
-    """NIXL connector record in the output of an inspection."""
+    """Parse the tagged NIXL connector version record from inspection stdout."""
     return parse_tagged_capture(output, NIXL_CAPTURE_TAG, "NIXL")
 
 
 def live_inspection(
     run: Path, plan: dict, identity: LiveEngine, name: str, log: Path
 ) -> subprocess.CompletedProcess:
-    """Run a named inspection in the live engine and log its output."""
+    """Execute a named inspection inside the live engine and write its output to `log`."""
     plan_hash = digest(run / "launch.json")
     if isinstance(identity, PodEngine):
         argv = inspection(plan, plan_hash, name)
@@ -77,7 +77,7 @@ def live_inspection(
 
 
 def capture_model_dimensions(run: Path, out: Path) -> Path:
-    """Record the model dimensions of the live engine and return the record path."""
+    """Inspect and record live model contract dimensions, then return the capture path."""
     plan, checked, plan_hash = checked_plan(run)
     identity = live_identity(run, plan, checked)
     destination = out / "model-dimensions.live.json"
@@ -121,7 +121,7 @@ def capture_model_dimensions(run: Path, out: Path) -> Path:
 
 
 def capture_nixl(run: Path, out: Path) -> Path:
-    """Record the NIXL connector protocol version of the live engine."""
+    """Inspect and record the live NIXL connector protocol version."""
     plan, checked, plan_hash = checked_plan(run)
     identity = live_identity(run, plan, checked)
     log = out / "nixl-connector-version.log"
@@ -145,7 +145,7 @@ TRANSFER_MODES = {"NixlPullConnector": "pull", "NixlPushConnector": "push"}
 
 
 def resolved_connectors(log: str, plan_hash: str) -> set[str]:
-    """Connector classes resolved by the runtime checks of a plan in a log."""
+    """Extract connector class names resolved for `plan_hash` from a runtime check log."""
     resolved = set()
     attempt = None
     for line in log.splitlines():
@@ -163,7 +163,7 @@ def resolved_connectors(log: str, plan_hash: str) -> set[str]:
 
 
 def pod_check_connectors(run: Path, checked: dict, plan_hash: str) -> tuple[set[str], dict]:
-    """Connector classes resolved by the runtime checks of a pod, with the record digests."""
+    """Collect resolved connector classes and record SHA-256 digests from pod check files."""
     resolved = set()
     sources = {}
     for path in sorted((run / POD_RECORDS / checked["pod_uid"]).glob("runtime-check-*.json")):
@@ -183,7 +183,7 @@ def pod_check_connectors(run: Path, checked: dict, plan_hash: str) -> tuple[set[
 
 
 def capture_transfer_mode(run: Path, out: Path) -> Path:
-    """Record the transfer mode of the connector class resolved for the plan."""
+    """Record the pull or push transfer mode of the resolved NIXL connector class."""
     plan, checked, plan_hash = checked_plan(run)
     native = plan.get("backend") == "native"
     identity = live_identity(run, plan, checked)
@@ -226,7 +226,7 @@ CREATED_CONNECTOR = re.compile(r"\bCreating v1 connector with name: (\w+) and en
 
 
 def check_startup_connector(attempt: Path) -> None:
-    """Check that the engine created the connector resolved for the plan."""
+    """Verify that the startup log records creating the plan's resolved connector class."""
     startup_log = attempt / STARTUP_LOG
     expected = read_json(attempt / "transfer-mode.json")["resolved_connector"].rsplit(".", 1)[-1]
     created = set(CREATED_CONNECTOR.findall(startup_log.read_text(errors="replace")))
@@ -243,14 +243,14 @@ def check_startup_connector(attempt: Path) -> None:
 
 
 def transfer_binding(checked: dict, identity: LiveEngine) -> dict:
-    """Process or image that binds a transfer record to the live engine."""
+    """Build the process or image binding for a live transfer record."""
     if isinstance(identity, dict):
         return {"process": identity}
     return {"image_id": engine_image(checked, identity)}
 
 
 def capture_http_identity(run: Path, out: Path) -> None:
-    """Record the version and metrics of the live engine after checking both against the launch."""
+    """Verify and record `/version` and `/metrics` from the live engine."""
     plan, checked, _ = checked_plan(run)
     identity = live_identity(run, plan, checked)
     with httpx.Client(timeout=10, headers=launch_headers(run, plan)) as client:
@@ -267,7 +267,7 @@ def capture_http_identity(run: Path, out: Path) -> None:
 
 
 def attestation_captures(context: CaptureContext) -> list[Capture]:
-    """Captures that an attestation of a vLLM engine needs."""
+    """Build the attestation capture list for a vLLM engine."""
     run, attempt, plan = context.run, context.attempt, context.plan
     layout = (
         [
@@ -308,7 +308,7 @@ def attestation_captures(context: CaptureContext) -> list[Capture]:
 
 
 def option(args: list[str], name: str) -> str:
-    """Value of a serving argument that appears once."""
+    """Return the value following `name` when `name` appears once in `args`."""
     if args.count(name) != 1:
         raise ValueError(f"Serving plan requires one {name} argument")
     index = args.index(name)
@@ -318,7 +318,7 @@ def option(args: list[str], name: str) -> str:
 
 
 def attention_backends(log: str) -> str:
-    """Attention backends resolved in a startup log."""
+    """Parse and return sorted attention backend names from a vLLM startup log."""
     names = set()
     for pattern in (
         r"\bUsing (?:AttentionBackendEnum\.)?([A-Za-z][A-Za-z0-9_]*) "
@@ -335,13 +335,13 @@ def attention_backends(log: str) -> str:
 
 
 def nixl_package(plan: dict) -> str | None:
-    """Name of the NIXL package in a launch plan."""
+    """Return `'nixl'` or `'nixl-rocm'` when pinned in `plan['expected_packages']`."""
     packages = plan["expected_packages"]
     return next((name for name in ("nixl", "nixl-rocm") if packages.get(name)), None)
 
 
 def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
-    """Contract fields of a vLLM engine with the capture that backs each."""
+    """Assemble contract fields, provenance paths, and launch metadata for vLLM."""
     run, plan, checked, plan_hash = context.run, context.plan, context.checked, context.plan_hash
     attempt, identity = context.attempt, context.identity
     registration = read_json(attempt / "cache-registration.json")

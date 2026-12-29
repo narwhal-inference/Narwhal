@@ -1,4 +1,4 @@
-"""Readers for the fields of a NarwhalFleet document."""
+"""Field accessors for NarwhalFleet manifests."""
 
 from __future__ import annotations
 
@@ -9,22 +9,22 @@ from ...spec.fleet_resource.identity import REQUESTED_AT
 
 
 def generation(fleet: Mapping[str, Any]) -> int:
-    """Generation of a fleet, at least 1."""
+    """Return `metadata.generation` from `fleet`, clamped to at least 1."""
     value = (fleet.get("metadata") or {}).get("generation")
     return value if isinstance(value, int) and value > 0 else 1
 
 
 def requested_at(fleet: Mapping[str, Any]) -> str:
-    """Value of the requested-at annotation of a fleet, or an empty string."""
+    """Return the `requested-at` annotation value from `fleet`, or `""`."""
     return str(((fleet.get("metadata") or {}).get("annotations") or {}).get(REQUESTED_AT) or "")
 
 
 def uid(fleet: Mapping[str, Any]) -> str:
-    """UID of a fleet, or an empty string."""
+    """Return `metadata.uid` from `fleet`, or `""`."""
     return str((fleet.get("metadata") or {}).get("uid") or "")
 
 
 def spec(fleet: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Spec of a fleet, empty when the fleet has none."""
+    """Return the `spec` mapping from `fleet`, or an empty dictionary."""
     spec = fleet.get("spec")
     return spec if isinstance(spec, Mapping) else {}

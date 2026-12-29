@@ -1,4 +1,4 @@
-"""Lease-epoch fence of an engine's sidecar and the signed router writes that pass it."""
+"""Sidecar lease-epoch fencing and HMAC-signed router write transport."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ AT = re.compile(r"[0-9]{1,12}(\.[0-9]{1,6})?")
 
 
 def sign(key: str, target: str, epoch: int, at: str, body: bytes) -> str:
-    """HMAC-SHA256 under the engine key of one router write to a sidecar."""
+    """Compute the HMAC-SHA256 signature for a router write to a sidecar."""
     digest = hashlib.sha256(body).hexdigest()
     message = "\n".join((CONTRACTS[LEASE_FENCE].schema, "POST", target, str(epoch), at, digest))
     return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()
@@ -37,7 +37,7 @@ def sign(key: str, target: str, epoch: int, at: str, body: bytes) -> str:
 def signed_headers(
     key: str, target: str, epoch: int, body: bytes, *, clock: Callable[[], float] = time.time
 ) -> dict[str, str]:
-    """Epoch, time and signature headers of one router write to a sidecar."""
+    """Build the lease-epoch, timestamp, and HMAC signature headers for a fenced write."""
     at = f"{clock():.3f}"
     return {
         EPOCH_HEADER: str(epoch),
@@ -47,13 +47,13 @@ def signed_headers(
 
 
 def sidecar_base(attestation_url: str) -> str:
-    """Scheme and address of the sidecar that serves an attestation URL."""
+    """Extract the scheme, host, and port base URL from a sidecar attestation URL."""
     url = httpx.URL(attestation_url)
     return str(url.copy_with(path="/", query=None, fragment=None)).rstrip("/")
 
 
 class StaleLeaseEpoch(Exception):
-    """Refusal of a router write whose lease epoch is below the sidecar's fence."""
+    """Router write rejected because its lease epoch is older than the sidecar fence."""
 
     def __init__(self, epoch: int, fence: int) -> None:
         super().__init__(f"a sidecar refused lease epoch {epoch}: it has seen epoch {fence}")
@@ -62,7 +62,7 @@ class StaleLeaseEpoch(Exception):
 
 
 class FenceRefused(Exception):
-    """Refusal of a router write that the sidecar cannot authenticate."""
+    """Router write rejected due to an invalid, expired, or replayed fence signature."""
 
     def __init__(self, status: int, detail: str) -> None:
         super().__init__(detail)
@@ -71,7 +71,7 @@ class FenceRefused(Exception):
 
 
 def refusal(response: httpx.Response, epoch: int) -> StaleLeaseEpoch | None:
-    """Stale-epoch refusal in a read sidecar response, or None for any other response."""
+    """Parse a stale-lease-epoch refusal from an HTTP 409 response, or return None."""
     if response.status_code != 409:
         return None
     try:
@@ -87,7 +87,7 @@ def refusal(response: httpx.Response, epoch: int) -> StaleLeaseEpoch | None:
 
 
 class FenceMark:
-    """Highest router lease epoch a sidecar has admitted, kept in a file across its restarts."""
+    """Disk-backed high-water mark for the highest router lease epoch admitted by a sidecar."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -107,7 +107,7 @@ class FenceMark:
         return epoch
 
     def admit(self, epoch: int) -> bool:
-        """Whether a write of an epoch passes, after the fence rises to a higher epoch on disk."""
+        """Persist any higher epoch and return True when the epoch meets or exceeds the fence."""
         if epoch < self.epoch:
             return False
         if epoch > self.epoch:
@@ -117,7 +117,7 @@ class FenceMark:
 
 
 class FenceGate:
-    """Checks of a signed router write: its epoch, time, signature, single use and fence."""
+    """Verifier for signed router writes that checks HMAC, clock skew, replay, and lease epoch."""
 
     def __init__(
         self,
@@ -134,7 +134,7 @@ class FenceGate:
         self._used: dict[str, float] = {}
 
     def check(self, target: str, headers: Mapping[str, str], body: bytes) -> int:
-        """Epoch of a write that passes the fence, raising the fence to it first."""
+        """Verify a signed router write, advance the fence if needed, and return its epoch."""
         sent, at = headers.get(EPOCH_HEADER, ""), headers.get(AT_HEADER, "")
         signature = headers.get(SIGNATURE_HEADER, "")
         if not EPOCH.fullmatch(sent):
@@ -157,7 +157,7 @@ class FenceGate:
 
 
 class FencedWrites(httpx.AsyncBaseTransport):
-    """Transport sending an engine's fenced writes through its sidecar, signed with an epoch."""
+    """HTTP transport that relays fenced engine writes through the sidecar with a signed epoch."""
 
     def __init__(
         self,
@@ -187,7 +187,7 @@ class FencedWrites(httpx.AsyncBaseTransport):
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        """Relay a fenced write through the sidecar, and send any other request as it is."""
+        """Sign and relay fenced POST writes via the sidecar, or forward other requests directly."""
         if not self._fenced(request):
             return await self.inner.handle_async_request(request)
         body = await request.aread()
@@ -223,7 +223,7 @@ class FencedWrites(httpx.AsyncBaseTransport):
 
 
 async def announce(client: httpx.AsyncClient, sidecar: str, key: str, epoch: int) -> int | None:
-    """Raise a sidecar's fence to a lease epoch and return its fence, or None without a fence."""
+    """Advance a sidecar's fence to the given epoch and return it, or None if unfenced."""
     body = b""
     response = await client.post(
         sidecar.rstrip("/") + FENCE_PATH,

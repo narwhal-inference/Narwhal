@@ -31,7 +31,7 @@ def _measured(entry: Mapping[str, Any]) -> float | None:
 
 
 def slo(record: Mapping[str, Any], directory: Path) -> dict[str, Any] | None:
-    """SLO targets and their origin, from the passed fleet-limits stage."""
+    """Read SLO targets and their origin from a passed `fleet-limits` stage."""
     entry = next(
         (
             entry
@@ -66,7 +66,7 @@ def build(
     previous: Mapping[str, Any] | None = None,
     engine_nodes: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Deployment status document of a run, up to its last stage."""
+    """Build the versioned deployment status document through `last_stage`."""
     covered = set(order[: order.index(last_stage) + 1])
     entries = [
         entry

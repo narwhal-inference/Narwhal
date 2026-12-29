@@ -1,4 +1,4 @@
-"""Registry of the engine backends installed as entry points."""
+"""Entry-point registry for installed engine backends."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ DECODE_REPEATS_SUMMARY = "1 for SGLang and 3 for the other supported backends"
 
 @dataclass(frozen=True)
 class EngineBackend:
-    """Dialect, connectors, identity reader, metrics, launcher, and capabilities for a backend."""
+    """Adapters, connectors, and release metadata for an engine backend."""
 
     name: str
     label: str
@@ -51,7 +51,7 @@ class EngineBackend:
     media_domains: bool = False
 
     def role_switcher(self, connector: str) -> RoleSwitcher:
-        """Role switcher of the backend for a connector."""
+        """Return the role switcher for `connector`, or `FixedRoles` when unsupported."""
         from ..engines.role_switch import FixedRoles
 
         switcher = self.role_switch
@@ -60,19 +60,19 @@ class EngineBackend:
         return switcher
 
     def engine_launcher(self) -> EngineLauncher:
-        """Launcher that deploys the engines of the backend."""
+        """Return the engine launcher for this backend."""
         if self.launcher is None:
             raise ValueError(f"backend {self.name!r} has no engine launcher")
         return self.launcher()
 
     def direct_start(self) -> DirectStart:
-        """Direct start of the backend's engine binary on a workstation."""
+        """Return the direct-start adapter for running the engine binary locally."""
         if self.direct is None:
             raise ValueError(f"backend {self.name!r} has no direct engine start")
         return self.direct()
 
     def connector(self, name: str) -> KvHandoff:
-        """Connector of the backend with a name."""
+        """Return the named KV handoff connector for this backend."""
         try:
             return self.connectors[name]
         except KeyError:
@@ -88,13 +88,13 @@ def _entry_points() -> dict[str, EntryPoint]:
 
 
 def names() -> list[str]:
-    """Names of the installed backends."""
+    """Return the sorted names of installed engine backends."""
     return sorted(_entry_points())
 
 
 @functools.cache
 def load(name: str) -> EngineBackend:
-    """Load the installed backend with a name."""
+    """Load and return the named engine backend from its entry point."""
     point = _entry_points().get(name)
     if point is None:
         known = ", ".join(names()) or "none; reinstall the package to register them"

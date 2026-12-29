@@ -5,22 +5,24 @@ type: concept
 
 # Prefix residency
 
-Suppose prefill engines A and B receive two requests sharing the same system prompt. Engine A handles the first request and keeps its prompt KV cache. On the second request, A computes only tokens after the shared prefix while B must recompute everything, so the router estimates lower prefill time on A and prefers routing there. See [Attestation sidecar routes](../reference/http-api/sidecar.md) for sidecar endpoints.
+When two requests share a leading prompt prefix, an engine that still caches those KV blocks computes only the uncached suffix. Prefix residency tracks which blocks each engine holds in GPU memory without querying engines on the request path. For sidecar HTTP endpoints, see [Attestation sidecar routes](../reference/http-api/sidecar.md).
 
-## Purpose
+<a id="purpose"></a>
 
-To see what each engine caches without querying it on every request, Narwhal tracks prefix residency in four steps:
+## How residency tracking works
 
-1. Each engine emits events whenever it stores or evicts cache blocks.
-2. Its attestation sidecar applies those events to a residency index tracking cached prefixes.
-3. The router mirrors each index into a local cache view refreshed every `controller.monitor_interval_s`.
-4. For every request, the router counts cached leading tokens per engine and lowers prefill estimates accordingly.
+Narwhal tracks cached prompt prefixes in four steps:
 
-vLLM and SGLang emit cache events. TensorRT-LLM and llama.cpp don't, so the router always estimates them cold.
+1. Each engine emits an event whenever it stores, evicts, or clears KV cache blocks.
+2. The engine's attestation sidecar (`narwhal-attest`) applies those events to an in-memory residency index.
+3. The router pulls updates into a local cache view every `controller.monitor_interval_s`.
+4. During request sizing, the router counts cached leading tokens per engine and applies the warm-prefill curve.
+
+vLLM and SGLang emit KV cache events. TensorRT-LLM and llama.cpp do not, so the router always estimates their prefills cold.
 
 ## Block identities
 
-Engines cache prompts in fixed-size token blocks. Narwhal hashes each block with its entire preceding prefix:
+Engines store prompt KV caches in fixed-size token blocks. Narwhal hashes each block together with its full preceding prefix:
 
 ```text
 root        = SHA-256(version, model, tokenizer, adapter, cache_salt, block_size)
@@ -28,77 +30,81 @@ identity[0] = SHA-256(root, tokens of block 0)
 identity[n] = SHA-256(identity[n-1], tokens of block n)
 ```
 
-Two prompts share a block identity only when they match every token through that block along with model, cache salt, and block size. `tokenizer` holds a digest of the engine contract, preventing matches across mismatched contracts. See [Engine attestation](attestation.md).
+Two prompts share a block identity only when every token through that block matches, along with model, cache salt, and block size. `tokenizer` stores a digest of `engine_contract`, so prompts never match across different contracts (see [Engine attestation](attestation.md)).
 
-Sidecars compute identities from tokens in cache events, and routers compute them from prompt tokens.
+Sidecars compute block identities from cache-event tokens, and routers compute them from tokenized prompts.
 
-## Residency index of the sidecar
+<a id="residency-index-of-the-sidecar"></a>
 
-When started with `--kv-events`, an attestation sidecar subscribes to its engine's cache events and maintains a residency index of GPU-cached block identities:
+## Sidecar residency index
 
-- **Stored-blocks events** add identities using new block tokens and the parent block hash mapped to its identity.
-- **Removed-blocks events** drop identities.
-- **Cleared events** empty the index.
+When launched with `--kv-events`, `narwhal-attest` subscribes to its engine's cache stream and maintains an index of GPU-cached block identities:
 
-Every event batch carries a sequence number. On startup, the sidecar replays from sequence 0 (or newer batches if loading a saved index; see [Restart of the sidecar](#restart-of-the-sidecar)). Any sequence gap triggers a replay request for missing batches. vLLM and SGLang buffer their last 1,000 batches.
+- Stored-block events add identities from the new block's tokens and its parent block's identity.
+- Removed-block events delete identities from the index.
+- Cleared-cache events empty the index.
 
-The index reports `known` only while every batch since the cache was last cleared has been applied. It flips to unknown (with a `reason`) if:
+Every event batch carries a sequence number. On startup, the sidecar replays from sequence `0`, or from a saved sequence when restoring from disk (see [Sidecar restart](#restart-of-the-sidecar)). Any sequence gap triggers a replay request for the missing batches. vLLM and SGLang buffer their last 1,000 batches.
 
-- A batch is missing or unreadable (for example, evicted from the engine's replay buffer before a restarted sidecar requested it).
-- The engine reports differing block sizes across two cache groups.
+The sidecar marks the index `known` only while it applies every batch since the last cache clear. The index becomes unknown (with a `reason`) if any of these occur:
+
+- The sidecar misses or cannot read a batch, such as one evicted from the engine's replay buffer before a restarted sidecar requested it.
+- Two cache groups on the engine report different block sizes.
 - The index exceeds its size limits.
 - The cache-event subscription fails or replay is unavailable.
 
 Once unknown, the index stays unknown until the engine clears its cache. Narwhal never clears a live engine's cache, and vLLM exposes `POST /reset_prefix_cache` only under `VLLM_SERVER_DEV_MODE=1`. Restart the engine to restore an unknown index (see [Restarting engines](../operate/restart-engines.md)).
 
-During replay, the sidecar reports unknown with reason `replaying buffered history` and returns an empty block list, so the router treats prefills as cold until replay finishes.
+While replaying startup history, the sidecar reports unknown (`replaying buffered history`) and returns an empty block list, so the router estimates prefills cold until replay finishes.
 
-SGLang emits one event per page. Pages of 64 tokens or larger map one-to-one to tracked blocks, while smaller pages merge into blocks of at least 64 tokens.
+SGLang emits one event per page. Pages of 64 or more tokens map one-to-one to tracked blocks, while smaller pages merge into blocks of at least 64 tokens.
 
 Two HTTP routes expose the index:
 
-- `GET /v1/residency` returns a full snapshot: all identities per cache group, the sequence number, and an `epoch` rotated on every sidecar restart.
-- `GET /v1/residency/events?after=<sequence>` returns incremental changes after `<sequence>` (within limits listed in [`GET /v1/residency/events`](../reference/http-api/sidecar.md#get-v1residencyevents)), returning HTTP 410 once older changes are dropped.
+- `GET /v1/residency` returns a full snapshot with all identities per cache group, the sequence number, and an `epoch` rotated on each sidecar restart.
+- `GET /v1/residency/events?after=<sequence>` returns incremental changes after `<sequence>`, or HTTP 410 once the sidecar drops older changes. See [`GET /v1/residency/events`](../reference/http-api/sidecar.md#get-v1residencyevents) for buffer limits.
 
-### Restart of the sidecar
+<a id="restart-of-the-sidecar"></a>
 
-If a sidecar restarts alongside a live engine (after a crash or container replacement), it can recover its index from disk. `narwhal deploy` passes `--residency-state` so the sidecar persists known indexes on change every 10 seconds and again on shutdown. If a write exceeds 0.5 seconds, the sidecar backs off 20× before writing again. See [Residency state file](../reference/files/router-state.md#residency-state-file) for format and permissions.
+### Sidecar restart
 
-On startup, the sidecar verifies the saved file matches the running engine process, model, and contract. Any mismatch discards the file and triggers replay from sequence 0 (new engine processes reset batch numbers to 0). On a match, it loads the saved index and requests batches after the saved sequence:
+When a sidecar restarts beside a running engine, it can reload its index from disk. `narwhal deploy` passes `--residency-state` so the sidecar writes known indexes on change every 10 seconds and again on shutdown. If a disk write exceeds 0.5 seconds, the sidecar backs off 20× before writing again. See [Residency state file](../reference/files/router-state.md#residency-state-file).
 
-- If the engine's replay buffer still holds them, the sidecar applies them and marks the index `known` (`restored at sequence <n>`).
-- If any batch was dropped, the sidecar marks the index unknown (`sequence gap after <n>`).
+At startup, the sidecar checks the saved file against the running engine process, model, and contract. Any mismatch discards the file and starts replay from sequence `0` (new engine processes reset batch numbers to `0`). On a match, the sidecar loads the saved index and requests batches after the saved sequence:
 
-The engine keeps serving during recovery. Until the router fetches a known snapshot under the sidecar's new `epoch`, it estimates prefills cold. A liveness sweep firing while the sidecar is down still ejects the engine (see [Verification by the router](attestation.md#verification-by-the-router)).
+- If the engine's replay buffer still holds those batches, the sidecar applies them and marks the index `known` (`restored at sequence <n>`).
+- If the engine already evicted any missing batch, the sidecar marks the index unknown (`sequence gap after <n>`).
 
-## Cache views of the router
+The engine continues serving during recovery. Until the router reads a `known` snapshot under the sidecar's new `epoch`, it estimates prefills cold. A liveness sweep firing while the sidecar is down still ejects the engine (see [Verification by the router](attestation.md#verification-by-the-router)).
 
-The lease-holding router maintains a local view of each engine's index. Every `controller.monitor_interval_s`, it pulls incremental changes after its view's sequence number, falling back to a full snapshot if the view is missing, `epoch` changed, sequence numbers don't connect, or the sidecar returns HTTP 410.
+<a id="cache-views-of-the-router"></a>
+
+## Router cache views
+
+The lease-holding router keeps a local view of each engine's residency index and polls incremental changes every `controller.monitor_interval_s`. It fetches a full snapshot instead when the view is missing, `epoch` changes, sequence numbers do not connect, or the sidecar returns HTTP 410.
 
 If a refresh fails, the router marks that engine's view unknown until a later refresh succeeds.
 
 ## Use in placement
 
-During request sizing, the router asks an engine to tokenize the prompt and computes block identities for each block size in the fleet (excluding the prompt's final token). For each engine, leading matching blocks times block size equals cached tokens.
+During request sizing, the router asks an engine to tokenize the prompt. It then hashes token blocks for each block size in the fleet, excluding the prompt's final token. An engine's cached token count equals its leading matching blocks multiplied by block size.
 
-The router skips lookup and estimates the request cold when:
+The router skips prefix lookup and estimates the request cold when any of these apply:
 
 - The fleet file omits `engine_contract`.
 - Every engine's view is unknown.
-- The prompt isn't token IDs and `engine.tokenize` is `false`.
-- The prompt has fewer than two tokens.
+- The prompt does not supply token IDs and `engine.tokenize` is `false`.
+- The prompt contains fewer than two tokens.
 - The engine returns zero token IDs.
 - `engine_contract` sets `speculative_config` to anything other than `disabled`.
-- The body includes non-text content, `truncate_prompt_tokens`, `documents`, or `reasoning_effort`.
+- The request body includes non-text content, `truncate_prompt_tokens`, `documents`, or `reasoning_effort`.
 
-Because `cache_salt` feeds into the block hash, requests carrying a salt match only blocks cached under that same salt.
+Because `cache_salt` enters the root hash, salted requests match only blocks cached under the same salt.
 
-The scheduler applies cached-token credits during prefill estimation ([Placement](placement.md)), and role control uses them in arrival prefill work ([Role control](role-control.md)).
-
-Because caches can evict while requests queue, the router re-checks views at placement time and drops cached credit for any engine missing the prefix.
+The scheduler credits cached tokens during prefill estimation ([Placement](placement.md)), and the role controller applies them to arrival prefill demand ([Role control](role-control.md)). Engines can evict blocks while a request waits in a queue. At placement time, the router re-checks views and drops cached credit on any engine missing the prefix.
 
 ## What the operator observes
 
 - In `GET /narwhal/state`, `residency` reports each view's `known`, `reason`, `epoch`, `sequence`, `block_size`, resident blocks per cache group, and full-snapshot count (`resyncs`). See [State route](../reference/http-api/state.md).
-- Journal rows record per-engine `cached_tokens` and placement choice in `cache_placement`. See [Request journal](../reference/files/journal.md).
-- At startup, sidecars log `narwhal-attest: restored the residency index at sequence <n> from <path>` on restore or `narwhal-attest: ignored the residency index in <path>: <reason>` when skipping a file. Save failures log `cannot save the residency index to <path>: <error>` once until a later write succeeds.
+- Journal rows record per-engine `cached_tokens` and placement details in `cache_placement`. See [Request journal](../reference/files/journal.md).
+- At startup, sidecars log `narwhal-attest: restored the residency index at sequence <n> from <path>` on restore, or `narwhal-attest: ignored the residency index in <path>: <reason>` when discarding a file. Save errors log `cannot save the residency index to <path>: <error>` once until a later write succeeds.

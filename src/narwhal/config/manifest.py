@@ -1,4 +1,4 @@
-"""Helpers that validate, inspect, and compare NarwhalFleet YAML and router-fleet JSON offline."""
+"""Offline validation, inspection, and diffing for NarwhalFleet YAML and fleet JSON."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ _SECRET_REFERENCE_KEYS = frozenset(
 
 
 def _has_path(document: Mapping[str, Any], path: str) -> bool:
-    """Whether a dotted key path exists in a nested mapping."""
+    """Return True when dotted key `path` exists in `document`."""
     current: Any = document
     for part in path.split("."):
         if not isinstance(current, Mapping) or part not in current:
@@ -40,7 +40,7 @@ def _has_path(document: Mapping[str, Any], path: str) -> bool:
 
 
 def detect_kind(path: Path) -> str:
-    """Configuration kind (`router_fleet_json` or `narwhal_fleet_yaml`) detected for `path`."""
+    """Detect whether `path` is a `router_fleet_json` file or `narwhal_fleet_yaml` manifest."""
     text = path.read_text(encoding="utf-8")
     if path.suffix.lower() in (".yaml", ".yml"):
         return MANIFEST_KIND
@@ -57,7 +57,7 @@ def detect_kind(path: Path) -> str:
 
 
 def _manifest_target(document: Mapping[str, Any]) -> str:
-    """Deployment target (`local`, `ssh`, or `kubernetes`) inferred from `document`."""
+    """Infer the deployment target (`local`, `ssh`, or `kubernetes`) from `document`."""
     spec = document.get("spec")
     if isinstance(spec, Mapping):
         if "local" in spec:
@@ -68,7 +68,7 @@ def _manifest_target(document: Mapping[str, Any]) -> str:
 
 
 def _scrub(value: Any, redactor: Redactor | None = None) -> Any:
-    """Copy of `value` with secret values and secret-reference fields redacted."""
+    """Return a copy of `value` with secret values and secret-reference keys redacted."""
     active = redactor or Redactor()
     if redactor is None:
         active.references(value)
@@ -77,7 +77,7 @@ def _scrub(value: Any, redactor: Redactor | None = None) -> Any:
 
 
 def _redact_reference_keys(value: Any) -> Any:
-    """Copy of `value` with secret-reference keys replaced by the redaction placeholder."""
+    """Replace values under `_SECRET_REFERENCE_KEYS` with `[REDACTED]`."""
     if isinstance(value, Mapping):
         return {
             str(key): REDACTED if str(key) in _SECRET_REFERENCE_KEYS else _redact_reference_keys(v)
@@ -91,7 +91,7 @@ def _redact_reference_keys(value: Any) -> Any:
 
 
 def _estimate_ttft(env: Mapping[str, str], model: str, *, field_name: Any) -> dict[str, Any] | None:
-    """Offline TTFT-budget estimate computed from a local model `config.json`."""
+    """Compute an offline TTFT-budget estimate from a local model `config.json`."""
     from ..deployment.capacity import estimate as estimate_mod
     from ..deployment.capacity import feasibility
 
@@ -116,7 +116,7 @@ def _estimate_ttft(env: Mapping[str, str], model: str, *, field_name: Any) -> di
 def _slo_summary(
     spec: Mapping[str, Any], fallback: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Normalized SLO targets extracted from a NarwhalFleet `spec` mapping."""
+    """Extract normalized SLO targets (`ttft_s`, `tpot_s`, `router_overhead_s`) from `spec`."""
     slo = spec.get("slo")
     raw = slo if isinstance(slo, Mapping) else {}
     fb = fallback or {}
@@ -128,12 +128,12 @@ def _slo_summary(
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
-    """Input `value` when it is a mapping, or an empty dict otherwise."""
+    """Return `value` if it is a mapping, or an empty dict otherwise."""
     return value if isinstance(value, Mapping) else {}
 
 
 def _engine_count(target: str, document: Mapping[str, Any], env: Mapping[str, str]) -> int:
-    """Engine count derived from a validated NarwhalFleet document and environment."""
+    """Derive the engine count from a validated NarwhalFleet document and environment."""
     from ..deployment.capacity import feasibility
 
     if target == "ssh":
@@ -152,7 +152,7 @@ def _engine_count(target: str, document: Mapping[str, Any], env: Mapping[str, st
 
 
 def _router_count(target: str, document: Mapping[str, Any]) -> int:
-    """Router replica count derived from a NarwhalFleet document."""
+    """Derive the router count (`1` or `2`) from a NarwhalFleet document."""
     spec = _mapping(document.get("spec"))
     if target == "local":
         return 1
@@ -265,7 +265,7 @@ def inspect_manifest(path: Path, *, model: str | None = None) -> dict[str, Any]:
 
 
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
-    """Flat mapping from dotted leaf paths to scalar or empty-container values."""
+    """Flatten `value` into dotted leaf paths mapped to scalar or empty-container values."""
     leaves: dict[str, Any] = {}
     if isinstance(value, Mapping):
         if not value and prefix:
@@ -293,7 +293,7 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def _list_key(items: list[Any]) -> str | None:
-    """Unique identity key (`name`, `iid`, or `engine`) shared across `items`, or None."""
+    """Return a unique identity key (`name`, `iid`, or `engine`) shared across `items`, or None."""
     for candidate in ("name", "iid", "engine"):
         if all(isinstance(item, Mapping) and candidate in item for item in items):
             values = [str(item[candidate]) for item in items]
@@ -312,7 +312,7 @@ def _load_for_diff(path: Path, kind: str) -> dict[str, Any]:
 
 
 def format_value(value: Any) -> str:
-    """Compact single-line string for one diff value in terminal output."""
+    """Format a diff value as a compact single-line string for terminal output."""
     if value is None:
         return "<unset>"
     if isinstance(value, str):

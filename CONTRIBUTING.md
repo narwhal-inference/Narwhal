@@ -2,19 +2,17 @@
 
 ## Before you start
 
-Use [Discussions](https://github.com/narwhal-inference/Narwhal/discussions) to report a bug, request a feature, suggest a documentation fix, or ask a question. Search existing discussions, open issues, and pull requests first to avoid duplicates. Maintainers open an issue once a report or proposal is confirmed.
+Search existing discussions, open issues, and pull requests before posting. Use [Discussions](https://github.com/narwhal-inference/Narwhal/discussions) to report bugs, propose features, suggest documentation fixes, or ask questions. Maintainers open an issue once they confirm a report or proposal.
 
-To work on an open issue, comment on it with your planned approach and wait for a maintainer to assign you. External contributors may hold one assigned open issue and one open pull request at a time. Pull requests from external contributors without an assigned open issue, or beyond the one-open-PR limit, close automatically.
+To take an open issue, comment with your planned approach and wait for a maintainer to assign you. External contributors may hold at most one assigned open issue and one open pull request at a time. Automation closes external pull requests without an assigned open issue or above the one-PR limit.
 
-Changes to local GPU fleets, engine launch, KV transfer, placement, and role switching require a [live test](DEVELOPMENT.md#live-tests). Each issue uses `test:` labels for the minimum setup and engine labels for the backends to test. Only pick up an issue if you can run its required tests.
+Changes to local GPU fleets, engine launch, KV transfer, placement, or role switching require a [live test](DEVELOPMENT.md#live-tests). Issues carry a `test:` label for the minimum GPU setup and engine labels for the backends to test. Pick up an issue only when you can run its required tests. If a non-documentation issue doesn't have a `test:` label, add the label for your changed paths or ask a maintainer.
 
-If an issue doesn't have a `test:` label yet, add the one matching your changed paths in the [live tests](DEVELOPMENT.md#live-tests) table. Ask a maintainer if you can't edit labels. Documentation issues don't need one.
-
-To report a security vulnerability, follow the [security policy](SECURITY.md).
+Report security vulnerabilities privately under the [security policy](SECURITY.md).
 
 ## Getting set up
 
-You need Git, Make, and Python 3.11 or newer, installed as `python3`. Fork [Narwhal](https://github.com/narwhal-inference/Narwhal), clone your fork, and run:
+Install Git, Make, and Python 3.11 or newer as `python3`. Fork [Narwhal](https://github.com/narwhal-inference/Narwhal), clone your fork, and run:
 
 ```bash
 make setup
@@ -22,36 +20,35 @@ make docs-setup
 .venv/bin/pre-commit install
 ```
 
-To use another interpreter, pass `PYTHON=<interpreter>` to `make setup`.
+Pass `PYTHON=<interpreter>` to `make setup` to use a different Python binary.
 
 ## Guides
 
-| Guide | What it covers |
+| Guide | Scope |
 | --- | --- |
-| [Development](DEVELOPMENT.md) | Running checks, writing tests, and delivering milestones |
-| [Source layout](src/README.md) | Navigating the codebase |
-| [Documentation style guide](docs/contribute/style-guide.md) | Writing documentation, pull requests, and release notes |
+| [Development](DEVELOPMENT.md) | Checks, tests, generated files, and milestone delivery |
+| [Source layout](src/README.md) | Package responsibilities and import boundaries |
+| [Documentation style guide](docs/contribute/style-guide.md) | Prose rules for docs, pull requests, and release notes |
 
 ## Pull requests
 
-Target `integration` for milestone tasks, and `main` for everything else.
+Target `integration` for milestone tasks and `main` for all other changes.
 
-Keep each branch focused on one change, and open a draft pull request while working. Before marking it ready for review, run the tests listed in the issue. CI runs `make check` once the PR leaves draft and on every push after that, so don't run it locally. If review feedback calls for more than a small fix, move the PR back to draft until you're done to avoid running CI on every push.
+Keep each branch focused on one change and open a draft pull request while working. Run the tests listed on the issue before marking the pull request ready for review. CI runs `make check` once the pull request leaves draft, so skip running `make check` locally. Move the pull request back to draft before pushing larger review updates.
 
-Use a Conventional Commit prefix in the PR title, such as `fix: preserve queued requests`. The title check accepts the types `feat`, `fix`, `perf`, `docs`, `ci`, `build`, `test`, `refactor`, `chore`, and `revert`.
+Use a Conventional Commit prefix in the PR title, such as `fix: preserve queued requests`. Allowed types are `feat`, `fix`, `perf`, `docs`, `ci`, `build`, `test`, `refactor`, `chore`, and `revert`.
 
 In the PR description:
 
-- Fill out the **Change** and **Checks** sections of the template. For bug fixes, also fill out **Review context**. If the change requires a live test, fill out **Live test results** as well.
+- Complete `Change` and `Checks` in the template, plus `Review context` for bug fixes and `Live test results` when live tests apply.
 - Check the box confirming that you read and followed this guide and the documentation style guide.
-- Keep the description under 400 words, excluding fenced code blocks.
-- Avoid the filler phrases and generic headings listed under [Checks](docs/contribute/style-guide.md#checks) in the documentation style guide.
-- Link your assigned Narwhal issue with `Closes #<issue>` or `Refs #<issue>` (or, for repository collaborators, link an issue for any `feat`, `fix`, `perf`, or breaking change).
+- Keep the description under 400 words, excluding fenced code blocks, and avoid the filler phrases and generic headings in [Checks](docs/contribute/style-guide.md#checks).
+- Link your assigned issue with `Closes #<issue>` or `Refs #<issue>`. Repository collaborators must link an issue for any `feat`, `fix`, `perf`, or breaking change.
 
-Add a release note fragment under `changelog.d/` for every user-visible change. See [changelog.d/README.md](changelog.d/README.md). Use `.breaking.md` for breaking changes and include `!` in the PR title, and use `feat:` when adding `.added.md` fragments.
+Add a release note fragment under `changelog.d/` for every user-visible change ([changelog.d/README.md](changelog.d/README.md)). Use `.breaking.md` with `!` in the PR title for breaking changes, and use a `feat:` title when adding `.added.md` fragments.
 
-Strip credentials, network addresses, and private paths from any logs or configuration you share, and keep raw run outputs out of commits, issues, and pull requests. You may share GPU and hardware details (such as GPU model, count, and driver) and public model names in issues and pull requests.
+Strip credentials, network addresses, and private paths from any logs or configs you share. Keep raw run outputs out of commits, issues, and pull requests. You may share GPU hardware details (model, count, and driver) and public model names.
 
-If you use an AI agent, review every line yourself and be ready to explain it. Agents should follow [AGENTS.md](AGENTS.md).
+If you use an AI agent, review every line yourself, run the required tests, and be ready to explain the change. Point agents to [AGENTS.md](AGENTS.md).
 
-Maintainers squash-merge pull requests once checks pass. External pull requests from authors without an assigned open issue, and extra pull requests above the one-open-PR limit, close automatically. If an assigned pull request doesn't follow this guide, a maintainer returns it to draft and closes it after 14 days.
+Maintainers squash-merge pull requests once checks pass. If an assigned pull request doesn't follow this guide, a maintainer moves it back to draft and closes it after 14 days.

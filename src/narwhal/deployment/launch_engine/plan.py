@@ -1,4 +1,4 @@
-"""Launch plan of an engine and the checks of its model files and environment."""
+"""Engine launch plan builder, runtime validator, and model file verifier."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ CREDENTIALS = "credentials"
 POD_ADDRESS_ENV = "NARWHAL_POD_IP"
 POD_ADDRESS = f"$({POD_ADDRESS_ENV})"
 KV_EVENTS_SOCKETS = {"endpoint": "events.sock", "replay_endpoint": "replay.sock"}
-# Linux holds a Unix socket path in 108 bytes, with its terminating NUL.
+# Linux limits Unix domain socket paths to 108 bytes including the trailing NUL.
 MAX_SOCKET_PATH_BYTES = 107
 SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "API_KEY", "SSH")
 MAX_DISCOVERED_CONTEXT = 16384
@@ -54,12 +54,12 @@ HOOK_FILES = frozenset({"launch_engine.py", "launch.json", "sitecustomize.py"})
 
 
 def validate_runtime(runtime: dict) -> None:
-    """Reject a runtime record that its engine backend cannot launch."""
+    """Validate a runtime record using its engine backend launcher."""
     launcher(runtime.get("backend")).validate_runtime(runtime)
 
 
 def check_versions_and_dtype(runtime: dict, kv_cache_dtypes: tuple[str, ...]) -> None:
-    """Reject unresolved package versions and dtypes outside those the backend launches."""
+    """Validate pinned package versions, model_dtype, and kv_cache_dtype in runtime."""
     packages = runtime.get("expected_packages", {})
     if any(not isinstance(v, str) or not v or "<" in v for v in packages.values()):
         raise ValueError("runtime.expected_packages requires resolved version strings")
@@ -73,7 +73,7 @@ def check_versions_and_dtype(runtime: dict, kv_cache_dtypes: tuple[str, ...]) ->
 
 
 def check_media_support(runtime: dict) -> None:
-    """Reject media domains that are invalid or set for an unsupported backend."""
+    """Validate runtime.media_domains syntax and backend support."""
     domains = runtime.get("media_domains", [])
     check_media_domains("runtime.media_domains", domains)
     backend = engine_backend(runtime.get("backend"))
@@ -85,7 +85,7 @@ def check_media_support(runtime: dict) -> None:
 
 
 def check_extra_args(args: list[str], value_options: set[str], flag_options: set[str]) -> None:
-    """Reject extra engine arguments outside the allowed options."""
+    """Validate that runtime.extra_args uses only allowed flags and value options."""
     if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
         raise ValueError("runtime.extra_args must be an argument list")
     index = 0
@@ -105,7 +105,7 @@ def check_environment(
     prefixes: tuple[str, ...],
     forbidden: tuple[str, ...] = SECRET_WORDS,
 ) -> None:
-    """Reject runtime variables that are managed, secret or outside the allowed prefixes."""
+    """Reject managed, secret, or unprefixed variables in runtime.environment."""
     for name, value in environment.items():
         if (
             not re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
@@ -119,7 +119,7 @@ def check_environment(
 
 
 def option(args: list[str], name: str) -> str | None:
-    """Value of an option that appears once in an argument list."""
+    """Return the value following name when name appears once in args, or None."""
     positions = [i for i, arg in enumerate(args) if arg == name]
     if len(positions) != 1 or positions[0] + 1 >= len(args):
         return None
@@ -127,13 +127,13 @@ def option(args: list[str], name: str) -> str | None:
 
 
 def checkpoint_dtype(model: dict) -> object:
-    """Dtype declared by a model configuration."""
+    """Extract the model dtype declared in a checkpoint config.json."""
     text_model = model.get("text_config", model)
     return text_model.get("dtype", text_model.get("torch_dtype", model.get("torch_dtype")))
 
 
 def launch_dtype(found: object, setting: Callable[[str, str], str]) -> str:
-    """Model dtype of a launch, from the launch setting or the checkpoint."""
+    """Resolve and validate the launch model dtype from settings or checkpoint."""
     dtype = setting("MODEL_DTYPE", str(found or DEFAULT_MODEL_DTYPE))
     if dtype not in MODEL_DTYPES:
         raise ValueError(MODEL_DTYPE_ADVICE)
@@ -141,7 +141,7 @@ def launch_dtype(found: object, setting: Callable[[str, str], str]) -> str:
 
 
 def unloadable_dtype(model: Mapping) -> str | None:
-    """Checkpoint dtype outside the supported launch dtypes, when there is one."""
+    """Return the checkpoint dtype string when outside MODEL_DTYPES, or None."""
     found = checkpoint_dtype(dict(model))
     if not found or found in MODEL_DTYPES:
         return None
@@ -151,7 +151,7 @@ def unloadable_dtype(model: Mapping) -> str | None:
 def discovered_settings(
     observed: dict, setting: Callable[[str, str], str], default_args: list[str]
 ) -> tuple[str, int, list, dict, dict]:
-    """Dtype, context length, engine arguments and environment resolved from discovery."""
+    """Resolve dtype, context length, extra args, and environment from host discovery."""
     dtype = launch_dtype(observed.get("model_dtype"), setting)
     max_len = min(
         int(observed.get("max_model_len") or MAX_DISCOVERED_CONTEXT), MAX_DISCOVERED_CONTEXT
@@ -169,7 +169,7 @@ def discovered_settings(
 
 
 def discovered_launch_settings(setting: Callable[[str, str], str]) -> dict:
-    """Prefix caching, cache events and tokenizer given in the launch settings."""
+    """Parse boolean PREFIX_CACHING, KV_EVENTS, and TOKENIZER launch settings."""
     fields: dict = {}
     for name in ("PREFIX_CACHING", "KV_EVENTS"):
         raw = setting(name, "")
@@ -194,7 +194,7 @@ def discovered_record(
     fields: dict,
     setting: Callable[[str, str], str],
 ) -> dict:
-    """Runtime record assembled from discovered values."""
+    """Assemble a runtime record dictionary from discovered host and launch settings."""
     record = {
         "backend": backend,
         "connector": connector,
@@ -211,7 +211,7 @@ def discovered_record(
 
 
 def gpu_transport(role: str, transfer: Mapping, visibility: str, *, pod: bool = False) -> str:
-    """UCX GPU transport of an engine, checked against its GPU runtime and transfer transport."""
+    """Resolve and validate transfer.gpu_tls against the GPU runtime and transport."""
     rocm = visibility == "ROCR_VISIBLE_DEVICES"
     allowed: tuple[str, ...]
     if transfer.get("transport") == "ucx_rdma" or pod:
@@ -228,24 +228,24 @@ def gpu_transport(role: str, transfer: Mapping, visibility: str, *, pod: bool = 
 
 
 def ipc_cache_off(ipc_cache: str | None) -> bool:
-    """Whether the UCX CUDA IPC cache setting turns the cache off."""
+    """Return True when ipc_cache disables the UCX CUDA IPC cache."""
     return ipc_cache is not None and (ipc_cache.lower() in ("n", "no") or ipc_cache == "0")
 
 
 def publishes_kv_events(engine: EngineLauncher, runtime: dict) -> bool:
-    """Whether the engine publishes cache events under a runtime record."""
+    """Return True when prefix caching and KV event publishing are both enabled."""
     return switch(runtime, engine.launch_settings, "prefix_caching") and switch(
         runtime, engine.launch_settings, "kv_events"
     )
 
 
 def side_channel_port(env: Mapping[str, str]) -> int:
-    """KV side channel port in the deployment environment."""
+    """Parse the integer KV side-channel port from deployment environment variables."""
     return int(env[KV_SIDE_CHANNEL_PORT_ENV])
 
 
 def nccl_port(engine: EngineLauncher, runtime: dict, env: Mapping[str, str]) -> int | None:
-    """NCCL port from extra arguments, or the planned default port."""
+    """Resolve the NCCL rendezvous port from extra_args or NARWHAL_NCCL_PORT, or None."""
     flag = engine.nccl_port_flag
     if flag is None:
         return None
@@ -258,7 +258,7 @@ def nccl_port(engine: EngineLauncher, runtime: dict, env: Mapping[str, str]) -> 
 def kv_events_policy(
     engine: EngineLauncher, runtime: dict, socket_dir: Path, engine_dir: str
 ) -> dict | None:
-    """Socket directory and endpoints of cache-event publication, None when it is off."""
+    """Build the ZMQ IPC socket directory and endpoints for KV events, or return None."""
     if not publishes_kv_events(engine, runtime):
         return None
     for name in KV_EVENTS_SOCKETS.values():
@@ -274,7 +274,7 @@ def kv_events_policy(
 
 
 def kv_events_directory(plan: dict) -> None:
-    """Create the private socket directory of the cache events of a plan."""
+    """Create and verify mode-0700 ownership on the host KV-event socket directory."""
     if plan.get("kv_events") is None or plan.get("backend") == "kubernetes":
         return
     directory = Path(plan["kv_events"]["socket_dir"])
@@ -287,13 +287,13 @@ def kv_events_directory(plan: dict) -> None:
 
 
 def container_options(plan: dict) -> list[str]:
-    """Docker options shared by every container of a plan."""
+    """Ensure the KV-event socket directory exists and return shared Docker flags."""
     kv_events_directory(plan)
     return list(plan["common"])
 
 
 def remove_kv_events_directory(plan: dict) -> None:
-    """Remove the cache-event sockets and their directory."""
+    """Delete KV-event IPC socket files and remove their socket directory if empty."""
     if plan.get("kv_events") is None:
         return
     directory = Path(plan["kv_events"]["socket_dir"])
@@ -304,7 +304,7 @@ def remove_kv_events_directory(plan: dict) -> None:
 
 
 def requires_remote_code(model_dir: Path, *, include_tokenizer: bool = True) -> bool:
-    """Whether the model or tokenizer configuration names custom code."""
+    """Return True when model or tokenizer config JSON declares an auto_map hook."""
 
     def has_auto_map(value: object) -> bool:
         if isinstance(value, dict):
@@ -322,7 +322,7 @@ def requires_remote_code(model_dir: Path, *, include_tokenizer: bool = True) -> 
 
 
 def conv_state_layers(model: dict) -> bool:
-    """Whether a model configuration has convolution or state-space layers."""
+    """Return True when a model config declares convolution or state-space layers."""
     text_model = model.get("text_config", model)
     linear = text_model.get("linear_attn_config", {})
     if (
@@ -344,13 +344,13 @@ def conv_state_layers(model: dict) -> bool:
 
 
 def model_context_length(model: dict) -> int:
-    """Context length of a model configuration."""
+    """Return max_position_embeddings from a model config, defaulting to 16384."""
     text_model = model.get("text_config", model)
     return int(text_model.get("max_position_embeddings", 16384))
 
 
 def model_facts(model_dir: str) -> dict:
-    """Facts that discovery reads from a model directory."""
+    """Extract checkpoint digest, dtype, context length, and capability flags."""
     import hashlib
     import json
     from pathlib import Path
@@ -378,7 +378,7 @@ def model_facts(model_dir: str) -> dict:
 
 
 def image_environment(variables: list, allowed: tuple, skipped: set) -> dict:
-    """Image environment variables that a launch carries over."""
+    """Filter container image environment variables to allowed non-secret prefixes."""
     withheld = (*SECRET_WORDS, "SKIP_COMPAT")
     environment = {}
     for name, value in variables:
@@ -390,12 +390,12 @@ def image_environment(variables: list, allowed: tuple, skipped: set) -> dict:
 
 
 def model_conv_state_layers(model_dir: Path) -> bool:
-    """Whether the model in a directory has convolution or state-space layers."""
+    """Return True when config.json in model_dir declares conv or state-space layers."""
     return conv_state_layers(json.loads((model_dir / "config.json").read_text()))
 
 
 def check_shared_memory(engine: EngineLauncher, role: str, args: list[str], budget: float) -> None:
-    """Reject engine arguments whose memory fraction differs from the shared GPU budget."""
+    """Verify that engine CLI arguments match the shared GPU memory utilization budget."""
     value = engine.memory_fraction(args)
     if value is None:
         raise ValueError(f"{role}: shared GPU launch requires one memory-utilization argument")
@@ -408,7 +408,7 @@ def check_shared_memory(engine: EngineLauncher, role: str, args: list[str], budg
 
 
 def container_model_file(model_dir: str, path: str) -> str:
-    """Path of a model file as the container sees it."""
+    """Translate a host model file path inside model_dir to its /model mount path."""
     model = Path(path)
     try:
         relative = model.parent.resolve().relative_to(model_dir) / model.name
@@ -418,7 +418,7 @@ def container_model_file(model_dir: str, path: str) -> str:
 
 
 def model_file_changed(plan: dict) -> bool:
-    """Whether the model file of a plan moved or stopped being a regular file."""
+    """Return True when a pinned single-file model moved or is not a regular file."""
     if not plan.get("model_sha256"):
         return False
     path = Path(plan["model_path"])
@@ -434,19 +434,19 @@ def model_file_changed(plan: dict) -> bool:
 
 
 def append_private(path: Path, data: str) -> None:
-    """Append text to a file that only its owner can read."""
+    """Append text to a mode-0600 owner-only file, creating it if needed."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as stream:
         stream.write(data)
 
 
 def env_file_name(plan: dict) -> str:
-    """Name of the environment file for the backend of a plan."""
+    """Return engine.env for native plans or container.env for container plans."""
     return "engine.env" if plan.get("backend") == "native" else "container.env"
 
 
 def read_env(path: Path) -> dict[str, str]:
-    """Variables of an environment file."""
+    """Parse KEY=VALUE lines from an environment file into a dictionary."""
     return dict(line.split("=", 1) for line in path.read_text().splitlines())
 
 
@@ -454,7 +454,7 @@ ENV_SALT = "env.salt"
 
 
 def env_digest(run: Path, plan: dict, *, create: bool = False) -> str:
-    """Digest of a plan's environment file, keyed with the directory salt outside Kubernetes."""
+    """Compute the plain or salt-keyed SHA-256 digest of a plan's environment file."""
     plain = digest(run / env_file_name(plan))
     if plan.get("backend") == "kubernetes":
         return plain
@@ -465,7 +465,7 @@ def env_digest(run: Path, plan: dict, *, create: bool = False) -> str:
 
 
 def env_matches(run: Path, plan: dict) -> bool:
-    """Whether the environment file still has the digest recorded in the plan."""
+    """Return True when the environment file still matches plan['env_sha256']."""
     recorded = plan.get("env_sha256")
     if not isinstance(recorded, str):
         return False
@@ -475,7 +475,7 @@ def env_matches(run: Path, plan: dict) -> bool:
 
 
 def launch_headers(run: Path, plan: dict) -> dict[str, str] | None:
-    """Authorization header for requests to the engine, when it has an API key."""
+    """Build the Bearer Authorization header dict when the engine uses an API key."""
     if plan.get("backend") == "kubernetes":
         named = plan.get("kubernetes", {}).get("api_key_secret")
         key = os.environ.get(API_KEY_ENV, "") if named else ""
@@ -490,13 +490,13 @@ def launch_headers(run: Path, plan: dict) -> dict[str, str] | None:
 
 
 def serving_command(run: Path, plan: dict) -> tuple[list[str], list[str]]:
-    """Docker options and command of a serving container that reads its API key from a file."""
+    """Build credential bind-mount flags and entrypoint command for a container."""
     directory = run / CREDENTIALS
     if not directory.is_dir():
         raise ValueError(f"{directory} is missing; prepare a fresh launch plan")
     mount = f"type=bind,src={directory},dst={credential_files.MOUNT},readonly"
     key = directory / plan_launcher(plan).api_key_env
-    # A launch plan from an earlier release does not record whether the engine has an API key.
+    # Fall back to checking the credential file when launch.json omits api_key.
     keyed = plan.get("api_key", key.exists())
     if keyed and not key.exists():
         raise ValueError(f"required credential file {key} is missing; prepare a fresh launch plan")
@@ -505,7 +505,7 @@ def serving_command(run: Path, plan: dict) -> tuple[list[str], list[str]]:
 
 
 def credentials(run: Path, plan: dict) -> set[str]:
-    """Secrets to redact from the output of an engine."""
+    """Collect non-empty engine and router secrets to redact from engine output."""
     found = {os.environ.get(API_KEY_ENV, ""), os.environ.get(ROUTER_TOKEN_ENV, "")}
     try:
         headers = launch_headers(run, plan) or {}
@@ -518,7 +518,7 @@ def credentials(run: Path, plan: dict) -> set[str]:
 def build(
     record: dict, env: dict[str, str], output: Path, *, backend: str = "container"
 ) -> tuple[dict, dict[str, str]]:
-    """Launch plan and engine environment built from a launch record."""
+    """Build the launch plan dictionary and engine environment from a launch record."""
     if backend not in BACKENDS:
         raise ValueError(f"unsupported engine launch backend: {backend}")
     in_image = backend != "native"
@@ -729,7 +729,7 @@ def build(
 
 
 def check_model_file(plan: dict, env: Mapping[str, str], backend: str) -> bool:
-    """Whether the plan names a model file, after checks of its path and pin."""
+    """Return True when plan names a valid single-file checkpoint and verify its pin."""
     if "model_path" not in plan:
         return False
     path = Path(plan["model_path"])
@@ -754,7 +754,7 @@ def check_model_file(plan: dict, env: Mapping[str, str], backend: str) -> bool:
 
 
 def verify_model(plan: dict, env: Mapping[str, str], backend: str) -> ModelFiles:
-    """Digests of the model files, checked against the digests pinned in the environment."""
+    """Verify model config, directory tree, and file digests against env pins."""
     config = Path(env["NARWHAL_MODEL_DIR"]) / "config.json"
     if digest(config) != env["NARWHAL_MODEL_CONFIG_SHA256"]:
         raise ValueError(f"{config} differs from NARWHAL_MODEL_CONFIG_SHA256")
@@ -770,7 +770,7 @@ def verify_model(plan: dict, env: Mapping[str, str], backend: str) -> ModelFiles
 
 
 def prepare(output: Path, env: dict[str, str], *, backend: str = "container") -> None:
-    """Write a fresh launch directory with the plan, environment file and hooks of an engine."""
+    """Create a launch directory containing launch.json, env files, hooks, and manifests."""
     source = Path(env["NARWHAL_ENGINE_LAUNCH_CONFIG"])
     record = json.loads(source.read_text())
     plan, values = build(record, env, output.resolve(), backend=backend)
@@ -869,7 +869,7 @@ def _combined(model_dir: str, outside: str | None) -> str:
 
 
 class ModelFiles(NamedTuple):
-    """Digests of the model files of a plan."""
+    """Content and stat digests for a launch plan's model directory and model file."""
 
     tree: str
     status: str
@@ -889,7 +889,7 @@ def _manifest_file(manifest: dict, root: str, path: Path) -> str | None:
 
 
 def model_files(plan: dict) -> ModelFiles:
-    """Content and status digests of the model directory and model file of a plan."""
+    """Inspect model directory and external model file digests for a launch plan."""
     manifest = inspect_checkpoint(Path(plan["model_dir"]), contained=_contained(plan))
     directory = manifest["model_tree_sha256"]
     path = Path(os.path.abspath(plan["model_path"])) if plan.get("model_path") else None
@@ -927,7 +927,7 @@ def _model_status(plan: dict) -> str:
 
 
 def check_model_files(plan: dict) -> None:
-    """Reject a plan whose model files changed after preparation."""
+    """Verify that model file stat metadata has not changed since launch preparation."""
     if "model_status_sha256" not in plan:
         raise ValueError("the launch plan holds no model file digests. Prepare a fresh launch plan")
     try:
@@ -941,7 +941,7 @@ def check_model_files(plan: dict) -> None:
 
 
 def config_files_changed(run: Path, plan: dict) -> str | None:
-    """Name of the first engine configuration file that differs from the plan."""
+    """Return the first hook configuration filename whose contents changed, or None."""
     for file_name, content in plan.get("config_files", {}).items():
         path = run / "hook" / file_name
         if not path.is_file() or path.read_text() != content:
@@ -950,7 +950,7 @@ def config_files_changed(run: Path, plan: dict) -> str | None:
 
 
 def load(run: Path) -> dict:
-    """Launch plan of a directory whose environment file is unchanged."""
+    """Load launch.json from run and verify that its environment file is unchanged."""
     plan = json.loads((run / "launch.json").read_text())
     if not isinstance(plan, dict):
         raise ValueError(f"{run / 'launch.json'}: expected a JSON object")

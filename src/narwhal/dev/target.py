@@ -57,7 +57,7 @@ DIRECT_ONLY = ("accelerator", "engineBinary")
 
 
 def installed() -> dict[str, dict[str, Any]]:
-    """Installed dev templates keyed by file name."""
+    """Return installed dev templates keyed by filename."""
     found = {}
     for entry in resources.files("narwhal.dev").iterdir():
         if entry.name.endswith(".json"):
@@ -68,12 +68,12 @@ def installed() -> dict[str, dict[str, Any]]:
 
 
 def default_template() -> str:
-    """File name of the template that `init` uses by default."""
+    """Return the filename of the default dev template for `init`."""
     return next(name for name, document in installed().items() if document.get("setup_default"))
 
 
 def template_for_model(served: str) -> str:
-    """File name of the installed direct-start template that serves a model."""
+    """Return the filename of the installed direct-start template serving `served`."""
     found = {
         document["model"]["served_name"].lower(): name
         for name, document in installed().items()
@@ -85,7 +85,7 @@ def template_for_model(served: str) -> str:
 
 
 def _read_template(value: str, base: Path) -> tuple[dict[str, Any], str]:
-    """Dev template document and SHA-256 digest for `spec.local.template`."""
+    """Load the dev template for `value` and return its document and SHA-256 digest."""
     if "/" in value:
         path = Path(value).expanduser()
         data = (path if path.is_absolute() else base / path).read_bytes()
@@ -106,7 +106,7 @@ def _read_template(value: str, base: Path) -> tuple[dict[str, Any], str]:
 
 
 def _path(value: str, base: Path) -> Path:
-    """Absolute path for `value`, resolved relative to `base`."""
+    """Resolve `value` to an absolute path relative to `base`."""
     path = Path(value).expanduser()
     return path if path.is_absolute() else (base / path).absolute()
 
@@ -132,11 +132,11 @@ class Fleet:
 
     @property
     def direct(self) -> bool:
-        """Whether the template starts its engines directly."""
+        """Direct-start mode flag for templates that run engine binaries directly."""
         return starts_directly(self.template)
 
     def settings(self) -> dict[str, Any]:
-        """Instance-defining settings from the fleet manifest, with absolute file paths."""
+        """Build the instance-defining settings mapping with resolved file paths."""
         local = self.local
         local.pop("templateSha256", None)
         for name in ("engineBinary", "model", "tokenizerDir"):
@@ -153,17 +153,17 @@ class Fleet:
         }
 
     def digest(self) -> str:
-        """Canonical digest of the fleet settings stored in `instance.json`."""
+        """Compute the canonical digest of the fleet settings stored in `instance.json`."""
         return canonical_digest(self.settings())
 
     @property
     def graph(self) -> Any:
-        """Stage graph of the fleet."""
+        """Stage graph for the fleet."""
         return DIRECT_GRAPH if self.direct else LAUNCHED_GRAPH
 
 
 def check(document: dict[str, Any]) -> list[str]:
-    """Schema and field errors in a fleet manifest for the local target."""
+    """Validate a local-target fleet manifest and return any schema or field errors."""
     problems = []
     if document.get("apiVersion") != fleet_resource.API_VERSION:
         problems.append(f"set apiVersion to {fleet_resource.API_VERSION}")
@@ -202,7 +202,7 @@ def check(document: dict[str, Any]) -> list[str]:
 
 
 def load(path: Path) -> Fleet:
-    """Local `Fleet` loaded from `path` and checked against its template."""
+    """Load a local `Fleet` from `path` and validate it against its template."""
     if not path.is_file():
         raise InputError(
             [f"{path} does not exist; write it with narwhal deploy init --target local"]
@@ -211,7 +211,7 @@ def load(path: Path) -> Fleet:
 
 
 def _checked(path: Path, document: dict[str, Any]) -> Fleet:
-    """Local `Fleet` built from `document` after schema and template checks."""
+    """Validate `document` against schema and template rules and return a `Fleet`."""
     problems = check(document)
     if problems:
         raise InputError(problems)
@@ -245,7 +245,7 @@ def _checked(path: Path, document: dict[str, Any]) -> Fleet:
 
 
 def _overridden(spec: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
-    """Copy of the template with `spec.profiling` overrides from the fleet manifest."""
+    """Return a copy of `spec` with `spec.profiling` overrides applied."""
     spec = copy.deepcopy(spec)
     profiling = fields.get("profiling") or {}
     for field, key in (
@@ -261,7 +261,7 @@ def _overridden(spec: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def _router_fields(fleet: Fleet, document: dict[str, Any]) -> dict[str, Any]:
-    """Router `fleet.json` mapping with SLO and router overrides from the manifest."""
+    """Merge manifest SLO and router settings into `document` and validate the result."""
     document = copy.deepcopy(document)
     slo = fleet.spec.get("slo")
     if slo is not None:
@@ -295,7 +295,7 @@ def _router_fields(fleet: Fleet, document: dict[str, Any]) -> dict[str, Any]:
 
 
 def _document(local: dict[str, Any]) -> dict[str, Any]:
-    """Minimal `NarwhalFleet` mapping for `local` settings."""
+    """Build a minimal `NarwhalFleet` mapping for `local` settings."""
     return {
         "apiVersion": fleet_resource.API_VERSION,
         "kind": fleet_resource.KIND,
@@ -305,7 +305,7 @@ def _document(local: dict[str, Any]) -> dict[str, Any]:
 
 
 def fleet_text(local: dict[str, Any]) -> str:
-    """YAML text for a new `fleet.yaml` file, including the header comment."""
+    """Render YAML text with the header comment for a new `fleet.yaml` file."""
     document = _document(local)
     header = [
         "narwhal deploy init --target local wrote this NarwhalFleet. narwhal deploy plan",
@@ -436,7 +436,7 @@ def fetch(fleet: Fleet, root: Path, get: downloads.Fetch = downloads.fetch) -> d
 
 
 def prepared(fleet: Fleet, root: Path) -> bool:
-    """Whether `instance.json` matches the current settings digest of the fleet manifest."""
+    """Return True when `instance.json` matches the current `fleet` settings digest."""
     path = root / "instance.json"
     if not path.is_file():
         return False
@@ -488,7 +488,7 @@ def prepare(fleet: Fleet, root: Path, get: downloads.Fetch = downloads.fetch) ->
 
 
 def _state(root: Path) -> dict[str, Any] | None:
-    """Lifecycle state of the fleet, or None when no fleet is running."""
+    """Return the lifecycle state in `root`, or None when the fleet is stopped."""
     if not (root / "lifecycle.json").is_file():
         return None
     state = lifecycle._read_state(root)
@@ -508,7 +508,7 @@ class Planned:
 
 
 def plan(fleet: Fleet, root: Path) -> Planned:
-    """Dry-run `Planned` summary of stages and errors without changing the fleet."""
+    """Compute the dry-run deployment plan without modifying the fleet."""
     if not prepared(fleet, root):
         problems: tuple[str, ...] = ()
         try:
@@ -542,7 +542,7 @@ def run(
 
 
 def status(root: Path) -> dict[str, Any]:
-    """Status of the fleet with its run record and live checks."""
+    """Return the fleet status paired with its run record and live checks."""
     if not (root / "instance.json").is_file():
         return {"status": "stopped", "record": None, "checks": ()}
     found = lifecycle.status(root)
@@ -562,7 +562,7 @@ INIT_PATHS = (FLEET_FILE, "assets", LOCK_FILE)
 
 
 def _not_local(path: Path, *, strict: bool) -> list[str]:
-    """Reasons that a fleet file does not belong to the local target."""
+    """List reasons why `path` is not a local-target fleet manifest."""
     try:
         document = read_document(path)
     except InputError as error:

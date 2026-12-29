@@ -67,7 +67,7 @@ Removes engines from new placement until they finish their resident work, and re
 
 ### Request body
 
-Engines to drain, as one engine or a whole-wave drain.
+Drain request payload for individual engines or a whole wave.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ Validates drained engines and returns them to placement. Every response carries 
 
 ### Request body
 
-Engines to validate and readmit, as one engine or the active wave.
+Readmission request payload for individual engines or the active wave.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -115,7 +115,7 @@ Returns the membership document listing fleet engines and membership generation.
 
 ### Response
 
-Membership document: generation, engines and the result of the request.
+Versioned fleet membership document and join outcome.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ Membership document: generation, engines and the result of the request.
 
 #### `engines[]`
 
-Engine entry in the membership.
+Configured engine entry in fleet membership.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Engine entry in the membership.
 
 #### `engines[].shared_device`
 
-GPU share of an engine that runs on a shared device.
+GPU memory allocation for an engine in a shared-GPU group.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -154,7 +154,7 @@ GPU share of an engine that runs on a shared device.
 
 #### `join`
 
-Result of one engine's join, with the checks passed and failed.
+Validation outcome for a single joining engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -165,7 +165,7 @@ Result of one engine's join, with the checks passed and failed.
 
 #### `pair[]`
 
-Result of one engine's join, with the checks passed and failed.
+Validation outcome for a single joining engine.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ Validates one engine and adds it to the fleet. The body is one engine entry of t
 
 ### Request body
 
-Engine entry to add to the fleet.
+Candidate engine specification for a fleet join request.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -199,7 +199,7 @@ Engine entry to add to the fleet.
 
 #### `shared_device`
 
-GPU share of an engine that runs on a shared device.
+GPU memory allocation for an engine in a shared-GPU group.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -251,7 +251,7 @@ Returns the [engine builds document](../files/router-state.md#engine-builds-docu
 
 ### Response
 
-Engine builds document: accepted builds, the build of each member and the request result.
+Accepted engine build contracts and per-member build assignments.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -264,7 +264,7 @@ Engine builds document: accepted builds, the build of each member and the reques
 
 #### `current`
 
-Current engine build and its contract fingerprint.
+Current engine build contract and SHA-256 fingerprint.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -273,7 +273,7 @@ Current engine build and its contract fingerprint.
 
 #### `next`
 
-Engine contract of the next build and the engines bound to it.
+Next engine build contract, fingerprint, and bound engine IDs.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -293,7 +293,7 @@ Accepts a next engine build bound to the listed engines. Only bound engines can 
 
 ### Request body
 
-Next engine build and the engines that may attest it.
+Next engine build contract and allowed engine IDs.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -350,7 +350,7 @@ Validates a bound prefill and decode engine against the next build and adds both
 
 ### Request body
 
-Prefill and decode engines of the next build that join as a pair.
+Next-build prefill and decode engine pair to join together.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -372,7 +372,7 @@ Prefill engine entry for a pair join.
 
 #### `prefill.shared_device`
 
-GPU share of an engine that runs on a shared device.
+GPU memory allocation for an engine in a shared-GPU group.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -396,7 +396,7 @@ Decode engine entry for a pair join.
 
 #### `decode.shared_device`
 
-GPU share of an engine that runs on a shared device.
+GPU memory allocation for an engine in a shared-GPU group.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |

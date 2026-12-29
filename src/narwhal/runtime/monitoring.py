@@ -1,4 +1,4 @@
-"""Monitoring loop of the router: role control, health, readmission, liveness and handoff."""
+"""Router monitoring loop for role control, health, readmission, liveness, and handoff."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ MONITOR_STAGES = (
 
 @dataclass
 class MonitoringStage:
-    """Failure counts of one monitoring stage."""
+    """Failure counters and last error metadata for one monitoring stage."""
 
     failures: int = 0
     consecutive: int = 0
@@ -55,7 +55,7 @@ class MonitoringStage:
 
 
 class MonitoringLedger:
-    """Failure record of the monitoring stages and the degraded state of the loop."""
+    """Stage failure counters, event-loop lag metrics, and degraded state for monitoring."""
 
     def __init__(
         self,
@@ -84,7 +84,7 @@ class MonitoringLedger:
         )
 
     def observe_event_loop_busy(self, busy_s: float) -> None:
-        """Record the CPU time used by the event loop thread."""
+        """Record cumulative CPU time consumed by the event loop thread."""
         self.event_loop_busy_s = busy_s
 
     def _event(self, row: dict[str, Any]) -> None:
@@ -96,11 +96,11 @@ class MonitoringLedger:
             log.exception("monitoring journal event write failed")
 
     def ok(self, stage: str) -> None:
-        """Clear the consecutive failures of a stage."""
+        """Reset the consecutive failure count for a stage."""
         self.stages[stage].consecutive = 0
 
     def fail(self, stage: str, exc: BaseException) -> None:
-        """Record a failure of a stage and journal it."""
+        """Record a stage exception and write a failure event to the journal."""
         record = self.stages[stage]
         klass = type(exc).__name__
         record.failures += 1
@@ -130,7 +130,7 @@ class MonitoringLedger:
             self.ok(name)
 
     def finish_pass(self, limit: int) -> None:
-        """Close a monitoring pass and mark monitoring degraded after a run of failed passes."""
+        """Finalize a monitoring pass and mark the loop degraded after `limit` failed passes."""
         failed = self._pass_failures
         self._pass_failures = []
         if not failed:
@@ -160,7 +160,7 @@ class MonitoringLedger:
                 self._on_degraded()
 
     def snapshot(self) -> dict[str, Any]:
-        """Monitoring health, event loop load and failure counts of each stage."""
+        """Return a snapshot of monitoring health, event-loop lag, and stage failures."""
         return {
             "degraded": bool(self.degraded),
             "reason": self.degraded or None,
@@ -182,7 +182,7 @@ class MonitoringLedger:
 
 
 async def readmit(router: NarwhalRouter, after_s: float) -> list[str]:
-    """Probe the engines due for readmission, validate the healthy ones and return those back."""
+    """Probe due engines, validate healthy candidates, and return readmitted engine IDs."""
     if not controls_fleet(router):
         return []
     if router.cfg.engine_restart_policy == "whole_wave" and router.scheduler.ejected:
@@ -287,7 +287,7 @@ async def readmit(router: NarwhalRouter, after_s: float) -> list[str]:
 
 
 async def attested(router: NarwhalRouter, engines: list[str]) -> list[str]:
-    """Engines whose attestation sidecar answers."""
+    """Return the subset of engines whose attestation sidecars respond."""
     urls = {spec.iid: spec.attestation_url for spec in router.membership}
     try:
         client = httpx.AsyncClient(
@@ -314,7 +314,7 @@ async def attested(router: NarwhalRouter, engines: list[str]) -> list[str]:
 
 
 async def sweep_liveness(router: NarwhalRouter, *, eject: bool = True) -> list[str]:
-    """Probe every engine in service and return those ejected for silence or a changed process."""
+    """Probe active engines and return any ejected for health silence or process changes."""
     misses = router.scheduler.liveness_misses
     live = [
         iid
@@ -384,7 +384,7 @@ def run_controller(
     urgent: bool = False,
     scheduled: bool = True,
 ) -> Instance | None:
-    """Run one role control step and return the engine that changed role."""
+    """Run one role-controller step and return the engine that switched roles, if any."""
     router.free_role_donors()
     below_floor = router.scheduler.roles.below_decode_floor()
     out: Instance | None = None
@@ -400,14 +400,14 @@ def run_controller(
 
 
 def rearm_urgent_control(router: NarwhalRouter) -> None:
-    """Wake the monitoring loop."""
+    """Signal the monitoring loop when pending demand risk allows an urgent control step."""
     pending = router.controller.prefill_risk_pending or router.controller.decode_risk_pending
     if pending and not router.scheduler.roles.below_decode_floor():
         router.control_wakeup.set()
 
 
 async def urgent_control_once(router: NarwhalRouter) -> Instance | None:
-    """Run a role control step between monitoring passes and publish a role change."""
+    """Run an unscheduled urgent role-controller step and publish any role change."""
     flipped: Instance | None = None
     with router.monitoring.stage("controller"):
         flipped = run_controller(router, urgent=True, scheduled=False)
@@ -421,7 +421,7 @@ async def urgent_control_once(router: NarwhalRouter) -> Instance | None:
 
 
 async def monitor_once(router: NarwhalRouter, *, urgent: bool = False) -> Instance | None:
-    """Run one monitoring pass over every stage and return the engine that changed role."""
+    """Run one full monitoring pass and return the engine that switched roles, if any."""
     interval = router.cfg.monitor_interval_s
     flipped: Instance | None = None
 
@@ -474,7 +474,7 @@ async def monitor_once(router: NarwhalRouter, *, urgent: bool = False) -> Instan
 
 
 async def residency_loop(router: NarwhalRouter) -> None:
-    """Refresh the cache residency views every monitoring interval on the primary."""
+    """Refresh prefix-cache residency views on the primary every monitoring interval."""
     interval = router.cfg.monitor_interval_s
     while True:
         await asyncio.sleep(interval)
@@ -487,7 +487,7 @@ async def residency_loop(router: NarwhalRouter) -> None:
 async def monitor_loop(
     router: NarwhalRouter, *, cpu_time: Callable[[], float] = time.thread_time
 ) -> None:
-    """Run a monitoring pass every interval and a role control step on each wakeup."""
+    """Run scheduled monitoring passes and urgent role-controller wakeups indefinitely."""
     loop = asyncio.get_running_loop()
     interval = router.cfg.monitor_interval_s
     next_pass = loop.time() + interval

@@ -10,7 +10,7 @@ from ..types import Request
 
 @dataclass(slots=True)
 class _ActiveHold:
-    """Pinned blocks and non-block tail tokens held by one active request on an engine."""
+    """Pinned blocks and trailing non-block tokens held by an active request."""
 
     blocks: tuple[int, ...]
     tail_tokens: int
@@ -18,7 +18,7 @@ class _ActiveHold:
 
 @dataclass(slots=True)
 class _EngineCache:
-    """Block-LRU state and active KV accounting of one virtual engine."""
+    """Block-LRU cache state and active KV token counts for one engine."""
 
     kv_capacity_tokens: int
     unpinned: dict[int, None] = field(default_factory=dict)
@@ -30,7 +30,7 @@ class _EngineCache:
 
 
 class SimulatedPrefixCache:
-    """Per-engine block-LRU prefix residency tracker with active KV pressure eviction."""
+    """Per-engine block-LRU prefix cache that evicts unpinned blocks under KV pressure."""
 
     def __init__(
         self,
@@ -77,40 +77,40 @@ class SimulatedPrefixCache:
         self._sorted_cached = tuple((k, engs[k]) for k in sorted(self._cached_engines))
 
     def kv_capacity_tokens(self, iid: str) -> int:
-        """Total KV token capacity configured for an engine."""
+        """Return the total KV token capacity for an engine."""
         return self._engine(iid).kv_capacity_tokens
 
     def active_tokens(self, iid: str) -> int:
-        """Active resident KV tokens held by in-flight prefill and decode work on an engine."""
+        """Return active KV tokens held by in-flight requests on an engine."""
         state = self._engine(iid)
         return len(state.pins) * self.block_size + state.tail_tokens + state.generated_tokens
 
     def free_capacity_tokens(self, iid: str) -> int:
-        """Free KV token capacity available for unpinned cached prefix blocks on an engine."""
+        """Return KV token capacity available for unpinned prefix blocks on an engine."""
         state = self._engine(iid)
         active = len(state.pins) * self.block_size + state.tail_tokens + state.generated_tokens
         return max(0, state.kv_capacity_tokens - active)
 
     def unpinned_blocks(self, iid: str) -> tuple[int, ...]:
-        """Unpinned cached block IDs on an engine ordered from least to most recently used."""
+        """Return unpinned block IDs on an engine from least to most recently used."""
         return tuple(self._engine(iid).unpinned)
 
     def pinned_blocks(self, iid: str) -> tuple[int, ...]:
-        """Pinned block IDs currently held by active requests on an engine."""
+        """Return block IDs currently pinned by active requests on an engine."""
         return tuple(self._engine(iid).pins)
 
     def cached_blocks(self, iid: str) -> tuple[int, ...]:
-        """All resident prefix block IDs on an engine, unpinned LRU first followed by pinned."""
+        """Return resident block IDs on an engine, unpinned LRU blocks before pinned blocks."""
         state = self._engine(iid)
         return (*state.unpinned, *state.pins)
 
     def cached_tokens(self, iid: str) -> int:
-        """Total tokens represented by pinned and unpinned prefix blocks on an engine."""
+        """Return total tokens stored in pinned and unpinned prefix blocks on an engine."""
         state = self._engine(iid)
         return (len(state.unpinned) + len(state.pins)) * self.block_size
 
     def evictions(self, iid: str | None = None) -> int:
-        """Number of evicted unpinned blocks on one engine or across all engines."""
+        """Return the evicted block count for one engine or across all engines."""
         if iid is not None:
             return self._engine(iid).evictions
         return self._total_evictions
@@ -154,7 +154,7 @@ class SimulatedPrefixCache:
         hash_ids: Sequence[int],
         input_tokens: int | None = None,
     ) -> int:
-        """Contiguous leading prefix tokens matched on an engine, leaving >= 1 suffix token."""
+        """Return matched leading prefix tokens on an engine, leaving at least 1 suffix token."""
         if not hash_ids:
             return 0
         state = self._engines.get(iid)
@@ -272,7 +272,7 @@ class SimulatedPrefixCache:
         return matched
 
     def update_request_tokens(self, iid: str, rid: str, active_tokens: int) -> int:
-        """Update active tokens of an acquired request and return evicted block count."""
+        """Update active tokens for an in-flight request and return the evicted block count."""
         if active_tokens < 0:
             raise ValueError("active_tokens must be nonnegative")
         state = self._engine(iid)
@@ -293,7 +293,7 @@ class SimulatedPrefixCache:
         return 0
 
     def set_generated_tokens(self, iid: str, generated_tokens: int) -> int:
-        """Set total generated decode tokens on an engine in O(1) and return evicted block count."""
+        """Set generated decode tokens on an engine and return the evicted block count."""
         if generated_tokens < 0:
             raise ValueError("generated_tokens must be nonnegative")
         state = self._engines.get(iid)
@@ -310,7 +310,7 @@ class SimulatedPrefixCache:
         return 0
 
     def release(self, iid: str, rid: str) -> int:
-        """Release an active request, moving unpinned blocks to MRU and evicting overflow."""
+        """Unpin a request's blocks to MRU, evict overflow, and return the evicted count."""
         state = self._engines.get(iid)
         if state is None:
             raise KeyError(f"unknown engine {iid!r} in prefix cache")

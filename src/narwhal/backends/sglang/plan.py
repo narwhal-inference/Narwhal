@@ -1,4 +1,4 @@
-"""Launch settings, runtime validation and serving arguments of SGLang."""
+"""Launch settings, runtime validation, and serving argument builders for SGLang."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ CUDA_BUILD_SUFFIX = r"-cu(?:da)?[0-9]+"
 _CUDA_BUILD = re.compile(CUDA_BUILD_SUFFIX)
 PAGE_SIZE = 1
 PAGE_SIZES = (1, 16, 32, 64, 128)
-# SGLang 1.0.0 launches these backends at page size 64 when the launch asks for another size.
+# SGLang 1.0.0 silently overrides unsupported page sizes to 64 on these attention backends.
 BACKEND_PAGE_SIZES = {
     "trtllm_mha": (16, 32, 64, 128),
     "trtllm_mla": (32, 64),
@@ -119,12 +119,12 @@ SETTINGS = LaunchSettings(
 
 
 def connector(runtime: dict) -> str:
-    """Connector named in the runtime settings."""
+    """Return the transfer connector configured in `runtime`, defaulting to `mooncake`."""
     return runtime.get("connector", CONNECTORS[0])
 
 
 def validate_runtime(runtime: dict) -> None:
-    """Validate the runtime settings of an SGLang launch."""
+    """Validate runtime settings, package pins, flags, and environment for SGLang."""
     name = connector(runtime)
     if name not in CONNECTORS:
         raise ValueError(f"runtime.connector must be one of {', '.join(CONNECTORS)}")
@@ -170,7 +170,7 @@ def validate_runtime(runtime: dict) -> None:
 
 
 def check_page_size(args: list[str], page: int) -> None:
-    """Reject page sizes and arguments that SGLang refuses or silently changes."""
+    """Reject page sizes and flags that SGLang refuses or silently overrides."""
     if page not in PAGE_SIZES:
         raise ValueError(f"runtime.block_size must be {sizes(PAGE_SIZES)}")
     for flag in ("--prefill-attention-backend", "--decode-attention-backend"):
@@ -198,14 +198,14 @@ def check_page_size(args: list[str], page: int) -> None:
 
 
 def sizes(values: tuple[int, ...]) -> str:
-    """Format page sizes for an error message."""
+    """Format allowed page sizes for an error message."""
     if len(values) == 1:
         return str(values[0])
     return ", ".join(str(value) for value in values[:-1]) + f" or {values[-1]}"
 
 
 def transfer_package(connector_name: str, packages: dict) -> str | None:
-    """Name of the pinned transfer engine package of a connector."""
+    """Find the pinned transfer package for `connector_name` in `packages`, or return None."""
     base = TRANSFER_PACKAGES[connector_name]
     pinned = [
         name
@@ -224,7 +224,7 @@ def serve_args(
     port: int,
     kv_events: dict | None,
 ) -> tuple[list[str], dict]:
-    """Serving arguments and transfer settings of an engine."""
+    """Build SGLang serving arguments and disaggregated transfer metadata."""
     runtime = record["runtime"]
     name = connector(runtime)
     role = "prefill"
@@ -273,5 +273,5 @@ def serve_args(
 
 
 def memory_fraction(args: list[str]) -> str | None:
-    """GPU memory fraction in the serving arguments."""
+    """Extract `--mem-fraction-static` from `args`, if present."""
     return option(args, "--mem-fraction-static")

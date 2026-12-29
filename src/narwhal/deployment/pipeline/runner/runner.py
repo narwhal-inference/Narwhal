@@ -1,4 +1,4 @@
-"""Runner of a stage graph over a run directory."""
+"""Stage-graph runner binding actions, topology, and live probes to a run directory."""
 
 from __future__ import annotations
 
@@ -39,12 +39,12 @@ Place = Callable[[StageContext, Sequence[reuse.Evidence]], None]
 
 
 def _unrecorded() -> Unobserved:
-    # A record written before the stage produced the fact holds no value to compare.
+    # Entries recorded before the stage produced this fact have no value to compare.
     return Unobserved(None)
 
 
 class Runner:
-    """Stage graph bound to a run directory, with its actions, topology and probes."""
+    """Coordinator executing, planning, and inspecting a stage graph in a run directory."""
 
     def __init__(
         self,
@@ -99,7 +99,7 @@ class Runner:
         stop: Stop | None = None,
         reuse_from: Path | None = None,
     ) -> RunResult:
-        """Run the stages under the lock of the run directory."""
+        """Acquire the run directory lock and execute stages through `until`."""
         order = self._order(until)
         self._check_inputs(inputs)
         source = self._source(reuse_from)
@@ -116,7 +116,7 @@ class Runner:
         until: str | None = None,
         reuse_from: Path | None = None,
     ) -> RunResult:
-        """Decide which stages a run would execute, without running them."""
+        """Compute stage run, hold, and reuse decisions without modifying the run directory."""
         order = self._order(until)
         self._check_inputs(inputs)
         source = self._source(reuse_from)
@@ -140,7 +140,7 @@ class Runner:
                     present[scope] = set(self.topology.instances(scope))
                 except (ValueError, OSError, LookupError):
                     present[scope] = set()
-            # The engines of a Kubernetes fleet are unknown until discover passes.
+            # Kubernetes engine instances remain unknown until discover passes.
             return bool(present[scope]) and entry["instance"] not in present[scope]
 
         return left
@@ -150,7 +150,7 @@ class Runner:
         record: Mapping[str, Any],
         left: Callable[[Mapping[str, Any]], bool] | None = None,
     ) -> dict[str, Any]:
-        """Recorded stages in graph order."""
+        """Return recorded stages in graph order without non-passed departed instances."""
         left = left or self._left()
         rank = {name: index for index, name in enumerate(self.graph.order())}
         return {
@@ -164,7 +164,7 @@ class Runner:
     def inspect(
         self, *, refresh: bool, watcher: Any = None
     ) -> tuple[dict[str, Any], tuple[LiveCheck, ...]]:
-        """Run record and the current state of each live fact of the passed stages."""
+        """Probe live facts for passed stages and return the ordered record and check results."""
         if not (self.directory / run_record.RECORD).exists():
             raise ValueError(f"{self.directory} holds no run record; run narwhal deploy run")
         check_directory(self.directory)

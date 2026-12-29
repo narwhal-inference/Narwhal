@@ -5,116 +5,111 @@ type: reference
 
 # Router state files
 
-These files cover recovery state and leader election. The state handoff saves router state (membership, roles, ejections, lifecycle state, and counters) for restarts and standby failover. The lease identifies the controlling router in a pair. It lives in a lease file on shared storage, a lease witness state file, or a Kubernetes Lease object, and stores no router state.
+Narwhal persists router recovery state, lease ownership, and engine sidecar state in five on-disk files. The state handoff snapshots router state for restarts and standby failover. Lease files track which router in a primary/standby pair controls the fleet (on Kubernetes, a `Lease` object replaces the lease file) and store no router state.
 
 | File | Contents | Written by | Read by |
 | --- | --- | --- | --- |
-| [State handoff](#state-handoff) | Saved router state | The router. A standby writes the handoff that it receives from the primary. | A router that starts with `--resume` or `recovery.resume`, and a standby when it starts |
-| [Lease file](#lease-file) | Lease epoch, holder and expiry | The router that claims, renews or releases the lease | Both routers of the pair |
-| [Witness state file](#witness-state-file) | Latest grant of the witness | The lease witness | The lease witness, when it starts |
-| [Lease fence file](#lease-fence-file) | Highest router lease epoch that the attestation sidecar accepted | The attestation sidecar of an engine | The same sidecar, when it starts |
-| [Residency state file](#residency-state-file) | Saved residency index of the attestation sidecar | The attestation sidecar of an engine | The same sidecar, when it starts |
+| [State handoff](#state-handoff) | Router membership, roles, ejections, lifecycle state, builds, and counters | Primary router, and standby router when saving handoffs from the primary | Router starting with `--resume` or `recovery.resume`, and standby router at startup |
+| [Lease file](#lease-file) | Lease epoch, holder, and expiry | Router claiming, renewing, or releasing the lease | Both routers in the pair |
+| [Witness state file](#witness-state-file) | Latest witness lease grant | Lease witness | Lease witness at startup |
+| [Lease fence file](#lease-fence-file) | Highest router lease epoch admitted by the engine sidecar | Engine attestation sidecar | Same sidecar at startup |
+| [Residency state file](#residency-state-file) | Saved prefix-residency index | Engine attestation sidecar | Same sidecar at startup |
 
-Control routes also return lifecycle, membership, and engine builds documents. For how the lease and the handoff work together, see [Router lease and failover](../../concepts/router-failover.md).
+Router control routes also return in-memory [lifecycle](#lifecycle-document), [membership](#membership-document), and [engine builds](#engine-builds-document) documents. For how leases and state handoffs coordinate failover, see [Router lease and failover](../../concepts/router-failover.md).
 
-Every document in this reference starts with `schema` and `schema_version`. For the versions that this build writes and reads, see [Command results and contract versions](command-results.md).
+Every document on this page begins with `schema` and `schema_version`. For supported contract versions, see [Command results and contract versions](command-results.md).
 
 ## State handoff
 
 | | |
 | --- | --- |
-| Schema | `narwhal.handoff`, version 3. This build also reads version 2. |
-| Path | `recovery.state_path` of the [router fleet file](../configuration/router-fleet-file.md), `runs/state.json` by default |
-| Written by | The router |
+| Schema | `narwhal.handoff`, version 3 (this build also reads version 2) |
+| Path | `recovery.state_path` in the [router fleet file](../configuration/router-fleet-file.md) (`runs/state.json` by default) |
 
-The router writes the handoff at these times:
+The router writes a temporary file in the state file's directory and atomically renames it into place at these points:
 
-- At the end of every monitoring pass, and after a role change between passes.
-- After each drain, readmission, join and leave request, and each successful engine build change.
-- When it shuts down while its lease is valid.
+- After every monitoring pass, and after any role change between passes.
+- After every drain, readmission, join, or leave request, and after every engine build change.
+- On shutdown while holding a valid lease.
 
-The router writes a temporary file in the state path's directory and atomically renames it into place. A standby router writes received handoffs to the same path.
-
-`narwhal-serve --resume`, or `recovery.resume` in the router fleet file, restores the membership, roles, ejections, lifecycle state, engine builds and counters from the file.
+A standby router writes handoffs fetched from the primary to the same path. Starting `narwhal-serve` with `--resume` (or `recovery.resume` in the router fleet file) restores membership, roles, ejections, lifecycle state, engine builds, and counters from this file.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `at` | float | Time of the snapshot as a Unix timestamp, in seconds. |
-| `nonce` | string or null | Nonce sent by the standby in its handoff request (32 lowercase hex digits). Null in local handoffs and responses to requests without a nonce. |
-| `run` | string | Journal run ID for the router process that wrote the handoff. See [Request journal](journal.md). |
+| `at` | float | Snapshot Unix timestamp in seconds. |
+| `nonce` | string or null | Nonce from the standby's handoff request (32 lowercase hex digits). Null in local handoffs and in replies to requests without a nonce. |
+| `run` | string | Journal run ID of the router process that wrote the handoff. See [Request journal](journal.md). |
 | `model` | string | Served model name. |
-| `epoch` | integer | Lease epoch of the writer. `0` without a lease. |
-| `holder` | string | Lease holder name of the writer. |
-| `engines` | list of strings | Engine IDs of the membership, sorted. |
-| `membership.generation` | integer | Membership generation. |
-| `membership.engines` | list | One fleet-file engine entry for each member: `iid`, `url`, `role`, and `pin`, `attestation_url` and `shared_device` when set. |
-| `roles` | object | Role of each engine, by engine ID. |
-| `ejected` | list of strings | Ejected engines, sorted. |
-| `inference_sources` | object | For each engine suspected of an inference failure, the peers that reported it. An empty string stands for a report without a peer. |
-| `counters` | object | Request totals: `offered`, `unsized_offered`, `served`, `slo_met`, `expired`, `invalid_requests`, `failed`, `refused`, `rejected`, `cancelled` and `unserved`. |
-| `outcome_reasons` | object | Count of each reason, by outcome. |
-| `lifecycle` | object | Lifecycle state. See the `lifecycle` fields table. |
-| `builds` | object | Accepted engine builds. See [`builds`](#builds). When absent, the router uses its fleet file. |
-| `demand_risk` | object or null | Latest demand risk event: `kind`, its age `age_s` in seconds and the count of each event kind in `events`. Null when none occurred. |
+| `epoch` | integer | Writer lease epoch (`0` when running without a lease). |
+| `holder` | string | Writer lease holder name. |
+| `engines` | list of strings | Sorted member engine IDs. |
+| `membership.generation` | integer | Membership generation counter. |
+| `membership.engines` | list | One fleet-file engine entry per member (`iid`, `url`, `role`, plus `pin`, `attestation_url`, and `shared_device` when set). |
+| `roles` | object | Active role per engine, keyed by engine ID. |
+| `ejected` | list of strings | Sorted ejected engine IDs. |
+| `inference_sources` | object | Peer engines that reported an inference failure for each suspect engine. An empty string marks a report without a peer. |
+| `counters` | object | Request totals: `offered`, `unsized_offered`, `served`, `slo_met`, `expired`, `invalid_requests`, `failed`, `refused`, `rejected`, `cancelled`, and `unserved`. |
+| `outcome_reasons` | object | Reason counts grouped by request outcome. |
+| `lifecycle` | object | Engine lifecycle state, detailed below. |
+| `builds` | object | Accepted engine builds (see [`builds`](#builds)). When absent, the router falls back to its fleet file. |
+| `demand_risk` | object or null | Latest demand-risk event (`kind`, age in seconds `age_s`, and per-kind counts in `events`), or `null` if none occurred. |
 
-`lifecycle` has these fields:
+`lifecycle` contains:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `wave_id` | string | ID of the open whole-wave drain or recovery. Empty when none is open. |
-| `records` | list | One [drain record](#drain-record) for each engine in a drain, restart or readmission. |
-| `events` | list | Last 200 lifecycle events. Each has the fields of an `engine_lifecycle` journal row without `schema`, `schema_version` and `run`. |
-| `engine_restart_policy` | string | `individual` or `whole_wave`. A router refuses a handoff whose policy differs from its own. |
-| `process_starts` | object | Process start time of each engine, by engine ID. |
-| `opening_pending` | boolean | True when the router moves engines to the [opening split](../../concepts/role-control.md#opening-split) after the active restart wave finishes. Defaults to `false` when absent. |
+| `wave_id` | string | Active whole-wave drain or recovery ID, or empty when no wave is open. |
+| `records` | list | One [drain record](#drain-record) per engine undergoing drain, restart, or readmission. |
+| `events` | list | Latest 200 lifecycle events, each containing the fields of an `engine_lifecycle` journal row without `schema`, `schema_version`, or `run`. |
+| `engine_restart_policy` | string | `individual` or `whole_wave`. A router refuses any handoff whose policy differs from its own. |
+| `process_starts` | object | Engine process start times keyed by engine ID. |
+| `opening_pending` | boolean | True when the router will move engines to the [opening split](../../concepts/role-control.md#opening-split) after the active restart wave completes (`false` when absent). |
 
 ### `builds`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `current` | object or null | Engine contract fields of the current build. Null without an `engine_contract`. |
-| `next` | object or null | Engine contract fields of the accepted next build. Null when the router accepts one build. |
-| `bound` | list of strings | Engines that may attest the next build. |
-| `on_next` | list of strings | Bound engines whose latest attestation matched the next build, sorted. |
+| `current` | object or null | Engine contract fields of the current build (`null` without an `engine_contract`). |
+| `next` | object or null | Engine contract fields of the accepted next build (`null` when accepting a single build). |
+| `bound` | list of strings | Engines allowed to attest the next build. |
+| `on_next` | list of strings | Sorted `bound` engines whose latest attestation matched the next build. |
 | `origin` | string or null | Contract fingerprint from the writing router's fleet file. |
 
-On resume, the router uses `builds` and sets its contract to `current` when the fleet file's `engine_contract` matches `origin` or `current`. It ignores `builds` if `current` or `next` changes a model or cache-geometry field. A router with a lease or standby peer drops `next` and `bound` and logs a warning.
+On resume, the router applies `builds` and sets its active contract to `current` when the fleet file's `engine_contract` matches `origin` or `current`. The router ignores `builds` if `current` or `next` alters any model or cache-geometry field. A router configured with a lease or standby peer drops `next` and `bound` on resume and logs a warning.
 
 ### Drain record
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `iid` | string | Engine ID. |
-| `state` | string | State of the engine in its drain: `draining`, `drained`, `deadline_exceeded`, `blocked`, `validating` or `active`. |
-| `requested_at` | float | Time of the drain request. |
-| `deadline_at` | float | Drain deadline. |
+| `state` | string | Drain lifecycle state: `draining`, `drained`, `deadline_exceeded`, `blocked`, `validating`, or `active`. |
+| `requested_at` | float | Timestamp when the drain was requested. |
+| `deadline_at` | float | Drain deadline timestamp. |
 | `restart_required` | boolean | True when the engine must restart before readmission. |
-| `wave_id` | string | Wave owning the record. Empty for single-engine drains. |
-| `old_process_start` | float or null | Engine process start time recorded when the drain started. |
-| `new_process_start` | float or null | Process start time of the restarted engine. |
-| `error` | string | Latest error. |
+| `wave_id` | string | Owning wave ID (empty for single-engine drains). |
+| `old_process_start` | float or null | Engine process start time recorded when the drain began. |
+| `new_process_start` | float or null | Restarted engine process start time. |
+| `error` | string | Latest validation or drain error. |
 | `checks` | list of strings | Validation checks passed by the engine. |
-| `leaving` | boolean | Present and `true` when the drain removes the engine from the membership. |
+| `leaving` | boolean | Present and `true` when the drain removes the engine from fleet membership. |
 
 ### Signature
 
-The standby reads the handoff from `GET /narwhal/handoff` on the primary:
+On-disk handoff files are unsigned. Over HTTP, the standby fetches signed handoffs from `GET /narwhal/handoff` on the primary:
 
-- Request: the standby sends a fresh 16-byte random nonce in `X-Narwhal-Handoff-Nonce` (32 lowercase hexadecimal digits).
-- Response: the primary returns a version 3 handoff echoing that `nonce` and sets `X-Narwhal-Handoff-Signature: sha256=<hex>`.
-- Signature: `<hex>` is the HMAC-SHA256 (keyed by the control token) of `["handoff", <epoch>, <holder>, <at>, <nonce>]`, a newline, and the response body. The JSON list uses Python's `json.dumps` format (comma and space between items).
+- The standby sends a fresh 16-byte random nonce (32 lowercase hex digits) in `X-Narwhal-Handoff-Nonce`.
+- The primary returns a version 3 handoff echoing `nonce` and sets `X-Narwhal-Handoff-Signature: sha256=<hex>`.
+- `<hex>` is the HMAC-SHA256, keyed by the router control token, over `["handoff", <epoch>, <holder>, <at>, <nonce>]`, a newline, and the response body. The JSON array uses standard Python `json.dumps` spacing (`, ` between items).
 
-To a request without a nonce, which a standby of an earlier release sends, the primary responds with version 2. Its `nonce` is null, and the signed list omits `nonce`.
+If an earlier-release standby omits `X-Narwhal-Handoff-Nonce`, the primary replies with a version 2 handoff where `nonce` is `null` and omits `nonce` from the signed array.
 
-The standby refuses a handoff in these cases:
+The standby rejects a handoff in any of these cases:
 
-- The signature does not match, or the standby cannot read the `schema_version`.
-- A version 3 handoff carries another `nonce` than the one the standby sent with the request. A recorded handoff therefore cannot be replayed to the standby.
-- A version 2 handoff has a `nonce` field. Only a primary of this release writes the field, and it responds to a standby of this release with version 3. Such a handoff is a replay, or the nonce header did not reach the primary.
+- `schema_version` cannot be read or the HMAC signature fails verification.
+- A version 3 handoff carries a `nonce` different from the request header. This check blocks replay of captured responses.
+- A version 2 handoff contains a `nonce` key. Current primaries write `nonce` and always reply to current standbys with version 3, so a version 2 payload with `nonce` indicates a replay or a stripped `X-Narwhal-Handoff-Nonce` header.
 
-The standby accepts a version 2 handoff without a `nonce` field, which a primary of an earlier release serves, and logs a warning that identifies the primary. It checks such a handoff only by its age, its order and the lease record, as in [Standby](../../concepts/router-failover.md#standby). The next major release drops version 2.
-
-The file on disk is unsigned.
+When an earlier-release primary serves a version 2 handoff without a `nonce` key, the standby accepts it and logs a warning naming the primary. It validates the handoff by age, sequence order, and lease record as described in [Standby](../../concepts/router-failover.md#standby). The next major release drops version 2 support.
 
 ## Lease file
 
@@ -122,147 +117,141 @@ The file on disk is unsigned.
 | --- | --- |
 | Schema | `narwhal.router-lease`, version 1 |
 | Path | `narwhal-serve --lease-path` |
-| Written by | The router that claims, renews or releases the lease |
 
-The lease file is on storage that both routers mount. A router acquires an exclusive `flock` on `<path>.lock`, reads the file, writes a temporary file and renames it over the lease file. With `--lease-witness`, the router reads and writes the lease only while that marker file exists.
+Both routers mount the shared filesystem holding the lease file. To update the lease, a router acquires an exclusive `flock` on `<path>.lock`, reads the current file, writes a temporary file, and atomically renames it over the lease path. When `--lease-witness` is set, the router reads and writes the lease only while that marker file exists.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `epoch` | integer | Fencing token, at least 1. A claim of a free or expired lease adds 1. |
-| `holder` | string | Holder name: the router ID, a colon and 32 hexadecimal digits that change at each router start. |
-| `expires_at` | float | Wall-clock expiry. A claim or renewal sets it to the current time plus `--lease-ttl`. A release sets it to the current time. |
-| `updated_at` | float | Wall-clock time of the write. |
+| `epoch` | integer | Monotonic fencing token (`>= 1`). Acquiring a free or expired lease increments `epoch` by `1`. |
+| `holder` | string | Holder identity: `<router_id>:<32_hex_digits>`, regenerated each time the router process starts. |
+| `expires_at` | float | Wall-clock expiry timestamp. Claims and renewals set `expires_at` to `now + --lease-ttl`. Releases set it to `now`. |
+| `updated_at` | float | Wall-clock timestamp of the write. |
 
-The router rejects a lease file with an unknown or missing field.
-
-The lease directory can also contain `.<name>.<pid>.<hex>.tmp` and `.<name>.<pid>.<hex>.now` files of a writer that crashed. A router deletes those older than ten lease TTLs.
+Routers reject lease files with missing or unknown fields. A router also cleans up crashed-writer temporary files (`<dir>/.<name>.<pid>.<hex>.tmp` and `.now`) older than ten lease TTLs.
 
 ## Witness state file
 
 | | |
 | --- | --- |
 | Schema | `narwhal.witness-lease`, version 1 |
-| Path | `narwhal-witness --state`. On SSH hosts, `~/Narwhal-deploy/<run_id>/witness/lease.json` on the witness host. See [Run directory](run-directory.md). |
-| Written by | The lease witness |
+| Path | `narwhal-witness --state` (`~/Narwhal-deploy/<run_id>/witness/lease.json` on the SSH witness host). See [Run directory](run-directory.md). |
 
-The witness writes and syncs the file before it responds to each grant of a new epoch, each grant with a changed time to live (TTL) and each release. A renewal does not write it.
+The witness writes and syncs this file before responding to any new-epoch grant, any grant that changes the time to live (TTL), or any lease release. Same-TTL renewals do not rewrite the file.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `epoch` | integer | Epoch of the latest grant. |
-| `holder` | string | Holder name of the latest grant, at most 256 characters. |
+| `holder` | string | Holder name of the latest grant (at most 256 characters). |
 | `ttl_s` | float | TTL of the latest grant in seconds. |
-| `released` | boolean | True when the holder released the lease. |
+| `released` | boolean | True when the holder explicitly released the lease. |
 
-The file omits an expiry time. A witness that starts with an unreleased lease in the file treats it as held for `ttl_s` from its start. A witness that starts without the file refuses to grant a lease for `--max-ttl` seconds.
+The witness does not persist a wall-clock expiry. If the witness restarts and finds an unreleased lease in this file, it treats the lease as held for `ttl_s` from startup. If the state file is missing at startup, the witness refuses all lease grants for `--max-ttl` seconds.
 
-For the witness routes, see [Witness routes](../http-api/witness.md).
+For HTTP endpoints, see [Witness routes](../http-api/witness.md).
 
 ## Lease fence file
 
 | | |
 | --- | --- |
 | Schema | `narwhal.lease-fence`, version 1 |
-| Path | `narwhal-attest --fence-state`. `narwhal deploy` sets it to `lease-fence.json` in the engine's launch directory on SSH hosts, and in the pod's `/narwhal-state` volume on Kubernetes. |
-| Written by | The attestation sidecar of the engine |
+| Path | `narwhal-attest --fence-state` (`lease-fence.json` in the engine launch directory on SSH hosts, or on `/narwhal-state` in Kubernetes pods) |
 
-The sidecar writes and syncs the file before it responds to a router request whose lease epoch is higher than the one in the file. It refuses to start when the file cannot be read or has another schema.
+The attestation sidecar writes and syncs this file before replying to any router request carrying a lease epoch higher than the stored `epoch`. The sidecar refuses to start if the existing file is unreadable or carries a different schema.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `epoch` | integer | Highest router lease epoch the sidecar has admitted. |
+| `epoch` | integer | Highest router lease epoch admitted by the sidecar. |
 
-For how the routers use it, see [Engine-side fence](../../concepts/router-failover.md#engine-side-fence).
+For fencing mechanics during failover, see [Engine-side fence](../../concepts/router-failover.md#engine-side-fence).
 
 ## Residency state file
 
 | | |
 | --- | --- |
 | Schema | `narwhal.residency-state`, version 1 |
-| Path | `narwhal-attest --residency-state`. `narwhal deploy` saves `residency-state.msgpack` in the same directory as the [lease fence file](#lease-fence-file). |
-| Written by | The engine's attestation sidecar |
+| Path | `narwhal-attest --residency-state` (`residency-state.msgpack` in the same directory as the [lease fence file](#lease-fence-file)) |
 
-The sidecar writes this MessagePack file with owner-only permissions while its index is known. On startup, it removes temporary files from unfinished writes. For recovery behavior, see [Restart of the sidecar](../../concepts/prefix-residency.md#restart-of-the-sidecar).
+The sidecar writes this MessagePack file with owner-only permissions while its prefix index is valid, and deletes unfinished temporary files on startup. For recovery behavior, see [Restart of the sidecar](../../concepts/prefix-residency.md#restart-of-the-sidecar).
 
-For SGLang pages smaller than 64 tokens, `index` stores each cached page's token IDs, so this file contains cached prompts. `narwhal diagnostics collect` omits this file from diagnostic bundles.
+When SGLang uses a page size below 64 tokens, `index` stores each cached page's token IDs and therefore contains cached prompt tokens. `narwhal diagnostics collect` excludes `residency-state.msgpack` from diagnostic bundles.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `engine` | object | `version` and `process_start_time_seconds` of the engine process. |
-| `index` | object | Served model name, engine contract fingerprint, latest `sequence`, `block_size`, cache groups, block identities and SGLang pages of the index. |
+| `engine` | object | Engine `version` and `process_start_time_seconds`. |
+| `index` | object | Served model name, engine contract fingerprint, latest `sequence`, `block_size`, cache groups, block identities, and SGLang page entries. |
 
 ## Lifecycle document
 
 | | |
 | --- | --- |
 | Schema | `narwhal.lifecycle`, version 1 |
-| Returned by | `/narwhal/lifecycle` and the drain and readmit routes. See [Control routes](../http-api/control.md). |
+| Returned by | `/narwhal/lifecycle` and the drain and readmit routes (see [Control routes](../http-api/control.md)) |
 
-The router builds the document on each request and does not write it to disk. Diagnostic bundles and the router stages of `narwhal deploy run` save copies of it.
+The router assembles this document in memory on each request without writing it to disk. Diagnostic bundles and the router stages of `narwhal deploy run` save snapshots of the response.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `router.controls_fleet` | boolean | True when this router controls the fleet. |
-| `router.ready` | boolean | True when this router is ready. |
-| `router.fleet_sha256` | string | SHA-256 of the loaded fleet file. |
-| `wave.id` | string | ID of the open wave. |
+| `router.controls_fleet` | boolean | True when this router holds fleet control. |
+| `router.ready` | boolean | True when this router is ready to serve traffic. |
+| `router.fleet_sha256` | string | SHA-256 digest of the loaded fleet file. |
+| `wave.id` | string | Open wave ID. |
 | `wave.active` | boolean | True when a wave is open. |
-| `wave.ready_to_stop` | boolean | True when a wave is open and all its engines are drained. |
-| `engines` | object | State of each engine, by engine ID. See the `engines` fields table. |
-| `events` | list | Last 200 lifecycle events. |
+| `wave.ready_to_stop` | boolean | True when a wave is open and all engines in the wave have drained. |
+| `engines` | object | Per-engine lifecycle state keyed by engine ID, detailed below. |
+| `events` | list | Latest 200 lifecycle events. |
 | `engine_restart_policy` | string | `individual` or `whole_wave`. |
-| `process_starts` | object | Process start time of each engine. |
-| `error` | string | Error of the request that returned the document. |
+| `process_starts` | object | Observed process start timestamps keyed by engine ID. |
+| `error` | string | Error message from the control request that returned this document. |
 
-Each entry of `engines` has these fields:
+Each entry under `engines` contains:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `state` | string | State of the engine. `active` for an engine with no drain record. |
-| `draining` | boolean | True when the scheduler treats the engine as draining. |
-| `accepts_new` | boolean | True when the engine is eligible for placement. |
-| `ready_to_stop` | boolean | True when the engine process can be stopped: it is drained, its process start is recorded, its wave is ready, and no handoff is pending. |
-| `resident` | object | Requests resident on the engine, keyed by `prefill` and `decode`. |
+| `state` | string | Engine lifecycle state (`active` when the engine has no drain record). |
+| `draining` | boolean | True when the scheduler excludes the engine as draining. |
+| `accepts_new` | boolean | True when the engine is eligible for new placements. |
+| `ready_to_stop` | boolean | True when the engine process is safe to stop: it is drained, its process start is recorded, its wave is ready, and no KV handoff is pending. |
+| `resident` | object | Active requests on the engine, keyed by `prefill` and `decode`. |
 | `pending_handoffs` | integer | Outstanding KV handoffs owed by the engine. |
-| `deadline_at` | float or null | Drain deadline. |
+| `deadline_at` | float or null | Drain deadline timestamp. |
 | `restart_required` | boolean | True when the engine must restart before readmission. |
-| `leaving` | boolean | True when the drain removes the engine from membership. |
-| `wave_id` | string | Engine's wave ID. |
-| `old_process_start`, `new_process_start` | float or null | Process starts before and after restart. |
+| `leaving` | boolean | True when the drain removes the engine from fleet membership. |
+| `wave_id` | string | Wave ID owning the engine's drain. |
+| `old_process_start`, `new_process_start` | float or null | Engine process start timestamps before and after restart. |
 | `checks` | list of strings | Validation checks passed by the engine. |
-| `error` | string | Latest error. |
-| `relaunch` | boolean | True when validation blocked the engine only on fabric failures without requiring a restart, allowing a relaunch to clear them. |
+| `error` | string | Latest drain or validation error. |
+| `relaunch` | boolean | True when validation blocked the engine on fabric checks alone without requiring a restart. Relaunching validation can clear the block. |
 
 ## Membership document
 
 | | |
 | --- | --- |
 | Schema | `narwhal.membership`, version 1 |
-| Returned by | `/narwhal/engines` and `POST /narwhal/engine-builds/pair`. See [Control routes](../http-api/control.md). |
+| Returned by | `/narwhal/engines` and `POST /narwhal/engine-builds/pair` (see [Control routes](../http-api/control.md)) |
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `generation` | integer | Membership generation. It starts at 0 and each join or leave adds 1. |
-| `engines` | list | One fleet-file engine entry for each member. |
-| `leaving` | list of strings | Engines whose drain removes them, sorted. |
-| `error` | string | Error of the request. |
-| `join` | object or null | Result of a join request: `iid`, `joined`, `checks` and `failures`. Null on other requests. |
-| `pair` | list or null | Join results for both engines in a pair join (prefill first, then decode), using the same fields as `join`. Null on other requests. |
+| `generation` | integer | Membership generation, starting at `0` and incrementing by `1` on each join or leave. |
+| `engines` | list | One fleet-file engine entry per current member. |
+| `leaving` | list of strings | Sorted IDs of engines draining to leave the fleet. |
+| `error` | string | Error message from the request. |
+| `join` | object or null | Single-engine join outcome (`iid`, `joined`, `checks`, and `failures`), or `null` on other routes. |
+| `pair` | list or null | Two join outcome objects for a pair join (prefill engine first, decode engine second), using the same fields as `join`. Null on other routes. |
 
-For joins and leaves, see [Engine lifecycle and membership](../../concepts/engine-lifecycle.md).
+For join and leave workflows, see [Engine lifecycle and membership](../../concepts/engine-lifecycle.md).
 
 ## Engine builds document
 
 | | |
 | --- | --- |
 | Schema | `narwhal.engine-builds`, version 1 |
-| Returned by | `/narwhal/engine-builds` and `POST /narwhal/engine-builds/promote`. See [Control routes](../http-api/control.md). |
+| Returned by | `/narwhal/engine-builds` and `POST /narwhal/engine-builds/promote` (see [Control routes](../http-api/control.md)) |
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `current` | object or null | Current build: its contract `fingerprint` and its `contract` fields. Null without an `engine_contract`. |
-| `next` | object or null | Accepted next build: `fingerprint`, `contract` and the bound `engines`. Null when the router accepts one build. |
-| `engines` | object | Build that each member last attested, by engine ID: `current` or `next`. |
-| `error` | string | Error of the request. |
+| `current` | object or null | Active build (`fingerprint` and `contract` fields), or `null` without an `engine_contract`. |
+| `next` | object or null | Accepted next build (`fingerprint`, `contract`, and bound `engines`), or `null` when accepting one build. |
+| `engines` | object | Build last attested by each member (`current` or `next`), keyed by engine ID. |
+| `error` | string | Error message from the request. |
 
-For accepted builds, see [Engine builds](../../concepts/engine-lifecycle.md#engine-builds).
+For rolling engine upgrades across builds, see [Engine builds](../../concepts/engine-lifecycle.md#engine-builds).

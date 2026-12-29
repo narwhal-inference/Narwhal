@@ -1,4 +1,4 @@
-"""Engine profile record, its validation and its latency predictions."""
+"""Fitted engine latency profile, field validation, and throughput predictions."""
 
 from __future__ import annotations
 
@@ -183,7 +183,7 @@ def _check(raw: Mapping[str, Any], label: str) -> None:
 
 @dataclass(frozen=True)
 class Profile:
-    """Fitted prefill and decode latency model of one engine, with its measured domain."""
+    """Fitted prefill and decode latency model and measured domain for one engine."""
 
     iid: str
     ttft_a: float
@@ -236,7 +236,7 @@ class Profile:
         _check({f.name: getattr(self, f.name) for f in fields(self)}, label)
 
     def prefill_time(self, input_len: int) -> float:
-        """Predicted cold prefill time of a prompt in seconds."""
+        """Predict cold-prefill latency in seconds for `input_len` tokens."""
         tokens = max(input_len, self.prefill_min_tokens or 0)
         x = float(tokens)
         return max(
@@ -247,7 +247,7 @@ class Profile:
         return split_step(tokens, self.ttft_split, self.ttft_block_tokens)
 
     def cached_prefill_time(self, prefix_tokens: int, suffix_tokens: int) -> float | None:
-        """Predicted prefill time of a prompt with a cached prefix, or None outside the warm fit."""
+        """Predict warm-prefill latency in seconds, or return None outside the fitted domain."""
         if prefix_tokens <= 0:
             return self.prefill_time(suffix_tokens)
         if (
@@ -274,15 +274,15 @@ class Profile:
         )
 
     def covers_prefill(self, input_len: int) -> bool:
-        """Whether the prompt length is within the measured prefill lengths."""
+        """Return True when `input_len` does not exceed the measured prefill ceiling."""
         return self.prefill_max_tokens is None or input_len <= self.prefill_max_tokens
 
     def covers_output(self, output_len: float) -> bool:
-        """Whether the output length reaches the shortest measured output."""
+        """Return True when `output_len` meets the shortest measured decode output length."""
         return self.decode_min_output_tokens is None or output_len >= self.decode_min_output_tokens
 
     def token_interval(self, batch_tokens: float, batch_requests: float = 0.0) -> float:
-        """Predicted time between output tokens at a decode batch."""
+        """Predict the inter-token interval in seconds at `(batch_tokens, batch_requests)`."""
         return max(
             0.0,
             self.tpot_slope * float(batch_tokens)
@@ -291,7 +291,7 @@ class Profile:
         )
 
     def max_tokens(self, tpot_slo_s: float, batch_requests: float = 0.0) -> float:
-        """Largest KV token batch that keeps the token interval within the TPOT target."""
+        """Compute the maximum KV token batch that satisfies `tpot_slo_s` at `batch_requests`."""
         if self.decode_max_requests is not None and batch_requests > self.decode_max_requests:
             return 0.0
         fixed = self.tpot_intercept + self.tpot_request_slope * float(batch_requests)
@@ -307,19 +307,19 @@ class Profile:
         return capacity
 
     def covers_decode(self, batch_requests: float, batch_tokens: float) -> bool:
-        """Whether the decode batch is within the measured requests and KV tokens."""
+        """Return True when `batch_requests` and `batch_tokens` stay within measured ceilings."""
         requests = self.decode_max_requests is None or batch_requests <= self.decode_max_requests
         tokens = self.decode_max_kv_tokens is None or batch_tokens <= self.decode_max_kv_tokens
         return requests and tokens
 
     @property
     def decode_token_limit(self) -> int | None:
-        """Smaller of the KV capacity and the largest measured KV batch."""
+        """Effective KV token ceiling across hardware capacity and measured decode batches."""
         bounds = [b for b in (self.kv_capacity_tokens, self.decode_max_kv_tokens) if b is not None]
         return min(bounds) if bounds else None
 
     def decode_request_limit(self, context_tokens: float) -> int:
-        """Most concurrent decode requests of a context length that the profile covers."""
+        """Compute the maximum concurrent decode requests covered at `context_tokens`."""
         measured = self.decode_max_requests
         if context_tokens <= 0 or measured is None or measured <= 0:
             return 0
@@ -338,7 +338,7 @@ class Profile:
         correction: float = 1.0,
         first_token_wait_s: float = 0.0,
     ) -> float:
-        """Decode request rate within the TPOT target and the engine's decode request limit."""
+        """Estimate sustainable decode requests per second within `tpot_slo_s` and seat limits."""
         if (
             context_tokens <= 0
             or output_tokens <= 0
@@ -370,8 +370,8 @@ class Profile:
         if interval <= 0 or interval > tpot_slo_s:
             return 0.0
         generation_s = output_tokens * interval
-        # A decode leg holds its seat from placement to its last token. `first_token_wait_s` is the
-        # time before its first token: the KV handoff, plus prefill if the router placed it first.
+        # A decode request holds its concurrency seat from placement until its final token.
+        # `first_token_wait_s` covers KV handoff plus prefill when the router places decode early.
         seat_s = max(0.0, first_token_wait_s) + generation_s
         return min(best / generation_s, hi / seat_s)
 
@@ -384,7 +384,7 @@ def nominal_profile(
     kv_capacity_tokens: int,
     max_requests: int,
 ) -> Profile:
-    """Unmeasured profile built from stated prefill, decode and capacity figures."""
+    """Build an unmeasured nominal profile from stated latency and capacity figures."""
     for name, value in (
         ("prefill_token_s", prefill_token_s),
         ("token_interval_s", token_interval_s),
@@ -410,7 +410,7 @@ def nominal_profile(
 
 
 def profile_row(profile: Profile) -> dict[str, Any]:
-    """Store-file row of a profile."""
+    """Serialize `profile` to a JSON-ready dictionary without unset optional field groups."""
     row = asdict(profile)
     if not profile.nominal:
         del row["nominal"]
@@ -433,7 +433,7 @@ _FIELD_NAMES = frozenset(f.name for f in fields(Profile))
 
 
 def evidence_matches(saved: object, row: Profile) -> bool:
-    """Whether saved measurement evidence describes the same profile as a store row."""
+    """Return True when `saved` deserializes to a profile equal to `row`."""
     if not isinstance(saved, dict):
         return False
     try:
@@ -448,7 +448,7 @@ def decode_evidence_problems(
     max_fit_mape: float,
     max_cv_mape: float,
 ) -> list[str]:
-    """Problems with the measured domain and the fit errors of a profile's decode fit."""
+    """Check `profile`'s decode domain and MAPE bounds and return any validation errors."""
     iid = profile.iid
     problems = []
     if profile.decode_min_requests == profile.decode_max_requests:

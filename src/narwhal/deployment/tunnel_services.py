@@ -54,12 +54,12 @@ class ForwardEntry:
 
     @property
     def local_url(self) -> str:
-        """Loopback HTTP URL for the local listener of this forward."""
+        """Loopback HTTP URL for this port forward."""
         return f"http://127.0.0.1:{self.local_port}"
 
 
 def parse_services(raw: Sequence[str], *, target: str = "ssh") -> list[str]:
-    """Ordered, unique service names expanded from `--service` flags."""
+    """Parse and deduplicate service preset names from `--service` arguments."""
     ordered: list[str] = []
     seen: set[str] = set()
     for item in raw:
@@ -86,7 +86,7 @@ def parse_services(raw: Sequence[str], *, target: str = "ssh") -> list[str]:
 
 
 def pick_local_port(preferred: int) -> tuple[int, bool]:
-    """Loopback `(port, reassigned)` pair using `preferred` if free, or an ephemeral port."""
+    """Choose `preferred` on loopback when free, or fall back to an ephemeral port."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         try:
             sock.bind(("127.0.0.1", preferred))
@@ -99,7 +99,7 @@ def pick_local_port(preferred: int) -> tuple[int, bool]:
 
 
 def _format_ssh_host(host: str) -> str:
-    """Host token formatted from `host` for an `ssh -L` forward specification."""
+    """Format `host` as an address token for an `ssh -L` forward specification."""
     raw = host.strip()
     if raw.startswith("[") and raw.endswith("]"):
         raw = raw[1:-1].strip()
@@ -155,7 +155,7 @@ def _parse_host_port(value: str | None) -> tuple[str | None, int | None]:
 
 
 def _ssh_service_endpoint(svc: str, env: Mapping[str, str]) -> tuple[str, int]:
-    """Remote `(host_token, port)` pair configured for SSH service preset `svc`."""
+    """Resolve the remote `(host_token, port)` endpoint for SSH service preset `svc`."""
     if svc == "router":
         url = env.get("NARWHAL_LOAD_BALANCER_URL") or env.get("NARWHAL_ROUTER_URL")
         host, port = _parse_url_endpoint(url)
@@ -182,7 +182,7 @@ def resolve_ssh_forwards(
     remote_address: str | None = None,
     port_picker: Callable[[int], tuple[int, bool]] = pick_local_port,
 ) -> list[tuple[Any, ForwardEntry]]:
-    """Pairs of `(Host, ForwardEntry)` resolved from service presets and `--forward` ports."""
+    """Resolve `(Host, ForwardEntry)` pairs for SSH service presets and `--forward` ports."""
     resolved: list[tuple[Any, ForwardEntry]] = []
     by_role = {role: host for host in hosts for role in host.roles}
     for svc in services:
@@ -238,7 +238,7 @@ def resolve_k8s_forwards(
     *,
     port_picker: Callable[[int], tuple[int, bool]] = pick_local_port,
 ) -> list[ForwardEntry]:
-    """`ForwardEntry` list resolved for Kubernetes service presets and `--forward` ports."""
+    """Resolve `ForwardEntry` targets for Kubernetes service presets and `--forward` ports."""
     entries: list[ForwardEntry] = []
     for svc in services:
         resource, remote_port = K8S_TARGETS[svc]

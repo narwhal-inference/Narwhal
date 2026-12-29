@@ -1,4 +1,4 @@
-"""HTTP routes that list, add and remove the engines of the fleet."""
+"""HTTP routes for listing, adding, and draining fleet engines."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def membership_document(
     join: JoinOutcome | None = None,
     pair: list[JoinOutcome] | None = None,
 ) -> dict[str, Any]:
-    """Versioned membership document, with an error and a join or pair join result when given."""
+    """Build the versioned membership document with optional error and join outcomes."""
     membership = router.membership
     return versioned(
         MEMBERSHIP,
@@ -83,7 +83,7 @@ def _reply(
 
 
 def candidate_spec(body: object, label: str = "engine") -> EngineSpec | str:
-    """Engine entry of a joining engine read from a request body, or the problem with it."""
+    """Parse and validate a joining engine spec from `body`, or return an error message."""
     if not isinstance(body, dict):
         return "the request body must be one engine entry object"
     if "${" in json.dumps(body):

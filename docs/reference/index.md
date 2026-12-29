@@ -5,15 +5,7 @@ type: reference
 
 # Reference
 
-Look up an exact name, default or error here. For tasks, see [Deploy](../deploy/index.md) and [Operate](../operate/index.md).
-
-| To look up | Go to |
-| --- | --- |
-| A command option | The command's page under [Installed commands](#installed-commands). Each page lists every option's type, default, and validation rules. |
-| A fleet setting | [NarwhalFleet](configuration/narwhalfleet.md) for the file `narwhal deploy` reads, or [Router fleet file](configuration/router-fleet-file.md) for the file `narwhal-serve --fleet` reads. |
-| An HTTP response | [Completion routes](http-api/completions.md) for client request status codes and error types, or [Control routes](http-api/control.md) for lifecycle, engine, target, and handoff routes. |
-
-Metrics, alert rules and written files are under [Telemetry](#telemetry) and [Files](#files).
+Use these pages to look up CLI flags, configuration fields, HTTP routes, Prometheus metrics, and file schemas. For step-by-step procedures, see [Deploy](../deploy/index.md) and [Operate](../operate/index.md).
 
 ## Installed commands
 
@@ -21,19 +13,19 @@ The `narwhal-inference` package installs seven commands:
 
 | Command | Purpose | `--format` |
 | --- | --- | --- |
-| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, simulate workloads on profile cards, test local fleets, check configs, and collect diagnostics. | Yes |
+| [`narwhal`](cli/narwhal.md) | Deploy and manage fleets, validate configs, simulate workloads on profile cards, test local fleets, and collect diagnostics. | Yes |
 | [`narwhal-serve`](cli/narwhal-serve.md) | Run a router. | No |
 | [`narwhal-engine`](cli/narwhal-engine.md) | Prepare and launch engine processes after checks pass. | Yes |
-| [`narwhal-check`](cli/narwhal-check.md) | Run the deployment preflight gates. | Yes |
+| [`narwhal-check`](cli/narwhal-check.md) | Run deployment preflight gates. | Yes |
 | [`narwhal-profile`](cli/narwhal-profile.md) | Measure engine service curves and write router profiles. | Yes |
 | [`narwhal-attest`](cli/narwhal-attest.md) | Serve one engine's identity and attestation. | No |
-| [`narwhal-witness`](cli/narwhal-witness.md) | Hold the lease that lets a router pair on SSH hosts elect its primary. | No |
+| [`narwhal-witness`](cli/narwhal-witness.md) | Hold the primary-election lease for a router pair on SSH hosts. | No |
 
 Every command accepts `--version`, which prints `narwhal-inference` and the installed distribution version.
 
-`--format` accepts `text` or `json`, and defaults to `text`. With `json`, the command prints one command result document on stdout and all other output on stderr. For the document schema, see [Command results and contract versions](files/command-results.md).
+Commands that support `--format` accept `text` (default) or `json`. With `--format json`, the command writes one result document to stdout and sends all other output to stderr. For the result schema, see [Command results and contract versions](files/command-results.md).
 
-The `narwhal` CLI groups subcommands into three areas:
+`narwhal` groups its subcommands into three areas:
 
 | Area | Subcommands |
 | --- | --- |
@@ -41,18 +33,18 @@ The `narwhal` CLI groups subcommands into three areas:
 | Measurement and simulation | [`profile`](cli/profile.md), `card`, [`check`](cli/check.md), [`trial`](cli/trial.md), and [`what-if`](cli/what-if.md) |
 | Observability and support | `observe`, [`journal`](cli/journal.md), and `diagnostics` |
 
-For internal and operator commands invoked via `python -m`, see [Module commands](cli/modules.md).
+For internal and operator commands invoked with `python -m`, see [Module commands](cli/modules.md).
 
 ## Configuration files
 
-| File | Sets | Reference |
+| File | Purpose | Reference |
 | --- | --- | --- |
-| NarwhalFleet | The fleet configuration for `narwhal deploy`: engines, model, target, SLO, role control, serving, recovery, and measurements. `narwhal deploy init` writes it as `narwhal-fleet.yaml`. | [NarwhalFleet](configuration/narwhalfleet.md) |
-| Secrets file | The control token, engine API key, SSH passwords, and model token for a fleet on SSH hosts. `spec.ssh.secretsFile` sets its path. | [SSH target](configuration/ssh.md) |
-| Dev template | The model, engine build, ports, and role control settings for a local fleet. `spec.local.template` selects it. | [Local target and dev templates](configuration/local.md) |
-| Router fleet file | The engines and settings for one router. `narwhal-serve --fleet` reads it. | [Router fleet file](configuration/router-fleet-file.md) |
-| Engine launch document | The GPUs, transfer devices, and runtime settings for each engine. | [Engine launch settings](configuration/engine-launch.md) |
-| Environment | The control token and other settings a command reads from its environment. | [Environment variables](configuration/environment.md) |
+| NarwhalFleet | Fleet specification for `narwhal deploy` (`narwhal deploy init` writes `narwhal-fleet.yaml`). Covers engines, model, target, SLO, role control, serving, recovery, and measurements. | [NarwhalFleet](configuration/narwhalfleet.md) |
+| Secrets file | Control token, engine API key, SSH passwords, and model token for SSH fleets (`spec.ssh.secretsFile`). | [SSH target](configuration/ssh.md) |
+| Dev template | Model, engine build, ports, and role control settings for a local fleet (`spec.local.template`). | [Local target and dev templates](configuration/local.md) |
+| Router fleet file | Engine endpoints and runtime settings read by `narwhal-serve --fleet`. | [Router fleet file](configuration/router-fleet-file.md) |
+| Engine launch document | Per-engine GPUs, transfer devices, and backend runtime settings. | [Engine launch settings](configuration/engine-launch.md) |
+| Environment | Tokens, timeouts, and target overrides read from process environment variables. | [Environment variables](configuration/environment.md) |
 | Helm values | Configuration values for the Narwhal Helm chart. | [Helm chart values](configuration/helm-values.md) |
 
 ## CLI
@@ -75,37 +67,37 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    `status`, `drain`, `readmit`, `join`, `remove`, `restart`, `reset`, `watch`, `explain`, `logs`, and `ask`, with every option.
+    `status`, `drain`, `readmit`, `join`, `remove`, `restart`, `reset`, `watch`, `explain`, `logs`, and `ask` subcommands.
 
 -   [`narwhal dev`](cli/dev.md)
 
     ---
 
-    `ask`, `watch` and `demo`, with every option.
+    `ask`, `watch`, and `demo` subcommands for local fleets.
 
 -   [`narwhal profile`](cli/profile.md)
 
     ---
 
-    `sweep`, `refit`, `merge`, and `copy`, with every option.
+    `sweep`, `refit`, `merge`, and `copy` subcommands for engine profiles.
 
 -   [`narwhal check`](cli/check.md)
 
     ---
 
-    `preflight`, `calibrate`, `output`, and `verify-evidence`, with every option.
+    `preflight`, `calibrate`, `output`, and `verify-evidence` subcommands.
 
 -   [`narwhal trial`](cli/trial.md)
 
     ---
 
-    `prepare` and `run`, with `--fleet` and `--run` auto-wiring.
+    `prepare` and `run` subcommands, with `--fleet` and `--run` auto-wiring.
 
 -   [`narwhal journal`](cli/journal.md)
 
     ---
 
-    `summary` and `tail` for router request journals.
+    `summary` and `tail` subcommands for router request journals.
 
 -   [`narwhal what-if`](cli/what-if.md)
 
@@ -153,7 +145,7 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    Commands run via `python -m`, including the capacity trial and monitoring stack.
+    Commands run with `python -m`, including the capacity trial client and monitoring stack.
 
 </div>
 
@@ -165,31 +157,31 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    Top-level fields, `spec` section links, cross-field rules, and small sections.
+    Top-level fields, `spec` section links, cross-field rules, and timeouts.
 
 -   [Engines and model](configuration/engines.md)
 
     ---
 
-    Every field of `spec.engines`.
+    `spec.engines` fields for images, checkpoints, ports, and hardware.
 
 -   [SSH target](configuration/ssh.md)
 
     ---
 
-    Fields under `spec.ssh` and the secrets file.
+    `spec.ssh` fields and the SSH secrets file.
 
 -   [Local target and dev templates](configuration/local.md)
 
     ---
 
-    `spec.local`, dev template fields, and installed templates.
+    `spec.local`, dev template fields, and bundled local templates.
 
 -   [SLO and role control](configuration/role-control.md)
 
     ---
 
-    `spec.slo` and `spec.controller`, mapping NarwhalFleet fields to router fleet file keys.
+    `spec.slo` and `spec.controller`, mapped from NarwhalFleet fields to router fleet file keys.
 
 -   [Serving](configuration/serving.md)
 
@@ -201,13 +193,13 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    `spec.recovery` and `spec.recovery.health`.
+    `spec.recovery` and `spec.recovery.health` thresholds.
 
 -   [Profiling, calibration and fabric](configuration/measurement.md)
 
     ---
 
-    `spec.profiling`, `spec.calibration`, `spec.fabric` and `spec.firstTokenMarginS`.
+    `spec.profiling`, `spec.calibration`, `spec.fabric`, and `spec.firstTokenMarginS`.
 
 -   [NarwhalFleet status](configuration/status.md)
 
@@ -219,7 +211,7 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    The `narwhal.fleet` document and the effective configuration printed by `narwhal config inspect`.
+    The `narwhal.fleet` document and effective configuration output from `narwhal config inspect`.
 
 -   [Engine launch settings](configuration/engine-launch.md)
 
@@ -237,7 +229,7 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    Helm chart values and the Kubernetes objects each renders.
+    Helm chart values and the Kubernetes resources each value renders.
 
 </div>
 
@@ -249,25 +241,25 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    `POST /v1/completions` and `POST /v1/chat/completions`, with status codes and error types.
+    `POST /v1/completions` and `POST /v1/chat/completions`, including status codes and error types.
 
 -   [Inspection routes](http-api/inspection.md)
 
     ---
 
-    `GET /v1/models`, `/health`, `/ready` and `/metrics`.
+    `GET /v1/models`, `/health`, `/ready`, and `/metrics`.
 
 -   [State route](http-api/state.md)
 
     ---
 
-    Every field of `GET /narwhal/state`.
+    Response fields for `GET /narwhal/state`.
 
 -   [Control routes](http-api/control.md)
 
     ---
 
-    The lifecycle, engine, target and handoff routes and their authentication.
+    Lifecycle, engine, target, and handoff routes and their authentication.
 
 -   [Attestation sidecar routes](http-api/sidecar.md)
 
@@ -291,25 +283,25 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    Request totals, admission, refusals, outcomes, latency histograms and SLO budget metrics.
+    Request totals, admission, refusals, outcomes, latency histograms, and SLO budget metrics.
 
 -   [Role control metrics](telemetry/control-metrics.md)
 
     ---
 
-    Role change, controller decision, demand evidence and decode floor metrics.
+    Role change, controller decision, demand evidence, and decode floor metrics.
 
 -   [Engine and runtime metrics](telemetry/engine-metrics.md)
 
     ---
 
-    Engine role, pool, health, availability, readiness, lifecycle and membership metrics.
+    Engine role, pool, health, availability, readiness, lifecycle, and membership metrics.
 
 -   [Deployment and process metrics](telemetry/process-metrics.md)
 
     ---
 
-    Deployment status, restart counts, witness, endpoint picker and tool metrics.
+    Deployment status, restart counts, witness, endpoint picker, and tool metrics.
 
 -   [Alert rules](telemetry/alerts.md)
 
@@ -327,7 +319,7 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    Run directory layout on each target and the evidence each stage writes.
+    Run directory layout per target and the evidence each stage writes.
 
 -   [Run record and deployment status](files/run-record.md)
 
@@ -339,7 +331,7 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    Every field of a `narwhal.journal` row.
+    Fields of a `narwhal.journal` row.
 
 -   [Profile and calibration files](files/profiles.md)
 
@@ -357,7 +349,7 @@ For internal and operator commands invoked via `python -m`, see [Module commands
 
     ---
 
-    The `narwhal.command-result` document and every versioned schema.
+    The `narwhal.command-result` document and versioned schemas.
 
 -   [Diagnostic bundle](files/diagnostic-bundle.md)
 

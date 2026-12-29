@@ -1,4 +1,4 @@
-"""Engine attestation documents, identity reads and verification."""
+"""Engine attestation documents, identity queries, and signature verification."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ class EngineIdentity:
 
 
 class EngineIdentityReader(ABC):
-    """Reader of the version and process start of an engine backend."""
+    """Backend reader for engine version and process start time."""
 
     reports_process_start: ClassVar[bool] = True
     contract_fields: ClassVar[frozenset[str] | None] = None
@@ -64,7 +64,7 @@ class EngineIdentityReader(ABC):
     async def version(
         self, client: httpx.AsyncClient, base: str, headers: Mapping[str, str] | None = None
     ) -> str:
-        """Version reported by the engine."""
+        """Read the version reported by the engine."""
         ...
 
     @abstractmethod
@@ -76,15 +76,15 @@ class EngineIdentityReader(ABC):
         *,
         process_start: float | None = None,
     ) -> EngineIdentity:
-        """Identity of the running engine."""
+        """Read the version and process start time of a running engine."""
         ...
 
     async def process_start(self, client: httpx.AsyncClient, base: str) -> float:
-        """Process start time reported by the engine."""
+        """Read the process start time reported by the engine."""
         return (await self.read(client, base)).process_start_time_seconds
 
     def sequence_limit(self, attestation: Any) -> int | None:
-        """Sequence length limit in the attested launch arguments."""
+        """Extract the sequence length limit from attested launch arguments."""
         if self.sequence_flag is None:
             return None
         value = attested_option(attestation, self.sequence_flag)
@@ -94,12 +94,12 @@ class EngineIdentityReader(ABC):
 
     @abstractmethod
     def kv_lease(self, attestation: Any) -> int | None:
-        """KV lease in seconds from the attested launch."""
+        """Extract the KV lease duration in seconds from an attested launch."""
         ...
 
 
 class HostStartReader(EngineIdentityReader):
-    """Identity reader for an engine whose process start is read on its host."""
+    """Identity reader for backends that require a host-supplied process start time."""
 
     reports_process_start: ClassVar[bool] = False
     engine_name: ClassVar[str]
@@ -112,7 +112,7 @@ class HostStartReader(EngineIdentityReader):
         *,
         process_start: float | None = None,
     ) -> EngineIdentity:
-        """Identity of the running engine, with the process start read on its host."""
+        """Read the engine version and pair it with a host-supplied process start time."""
         if process_start is None:
             raise ValueError(
                 f"{self.engine_name} publishes no process start; read it on the engine host"
@@ -121,7 +121,7 @@ class HostStartReader(EngineIdentityReader):
 
 
 def string_field(payload: Any, key: str, path: str) -> str:
-    """Nonempty string field of a JSON reply."""
+    """Extract a required non-empty string field from a JSON payload."""
     value = payload.get(key) if isinstance(payload, dict) else None
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{path} returned no {key}")
@@ -135,7 +135,7 @@ async def read_string(
     key: str,
     headers: Mapping[str, str] | None = None,
 ) -> str:
-    """Nonempty string field read from an engine path."""
+    """Fetch a JSON endpoint on an engine and return a non-empty string field."""
     response = await client.get(f"{base.rstrip('/')}{path}", headers=headers)
     response.raise_for_status()
     return string_field(response.json(), key, path)
@@ -143,7 +143,7 @@ async def read_string(
 
 @dataclass(frozen=True)
 class AttestationDocument:
-    """Engine contract with the source of each field and the launch record."""
+    """Engine contract, field sources, and optional launch record."""
 
     contract: EngineContract
     sources: dict[str, str]
@@ -173,7 +173,7 @@ class AttestationDocument:
 
 
 def read_contract(raw: Any, label: str = "attestation contract") -> EngineContract:
-    """Engine contract read from its fields, checked for unknown fields and field types."""
+    """Parse and validate an engine contract mapping."""
     if not isinstance(raw, dict):
         raise ValueError(f"{label} must be an object")
     defaults = EngineContract().fields()
@@ -260,7 +260,7 @@ async def fetch_engine_identity(
     process: Callable[[], float] | None = None,
     event_hooks: Mapping[str, list[Callable[[httpx.Request], Awaitable[None]]]] | None = None,
 ) -> EngineIdentity:
-    """Identity of the engine at a URL, with a process start from its host or sidecar."""
+    """Fetch an engine's identity and read process start from the host or sidecar if needed."""
     if reader is None:
         reader = load_backend(DEFAULT_BACKEND).identity
     start = None
@@ -288,7 +288,7 @@ async def fetch_spec_identity(
     headers: dict[str, str] | None = None,
     event_hooks: Mapping[str, list[Callable[[httpx.Request], Awaitable[None]]]] | None = None,
 ) -> EngineIdentity:
-    """Identity of a configured engine."""
+    """Fetch the runtime identity of a configured engine."""
     return await fetch_engine_identity(
         spec.url,
         timeout_s=cfg.health_timeout_s if timeout_s is None else timeout_s,
@@ -302,7 +302,7 @@ async def fetch_spec_identity(
 
 @dataclass(frozen=True)
 class AttestedIdentity:
-    """Engine identity with its attestation payload and the verification failures."""
+    """Engine identity, raw attestation payload, and verification failures."""
 
     identity: EngineIdentity
     payload: Any
@@ -313,7 +313,7 @@ IdentityRead = Callable[..., Awaitable[EngineIdentity]]
 
 
 def read_attestation_key(path: Path | None) -> bytes:
-    """Attestation key of a fleet, read from its file and checked for strength."""
+    """Read and validate the fleet attestation key from disk."""
     if path is None:
         raise ValueError(
             "engine.attestation_key_path is not set; the router verifies each attestation "
@@ -331,8 +331,8 @@ _KEYS: dict[Path, bytes] = {}
 
 
 def fleet_attestation_key(path: Path | None) -> bytes:
-    """Attestation key read from its file, or the last cached key if the router is out of FDs."""
-    # A key rotated while FDs are exhausted takes effect once descriptors free up again.
+    """Read the fleet attestation key, or return the cached key on local FD exhaustion."""
+    # A key rotated during FD exhaustion takes effect once descriptors free up.
     try:
         key = read_attestation_key(path)
     except OSError as exc:
@@ -345,7 +345,7 @@ def fleet_attestation_key(path: Path | None) -> bytes:
 
 
 def new_nonce() -> str:
-    """Fresh nonce that a router sends with one attestation read."""
+    """Generate a random hex nonce for one attestation request."""
     return secrets.token_hex(32)
 
 
@@ -357,7 +357,7 @@ async def read_attestation(
     client: httpx.AsyncClient | None = None,
     nonce: str | None = None,
 ) -> Any:
-    """Attestation payload served by the sidecar of an engine, signed over a nonce when given."""
+    """Fetch an engine's attestation payload from its sidecar, optionally with a nonce."""
     if not spec.attestation_url:
         raise ValueError(f"{spec.iid}: attestation_url is not configured")
     params = {"nonce": nonce} if nonce is not None else None
@@ -429,7 +429,7 @@ async def attest_spec(
     signed: bool = False,
     alternate: EngineContract | None = None,
 ) -> AttestedIdentity:
-    """Read and verify the attestation of a configured engine."""
+    """Fetch and verify the attestation for a configured engine."""
     timeout = cfg.health_timeout_s if timeout_s is None else timeout_s
     path = cfg.attestation_key_path
     keyed = path is not None and path.exists()
@@ -462,7 +462,7 @@ async def read_process_start_of(
     transport: httpx.AsyncBaseTransport | None = None,
     identify: IdentityRead | None = None,
 ) -> float:
-    """Process start time of a configured engine, from the engine or its sidecar."""
+    """Read a configured engine's process start time from the engine or its sidecar."""
     timeout = cfg.health_timeout_s if timeout_s is None else timeout_s
     if not load_backend(cfg.backend).identity.reports_process_start:
         if not spec.attestation_url:
@@ -478,7 +478,7 @@ async def read_process_start_of(
 async def process_start_over(
     client: httpx.AsyncClient, cfg: FleetConfig, spec: EngineSpec
 ) -> float:
-    """Process start time of a configured engine, read over an open client."""
+    """Read a configured engine's process start time using an open HTTP client."""
     reader = load_backend(cfg.backend).identity
     if reader.reports_process_start:
         return await reader.process_start(client, spec.url)
@@ -494,7 +494,7 @@ async def read_process_start(
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> float:
-    """Process start time served by a sidecar."""
+    """Fetch the engine process start time from a sidecar."""
     url = httpx.URL(attestation_url).copy_with(path=PROCESS_PATH, query=None)
     if client is None:
         async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as owned:
@@ -514,7 +514,7 @@ async def read_hca_counters(
     timeout_s: float = 5.0,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any] | None:
-    """HCA counters served by a sidecar, or None when the engine sends KV through no HCA port."""
+    """Fetch HCA port counters from a sidecar, or return None when no HCA port is configured."""
     url = httpx.URL(attestation_url).copy_with(path=HCA_PATH, query=None)
     async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
         response = await client.get(url)
@@ -552,7 +552,7 @@ async def read_hca_counters(
 
 
 def attested_launch(payload: Any) -> dict[str, Any]:
-    """Launch record in an attestation payload."""
+    """Extract the launch record mapping from an attestation payload."""
     launch = payload.get("launch") if isinstance(payload, dict) else None
     return launch if isinstance(launch, dict) else {}
 
@@ -561,12 +561,12 @@ MODEL_IDENTITY_FIELDS = ("model_config_sha256", "model_tree_sha256", "model_sha2
 
 
 def model_identity(launch: Mapping[str, Any]) -> dict[str, Any]:
-    """Model digests in a launch record."""
+    """Extract the model digest fields from a launch record."""
     return {name: launch.get(name) for name in MODEL_IDENTITY_FIELDS}
 
 
 def model_disagreement(models: Mapping[str, Mapping[str, Any]]) -> str:
-    """Description of the first model digest that differs between engines, or an empty string."""
+    """Describe the first model digest mismatch across engines, or return an empty string."""
     for name in MODEL_IDENTITY_FIELDS:
         values: dict[Any, list[str]] = {}
         for iid, model in sorted(models.items()):
@@ -578,7 +578,7 @@ def model_disagreement(models: Mapping[str, Mapping[str, Any]]) -> str:
 
 
 def attested_option(payload: Any, name: str) -> str | None:
-    """Value of a launch argument in an attestation payload."""
+    """Read a CLI option value from an attestation payload's launch arguments."""
     args = attested_launch(payload).get("args")
     if not isinstance(args, list):
         return None
@@ -600,7 +600,7 @@ async def attested_launches(
     timeout_s: float,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Launch record of each engine, read from its sidecar."""
+    """Fetch the attested launch record for each engine from its sidecar."""
     launches: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
         for spec in specs:
@@ -617,7 +617,7 @@ def make_attestation(
     document: AttestationDocument,
     identity: EngineIdentity,
 ) -> dict[str, Any]:
-    """Attestation payload for a document and a live engine identity."""
+    """Build an unsigned attestation payload from a document and live engine identity."""
     payload: dict[str, Any] = versioned(
         ATTESTATION,
         {
@@ -637,7 +637,7 @@ def make_attestation(
 
 
 def normalize_url(url: str) -> str:
-    """Normalized URL that a launch plan stores, or the original URL when it does not parse."""
+    """Normalize a URL with urlsplit, or return the input unchanged if parsing fails."""
     try:
         return urlsplit(url).geturl()
     except ValueError:
@@ -658,7 +658,7 @@ def _signed_message(digest: str, nonce: str | None, attestation_url: str, engine
 def sign_attestation(
     payload: dict[str, Any], key: bytes, nonce: str | None, attestation_url: str, engine_url: str
 ) -> dict[str, Any]:
-    """Signed attestation payload covering nonce, sidecar URL, and engine URL."""
+    """Attach an HMAC-SHA256 signature over the digest, nonce, sidecar URL, and engine URL."""
     engine_url = engine_url.rstrip("/")
     message = _signed_message(payload["attestation_digest"], nonce, attestation_url, engine_url)
     mac = hmac.new(key, message, hashlib.sha256).hexdigest()
@@ -672,7 +672,7 @@ def sign_attestation(
 
 
 def signature_failures(cfg: FleetConfig, spec: EngineSpec, payload: Any, nonce: str) -> list[str]:
-    """Failures of an attestation's signature against the fleet key, a nonce and the engine."""
+    """Validate an attestation signature against the fleet key, nonce, and engine URLs."""
     signature = payload.get("signature") if isinstance(payload, dict) else None
     if signature is None:
         version = payload.get("schema_version") if isinstance(payload, dict) else None
@@ -693,8 +693,8 @@ def signature_failures(cfg: FleetConfig, spec: EngineSpec, payload: Any, nonce: 
     failures = []
     if signature["nonce"] != nonce:
         failures.append("attestation is signed over another nonce than the router sent")
-    # Deployment-managed sidecars sign normalized URLs. Manually started sidecars may sign the
-    # original URLs of the fleet file.
+    # Managed sidecars sign normalized URLs. Manually started sidecars may sign the raw URLs
+    # from the fleet file.
     if signature["attestation_url"] not in (
         spec.attestation_url,
         normalize_url(spec.attestation_url),
@@ -727,7 +727,7 @@ def signature_failures(cfg: FleetConfig, spec: EngineSpec, payload: Any, nonce: 
 
 
 def launch_digest(contract: dict[str, Any], launch: dict[str, Any]) -> str:
-    """Digest that binds a launch record to its contract."""
+    """Compute the canonical digest for a contract and launch record."""
     return canonical_digest({"contract": contract, "launch": launch})
 
 
@@ -738,7 +738,7 @@ def verify_attestation(
     *,
     alternate: EngineContract | None = None,
 ) -> list[str]:
-    """Attestation failures vs. declared or alternate contract and live engine."""
+    """Validate an attestation payload against the expected contract and live engine identity."""
     if not isinstance(payload, dict):
         return ["response is not an object"]
     failures: list[str] = []
@@ -803,7 +803,7 @@ def verify_attestation(
 def _contract_failures(
     observed: EngineContract, declared: EngineContract, alternate: EngineContract | None
 ) -> list[str]:
-    """Contract field mismatches against declared, or closer alternate, contract."""
+    """Return contract field mismatches against the declared or closer alternate contract."""
 
     def against(expected: EngineContract) -> list[str]:
         seen = observed.fields()
@@ -822,7 +822,7 @@ def _contract_failures(
 
 
 def attested_contract(payload: Any) -> EngineContract | None:
-    """Engine contract in an attestation payload, or None when the payload lacks a valid one."""
+    """Parse the engine contract from an attestation payload, or return None if invalid."""
     try:
         return read_contract(payload.get("contract") if isinstance(payload, dict) else None)
     except ValueError:

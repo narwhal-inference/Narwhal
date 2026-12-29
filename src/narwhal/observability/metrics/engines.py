@@ -1,4 +1,4 @@
-"""Metric families for engine roles, health, availability, load and request counts."""
+"""Prometheus metric families for engine roles, health, availability, and load."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from .families import counter, gauge
 
 
 def render_roles(state: dict) -> Iterator[Metric]:
-    """Metric families for the role of each engine."""
+    """Yield the `narwhal_instance_role` gauge family for each engine."""
     yield gauge(
         "narwhal_instance_role",
         "Role of each engine (1 = in this role). While the prefill pool is empty, each decode "
@@ -33,7 +33,7 @@ def render_roles(state: dict) -> Iterator[Metric]:
 
 
 def render_health(state: dict) -> Iterator[Metric]:
-    """Metric families for probation and the drift windows of each engine."""
+    """Yield Prometheus metrics for engine probation and decode drift windows."""
     yield gauge(
         "narwhal_probation_instances",
         "Engines the drift instrument has deprioritized",
@@ -63,7 +63,7 @@ def render_health(state: dict) -> Iterator[Metric]:
 
 
 def render_availability(state: dict) -> Iterator[Metric]:
-    """Metric families for ejections, quarantine, holds, the breaker and the prefill floor."""
+    """Yield Prometheus metrics for ejections, holds, the breaker, and the prefill floor."""
     yield gauge(
         "narwhal_ejected_instances",
         "Instances the breaker currently keeps out of scheduling and both loads",
@@ -176,7 +176,7 @@ def _count_family(
     *,
     zeros: Sequence[tuple[str, ...]] = (),
 ) -> Metric:
-    """Counter family of one kind of breaker count rows."""
+    """Build a Prometheus counter family from breaker count rows under `key`."""
     counts: dict[tuple[str, ...], float | int] = dict.fromkeys(zeros, 0)
     for row in breaker.get(key, []):
         counts[tuple(str(row.get(label, "")) for label in labels)] = row.get("count", 0)
@@ -191,7 +191,7 @@ def _count_family(
 
 
 def render_work(state: dict) -> Iterator[Metric]:
-    """Metric families for the size and load of each pool and the requests on each engine."""
+    """Yield Prometheus gauges for pool sizes, pool load, and resident requests."""
     yield gauge(
         "narwhal_pool_instances",
         "Instances in each pool",
@@ -214,7 +214,7 @@ def render_work(state: dict) -> Iterator[Metric]:
 
 
 def render_requests(requests: Mapping[str, int]) -> Iterator[Metric]:
-    """Metric families for the requests sent to each engine."""
+    """Yield the `narwhal_engine_requests_total` counter family per engine."""
     yield counter(
         "narwhal_engine_requests_total",
         (

@@ -1,4 +1,4 @@
-"""Tool that measures the KV payload of an SGLang handoff."""
+"""CLI tool that measures per-handoff KV transfer bytes between SGLang engines."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ Call = Callable[..., bytes]
 
 
 def positive_integer(value: int, name: str) -> int:
-    """Value checked to be a positive integer."""
+    """Validate that `value` is a positive integer and return it."""
     if type(value) is not int or value < 1:
         raise ValueError(f"{name} must be a positive integer")
     return value
 
 
 def transfer_series(metrics: str) -> dict[str, dict[str, float]]:
-    """Sum and count of the KV transfer series for each label set."""
+    """Parse sum and count values of the KV transfer metric for each label set."""
     series: dict[str, dict[str, float]] = {}
     for kind, labels, value in TRANSFER_SERIES.findall(metrics):
         series.setdefault(labels, {})[kind] = float(value)
@@ -39,7 +39,7 @@ def transfer_series(metrics: str) -> dict[str, dict[str, float]]:
 
 
 def transfer_payload(before: str, after: str, sent: int) -> tuple[int, int]:
-    """Payload bytes of one handoff and the handoff count between two metric snapshots."""
+    """Compute per-handoff KV transfer bytes between two Prometheus metric snapshots."""
     start, end = transfer_series(before), transfer_series(after)
     if not end:
         raise ValueError(f"the metrics hold no {SERIES} series")
@@ -61,7 +61,7 @@ def transfer_payload(before: str, after: str, sent: int) -> tuple[int, int]:
 
 
 def measure(args: argparse.Namespace) -> dict:
-    """Measure handoffs between two engines and return the decode engine to its role."""
+    """Run KV handoff measurements between two engines and restore the decode engine's role."""
     positive_integer(args.prompt_tokens, "prompt_tokens")
     positive_integer(args.handoffs, "handoffs")
     headers = {"Content-Type": "application/json"}
@@ -123,7 +123,7 @@ def measure(args: argparse.Namespace) -> dict:
 
 
 def send_handoffs(args: argparse.Namespace, call: Call) -> dict:
-    """Send handoffs between two engines and write the transfer record."""
+    """Execute disaggregated completion handoffs and write the transfer measurement record."""
     metrics_url = args.prefill.rstrip("/") + "/metrics"
     args.out_dir.mkdir(mode=0o700)
     before = call(metrics_url)
@@ -168,7 +168,7 @@ def send_handoffs(args: argparse.Namespace, call: Call) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the transfer measurement."""
+    """Parse CLI arguments and run the SGLang KV transfer measurement."""
     parser = argparse.ArgumentParser(
         description="Measure SGLang KV handoff payloads and write a transfer record."
     )

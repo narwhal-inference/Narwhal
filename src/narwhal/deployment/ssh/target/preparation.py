@@ -1,4 +1,4 @@
-"""Preparation stages of an SSH deployment: access, model, discovery and images."""
+"""SSH preparation stages for host access, model staging, discovery, and images."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _sends(data: bytes) -> Callable[[Any], None]:
 
 
 class Preparation:
-    """Stage actions and live probes that prepare the hosts."""
+    """Stage actions and live probes for SSH host preparation."""
 
     def __init__(self, deployment: Deployment) -> None:
         self.deployment = deployment
@@ -52,7 +52,7 @@ class Preparation:
         write_private(context.directory / "hostname.txt", (name + "\n").encode())
 
     def model_targets(self) -> list[tuple[Host, str]]:
-        """Each host and model directory that receives the checkpoint."""
+        """Return the unique `(host, model_dir)` pairs that receive the model checkpoint."""
         targets: dict[tuple[str, str], Host] = {}
         for role in self.deployment.engines():
             host = self.deployment.owner(role)
@@ -235,7 +235,7 @@ class Preparation:
         return Outcome({"host_images": {"host": host.id, "images": pulled}})
 
     def model_staged(self, instance: str, recorded: Any) -> Any:
-        """Recorded staging when every host still holds the checkpoint unchanged."""
+        """Return `recorded` when every engine host still holds the staged checkpoint."""
         ssh = self.deployment.live_image_ssh(staging=True)
         hosts = {host.id: host for host in self.deployment.hosts()}
         for host_id, directories in recorded["hosts"].items():
@@ -258,7 +258,7 @@ class Preparation:
         return recorded
 
     def host_images_now(self, instance: str, recorded: Any) -> Any:
-        """Recorded images when the host still holds them."""
+        """Return `recorded` when every recorded release image still exists on the host."""
         ids = " ".join(shlex.quote(image) for image in recorded["images"].values())
         output = self.deployment.live_ssh(instance).run(
             self.deployment.host(recorded["host"]),

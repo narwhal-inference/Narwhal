@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 
 def _nonce_of(value: object) -> tuple[str, str]:
-    """Request nonce and verb parsed from annotation JSON, or empty strings when invalid."""
+    """Extract `(nonce, verb)` from request annotation JSON, or return `("", "")`."""
     try:
         found = json.loads(str(value))
     except ValueError:
@@ -54,7 +54,7 @@ def _nonce_of(value: object) -> tuple[str, str]:
 
 
 class FleetRequests:
-    """Queue and worker executing `NarwhalFleet` requests and publishing status answers."""
+    """Queue and worker for NarwhalFleet operation requests and status answers."""
 
     def __init__(self, controller: Controller) -> None:
         self.controller = controller
@@ -71,7 +71,7 @@ class FleetRequests:
     def take_fleet_request(
         self, object_key: str, fleet: Mapping[str, Any], *, deleted: bool
     ) -> None:
-        """Enqueue a new fleet request annotation, or refuse it when another request is active."""
+        """Enqueue a new fleet request annotation, or refuse it when another request runs."""
         with self.controller.lock:
             if deleted:
                 self._fleet_pending.pop(object_key, None)
@@ -95,7 +95,7 @@ class FleetRequests:
         self._fleet_wake.set()
 
     def fleet_once(self) -> int:
-        """Process pending fleet requests that satisfy rate limits and return the batch count."""
+        """Process rate-eligible pending fleet requests and return the batch count."""
         if not self.controller.lease.valid():
             return 0
         with self.controller.lock:
@@ -119,7 +119,7 @@ class FleetRequests:
         return len(pending)
 
     def _fleet_request(self, fleet: Mapping[str, Any]) -> bool:
-        """Execute one pending fleet request and report whether an answer entered status."""
+        """Execute one pending fleet request and return True when an answer entered status."""
         uid = fleets.uid(fleet)
         value = ((fleet.get("metadata") or {}).get("annotations") or {}).get(FLEET_REQUEST)
         try:
@@ -692,7 +692,7 @@ class FleetRequests:
             self.controller.written[uid] = dict(written.get("status") or {})
 
     def fleet_work(self, stop: threading.Event) -> None:
-        """Run the fleet request worker loop until the stop event triggers."""
+        """Run the fleet request worker loop until `stop` is set."""
         while not stop.is_set():
             self._fleet_wake.wait(controller_module.WORK_WAIT_SECONDS)
             try:

@@ -5,17 +5,17 @@ type: guide
 
 # SSH quick start
 
-Deploy a fleet to your SSH hosts, send a request through its router, and stop the fleet. Every command in this guide runs on the management workstation. For fleet configuration, router pairs, and stage details, see [Deploying to SSH hosts](../deploy/ssh.md).
+Deploy a fleet to remote GPU hosts over SSH, send a chat completion, and stop the fleet. Run every command below on your management workstation. For custom layouts, router pairs, and stage details, see [Deploying to SSH hosts](../deploy/ssh.md).
 
 ## Prerequisites
 
-- Complete [SSH host preparation](../deploy/ssh-hosts.md) to prepare each host and record its SSH host key in a known-hosts file on the workstation. Every engine host needs the same GPU model, and `run` connects only to hosts listed in that file.
-- Complete [Get started](index.md) on the workstation. The workstation needs OpenSSH 8.5 or later.
-- Install cosign v3 on the workstation. `run` checks the signature of the release manifest with it. See [Verifying a release](../deploy/release.md).
+- Prepare each GPU host and save its SSH host key to a known-hosts file: see [SSH host preparation](../deploy/ssh-hosts.md). Every engine host needs the same GPU model, and `run` connects only to hosts in that file.
+- Complete [Get started](index.md) on the workstation, with OpenSSH 8.5 or later.
+- Install cosign v3 so `run` can check the release manifest signature. See [Verifying a release](../deploy/release.md).
 
 ## Deploy the fleet
 
-On the management workstation, run this command from a directory without `narwhal-fleet.yaml` or `narwhal-fleet-secrets.yaml`. Pass the SSH destination of each engine host with `--hosts`, the known-hosts file with `--known-hosts`, and the Hugging Face Hub repository with `--model`:
+From a directory without `narwhal-fleet.yaml` or `narwhal-fleet-secrets.yaml`, pass your engine hosts (`--hosts`), known-hosts file (`--known-hosts`), and Hugging Face model (`--model`):
 
 ```bash
 narwhal deploy run \
@@ -24,13 +24,16 @@ narwhal deploy run \
   --model hf://<owner>/<name>
 ```
 
-`run` writes `narwhal-fleet.yaml` alongside `narwhal-fleet-secrets.yaml` (mode 0600, with a generated router token). To build those files, it pulls the release host image on each host to inspect hardware and fetches the model once into `runs/models` on the workstation.
+On the first run, `narwhal deploy run`:
 
-`run` sizes the layout automatically (two engines on a single host, or one per host across multiple hosts) and places the router on the first engine host.
+1. Pulls the release host image on each host to inspect hardware and fetches the model once into `runs/models` on the workstation.
+2. Writes `narwhal-fleet.yaml` and `narwhal-fleet-secrets.yaml` (mode `0600`, with a generated router token).
+3. Sizes the layout (two engines on one host, or one per host) and places the router on the first.
+4. Checks Docker and listening ports, runs every stage through `monitoring`, and saves the run record in `.narwhal/runs/first-fleet`.
 
-`run` then checks Docker and listening ports on each host and runs every stage through `monitoring`, saving the run record in `.narwhal/runs/first-fleet`. In a terminal, it prints progress for each stage and finishes with `first-fleet is serving`, the router, Prometheus, and Grafana addresses, and the commands to check and reach the fleet.
+When deployment finishes, `run` prints `first-fleet is serving` along with the router, Prometheus, and Grafana addresses and follow-up commands.
 
-When a host check or stage fails, `run` stops and prints the stage name, a recovery link, and its evidence directory. Fix the cause and run `narwhal deploy run` again without the first-run flags. It reads the existing fleet file and resumes at the failed stage. For common causes, see [Deployment stages](../troubleshooting/deploy.md).
+If a host check or stage fails, `run` stops and reports the failed stage, its evidence directory, and a recovery link. Fix the issue and rerun `narwhal deploy run` without flags to resume from `narwhal-fleet.yaml`. See [Deployment stages](../troubleshooting/deploy.md) for failure causes.
 
 ## Check the fleet
 
@@ -38,17 +41,17 @@ When a host check or stage fails, `run` stops and prints the stage name, a recov
 narwhal deploy status
 ```
 
-`status` prints each stage's state and evidence from the run record, then checks on the hosts whether every process started by the run is still up.
+`status` prints stage states and evidence paths from the run record, then checks over SSH that each recorded process is running.
 
 ## Send a request
 
-The `run` summary includes a `narwhal deploy tunnel` command that forwards local port 18000 to the router. Run it in a second terminal and leave it open:
+In a second terminal, forward local port 18000 to the router with the tunnel command printed by `run`:
 
 ```bash
 narwhal deploy tunnel --remote-address <router address> --forward 18000:8000
 ```
 
-The served model name is the last part of the `--model` source. Send a chat completion through the tunnel:
+Leave the tunnel open, then send a chat completion with `<name>` set to the last segment of `--model`:
 
 ```bash
 curl http://127.0.0.1:18000/v1/chat/completions \
@@ -56,7 +59,7 @@ curl http://127.0.0.1:18000/v1/chat/completions \
   -d '{"model": "<name>", "messages": [{"role": "user", "content": "What is the capital of France?"}], "max_tokens": 64}'
 ```
 
-The router returns the completion as one JSON object. For the request and response fields, see [Completion routes](../reference/http-api/completions.md).
+The router replies with a JSON completion object. See [Completion routes](../reference/http-api/completions.md) for request and response fields.
 
 ## Stop the fleet
 
@@ -64,4 +67,4 @@ The router returns the completion as one JSON object. For the request and respon
 narwhal deploy down
 ```
 
-`down` stops the monitoring stack, router, sidecars, and engines started by the run, printing each as stopped or not running. Run `narwhal deploy run` again to bring the fleet back up from the same fleet file.
+`down` stops the monitoring stack, router, sidecars, and engines from the run and reports each process as stopped or not running. Rerun `narwhal deploy run` to restart the fleet from `narwhal-fleet.yaml`.

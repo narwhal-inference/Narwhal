@@ -1,4 +1,4 @@
-"""Kubernetes deployment stages for router preflight, rollout, fleet requests, and fabric probes."""
+"""Kubernetes stages for router preflight, rollout, fleet requests, and fabric probes."""
 
 from __future__ import annotations
 
@@ -98,6 +98,7 @@ class Routers:
     def _routers(
         self, cluster: Cluster, pods: Mapping[str, Mapping[str, Any] | None] | None = None
     ) -> dict[str, dict] | None:
+        """Collect container identities for both ready router pods, or return None."""
         found = {}
         for name in ROUTERS:
             pod = cluster.get(POD, name) if pods is None else pods[name]
@@ -112,7 +113,7 @@ class Routers:
         return found
 
     def _rolled_routers(self, cluster: Cluster) -> tuple[dict[str, dict] | None, str]:
-        """Container identities for a rolled-out router pair, or `None` with the wait reason."""
+        """Verify router, HAProxy, and Lease readiness and return `(identities, wait_reason)`."""
         pods = {name: cluster.get(POD, name) for name in ROUTERS}
         statefulset = cluster.get(STATEFUL_SET, kubernetes_objects.ROUTER_SET)
         if why := rollout.statefulset_rolled(statefulset, pods):
@@ -129,7 +130,7 @@ class Routers:
         return routers, ""
 
     def router_objects(self, fleet_file: str, files: Mapping[str, bytes]) -> list[dict[str, Any]]:
-        """Kubernetes manifests for the router StatefulSet, HAProxy Deployment, and ConfigMaps."""
+        """Build Kubernetes manifests for the router pair, HAProxy, and file ConfigMaps."""
         fleet = self.deployment.fleet()
         settings = kubernetes_objects.Routers.of(
             _object(self.deployment.env, ROUTERS_ENV), fleet_file, files
@@ -231,7 +232,7 @@ class Routers:
         previous: Mapping[str, Any],
         state: Mapping[str, Any],
     ) -> Outcome | None:
-        """Readmit the restarted engines to an unchanged router pair, or return None."""
+        """Readmit restarted engines to an unchanged router pair, or return None."""
         earlier = self.deployment.directory / previous["directory"] / "router.json"
         recorded = previous["products"].get("router_identity")
         if not earlier.is_file() or recorded is None:
@@ -301,7 +302,7 @@ class Routers:
         return addresses
 
     def router_urls(self) -> list[str]:
-        """In-cluster HTTP base URLs for each router pod."""
+        """Build the in-cluster HTTP base URLs for the router pods."""
         fleet = self.deployment.fleet()
         domain = f"{kubernetes_objects.ROUTER_SERVICE}.{self.deployment.env[NAMESPACE]}.svc"
         return [
@@ -403,6 +404,7 @@ class Routers:
         return document
 
     def _router_responses(self, context: StageContext, *, completion: bool) -> None:
+        """Verify router HTTP responses and an optional test completion in a gate Job."""
         fleet = placement.read_json(context.outputs("fleet-limits") / "fleet.json")
         body = json.dumps({"model": fleet["model"], "prompt": _COMPLETION_PROMPT, "max_tokens": 32})
         self._host_http(
@@ -413,11 +415,11 @@ class Routers:
         )
 
     def routers_running(self, instance: str, recorded: Any) -> Any:
-        """Recorded router identities if the same router containers remain ready, or `None`."""
+        """Return `recorded` while both router containers remain ready and unchanged, or None."""
         return recorded if self._routers(self.deployment.cluster()) == recorded else None
 
     def link_now(self, instance: str, recorded: Any) -> Any:
-        """Live fabric edge fingerprints, or wrapped recorded fingerprints when unobservable."""
+        """Observe live fabric edge fingerprints, or wrap `recorded` when unobservable."""
         if self.deployment.dry:
             return Unobserved(recorded)
         plan = self.deployment.measurement.fabric_plan()

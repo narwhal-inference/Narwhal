@@ -1,4 +1,4 @@
-"""Subscription that feeds the cache events of an engine into its residency index."""
+"""ZeroMQ subscriber that feeds engine KV cache events into a residency index."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from .residency import ResidencyIndex
 from .residency_state import SAVE_INTERVAL_S, ResidencyState
 
 _END = -1
-# The feed applies no event while it writes the saved index, so it waits at least 20 times as long
-# as the last write took before the next one.
+# Saving blocks event application on the feed thread, so wait at least 20x the previous save
+# duration before writing again.
 SAVE_SHARE = 20
 log = logging.getLogger("narwhal.residency")
 
@@ -66,11 +66,11 @@ class ResidencyFeed:
         self._thread.start()
 
     def stop(self) -> None:
-        """Stop the subscriber thread, close its sockets and save the index."""
+        """Stop the subscriber thread, terminate ZeroMQ sockets, and persist the index."""
         self._stop.set()
         self._thread.join(timeout=5)
         self._context.term()
-        # A thread that is still running could apply an event while the index is copied.
+        # Skip saving if the feed thread is still alive, since concurrent apply() mutates entries.
         if self.state is not None and not self._thread.is_alive():
             self.state.save(self.index)
 

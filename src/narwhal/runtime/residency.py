@@ -1,4 +1,4 @@
-"""Router view of the prefix cache blocks resident on each engine."""
+"""Router tracking of prefix-cache blocks resident on each engine."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from ..engines.residency import cached_prefix_blocks
 
 @dataclass
 class EngineResidency:
-    """Cached prefix blocks of one engine, as last synchronized from its sidecar."""
+    """Prefix-cache block state for one engine synchronized from its sidecar."""
 
     iid: str
     known: bool = False
@@ -30,13 +30,13 @@ class EngineResidency:
     resyncs: int = 0
 
     def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
-        """Number of leading prompt blocks held in the cache of the engine."""
+        """Count leading prompt blocks currently resident in the engine cache."""
         if not self.known:
             return 0
         return cached_prefix_blocks(self.groups.values(), identities, self.block_size)
 
     def forget(self, reason: str, *, supported: bool = True) -> None:
-        """Mark the cache contents of the engine as unknown, with the reason."""
+        """Clear cached block state and mark residency unknown with the given reason."""
         self.known = False
         self.supported = supported
         self.reason = reason
@@ -53,7 +53,7 @@ def _sidecar_base(spec: EngineSpec) -> str | None:
 
 
 class ResidencySubscriptions:
-    """Residency views of every engine, kept current from the engine sidecars."""
+    """Per-engine prefix-cache residency views synchronized from engine sidecars."""
 
     def __init__(self, engines: Sequence[EngineSpec]) -> None:
         self.views: dict[str, EngineResidency] = {}
@@ -61,7 +61,7 @@ class ResidencySubscriptions:
         self.sync(engines)
 
     def sync(self, engines: Sequence[EngineSpec]) -> None:
-        """Match the views to the engine set, with an empty view for each new or changed engine."""
+        """Align residency views with `engines` and reset any added or changed engine."""
         specs = {spec.iid: spec for spec in engines}
         for iid in set(self.views) - set(specs):
             del self.views[iid]
@@ -72,11 +72,11 @@ class ResidencySubscriptions:
         self._specs = specs
 
     def view(self, iid: str) -> EngineResidency:
-        """Residency view of an engine."""
+        """Return the residency view for an engine."""
         return self.views[iid]
 
     def block_sizes(self) -> set[int]:
-        """Cache block sizes of the engines with a known view."""
+        """Return distinct cache block sizes across engines with known residency."""
         return {view.block_size for view in self.views.values() if view.known and view.block_size}
 
     def match(
@@ -84,7 +84,7 @@ class ResidencySubscriptions:
         identities_by_size: dict[int, list[bytes]],
         engines: Iterable[str] | None = None,
     ) -> tuple[dict[str, int], dict[str, int], dict[int, list[bytes]]]:
-        """Cached prompt tokens and view sequence of each engine, with the matched identities."""
+        """Match prompt block identities and return cached tokens, sequences, and prefixes."""
         views = (
             self.views.items()
             if engines is None
@@ -110,7 +110,7 @@ class ResidencySubscriptions:
         )
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
-        """Residency state of each engine for the inspection routes."""
+        """Build a residency summary dictionary per engine for inspection routes."""
         return {
             iid: {
                 "known": view.known,
@@ -125,7 +125,7 @@ class ResidencySubscriptions:
         }
 
     async def refresh(self, client: httpx.AsyncClient) -> None:
-        """Update every view from the cache events or the snapshot of its sidecar."""
+        """Refresh every engine view from sidecar incremental events or a full snapshot."""
         await asyncio.gather(*(self._refresh_one(client, iid) for iid in self._specs))
 
     async def _refresh_one(self, client: httpx.AsyncClient, iid: str) -> None:
@@ -148,7 +148,7 @@ class ResidencySubscriptions:
             view.forget(f"residency refresh failed: {detail}")
 
     async def _follow(self, client: httpx.AsyncClient, base: str, view: EngineResidency) -> bool:
-        """Apply the new cache events and return whether the view stayed in step."""
+        """Apply incremental cache events and return True if sequence continuity held."""
         response = await client.get(
             base + RESIDENCY_PATH + "/events", params={"after": view.sequence}
         )
@@ -167,7 +167,7 @@ class ResidencySubscriptions:
         return True
 
     async def _resync(self, client: httpx.AsyncClient, base: str, view: EngineResidency) -> None:
-        """Replace a view with the full snapshot of its sidecar."""
+        """Replace an engine view with a full residency snapshot from its sidecar."""
         response = await client.get(base + RESIDENCY_PATH)
         if response.status_code == 404:
             view.forget("engine does not publish cache events", supported=False)

@@ -1,4 +1,4 @@
-"""Metric families built, served and read with prometheus-client."""
+"""Prometheus metric family builders, ASGI exposition, and text parsers."""
 
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ Samples = Iterable[tuple[Mapping[str, str], float]]
 
 _SLO_FRACTIONS = (0.025, 0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 1.0, 1.5, 3.0, 10.0)
 
-# A library histogram exports a `_created` series, which the metrics contract leaves out.
+# Suppress `_created` histogram series so exported metrics match the Narwhal metrics contract.
 disable_created_metrics()
 
 
 def gauge(name: str, help_text: str, samples: Samples) -> GaugeMetricFamily:
-    """Gauge family with one series for each labeled sample."""
+    """Build a `GaugeMetricFamily` with one series per labeled sample."""
     family = GaugeMetricFamily(name, help_text)
     for labels, value in samples:
         family.add_sample(name, dict(labels), value)
@@ -36,7 +36,7 @@ def gauge(name: str, help_text: str, samples: Samples) -> GaugeMetricFamily:
 
 
 def counter(name: str, help_text: str, samples: Samples) -> CounterMetricFamily:
-    """Counter family with one series for each labeled sample, named with a `_total` suffix."""
+    """Build a `CounterMetricFamily` for a `_total` metric name from `samples`."""
     if not name.endswith("_total"):
         raise ValueError(f"counter {name} must end in _total")
     family = CounterMetricFamily(name, help_text)
@@ -46,17 +46,17 @@ def counter(name: str, help_text: str, samples: Samples) -> CounterMetricFamily:
 
 
 def buckets_for(slo_s: float) -> tuple[float, ...]:
-    """Histogram bucket edges at fixed fractions of an SLO target."""
+    """Compute histogram bucket upper bounds at fixed fractions of `slo_s`."""
     return tuple(round(f * slo_s, 6) for f in _SLO_FRACTIONS)
 
 
 def slo_label(slo_s: float) -> str:
-    """Value of the slo label for an SLO target."""
+    """Format `slo_s` as the string value for the `slo` metric label."""
     return f"{slo_s:g}"
 
 
 def slo_histogram(name: str, help_text: str, slo_s: float, labels: Iterable[str] = ()) -> Histogram:
-    """Unregistered histogram with the buckets and the slo label of an SLO target."""
+    """Create an unregistered `Histogram` with SLO-scaled buckets and a `slo` label."""
     return Histogram(name, help_text, (*labels, "slo"), buckets=buckets_for(slo_s), registry=None)
 
 
@@ -69,14 +69,14 @@ class _Snapshot(Collector):
 
 
 def registry(collect: Callable[[], Iterable[Metric]]) -> CollectorRegistry:
-    """Registry that collects its families from a callable at each scrape."""
+    """Create a `CollectorRegistry` that invokes `collect` on each scrape."""
     found = CollectorRegistry()
     found.register(_Snapshot(collect))
     return found
 
 
 def text(found: CollectorRegistry) -> bytes:
-    """Families of a registry in the Prometheus text format."""
+    """Encode all metric families in `found` into Prometheus text exposition format."""
     return generate_latest(found)
 
 
@@ -91,13 +91,13 @@ class _Exposition:
 
 
 def add_metrics_route(app: Any, collect: Callable[[], Awaitable[Iterable[Metric]]]) -> None:
-    """Serve the collected families at GET /metrics of a Starlette app."""
+    """Mount the `GET /metrics` exposition endpoint on a Starlette `app`."""
     # Starlette redirects a mount at /metrics to /metrics/ and gives a function route no ASGI scope.
     app.add_route("/metrics", _Exposition(collect), methods=["GET"])
 
 
 def samples(document: str) -> list[Sample]:
-    """Samples of every readable line in Prometheus text, each with a float value."""
+    """Parse every valid metric line in `document` into `Sample` records."""
     found: list[Sample] = []
     for line in document.splitlines():
         try:
@@ -111,7 +111,7 @@ def samples(document: str) -> list[Sample]:
 def values(
     found: Iterable[Sample], name: str, labels: Mapping[str, str] | None = None
 ) -> list[float]:
-    """Values of the samples with a metric name and every wanted label."""
+    """Return sample values matching `name` and all key-value pairs in `labels`."""
     wanted = (labels or {}).items()
     return [
         sample.value

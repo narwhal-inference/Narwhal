@@ -1,4 +1,4 @@
-"""Runtime settings of a vLLM launch, derived from the discovered image and model."""
+"""Runtime setting discovery for vLLM images and models."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ FLEET_SETTINGS = frozenset({"LANGUAGE_MODEL_ONLY"})
 
 
 def runtime(observed: dict, setting: Callable[[str, str], str]) -> dict:
-    """Runtime settings for the discovered image, model and launch settings."""
+    """Derive vLLM runtime settings from the inspected image, model, and launch overrides."""
     dtype, context_length, args, environment, overrides = discovered_settings(
         observed, setting, DEFAULT_ARGS
     )
@@ -79,7 +79,7 @@ def runtime(observed: dict, setting: Callable[[str, str], str]) -> dict:
 
 
 def sequence_limit(runtime: dict) -> int:
-    """Maximum concurrent sequences in the runtime settings."""
+    """Return the required `max_sequences` limit from `runtime`."""
     if "max_sequences" not in runtime:
         raise ValueError("runtime.max_sequences is required")
     return int(runtime["max_sequences"])

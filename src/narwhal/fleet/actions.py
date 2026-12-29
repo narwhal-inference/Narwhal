@@ -41,13 +41,13 @@ REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 class FleetError(Exception):
-    """Exception for an unusable router response."""
+    """Exception raised when a router control read fails or returns unusable JSON."""
 
     pass
 
 
 def _document(response: httpx.Response) -> dict[str, Any]:
-    """JSON object parsed from an HTTP response, or an empty dictionary."""
+    """Parse `response` as a JSON object, or return `{}` when unavailable."""
     try:
         document = response.json()
     except ValueError:
@@ -56,7 +56,7 @@ def _document(response: httpx.Response) -> dict[str, Any]:
 
 
 def router_error(response: httpx.Response, iid: str | None = None) -> str:
-    """Router refusal reason and any failed engine checks."""
+    """Extract the refusal reason and any failed engine checks from `response`."""
     document = _document(response)
     error = document.get("error")
     if isinstance(error, dict):
@@ -88,7 +88,7 @@ def router_error(response: httpx.Response, iid: str | None = None) -> str:
 
 
 async def _read(client: RouterClient, path: str, deadline: float) -> dict[str, Any]:
-    """JSON object returned by the primary router for a route path."""
+    """Fetch `path` from the primary router and return its JSON payload."""
     try:
         response = await client.read(path, deadline)
     except httpx.HTTPError as error:
@@ -104,7 +104,7 @@ async def _read(client: RouterClient, path: str, deadline: float) -> dict[str, A
 
 
 async def view(client: RouterClient, deadline: float) -> dict[str, Any]:
-    """State, lifecycle, and membership documents from the primary router."""
+    """Fetch state, lifecycle, and membership payloads from the primary router."""
     state = await _read(client, STATE_PATH, deadline)
     lifecycle = await _read(client, LIFECYCLE_PATH, deadline)
     membership = await _read(client, MEMBERSHIP_PATH, deadline)
@@ -112,7 +112,7 @@ async def view(client: RouterClient, deadline: float) -> dict[str, Any]:
 
 
 def engine_rows(found: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Membership rows with role, lifecycle state, and placement flags for each member engine."""
+    """Build membership rows with role, lifecycle state, and placement flags per engine."""
     state, lifecycle = found["state"], found["lifecycle"]
     membership = found["membership"]
     pools = state.get("pools") or {}
@@ -146,7 +146,7 @@ def engine_rows(found: Mapping[str, Any]) -> list[dict[str, Any]]:
 def differences(
     found: Mapping[str, Any], fleet_engines: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Engine discrepancies between live router membership and the configured fleet file."""
+    """Find engines whose live membership or lifecycle state differs from `fleet_engines`."""
     rows = {row["engine"]: row for row in engine_rows(found)}
     configured = [str(entry.get("iid")) for entry in fleet_engines]
     found_rows: list[dict[str, Any]] = []
@@ -174,7 +174,7 @@ def differences(
 
 
 def _lease(found: Mapping[str, Any]) -> dict[str, Any]:
-    """Lease epoch and holder from the primary router state."""
+    """Extract the lease router, epoch, and holder from a router view."""
     ha = found["state"].get("ha") or {}
     return {"router": found["router"], "epoch": ha.get("epoch"), "holder": ha.get("holder")}
 
@@ -241,18 +241,19 @@ async def status(
 
 
 def _standing_by(router: Mapping[str, Any]) -> bool:
-    """Whether a router shadows the primary router as standby."""
+    """Return True when `router` answered `/ready` as a shadowing standby."""
     return bool(router["answered"]) and not router["ready"] and router["reason"] == STANDING_BY
 
 
 def _engine_state(found: Mapping[str, Any] | None, iid: str) -> dict[str, Any] | None:
-    """Engine status row for `iid` from a router view, or `None`."""
+    """Return the membership row for `iid` from `found`, or None if absent."""
     if found is None:
         return None
     return next((row for row in engine_rows(found) if row["engine"] == iid), None)
 
 
 async def _try_view(client: RouterClient, deadline: float) -> dict[str, Any] | None:
+    """Fetch the primary router view, or return None if the read fails."""
     try:
         return await view(client, deadline)
     except FleetError:
@@ -320,7 +321,7 @@ async def _send(
     iid: str,
     members: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Send one lifecycle or membership request and return its outcome."""
+    """Send one lifecycle or membership request and return its change record."""
     change, _ = await _send_document(
         client, method, path, body, timeout_s=timeout_s, iid=iid, members=members
     )
@@ -328,7 +329,7 @@ async def _send(
 
 
 def _name_members(change: dict[str, Any], found: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Refusal record listing current fleet members when the target engine is unknown."""
+    """Append current fleet engine IDs to a refusal when the target engine is unknown."""
     if change["outcome"] != REFUSED or found is None:
         return change
     members = [row["engine"] for row in engine_rows(found)]
@@ -338,7 +339,7 @@ def _name_members(change: dict[str, Any], found: Mapping[str, Any] | None) -> di
 
 
 def _worst(outcomes: Sequence[str]) -> str:
-    """Most severe outcome label in `outcomes`, defaulting to `ok`."""
+    """Return the most severe outcome label in `outcomes`, or `ok` when empty."""
     order = (OK, DEGRADED, REFUSED, FAILED)
     return max(outcomes, key=order.index, default=OK)
 
@@ -610,7 +611,7 @@ async def _wait_wave(
     timeout_s: float,
     poll_s: float,
 ) -> tuple[bool, dict[str, dict[str, Any]]]:
-    """Wave stop-readiness flag and final lifecycle state per engine after polling."""
+    """Poll lifecycle state until the wave is ready to stop, hits a blocker, or times out."""
     started = time.monotonic()
     end = started + timeout_s
     last: dict[str, dict[str, Any]] = {}
@@ -646,7 +647,7 @@ async def _wait_quiescent(
     timeout_s: float,
     poll_s: float = POLL_SECONDS,
 ) -> dict[str, dict[str, Any]]:
-    """Final residency and handoff state once blocked engines finish active work or time out."""
+    """Poll lifecycle state until blocked engines finish active work and handoffs or time out."""
     started = time.monotonic()
     end = started + timeout_s
     last: dict[str, dict[str, Any]] = {}
@@ -683,7 +684,7 @@ async def _wait_drained(
     ready_to_stop: bool = False,
     retry_deadline_s: float | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Final lifecycle state per engine once target engines finish draining or time out."""
+    """Poll lifecycle state until `engines` finish draining, fail a deadline, or time out."""
     started = time.monotonic()
     end = started + timeout_s
     retry_end = started + retry_deadline_s if retry_deadline_s is not None else None
@@ -723,7 +724,7 @@ async def _wait_drained(
 
 
 def wave_status(lifecycle: Mapping[str, Any]) -> dict[str, Any]:
-    """Wave restart ID, active flag, member list, and stop readiness from a lifecycle view."""
+    """Extract wave restart ID, active flag, members, and stop readiness from `lifecycle`."""
     wave = lifecycle.get("wave") or {}
     active = bool(wave.get("active"))
     return {
@@ -735,7 +736,7 @@ def wave_status(lifecycle: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
-    """Sorted engine IDs participating in an active whole-wave restart."""
+    """Return sorted engine IDs participating in an active whole-wave restart."""
     wave = lifecycle.get("wave") or {}
     if not wave.get("active"):
         return []
@@ -747,12 +748,12 @@ def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
 
 
 async def lifecycle(client: RouterClient, deadline: float) -> dict[str, Any]:
-    """Lifecycle document from the primary router."""
+    """Fetch `/narwhal/lifecycle` from the primary router."""
     return await _read(client, LIFECYCLE_PATH, deadline)
 
 
 async def engine_builds(client: RouterClient, deadline: float) -> dict[str, Any]:
-    """Accepted engine-builds document from the primary router."""
+    """Fetch `/narwhal/engine-builds` from the primary router."""
     return await _read(client, BUILDS_PATH, deadline)
 
 
@@ -847,7 +848,7 @@ async def withdraw_build(client: RouterClient, *, timeout_s: float) -> dict[str,
 async def join_engine(
     client: RouterClient, entry: Mapping[str, Any], *, timeout_s: float
 ) -> dict[str, Any]:
-    """Check an engine entry and add it to membership on the primary router."""
+    """Submit an engine entry to join membership on the primary router."""
     iid = str(entry.get("iid") or "")
     return await _act_document(
         client, "join", "POST", MEMBERSHIP_PATH, entry, timeout_s=timeout_s, iid=iid or None
@@ -861,7 +862,7 @@ async def join_pair(
     *,
     timeout_s: float,
 ) -> dict[str, Any]:
-    """Check and add the initial prefill-decode engine pair for the next build."""
+    """Submit the initial prefill and decode engine pair for the next build."""
     return await _act_document(
         client,
         "join_pair",
@@ -931,7 +932,7 @@ async def leave_engine(
 
 
 def _left_membership(document: Mapping[str, Any], iid: str) -> bool:
-    """Whether the engine is absent from both `engines` and `leaving` in a membership document."""
+    """Return True when `iid` is absent from both `engines` and `leaving` in `document`."""
     engines = document.get("engines")
     if not isinstance(engines, list):
         return False
@@ -1113,7 +1114,7 @@ async def _readmit_wave(
 async def readmit(
     client: RouterClient, engines: Sequence[str], *, timeout_s: float
 ) -> dict[str, Any]:
-    """Readmit the named engines to placement, handling an active wave in one request."""
+    """Readmit the named engines to placement and send any active wave as one request."""
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
     if before is not None:
@@ -1170,7 +1171,7 @@ async def readmit(
 
 
 def resolve(entry: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
-    """Copy of `entry` with `${VARIABLE}` URL placeholders expanded from `env`."""
+    """Expand `${VARIABLE}` URL placeholders in a copy of `entry` from `env`."""
     resolved = dict(entry)
     for name in ("url", "attestation_url"):
         value = resolved.get(name)
@@ -1187,7 +1188,7 @@ def resolve(entry: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
 
 
 def validate_entry(raw: object, env: Mapping[str, str], label: str = "engine") -> dict[str, Any]:
-    """Canonical engine entry with `${VARIABLE}` URL placeholders expanded from `env`."""
+    """Validate an engine entry, expand URL variables from `env`, and normalize its fields."""
     if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
         raise ValueError(f"{label} must be an object")
     resolved = resolve(raw, env)
@@ -1220,7 +1221,7 @@ def configured_entry(
     fleet_engines: Sequence[Mapping[str, Any]],
     env: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Canonical engine entry for `iid` from the configured fleet engine list."""
+    """Look up and validate the engine entry for `iid` in `fleet_engines`."""
     configured = {str(item.get("iid")): item for item in fleet_engines}
     found = configured.get(iid)
     if found is None:
@@ -1236,7 +1237,7 @@ def join_entry(
     entry: Mapping[str, Any] | None = None,
     env: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Canonical engine entry for a `join` action, from `--entry` or the fleet file."""
+    """Select and validate the engine entry for `join` from `entry` or `fleet_engines`."""
     if entry is not None and engines:
         raise ValueError("join takes either one engine ID or an engine entry, not both")
     if entry is not None:
@@ -1255,7 +1256,7 @@ async def join(
     timeout_s: float,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Check an engine entry and join the engine to membership on the primary router."""
+    """Validate `entry` and add the engine to membership on the primary router."""
     body = validate_entry(entry, {} if env is None else env)
     iid = str(body["iid"])
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
@@ -1364,7 +1365,7 @@ async def _finish(
     changes: list[dict[str, Any]],
     timeout_s: float,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Completed action document with post-change engine states and the latest router view."""
+    """Attach post-action engine states to `changes` and build the final action document."""
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     after = await _try_view(client, read)
     for change in changes:
@@ -1397,7 +1398,7 @@ async def perform(
     timeout_s: float,
     env: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Execute one `narwhal fleet` verb at the primary router and return its result document."""
+    """Run one `narwhal fleet` verb against the primary router and return its result."""
     try:
         if verb == "status":
             return await status(client, fleet_engines, timeout_s=timeout_s)
