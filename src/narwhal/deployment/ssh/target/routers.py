@@ -21,7 +21,6 @@ from ...capacity import fabric
 from ...launch_engine.evidence import CheckFailed
 from ...pipeline import deployment_status, supervision, target_stages
 from ...pipeline.commands import RemoteError, RemoteTimeout
-from ...pipeline.run_record import PASSED
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Outcome, Refreshed
 from ...spec import router_settings
@@ -215,18 +214,18 @@ class Routers:
         }
         if primary:
             self._stop_other_lease_standby(context, ssh, lease_options)
-        previous = context.previous
-        if previous is not None and previous["status"] == PASSED:
-            kept = self._readmit(context, host, units, previous, state, url, peer)
+        usable = membership.usable_router_previous(self.deployment, host.id, context.previous)
+        if usable is not None:
+            kept = self._readmit(context, host, units, usable, state, url, peer)
             if kept is not None:
                 self._measure(context, host, env, remote_dir, (url, peer), values)
                 return kept
             adopted = membership.adopt_on_router(
-                self.deployment, context, host, units, previous, state, url, peer
+                self.deployment, context, host, units, usable, state, url, peer
             )
             if adopted is not None:
                 membership.measure_adopted_router(
-                    self.deployment, context, host, env, remote_dir, (url, peer), values, previous
+                    self.deployment, context, host, env, remote_dir, (url, peer), values, usable
                 )
                 return adopted
         stopped = []
@@ -483,18 +482,18 @@ class Routers:
             "settings": {"url": url},
             "mounts": remote.mount_layout(),
         }
-        previous = context.previous
-        if previous is not None and previous["status"] == PASSED:
-            kept = self._readmit(context, host, units, previous, state, url)
+        usable = membership.usable_router_previous(self.deployment, host.id, context.previous)
+        if usable is not None:
+            kept = self._readmit(context, host, units, usable, state, url)
             if kept is not None:
                 self._measure(context, host, env, remote_dir, (url,), values)
                 return kept
             adopted = membership.adopt_on_router(
-                self.deployment, context, host, units, previous, state, url
+                self.deployment, context, host, units, usable, state, url
             )
             if adopted is not None:
                 membership.measure_adopted_router(
-                    self.deployment, context, host, env, remote_dir, (url,), values, previous
+                    self.deployment, context, host, env, remote_dir, (url,), values, usable
                 )
                 return adopted
         address = urlsplit(url)

@@ -20,6 +20,7 @@ from ....fleet import record as fleet_record
 from ....profiling.model import evidence_matches
 from ....profiling.store import METHOD_VERSION, ProfileStore, measured_evidence
 from ... import remote
+from ...launch_engine.backend import launcher, transfer_measurement
 from ...launch_engine.evidence import CheckFailed
 from ...pipeline import run_record, supervision, target_stages
 from ...pipeline.deploy_graph import DEPLOY_GRAPH, ENGINE, ROUTER
@@ -246,7 +247,7 @@ def find_limits_dir_for_sha(run_directory: Path, fleet_sha256: str) -> Path | No
 
 
 def active_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path | None:
-    """Local `fleet-limits` attempt directory loaded by the running router."""
+    """Local `fleet-limits` attempt directory mounted by the running router."""
     rel = before.get("active_limits_rel")
     if isinstance(rel, str) and rel:
         directory = run_directory / rel
@@ -255,6 +256,90 @@ def active_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path | 
     sha = before.get("fleet_sha256")
     if isinstance(sha, str) and sha:
         return find_limits_dir_for_sha(run_directory, sha)
+    return None
+
+
+def adopted_limits_dir(run_directory: Path, before: Mapping[str, Any]) -> Path | None:
+    """Local `fleet-limits` attempt directory for the fleet adopted on the router."""
+    rel = before.get("adopted_limits_rel")
+    if isinstance(rel, str) and rel:
+        directory = run_directory / rel
+        if (directory / "fleet.json").is_file():
+            return directory
+    sha = before.get("fleet_sha256")
+    if isinstance(sha, str) and sha:
+        found = find_limits_dir_for_sha(run_directory, sha)
+        if found is not None:
+            return found
+    return active_limits_dir(run_directory, before)
+
+
+def active_router_fleet(active_dir: Path, adopted_dir: Path) -> dict[str, Any]:
+    """Effective fleet document active on a running router across sequential adoptions."""
+    merged = copy.deepcopy(ssh_target.read_json(active_dir / "fleet.json"))
+    adopted = ssh_target.read_json(adopted_dir / "fleet.json")
+    if isinstance(adopted, Mapping) and "engines" in adopted:
+        merged["engines"] = copy.deepcopy(adopted["engines"])
+    return merged
+
+
+def usable_router_previous(
+    deployment: Deployment,
+    host_id: str,
+    previous: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Latest passed `router-start` record whose router state remains usable."""
+    if isinstance(previous, Mapping) and previous.get("status") == PASSED:
+        return dict(previous)
+    run_dir = getattr(deployment, "directory", None)
+    if not isinstance(run_dir, Path):
+        return None
+    entry = previous
+    if entry is None:
+        record_path = run_dir / run_record.RECORD
+        if not record_path.is_file():
+            return None
+        entry = run_record.read(run_dir)["stages"].get(run_key("router-start", host_id))
+    if not isinstance(entry, Mapping):
+        return None
+    recorded = (entry.get("products") or {}).get("router_identity")
+    if recorded is None:
+        recorded = next(
+            (
+                proc
+                for proc in entry.get("processes", ())
+                if isinstance(proc, Mapping)
+                and proc.get("name") == "router"
+                and "container_id" in proc
+            ),
+            None,
+        )
+    if recorded is None:
+        return None
+    products = {**(entry.get("products") or {}), "router_identity": recorded}
+    if entry.get("status") == PASSED and entry.get("directory"):
+        direct = run_dir / str(entry["directory"])
+        if (direct / "router.json").is_file():
+            return {**entry, "products": products}
+    stage_root = run_dir / "stages" / "router-start" / host_id
+    if not stage_root.is_dir():
+        return None
+    attempts = sorted(
+        (
+            (int(path.name.removeprefix("attempt-")), path)
+            for path in stage_root.glob("attempt-*")
+            if path.name.removeprefix("attempt-").isdecimal()
+        ),
+        reverse=True,
+    )
+    for _, directory in attempts:
+        if (directory / "router.json").is_file() and (directory / "overhead.json").is_file():
+            return {
+                **entry,
+                "status": PASSED,
+                "directory": str(directory.relative_to(run_dir)),
+                "products": products,
+            }
     return None
 
 
@@ -386,6 +471,61 @@ def flatten_samples_sidecar(profiles_path: Path, extra_dirs: Sequence[Path] = ()
     )
 
 
+def _uses_whole_wave(deployment: Deployment) -> bool:
+    if (
+        router_settings.read(deployment.env).get("recovery", {}).get("engine_restart_policy")
+        == "whole_wave"
+    ):
+        return True
+    before = _recorded_router_before(deployment, deployment.primary())
+    if before is None:
+        return False
+    active_dir = active_limits_dir(deployment.directory, before)
+    if active_dir is None:
+        return False
+    before_fleet = ssh_target.read_json(active_dir / "fleet.json")
+    recovery = before_fleet.get("recovery") if isinstance(before_fleet, Mapping) else None
+    return isinstance(recovery, Mapping) and recovery.get("engine_restart_policy") == "whole_wave"
+
+
+def _donor_copy_chain(work: str, donors: Sequence[str], iid: str) -> str:
+    added_out = f"{work}/added-{iid}.json"
+    added_samples = f"{work}/added-{iid}.samples.json"
+    clean_cmd = f"rm -f -- {shlex.quote(added_out)} {shlex.quote(added_samples)}"
+    steps = [
+        shlex.join(
+            [
+                "narwhal-profile",
+                "--fleet",
+                f"{work}/copy-fleet.json",
+                "--copy-from",
+                donor,
+                "--only",
+                iid,
+                "--out",
+                added_out,
+            ]
+        )
+        for donor in donors
+    ]
+    chained = steps[0]
+    for step in steps[1:]:
+        chained = f"{chained} || {{ {clean_cmd} && {step}; }}"
+    return chained
+
+
+def _paired_fleet_with_peer(
+    fleet: Mapping[str, Any], target_iid: str, peer_iid: str
+) -> dict[str, Any]:
+    reordered = copy.deepcopy(dict(fleet))
+    engines = [dict(e) for e in fleet.get("engines", []) if isinstance(e, Mapping)]
+    target_entry = next(e for e in engines if str(e.get("iid")) == target_iid)
+    peer_entry = next(e for e in engines if str(e.get("iid")) == peer_iid)
+    others = [e for e in engines if str(e.get("iid")) not in {target_iid, peer_iid}]
+    reordered["engines"] = [*others, target_entry, peer_entry]
+    return reordered
+
+
 def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
     """Profile added or changed engines while reusing saved profiles when eligible."""
     previous = context.previous
@@ -460,51 +600,193 @@ def profile_incremental(deployment: Deployment, context: StageContext) -> bool:
     commands: list[str] = []
     merge_inputs = [f"{work}/base-profiles.json"]
 
-    if missing:
-        copy_fleet = copy.deepcopy(fleet)
-        copy_fleet["profiles"]["path"] = f"{work}/base-profiles.json"
-        copy_draft = context.directory / "copy-fleet.json"
-        ssh_target.write_json(copy_draft, copy_fleet)
-        uploads["copy-fleet.json"] = copy_draft
+    if not missing:
+        merge_args = [
+            "narwhal-profile",
+            "--fleet",
+            f"{work}/fleet.json",
+            "--merge",
+            f"{work}/base-profiles.json",
+            "--out",
+            f"{work}/profiles.json",
+        ]
+        deployment.routers.router_step(
+            context,
+            "merge saved profiles for remaining engines",
+            shlex.join(merge_args),
+            uploads,
+            deployment.primary(),
+        )
+        flatten_samples_sidecar(
+            context.directory / "host" / "profiles.json",
+            (context.directory, context.directory / "host"),
+        )
+        return True
 
-        env, _, _ = deployment.package_of(context)
-        backend_name = env.get("NARWHAL_ENGINE_BACKEND")
-        controlling = find_controlling_router(deployment, context)
-        donor = reusable[0]
+    copy_fleet = copy.deepcopy(fleet)
+    copy_fleet["profiles"]["path"] = f"{work}/base-profiles.json"
+    copy_draft = context.directory / "copy-fleet.json"
+    ssh_target.write_json(copy_draft, copy_fleet)
+    uploads["copy-fleet.json"] = copy_draft
+
+    env, _, _ = deployment.package_of(context)
+    backend_name = env.get("NARWHAL_ENGINE_BACKEND")
+    paired_sweep = transfer_measurement(launcher(backend_name)) is not None
+    controlling = find_controlling_router(deployment, context)
+
+    if paired_sweep and controlling is not None:
+        copy_cmds: list[str] = []
         for iid in missing:
             added_out = f"{work}/added-{iid}.json"
             added_samples = f"{work}/added-{iid}.samples.json"
-            copy_cmd = shlex.join(
-                [
-                    "narwhal-profile",
-                    "--fleet",
-                    f"{work}/copy-fleet.json",
-                    "--copy-from",
-                    donor,
-                    "--only",
-                    iid,
-                    "--out",
-                    added_out,
-                ]
+            clean_cmd = f"rm -f -- {shlex.quote(added_out)} {shlex.quote(added_samples)}"
+            donor_chain = _donor_copy_chain(work, reusable, iid)
+            copy_cmds.append(f"{{ {donor_chain} || {clean_cmd}; }}")
+            merge_inputs.append(added_out)
+        merge_args = ["narwhal-profile", "--fleet", f"{work}/fleet.json"]
+        for src in merge_inputs:
+            merge_args += ["--merge", src]
+        merge_args += ["--out", f"{work}/profiles.json"]
+        all_exist = " && ".join(
+            f"test -f {shlex.quote(f'{work}/added-{iid}.json')}" for iid in missing
+        )
+        copy_cmds.append(f"{{ {all_exist} && {shlex.join(merge_args)} || true; }}")
+        deployment.routers.router_step(
+            context,
+            "copy matching saved profiles to added engines",
+            " && ".join(copy_cmds),
+            uploads,
+            deployment.primary(),
+        )
+        host_dir = context.directory / "host"
+        if (host_dir / "profiles.json").is_file():
+            flatten_samples_sidecar(
+                host_dir / "profiles.json",
+                (context.directory, host_dir),
             )
+            return True
+        if _uses_whole_wave(deployment):
+            return False
+        primary_host = deployment.host(deployment.primary())
+        status_doc = _run_fleet_http(
+            deployment,
+            context,
+            primary_host,
+            {"verb": "status", "timeout_s": 30.0},
+            (controlling,),
+        )
+        if status_doc.get("outcome") != "ok":
+            return False
+        member_rows = {
+            str(row["engine"]): row
+            for row in (status_doc.get("membership") or {}).get("engines", [])
+            if isinstance(row, Mapping) and "engine" in row
+        }
+        active_members = [
+            iid
+            for iid, row in member_rows.items()
+            if row.get("state") == "active" and iid in reusable
+        ]
+        if len(active_members) < 2 or any(iid in member_rows for iid in missing):
+            return False
+        still_missing = [iid for iid in missing if not (host_dir / f"added-{iid}.json").is_file()]
+        peer_iid = sorted(
+            active_members,
+            key=lambda iid: (member_rows[iid].get("role") == "prefill", _iid_sort_key(iid)),
+        )[0]
+        sweep_uploads: dict[str, Path] = {}
+        sweep_cmds: list[str] = []
+        for iid in still_missing:
+            paired_name = f"paired-fleet-{iid}.json"
+            paired_local = context.directory / paired_name
+            ssh_target.write_json(paired_local, _paired_fleet_with_peer(fleet, iid, peer_iid))
+            sweep_uploads[paired_name] = paired_local
+            added_out = f"{work}/added-{iid}.json"
             live_args = [
                 arg
                 for arg in target_stages.profile_args(
                     values,
-                    f"{work}/fleet.json",
+                    f"{work}/{paired_name}",
                     "runs/deployment/profiling-limits.json",
                     backend_name,
                 )
                 if arg != "--no-router"
             ]
-            if controlling is not None:
-                live_args += ["--router-url", controlling]
-            else:
-                live_args.append("--no-router")
-            live_args += ["--only", iid, "--out", added_out]
-            clean_cmd = f"rm -f -- {shlex.quote(added_out)} {shlex.quote(added_samples)}"
-            commands.append(f"{{ {copy_cmd} || {{ {clean_cmd} && {shlex.join(live_args)}; }}; }}")
-            merge_inputs.append(added_out)
+            live_args += ["--router-url", controlling, "--only", iid, "--out", added_out]
+            sweep_cmds.append(shlex.join(live_args))
+        sweep_cmds.append(shlex.join(merge_args))
+        drained = _run_fleet_http(
+            deployment,
+            context,
+            primary_host,
+            {
+                "verb": "drain",
+                "engines": [peer_iid],
+                "restart": False,
+                "wait": True,
+                "deadline_s": DEFAULT_DRAIN_DEADLINE_S,
+                "timeout_s": FLEET_ACTION_TIMEOUT_S,
+            },
+            (controlling,),
+        )
+        if drained.get("outcome") != "ok":
+            raise CheckFailed(
+                f"could not drain {peer_iid} for live profiling: "
+                f"{drained.get('error') or drained.get('outcome')}"
+            )
+        try:
+            deployment.routers.router_step(
+                context,
+                f"profile added engines with drained peer {peer_iid}",
+                " && ".join(sweep_cmds),
+                sweep_uploads,
+                deployment.primary(),
+            )
+        finally:
+            readmitted = _run_fleet_http(
+                deployment,
+                context,
+                primary_host,
+                {
+                    "verb": "readmit",
+                    "engines": [peer_iid],
+                    "timeout_s": float(READMIT_TIMEOUT_S),
+                },
+                (controlling,),
+            )
+            if readmitted.get("outcome") != "ok":
+                raise CheckFailed(
+                    f"could not readmit {peer_iid} after live profiling: "
+                    f"{readmitted.get('error') or readmitted.get('outcome')}"
+                )
+        flatten_samples_sidecar(
+            host_dir / "profiles.json",
+            (context.directory, host_dir),
+        )
+        return True
+
+    for iid in missing:
+        added_out = f"{work}/added-{iid}.json"
+        added_samples = f"{work}/added-{iid}.samples.json"
+        donor_chain = _donor_copy_chain(work, reusable, iid)
+        live_args = [
+            arg
+            for arg in target_stages.profile_args(
+                values,
+                f"{work}/fleet.json",
+                "runs/deployment/profiling-limits.json",
+                backend_name,
+            )
+            if arg != "--no-router"
+        ]
+        if controlling is not None:
+            live_args += ["--router-url", controlling]
+        else:
+            live_args.append("--no-router")
+        live_args += ["--only", iid, "--out", added_out]
+        clean_cmd = f"rm -f -- {shlex.quote(added_out)} {shlex.quote(added_samples)}"
+        commands.append(f"{{ {donor_chain} || {{ {clean_cmd} && {shlex.join(live_args)}; }}; }}")
+        merge_inputs.append(added_out)
 
     merge_args = ["narwhal-profile", "--fleet", f"{work}/fleet.json"]
     for src in merge_inputs:
@@ -550,6 +832,29 @@ def calibrate_incremental(deployment: Deployment, context: StageContext) -> bool
     values = settings(deployment.env)
     source = context.outputs("profile") / "host" / "fleet.json"
     work = deployment.remote(context)
+    fleet_doc = ssh_target.read_json(source)
+    entries = {str(e["iid"]): e for e in fleet_doc.get("engines", []) if isinstance(e, Mapping)}
+    base_doc = ssh_target.read_json(base_cal)
+    base_generations = base_doc.get("generations") if isinstance(base_doc, Mapping) else None
+    current_bindings = {
+        _role_iid(role): str(context.product("binding", role)) for role in deployment.engines()
+    }
+    kept_iids = {_role_iid(role) for role in context.held_instances("engine-start")}
+    unchanged = {
+        iid
+        for iid, binding in current_bindings.items()
+        if iid in kept_iids
+        and isinstance(base_generations, Mapping)
+        and base_generations.get(iid) == binding
+    }
+    producers = [iid for iid, entry in entries.items() if _can_produce(entry)]
+    consumers = [iid for iid, entry in entries.items() if _can_consume(entry)]
+    needed_pairs = [
+        (src, dst)
+        for src in producers
+        for dst in consumers
+        if src != dst and (src not in unchanged or dst not in unchanged)
+    ]
     controlling = find_controlling_router(deployment, context)
     if controlling is None:
         deployment.routers.router_step(
@@ -568,6 +873,29 @@ def calibrate_incremental(deployment: Deployment, context: StageContext) -> bool
         )
         return True
 
+    if not needed_pairs:
+        args = [
+            *target_stages.calibrate_args(
+                values,
+                f"{work}/fleet.json",
+                f"{work}/first-token-calibration.json",
+                f"{work}/calibration-base.json",
+            ),
+            "--router-url",
+            controlling,
+        ]
+        deployment.routers.router_step(
+            context,
+            "calibrate the first-token deadline under the running router",
+            shlex.join(args),
+            {"fleet.json": source, "calibration-base.json": base_cal},
+            deployment.primary(),
+        )
+        return True
+
+    if len(unchanged) < 2 or _uses_whole_wave(deployment):
+        return False
+
     primary_host = deployment.host(deployment.primary())
     status_doc = _run_fleet_http(
         deployment,
@@ -583,26 +911,13 @@ def calibrate_incremental(deployment: Deployment, context: StageContext) -> bool
         for row in (status_doc.get("membership") or {}).get("engines", [])
         if isinstance(row, Mapping) and "engine" in row
     }
-    fleet_doc = ssh_target.read_json(source)
-    entries = {str(e["iid"]): e for e in fleet_doc.get("engines", []) if isinstance(e, Mapping)}
-    base_doc = ssh_target.read_json(base_cal)
-    base_generations = base_doc.get("generations") if isinstance(base_doc, Mapping) else None
-    current_bindings = {
-        _role_iid(role): str(context.product("binding", role)) for role in deployment.engines()
-    }
-    unchanged = {
-        iid
-        for iid, binding in current_bindings.items()
-        if isinstance(base_generations, Mapping) and base_generations.get(iid) == binding
-    }
-    producers = [iid for iid, entry in entries.items() if _can_produce(entry)]
-    consumers = [iid for iid, entry in entries.items() if _can_consume(entry)]
-    needed_pairs = [
-        (src, dst)
-        for src in producers
-        for dst in consumers
-        if src != dst and (src not in unchanged or dst not in unchanged)
+    active_kept = [
+        iid for iid, row in member_rows.items() if iid in unchanged and row.get("state") == "active"
     ]
+    if len(active_kept) < 2 or any(
+        row.get("state") != "active" for iid, row in member_rows.items() if iid in entries
+    ):
+        return False
     peers_to_drain = sorted(
         (
             iid
@@ -740,15 +1055,36 @@ def calibrate_incremental(deployment: Deployment, context: StageContext) -> bool
 
 
 def _recorded_router_before(deployment: Deployment, host_id: str) -> dict[str, Any] | None:
-    record = run_record.read(deployment.directory)
-    entry = record["stages"].get(run_key("router-start", host_id))
-    if entry is None or entry.get("status") != PASSED:
+    usable = usable_router_previous(deployment, host_id)
+    if usable is None:
         return None
-    router_file = deployment.directory / str(entry["directory"]) / "router.json"
+    router_file = deployment.directory / str(usable["directory"]) / "router.json"
     if not router_file.is_file():
         return None
     loaded = ssh_target.read_json(router_file)
     return loaded if isinstance(loaded, dict) else None
+
+
+def _margin_unchanged(
+    deployment: Deployment,
+    context: StageContext,
+    before: Mapping[str, Any],
+    active_dir: Path,
+) -> bool:
+    recorded_margin = before.get("deadline_margin_digest")
+    if isinstance(recorded_margin, str) and recorded_margin:
+        return recorded_margin == context.input_digest("deadline_margin")
+    active_fleet = ssh_target.read_json(active_dir / "fleet.json")
+    before_timeout = (active_fleet.get("engine") or {}).get("first_token_timeout_s")
+    cal_file = active_dir / "first-token-calibration.json"
+    if not isinstance(before_timeout, (int, float)) or not cal_file.is_file():
+        return False
+    before_cand = ssh_target.read_json(cal_file).get("candidate_deadline_s")
+    if not isinstance(before_cand, (int, float)):
+        return False
+    return round(float(before_timeout) - float(before_cand), 6) == round(
+        settings(deployment.env).margin_s, 6
+    )
 
 
 def can_adopt_in_context(
@@ -759,10 +1095,11 @@ def can_adopt_in_context(
     before = _recorded_router_before(deployment, target_host)
     if before is None:
         return False
-    before_dir = active_limits_dir(deployment.directory, before)
-    if before_dir is None:
+    active_dir = active_limits_dir(deployment.directory, before)
+    adopted_dir = adopted_limits_dir(deployment.directory, before)
+    if active_dir is None or adopted_dir is None:
         return False
-    before_fleet = ssh_target.read_json(before_dir / "fleet.json")
+    before_fleet = active_router_fleet(active_dir, adopted_dir)
     new_limits = context.outputs("fleet-limits")
     new_fleet = ssh_target.read_json(new_limits / "fleet.json")
     new_cal_path = new_limits / "first-token-calibration.json"
@@ -771,11 +1108,7 @@ def can_adopt_in_context(
         cand = ssh_target.read_json(new_cal_path).get("candidate_deadline_s")
         if isinstance(cand, (int, float)):
             new_candidate = float(cand)
-    record = run_record.read(deployment.directory)
-    prev_limits = record["stages"].get("fleet-limits") or {}
-    margin_unchanged = prev_limits.get("input_digests", {}).get(
-        "deadline_margin"
-    ) == context.input_digest("deadline_margin")
+    margin_unchanged = _margin_unchanged(deployment, context, before, active_dir)
     _, _, package = deployment.package_of(context)
     role_name = deployment.router_role(target_host)
     router_env = deployment.role_env(package, role_name)
@@ -822,8 +1155,8 @@ def _router_limit_targets(
     context: StageContext,
     current_host: Host,
     current_before: Mapping[str, Any],
-) -> list[tuple[Host, Path, str]]:
-    targets: list[tuple[Host, Path, str]] = []
+) -> list[tuple[Host, Path, Path, str]]:
+    targets: list[tuple[Host, Path, Path, str]] = []
     seen: set[str] = set()
     for host_id in ssh_target.Topology(deployment).instances(ROUTER):
         if host_id in seen:
@@ -836,23 +1169,31 @@ def _router_limit_targets(
         )
         if info is None:
             continue
-        local_dir = active_limits_dir(deployment.directory, info)
-        if local_dir is None:
+        active_dir = active_limits_dir(deployment.directory, info)
+        adopted_dir = adopted_limits_dir(deployment.directory, info)
+        if active_dir is None or adopted_dir is None:
             continue
-        rel = local_dir.relative_to(deployment.directory)
-        targets.append((deployment.host(host_id), local_dir, f"runs/deploy/{context.run_id}/{rel}"))
+        rel = active_dir.relative_to(deployment.directory)
+        targets.append(
+            (
+                deployment.host(host_id),
+                active_dir,
+                adopted_dir,
+                f"runs/deploy/{context.run_id}/{rel}",
+            )
+        )
     return targets
 
 
 def _sync_limit_files(
     ssh: Any,
     remote_dir: str,
-    targets: Sequence[tuple[Host, Path, str]],
+    targets: Sequence[tuple[Host, Path, Path, str]],
     source_dir: Path,
     names: Sequence[str],
     stage: str,
 ) -> None:
-    for router_host, _, remote_rel in targets:
+    for router_host, _, _, remote_rel in targets:
         for name in names:
             local_file = source_dir / name
             if local_file.is_file():
@@ -868,15 +1209,15 @@ def _sync_limit_files(
 def _write_adopted_router_fleet(
     ssh: Any,
     remote_dir: str,
-    targets: Sequence[tuple[Host, Path, str]],
+    targets: Sequence[tuple[Host, Path, Path, str]],
     new_fleet: Mapping[str, Any],
     router_env: Mapping[str, str],
     stage_dir: Path,
     stage: str,
 ) -> None:
     resolved_engines = [resolve_urls(entry, router_env) for entry in new_fleet.get("engines", [])]
-    for index, (router_host, before_dir, remote_rel) in enumerate(targets):
-        merged = copy.deepcopy(ssh_target.read_json(before_dir / "fleet.json"))
+    for index, (router_host, active_dir, _, remote_rel) in enumerate(targets):
+        merged = copy.deepcopy(ssh_target.read_json(active_dir / "fleet.json"))
         merged["engines"] = resolved_engines
         staged = stage_dir / f"adopted-fleet-{index}.json"
         ssh_target.write_json(staged, merged)
@@ -909,11 +1250,12 @@ def adopt_on_router(
         return None
     if before.get("settings") != state["settings"] or before.get("mounts") != state["mounts"]:
         return None
-    before_dir = active_limits_dir(deployment.directory, before)
-    if before_dir is None:
+    active_dir = active_limits_dir(deployment.directory, before)
+    adopted_dir = adopted_limits_dir(deployment.directory, before)
+    if active_dir is None or adopted_dir is None:
         return None
 
-    before_fleet = ssh_target.read_json(before_dir / "fleet.json")
+    before_fleet = active_router_fleet(active_dir, adopted_dir)
     new_limits_dir = context.outputs("fleet-limits")
     new_fleet = ssh_target.read_json(new_limits_dir / "fleet.json")
     new_cal_path = new_limits_dir / "first-token-calibration.json"
@@ -922,11 +1264,7 @@ def adopt_on_router(
         cand = ssh_target.read_json(new_cal_path).get("candidate_deadline_s")
         if isinstance(cand, (int, float)):
             new_candidate = float(cand)
-    record = run_record.read(deployment.directory)
-    prev_limits = record["stages"].get("fleet-limits") or {}
-    margin_unchanged = prev_limits.get("input_digests", {}).get(
-        "deadline_margin"
-    ) == context.input_digest("deadline_margin")
+    margin_unchanged = _margin_unchanged(deployment, context, before, active_dir)
     env, remote_dir, package = deployment.package_of(context)
     router_env = deployment.role_env(package, deployment.router_role(host.id))
     new_urls = resolved_url_map(new_fleet, router_env)
@@ -1036,12 +1374,12 @@ def adopt_on_router(
                 detail = joined.get("error") or f"join {iid} {joined.get('outcome', 'failed')}"
                 raise CheckFailed(f"router refused to join {iid}: {detail}")
     except BaseException:
-        for router_host, backup_dir, remote_rel in targets:
+        for router_host, router_active_dir, router_adopted_dir, remote_rel in targets:
             _sync_limit_files(
                 raw_ssh,
                 remote_dir,
-                [(router_host, backup_dir, remote_rel)],
-                backup_dir,
+                [(router_host, router_active_dir, router_adopted_dir, remote_rel)],
+                router_adopted_dir,
                 limit_names,
                 context.stage,
             )
@@ -1083,13 +1421,16 @@ def adopt_on_router(
     _write_adopted_router_fleet(
         raw_ssh, remote_dir, targets, new_fleet, router_env, context.directory, context.stage
     )
-    active_rel = str(before_dir.relative_to(deployment.directory))
+    active_rel = str(active_dir.relative_to(deployment.directory))
+    adopted_rel = str(new_limits_dir.relative_to(deployment.directory))
     ssh_target.write_json(
         context.directory / "router.json",
         {
             **before,
             **state,
             "active_limits_rel": active_rel,
+            "adopted_limits_rel": adopted_rel,
+            "deadline_margin_digest": context.input_digest("deadline_margin"),
             "resolved_urls": new_urls,
         },
     )
@@ -1119,10 +1460,14 @@ def router_record_extras(
         and hasattr(deployment.supervised, "stop_removed_engines")
     ):
         deployment.supervised.stop_removed_engines(context, ssh)
-    extras: dict[str, Any] = {}
+    extras: dict[str, Any] = {
+        "deadline_margin_digest": context.input_digest("deadline_margin"),
+    }
     limits_dir = context.outputs("fleet-limits")
     if limits_dir.is_relative_to(run_dir):
-        extras["active_limits_rel"] = str(limits_dir.relative_to(run_dir))
+        rel = str(limits_dir.relative_to(run_dir))
+        extras["active_limits_rel"] = rel
+        extras["adopted_limits_rel"] = rel
     try:
         _, _, package = deployment.package_of(context)
         role_name = deployment.router_role(host.id)
@@ -1204,18 +1549,32 @@ def planned_engines(
     if "router-start" in reached and len(keeps) >= 2:
         primary = deployment.primary()
         router_key = run_key("router-start", primary)
-        prev_router = stages.get(router_key)
+        usable_router = usable_router_previous(deployment, primary)
+        router_before = _recorded_router_before(deployment, primary)
         router_decision = decision_by_key.get(router_key)
         gone_reason = f"router_identity[{primary}] is gone"
-        router_live = (
-            isinstance(prev_router, Mapping)
-            and prev_router.get("status") == PASSED
-            and (router_decision is None or gone_reason not in router_decision.reasons)
+        router_live = usable_router is not None and (
+            router_decision is None or gone_reason not in router_decision.reasons
         )
         inputs_hold = True
         recorded_inputs = record.get("inputs") or {}
         for name in _ROUTER_RESTART_INPUTS:
-            if name not in inputs or name not in recorded_inputs:
+            if name not in inputs:
+                inputs_hold = False
+                break
+            if (
+                name == "deadline_margin"
+                and isinstance(router_before, Mapping)
+                and isinstance(router_before.get("deadline_margin_digest"), str)
+                and salt is not None
+            ):
+                if router_before["deadline_margin_digest"] != run_record.keyed(
+                    salt, inputs[name].digest
+                ):
+                    inputs_hold = False
+                    break
+                continue
+            if name not in recorded_inputs:
                 inputs_hold = False
                 break
             saved_digest = recorded_inputs[name].get("digest")
@@ -1231,8 +1590,18 @@ def planned_engines(
             router_settings.read(deployment.env).get("recovery", {}).get("engine_restart_policy")
         )
         if router_live and inputs_hold and policy != "whole_wave":
-            added_roles = [role for role in current_roles if role not in recorded_roles]
-            joins = [_role_iid(role) for role in added_roles if _role_iid(role) in starts]
+            router_roles = (
+                set((router_before.get("engines") or {}).keys())
+                if isinstance(router_before, Mapping)
+                and isinstance(router_before.get("engines"), Mapping)
+                else recorded_roles
+            )
+            added_roles = [role for role in current_roles if role not in router_roles]
+            joins = [
+                _role_iid(role)
+                for role in added_roles
+                if _role_iid(role) in starts or _role_iid(role) in keeps
+            ]
 
     return {
         "starts": starts,
