@@ -136,7 +136,7 @@ async def await_rows(journal: Path, wanted: set[str]) -> dict[str, dict[str, Any
 
 
 @dataclass(frozen=True)
-class _PhaseRow:
+class PhaseRow:
     """Recorded summary row for one phase of `narwhal check output`."""
 
     phase: str
@@ -149,7 +149,7 @@ def render_output_summary(
     console: Console,
     *,
     lengths: tuple[int, ...],
-    rows: list[_PhaseRow],
+    rows: list[PhaseRow],
     passed: bool,
 ) -> None:
     """Print a frameless `box.SIMPLE_HEAD` summary table for `narwhal check output`."""
@@ -157,6 +157,7 @@ def render_output_summary(
     ascii_only = console.options.ascii_only
     ok_mark = "+" if ascii_only else "✓"
     fail_mark = "x" if ascii_only else "✗"
+    sep = "  |  " if ascii_only else "  ·  "
     head_mark = ok_mark if passed else fail_mark
     head_style = theme.ok if passed else theme.bad
     verdict = "passed" if passed else "failed"
@@ -166,7 +167,7 @@ def render_output_summary(
             (f"{head_mark} ", head_style),
             ("Output check ", theme.strong),
             (verdict, head_style),
-            (f"  ·  prompt tokens: {token_list}" if token_list else "", theme.muted),
+            (f"{sep}prompt tokens: {token_list}" if token_list else "", theme.muted),
         )
     )
     table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
@@ -209,8 +210,13 @@ class OutputCheck:
         self.backend = load_backend(cfg.backend)
         self.prompts = PromptMaker(self.tokenize)
         self.engine: EngineSpec = cfg.engines[0]
-        self._summary_rows: list[_PhaseRow] = []
+        self._summary_rows: list[PhaseRow] = []
         self._quiet = False
+
+    @property
+    def summary_rows(self) -> list[PhaseRow]:
+        """Recorded phase summary rows from the latest output check run."""
+        return list(self._summary_rows)
 
     async def run(self) -> int:
         """Run the output check and return its exit status."""
@@ -286,7 +292,7 @@ class OutputCheck:
                 f"did not return their code ({alone[0]})"
             )
             self._summary_rows.append(
-                _PhaseRow(
+                PhaseRow(
                     f"Single engine ({self.engine.iid})",
                     "fail",
                     f"{passed_alone}/{self.requests}",
@@ -296,7 +302,7 @@ class OutputCheck:
             return self.failed("output_check_invalid", problem)
         self.activity.record_gate("baseline", "ok")
         self._summary_rows.append(
-            _PhaseRow(
+            PhaseRow(
                 f"Single engine ({self.engine.iid})",
                 "ok",
                 f"{self.requests}/{self.requests}",
@@ -341,7 +347,7 @@ class OutputCheck:
                     f"their code ({wrong[0]})"
                 )
                 self._summary_rows.append(
-                    _PhaseRow(
+                    PhaseRow(
                         "Router split requests",
                         "fail",
                         f"{counted}/{self.requests}",
@@ -354,7 +360,7 @@ class OutputCheck:
                 self.activity.record_gate("router split", "fail")
                 problem = f"{self.journal} has no row for {unknown} requests"
                 self._summary_rows.append(
-                    _PhaseRow(
+                    PhaseRow(
                         "Router split requests",
                         "fail",
                         f"{counted}/{self.requests}",
@@ -387,7 +393,7 @@ class OutputCheck:
                     else "split across prefill and decode engines"
                 )
                 self._summary_rows.append(
-                    _PhaseRow(
+                    PhaseRow(
                         "Router split requests",
                         "ok",
                         f"{counted}/{counted}",
@@ -401,7 +407,7 @@ class OutputCheck:
         self.activity.record_gate("router split", "fail")
         problem = f"only {counted} of {self.requests} requests used two engines without a retry"
         self._summary_rows.append(
-            _PhaseRow(
+            PhaseRow(
                 "Router split requests",
                 "fail",
                 f"{counted}/{self.requests}",

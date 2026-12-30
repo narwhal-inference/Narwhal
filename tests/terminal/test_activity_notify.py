@@ -120,8 +120,8 @@ def test_notify_completion_strips_control_characters_and_semicolons_from_osc9():
     tty = _FakeTTY()
     emitted = notify_completion(
         tty,
-        title="deploy\x1b]0;pwn\x07;roll",
-        status="failed\nnow",
+        title="deploy\x1b]0;pwn\x07\x9c\x9b\x9d;roll",
+        status="failed\nnow\x9c",
         environ={"TERM": "xterm-256color", "NARWHAL_NOTIFY": "osc9"},
     )
     assert emitted is True
@@ -131,6 +131,9 @@ def test_notify_completion_strips_control_characters_and_semicolons_from_osc9():
     inner = payload[4:-1]
     assert "\x1b" not in inner
     assert "\x07" not in inner
+    assert "\x9b" not in inner
+    assert "\x9c" not in inner
+    assert "\x9d" not in inner
     assert ";" not in inner
 
 
@@ -181,3 +184,17 @@ def test_live_activity_renders_running_gate_detail_and_notifies_on_tty(monkeypat
     ):
         raise RuntimeError("boom")
     assert "\x1b]9;narwhal check output: failed\x07" in fail_tty.getvalue()
+
+    gate_fail_activity = ToolActivity("check-output")
+    gate_fail_tty = _FakeTTY()
+    gate_fail_console = Console(
+        file=gate_fail_tty, width=100, force_terminal=True, color_system="standard"
+    )
+    with live_activity(
+        gate_fail_activity,
+        title="narwhal check output",
+        console=gate_fail_console,
+        refresh_per_second=0,
+    ):
+        gate_fail_activity.record_gate("router split", "fail")
+    assert "\x1b]9;narwhal check output: failed\x07" in gate_fail_tty.getvalue()

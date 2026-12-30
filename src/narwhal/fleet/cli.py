@@ -597,7 +597,7 @@ def _clock_mmss(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
 
 
-class _FleetLiveView:
+class FleetLiveView:
     """Frameless `Live` progress and in-flight drain countdown view for `narwhal fleet`."""
 
     def __init__(
@@ -705,11 +705,12 @@ class _FleetLiveView:
             countdown.add_column(no_wrap=True)
             countdown.add_column(no_wrap=True)
             countdown.add_column(no_wrap=True)
+            sep = "  |  " if ascii_only else "  ·  "
             countdown.add_row(
                 self._spinner,
                 bar,
                 Text(f"in-flight {tick.in_flight}", style=inflight_style),
-                Text(f"elapsed {_clock_mmss(tick.elapsed_s)}  ·  {rem_label}", style=theme.muted),
+                Text(f"elapsed {_clock_mmss(tick.elapsed_s)}{sep}{rem_label}", style=theme.muted),
             )
             parts.append(countdown)
         elif current is not None:
@@ -731,7 +732,7 @@ class _FleetLiveView:
         return Group(*parts)
 
     @contextlib.contextmanager
-    def shown(self) -> Iterator[_FleetLiveView]:
+    def shown(self) -> Iterator[FleetLiveView]:
         """Display the transient live view while the fleet operation runs."""
         live = Live(
             get_renderable=self.frame,
@@ -752,8 +753,8 @@ class _FleetLiveView:
 def _fleet_live_context(
     args: argparse.Namespace,
     console: Console | None,
-) -> contextlib.AbstractContextManager[_FleetLiveView | None]:
-    """Create a `_FleetLiveView` context for interactive TTY actions, or a null context."""
+) -> contextlib.AbstractContextManager[FleetLiveView | None]:
+    """Create a `FleetLiveView` context for interactive TTY actions, or a null context."""
     if console is None or args.action == "status":
         return contextlib.nullcontext(None)
     if args.action == "restart":
@@ -786,7 +787,7 @@ def _fleet_live_context(
     else:
         target_label = "fleet"
         steps = ("reset",)
-    return _FleetLiveView(
+    return FleetLiveView(
         console, action=args.action, target_label=target_label, step_order=steps
     ).shown()
 

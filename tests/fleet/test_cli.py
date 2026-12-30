@@ -1260,13 +1260,13 @@ def test_drain_wait_reports_live_drain_ticks_and_renders_rich_table_on_tty(
         lambda *, json=False: None if json else tty_console,
     )
 
-    original_on_tick = cli._FleetLiveView.on_drain_tick
+    original_on_tick = cli.FleetLiveView.on_drain_tick
 
     def capture_tick(self, tick: cli.actions.DrainTick) -> None:
         seen_ticks.append(tick)
         original_on_tick(self, tick)
 
-    monkeypatch.setattr(cli._FleetLiveView, "on_drain_tick", capture_tick)
+    monkeypatch.setattr(cli.FleetLiveView, "on_drain_tick", capture_tick)
 
     code = command.main(["fleet", "drain", "d0", "--wait", "--deadline", "120", "--router", HOLDER])
 
@@ -1284,7 +1284,7 @@ def test_drain_wait_reports_live_drain_ticks_and_renders_rich_table_on_tty(
 
     frame_buf = io.StringIO()
     frame_console = Console(file=frame_buf, force_terminal=True, width=110)
-    view = cli._FleetLiveView(
+    view = cli.FleetLiveView(
         frame_console,
         action="drain",
         target_label="d0",
@@ -1343,7 +1343,17 @@ def test_color_always_renders_rich_tables_for_remove_readmit_join_and_reset(
             {"iid": "d2", "url": "http://d2:8000", "role": "decode"},
         ],
     )
-    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    from pathlib import Path as _Path
+
+    from narwhal.files import write_private
+
+    layout_yaml = _Path(__file__).resolve().parents[2] / "deploy/layouts/ssh/fleet.yaml"
+    fleet_file.write_text(layout_yaml.read_text(encoding="utf-8"))
+    (tmp_path / "ssh.known_hosts").write_text("host-a ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n")
+    write_private(
+        tmp_path / "narwhal-fleet-secrets.yaml",
+        f"routerToken: {TOKEN}\nattestationKey: {'b' * 64}\nengineKey: {'c' * 64}\n".encode(),
+    )
     reset_code = command.main(
         [
             "--color",

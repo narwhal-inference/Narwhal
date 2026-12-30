@@ -276,7 +276,7 @@ async def test_output_check_populates_tool_activity_and_renders_rich_summary_on_
     output.render_output_summary(
         summary_console,
         lengths=(255, 256, 257, 938),
-        rows=runner._summary_rows,
+        rows=runner.summary_rows,
         passed=True,
     )
     summary_text = summary_buf.getvalue()
@@ -299,13 +299,14 @@ def test_check_cli_check_output_preserves_json_command_result(
 
     fleet_path = tmp_path / "fleet.json"
     fleet_path.write_text(json.dumps(fleet))
-    orig_init = OutputCheck.__init__
+    real_async_client = httpx.AsyncClient
+    mock_transport = httpx.MockTransport(fake)
 
-    def patched_init(self, cfg, router_url, journal, requests=8, **kwargs):
-        kwargs["transport"] = httpx.MockTransport(fake)
-        orig_init(self, cfg, router_url, journal, requests=8, **kwargs)
+    def make_client(*args, **kwargs):
+        kwargs["transport"] = mock_transport
+        return real_async_client(*args, **kwargs)
 
-    monkeypatch.setattr(OutputCheck, "__init__", patched_init)
+    monkeypatch.setattr(output.httpx, "AsyncClient", make_client)
 
     code = check_cli.main(
         [
@@ -323,4 +324,4 @@ def test_check_cli_check_output_preserves_json_command_result(
 
     doc = json.loads(capsys.readouterr().out)
     assert (code, doc["status"], doc["operation"]) == (0, "success", "check-output")
-    assert doc["data"] == {"requests": 8, "prompt_tokens": [255, 256, 257, 938]}
+    assert doc["data"] == {"requests": output.REQUESTS, "prompt_tokens": [255, 256, 257, 938]}

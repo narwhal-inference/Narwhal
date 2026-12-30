@@ -28,9 +28,9 @@ _OSC9_TERMS = frozenset({"iterm.app", "ghostty", "wezterm", "hyper", "mintty"})
 
 
 def _sanitize_osc(text: str) -> str:
-    """Strip ASCII control characters and semicolons from an OSC notification payload."""
+    """Strip ASCII and C1 control characters and semicolons from an OSC notification payload."""
     return "".join(
-        " " if ch == ";" else ch for ch in text if ord(ch) >= 0x20 and ord(ch) != 0x7F
+        " " if ch == ";" else ch for ch in text if ord(ch) >= 0x20 and not (0x7F <= ord(ch) <= 0x9F)
     ).strip()
 
 
@@ -424,4 +424,12 @@ def live_activity(
         outcome = "failed"
         raise
     finally:
+        if outcome == "done":
+            snap = activity.snapshot()
+            gates = snap.get("gates") or ()
+            pairs = snap.get("pairs") or ()
+            if any(g.get("status") == "fail" for g in gates) or any(
+                p.get("status") == "fail" for p in pairs
+            ):
+                outcome = "failed"
         notify_completion(active.file, title=title, status=outcome)
