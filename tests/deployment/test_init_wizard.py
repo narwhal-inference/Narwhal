@@ -687,6 +687,7 @@ def test_wizard_ssh_online_mode_calls_ssh_init_and_text_step_eof_cancels(
             "ENTER",
             "ENTER",
             "ENTER",
+            "ENTER",
             "DOWN",
             "ENTER",
         ]
