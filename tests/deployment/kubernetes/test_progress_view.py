@@ -93,18 +93,20 @@ def test_cluster_roll_renders_frameless_summary_and_notifies_ready_and_timeout(
             "status": {"stage": "router-start", "engines": "2/2"},
         }
     )
-    wanted_fleet = with_defaults(
-        {
-            **live_fleet,
-            "spec": {
-                **live_fleet["spec"],
-                "engines": {
-                    **live_fleet["spec"]["engines"],
-                    "image": "ghcr.io/example/engine@sha256:" + "2" * 64,
-                },
+    wanted_fleet = {
+        "apiVersion": "narwhal-inference.com/v1alpha1",
+        "kind": "NarwhalFleet",
+        "metadata": {"name": "fleet", "namespace": "ns"},
+        "spec": {
+            "engines": {
+                "image": "ghcr.io/example/engine@sha256:" + "2" * 64,
+                "model": {"name": "m"},
+                "nodeCount": 2,
+                "modelVolume": {"persistentVolumeClaim": {"claimName": "models"}},
             },
-        }
-    )
+            "release": {"version": "0.64.1", "manifestSha256": "a" * 64},
+        },
+    }
     outcome_state = {"outcome": "ready"}
 
     class _FakeSession:
@@ -137,8 +139,8 @@ def test_cluster_roll_renders_frameless_summary_and_notifies_ready_and_timeout(
                 stall=None,
             )
 
-        def export_evidence(self):
-            return SimpleNamespace(copied=[], truncated=False)
+        def export(self):
+            return SimpleNamespace(data=lambda: {})
 
     monkeypatch.setattr(kubernetes_cli, "Session", _FakeSession)
     monkeypatch.setattr(kubernetes_cli, "locked", lambda _directory: contextlib.nullcontext())
