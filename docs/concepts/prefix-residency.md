@@ -97,7 +97,9 @@ The router skips prefix lookup and estimates the request cold when any of these 
 - The prompt contains fewer than two tokens.
 - The engine returns zero token IDs.
 - `engine_contract` sets `speculative_config` to anything other than `disabled`.
-- The request body includes non-text content, `truncate_prompt_tokens`, `documents`, or `reasoning_effort`.
+- The request body includes non-text content, `truncate_prompt_tokens`, or a render field that the backend does not match during tokenization.
+
+vLLM matches `documents` and `reasoning_effort` on Jinja chat templates, and SGLang matches `reasoning_effort`. Requests that set `truncate_prompt_tokens`, `documents` on SGLang, or `reasoning_effort` on vLLM Harmony models bypass prefix lookup.
 
 Because `cache_salt` enters the root hash, salted requests match only blocks cached under the same salt.
 

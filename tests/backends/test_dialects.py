@@ -135,3 +135,149 @@ def test_llamacpp_tokenize_response_counts_the_returned_tokens(payload, count):
 )
 def test_llamacpp_context_limit_is_the_context_of_one_slot(props, limit):
     assert dialect("llamacpp").context_limit(props, "m") == limit
+
+
+def test_vllm_tokenize_request_merges_documents_and_reasoning_effort_into_template_kwargs():
+    vllm = dialect("vllm")
+    user_kwargs = {"custom": 1}
+    body = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "documents": [{"title": "a", "text": "body"}],
+        "reasoning_effort": "high",
+        "truncate_prompt_tokens": 64,
+        "chat_template_kwargs": user_kwargs,
+    }
+
+    payload = vllm.tokenize_request("m", body)
+
+    assert payload == {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {
+            "custom": 1,
+            "documents": [{"title": "a", "text": "body"}],
+            "reasoning_effort": "high",
+            "enable_thinking": True,
+        },
+    }
+    assert user_kwargs == {"custom": 1}
+    assert "documents" not in payload
+    assert "reasoning_effort" not in payload
+    assert "truncate_prompt_tokens" not in payload
+
+
+def test_vllm_tokenize_request_respects_explicit_enable_thinking_and_none_effort():
+    vllm = dialect("vllm")
+
+    explicit = vllm.tokenize_request(
+        "m",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "low",
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+    )
+    disabled = vllm.tokenize_request(
+        "m",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "none",
+        },
+    )
+    nulls = vllm.tokenize_request(
+        "m",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "documents": None,
+            "reasoning_effort": None,
+        },
+    )
+    bad_kwargs = vllm.tokenize_request(
+        "m",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "documents": [{"title": "a", "text": "b"}],
+            "chat_template_kwargs": "invalid",
+        },
+    )
+
+    assert explicit["chat_template_kwargs"] == {
+        "enable_thinking": False,
+        "reasoning_effort": "low",
+    }
+    assert disabled["chat_template_kwargs"] == {
+        "reasoning_effort": "none",
+        "enable_thinking": False,
+    }
+    assert "chat_template_kwargs" not in nulls
+    assert bad_kwargs["chat_template_kwargs"] == "invalid"
+
+
+def test_vllm_render_fields_cacheable_scopes_harmony_and_bad_kwargs():
+    vllm = dialect("vllm")
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+
+    assert vllm.cacheable_render_fields == ("documents", "reasoning_effort")
+    assert vllm.render_fields_cacheable(body, architecture="Qwen3_5ForConditionalGeneration") == (
+        "documents",
+        "reasoning_effort",
+    )
+    assert vllm.render_fields_cacheable(body, architecture="GptOssForCausalLM") == ("documents",)
+    assert vllm.render_fields_cacheable({**body, "chat_template_kwargs": "bad"}) == ()
+
+
+def test_sglang_tokenize_request_forwards_reasoning_effort_only():
+    sglang = dialect("sglang")
+    body = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "documents": [{"title": "a", "text": "body"}],
+        "reasoning_effort": "medium",
+        "truncate_prompt_tokens": 64,
+    }
+
+    payload = sglang.tokenize_request("m", body)
+
+    assert payload == {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "reasoning_effort": "medium",
+    }
+    assert sglang.cacheable_render_fields == ("reasoning_effort",)
+
+
+def test_dialect_forwards_truncate_prompt_tokens_on_completions_when_listed():
+    from narwhal.engines.dialect import EngineDialect
+
+    class TruncatingDialect(EngineDialect):
+        """Test dialect that forwards truncation on both chat and completion prompts."""
+
+        name = "truncating"
+        tokenize_passthrough = ("truncate_prompt_tokens",)
+        render_passthrough = ("documents", "reasoning_effort")
+        cacheable_render_fields = ("documents", "reasoning_effort", "truncate_prompt_tokens")
+
+        def request_id(self, rid):
+            return {}, {}
+
+        def token_id_fields(self):
+            return {}
+
+    custom = TruncatingDialect()
+    assert custom.tokenize_request("m", {"prompt": "hi", "truncate_prompt_tokens": 32}) == {
+        "model": "m",
+        "prompt": "hi",
+        "truncate_prompt_tokens": 32,
+    }
+    assert custom.render_request(
+        "m",
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "documents": [{"title": "t", "text": "x"}],
+            "reasoning_effort": "low",
+        },
+    ) == {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "documents": [{"title": "t", "text": "x"}],
+        "reasoning_effort": "low",
+    }

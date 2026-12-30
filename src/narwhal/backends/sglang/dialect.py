@@ -23,7 +23,9 @@ class SglangDialect(EngineDialect):
         "chat_template_kwargs",
         "add_generation_prompt",
         "add_special_tokens",
+        "reasoning_effort",
     )
+    cacheable_render_fields = ("reasoning_effort",)
     decode_reserved_tokens = 512
     reports_output_tokens = True
     role_chunk_with_output = True
