@@ -74,6 +74,7 @@ class _SimRequest(Request):
     borrowed: bool = False
     single_leg: bool = False
     host_cached_tokens: dict[str, int] = _EMPTY_INT_DICT
+    priority: str = "P0"
 
 
 def _wanted_output_len(request: Request) -> int:

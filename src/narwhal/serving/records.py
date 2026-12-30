@@ -185,6 +185,16 @@ def refuse_request(state: RequestLifecycle, exc: PlacementRefused) -> JSONRespon
         )
         headers = {"retry-after": "1"}
         log.info("refused %s: decode %s", rid, cause)
+    elif cause == "priority_pressure":
+        detail = (
+            f"refused: {req.priority} pool pressure {priced_s:.2f} exceeds its admission ceiling"
+        )
+        message = (
+            f"{req.priority} traffic is held while fleet load exceeds its configured ceiling; "
+            "retry when pool pressure drops"
+        )
+        headers = {"retry-after": "1"}
+        log.info("refused %s: %s pool pressure %.2f", rid, req.priority, priced_s)
     elif cause == "aggregate_unpriced":
         detail = (
             "refused: aggregate prefill has no calibrated price while every candidate "

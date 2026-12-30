@@ -956,6 +956,44 @@
       },
       "type": "counter"
     },
+    "narwhal_priority_admission_wait_seconds": {
+      "help": "Admission queue wait per original request by priority class",
+      "series": {
+        "narwhal_priority_admission_wait_seconds_bucket": [
+          "le",
+          "priority",
+          "slo"
+        ],
+        "narwhal_priority_admission_wait_seconds_count": [
+          "priority",
+          "slo"
+        ],
+        "narwhal_priority_admission_wait_seconds_sum": [
+          "priority",
+          "slo"
+        ]
+      },
+      "type": "histogram"
+    },
+    "narwhal_priority_queued": {
+      "help": "Requests waiting in the admission queue by priority class",
+      "series": {
+        "narwhal_priority_queued": [
+          "priority"
+        ]
+      },
+      "type": "gauge"
+    },
+    "narwhal_priority_requests": {
+      "help": "Original requests by priority class and terminal outcome",
+      "series": {
+        "narwhal_priority_requests_total": [
+          "priority",
+          "terminal"
+        ]
+      },
+      "type": "counter"
+    },
     "narwhal_probation_instances": {
       "help": "Engines the drift instrument has deprioritized",
       "series": {

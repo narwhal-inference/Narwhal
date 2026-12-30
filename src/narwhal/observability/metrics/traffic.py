@@ -192,6 +192,22 @@ def render_admission(state: dict) -> Iterator[Metric]:
             help_text,
             [({}, admission.get(field_name, 0))],
         )
+    queued_by_priority = admission.get("queued_by_priority") or {}
+    yield gauge(
+        "narwhal_priority_queued",
+        "Requests waiting in the admission queue by priority class",
+        [({"priority": level}, count) for level, count in sorted(queued_by_priority.items())],
+    )
+    priority_outcomes = admission.get("priority_outcomes") or {}
+    yield counter(
+        "narwhal_priority_requests_total",
+        "Original requests by priority class and terminal outcome",
+        [
+            ({"priority": level, "terminal": terminal}, count)
+            for level, outcomes in sorted(priority_outcomes.items())
+            for terminal, count in sorted(outcomes.items())
+        ],
+    )
     seats = (state.get("seats") or {}).get("engines") or {}
     yield gauge(
         "narwhal_engine_seats",

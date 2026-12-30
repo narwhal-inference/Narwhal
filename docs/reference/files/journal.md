@@ -74,6 +74,7 @@ Fields ending in `_s` measure time in seconds. `arrived` and `attempt_failures[]
 | --- | --- | --- |
 | `rid` | string | Router-assigned request ID (UUID). |
 | `client_rid` | string or null | Client `x-request-id` request header value. |
+| `priority` | string | Admission priority class assigned to the request: `P0`, `P1`, or `P2`. |
 | `arrived` | float | Monotonic arrival timestamp. |
 | `input_len` | integer | Prompt length in tokens from `input_len_source`, or `0` if the request ended before prompt sizing. |
 | `input_sized` | boolean | True when the router sized the prompt. |
@@ -118,7 +119,7 @@ The router adds these fields when they apply:
 | `refused`, `rejected`, or `expired` | `true` | `terminal` has the matching value. |
 | `cancelled` | `true` | `terminal` is `cancelled`. |
 | `cancelled_phase` | string | `terminal` is `cancelled`. Request phase when the client disconnected. |
-| `refused_cause` | string | Admission refused the request: `prompt`, `queue`, `aggregate_unpriced`, or `decode`. |
+| `refused_cause` | string | Admission refused the request: `prompt`, `queue`, `aggregate_unpriced`, `decode`, or `priority_pressure`. |
 | `readiness_reason` | string | The router rejected the request with HTTP 503 while not ready. Holds the HTTP 503 `reason`, which can differ from `/ready` (for example, `standby: the primary router is serving` or `engine identity validation pending` while `/ready` reports `shadowing`). |
 | `standby_refusal` | `true` | A router configured to retry refusals on its peer rejected the request before counting it as offered. |
 

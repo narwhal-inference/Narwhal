@@ -65,7 +65,16 @@ REJECTED_REASONS = ("inflight_limit", "saturated", "not_ready")
 INFLIGHT_LIMIT_MESSAGE = "router in-flight limit reached"
 DEADLINE_MESSAGE = "original request deadline expired"
 EXPIRED_REASONS = ("deadline", "queue_timeout", "handoff")
-REFUSED_CAUSES = ("queue", "prompt", "aggregate_unpriced", "slot_wait", "kv_capacity", "tpot")
+REFUSED_CAUSES = (
+    "queue",
+    "prompt",
+    "aggregate_unpriced",
+    "slot_wait",
+    "kv_capacity",
+    "tpot",
+    "priority_pressure",
+)
+TERMINALS = ("completed", "refused", "rejected", "expired", "failed", "cancelled", "invalid")
 OUTCOME_REASONS = {
     "failed": FAILED_REASONS,
     "rejected": REJECTED_REASONS,

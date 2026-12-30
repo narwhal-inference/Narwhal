@@ -308,8 +308,10 @@ Admission seats, queue depths, saturation, and refusal counts.
 | --- | --- | --- |
 | `inflight` | integer | Number of requests with an admission seat. |
 | `queued` | integer | Number of requests in the admission queue. |
-| `queue_capacity` | integer | Maximum size of the admission queue, from `serving.queue_capacity`. |
+| `queued_by_priority` | map of integers | Requests in the admission queue by priority class (`P0`, `P1`, `P2`). |
+| `queue_capacity` | integer | Maximum size of the `P0` admission queue, from `serving.queue_capacity`. |
 | `queue_high_water` | integer | Highest recorded depth of the admission queue. |
+| `priority_outcomes` | map of maps of integers | Request counts grouped by priority class (`P0`, `P1`, `P2`) and terminal outcome. |
 | `waiting_prefill` | integer | Number of requests waiting for a prefill seat. |
 | `waiting_decode` | integer | Number of requests waiting for a decode seat. |
 | `limit` | integer | In-flight limit: `--max-concurrent` of `narwhal-serve`, else `serving.max_connections`. |
@@ -360,7 +362,7 @@ Requests held by the HTTP layer, attempt and retry counts, and token totals.
 | Field | Type | Description |
 | --- | --- | --- |
 | `http_retained` | integer | Completion requests in the router, admitted or queued. |
-| `http_retained_limit` | integer | Completion requests the ingress accepts at most: the in-flight limit plus `serving.queue_capacity`. |
+| `http_retained_limit` | integer | Completion requests the ingress accepts at most: the in-flight limit plus `serving.queue_capacity`, `serving.p1_queue_capacity`, and `serving.p2_queue_capacity`. |
 | `http_retained_high_water` | integer | Maximum completion requests the router has retained at once. |
 | `prefill_attempts` | integer | Attempts started, retries included. Each attempt starts with its prefill leg. |
 | `decode_attempts` | integer | Decode legs started, retries included. |

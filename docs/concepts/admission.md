@@ -47,6 +47,14 @@ A queued request leaves without dispatching in three cases:
 - The request reaches its overall request deadline.
 - In `predictive` mode, the request fails an admission check while waiting, so the router refuses it.
 
+### Priority classes
+
+The router supports three priority classes: `P0` for primary SLO traffic, `P1` for secondary traffic, and `P2` for background work. Untagged requests always default to `P0`.
+
+Configure `serving.priority_header` to read `P0`, `P1`, or `P2` from a lowercase HTTP header or the `narwhal_priority` body field. Set `serving.priority_auth_env` to verify Bearer credentials against a shared secret or a JSON token-to-priority map. Authenticated callers can downgrade priority below their credential class, and can never upgrade above it. The router strips `narwhal_priority` before forwarding requests to engines.
+
+Admission and seat queues serve `P0` before `P1`, and `P1` before `P2`, in arrival order within each class. Separate `p1_queue_capacity` and `p2_queue_capacity` limits prevent lower-priority traffic from exhausting `P0` queue slots. When pool load exceeds `p1_max_pressure` or `p2_max_pressure`, lower-priority traffic waits in its own queue or returns HTTP 429 `priority_pressure` when unqueued. `P2` requests wait whenever any `P0` waiter is queued, and never trigger urgent role-switch alarms.
+
 ## Predictive admission
 
 `serving.admission` selects the mode. `predictive` refuses requests projected to miss the SLO, while `open` disables predictive refusals and enforces only capacity and queue limits. In `predictive` mode, the router checks requests while they wait for an admission or prefill seat, and again after prefill placement before prefill starts.

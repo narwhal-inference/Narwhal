@@ -148,7 +148,8 @@ PAGES = (
                 "expired or cancelled by the client.",
                 "traffic",
                 "narwhal_(offered|unsized_offered|served|slo_met|served_after_retry|refused|"
-                "rejected|standby_refusals|invalid_requests|failed|expired|cancelled)_total",
+                "rejected|standby_refusals|invalid_requests|failed|expired|cancelled|"
+                "priority_requests)_total",
             ),
             Section(
                 "Attempts, retries and tokens",
@@ -165,7 +166,8 @@ PAGES = (
                 "traffic",
                 "narwhal_(http_retained.*|admission_.*|router_loop_lag_seconds|"
                 "request_sizing_delay_seconds|media_length_estimates_total|"
-                "saturation_threshold_seconds|queued|queue_.*|"
+                "saturation_threshold_seconds|queued|queue_.*|priority_queued|"
+                "priority_admission_wait_seconds|"
                 "waiting_.*|engine_seats|seat_seconds)",
             ),
             Section(

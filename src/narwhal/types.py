@@ -22,6 +22,8 @@ LEG_CLASSES = (
     LEG_STREAM,
 )
 FAILURE_CLASSES = (*LEG_CLASSES, LIVENESS)
+PRIORITIES = ("P0", "P1", "P2")
+PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
 
 
 class Phase(StrEnum):
@@ -66,6 +68,7 @@ class Request:
     borrowed: bool = False
     single_leg: bool = False
     host_cached_tokens: dict[str, int] = field(default_factory=dict)
+    priority: str = "P0"
 
     @property
     def length(self) -> int:

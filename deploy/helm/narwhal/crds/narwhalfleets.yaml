@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "2abac7e981af4a99576c8c77bb36ba976da690027d033b10f985c70984a4be82"
+    "narwhal-inference.com/schema-sha256": "05e9118a5f7a425f7f3e4ad8104d77dc0616680c73177be216a7b0a35901b1ee"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -797,6 +797,46 @@ spec:
                     queueTimeoutS:
                       type: "string"
                       description: "Seconds a request may wait in total in the admission queue and for a prefill seat; positive with a queue. Default \"0.0\""
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                    priorityHeader:
+                      type: "string"
+                      description: "Lowercase HTTP header name for request priority tags (P0, P1, or P2); empty disables header tagging. Default \"\""
+                      maxLength: 64
+                      pattern: "^(|[a-z][a-z0-9-]*)$"
+                    priorityAuthEnv:
+                      type: "string"
+                      description: "Environment variable holding a Bearer token secret or JSON token-to-priority map; empty skips credential checks. Default \"\""
+                      maxLength: 64
+                      pattern: "^(|[A-Z_][A-Z0-9_]*)$"
+                    p1QueueCapacity:
+                      type: "integer"
+                      description: "Queued P1 requests permitted without consuming P0 queue slots; 0 disables P1 queueing. Default 0"
+                      minimum: 0
+                      maximum: 2147483647
+                    p1QueueTimeoutS:
+                      type: "string"
+                      description: "Seconds a P1 request may wait in queues; 0 falls back to queue_timeout_s. Default \"0.0\""
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                    p1MaxPressure:
+                      type: "string"
+                      description: "Maximum pool load ratio allowing P1 admission; 0 disables the pressure ceiling. Default \"0.0\""
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                    p2QueueCapacity:
+                      type: "integer"
+                      description: "Queued P2 requests permitted without consuming P0 queue slots; 0 disables P2 queueing. Default 0"
+                      minimum: 0
+                      maximum: 2147483647
+                    p2QueueTimeoutS:
+                      type: "string"
+                      description: "Seconds a P2 request may wait in queues; 0 falls back to queue_timeout_s. Default \"0.0\""
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                    p2MaxPressure:
+                      type: "string"
+                      description: "Maximum pool load ratio allowing P2 admission; 0 disables the pressure ceiling. Default \"0.0\""
                       maxLength: 16
                       pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                     maxAttempts:

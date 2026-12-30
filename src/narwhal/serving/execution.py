@@ -392,6 +392,8 @@ def _decode_slot_check(
 
 
 def _note_slot_refusal(router: NarwhalRouter, req: Request) -> None:
+    if req.priority == "P2":
+        return
     router.scheduler.slot_refusals.note(req)
     if router.controller.note_slot_refusal(at=router._clock()):
         router.control_wakeup.set()
@@ -739,7 +741,12 @@ async def serve_request(
 ) -> StreamingResponse | JSONResponse:
     """Size and execute one request and return its stream, JSON body, or error response."""
     router, req = state.router, state.request
-    body = {**body, "model": router.cfg.model}
+    if "narwhal_priority" in body:
+        body = {k: v for k, v in body.items() if k != "narwhal_priority"} | {
+            "model": router.cfg.model
+        }
+    else:
+        body = {**body, "model": router.cfg.model}
     engine_headers = forward_headers(headers)
     try:
         sizing = router._clock()

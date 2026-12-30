@@ -35,7 +35,9 @@ def inspect_config(config: FleetConfig, source: str | Path) -> dict[str, Any]:
                 "data_keepalive_connections": max(1, config.max_connections // 2),
                 "control_keepalive_connections": max(1, control_connections // 2),
                 "max_concurrent": config.max_connections,
-                "http_retained_limit": config.max_connections + config.serving.queue_capacity,
+                "http_retained_limit": (
+                    config.max_connections + config.serving.total_queue_capacity()
+                ),
                 "uvicorn_graceful_timeout_s": int(config.graceful_timeout_s),
             },
             "artifact_paths": {

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..runtime.standby import control_ready
-from ..types import Instance, Phase, Request, Role
+from ..types import PRIORITIES, Instance, Phase, Request, Role
 from .admission import AdmissionQueue
 from .outcomes import RouterHeld
 from .records import monitoring_degraded_reason
@@ -37,7 +37,10 @@ class Dispatcher:
         self.router = router
         self.queues = {
             phase: AdmissionQueue[Instance](
-                router.max_concurrent, router.cfg.request_timeout_s, clock=router._clock
+                router.max_concurrent,
+                router.cfg.request_timeout_s,
+                clock=router._clock,
+                capacities=dict.fromkeys(PRIORITIES, router.max_concurrent),
             )
             for phase in Phase
         }
@@ -147,7 +150,11 @@ class Dispatcher:
         router.monitor.waiting[request.rid] = request
         try:
             return await self.queues[phase].acquire(
-                reserve, deadline=deadline, wait_s=wait_s, check=recheck
+                reserve,
+                deadline=deadline,
+                wait_s=wait_s,
+                check=recheck,
+                priority=request.priority,
             )
         finally:
             router.monitor.waiting.pop(request.rid, None)

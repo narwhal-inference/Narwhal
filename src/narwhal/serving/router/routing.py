@@ -42,7 +42,7 @@ from ...scheduling.controller import ReactiveController
 from ...scheduling.health import DriftTracker
 from ...scheduling.monitor import InstanceMonitor
 from ...scheduling.scheduler.placement import GlobalScheduler
-from ...types import Instance, Phase, Role, RoleModel
+from ...types import PRIORITIES, Instance, Phase, Role, RoleModel
 from ..admission import AdmissionQueue, PlacementRefused, QueueExpired, QueueFull
 from ..completion import output_cap
 from ..dispatch import Dispatcher, placement_hold
@@ -52,11 +52,13 @@ from ..lifecycle import QUEUE_STAGES, RequestLifecycle
 from ..outcomes import (
     INFLIGHT_LIMIT_MESSAGE,
     OUTCOME_REASONS,
+    TERMINALS,
     RequestExpired,
     RouterHeld,
     error_response,
     failure_reason,
 )
+from ..priority import classify_priority
 from ..records import deadline_response, not_ready_response, overloaded_response, refuse_request
 from ..retry import RetryBudget
 from ..saturation import (
@@ -245,6 +247,7 @@ class NarwhalRouter:
         self.invalid_requests = 0
         self.offered = 0
         self.ingress_inflight = 0
+        self.ingress_by_priority: Counter[str] = Counter()
         self.ingress_high_water = 0
         self.loop_lag_s = 0.0
         self.sizing_delays = RecentDelays(SIZING_WINDOW_S, clock, min_samples=SIZING_MIN_SAMPLES)
@@ -258,6 +261,7 @@ class NarwhalRouter:
         self.outcome_reasons: dict[str, Counter[str]] = {
             terminal: Counter() for terminal in OUTCOME_REASONS
         }
+        self.priority_outcomes: dict[str, Counter[str]] = {level: Counter() for level in PRIORITIES}
         self.adopted = AdoptedCounts(exported=OUTCOME_REASONS)
         self.standby_refusals: Counter[str] = Counter()
         self.attempt_failures: Counter[tuple[str, str]] = Counter()
@@ -303,7 +307,19 @@ class NarwhalRouter:
         self.max_concurrent = max_concurrent if max_concurrent is not None else cfg.max_connections
         self.inflight = 0
         self.admission_queue = AdmissionQueue[bool](
-            cfg.serving.queue_capacity, cfg.serving.queue_timeout_s, clock=clock
+            cfg.serving.queue_capacity,
+            cfg.serving.queue_timeout_s,
+            clock=clock,
+            capacities={
+                "P0": cfg.serving.queue_capacity,
+                "P1": cfg.serving.p1_queue_capacity,
+                "P2": cfg.serving.p2_queue_capacity,
+            },
+            waits={
+                "P0": cfg.serving.queue_timeout_s,
+                "P1": cfg.serving.queue_timeout_for("P1"),
+                "P2": cfg.serving.queue_timeout_for("P2"),
+            },
         )
         self.control_wakeup = asyncio.Event()
         self.dispatcher = Dispatcher(self)
@@ -320,6 +336,16 @@ class NarwhalRouter:
         self.histograms.append(waits)
         self.queue_wait = {
             stage: waits.labels(stage, slo_label(wait_scale)) for stage in QUEUE_STAGES
+        }
+        priority_waits = slo_histogram(
+            "narwhal_priority_admission_wait_seconds",
+            "Admission queue wait per original request by priority class",
+            wait_scale,
+            ("priority",),
+        )
+        self.histograms.append(priority_waits)
+        self.priority_admission_wait = {
+            level: priority_waits.labels(level, slo_label(wait_scale)) for level in PRIORITIES
         }
         self._seat_since: dict[str, float] = {}
         self.seat = self._histogram(
@@ -677,6 +703,30 @@ class NarwhalRouter:
             return "token_ids"
         return "reported" if dialect.reports_output_tokens else "unavailable"
 
+    def pool_pressure(self) -> float:
+        """Return the higher of current prefill and decode pool loads."""
+        return max(
+            self.scheduler.pool_load(Role.PREFILL),
+            self.scheduler.pool_load(Role.DECODE),
+        )
+
+    def _priority_blocked(self, priority: str) -> tuple[str, float]:
+        if priority == "P0":
+            return "", 0.0
+        if self.admission_queue.depth("P0") > 0:
+            return "p0_queued", 0.0
+        if priority == "P2" and (
+            self.dispatcher.queues[Phase.PREFILL].depth("P0") > 0
+            or self.dispatcher.queues[Phase.DECODE].depth("P0") > 0
+        ):
+            return "p0_queued", 0.0
+        ceiling = self.cfg.serving.max_pressure_for(priority)
+        if ceiling is not None:
+            pressure = self.pool_pressure()
+            if pressure > ceiling:
+                return "pressure", pressure
+        return "", 0.0
+
     async def serve(
         self,
         endpoint: str,
@@ -690,6 +740,8 @@ class NarwhalRouter:
         state = lifecycle or RequestLifecycle.offered(self, headers, arrived=arrived)
         rid, arrived = state.rid, state.arrived
         req = state.request
+        if "narwhal_priority" in body:
+            req.priority = classify_priority(headers, self.cfg.serving, body)
         req.input_len = state.input_estimate = self.sizer.estimate_length(body)
         req.wanted_len = output_cap(body)
         state.sized = True
@@ -714,6 +766,11 @@ class NarwhalRouter:
         def reserve() -> bool | None:
             if self.inflight >= self.max_concurrent:
                 return None
+            blocked, pressure = self._priority_blocked(req.priority)
+            if blocked:
+                if blocked == "pressure" and self.cfg.serving.queue_capacity_for(req.priority) == 0:
+                    raise PlacementRefused(pressure, cause="priority_pressure")
+                return None
             state.admit()
             return True
 
@@ -721,12 +778,14 @@ class NarwhalRouter:
             hold = placement_hold(self, Phase.PREFILL)
             if hold:
                 raise RouterHeld(hold)
+            if req.priority == "P2" and self._priority_blocked(req.priority)[0]:
+                return None
             return price_waiting(state)
 
         state.phase = "queue"
         try:
             self.monitor.waiting[rid] = req
-            if self.controller.note_prefill_risk(req, at=self._clock()):
+            if req.priority != "P2" and self.controller.note_prefill_risk(req, at=self._clock()):
                 self.control_wakeup.set()
             began = self._clock()
             try:
@@ -736,6 +795,7 @@ class NarwhalRouter:
                         deadline=state.deadline,
                         wait_s=state.queue_budget_s,
                         check=check,
+                        priority=req.priority,
                     )
                 )
             finally:
@@ -811,8 +871,13 @@ class NarwhalRouter:
             "admission": {
                 "inflight": self.inflight,
                 "queued": len(self.admission_queue),
+                "queued_by_priority": self.admission_queue.depths(),
                 "queue_capacity": self.cfg.serving.queue_capacity,
                 "queue_high_water": self.admission_queue.high_water,
+                "priority_outcomes": {
+                    level: {t: self.priority_outcomes[level][t] for t in TERMINALS}
+                    for level in PRIORITIES
+                },
                 "waiting_prefill": len(self.dispatcher.queues[Phase.PREFILL]),
                 "waiting_decode": len(self.dispatcher.queues[Phase.DECODE]),
                 "limit": self.max_concurrent,
@@ -840,7 +905,8 @@ class NarwhalRouter:
             "handoff": handoff_snapshot(self),
             "serving": {
                 "http_retained": self.ingress_inflight,
-                "http_retained_limit": self.max_concurrent + self.cfg.serving.queue_capacity,
+                "http_retained_limit": self.max_concurrent
+                + self.cfg.serving.total_queue_capacity(),
                 "http_retained_high_water": self.ingress_high_water,
                 "prefill_attempts": self.prefill_attempts,
                 "decode_attempts": self.decode_attempts,

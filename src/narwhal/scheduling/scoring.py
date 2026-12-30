@@ -673,8 +673,12 @@ class SplitScorer:
                 return None
             profiles[inst.iid] = profile
 
-        waiting = [row for row in self.monitor.waiting.values() if row.phase is Phase.PREFILL]
-        if request is not None:
+        waiting = [
+            row
+            for row in self.monitor.waiting.values()
+            if row.phase is Phase.PREFILL and row.priority != "P2"
+        ]
+        if request is not None and request.priority != "P2":
             queued = self.monitor.waiting.get(request.rid)
             if queued is None or queued.phase is not Phase.PREFILL:
                 waiting.append(request)

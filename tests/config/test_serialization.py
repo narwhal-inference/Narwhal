@@ -125,4 +125,4 @@ def test_inspect_config_derives_the_serving_limits(complete_fleet, write_fleet):
 
     result = inspect_config(load(path), path)
 
-    assert result["derived"] == dict(zip(DERIVED_LIMITS, (3, 9, 32, 4, 64, 72, 10), strict=True))
+    assert result["derived"] == dict(zip(DERIVED_LIMITS, (3, 9, 32, 4, 64, 82, 10), strict=True))

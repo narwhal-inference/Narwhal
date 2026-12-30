@@ -19,6 +19,7 @@ These metrics track completion requests: received counts, outcomes, engine attem
 | `narwhal_unsized_offered_total` | counter | | Original requests terminated before input sizing. |
 | `narwhal_expired_total` | counter | `reason` | Original requests terminated by their admission or total deadline, by reason. |
 | `narwhal_served_after_retry_total` | counter | | Requests completed by an attempt after the first. |
+| `narwhal_priority_requests_total` | counter | `priority`, `terminal` | Original requests by priority class and terminal outcome. |
 | `narwhal_refused_total` | counter | `cause` | Requests refused by a projected TTFT or decode check of predictive admission, by cause. |
 | `narwhal_rejected_total` | counter | `reason` | Requests refused with HTTP 429 for capacity or HTTP 503 for router readiness, by reason. |
 | `narwhal_standby_refusals_total` | counter | `reason` | Requests a standby refused while its primary controlled the fleet, for retry on the primary, by reason. |
@@ -63,8 +64,10 @@ One request can take more than one prefill attempt. These metrics count the HTTP
 | `narwhal_queue_high_water` | gauge | | Most requests the admission queue has held. |
 | `narwhal_waiting_prefill` | gauge | | Requests that wait for a prefill seat. |
 | `narwhal_waiting_decode` | gauge | | Requests that wait for a decode seat. |
+| `narwhal_priority_queued` | gauge | `priority` | Requests waiting in the admission queue by priority class. |
 | `narwhal_engine_seats` | gauge | `iid`, `phase` | Engine seats by phase; 0 means no seat limit. |
 | `narwhal_queue_wait_seconds` | histogram | `stage`, `slo` | Wait per original request at each stage it reached: admission, prefill or decode seat. |
+| `narwhal_priority_admission_wait_seconds` | histogram | `priority`, `slo` | Admission queue wait per original request by priority class. |
 | `narwhal_seat_seconds` | histogram | `slo` | How long an admission seat was held. |
 
 ## Placement and KV handoff

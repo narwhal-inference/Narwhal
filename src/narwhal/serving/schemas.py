@@ -39,12 +39,21 @@ class AdmissionOut(BaseModel):
 
     inflight: int = Field(description="Number of requests with an admission seat")
     queued: int = Field(default=0, description="Number of requests in the admission queue")
+    queued_by_priority: dict[str, int] = Field(
+        default_factory=dict,
+        description="Requests in the admission queue by priority class (`P0`, `P1`, `P2`)",
+    )
     queue_capacity: int = Field(
         default=0,
-        description="Maximum size of the admission queue, from `serving.queue_capacity`",
+        description="Maximum size of the `P0` admission queue, from `serving.queue_capacity`",
     )
     queue_high_water: int = Field(
         default=0, description="Highest recorded depth of the admission queue"
+    )
+    priority_outcomes: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description="Request counts grouped by priority class (`P0`, `P1`, `P2`) and terminal "
+        "outcome",
     )
     waiting_prefill: int = Field(
         default=0, description="Number of requests waiting for a prefill seat"
@@ -182,7 +191,7 @@ class ServingOut(BaseModel):
     http_retained_limit: int = Field(
         default=0,
         description="Completion requests the ingress accepts at most: the in-flight limit plus "
-        "`serving.queue_capacity`",
+        "`serving.queue_capacity`, `serving.p1_queue_capacity`, and `serving.p2_queue_capacity`",
     )
     http_retained_high_water: int = Field(
         default=0, description="Maximum completion requests the router has retained at once"
