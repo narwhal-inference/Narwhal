@@ -674,21 +674,21 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         "--release",
         metavar="VERSION",
         help="Narwhal version whose release manifest init fetches from GitHub over HTTPS for "
-        "--target ssh. The version must match the installed Narwhal version "
-        "(default: installed version)",
+        "--target ssh or --target kubernetes. The version must match the installed Narwhal "
+        "version (default: installed version)",
     )
     release.add_argument(
         "--release-manifest",
         type=Path,
         metavar="FILE",
-        help=f"local {release_manifest.FILE_NAME} file for --target ssh. cosign checks its "
-        "signature against FILE.sigstore.json beside the file",
+        help=f"local {release_manifest.FILE_NAME} file for --target ssh or --target kubernetes. "
+        "cosign checks its signature against FILE.sigstore.json beside the file",
     )
     action.add_argument(
         "--skip-signature-check",
         action="store_true",
-        help="skip the cosign signature check on --release-manifest for --target ssh and "
-        "print a warning",
+        help="skip the cosign signature check on --release-manifest for --target ssh or "
+        "--target kubernetes and print a warning",
     )
     action.add_argument(
         "--name",
@@ -712,9 +712,9 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         "--gpus-per-engine",
         type=_gpus_per_engine,
         metavar="N",
-        help="GPUs per engine in spec.engines.nodes for --target ssh (N must divide each "
-        "host's GPU count evenly). Each host runs as many engines as its GPUs allow "
-        "(default: two on one host, or one per host)",
+        help="GPUs per engine in spec.engines.nodes for --target ssh or spec.engines.gpusPerEngine "
+        "for --target kubernetes. On SSH hosts, N divides each host's GPU count evenly "
+        "(default: two engines on one host, or one per host)",
     )
     action.add_argument(
         "--interface",
@@ -776,9 +776,9 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--model",
         metavar="PATH",
-        help="shared absolute checkpoint path on every SSH engine host, or an hf://OWNER/NAME "
-        "or s3://BUCKET/PREFIX source. For --target local, local GGUF or checkpoint path "
-        "matching the template checksums in spec.local.model",
+        help="checkpoint path or hf://OWNER/NAME or s3://BUCKET/PREFIX source on --target ssh, "
+        "served model name or remote source on --target kubernetes, or local checkpoint path "
+        "matching template checksums on --target local",
     )
     action.add_argument(
         "--engine-key",
@@ -788,16 +788,16 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--backend",
         metavar="NAME",
-        help="engine backend in NARWHAL_ENGINE_BACKEND for --target ssh "
+        help="engine backend in NARWHAL_ENGINE_BACKEND for --target ssh or --target kubernetes "
         "(default: backend from the launch policy)",
     )
     action.add_argument(
         "--transport",
         choices=(deploy_init.TCP, deploy_init.RDMA),
-        help="KV-handoff transport in NARWHAL_TRANSFER_TRANSPORT for --target ssh. "
-        f"With {deploy_init.TCP}, init caps context at {deploy_init.TCP_CONTEXT} tokens "
-        "unless one NVLink host runs all engines. "
-        f"By default discover selects {deploy_init.RDMA} across hosts that each have an HCA, "
+        help="KV-handoff transport in NARWHAL_TRANSFER_TRANSPORT for --target ssh or "
+        f"--target kubernetes. With {deploy_init.TCP} on SSH hosts, init caps context at "
+        f"{deploy_init.TCP_CONTEXT} tokens unless one NVLink host runs all engines. "
+        f"By default discover selects {deploy_init.RDMA} across hosts with an HCA, "
         f"or {deploy_init.TCP} otherwise",
     )
 

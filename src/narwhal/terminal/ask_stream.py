@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, TextIO
 
 from rich import box
+from rich.cells import cell_len
 from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.markdown import Markdown
@@ -18,11 +19,12 @@ from rich.table import Table
 from rich.text import Text
 
 from .console import NO_COLOR_THEME, NarwhalTheme, active_theme, chip, render_console, split_pills
-from .keys import RESIZE_KEY, KeyReader, KeyStream, PosixKeyReader, RawTerminal, paste_text
+from .keys import RESIZE_KEY, KeyReader, PosixKeyReader, RawTerminal, paste_text
 
 CTRL_C = "\x03"
 CTRL_D = "\x04"
 CTRL_O = "\x0f"
+_EOF_KEY = "EOF"
 THINK_CORNER = "⎿"
 GUTTER_BAR = "│"
 
@@ -172,8 +174,20 @@ def _console_theme(console: Console) -> NarwhalTheme:
 
 
 def _key_exhausted(reader: KeyReader) -> bool:
-    """Return True when a scripted `KeyStream` has delivered all configured tokens."""
-    return isinstance(reader, KeyStream) and reader._index >= len(reader._keys)
+    """Return True when `reader` has reached end-of-stream."""
+    return bool(getattr(reader, "eof", False))
+
+
+def _sanitize_paste(pasted: str) -> str:
+    """Normalize pasted newlines or tabs to spaces and strip terminal control bytes."""
+    chars: list[str] = []
+    for ch in pasted.replace("\r\n", "\n"):
+        code = ord(ch)
+        if ch in ("\r", "\n", "\t"):
+            chars.append(" ")
+        elif code >= 0x20 and not (0x7F <= code <= 0x9F):
+            chars.append(ch)
+    return "".join(chars)
 
 
 class TurnStreamRenderer(contextlib.AbstractContextManager["TurnStreamRenderer"]):
@@ -266,8 +280,12 @@ class TurnStreamRenderer(contextlib.AbstractContextManager["TurnStreamRenderer"]
             return
         while True:
             if _key_exhausted(reader):
+                self._stop_polling = True
                 return
             key = reader.read_key(timeout_s=0.0)
+            if _key_exhausted(reader):
+                self._stop_polling = True
+                return
             if key is None:
                 return
             if key == RESIZE_KEY:
@@ -651,7 +669,7 @@ class ChatRepl:
             )
         else:
             prefix = glyph
-        tail = len(buf) - cursor
+        tail = cell_len("".join(buf[cursor:]))
         move = f"\x1b[{tail}D" if tail > 0 else ""
         self._stdout.write(f"\r{prefix}{text}\x1b[K{move}")
         self._stdout.flush()
@@ -661,8 +679,11 @@ class ChatRepl:
         if self._typeahead:
             return self._typeahead.pop(0)
         if _key_exhausted(reader):
-            return CTRL_D
-        return reader.read_key(timeout_s=0.25)
+            return _EOF_KEY
+        key = reader.read_key(timeout_s=0.25)
+        if _key_exhausted(reader):
+            return _EOF_KEY
+        return key
 
     def _toggle_last_reasoning(self) -> None:
         """Toggle expand/collapse on the most recent turn's reasoning trace and print it."""
@@ -703,6 +724,10 @@ class ChatRepl:
                 self._stdout.write("\n")
                 self._stdout.flush()
                 raise KeyboardInterrupt
+            if key == _EOF_KEY:
+                self._stdout.write("\n")
+                self._stdout.flush()
+                return None
             if key == CTRL_D:
                 if not buf:
                     self._stdout.write("\n")
@@ -791,7 +816,7 @@ class ChatRepl:
                 continue
             pasted = paste_text(key)
             if pasted is not None:
-                cleaned = pasted.replace("\n", " ")
+                cleaned = _sanitize_paste(pasted)
                 buf[cursor:cursor] = list(cleaned)
                 cursor += len(cleaned)
                 self._draw_input_line(buf, cursor)

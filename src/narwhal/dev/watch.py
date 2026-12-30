@@ -1962,14 +1962,18 @@ def _live(
                     if active_keys is None:
                         sleep(interval)
                     elif keys is not None:
+                        eof_exit = False
                         while True:
                             pressed = active_keys.read_key(0.0)
+                            if getattr(active_keys, "eof", False):
+                                eof_exit = True
+                                break
                             if pressed == RESIZE_KEY:
                                 _refresh_console_size(console, out)
                                 render_current(line, current_workload)
                                 continue
                             break
-                        if pressed is not None and _apply_key(pressed, ui):
+                        if eof_exit or (pressed is not None and _apply_key(pressed, ui)):
                             break
                     else:
                         remaining = interval
@@ -1978,6 +1982,9 @@ def _live(
                             slice_s = min(KEY_POLL_S, remaining)
                             t0 = time.monotonic()
                             pressed = active_keys.read_key(slice_s)
+                            if getattr(active_keys, "eof", False):
+                                quit_requested = True
+                                break
                             elapsed_s = max(0.001, time.monotonic() - t0)
                             if pressed is not None:
                                 if pressed == RESIZE_KEY:

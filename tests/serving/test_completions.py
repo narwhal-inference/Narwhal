@@ -2664,32 +2664,7 @@ async def test_disconnect_counts_cancels_from_the_call():
 async def test_control_authenticated_chat_completion_attaches_narwhal_attribution(
     build, connect, make_config, engines, stream, headers
 ):
-    seen_headers: list[dict[str, str]] = []
     app = build(make_config(tokenize=True))
-    router = app.state.router
-    orig_http = engines.http
-
-    async def spy_http(request):
-        seen_headers.append({k.lower(): v for k, v in request.headers.items()})
-        return await orig_http(request)
-
-    router.engines._control._transport = pytest.importorskip("httpx").MockTransport(spy_http)
-    orig_post = router.engines._wire.post
-    orig_stream = router.engines._wire.stream
-
-    async def spy_wire_post(url, body, hdrs, **kwargs):
-        seen_headers.append({k.lower(): v for k, v in hdrs.items()})
-        return await orig_post(url, body, hdrs, **kwargs)
-
-    @contextlib.asynccontextmanager
-    async def spy_wire_stream(url, body, hdrs, **kwargs):
-        seen_headers.append({k.lower(): v for k, v in hdrs.items()})
-        async with orig_stream(url, body, hdrs, **kwargs) as resp:
-            yield resp
-
-    router.engines._wire.post = spy_wire_post
-    router.engines._wire.stream = spy_wire_stream
-
     for host in ("p0", "d0"):
         engines.queue(f"{host}/render", (200, {"prompt": "hi"}))
         engines.queue(f"{host}/tokenize", (200, {"count": 20, "tokens": list(range(20))}))
@@ -2726,8 +2701,8 @@ async def test_control_authenticated_chat_completion_attaches_narwhal_attributio
     )
 
     assert response.status_code == 200
-    assert seen_headers
-    assert all("x-narwhal-control-token" not in h for h in seen_headers)
+    assert engines.request_headers
+    assert all("x-narwhal-control-token" not in h for h in engines.request_headers)
     expected = {
         "engines": {"prefill": "p0", "decode": "d0"},
         "prefix_cache": {"cached_tokens": 10, "prompt_tokens": 20, "hit_rate": 0.5},

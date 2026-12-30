@@ -919,3 +919,80 @@ def test_fleet_ask_zero_prompt_json_exits_2_even_on_tty(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert code == 2
     assert payload["status"] == "invalid_input"
+
+
+def test_ask_repl_eof_wide_utf8_paste_and_delta_reasoning():
+    import io
+    import os
+
+    from rich.console import Console
+
+    from narwhal.dev import ask as dev_ask
+    from narwhal.terminal.ask_stream import run_chat_repl
+    from narwhal.terminal.keys import PASTE_PREFIX, KeyStream, PosixKeyReader
+
+    text, thought, has_out = dev_ask._pieces(
+        {"choices": [{"delta": {"reasoning": "step-by-step", "content": "42"}}]}
+    )
+    assert (text, thought, has_out) == ("42", "step-by-step", True)
+
+    out_nonempty = io.StringIO()
+    con_nonempty = Console(file=out_nonempty, width=80, no_color=True, color_system=None)
+    assert (
+        run_chat_repl(
+            send_turn=lambda *_: {},
+            print_footer=lambda *_: None,
+            console=con_nonempty,
+            keys=KeyStream(["h", "i"]),
+            stdout=out_nonempty,
+        )
+        == 0
+    )
+
+    r_fd, w_fd = os.pipe()
+    os.write(w_fd, b"partial")
+    os.close(w_fd)
+    with os.fdopen(r_fd, "r", encoding="utf-8") as pipe_in:
+        out_posix = io.StringIO()
+        con_posix = Console(file=out_posix, width=80, no_color=True, color_system=None)
+        assert (
+            run_chat_repl(
+                send_turn=lambda *_: {},
+                print_footer=lambda *_: None,
+                console=con_posix,
+                keys=PosixKeyReader(pipe_in),
+                stdout=out_posix,
+            )
+            == 0
+        )
+
+    sent: list[str] = []
+
+    def capture_turn(messages, _max_tokens, _on_text, _on_reasoning):
+        sent.append(messages[-1]["content"])
+        return {"status": "answered", "reply": "ok", "engines": {}}
+
+    out_edit = io.StringIO()
+    con_edit = Console(file=out_edit, width=80, no_color=True, color_system=None)
+    assert (
+        run_chat_repl(
+            send_turn=capture_turn,
+            print_footer=lambda *_: None,
+            console=con_edit,
+            keys=KeyStream(
+                [
+                    "日",
+                    "本",
+                    "LEFT",
+                    f"{PASTE_PREFIX}A\r\n\x1b[31mB\x07\tC",
+                    "ENTER",
+                ]
+            ),
+            stdout=out_edit,
+        )
+        == 0
+    )
+    assert sent == ["日A [31mB C本"]
+    assert "\x1b[2D" in out_edit.getvalue()
+    assert "\x07" not in out_edit.getvalue()
+    assert "\x1b[31m" not in out_edit.getvalue()

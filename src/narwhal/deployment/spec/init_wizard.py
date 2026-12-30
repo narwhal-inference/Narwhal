@@ -744,124 +744,152 @@ def run_init_wizard(
         heading="narwhal deploy init",
         theme=resolved_theme,
     )
-    if raw_ctx is not None:
-        raw_ctx.__enter__()
     try:
-        outcome = stepper.run()
-        if outcome.cancelled:
+        if raw_ctx is not None:
+            with raw_ctx:
+                outcome = stepper.run()
+        else:
+            outcome = stepper.run()
+    except KeyboardInterrupt:
+        active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
+        return 130
+
+    if outcome.cancelled:
+        active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
+        return 130
+
+    chosen = outcome.values
+    target = chosen["target"]
+    if target == "local":
+        if chosen.get("local_confirm") != "write":
             active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
             return 130
-
-        chosen = outcome.values
-        target = chosen["target"]
-        if target == "local":
-            if chosen.get("local_confirm") != "write":
-                active_console.print(
-                    Text("Cancelled. No files written.", style=resolved_theme.warn)
-                )
-                return 130
-            writer = local_writer or _write_local_draft
-            out = writer(
-                base,
-                chosen["local_template"],
-                int(chosen["local_engines"]),
-                int(chosen["local_port"]),
-                chosen["local_accel"],
-            )
-            _stamp_completion(
-                active_console,
-                stepper,
-                outcome.completed,
-                outcome.warnings,
-                f"Wrote {out}",
-                (
-                    "narwhal doctor --target local",
-                    "narwhal deploy run --target local",
-                ),
-            )
-            return 0
-
-        if target == "kubernetes":
-            if chosen.get("k8s_confirm") != "write":
-                active_console.print(
-                    Text("Cancelled. No files written.", style=resolved_theme.warn)
-                )
-                return 130
-            k8s_writer = kubernetes_writer or _write_kubernetes_draft
-            out = k8s_writer(
-                base,
-                namespace=chosen["k8s_namespace"],
-                model=chosen["k8s_model"],
-                model_claim=chosen["k8s_claim"],
-                engines=int(chosen["k8s_engines"]),
-                gpus_per_engine=int(chosen["k8s_gpus_per_engine"]),
-                backend=chosen["k8s_backend"],
-                transport=chosen["k8s_transport"],
-                ttft_s=chosen["k8s_ttft_s"],
-                tpot_s=chosen["k8s_tpot_s"],
-            )
-            _stamp_completion(
-                active_console,
-                stepper,
-                outcome.completed,
-                outcome.warnings,
-                f"Wrote {out}",
-                (
-                    f"narwhal config validate --fleet {out}",
-                    deploy_init.next_kubernetes_plan(out),
-                ),
-            )
-            return 0
-
-        write_mode = chosen.get("ssh_confirm", "cancel")
-        if write_mode == "cancel":
-            active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
-            return 130
-        hosts = [item.strip() for item in chosen["ssh_hosts"].split(",") if item.strip()]
-        router_pair = chosen["ssh_router_mode"] == "router-pair" and len(hosts) >= PAIR_MIN_HOSTS
-        ttft_s = format_positive_decimal(chosen["ssh_ttft_s"])
-        tpot_s = format_positive_decimal(chosen["ssh_tpot_s"])
-        if write_mode == WRITE_MODES[1] and ssh_online_writer is not None:
-            return ssh_online_writer(
-                {
-                    "name": chosen["ssh_name"],
-                    "hosts": hosts,
-                    "known_hosts": chosen["ssh_known_hosts"],
-                    "model": chosen["ssh_model"],
-                    "backend": chosen["ssh_backend"],
-                    "transport": chosen["ssh_transport"],
-                    "router_pair": router_pair,
-                    "ttft_s": ttft_s,
-                    "tpot_s": tpot_s,
-                }
-            )
-        out, sec = _write_ssh_draft(
+        writer = local_writer or _write_local_draft
+        out = writer(
             base,
-            name=chosen["ssh_name"],
-            hosts=hosts,
-            known_hosts=chosen["ssh_known_hosts"],
-            model=chosen["ssh_model"],
-            backend=chosen["ssh_backend"],
-            transport=chosen["ssh_transport"],
-            router_pair=router_pair,
-            ttft_s=ttft_s,
-            tpot_s=tpot_s,
+            chosen["local_template"],
+            int(chosen["local_engines"]),
+            int(chosen["local_port"]),
+            chosen["local_accel"],
         )
         _stamp_completion(
             active_console,
             stepper,
             outcome.completed,
             outcome.warnings,
-            f"Wrote {out} and {sec} (mode 0600)",
+            f"Wrote {out}",
             (
-                "narwhal doctor --target ssh",
-                "narwhal deploy plan",
+                "narwhal doctor --target local",
+                "narwhal deploy run --target local",
             ),
         )
         return 0
-    except KeyboardInterrupt:
+
+    if target == "kubernetes":
+        if chosen.get("k8s_confirm") != "write":
+            active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
+            return 130
+        k8s_writer = kubernetes_writer or _write_kubernetes_draft
+        out = k8s_writer(
+            base,
+            namespace=chosen["k8s_namespace"],
+            model=chosen["k8s_model"],
+            model_claim=chosen["k8s_claim"],
+            engines=int(chosen["k8s_engines"]),
+            gpus_per_engine=int(chosen["k8s_gpus_per_engine"]),
+            backend=chosen["k8s_backend"],
+            transport=chosen["k8s_transport"],
+            ttft_s=chosen["k8s_ttft_s"],
+            tpot_s=chosen["k8s_tpot_s"],
+        )
+        _stamp_completion(
+            active_console,
+            stepper,
+            outcome.completed,
+            outcome.warnings,
+            f"Wrote {out}",
+            (
+                f"narwhal config validate --fleet {out}",
+                deploy_init.next_kubernetes_plan(out),
+            ),
+        )
+        return 0
+
+    write_mode = chosen.get("ssh_confirm", "cancel")
+    if write_mode == "cancel":
         active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
         return 130
-    finally:
-        if raw_ctx is not None:
-            raw_ctx.__exit__(None, None, None)
+    hosts = [item.strip() for item in chosen["ssh_hosts"].split(",") if item.strip()]
+    router_pair = chosen["ssh_router_mode"] == "router-pair" and len(hosts) >= PAIR_MIN_HOSTS
+    ttft_s = format_positive_decimal(chosen["ssh_ttft_s"])
+    tpot_s = format_positive_decimal(chosen["ssh_tpot_s"])
+    if write_mode == WRITE_MODES[1]:
+        online_payload: dict[str, Any] = {
+            "name": chosen["ssh_name"],
+            "hosts": hosts,
+            "known_hosts": chosen["ssh_known_hosts"],
+            "model": chosen["ssh_model"],
+            "backend": chosen["ssh_backend"],
+            "transport": chosen["ssh_transport"],
+            "router_pair": router_pair,
+            "ttft_s": ttft_s,
+            "tpot_s": tpot_s,
+        }
+        if ssh_online_writer is not None:
+            return ssh_online_writer(online_payload)
+        from ... import command_results as results
+        from ..pipeline import progress
+
+        out_path = base / FLEET_FILE
+        transport_opt = None if chosen["ssh_transport"] == "auto" else str(chosen["ssh_transport"])
+        with progress.working(active_console, "Reading the hosts") as step_cb:
+            written = deploy_init.ssh_init(
+                out_path,
+                hosts,
+                chosen["ssh_model"],
+                known_hosts=chosen["ssh_known_hosts"],
+                backend=chosen["ssh_backend"],
+                transport=transport_opt,
+                name=chosen["ssh_name"],
+                router_pair=router_pair,
+                ttft_s=ttft_s,
+                tpot_s=tpot_s,
+                signed=True,
+                step=step_cb,
+            )
+        results.add_artifact("fleet", written.out)
+        results.add_artifact("secrets", written.secrets)
+        results.set_data(written.data())
+        _stamp_completion(
+            active_console,
+            stepper,
+            outcome.completed,
+            (*outcome.warnings, *written.warnings),
+            f"Wrote {written.out} and {written.secrets} (mode 0600)",
+            tuple(written.next_steps) or ("narwhal doctor --target ssh", "narwhal deploy plan"),
+        )
+        return 0
+    out, sec = _write_ssh_draft(
+        base,
+        name=chosen["ssh_name"],
+        hosts=hosts,
+        known_hosts=chosen["ssh_known_hosts"],
+        model=chosen["ssh_model"],
+        backend=chosen["ssh_backend"],
+        transport=chosen["ssh_transport"],
+        router_pair=router_pair,
+        ttft_s=ttft_s,
+        tpot_s=tpot_s,
+    )
+    _stamp_completion(
+        active_console,
+        stepper,
+        outcome.completed,
+        outcome.warnings,
+        f"Wrote {out} and {sec} (mode 0600)",
+        (
+            "narwhal doctor --target ssh",
+            "narwhal deploy plan",
+        ),
+    )
+    return 0

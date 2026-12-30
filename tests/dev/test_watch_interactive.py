@@ -413,3 +413,18 @@ def test_right_hand_time_spine_aligns_role_history_above_trend():
     n1_line = next(line for line in lines if "n1" in line and "[prefill]" in line)
     ttft_line = next(line for line in lines if "time to first token" in line)
     assert n1_line.rindex("P") == ttft_line.rindex("▄")
+
+
+def test_watch_exits_cleanly_on_key_stream_eof_while_filter_is_active():
+    out = Terminal()
+    context = watch.Context(None, "http://r", "model", 4)
+    shown = watch.follow(
+        "http://r",
+        context,
+        fetch=lambda url: (RICH_STATE, metrics(served=5)),
+        out=out,
+        clock=clock(),
+        sleep=lambda s: None,
+        keys=KeyStream(["/", "n", "1"]),
+    )
+    assert shown["served"] == 5

@@ -97,6 +97,8 @@ def _pieces(chunk: dict[str, Any]) -> tuple[str, str, bool]:
         if isinstance(content, str):
             text += content
         thought = source.get("reasoning_content")
+        if not isinstance(thought, str):
+            thought = source.get("reasoning")
         if isinstance(thought, str):
             reasoning += thought
         output = output or bool(content or thought)

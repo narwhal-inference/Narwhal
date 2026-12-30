@@ -1345,6 +1345,8 @@ def ssh_init(
     router_pair: bool = False,
     gpus_per_engine: int | None = None,
     interface: str | None = None,
+    ttft_s: str | None = None,
+    tpot_s: str | None = None,
     fetcher: Callable[[str], bytes] = release_manifest.fetch,
     signed: bool = False,
     step: Callable[[str], None] = lambda _: None,
@@ -1389,6 +1391,9 @@ def ssh_init(
     derived.name = name or ""
     derived.router_pair = router_pair
     tree = fleet_spec(derived)
+    if ttft_s is not None and tpot_s is not None:
+        tree.put(("slo", "ttftS"), ttft_s, "TTFT target in seconds")
+        tree.put(("slo", "tpotS"), tpot_s, "TPOT target in seconds")
     ssh_section(tree, derived, known_hosts=known_hosts, jump=jump, secrets_file=secrets_file)
     generated = {
         ROUTER_TOKEN_KEY: token_hex(32),

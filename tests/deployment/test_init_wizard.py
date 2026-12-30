@@ -15,7 +15,7 @@ from rich.console import Console
 from narwhal import command
 from narwhal.backends import DEFAULT_BACKEND, names
 from narwhal.deployment.kubernetes import cli as kubernetes_cli
-from narwhal.deployment.spec import fleet_spec, init_wizard
+from narwhal.deployment.spec import deploy_init, fleet_spec, init_wizard
 from narwhal.terminal.console import (
     DARK_THEME,
     LIGHT_THEME,
@@ -478,8 +478,8 @@ def test_kubernetes_wizard_writes_schema_valid_manifests(tmp_path: Path):
 
     staged_dir = tmp_path / "k8s-staged"
     staged_dir.mkdir()
-    written_staged = init_wizard._write_kubernetes_draft(
-        staged_dir,
+    written_staged = deploy_init.kubernetes_init(
+        staged_dir / "narwhal-fleet.yaml",
         namespace="narwhal",
         model="served-model",
         model_claim="models",
@@ -490,7 +490,7 @@ def test_kubernetes_wizard_writes_schema_valid_manifests(tmp_path: Path):
         ttft_s="2.0",
         tpot_s="0.05",
     )
-    assert command.main(["config", "validate", "--fleet", str(written_staged)]) == 0
+    assert command.main(["config", "validate", "--fleet", str(written_staged.out)]) == 0
 
 
 def test_cli_deploy_init_target_kubernetes_flags_force_and_json(
@@ -635,3 +635,66 @@ def test_stepper_respects_themes_no_color_and_sigwinch_resize(tmp_path: Path, mo
     )
     stepper_dark.run()
     assert buf_light.getvalue() != buf_dark.getvalue()
+
+
+def test_wizard_ssh_online_mode_calls_ssh_init_and_text_step_eof_cancels(
+    tmp_path: Path, monkeypatch
+):
+    from narwhal.terminal.stepper import validate_host_specs
+
+    assert validate_host_specs("deploy@host-a:2222") is not None
+    assert validate_host_specs("ssh://deploy@host-a:2222") is None
+    assert validate_host_specs(",".join(f"host-{i}" for i in range(65))) is not None
+
+    con = Console(file=io.StringIO(), width=90, force_terminal=True)
+    eof_stepper = FramelessStepper(
+        con,
+        KeyStream(["a", "b"]),
+        lambda _vals: [Step(key="name", title="Name", kind="text", default="prod")],
+    )
+    eof_outcome = eof_stepper.run()
+    assert eof_outcome.cancelled is True
+
+    called: list[dict[str, object]] = []
+
+    def fake_ssh_init(out: Path, hosts, model, **kwargs):
+        called.append({"out": out, "hosts": list(hosts), "model": model, **kwargs})
+        sec = tmp_path / "narwhal-fleet-secrets.yaml"
+        out.write_text("apiVersion: narwhal-inference.com/v1alpha1\n", encoding="utf-8")
+        sec.write_text("routerToken: ok\n", encoding="utf-8")
+        return deploy_init.Written(
+            target="ssh",
+            out=out,
+            secrets=sec,
+            secret_names=["routerToken"],
+            values=[],
+            notes=[],
+            next_steps=["narwhal deploy plan"],
+        )
+
+    monkeypatch.setattr(deploy_init, "ssh_init", fake_ssh_init)
+    keys = KeyStream(
+        [
+            "DOWN",
+            "ENTER",
+            "ENTER",
+            *list("deploy@host-a,deploy@host-b"),
+            "ENTER",
+            "ENTER",
+            *list("/srv/models/demo"),
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "DOWN",
+            "ENTER",
+        ]
+    )
+    code = init_wizard.run_init_wizard(keys=keys, out_stream=io.StringIO(), cwd=tmp_path)
+    assert code == 0
+    assert len(called) == 1
+    assert called[0]["hosts"] == ["deploy@host-a", "deploy@host-b"]
+    assert called[0]["transport"] is None
+    assert called[0]["ttft_s"] == "2.0"
+    assert called[0]["tpot_s"] == "0.05"

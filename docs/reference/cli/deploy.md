@@ -17,7 +17,7 @@ narwhal deploy run
 narwhal deploy status
 ```
 
-`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and prints whether `run` would run or skip each stage. `run` runs the stages. `status` prints the state of each stage and whether each started process still runs. `down` stops what the run started. `logs` streams deployment and role logs across targets. `--target` selects the target of each of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` accepts `ssh` and `local`, and `roll` and `tunnel` accept `ssh` and `kubernetes`.
+`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and prints whether `run` would run or skip each stage. `run` runs the stages. `status` prints the state of each stage and whether each started process still runs. `down` stops what the run started. `logs` streams deployment and role logs across targets. `--target` selects the target of each of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` accepts `ssh`, `kubernetes` and `local`, and `roll` and `tunnel` accept `ssh` and `kubernetes`.
 
 The remaining subcommands apply to SSH hosts only, except `roll` and `tunnel` which also support `--target kubernetes`:
 
@@ -60,13 +60,13 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--model-claim` | string | models | Claim name for the PersistentVolumeClaim in spec.engines.modelVolume on `--target kubernetes`. |
 | `--engines` | integer | | Number of engine nodes from 1 to 64 in spec.engines.nodeCount for `--target kubernetes`. |
 | `--force` | flag | | Overwrite an existing NarwhalFleet output file on `--target kubernetes`. |
-| `--release` | string | installed version | Narwhal version whose release manifest init fetches from GitHub over HTTPS for `--target ssh`. The version must match the installed Narwhal version. |
-| `--release-manifest` | path | | Local narwhal-release-manifest.json file for `--target ssh`. cosign checks its signature against FILE.sigstore.json beside the file. |
-| `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` for `--target ssh` and print a warning. |
+| `--release` | string | installed version | Narwhal version whose release manifest init fetches from GitHub over HTTPS for `--target ssh` or `--target kubernetes`. The version must match the installed Narwhal version. |
+| `--release-manifest` | path | | Local narwhal-release-manifest.json file for `--target ssh` or `--target kubernetes`. cosign checks its signature against FILE.sigstore.json beside the file. |
+| `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` for `--target ssh` or `--target kubernetes` and print a warning. |
 | `--name` | string | | Fleet name for `--target ssh`, saved as spec.ssh.monitoring.fleetName (default: first-fleet). This name sets the metric fleet label and the run-directory name. |
 | `--router-pair` | flag | | Add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). Places HAProxy and the witness on the first host in `--hosts` without GPUs, or on the third host when every host has GPUs (for `--target ssh`). |
 | `--model-token-env` | string | | Workstation environment variable holding the token for a private hf:// or s3:// source on `--target ssh`. Fetches with this token and saves it as modelToken in the secrets file. |
-| `--gpus-per-engine` | integer | two on one host, or one per host | GPUs per engine in spec.engines.nodes for `--target ssh` (N must divide each host's GPU count evenly). Each host runs as many engines as its GPUs allow. |
+| `--gpus-per-engine` | integer | two engines on one host, or one per host | GPUs per engine in spec.engines.nodes for `--target ssh` or spec.engines.gpusPerEngine for `--target kubernetes`. On SSH hosts, N divides each host's GPU count evenly. |
 | `--interface` | string | default-route interface | Network interface for spec.engines.fabricInterface on `--target ssh`, omitted for ucx_tcp bridges. |
 | `--run` | path | runs/dev | Run directory where init writes fleet.yaml and downloads for `--target local`. |
 | `--template` | string | direct-ernie45-03b-v1.json | Installed dev-template name or template file path for `--target local`. |
@@ -76,22 +76,31 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--hosts` | string, repeatable | | SSH destination for each engine host on `--target ssh`, such as deploy@host-a. Repeat `--hosts` or separate hosts with commas. |
 | `--known-hosts` | string | | Known-hosts file containing each host's pinned SSH key in spec.ssh.knownHosts for `--target ssh`. |
 | `--jump` | string | | SSH jump host in spec.ssh.jump used to reach fleet hosts on `--target ssh`. |
-| `--model` | string | | Shared absolute checkpoint path on every SSH engine host, or an hf://OWNER/NAME or s3://BUCKET/PREFIX source. For `--target local`, local GGUF or checkpoint path matching the template checksums in spec.local.model. |
+| `--model` | string | | Checkpoint path or hf://OWNER/NAME or s3://BUCKET/PREFIX source on `--target ssh`, served model name or remote source on `--target kubernetes`, or local checkpoint path matching template checksums on `--target local`. |
 | `--engine-key` | flag | | Generate an engine API key in the secrets file for `--target ssh`. |
-| `--backend` | string | backend from the launch policy | Engine backend in `NARWHAL_ENGINE_BACKEND` for `--target ssh`. |
-| `--transport` | `ucx_tcp` or `ucx_rdma` | | KV-handoff transport in `NARWHAL_TRANSFER_TRANSPORT` for `--target ssh`. With `ucx_tcp`, init caps context at 8192 tokens unless one NVLink host runs all engines. By default discover selects `ucx_rdma` across hosts that each have an HCA, or `ucx_tcp` otherwise. |
+| `--backend` | string | backend from the launch policy | Engine backend in `NARWHAL_ENGINE_BACKEND` for `--target ssh` or `--target kubernetes`. |
+| `--transport` | `ucx_tcp` or `ucx_rdma` | | KV-handoff transport in `NARWHAL_TRANSFER_TRANSPORT` for `--target ssh` or `--target kubernetes`. With `ucx_tcp` on SSH hosts, init caps context at 8192 tokens unless one NVLink host runs all engines. By default discover selects `ucx_rdma` across hosts with an HCA, or `ucx_tcp` otherwise. |
+
+With no options on an interactive terminal, `init` opens an in-place setup stepper across `local`, `ssh`, and `kubernetes`.
 
 With `--target ssh`:
 
-- With no options on an interactive terminal, `init` opens a guided setup wizard.
-- `init` needs `--hosts`, `--known-hosts` and `--model`, and rejects `--run`, `--template`, `--engine-count`, `--port-base` and `--accelerator`.
+- `init` needs `--hosts`, `--known-hosts` and `--model`, and rejects `--run`, `--template`, `--engine-count`, `--port-base`, `--accelerator`, `--namespace`, `--model-claim`, `--engines` and `--force`.
 - `--known-hosts` is an existing file.
-- `--out` and its secrets file must not exist, and their directory must exist.
+- `--out` (or `--fleet`) and its secrets file must not exist, and their directory must exist.
 - `--name` contains lowercase letters, digits, `.`, `_` or `-`, starts with a letter or digit and has at most 63 characters.
 - `--router-pair` needs three or more hosts.
 - `--skip-signature-check` needs `--release-manifest`.
 - The variable in `--model-token-env` is set and not empty.
 - `--gpus-per-engine` is at least 1.
+
+With `--target kubernetes`:
+
+- `init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), `--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, `--backend`, `--transport`, `--release`, `--release-manifest`, `--skip-signature-check` and `--force`, and rejects SSH-only and local-only options.
+- `--fleet` must not exist unless `--force` is set, and its directory must exist.
+- `--namespace` and `--model-claim` are valid Kubernetes names.
+- `--engines` is from 1 to 64, and `--gpus-per-engine` is at least 1.
+- `--skip-signature-check` needs `--release-manifest`.
 
 With `--target local`:
 

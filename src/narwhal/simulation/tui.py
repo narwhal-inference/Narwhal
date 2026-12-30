@@ -1163,6 +1163,8 @@ class WhatIfStudio:
                         self._record_snapshot(frame)
                     live.update(frame, refresh=True)
                     key = self._key_reader.read_key(0.25)
+                    if getattr(self._key_reader, "eof", False):
+                        break
                     if key is None:
                         continue
                     if not self._handle_key(key):

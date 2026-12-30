@@ -387,6 +387,13 @@ class FramelessStepper:
         try:
             while True:
                 key = self.reader.read_key(timeout_s=self._read_timeout_s)
+                if getattr(self.reader, "eof", False):
+                    return StepperOutcome(
+                        cancelled=True,
+                        values=dict(self._values),
+                        warnings=tuple(self._warnings),
+                        renders=self._renders,
+                    )
                 if key is None:
                     continue
                 if key == RESIZE_KEY:
@@ -541,7 +548,7 @@ def format_positive_decimal(value: str) -> str:
 
 
 def _validate_host_port(host_part: str) -> str | None:
-    """Validate host characters and any optional `:port` suffix on `host_part`."""
+    """Validate an SSH host token without an unprefixed `:port` suffix."""
     if not host_part or host_part.startswith("-") or not _HOST_TOKEN.fullmatch(host_part):
         return f"Invalid SSH host '{host_part}'."
     if host_part.startswith("["):
@@ -551,15 +558,12 @@ def _validate_host_port(host_part: str) -> str | None:
         if not bracket_host:
             return "Empty IPv6 address in host destination."
         if tail:
-            if not tail.startswith(":"):
-                return f"Invalid host suffix '{tail}'."
-            return validate_port(tail[1:])
+            if tail.startswith(":"):
+                return "Use ssh://[user@][host]:port to specify a custom SSH port."
+            return f"Invalid host suffix '{tail}'."
         return None
     if host_part.count(":") == 1:
-        hostname, _, port_str = host_part.partition(":")
-        if not hostname:
-            return f"Missing hostname in '{host_part}'."
-        return validate_port(port_str)
+        return "Use ssh://[user@]host:port to specify a custom SSH port."
     return None
 
 
@@ -572,6 +576,8 @@ def validate_host_specs(value: str) -> str | None:
     items = [item.strip() for item in raw_items]
     if not any(items) or any(not item for item in items):
         return "Enter non-empty comma-separated SSH host destinations."
+    if len(items) > 64:
+        return "Enter at most 64 SSH host destinations."
     for item in items:
         if len(item) > 253 or item.startswith("-"):
             return f"Invalid SSH destination '{item}'."

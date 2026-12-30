@@ -380,3 +380,20 @@ def test_what_if_studio_left_right_home_end_time_cursor_scrubbing(
         assert frame.count("╰") == 1
         for line in frame.splitlines():
             assert len(line) <= width
+
+
+def test_whatif_studio_exits_cleanly_on_key_stream_eof_inside_command_prompt():
+    card = load_bundled_card("b200-tp1-vllm-qwen4-35b-a3b-fp8")
+    console = Console(file=io.StringIO(), width=100, height=32, no_color=True, color_system=None)
+    studio = WhatIfStudio(
+        card=card,
+        card_slug="b200-tp1-vllm-qwen4-35b-a3b-fp8",
+        shape_spec="name=steady,duration=4s,rps=3,in=1024,out=32,arrival=uniform",
+        num_engines=4,
+        slo=SLO(ttft_s=2.0, tpot_s=0.045, router_overhead_s=0.05),
+        console=console,
+        key_reader=KeyStream([":", "h", "e"]),
+        use_alt_screen=False,
+    )
+    report = studio.run()
+    assert report is not None
