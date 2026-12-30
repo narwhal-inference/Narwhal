@@ -131,6 +131,7 @@ def test_load_reports_every_layout_and_type_problem_in_one_error(fleet_with):
         ("controller.advisory", 1),
         ("engines.0.pin", "true"),
         ("engine_contract.enforce_handshake_compat", 1),
+        ("engine_contract.speculative_cache_compatible", 1),
         ("controller.thresholds.sustained_intervals", True),
         ("serving.max_connections", "64"),
         ("hardware.tensor_parallel", 2.0),

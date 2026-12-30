@@ -116,3 +116,40 @@ def test_stored_identities_chain_a_child_event_from_its_parent_identity():
 )
 def test_stored_identities_are_none_for_an_event_without_a_narwhal_identity(event, parent):
     assert stored_identities(event, "m", "t", parent) is None
+
+
+def test_sglang_decode_batch_accepts_eagle_bigram_token_ids():
+    from narwhal.backends.sglang.kv_events import SglangKvEvents
+
+    bigram_event = {
+        "type": "BlockStored",
+        "block_hashes": [11, 12],
+        "parent_block_hash": None,
+        "token_ids": [[1, 2], [2, 3], [3, 4], [4, 5]],
+        "block_size": 2,
+        "medium": "GPU",
+    }
+
+    [decoded] = SglangKvEvents().decode_batch(batch(bigram_event))
+
+    assert decoded == StoredBlocks((11, 12), None, (1, 2, 3, 4), 2, medium="GPU")
+
+
+@pytest.mark.parametrize(
+    "token_ids",
+    [[[1, 2], [9, 3]], [[1, 2, 3]], [[1, True]]],
+    ids=["discontinuous", "triple", "bool"],
+)
+def test_sglang_decode_batch_rejects_malformed_bigram_token_ids(token_ids):
+    from narwhal.backends.sglang.kv_events import SglangKvEvents
+
+    bad = {
+        "type": "BlockStored",
+        "block_hashes": [11],
+        "parent_block_hash": None,
+        "token_ids": token_ids,
+        "block_size": 1,
+    }
+
+    with pytest.raises(ValueError, match="token IDs"):
+        SglangKvEvents().decode_batch(batch(bad))

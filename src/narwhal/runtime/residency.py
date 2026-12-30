@@ -11,7 +11,7 @@ import httpx
 
 from ..config import EngineSpec
 from ..engines.attestation import ATTESTATION_PATH, RESIDENCY_PATH
-from ..engines.residency import cached_prefix_blocks
+from ..engines.residency import cached_prefix_blocks, cached_prefix_tokens
 
 
 @dataclass
@@ -27,13 +27,37 @@ class EngineResidency:
     sequence: int | None = None
     block_size: int | None = None
     groups: dict[str, tuple[str | None, int | None, set[bytes]]] = field(default_factory=dict)
+    group_block_sizes: dict[str, int] = field(default_factory=dict)
     resyncs: int = 0
+
+    def block_sizes(self) -> set[int]:
+        """Return all positive block sizes reported by this engine's cache groups."""
+        if not self.known:
+            return set()
+        sizes = {
+            size
+            for key in self.groups
+            if (size := self.group_block_sizes.get(key) or self.block_size) is not None and size > 0
+        }
+        if not sizes and self.block_size is not None and self.block_size > 0:
+            sizes.add(self.block_size)
+        return sizes
 
     def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
         """Count leading prompt blocks currently resident in the engine cache."""
         if not self.known:
             return 0
         return cached_prefix_blocks(self.groups.values(), identities, self.block_size)
+
+    def cached_prefix_tokens(self, identities_by_size: dict[int, list[bytes]]) -> int:
+        """Count leading prompt tokens resident across all cache groups of this engine."""
+        if not self.known:
+            return 0
+        groups = [
+            (kind, window, self.group_block_sizes.get(key) or self.block_size, blocks)
+            for key, (kind, window, blocks) in self.groups.items()
+        ]
+        return cached_prefix_tokens(groups, identities_by_size)
 
     def forget(self, reason: str, *, supported: bool = True) -> None:
         """Clear cached block state and mark residency unknown with the given reason."""
@@ -43,6 +67,7 @@ class EngineResidency:
         self.epoch = None
         self.sequence = None
         self.groups.clear()
+        self.group_block_sizes.clear()
 
 
 def _sidecar_base(spec: EngineSpec) -> str | None:
@@ -77,7 +102,10 @@ class ResidencySubscriptions:
 
     def block_sizes(self) -> set[int]:
         """Return distinct cache block sizes across engines with known residency."""
-        return {view.block_size for view in self.views.values() if view.known and view.block_size}
+        sizes: set[int] = set()
+        for view in self.views.values():
+            sizes.update(view.block_sizes())
+        return sizes
 
     def match(
         self,
@@ -94,13 +122,14 @@ class ResidencySubscriptions:
         cached: dict[str, int] = {}
         sequences: dict[str, int] = {}
         for iid, view in views:
-            size = view.block_size
-            if not view.known or not size or size not in identities_by_size:
+            view_sizes = view.block_sizes()
+            if not view.known or not view_sizes or not view_sizes.issubset(identities_by_size):
                 continue
-            blocks = view.cached_prefix_blocks(identities_by_size[size])
-            if blocks > 0:
-                cached[iid] = blocks * size
-                matched[size] = max(matched.get(size, 0), blocks)
+            tokens = view.cached_prefix_tokens(identities_by_size)
+            if tokens > 0:
+                cached[iid] = tokens
+                for size in view_sizes:
+                    matched[size] = max(matched.get(size, 0), tokens // size)
                 if view.sequence is not None:
                     sequences[iid] = view.sequence
         return (
@@ -190,12 +219,18 @@ class ResidencySubscriptions:
             )
             for group in snapshot["groups"]
         }
+        view.group_block_sizes = {
+            str(group["group"]): int(size)
+            for group in snapshot["groups"]
+            if (size := group.get("block_size")) is not None
+        }
 
     @staticmethod
     def _apply(view: EngineResidency, change: dict[str, Any]) -> None:
         view.sequence = change["sequence"]
         if change["cleared"]:
             view.groups.clear()
+            view.group_block_sizes.clear()
         for key, delta in change["groups"].items():
             kind, window, blocks = view.groups.get(key, (None, None, set()))
             blocks.difference_update(bytes.fromhex(i) for i in delta["removed"])
@@ -205,3 +240,6 @@ class ResidencySubscriptions:
                 delta.get("sliding_window", window),
                 blocks,
             )
+            size = delta.get("block_size")
+            if size is not None:
+                view.group_block_sizes[key] = int(size)

@@ -71,6 +71,7 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "speculative_config": "disabled"
         if "speculative_config" not in config
         else json.dumps(config["speculative_config"], sort_keys=True),
+        "speculative_cache_compatible": None,
         "enforce_handshake_compat": None,
     }
     sources = {

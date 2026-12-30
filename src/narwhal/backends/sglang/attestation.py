@@ -94,6 +94,16 @@ def request_cap(args: list[str], startup_log: str, *, chosen: bool) -> int | Non
     return min(*served, int(requested))
 
 
+_SGLANG_COMPATIBLE_SPEC_ALGORITHMS = frozenset(
+    {"", "disabled", "none", "eagle", "eagle3", "nextn", "frozen_kv_mtp"}
+)
+
+
+def speculative_cache_compatible(algorithm: str) -> bool:
+    """Return True when SGLang publishes complete KV events for `algorithm`."""
+    return algorithm.strip().lower() in _SGLANG_COMPATIBLE_SPEC_ALGORITHMS
+
+
 def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
     """Assemble contract fields, provenance paths, and launch metadata for SGLang."""
     run, plan = context.run, context.plan
@@ -118,6 +128,7 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
     if planned_kv is None or server.get("kv_cache_dtype") != planned_kv:
         raise ValueError("Live KV cache dtype differs from the launch plan")
     env = engine_environment(run, plan, context.identity)
+    spec_algo = server.get("speculative_algorithm") or "disabled"
     contract = {
         "connector_version": 0,
         "model_dtype": server["dtype"],
@@ -128,7 +139,8 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "connector": transfer["transfer_backend"],
         "kv_role": "",
         "transfer_mode": "",
-        "speculative_config": server.get("speculative_algorithm") or "disabled",
+        "speculative_config": spec_algo,
+        "speculative_cache_compatible": speculative_cache_compatible(str(spec_algo)),
         "enforce_handshake_compat": None,
     }
     sources = {
@@ -138,6 +150,7 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "kv_cache_dtype": server_path,
         "connector": run / "launch.json",
         "speculative_config": server_path,
+        "speculative_cache_compatible": server_path,
     }
     launch = {
         "bootstrap": {

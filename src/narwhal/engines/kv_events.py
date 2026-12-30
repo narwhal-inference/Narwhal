@@ -147,6 +147,12 @@ class MsgpackKvEvents(KvEventDecoder):
         """Extract the cache group ID from a BlockRemoved event item, if present."""
         return None
 
+    def stored_tokens(self, tokens: Any) -> list[int]:
+        """Validate and extract prompt token IDs from a BlockStored event payload."""
+        if not isinstance(tokens, list) or any(type(t) is not int for t in tokens):
+            raise ValueError("stored-block token IDs must be integers")
+        return tokens
+
     def decode_batch(self, payload: bytes) -> list[CacheEvent | None]:
         """Unpack a MessagePack batch and decode each cache event."""
         try:
@@ -169,9 +175,7 @@ class MsgpackKvEvents(KvEventDecoder):
         if kind != "BlockStored":
             return None
         parent = item.get("parent_block_hash")
-        tokens = item["token_ids"]
-        if not isinstance(tokens, list) or any(type(t) is not int for t in tokens):
-            raise ValueError("stored-block token IDs must be integers")
+        tokens = self.stored_tokens(item["token_ids"])
         if parent is not None and not isinstance(parent, bytes | int):
             raise ValueError("parent block hash must be bytes or an integer")
         return self.stored(item, parent, tokens)

@@ -24,6 +24,7 @@ VALUE_OPTIONS = {
     "--attention-backend",
     "--hf-config-path",
     "--load-format",
+    "--speculative-config",
 }
 FLAG_OPTIONS = {
     "--trust-remote-code",

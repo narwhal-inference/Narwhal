@@ -57,6 +57,10 @@ VALUE_OPTIONS = {
     "--mamba-radix-cache-strategy",
     "--decode-attention-backend",
     "--prefill-attention-backend",
+    "--speculative-algorithm",
+    "--speculative-num-steps",
+    "--speculative-eagle-topk",
+    "--speculative-num-draft-tokens",
     ALLREDUCE_FUSION_BACKEND,
     NCCL_PORT_FLAG,
 }
