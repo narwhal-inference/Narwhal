@@ -78,6 +78,7 @@ class GlobalScheduler:
         self.switch_requires_idle = False
         self.on_flip: Callable[[Instance, Role], None] | None = None
         self.switch_holds: dict[str, float] = {}
+        self.backfill_engines: frozenset[str] = frozenset()
         self.switch_hold_s = 15.0
         self.stale_handoff: Callable[[str, str], bool] | None = None
         self.recheck_cache_evidence: Callable[[Request, float], None] | None = None
@@ -641,6 +642,8 @@ class GlobalScheduler:
             if self.builds is not None and not request.single_leg
             else instances
         )
+        if request.priority == "P2" and self.backfill_engines:
+            candidates = [inst for inst in candidates if inst.iid in self.backfill_engines]
         pool = self.role_pool(Role.PREFILL, candidates)
         if not self.prefill_on_decode:
             return pool, set()

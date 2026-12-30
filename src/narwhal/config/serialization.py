@@ -22,6 +22,7 @@ def engine_row(e: EngineSpec) -> dict[str, Any]:
         | ({"shared_device": asdict(e.shared_device)} if e.shared_device else {})
         | ({"node": e.node} if e.node else {})
         | ({"hardware": e.hardware.fields()} if e.hardware else {})
+        | ({"backfill": True} if e.backfill else {})
     )
 
 

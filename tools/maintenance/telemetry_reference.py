@@ -148,7 +148,7 @@ PAGES = (
                 "expired or cancelled by the client.",
                 "traffic",
                 "narwhal_(offered|unsized_offered|served|slo_met|served_after_retry|refused|"
-                "rejected|standby_refusals|invalid_requests|failed|expired|cancelled|"
+                "rejected|standby_refusals|invalid_requests|failed|expired|cancelled|preempted|"
                 "priority_requests)_total",
             ),
             Section(

@@ -142,6 +142,7 @@ Configured engine entry in fleet membership.
 | `attestation_url` | string | Attestation endpoint of the engine's sidecar. Empty when the engine has none. |
 | `shared_device` | object or null | GPU memory share used in a shared-GPU group. Null for dedicated GPUs. |
 | `node` | string | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
+| `backfill` | boolean | True when the engine is designated to serve background `P2` prefill traffic. |
 
 #### `engines[].shared_device`
 
@@ -199,6 +200,7 @@ Candidate engine specification for a fleet join request.
 | `attestation_url` | string | `""` | Attestation endpoint of the engine's sidecar. A join requires it. |
 | `shared_device` | object or null | | GPU memory share used in a shared-GPU group. Joins setting this field are refused. |
 | `node` | string | `""` | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
+| `backfill` | boolean | `false` | True when the engine is designated to serve background `P2` prefill traffic. |
 
 #### `shared_device`
 
@@ -401,6 +403,7 @@ Prefill engine entry for a pair join.
 | `attestation_url` | string | `""` | Attestation endpoint of the engine's sidecar. A join requires it. |
 | `shared_device` | object or null | | GPU memory share used in a shared-GPU group. Joins setting this field are refused. |
 | `node` | string | `""` | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
+| `backfill` | boolean | `false` | True when the engine is designated to serve background `P2` prefill traffic. |
 
 #### `prefill.shared_device`
 
@@ -426,6 +429,7 @@ Decode engine entry for a pair join.
 | `attestation_url` | string | `""` | Attestation endpoint of the engine's sidecar. A join requires it. |
 | `shared_device` | object or null | | GPU memory share used in a shared-GPU group. Joins setting this field are refused. |
 | `node` | string | `""` | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
+| `backfill` | boolean | `false` | True when the engine is designated to serve background `P2` prefill traffic. |
 
 #### `decode.shared_device`
 

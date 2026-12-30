@@ -39,6 +39,7 @@ Versioned router and scheduler state snapshot.
 | `schema_version` | `1` | Contract version of the document. |
 | `journal_run` | string | Journal run ID (`run` field) for the current router process. |
 | `served` | integer | Number of requests that completed without error. |
+| `preempted` | integer | Number of lower-priority requests preempted to free seats for higher-priority traffic. |
 | `slo_met` | integer | Number of completed requests that met both the TTFT and TPOT targets. |
 | `offered` | integer | Completion requests received, including those rejected or refused before dispatch, apart from `admission.standby_refusals`. |
 | `unsized_offered` | integer | Number of requests that ended before prompt sizing completed. |

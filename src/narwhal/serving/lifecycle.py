@@ -78,6 +78,7 @@ class RequestLifecycle:
         self.decode_tokens_observed = 0
         self.upstream_seconds = {"prefill": 0.0, "decode": 0.0}
         self.counted = False
+        self.preempted_reason: str | None = None
 
     @classmethod
     def offered(
@@ -308,6 +309,7 @@ class RequestLifecycle:
             self.outcome["cancelled"] = True
         counter = {
             "completed": "served",
+            "preempted": "preempted",
             "failed": "failed",
             "refused": "refused",
             "rejected": "rejected",
@@ -367,7 +369,7 @@ class RequestLifecycle:
             if self.prefilled_at is not None
             else True
         )
-        if terminal not in ("cancelled", "rejected", "invalid"):
+        if terminal not in ("cancelled", "rejected", "invalid", "preempted"):
             router.scheduler.note_outcome(ttft_ok, tpot_ok)
         if ttft_ok and tpot_ok:
             router.slo_met += 1
@@ -427,6 +429,8 @@ class RequestLifecycle:
             row["host_cached_tokens"] = dict(req.host_cached_tokens)
         if terminal == "cancelled":
             row.update(cancelled=True, cancelled_phase=self.phase)
+        elif terminal == "preempted":
+            row.update(preempted=True, outcome="preempted")
         elif terminal in ("refused", "rejected", "expired"):
             row[terminal] = True
         if extra:

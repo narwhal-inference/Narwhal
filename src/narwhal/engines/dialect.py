@@ -171,6 +171,10 @@ class EngineDialect(ABC):
         """Return request fields that run an engine standalone without a KV handoff peer."""
         return None
 
+    def backfill_cache_fields(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Return backend cache-isolation fields attached to background `P2` requests."""
+        return {}
+
     def cache_reset_params(self, wait_s: float) -> dict[str, Any]:
         """Return query parameters for a prefix-cache reset request."""
         return {}

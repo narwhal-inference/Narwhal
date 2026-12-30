@@ -43,6 +43,7 @@ from .outcomes import (
     RequestExpired,
     ResponseLimitExceeded,
     RouterHeld,
+    StreamPreempted,
     client_rejection,
     error_response,
     failure_reason,
@@ -353,6 +354,23 @@ def _check_ttft(state: RequestLifecycle, priced: float) -> None:
         raise PlacementRefused(priced, cause=ttft_refusal_cause(router, req, priced))
 
 
+def _preempt_for_p0_decode(
+    router: NarwhalRouter,
+    req: Request,
+    *,
+    exclude: set[str],
+    build: str | None = None,
+    reason: str = "p0_slot_wait",
+) -> bool:
+    if req.priority != "P0" or not router.preemptible_decodes:
+        return False
+    builds = router.scheduler.builds
+    pool = router.scheduler.live_instances(Role.DECODE, exclude=exclude)
+    if build is not None and builds is not None:
+        pool = [inst for inst in pool if builds.get(inst.iid) == build]
+    return bool(router.preempt_p2_decodes(1, engines={inst.iid for inst in pool}, reason=reason))
+
+
 def _decode_slot_check(
     state: RequestLifecycle, prefill: Instance, priced: float | None
 ) -> DecodeCheck:
@@ -365,19 +383,30 @@ def _decode_slot_check(
     # admission must exclude their seats too.
     leg = replace(req, phase=Phase.DECODE, prefill_instance=prefill.iid)
     stale = router.scheduler.stale_decode_engines(leg, state.failed_engines["decode"])
-    check = decode_check(
-        router.scheduler,
-        req,
-        ready_s=ready_s,
-        ttft_s=priced,
-        ttft_margin=router.cfg.admission_margin,
-        seats=decode_seat_map(router),
-        expected_output=router.controller.demand.output_estimator(),
-        post_seat_s=own if own is not None and router.engines.kv.concurrent else 0.0,
-        slot_headroom_s=headroom,
-        build=None if builds is None else builds.get(prefill.iid),
-        exclude=stale,
-    )
+    build = None if builds is None else builds.get(prefill.iid)
+    while True:
+        check = decode_check(
+            router.scheduler,
+            req,
+            ready_s=ready_s,
+            ttft_s=priced,
+            ttft_margin=router.cfg.admission_margin,
+            seats=decode_seat_map(router),
+            expected_output=router.controller.demand.output_estimator(),
+            post_seat_s=own if own is not None and router.engines.kv.concurrent else 0.0,
+            slot_headroom_s=headroom,
+            build=build,
+            exclude=stale,
+        )
+        if check.refusal in ("slot_wait", "kv_capacity", "tpot") and _preempt_for_p0_decode(
+            router,
+            req,
+            exclude=stale | state.failed_engines["decode"],
+            build=build,
+            reason="p0_slot_wait",
+        ):
+            continue
+        break
     if state.admission_price is not None:
         state.admission_price["slot_wait_s"] = check.slot_wait_s
         state.admission_price["slot_headroom_s"] = headroom if check.slot_wait_s > 0 else 0.0
@@ -747,6 +776,10 @@ async def serve_request(
         }
     else:
         body = {**body, "model": router.cfg.model}
+    if req.priority == "P2":
+        hints = router.engines.dialect.backfill_cache_fields(body)
+        if hints:
+            body = {**body, **hints}
     engine_headers = forward_headers(headers)
     try:
         sizing = router._clock()
@@ -795,6 +828,25 @@ async def serve_request(
     if state.outcome["error"] is not None:
         return _failure_response(state)
     try:
+        if state.preempted_reason is not None:
+            if events:
+                out = reassemble(
+                    events, endpoint=endpoint, choice_fields=router.engines.dialect.choice_fields
+                )
+                choices = out.get("choices")
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    choices[0]["finish_reason"] = "preempted"
+            else:
+                out = _empty_preempted_response(state, endpoint, router.cfg.model)
+            tokens = state.measured_tokens
+            out["narwhal_resume"] = {
+                "preempted": True,
+                "generated_tokens": tokens if tokens is not None else state.tokens,
+                "reason": state.preempted_reason,
+            }
+            response = JSONResponse(content=out)
+            state.finish("preempted", status=200, reason=state.preempted_reason)
+            return response
         out = reassemble(
             events, endpoint=endpoint, choice_fields=router.engines.dialect.choice_fields
         )
@@ -824,6 +876,87 @@ def _usage_frame(event: SseEvent) -> bool:
     return (
         isinstance(data, dict) and isinstance(data.get("usage"), dict) and not data.get("choices")
     )
+
+
+def _empty_preempted_response(state: RequestLifecycle, endpoint: str, model: str) -> dict[str, Any]:
+    if endpoint == "/v1/chat/completions":
+        return {
+            "id": state.rid,
+            "object": "chat.completion",
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": ""},
+                    "finish_reason": "preempted",
+                }
+            ],
+        }
+    return {
+        "id": state.rid,
+        "object": "text_completion",
+        "model": model,
+        "choices": [{"index": 0, "text": "", "finish_reason": "preempted"}],
+    }
+
+
+def _preempted_sse_frame(
+    state: RequestLifecycle, endpoint: str, model: str, reason: str
+) -> RelayBatch:
+    generated = state.measured_tokens if state.measured_tokens is not None else state.tokens
+    choice: dict[str, Any] = (
+        {"index": 0, "delta": {}, "finish_reason": "preempted"}
+        if endpoint == "/v1/chat/completions"
+        else {"index": 0, "text": "", "finish_reason": "preempted"}
+    )
+    payload = {
+        "id": state.rid,
+        "object": "chat.completion.chunk"
+        if endpoint == "/v1/chat/completions"
+        else "text_completion",
+        "model": model,
+        "choices": [choice],
+        "narwhal_resume": {
+            "preempted": True,
+            "generated_tokens": generated,
+            "reason": reason,
+        },
+    }
+    return RelayBatch(f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n", [])
+
+
+async def _next_or_preempt(
+    state: RequestLifecycle,
+    upstream: AsyncGenerator[list[SseEvent], None],
+    preempt_event: asyncio.Event,
+    *,
+    engine: str | None,
+) -> list[SseEvent]:
+    if preempt_event.is_set():
+        raise StreamPreempted(state.preempted_reason or "p0_slot_wait")
+    read_task = asyncio.create_task(anext(upstream))
+    preempt_task = asyncio.create_task(preempt_event.wait())
+    try:
+        done, _ = await state.wait(
+            lambda: asyncio.wait((read_task, preempt_task), return_when=asyncio.FIRST_COMPLETED),
+            engine=engine,
+        )
+        if preempt_task in done or preempt_event.is_set():
+            read_task.cancel()
+            with contextlib.suppress(BaseException):
+                await read_task
+            raise StreamPreempted(state.preempted_reason or "p0_slot_wait")
+        preempt_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await preempt_task
+        return read_task.result()
+    except BaseException:
+        for task in (read_task, preempt_task):
+            if not task.done():
+                task.cancel()
+        with contextlib.suppress(BaseException):
+            await asyncio.gather(read_task, preempt_task, return_exceptions=True)
+        raise
 
 
 async def _decode_attempt(
@@ -908,13 +1041,26 @@ async def _decode_attempt(
     held: list[SseEvent] = []
     metadata_bytes = 0
     began = router._clock()
+    preempt_event = (
+        router.register_preemptible_decode(state, prepared.decode.iid)
+        if state.request.priority == "P2" and not single
+        else None
+    )
     try:
         while True:
             try:
-                batch = await state.wait(
-                    lambda: anext(upstream),
-                    engine=prepared.decode.iid if state.first_at is None else None,
-                )
+                if preempt_event is None:
+                    batch = await state.wait(
+                        lambda: anext(upstream),
+                        engine=prepared.decode.iid if state.first_at is None else None,
+                    )
+                else:
+                    batch = await _next_or_preempt(
+                        state,
+                        upstream,
+                        preempt_event,
+                        engine=prepared.decode.iid if state.first_at is None else None,
+                    )
             except StopAsyncIteration:
                 if monitor is not None:
                     monitor.output_ended(state.rid)
@@ -1004,6 +1150,9 @@ async def _decode_attempt(
                 yield RelayBatch("".join(frames), events)
         await handoff.settle(cancel=False)
         router.scheduler.record_answer(prepared.decode.iid, "decode")
+    except StreamPreempted:
+        await handoff.settle(cancel=True)
+        raise
     except Exception as exc:
         cause = await handoff.settle(cancel=True)
         if isinstance(cause, Exception):
@@ -1017,6 +1166,8 @@ async def _decode_attempt(
             _failed_leg(state, prepared.decode, exc, decode=not single)
         raise
     finally:
+        if preempt_event is not None:
+            router.unregister_preemptible_decode(state.rid)
         try:
             await upstream.aclose()
         finally:
@@ -1054,6 +1205,22 @@ async def run_decode(
                                 "response exceeds serving.max_response_bytes"
                             )
                         buffered.append(batch)
+            except StreamPreempted as exc:
+                state.release()
+                state.preempted_reason = exc.reason
+                if streaming:
+                    state.output_started = True
+                    yield _preempted_sse_frame(
+                        state,
+                        endpoint,
+                        str(body.get("model") or state.router.cfg.model),
+                        exc.reason,
+                    )
+                    state.finish("preempted", status=200, reason=exc.reason)
+                else:
+                    for batch in buffered:
+                        yield batch
+                return
             except Exception as exc:
                 state.release()
                 if not await state.retry(exc):

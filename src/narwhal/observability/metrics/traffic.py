@@ -15,6 +15,7 @@ _TOP_LEVEL = (
     "offered",
     "unsized_offered",
     "served",
+    "preempted",
     "slo_met",
     "expired",
     "failed",
@@ -85,7 +86,8 @@ class AdoptedCounts:
 
 def _by_reason(state: dict, terminal: str, label: str) -> list:
     return [
-        ({label: reason}, count) for reason, count in state["outcome_reasons"][terminal].items()
+        ({label: reason}, count)
+        for reason, count in state.get("outcome_reasons", {}).get(terminal, {}).items()
     ]
 
 
@@ -285,6 +287,11 @@ def render_outcomes(state: dict) -> Iterator[Metric]:
         "narwhal_cancelled_total",
         "Requests abandoned by their client before completion",
         [({}, state.get("cancelled", 0))],
+    )
+    yield counter(
+        "narwhal_preempted_total",
+        "Lower-priority requests preempted to free seats for higher-priority traffic, by reason",
+        _by_reason(state, "preempted", "reason"),
     )
     yield counter(
         "narwhal_unserved_total",

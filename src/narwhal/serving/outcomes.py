@@ -47,6 +47,14 @@ class ResponseLimitExceeded(ValueError):
     pass
 
 
+class StreamPreempted(Exception):
+    """Intentional router preemption of a lower-priority decode stream for higher-priority load."""
+
+    def __init__(self, reason: str = "p0_slot_wait") -> None:
+        super().__init__(f"stream preempted: {reason}")
+        self.reason = reason
+
+
 FAILED_REASONS = (
     "no_engine",
     "engine_unreachable",
@@ -74,12 +82,23 @@ REFUSED_CAUSES = (
     "tpot",
     "priority_pressure",
 )
-TERMINALS = ("completed", "refused", "rejected", "expired", "failed", "cancelled", "invalid")
+PREEMPTED_REASONS = ("p0_slot_wait", "p0_urgent_demand")
+TERMINALS = (
+    "completed",
+    "preempted",
+    "refused",
+    "rejected",
+    "expired",
+    "failed",
+    "cancelled",
+    "invalid",
+)
 OUTCOME_REASONS = {
     "failed": FAILED_REASONS,
     "rejected": REJECTED_REASONS,
     "expired": EXPIRED_REASONS,
     "refused": REFUSED_CAUSES,
+    "preempted": PREEMPTED_REASONS,
 }
 FAULT_PHASES = ("admission", "prefill", "decode")
 ERROR_RESPONSES = frozenset(

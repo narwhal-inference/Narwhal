@@ -118,6 +118,8 @@ The router adds these fields when they apply:
 | `host_cached_tokens` | object | Host-RAM prefix tokens accessible per engine. Present when any engine reports a host-tier hit. |
 | `refused`, `rejected`, or `expired` | `true` | `terminal` has the matching value. |
 | `cancelled` | `true` | `terminal` is `cancelled`. |
+| `preempted` | `true` | `terminal` is `preempted`. |
+| `outcome` | string | `terminal` is `preempted`. Set to `preempted`. |
 | `cancelled_phase` | string | `terminal` is `cancelled`. Request phase when the client disconnected. |
 | `refused_cause` | string | Admission refused the request: `prompt`, `queue`, `aggregate_unpriced`, `decode`, or `priority_pressure`. |
 | `readiness_reason` | string | The router rejected the request with HTTP 503 while not ready. Holds the HTTP 503 `reason`, which can differ from `/ready` (for example, `standby: the primary router is serving` or `engine identity validation pending` while `/ready` reports `shadowing`). |
@@ -128,6 +130,7 @@ The router adds these fields when they apply:
 | `terminal` | Meaning |
 | --- | --- |
 | `completed` | The request finished generating output. |
+| `preempted` | The router intentionally preempted a `P2` decode stream to free capacity for `P0` traffic. |
 | `failed` | Execution failed after the router accepted the request. |
 | `refused` | Admission refused the request with HTTP 429 or 400. |
 | `rejected` | The router rejected the request because its in-flight limit was full, it was saturated, or it was not ready. |

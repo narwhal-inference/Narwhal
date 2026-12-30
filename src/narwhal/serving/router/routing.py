@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -203,6 +203,7 @@ class NarwhalRouter:
                 f"engine {iid} was excluded"
             )
         self.first_output_waits: dict[asyncio.Timeout, tuple[str, str]] = {}
+        self.preemptible_decodes: dict[str, tuple[str, float, asyncio.Event, RequestLifecycle]] = {}
         self.lifecycle_transport = transport
         self.residency_client = httpx.AsyncClient(timeout=cfg.health_timeout_s, transport=transport)
         self.backend = load_backend(cfg.backend)
@@ -230,6 +231,9 @@ class NarwhalRouter:
         model = self.role_switch.model
         self.scheduler.availability.roles_bound = model is not RoleModel.ROUTER
         self.scheduler.pinned = self._pinned()
+        self.scheduler.backfill_engines = frozenset(
+            spec.iid for spec in self.membership if spec.backfill
+        )
         if model is RoleModel.ENGINE:
             self.scheduler.switch_requires_idle = self.role_switch.requires_idle
             self.scheduler.on_flip = self._begin_switch
@@ -239,6 +243,7 @@ class NarwhalRouter:
             "admission": self._admission_mode(),
         }
         self.served = 0
+        self.preempted = 0
         self.slo_met = 0
         self.failed = 0
         self.refused = 0
@@ -437,6 +442,9 @@ class NarwhalRouter:
         self.residency.sync(membership.specs)
         self.shared_members = self._shared_members()
         self.scheduler.pinned = self._pinned()
+        self.scheduler.backfill_engines = frozenset(
+            spec.iid for spec in membership if spec.backfill
+        )
         self.scheduler.builds = self.builds.placement(membership.ids)
         self.scheduler.refresh_floor_state()
         self.controller.membership_changed()
@@ -703,6 +711,46 @@ class NarwhalRouter:
             return "token_ids"
         return "reported" if dialect.reports_output_tokens else "unavailable"
 
+    def register_preemptible_decode(
+        self, state: RequestLifecycle, decode_iid: str
+    ) -> asyncio.Event:
+        """Register an in-flight `P2` decode stream and return its preemption event."""
+        event = asyncio.Event()
+        self.preemptible_decodes[state.rid] = (decode_iid, self._clock(), event, state)
+        return event
+
+    def unregister_preemptible_decode(self, rid: str) -> None:
+        """Remove `rid` from the registry of preemptible in-flight `P2` decode streams."""
+        self.preemptible_decodes.pop(rid, None)
+
+    def preempt_p2_decodes(
+        self,
+        needed: int = 1,
+        *,
+        engines: Collection[str] | None = None,
+        reason: str = "p0_slot_wait",
+    ) -> list[str]:
+        """Preempt up to `needed` in-flight `P2` decode streams and release their seats."""
+        if needed <= 0 or not self.preemptible_decodes:
+            return []
+        allowed = None if engines is None else set(engines)
+        candidates = [
+            (state.tokens, -started_at, rid, decode_iid, event, state)
+            for rid, (decode_iid, started_at, event, state) in self.preemptible_decodes.items()
+            if allowed is None or decode_iid in allowed
+        ]
+        if not candidates:
+            return []
+        candidates.sort()
+        preempted: list[str] = []
+        for _, _, rid, _, event, state in candidates[:needed]:
+            self.preemptible_decodes.pop(rid, None)
+            state.preempted_reason = reason
+            state.release()
+            event.set()
+            preempted.append(rid)
+        return preempted
+
     def pool_pressure(self) -> float:
         """Return the higher of current prefill and decode pool loads."""
         return max(
@@ -842,6 +890,7 @@ class NarwhalRouter:
         out = {
             "journal_run": self.journal.run,
             "served": self.served,
+            "preempted": self.preempted,
             "slo_met": self.slo_met,
             "offered": self.offered,
             "unsized_offered": self.unsized_offered,

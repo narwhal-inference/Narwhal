@@ -33,7 +33,7 @@ COMPLETE_FLEET = """{
     {"iid": "d0", "url": "http://d0:8000", "role": "decode",
      "shared_device": {"group": "g0", "gpu_uuid": "GPU-0", "device_allowance": 0.9,
                        "gpu_memory_utilization": 0.5}},
-    {"iid": "d1", "url": "http://d1:8000", "role": "decode"}
+    {"iid": "d1", "url": "http://d1:8000", "role": "decode", "backfill": true}
   ],
   "slo": {"ttft_s": 3.0, "tpot_s": 0.2, "router_overhead_s": 0.01, "origin": "derived"},
   "controller": {"monitor_interval_s": 0.5, "monitor_failure_limit": 4, "advisory": true,

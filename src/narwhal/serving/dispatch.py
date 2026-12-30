@@ -131,7 +131,12 @@ class Dispatcher:
                 claim(placed)
                 return placed
             if phase is not Phase.PREFILL:
-                candidates = seated(scheduler.role_pool(role, live))
+                pool = scheduler.role_pool(role, live)
+                candidates = seated(pool)
+                if not candidates and request.priority == "P0" and router.preemptible_decodes:
+                    eligible = {inst.iid for inst in pool} - unusable
+                    if router.preempt_p2_decodes(1, engines=eligible, reason="p0_slot_wait"):
+                        candidates = seated(pool)
             else:
                 candidates = seated(scheduler.prefill_pool(request, live)[0])
             if not candidates:

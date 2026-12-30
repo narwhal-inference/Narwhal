@@ -956,6 +956,15 @@
       },
       "type": "counter"
     },
+    "narwhal_preempted": {
+      "help": "Lower-priority requests preempted to free seats for higher-priority traffic, by reason",
+      "series": {
+        "narwhal_preempted_total": [
+          "reason"
+        ]
+      },
+      "type": "counter"
+    },
     "narwhal_priority_admission_wait_seconds": {
       "help": "Admission queue wait per original request by priority class",
       "series": {

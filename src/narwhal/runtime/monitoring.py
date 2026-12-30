@@ -408,6 +408,10 @@ def rearm_urgent_control(router: NarwhalRouter) -> None:
 
 async def urgent_control_once(router: NarwhalRouter) -> Instance | None:
     """Run an unscheduled urgent role-controller step and publish any role change."""
+    if (
+        router.controller.prefill_risk_pending or router.controller.decode_risk_pending
+    ) and router.preemptible_decodes:
+        router.preempt_p2_decodes(1, reason="p0_urgent_demand")
     flipped: Instance | None = None
     with router.monitoring.stage("controller"):
         flipped = run_controller(router, urgent=True, scheduled=False)

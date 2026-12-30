@@ -55,6 +55,8 @@ Configure `serving.priority_header` to read `P0`, `P1`, or `P2` from a lowercase
 
 Admission and seat queues serve `P0` before `P1`, and `P1` before `P2`, in arrival order within each class. Separate `p1_queue_capacity` and `p2_queue_capacity` limits prevent lower-priority traffic from exhausting `P0` queue slots. When pool load exceeds `p1_max_pressure` or `p2_max_pressure`, lower-priority traffic waits in its own queue or returns HTTP 429 `priority_pressure` when unqueued. `P2` requests wait whenever any `P0` waiter is queued, and never trigger urgent role-switch alarms.
 
+To protect `P0` prefix caches, `P2` requests attach a backend `cache_salt` namespace on vLLM and SGLang unless the request already sets `cache_salt`. Setting `backfill: true` on one or more fleet engines confines `P2` prefill strictly to those engines. When an incoming `P0` request hits decode seat pressure or urgent demand fires, the router preempts only enough active `P2` decode streams to free the needed seats. Preempted `P2` streams abort upstream generation immediately, leave engine health and circuit breakers untouched, emit `finish_reason: "preempted"` with `narwhal_resume` metadata, and record `outcome: "preempted"`.
+
 ## Predictive admission
 
 `serving.admission` selects the mode. `predictive` refuses requests projected to miss the SLO, while `open` disables predictive refusals and enforces only capacity and queue limits. In `predictive` mode, the router checks requests while they wait for an admission or prefill seat, and again after prefill placement before prefill starts.

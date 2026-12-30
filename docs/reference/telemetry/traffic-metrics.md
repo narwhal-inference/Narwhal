@@ -26,6 +26,7 @@ These metrics track completion requests: received counts, outcomes, engine attem
 | `narwhal_invalid_requests_total` | counter | | Client requests rejected as malformed or unsupported before dispatch. |
 | `narwhal_failed_total` | counter | `reason` | Requests that ended in an error, by reason. |
 | `narwhal_cancelled_total` | counter | | Requests abandoned by their client before completion. |
+| `narwhal_preempted_total` | counter | `reason` | Lower-priority requests preempted to free seats for higher-priority traffic, by reason. |
 
 ## Attempts, retries and tokens
 

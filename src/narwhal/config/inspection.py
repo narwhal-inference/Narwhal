@@ -19,6 +19,7 @@ def inspect_config(config: FleetConfig, source: str | Path) -> dict[str, Any]:
         engine.setdefault("shared_device", None)
         engine.setdefault("node", "")
         engine.setdefault("hardware", None)
+        engine.setdefault("backfill", False)
     settings.setdefault("engine_contract", None)
     settings.setdefault("hardware", None)
     control_connections = config.resolved_control_connections()

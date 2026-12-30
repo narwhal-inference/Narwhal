@@ -1095,6 +1095,10 @@ class EngineSpecIn(BaseModel):
         description="Node or host that runs the engine. When empty, the router uses the `url` host "
         "to spread the opening split",
     )
+    backfill: bool = Field(
+        default=False,
+        description="True when the engine is designated to serve background `P2` prefill traffic",
+    )
 
 
 class PairPrefillIn(EngineSpecIn):
@@ -1146,6 +1150,10 @@ class EngineSpecOut(BaseModel):
         default="",
         description="Node or host that runs the engine. When empty, the router uses the `url` host "
         "to spread the opening split",
+    )
+    backfill: bool = Field(
+        default=False,
+        description="True when the engine is designated to serve background `P2` prefill traffic",
     )
 
 
@@ -1684,6 +1692,11 @@ class StateOut(BaseModel):
         description="Journal run ID (`run` field) for the current router process",
     )
     served: int = Field(description="Number of requests that completed without error")
+    preempted: int = Field(
+        default=0,
+        description="Number of lower-priority requests preempted to free seats for higher-priority "
+        "traffic",
+    )
     slo_met: int = Field(
         default=0,
         description="Number of completed requests that met both the TTFT and TPOT targets",
