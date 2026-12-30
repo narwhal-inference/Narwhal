@@ -562,7 +562,7 @@ def test_run_console_rejects_non_positive_tail_and_max_tokens(capsys):
         assert bad_flag in capsys.readouterr().err
 
 
-def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeypatch):
+def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, fleet, monkeypatch):
     import functools
 
     import httpx
@@ -576,47 +576,13 @@ def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeyp
             return True
 
     parser = command.build_parser()
-    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "ab" * 32)
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "a" * 64)
 
     router_requests: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         router_requests.append(f"{req.method} {req.url.path}")
-        if req.url.path == "/narwhal/state":
-            return httpx.Response(
-                200,
-                json={
-                    "ha": {"role": "primary", "epoch": 1},
-                    "pools": {"prefill": ["n1"], "decode": ["n2"]},
-                    "membership": {
-                        "generation": 1,
-                        "engines": [
-                            {
-                                "iid": "n1",
-                                "role": "prefill",
-                                "state": "active",
-                                "accepts_new": True,
-                            },
-                            {"iid": "n2", "role": "decode", "state": "active", "accepts_new": True},
-                        ],
-                    },
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "wave": {
-                    "id": "w1",
-                    "active": True,
-                    "ready_to_stop": False,
-                    "members": ["n1", "n2"],
-                },
-                "engines": {
-                    "n1": {"state": "draining", "accepts_new": False},
-                    "n2": {"state": "draining", "accepts_new": False},
-                },
-            },
-        )
+        return fleet.handle(req)
 
     monkeypatch.setattr(
         fleet_cli,
@@ -626,22 +592,19 @@ def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeyp
     monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
     monkeypatch.setattr("sys.stdout", _FakeTTYOut())
 
-    declined = parser.parse_args(["fleet", "drain", "--wave", "--router", "http://127.0.0.1:8000"])
+    holder_url = fleet.urls[0]
+    declined = parser.parse_args(["fleet", "drain", "--wave", "--router", holder_url])
     assert fleet_cli.run(declined) == 130
     assert router_requests == []
 
-    bypassed = parser.parse_args(
-        ["fleet", "drain", "--wave", "--yes", "--router", "http://127.0.0.1:8000"]
-    )
+    bypassed = parser.parse_args(["fleet", "drain", "--wave", "--yes", "--router", holder_url])
     assert fleet_cli.run(bypassed) == 0
     assert any("drain" in item for item in router_requests)
     count_after_wave = len(router_requests)
 
     monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
     monkeypatch.setattr("sys.stdout", _FakeTTYOut())
-    remove_declined = parser.parse_args(
-        ["fleet", "remove", "n1", "--router", "http://127.0.0.1:8000"]
-    )
+    remove_declined = parser.parse_args(["fleet", "remove", "n1", "--router", holder_url])
     assert fleet_cli.run(remove_declined) == 130
     assert len(router_requests) == count_after_wave
 
