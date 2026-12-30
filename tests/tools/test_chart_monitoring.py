@@ -117,10 +117,14 @@ def test_the_chart_accepts_the_units_of_kubernetes(tmp_path):
 
 
 ENGINE_GPU_RULES = [
-    {"source_labels": ["namespace", "pod"], "regex": "example;engine-([0-9]+)", "action": "keep"},
+    {
+        "source_labels": ["namespace", "pod"],
+        "regex": "example;engine-(?:[a-z0-9-]+-)?([0-9]+)",
+        "action": "keep",
+    },
     {
         "source_labels": ["pod"],
-        "regex": "engine-([0-9]+)",
+        "regex": "engine-(?:[a-z0-9-]+-)?([0-9]+)",
         "target_label": "iid",
         "replacement": "n${1}",
     },
@@ -216,11 +220,11 @@ def test_the_cluster_gpu_monitor_keeps_engine_pod_gpu_series(tmp_path):
         {
             "action": "keep",
             "sourceLabels": ["namespace", "pod"],
-            "regex": "example;engine-([0-9]+)",
+            "regex": "example;engine-(?:[a-z0-9-]+-)?([0-9]+)",
         },
         {
             "sourceLabels": ["pod"],
-            "regex": "engine-([0-9]+)",
+            "regex": "engine-(?:[a-z0-9-]+-)?([0-9]+)",
             "targetLabel": "iid",
             "replacement": "n${1}",
         },

@@ -210,8 +210,10 @@ def discover_local_logs(
 def _matches_target(role: str, source: str, wanted: set[str]) -> bool:
     role_l = role.lower()
     source_l = source.lower()
+    pod_match = re.fullmatch(r"engine-(?:[a-z0-9-]+-)?([1-9][0-9]*)", source_l)
+    aliases = (f"engine-{pod_match[1]}", f"n{pod_match[1]}") if pod_match else ()
     for target in wanted:
-        if target in (role_l, source_l):
+        if target in (role_l, source_l) or target in aliases:
             return True
         if target in ("engine", "engines") and role_l.startswith("engine"):
             return True

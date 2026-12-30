@@ -150,9 +150,24 @@ class Engines:
             }
         )
 
+    def pod_name(self, role: str) -> str:
+        """Resolve the Kubernetes pod name for engine `role`."""
+        url = self.deployment.attestation_url(role)
+        host = urlsplit(url).hostname or ""
+        first = host.split(".", 1)[0]
+        if first.startswith(f"{engine_set.STATEFULSET}-") and first.endswith(
+            f"-{node_number(role)}"
+        ):
+            return first
+        return role
+
+    def statefulset_name(self, role: str) -> str:
+        """Resolve the owning Kubernetes StatefulSet name for engine `role`."""
+        return engine_set.statefulset_name_for_pod(self.pod_name(role))
+
     def engine_objects(self) -> list[dict[str, Any]]:
         """Build engine ConfigMap, Service, and StatefulSet manifests from prepared launches."""
-        values = engine_set.statefulset_values(list(self.deployment.launches().values()))
+        values = engine_set.engine_sets(list(self.deployment.launches().values()))
         roles = [f"engine-{n}" for n in range(1, int(values["count"]) + 1)]
         return kubernetes_objects.engines(
             self.deployment.fleet(), values, self.deployment.placement(roles)
@@ -174,18 +189,28 @@ class Engines:
         pods = cluster.list(POD, component)
         for deletion in kubernetes_objects.prune(self.deployment.owner(), desired, live, pods):
             self.deployment.remove(cluster, jobs.KINDS[deletion.kind], deletion.name)
-        statefulset = cluster.get(STATEFUL_SET, engine_set.STATEFULSET) or {}
-        write_json(context.directory / "statefulset.json", statefulset.get("status", {}))
+        set_names = [d["metadata"]["name"] for d in desired if d["kind"] == "StatefulSet"]
+        if len(set_names) == 1:
+            statefulset = cluster.get(STATEFUL_SET, set_names[0]) or {}
+            write_json(context.directory / "statefulset.json", statefulset.get("status", {}))
+        else:
+            statuses = {
+                name: (cluster.get(STATEFUL_SET, name) or {}).get("status", {})
+                for name in sorted(set_names)
+            }
+            write_json(context.directory / "statefulset.json", statuses)
 
     def engine_start(self, context: StageContext) -> Outcome:
         """Pin the engine pod to its node, wait for readiness, and return its identity."""
         role = context.instance
+        pod_name = self.pod_name(role)
+        sts_name = self.statefulset_name(role)
         cluster = self.deployment.cluster(context)
         launch = context.product("launch", role)
         previous = context.previous
         recorded = (previous or {}).get("products", {}).get("engine_identity") if previous else None
-        pod = cluster.get(POD, role)
-        statefulset = self._observed_engines(context)
+        pod = cluster.get(POD, pod_name)
+        statefulset = self._observed_engines(context, sts_name)
         revision = statefulset.get("status", {}).get("updateRevision", "")
         if pod is not None:
             current = pod.get("metadata", {}).get("labels", {}).get("controller-revision-hash")
@@ -198,16 +223,16 @@ class Engines:
             placed = node in (None, "", self.deployment.node(role))
             if not placed or (not same and current != revision):
                 why = f"on node {node}" if not placed else f"of revision {current}"
-                self.deployment.announce(f"engine-start[{role}]: replacing pod {role} {why}")
+                self.deployment.announce(f"engine-start[{role}]: replacing pod {pod_name} {why}")
                 old = pod["metadata"].get("uid")
-                self.deployment.remove(cluster, POD, role)
-                pod = self._wait_pod(context, role, lambda p: p["metadata"].get("uid") != old)
-        self._pin(cluster, self._wait_pod(context, role, lambda p: True), role)
+                self.deployment.remove(cluster, POD, pod_name)
+                pod = self._wait_pod(context, pod_name, lambda p: p["metadata"].get("uid") != old)
+        self._pin(cluster, self._wait_pod(context, pod_name, lambda p: True), role, pod_name)
         identity = None
         seconds = self.deployment.limited(START_SECONDS)
         deadline = self.deployment.clock() + seconds
         while identity is None:
-            pod = cluster.get(POD, role)
+            pod = cluster.get(POD, pod_name)
             if pod is not None:
                 running = rollout.container_identity(pod, ENGINE_CONTAINER)
                 status = rollout.container(pod, ENGINE_CONTAINER) or {}
@@ -228,11 +253,11 @@ class Engines:
                     self.deployment.announce(
                         f"engine-start[{role}]: {ended}; pinning its replacement"
                     )
-                    self.deployment.remove(cluster, POD, role)
+                    self.deployment.remove(cluster, POD, pod_name)
                     pod = self._wait_pod(
-                        context, role, functools.partial(jobs.other_pod, pod["metadata"]["uid"])
+                        context, pod_name, functools.partial(jobs.other_pod, pod["metadata"]["uid"])
                     )
-                    self._pin(cluster, pod, role)
+                    self._pin(cluster, pod, role, pod_name)
                     continue
                 cause = jobs.never_runs(pod, scheduled=True) or jobs.refused_check(pod)
                 if cause is None and waiting.get("reason") in IMAGE_FAILURES:
@@ -254,7 +279,14 @@ class Engines:
                     context.directory / "logs",
                 )
             self.deployment.pause(jobs.POLL_SECONDS)
-        assert pod is not None
+        if pod is None:
+            raise jobs.GateFailed(
+                self.deployment.node(role),
+                f"{role} start",
+                4,
+                f"pod {pod_name} disappeared before identity capture",
+                context.directory / "logs",
+            )
         node = pod.get("spec", {}).get("nodeName", "")
         write_json(
             context.directory / "pod.json",
@@ -271,7 +303,7 @@ class Engines:
                 context.directory / "pod.json",
             )
         value = {
-            "pod": role,
+            "pod": pod_name,
             "pod_uid": pod["metadata"]["uid"],
             "node": node,
             "plan_sha256": launch["plan_sha256"],
@@ -279,21 +311,27 @@ class Engines:
         }
         return Outcome({"engine_identity": value}, ({"name": role, "host": node, **value},))
 
-    def _pin(self, cluster: Cluster, pod: Mapping[str, Any], role: str) -> None:
+    def _pin(
+        self, cluster: Cluster, pod: Mapping[str, Any], role: str, pod_name: str | None = None
+    ) -> None:
         """Pin an engine pod to its discovered node and remove its scheduling gate."""
+        target = pod_name or role
         for attempt in range(kubernetes_target.WRITE_TRIES):
             try:
-                self._pin_once(cluster, pod, role)
+                self._pin_once(cluster, pod, role, target)
                 return
             except OutcomeUnknown:
                 if attempt + 1 == kubernetes_target.WRITE_TRIES:
                     raise
-                pod = cluster.get(POD, role) or {}
+                pod = cluster.get(POD, target) or {}
                 if pod.get("metadata", {}).get("uid") is None:
                     raise
 
-    def _pin_once(self, cluster: Cluster, pod: Mapping[str, Any], role: str) -> None:
+    def _pin_once(
+        self, cluster: Cluster, pod: Mapping[str, Any], role: str, pod_name: str | None = None
+    ) -> None:
         """Patch node affinity and attestation port onto `pod` and clear its scheduling gate."""
+        target = pod_name or role
         spec = pod.get("spec", {})
         gates = [gate.get("name") for gate in spec.get("schedulingGates", []) or []]
         if PLACEMENT_GATE not in gates:
@@ -308,11 +346,11 @@ class Engines:
             value = {**(spec.get("affinity") or {}), "nodeAffinity": affinity}
             operation = "replace" if "affinity" in spec else "add"
             cluster.patch(
-                POD, role, [same, {"op": operation, "path": "/spec/affinity", "value": value}]
+                POD, target, [same, {"op": operation, "path": "/spec/affinity", "value": value}]
             )
         elif present != affinity:
             raise ValueError(
-                f"pod {role} has node affinity for another node than {node}; delete the pod so "
+                f"pod {target} has node affinity for another node than {node}; delete the pod so "
                 "the StatefulSet makes a new one"
             )
         index = gates.index(PLACEMENT_GATE)
@@ -334,7 +372,7 @@ class Engines:
             }
         cluster.patch(
             POD,
-            role,
+            target,
             [
                 same,
                 {"op": "test", "path": f"{path}/name", "value": PLACEMENT_GATE},
@@ -342,25 +380,30 @@ class Engines:
                 {"op": "remove", "path": path},
             ],
         )
-        self.deployment.announce(f"engine-start[{role}]: pinned pod {role} to node {node}")
+        self.deployment.announce(f"engine-start[{role}]: pinned pod {target} to node {node}")
 
-    def _observed_engines(self, context: StageContext) -> dict:
-        """Wait until the engine StatefulSet controller observes its latest generation."""
+    def _observed_engines(self, context: StageContext, name: str = engine_set.STATEFULSET) -> dict:
+        """Wait until engine StatefulSet `name` observes its latest generation."""
         cluster = self.deployment.cluster(context)
         deadline = self.deployment.clock() + START_SECONDS
-        while why := rollout.observed(
-            statefulset := cluster.get(STATEFUL_SET, engine_set.STATEFULSET)
-        ):
+        while why := rollout.observed(statefulset := cluster.get(STATEFUL_SET, name)):
             if self.deployment.clock() > deadline:
                 raise jobs.GateFailed(
                     "cluster",
-                    f"StatefulSet {engine_set.STATEFULSET}",
+                    f"StatefulSet {name}",
                     124,
                     why,
                     context.directory / "logs",
                 )
             self.deployment.pause(jobs.POLL_SECONDS)
-        assert statefulset is not None
+        if statefulset is None:
+            raise jobs.GateFailed(
+                "cluster",
+                f"StatefulSet {name}",
+                4,
+                f"StatefulSet {name} disappeared before observation",
+                context.directory / "logs",
+            )
         return statefulset
 
     def _wait_pod(
@@ -417,20 +460,25 @@ class Engines:
                 f"to pod {uid} that engine-start started; start the engine again",
                 result.log,
             )
-        self._give_check(self.deployment.cluster(context), role, uid, text)
+        self._give_check(
+            self.deployment.cluster(context), role, uid, text, identity.get("pod") or role
+        )
 
-    def _give_check(self, cluster: Cluster, role: str, uid: str, text: str) -> None:
+    def _give_check(
+        self, cluster: Cluster, role: str, uid: str, text: str, pod_name: str | None = None
+    ) -> None:
         """Patch the check-result annotation onto the target engine pod."""
+        target = pod_name or role
         pointer = "/metadata/annotations/" + placement.pointer(CHECKED_ANNOTATION)
         for attempt in range(kubernetes_target.WRITE_TRIES):
-            pod = cluster.get(POD, role) or {}
+            pod = cluster.get(POD, target) or {}
             metadata = pod.get("metadata") or {}
             if metadata.get("uid") != uid:
                 raise jobs.GateFailed(
                     "cluster",
                     f"{role} check",
                     4,
-                    f"pod {role} is no longer the checked pod {uid}",
+                    f"pod {target} is no longer the checked pod {uid}",
                     Path(),
                 )
             annotations = metadata.get("annotations")
@@ -445,7 +493,7 @@ class Engines:
                     "value": {CHECKED_ANNOTATION: text},
                 }
             try:
-                cluster.patch(POD, role, [same, operation])
+                cluster.patch(POD, target, [same, operation])
                 return
             except OutcomeUnknown:
                 if attempt + 1 == kubernetes_target.WRITE_TRIES:
@@ -488,16 +536,17 @@ class Engines:
         """Wait for the attestation sidecar container to become ready and return its identity."""
         role = context.instance
         engine = context.product("engine_identity", role)
+        pod_name = str(engine.get("pod") or self.pod_name(role))
         cluster = self.deployment.cluster(context)
         deadline = self.deployment.clock() + self.deployment.limited(START_SECONDS)
         while True:
-            pod = cluster.get(POD, role) or {}
+            pod = cluster.get(POD, pod_name) or {}
             if pod.get("metadata", {}).get("uid") != engine["pod_uid"]:
                 raise jobs.GateFailed(
                     engine["node"],
                     f"{role} sidecar",
                     4,
-                    f"pod {role} is no longer the checked pod",
+                    f"pod {pod_name} is no longer the checked pod",
                     context.directory / "logs",
                 )
             identity = rollout.container_identity(pod, SIDECAR_CONTAINER)
@@ -514,7 +563,12 @@ class Engines:
                     context.directory / "logs",
                 )
             self.deployment.pause(jobs.POLL_SECONDS)
-        value = {"pod": role, "pod_uid": engine["pod_uid"], "node": engine["node"], **identity}
+        value = {
+            "pod": pod_name,
+            "pod_uid": engine["pod_uid"],
+            "node": engine["node"],
+            **identity,
+        }
         return Outcome(
             {"sidecar_identity": value},
             ({"name": f"{role}-sidecar", "host": engine["node"], **value},),

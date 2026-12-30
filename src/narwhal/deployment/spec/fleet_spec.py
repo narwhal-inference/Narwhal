@@ -647,6 +647,7 @@ def ssh_env(
     problems.extend(fleet_env.gpu_ids_problems(engines))
     for n, node in enumerate(nodes, start=1):
         prefix = f"NARWHAL_NODE_{n}_"
+        _put(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
         _put(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         node_rdma = _block(node, "rdma")
         _put(env, prefix + "RDMA_GID_INDEX", node_rdma, "gidIndex")

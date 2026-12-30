@@ -23,6 +23,7 @@ from narwhal.runtime.kubernetes_api import (
 
 from ... import kubernetes_gate, remote
 from ...launch_engine import checkpoint as checkpoint_manifest
+from ...launch_engine import engine_set
 from ...launch_engine.backend import (
     ModelFormats,
     engine_backend,
@@ -338,7 +339,10 @@ class Nodes:
             engines, why = topology.layout(machines, node_loss=True)
             return machines, engines, why
         index = {machine.name: at for at, machine in enumerate(machines)}
-        engines = topology.assign(machines, [index[node] for node in named.values()], per_engine)
+        per_node = topology.engine_gpu_counts(env, len(named))
+        engines = topology.assign(
+            machines, [index[node] for node in named.values()], per_engine, per_node=per_node
+        )
         return machines, engines, "the engines spec.engines.nodes places"
 
     def _derive(
@@ -363,10 +367,17 @@ class Nodes:
                 topology.network(machine, observed.get(machine.name, {}), False)
         derived = topology.derive(env, machines, engines, node_variable="KUBERNETES_NODE")
         namespace = env[NAMESPACE]
+        merged = {**env, **derived.values}
+        gpu_counts: dict[str, int] = {}
+        for engine in engines:
+            raw_ids = merged.get(f"NARWHAL_NODE_{engine.n}_GPU_IDS", "")
+            explicit_ids = [part for part in raw_ids.split(",") if part.strip()]
+            gpu_counts[f"engine-{engine.n}"] = len(explicit_ids) or len(engine.gpu_ids)
+        pod_map = engine_set.pod_names(gpu_counts)
         for engine in engines:
             n = engine.n
-            merged = {**env, **derived.values}
-            host = f"engine-{n}.{fleet_resource.ENGINE_SERVICE}.{namespace}.svc"
+            pod_name = pod_map[f"engine-{n}"]
+            host = f"{pod_name}.{fleet_resource.ENGINE_SERVICE}.{namespace}.svc"
             port = discovery.value(merged, n, "ENGINE_PORT")
             attest = discovery.value(merged, n, "ATTEST_PORT")
             derived.put(env, n, "URL", f"http://{host}:{port}", "the engine's Service and port")
