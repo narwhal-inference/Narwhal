@@ -273,6 +273,14 @@ def prompt_token_count(payload: dict[str, Any]) -> int | None:
     return count if type(count) is int and count >= 0 else None
 
 
+def cached_token_count(payload: dict[str, Any]) -> int | None:
+    """Extract the cached prompt token count reported in a stream frame, or return None."""
+    usage = payload.get("usage")
+    details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+    count = details.get("cached_tokens") if isinstance(details, dict) else None
+    return count if type(count) is int and count >= 0 else None
+
+
 def _fields(obj: dict[str, Any], allowed: set[str], context: str) -> None:
     if any(key not in allowed and value is not None for key, value in obj.items()):
         raise ValueError(f"unsupported field in non-streaming {context}")

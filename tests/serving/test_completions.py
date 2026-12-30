@@ -2649,3 +2649,161 @@ async def test_disconnect_counts_cancels_from_the_call():
 
     with pytest.raises(ClientDisconnect):
         await asyncio.create_task(call())
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-Narwhal-Control-Token": "ab" * 32},
+        {"Authorization": "Bearer " + "ab" * 32},
+        {"Authorization": "Bearer public-api-key", "X-Narwhal-Control-Token": "ab" * 32},
+    ],
+    ids=["control-header", "control-bearer", "api-key-plus-control-header"],
+)
+async def test_control_authenticated_chat_completion_attaches_narwhal_attribution(
+    build, connect, make_config, engines, stream, headers
+):
+    app = build(make_config(tokenize=True))
+    for host in ("p0", "d0"):
+        engines.queue(f"{host}/render", (200, {"prompt": "hi"}))
+        engines.queue(f"{host}/tokenize", (200, {"count": 20, "tokens": list(range(20))}))
+    usage_event = {
+        "choices": [],
+        "usage": {
+            "prompt_tokens": 20,
+            "completion_tokens": 2,
+            "total_tokens": 22,
+            "prompt_tokens_details": {"cached_tokens": 10},
+        },
+    }
+    engines.queue(
+        "d0",
+        (
+            200,
+            sse(
+                chunk("Hel", 1, chat=True),
+                chunk("lo", 2, chat=True, finish_reason="stop"),
+                usage_event,
+            ),
+        ),
+    )
+    anon = await connect(app, token=False)
+
+    response = await anon.post(
+        "/v1/chat/completions",
+        json={
+            **CHAT,
+            "stream": stream,
+            **({"stream_options": {"include_usage": True}} if stream else {}),
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert engines.request_headers
+    assert all("x-narwhal-control-token" not in h for h in engines.request_headers)
+    expected = {
+        "engines": {"prefill": "p0", "decode": "d0"},
+        "prefix_cache": {"cached_tokens": 10, "prompt_tokens": 20, "hit_rate": 0.5},
+    }
+    if not stream:
+        payload = response.json()
+        assert payload["narwhal"] == expected
+    else:
+        *frames, done = events(response.text)
+        assert done == "[DONE]"
+        attributed = [f["narwhal"] for f in frames if isinstance(f, dict) and "narwhal" in f]
+        assert attributed == [expected]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Authorization": "Bearer public-api-key"},
+        {"Authorization": "Bearer " + "cd" * 32},
+        {"X-Narwhal-Control-Token": "cd" * 32},
+        {"Authorization": "Bearer " + "ab" * 32, "X-Narwhal-Control-Token": "cd" * 32},
+    ],
+    ids=[
+        "anonymous",
+        "api-key-only",
+        "wrong-bearer",
+        "wrong-control-header",
+        "bad-control-overrides-bearer",
+    ],
+)
+async def test_unauthenticated_chat_completion_omits_narwhal_topology(anonymous, stream, headers):
+    response = await anonymous.post(
+        "/v1/chat/completions",
+        json={**CHAT, "stream": stream},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert all("narwhal" not in k.lower() for k in response.headers)
+    if not stream:
+        body = response.json()
+        assert "narwhal" not in body
+        assert "p0" not in response.text
+        assert "d0" not in response.text
+    else:
+        *frames, done = events(response.text)
+        assert done == "[DONE]"
+        assert all("narwhal" not in f for f in frames if isinstance(f, dict))
+        assert "p0" not in response.text
+        assert "d0" not in response.text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "streamed"])
+async def test_empty_router_control_token_never_emits_narwhal_attribution(build, connect, stream):
+    app = build()
+    for middleware in app.user_middleware:
+        if middleware.cls.__name__ == "ServingIngress":
+            middleware.kwargs["control_token"] = ""
+    app.middleware_stack = app.build_middleware_stack()
+    anon = await connect(app, token=False)
+
+    response = await anon.post(
+        "/v1/chat/completions",
+        json={**CHAT, "stream": stream},
+        headers={"X-Narwhal-Control-Token": ""},
+    )
+
+    assert response.status_code == 200
+    assert "narwhal" not in response.text
+
+
+async def test_control_authenticated_stream_with_split_done_chunk_emits_attribution(
+    build, connect, engines
+):
+    app = build()
+    gate = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.01, gate.set)
+    engines.queue(
+        "d0",
+        (
+            200,
+            [
+                sse(chunk("Hi", 1, chat=True, finish_reason="stop"), done=False),
+                gate,
+                b"data: [DONE]\n\n",
+            ],
+        ),
+    )
+    client = await connect(app)
+
+    response = await client.post("/v1/chat/completions", json={**CHAT, "stream": True})
+
+    assert response.status_code == 200
+    *frames, done = events(response.text)
+    assert done == "[DONE]"
+    attributed = [f["narwhal"] for f in frames if isinstance(f, dict) and "narwhal" in f]
+    assert attributed == [
+        {
+            "engines": {"prefill": "p0", "decode": "d0"},
+            "prefix_cache": {"cached_tokens": 0, "prompt_tokens": 1, "hit_rate": 0.0},
+        }
+    ]

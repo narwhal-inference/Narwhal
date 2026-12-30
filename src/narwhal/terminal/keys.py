@@ -195,11 +195,18 @@ class KeyStream:
         """Store the scripted sequence of key tokens."""
         self._keys = list(keys)
         self._index = 0
+        self._eof = False
+
+    @property
+    def eof(self) -> bool:
+        """End-of-stream state after all scripted keys have been consumed."""
+        return self._eof
 
     def read_key(self, timeout_s: float = 0.25) -> str | None:
         """Read the next scripted key token, or return `'q'` when no tokens remain."""
         _ = timeout_s
         if self._index >= len(self._keys):
+            self._eof = True
             return "q"
         token = self._keys[self._index]
         self._index += 1
@@ -262,7 +269,13 @@ class PosixKeyReader:
         self._stream = sys.stdin if stream is None else stream
         self._buffer = bytearray()
         self._pending_eof = False
+        self._eof = False
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    @property
+    def eof(self) -> bool:
+        """End-of-stream state after stdin reaches POSIX EOF."""
+        return self._eof
 
     def _push_front(self, data: bytes) -> None:
         """Prepend unread `data` back onto the internal byte buffer."""
@@ -430,6 +443,7 @@ class PosixKeyReader:
         """Read one cbreak keystroke or `SIGWINCH` wakeup and return its token, or None."""
         if self._pending_eof and not self._buffer:
             self._pending_eof = False
+            self._eof = True
             return "q"
         fd = self._stream.fileno()
         if self._buffer:
@@ -448,6 +462,7 @@ class PosixKeyReader:
             finally:
                 _RESIZE_PIPE.release()
             if not chunk:
+                self._eof = True
                 return "q"
             first = chunk[:1]
             if len(chunk) > 1:

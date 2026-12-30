@@ -256,8 +256,8 @@ Send one prompt or repeated requests through a fleet router across targets.
 
 ```text
 narwhal fleet ask [-h] [--format {text,json}] [--repeat N] [--concurrency N] [--max-tokens N]
-                  [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
-                  [--namespace NAME] [--timeout SECONDS] [prompt]
+                  [--raw] [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN]
+                  [--router URL] [--namespace NAME] [--timeout SECONDS] [prompt]
 ```
 
 | Option | Type | Default | Description |
@@ -266,7 +266,8 @@ narwhal fleet ask [-h] [--format {text,json}] [--repeat N] [--concurrency N] [--
 | `--repeat` | integer | | Number of requests to send using prompt or built-in prompts. |
 | `--concurrency` | integer | `1` | Requests in flight at once with `--repeat`. |
 | `--max-tokens` | integer | `128` | Maximum output tokens per request. |
+| `--raw` | flag | | Print unformatted model output without Markdown styling. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
 
-With `--target ssh`, `ask` requires `--fleet` or `--router`, `--run` requires `--fleet`, and `ask` rejects `--namespace`. With `--target kubernetes`, `ask` requires `--fleet`, `--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and `--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With `--target local`, `ask` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. Needs a prompt or `--repeat`. `--repeat`, `--concurrency`, and `--max-tokens` are positive.
+With `--target ssh`, `ask` requires `--fleet` or `--router`, `--run` requires `--fleet`, and `ask` rejects `--namespace`. With `--target kubernetes`, `ask` requires `--fleet`, `--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and `--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With `--target local`, `ask` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `text`), `ask` opens an interactive multi-turn chat REPL. Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. `--repeat`, `--concurrency`, and `--max-tokens` are positive.

@@ -30,7 +30,7 @@ from ..scheduling.prefill import prefill_seconds
 from ..scheduling.scheduler.occupancy import DecodeCheck, decode_check, decode_occupancy
 from ..types import Instance, Phase, Request, Role
 from .admission import PlacementRefused, QueueExpired
-from .completion import output_cap, prompt_token_count, reassemble
+from .completion import cached_token_count, output_cap, prompt_token_count, reassemble
 from .dispatch import placement_hold
 from .handoff import first_token_limit, handoff_bound
 from .lifecycle import RequestLifecycle
@@ -903,6 +903,8 @@ async def serve_request(
                 "generated_tokens": tokens if tokens is not None else state.tokens,
                 "reason": state.preempted_reason,
             }
+            if state.control_authenticated:
+                out["narwhal"] = state.attribution()
             response = JSONResponse(content=out)
             state.finish("preempted", status=200, reason=state.preempted_reason)
             return response
@@ -923,6 +925,8 @@ async def serve_request(
                     "total_tokens": prompt + tokens,
                 },
             )
+        if state.control_authenticated:
+            out["narwhal"] = state.attribution()
         response = JSONResponse(content=out)
     except ValueError as exc:
         return _terminal_failure(state, exc)
@@ -981,6 +985,8 @@ def _preempted_sse_frame(
             "reason": reason,
         },
     }
+    if state.control_authenticated:
+        payload["narwhal"] = state.attribution()
     return RelayBatch(f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n", [])
 
 
@@ -1024,6 +1030,8 @@ async def _decode_attempt(
     endpoint: str,
     body: dict[str, Any],
     headers: dict[str, str],
+    *,
+    streaming: bool = False,
 ) -> AsyncGenerator[RelayBatch, None]:
     router = state.router
     hold = placement_hold(router, Phase.DECODE)
@@ -1175,10 +1183,11 @@ async def _decode_attempt(
                             state.reported_tokens = reported
                             if monitor is not None:
                                 monitor.output_counted(prepared.decode.iid, state.rid, reported)
-                    if isinstance(event.data, dict) and (
-                        (counted := prompt_token_count(event.data)) is not None
-                    ):
-                        state.engine_prompt_tokens = counted
+                    if isinstance(event.data, dict):
+                        if (counted := prompt_token_count(event.data)) is not None:
+                            state.engine_prompt_tokens = counted
+                        if (cached_count := cached_token_count(event.data)) is not None:
+                            state.engine_cached_tokens = cached_count
                     state.decode_tokens_observed += n
                     router.decode_tokens_observed += n
                     if added_usage and body.get("stream") and _usage_frame(event):
@@ -1202,6 +1211,25 @@ async def _decode_attempt(
                     events.extend(held)
                     metadata.clear()
                     held.clear()
+                    if event.done and streaming and state.control_authenticated:
+                        attribution = state.attribution()
+                        attached = False
+                        for idx in range(len(events) - 1, -1, -1):
+                            prior = events[idx].data
+                            if prior is not None:
+                                merged_frame = {**prior, "narwhal": attribution}
+                                frames[idx] = (
+                                    "data: "
+                                    + json.dumps(merged_frame, separators=(",", ":"))
+                                    + "\n\n"
+                                )
+                                attached = True
+                                break
+                        if not attached:
+                            extra_frame = {"choices": [], "narwhal": attribution}
+                            frames.append(
+                                "data: " + json.dumps(extra_frame, separators=(",", ":")) + "\n\n"
+                            )
                     frames.append(frame)
                     events.append(event)
             except Exception:
@@ -1255,7 +1283,7 @@ async def run_decode(
             buffered: list[RelayBatch] = []
             size = 0
             handoff = prepared.handoff
-            attempt = _decode_attempt(state, prepared, endpoint, body, headers)
+            attempt = _decode_attempt(state, prepared, endpoint, body, headers, streaming=streaming)
             try:
                 async for batch in attempt:
                     if streaming:

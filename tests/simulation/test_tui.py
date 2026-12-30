@@ -327,3 +327,73 @@ def test_raw_terminal_and_posix_key_reader_restore_and_decode(
     finally:
         os.close(r_fd)
         os.close(w_fd)
+
+
+@pytest.mark.parametrize(("width", "height", "no_color"), [(80, 24, False), (120, 36, True)])
+def test_what_if_studio_left_right_home_end_time_cursor_scrubbing(
+    width: int,
+    height: int,
+    no_color: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if no_color:
+        monkeypatch.setenv("NO_COLOR", "1")
+    else:
+        monkeypatch.delenv("NO_COLOR", raising=False)
+    card = load_bundled_card("b200-tp1-vllm-qwen4-35b-a3b-fp8")
+    keys = KeyStream(["RIGHT", "RIGHT", "LEFT", "END", "HOME", "RIGHT", "v", "RIGHT", "ESC", "q"])
+    out_buf = io.StringIO()
+    console = Console(
+        file=out_buf,
+        width=width,
+        height=height,
+        no_color=no_color,
+        force_terminal=not no_color,
+        color_system=None if no_color else "standard",
+    )
+    studio = WhatIfStudio(
+        card=card,
+        card_slug="b200-tp1-vllm-qwen4-35b-a3b-fp8",
+        shape_spec="name=steady,duration=4s,rps=3,in=1024,out=32,arrival=uniform",
+        num_engines=4,
+        slo=SLO(ttft_s=2.0, tpot_s=0.045, router_overhead_s=0.05),
+        console=console,
+        key_reader=keys,
+        use_alt_screen=False,
+        record_frames=True,
+    )
+    studio.run()
+    assert studio.cursor_index is None
+
+    plain_frames = [_strip_terminal_codes(frame) for frame in studio.rendered_frames]
+    scrub_frames = [frame for frame in plain_frames if "Cursor t=" in frame]
+    assert len(scrub_frames) >= 4
+    assert any("[1/" in frame for frame in scrub_frames)
+    assert any("load P=" in frame and "SLO" in frame for frame in scrub_frames)
+    assert any("┼" in frame for frame in scrub_frames)
+    assert any("req/s" in frame and "Cursor [" in frame for frame in plain_frames)
+
+    for frame in plain_frames:
+        lines = [ln for ln in frame.splitlines() if ln.strip()]
+        assert len(lines) <= height
+        assert frame.count("╭") == 1
+        assert frame.count("╰") == 1
+        for line in frame.splitlines():
+            assert len(line) <= width
+
+
+def test_whatif_studio_exits_cleanly_on_key_stream_eof_inside_command_prompt():
+    card = load_bundled_card("b200-tp1-vllm-qwen4-35b-a3b-fp8")
+    console = Console(file=io.StringIO(), width=100, height=32, no_color=True, color_system=None)
+    studio = WhatIfStudio(
+        card=card,
+        card_slug="b200-tp1-vllm-qwen4-35b-a3b-fp8",
+        shape_spec="name=steady,duration=4s,rps=3,in=1024,out=32,arrival=uniform",
+        num_engines=4,
+        slo=SLO(ttft_s=2.0, tpot_s=0.045, router_overhead_s=0.05),
+        console=console,
+        key_reader=KeyStream(["/", "h", "e"]),
+        use_alt_screen=False,
+    )
+    report = studio.run()
+    assert report is not None

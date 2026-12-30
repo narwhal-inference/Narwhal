@@ -31,6 +31,14 @@ LONG_PROMPT = "Summarize these notes in one word. " + " ".join(
 )
 
 
+def _estimate_prompt_tokens(prompt: str | None) -> int:
+    """Estimate the input token count of `prompt` or the built-in short prompt pool."""
+    if prompt is not None:
+        return max(1, round(len(prompt) / 4))
+    mean_chars = sum(len(item) for item in ask.PROMPTS) / max(1, len(ask.PROMPTS))
+    return max(1, round(mean_chars / 4))
+
+
 @dataclass
 class Phase:
     """One demo load phase and its request counts."""
@@ -56,6 +64,7 @@ class Load:
         transport: Any = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Initialize the two-phase load generator against `url`."""
         self.url, self.model, self.extra = url, model, extra
         self.seconds, self.concurrency = seconds, concurrency
         self.transport, self.clock = transport, clock
@@ -81,6 +90,41 @@ class Load:
             f"phase {number} of {len(self.phases)}: {phase.name}, {left:.0f} s left, "
             f"{self.concurrency} in flight"
         )
+
+    def progress(self) -> dict[str, Any] | None:
+        """Build structured phase progress and token-shape metadata for the live watch panel."""
+        phase = self.current
+        if phase is None or phase.started is None:
+            if not self.done.is_set():
+                return None
+            return {
+                "phase": len(self.phases),
+                "total_phases": len(self.phases),
+                "name": "load finished",
+                "elapsed_s": self.seconds,
+                "duration_s": self.seconds,
+                "prompt_tokens": None,
+                "output_tokens": None,
+                "concurrency": self.concurrency,
+                "requests_per_s": None,
+                "done": True,
+            }
+        raw_elapsed = max(0.0, self.clock() - phase.started)
+        elapsed = min(self.seconds, raw_elapsed)
+        number = self.phases.index(phase) + 1
+        rate = phase.requests / raw_elapsed if raw_elapsed >= 0.25 and phase.requests > 0 else None
+        return {
+            "phase": number,
+            "total_phases": len(self.phases),
+            "name": phase.name,
+            "elapsed_s": elapsed,
+            "duration_s": self.seconds,
+            "prompt_tokens": _estimate_prompt_tokens(phase.prompt),
+            "output_tokens": phase.max_tokens,
+            "concurrency": self.concurrency,
+            "requests_per_s": rate,
+            "done": False,
+        }
 
     def cancel(self) -> None:
         """Stop the load before its phases end."""
@@ -109,6 +153,7 @@ class Load:
         ) as client:
 
             async def worker(slot: int) -> None:
+                """Drive sequential requests for one concurrency slot until `deadline`."""
                 sent = slot
                 while self.clock() < deadline and not self.cancelled.is_set():
                     text = phase.prompt or ask.PROMPTS[sent % len(ask.PROMPTS)]
@@ -181,6 +226,7 @@ def run(
             sleep,
             stop=load.settled,
             note=load.note,
+            workload=load.progress,
         )
         interrupted = not load.done.is_set()
     try:

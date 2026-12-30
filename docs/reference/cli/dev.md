@@ -30,7 +30,7 @@ Send one prompt through the router of a launched fleet and report the reply and 
 
 ```text
 narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--repeat REPEAT]
-                [--concurrency CONCURRENCY] [--max-tokens MAX_TOKENS] [prompt]
+                [--concurrency CONCURRENCY] [--max-tokens MAX_TOKENS] [--raw] [prompt]
 ```
 
 | Option | Type | Default | Description |
@@ -39,8 +39,9 @@ narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--repeat REPEAT]
 | `--repeat` | integer | | Number of requests to send, repeating the prompt argument or cycling through built-in prompts. |
 | `--concurrency` | integer | `1` | Number of concurrent requests in flight with `--repeat`. |
 | `--max-tokens` | integer | `128` | Maximum output tokens per request. |
+| `--raw` | flag | | Print unformatted model output without Markdown styling. |
 
-`ask` needs a prompt or `--repeat`. `--repeat`, `--concurrency` and `--max-tokens` are positive.
+Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `text`), `ask` opens an interactive multi-turn chat REPL. Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. `--repeat`, `--concurrency` and `--max-tokens` are positive.
 
 ## `narwhal dev watch`
 

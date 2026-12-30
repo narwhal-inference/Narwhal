@@ -247,3 +247,64 @@ def test_what_if_defaults_to_discovered_workspace_card_when_card_flag_is_omitted
     assert rc == 0
     assert out_doc["data"]["card"]["slug"] == "workspace-deepseek.card"
     assert "DeepSeek" in out_doc["data"]["card"]["model"]
+
+
+def test_what_if_headless_tty_modes_render_rich_tables_and_braille_plots(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    con_120 = simulation_cli.Console(file=simulation_cli.sys.stdout, width=120, force_terminal=True)
+    monkeypatch.setattr(simulation_cli, "interactive_console", lambda json=False: con_120)
+    rc_cards_wide = command.main(["what-if", "--list-cards"])
+    cards_wide_out = capsys.readouterr().out
+    assert rc_cards_wide == 0
+    assert "──" in cards_wide_out
+    assert "KV" in cards_wide_out
+    assert "b200-tp1-vllm-qwen4-35b-a3b-fp8" in cards_wide_out
+    monkeypatch.undo()
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    rc_cards = command.main(["--color", "always", "what-if", "--list-cards"])
+    cards_out = capsys.readouterr().out
+    assert rc_cards == 0
+    assert "──" in cards_out
+    assert "KV" in cards_out
+
+    base = [
+        "--color",
+        "always",
+        "--theme",
+        "light",
+        "what-if",
+        "--no-interactive",
+        "--card",
+        "b200-tp1-vllm-qwen4-35b-a3b-fp8",
+        "--shape",
+        "name=steady,duration=2s,rps=2,in=1024,out=32,arrival=uniform",
+        "--engines",
+        "4",
+    ]
+
+    rc_cmp = command.main(
+        [*base, "--compare", "b200-tp1-vllm-qwen4-35b-a3b-fp8", "--total-gpus", "4"]
+    )
+    cmp_out = capsys.readouterr().out
+    assert rc_cmp == 0
+    assert "──" in cmp_out
+    assert "Winner" in cmp_out
+    assert "Tok/GPU/s" in cmp_out
+
+    rc_min = command.main([*base, "--find-min-engines", "--max-engines", "4"])
+    min_out = capsys.readouterr().out
+    assert rc_min == 0
+    assert "──" in min_out
+    assert "Goodput tok/s" in min_out
+
+    rc_cliff = command.main([*base, "--cliff"])
+    cliff_out = capsys.readouterr().out
+    assert rc_cliff == 0
+    assert "──" in cliff_out
+    assert "Max Passing req/s" in cliff_out
+    assert any(0x2800 < ord(ch) <= 0x28FF for ch in cliff_out)

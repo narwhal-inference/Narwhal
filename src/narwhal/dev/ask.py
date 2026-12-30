@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,10 @@ from typing import Any
 import httpx
 
 from ..observability.journal import journal_files
+from ..runtime.control_token import token_problem
 from . import lifecycle
+
+CONTROL_HEADER = "X-Narwhal-Control-Token"
 
 REQUEST_TIMEOUT_S = 300.0
 JOURNAL_WAIT_S = 2.0
@@ -38,7 +42,7 @@ PROMPTS = (
 
 @dataclass(frozen=True)
 class Answer:
-    """Reply text, token timings, and token count from one streamed request."""
+    """Reply text, reasoning trace, token timings, and attribution from one streamed request."""
 
     ok: bool
     text: str = ""
@@ -48,33 +52,72 @@ class Answer:
     tpot_s: float | None = None
     output_tokens: int | None = None
     seconds: float = 0.0
+    reasoning: str = ""
+    reasoning_tokens: int = 0
+    reasoning_seconds: float = 0.0
+    narwhal: dict[str, Any] | None = None
 
 
-def _body(model: str, prompt: str, max_tokens: int, extra: dict[str, Any]) -> dict[str, Any]:
+def _body(
+    model: str,
+    prompt: str,
+    max_tokens: int,
+    extra: dict[str, Any],
+    *,
+    messages: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Build the request payload for one streamed chat completion."""
+    chat_messages = (
+        [dict(item) for item in messages]
+        if messages is not None
+        else [{"role": "user", "content": prompt}]
+    )
     return {
         **extra,
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": chat_messages,
         "max_tokens": max_tokens,
         "stream": True,
         "stream_options": {"include_usage": True},
     }
 
 
-def _piece(chunk: dict[str, Any]) -> tuple[str, bool]:
-    """Extract reply text from one stream chunk and report if it carries output."""
-    text, output = "", False
+def _pieces(chunk: dict[str, Any]) -> tuple[str, str, bool]:
+    """Extract reply content and reasoning text from one completion chunk or message."""
+    text, reasoning, output = "", "", False
     choices = chunk.get("choices")
     for choice in choices if isinstance(choices, list) else []:
-        delta = choice.get("delta") if isinstance(choice, dict) else None
-        if not isinstance(delta, dict):
+        if not isinstance(choice, dict):
             continue
-        content = delta.get("content")
+        delta = choice.get("delta")
+        source = delta if isinstance(delta, dict) else choice.get("message")
+        if not isinstance(source, dict):
+            continue
+        content = source.get("content")
         if isinstance(content, str):
             text += content
-        output = output or bool(content or delta.get("reasoning_content"))
+        thought = source.get("reasoning_content")
+        if not isinstance(thought, str):
+            thought = source.get("reasoning")
+        if isinstance(thought, str):
+            reasoning += thought
+        output = output or bool(content or thought)
+    return text, reasoning, output
+
+
+def _piece(chunk: dict[str, Any]) -> tuple[str, bool]:
+    """Extract reply text from one stream chunk and report if it carries output."""
+    text, _, output = _pieces(chunk)
     return text, output
+
+
+def _usage_reasoning_tokens(usage: Any) -> int | None:
+    """Extract `completion_tokens_details.reasoning_tokens` from a usage object, or None."""
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("completion_tokens_details")
+    count = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    return count if type(count) is int and count >= 0 else None
 
 
 async def ask(
@@ -83,34 +126,97 @@ async def ask(
     body: dict[str, Any],
     clock: Any = time.monotonic,
     on_text: Callable[[str], None] | None = None,
+    *,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> Answer:
     """Send one streamed chat request and measure first-token and inter-token latency."""
     started = clock()
     first = last = None
-    text, tokens, request_id = "", None, None
+    text, reasoning = "", ""
+    tokens: int | None = None
+    reported_reasoning_tokens: int | None = None
+    reasoning_chunks = 0
+    reasoning_started: float | None = None
+    reasoning_ended: float | None = None
+    content_started = False
+    request_id: str | None = None
+    narwhal_meta: dict[str, Any] | None = None
     try:
         async with client.stream("POST", url + "/v1/chat/completions", json=body) as response:
             request_id = response.headers.get("x-request-id")
             if response.status_code != 200:
                 detail = (await response.aread()).decode(errors="replace")[:200]
                 return Answer(False, error=f"HTTP {response.status_code}: {detail}")
-            async for line in response.aiter_lines():
-                if not line.startswith("data: {"):
-                    continue
-                chunk = json.loads(line[6:])
-                if chunk.get("error"):
-                    return Answer(False, error=json.dumps(chunk["error"])[:200])
-                piece, output = _piece(chunk)
-                text += piece
-                if piece and on_text is not None:
-                    on_text(piece)
+            content_type = (response.headers.get("content-type") or "").lower()
+            if "application/json" in content_type:
+                raw_payload = json.loads((await response.aread()).decode(errors="replace"))
+                if not isinstance(raw_payload, dict):
+                    return Answer(
+                        False, error="Invalid JSON completion body", request_id=request_id
+                    )
+                if raw_payload.get("error"):
+                    return Answer(False, error=json.dumps(raw_payload["error"])[:200])
+                piece, thought, output = _pieces(raw_payload)
+                if thought:
+                    reasoning += thought
+                    reasoning_chunks += max(1, len(thought.split()))
+                    if on_reasoning is not None:
+                        on_reasoning(thought)
+                if piece:
+                    text += piece
+                    if on_text is not None:
+                        on_text(piece)
                 if output:
                     last = clock()
-                    if first is None:
-                        first = last
-                usage = chunk.get("usage")
+                    first = last
+                    if thought:
+                        reasoning_started = started
+                        reasoning_ended = last
+                        content_started = bool(piece)
+                usage = raw_payload.get("usage")
                 if isinstance(usage, dict) and type(usage.get("completion_tokens")) is int:
                     tokens = usage["completion_tokens"]
+                rep_reason = _usage_reasoning_tokens(usage)
+                if rep_reason is not None:
+                    reported_reasoning_tokens = rep_reason
+                if isinstance(raw_payload.get("narwhal"), dict):
+                    narwhal_meta = dict(raw_payload["narwhal"])
+            else:
+                async for line in response.aiter_lines():
+                    if not line.startswith("data: {"):
+                        continue
+                    chunk = json.loads(line[6:])
+                    if chunk.get("error"):
+                        return Answer(False, error=json.dumps(chunk["error"])[:200])
+                    piece, thought, output = _pieces(chunk)
+                    if thought:
+                        reasoning += thought
+                        reasoning_chunks += 1
+                        if on_reasoning is not None:
+                            on_reasoning(thought)
+                    text += piece
+                    if piece and on_text is not None:
+                        on_text(piece)
+                    if output:
+                        last = clock()
+                        if first is None:
+                            first = last
+                        if thought:
+                            if reasoning_started is None:
+                                reasoning_started = last
+                            reasoning_ended = last
+                        if piece and not content_started:
+                            content_started = True
+                            if reasoning_started is not None:
+                                reasoning_ended = last
+                    usage = chunk.get("usage")
+                    if isinstance(usage, dict) and type(usage.get("completion_tokens")) is int:
+                        tokens = usage["completion_tokens"]
+                    rep_reason = _usage_reasoning_tokens(usage)
+                    if rep_reason is not None:
+                        reported_reasoning_tokens = rep_reason
+                    if isinstance(chunk.get("narwhal"), dict):
+                        narwhal_meta = dict(chunk["narwhal"])
     except (httpx.HTTPError, ValueError) as exc:
         return Answer(False, error=f"{type(exc).__name__}: {exc}"[:200], request_id=request_id)
     ended = clock()
@@ -118,6 +224,13 @@ async def ask(
         (last - first) / (tokens - 1)
         if first is not None and last is not None and last > first and tokens and tokens > 1
         else None
+    )
+    reasoning_seconds = 0.0
+    if reasoning_started is not None:
+        thought_end = (reasoning_ended or ended) if content_started else ended
+        reasoning_seconds = max(0.0, thought_end - reasoning_started)
+    final_reasoning_tokens = (
+        reported_reasoning_tokens if reported_reasoning_tokens is not None else reasoning_chunks
     )
     return Answer(
         True,
@@ -127,6 +240,10 @@ async def ask(
         tpot_s=interval,
         output_tokens=tokens,
         seconds=ended - started,
+        reasoning=reasoning,
+        reasoning_tokens=final_reasoning_tokens,
+        reasoning_seconds=reasoning_seconds,
+        narwhal=narwhal_meta,
     )
 
 
@@ -167,18 +284,77 @@ def _rows(journal: Path) -> list[dict]:
     return rows
 
 
-def _legs(journal: Path, request_id: str | None) -> dict[str, Any]:
-    """Read the prefill and decode engine IDs for `request_id` from `journal`."""
+def _row_prefix_cache(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Extract prefix-cache token hit statistics from a journal row, or return None."""
+    prompt_tokens = row.get("input_len")
+    if type(prompt_tokens) is not int or prompt_tokens < 0:
+        return None
+    prefill_iid = row.get("prefill_iid")
+    cached_map = row.get("cached_tokens")
+    host_map = row.get("host_cached_tokens")
+    gpu_cached = (
+        cached_map.get(prefill_iid, 0)
+        if isinstance(cached_map, Mapping) and isinstance(prefill_iid, str)
+        else 0
+    )
+    host_cached = (
+        host_map.get(prefill_iid, 0)
+        if isinstance(host_map, Mapping) and isinstance(prefill_iid, str)
+        else 0
+    )
+    placement = row.get("cache_placement")
+    if isinstance(placement, Mapping):
+        placed_gpu = placement.get("placed_cached_tokens")
+        if type(placed_gpu) is int and placed_gpu > gpu_cached:
+            gpu_cached = placed_gpu
+        placed_host = placement.get("placed_host_cached_tokens")
+        if type(placed_host) is int and placed_host > host_cached:
+            host_cached = placed_host
+    total_cached = max(0, int(gpu_cached) + int(host_cached))
+    if prompt_tokens > 0:
+        total_cached = min(prompt_tokens, total_cached)
+        hit_rate = round(total_cached / prompt_tokens, 4)
+    else:
+        hit_rate = 0.0
+    return {
+        "cached_tokens": total_cached,
+        "prompt_tokens": prompt_tokens,
+        "hit_rate": hit_rate,
+    }
+
+
+def _journal_attribution(
+    journal: Path, request_id: str | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Read engine leg IDs and prefix-cache stats for `request_id` from `journal`."""
     deadline = time.monotonic() + JOURNAL_WAIT_S
     while request_id is not None:
         for file in reversed(journal_files(journal)):
             for row in _rows(file):
                 if row.get("rid") == request_id:
-                    return {"prefill": row.get("prefill_iid"), "decode": row.get("decode_iid")}
+                    engines = {"prefill": row.get("prefill_iid"), "decode": row.get("decode_iid")}
+                    return engines, _row_prefix_cache(row)
         if time.monotonic() >= deadline:
             break
         time.sleep(0.1)
-    return {"prefill": None, "decode": None}
+    return {"prefill": None, "decode": None}, None
+
+
+def _legs(journal: Path, request_id: str | None) -> dict[str, Any]:
+    """Read the prefill and decode engine IDs for `request_id` from `journal`."""
+    engines, _ = _journal_attribution(journal, request_id)
+    return engines
+
+
+def _local_control_headers(root: Path) -> dict[str, str]:
+    """Read the local router control token from `root` when present and valid."""
+    token_path = root / "router-token"
+    with contextlib.suppress(OSError):
+        if token_path.is_file():
+            token = token_path.read_text(encoding="utf-8").strip()
+            if token and token_problem(token) is None:
+                return {CONTROL_HEADER: token}
+    return {}
 
 
 async def _many(
@@ -188,6 +364,7 @@ async def _many(
     transport: Any,
     on_text: Callable[[str], None] | None = None,
     *,
+    on_reasoning: Callable[[str], None] | None = None,
     headers: Mapping[str, str] | None = None,
     timeout_s: float = REQUEST_TIMEOUT_S,
 ) -> tuple[list[Answer], float]:
@@ -203,7 +380,7 @@ async def _many(
 
         async def one(body: dict[str, Any]) -> Answer:
             async with gate:
-                return await ask(client, url, body, on_text=on_text)
+                return await ask(client, url, body, on_text=on_text, on_reasoning=on_reasoning)
 
         started = time.monotonic()
         answers = await asyncio.gather(*(one(body) for body in bodies))
@@ -214,14 +391,16 @@ def run(
     root: Path,
     *,
     prompt: str | None = None,
+    messages: Sequence[Mapping[str, Any]] | None = None,
     repeat: int | None = None,
     concurrency: int = 1,
     max_tokens: int = 128,
     transport: Any = None,
     on_text: Callable[[str], None] | None = None,
+    on_reasoning: Callable[[str], None] | None = None,
 ) -> dict:
     """Send one prompt or a repeated batch to the router and return the summary."""
-    if prompt is None and repeat is None:
+    if prompt is None and repeat is None and not messages:
         raise ValueError("give a prompt, --repeat for the built-in prompts, or both")
     if (repeat is not None and repeat < 1) or concurrency < 1 or max_tokens < 1:
         raise ValueError("--repeat, --concurrency and --max-tokens must be positive")
@@ -236,26 +415,62 @@ def run(
     extra = lifecycle.read(root / "template.json").get("request", {})
     url = config["router_url"]
     if repeat is None:
-        prompts = [prompt or ""]
+        extra = {"temperature": 0, **extra}
+        bodies = [_body(model, prompt or "", max_tokens, extra, messages=messages)]
     else:
         prompts = [prompt or PROMPTS[i % len(PROMPTS)] for i in range(repeat)]
-    if repeat is None:
-        extra = {"temperature": 0, **extra}
-    bodies = [_body(model, text, max_tokens, extra) for text in prompts]
+        bodies = [_body(model, text, max_tokens, extra) for text in prompts]
     callback = on_text if repeat is None else None
-    answers, seconds = asyncio.run(_many(url, bodies, concurrency, transport, on_text=callback))
+    reasoning_cb = on_reasoning if repeat is None else None
+    control_headers = _local_control_headers(root)
+    answers, seconds = asyncio.run(
+        _many(
+            url,
+            bodies,
+            concurrency,
+            transport,
+            on_text=callback,
+            on_reasoning=reasoning_cb,
+            headers=control_headers or None,
+        )
+    )
     if repeat is None:
         answer = answers[0]
         if not answer.ok:
             raise lifecycle.LifecycleOperationError(f"the request failed: {answer.error}")
-        return {
+        engines: dict[str, Any]
+        prefix_cache: dict[str, Any] | None = None
+        meta = answer.narwhal if isinstance(answer.narwhal, Mapping) else None
+        meta_engines = meta.get("engines") if isinstance(meta, Mapping) else None
+        if isinstance(meta_engines, Mapping) and (
+            meta_engines.get("prefill") is not None or meta_engines.get("decode") is not None
+        ):
+            engines = {
+                "prefill": meta_engines.get("prefill"),
+                "decode": meta_engines.get("decode"),
+            }
+            raw_cache = meta.get("prefix_cache") if isinstance(meta, Mapping) else None
+            if isinstance(raw_cache, Mapping):
+                prefix_cache = dict(raw_cache)
+        else:
+            engines, prefix_cache = _journal_attribution(
+                run_directory / "journal.jsonl", answer.request_id
+            )
+        summary: dict[str, Any] = {
             "status": "answered",
             "reply": answer.text,
             "ttft_s": _round(answer.ttft_s, 4),
             "output_tokens": answer.output_tokens,
             "tokens_per_second": _round(None if not answer.tpot_s else 1 / answer.tpot_s, 1),
-            "engines": _legs(run_directory / "journal.jsonl", answer.request_id),
+            "engines": engines,
         }
+        if prefix_cache is not None:
+            summary["prefix_cache"] = prefix_cache
+        if answer.reasoning:
+            summary["reasoning"] = answer.reasoning
+            summary["reasoning_tokens"] = answer.reasoning_tokens
+            summary["reasoning_seconds"] = _round(answer.reasoning_seconds, 4)
+        return summary
     served = [answer for answer in answers if answer.ok]
     failed = len(answers) - len(served)
     counts = [answer.output_tokens for answer in served if answer.output_tokens is not None]

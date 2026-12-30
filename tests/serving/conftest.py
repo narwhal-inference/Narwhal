@@ -76,6 +76,7 @@ class Engines:
     def __init__(self) -> None:
         self.queued: dict[str, list[Reply]] = {}
         self.requests: list[tuple[str, str, dict[str, Any]]] = []
+        self.request_headers: list[dict[str, str]] = []
         self.refused: set[str] = set()
         self.exhausted: set[str] = set()
         self.stalls = 0
@@ -114,6 +115,7 @@ class Engines:
         host, path = request.url.host, request.url.path
         body = json.loads(request.content) if request.content else {}
         self.requests.append((host, path, body))
+        self.request_headers.append({k.lower(): v for k, v in request.headers.items()})
         self._arrival.set()
         reply = await self._reply(host, path, body)
         if not isinstance(reply, tuple):
@@ -148,6 +150,7 @@ class Engines:
                 fields = dict(line.split(": ", 1) for line in head[1:] if line)
                 body = json.loads(await reader.readexactly(int(fields["content-length"])))
                 self.requests.append((host, path, body))
+                self.request_headers.append({k.lower(): v for k, v in fields.items()})
                 self._arrival.set()
                 reply = await self._reply(host, path, body)
                 if not isinstance(reply, tuple):

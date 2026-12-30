@@ -1,4 +1,4 @@
-"""`NarwhalFleet` manifest and secrets generator for `narwhal deploy init` on SSH hosts."""
+"""`NarwhalFleet` manifest and secrets generator for `narwhal deploy init`."""
 
 from __future__ import annotations
 
@@ -49,6 +49,12 @@ PAIR_HOSTS = 3
 FLEET_NAME = "first-fleet"
 FLEET_LABEL = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
 FLEET_FILE = "narwhal-fleet.yaml"
+KUBERNETES_NAMESPACE = "narwhal"
+KUBERNETES_MODEL = "served-model"
+KUBERNETES_MODEL_CLAIM = "models"
+KUBERNETES_RDMA_RESOURCE = "rdma/hca"
+_DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
+_DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
 HOST_ROOT = "narwhal"
 RUNS, MODELS = "runs", "models"
 
@@ -86,7 +92,10 @@ class Written:
         return {
             "target": self.target,
             "out": str(self.out),
-            "secrets": {"file": str(self.secrets), "names": self.secret_names},
+            "secrets": {
+                "file": None if self.target == "kubernetes" else str(self.secrets),
+                "names": self.secret_names,
+            },
             "values": [value.row() for value in self.values],
             "notes": [*self.notes, *(f"warning: {warning}" for warning in self.warnings)],
             "next": self.next_steps,
@@ -1061,12 +1070,245 @@ def secrets_path(out: Path) -> Path:
     return out.with_name(f"{out.stem}-secrets{out.suffix or '.yaml'}")
 
 
-def _check_out(*paths: Path) -> None:
+def _check_out(*paths: Path, force: bool = False) -> None:
+    """Verify output `paths` do not exist (unless `force` is set) and have existing parents."""
     for path in paths:
-        if path.exists() or path.is_symlink():
+        if path.exists() and path.is_dir():
+            raise IsADirectoryError(f"{path} is a directory")
+        if (path.exists() or path.is_symlink()) and not force:
             raise FileExistsError(f"{path} exists; init never overwrites a file")
         if not path.parent.is_dir():
             raise ValueError(f"{path}: create the directory {path.parent} first")
+
+
+def kubernetes_model_source(argument: str | None) -> tuple[str, str | None]:
+    """Parse `--model` for Kubernetes into `(served_name, fetch_source_or_none)`."""
+    raw = KUBERNETES_MODEL if argument is None else argument.strip()
+    if not raw:
+        raise ValueError("--model: name the served model, or give an hf:// or s3:// source")
+    if any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in raw):
+        raise ValueError("--model: control characters are not allowed")
+    if raw.startswith(FETCHED):
+        parsed = Model.read(raw)
+        return parsed.name, parsed.fetch
+    if "://" in raw:
+        raise ValueError(f"--model {raw}: Kubernetes fetches from hf:// or s3:// sources only")
+    if "/" in raw:
+        candidate = PurePosixPath(raw.rstrip("/")).name
+        if not candidate or candidate in (".", ".."):
+            raise ValueError(f"--model {raw}: give a served model name or hf:// / s3:// source")
+        return candidate, None
+    if any(ch.isspace() for ch in raw) or len(raw) > 256:
+        raise ValueError(
+            f"--model {raw}: give a served model name without spaces (at most 256 characters)"
+        )
+    return raw, None
+
+
+def build_kubernetes_tree(
+    *,
+    namespace: str = KUBERNETES_NAMESPACE,
+    model: str | None = None,
+    model_claim: str = KUBERNETES_MODEL_CLAIM,
+    backend: str = "",
+    transport: str | None = None,
+    engines: int | None = None,
+    gpus_per_engine: int | None = None,
+    ttft_s: str | None = None,
+    tpot_s: str | None = None,
+    release: Release | None = None,
+) -> tuple[_Tree, str, str]:
+    """Build and validate a `_Tree`, served model name, and YAML text for Kubernetes."""
+    from ...backends import names as registered_backends
+    from ..kubernetes import cli as kubernetes_cli
+    from . import fleet_spec
+
+    clean_ns = namespace.strip()
+    if not _DNS_LABEL.fullmatch(clean_ns):
+        raise ValueError(
+            f"--namespace {namespace}: give 1 to 63 lowercase letters, digits, or '-', "
+            "starting and ending with a letter or digit"
+        )
+    clean_claim = model_claim.strip()
+    if not clean_claim or len(clean_claim) > 253 or not _DNS_SUBDOMAIN.fullmatch(clean_claim):
+        raise ValueError(
+            f"--model-claim {model_claim}: give a Kubernetes PersistentVolumeClaim DNS name"
+        )
+    if engines is not None and not 1 <= engines <= fleet_resource.MAX_ENGINES:
+        raise ValueError(
+            f"--engines {engines}: give a node count from 1 to {fleet_resource.MAX_ENGINES}"
+        )
+    if (
+        gpus_per_engine is not None
+        and not 1 <= gpus_per_engine <= fleet_resource.MAX_GPUS_PER_ENGINE
+    ):
+        raise ValueError(
+            f"--gpus-per-engine {gpus_per_engine}: give a GPU count from 1 to "
+            f"{fleet_resource.MAX_GPUS_PER_ENGINE}"
+        )
+    known_backends = registered_backends()
+    if backend and backend not in known_backends:
+        raise ValueError(f"--backend {backend}: choose one of {', '.join(sorted(known_backends))}")
+    if transport is not None and transport not in ("auto", TCP, RDMA):
+        raise ValueError(f"--transport {transport}: choose {TCP} or {RDMA}")
+    if (ttft_s is None) != (tpot_s is None):
+        raise ValueError("set both TTFT and TPOT SLO targets, or neither")
+
+    served_name, fetch_url = kubernetes_model_source(model)
+    tree = _Tree(("spec",))
+    if release is not None:
+        tree.put(
+            ("release", "version"), release.manifest.version, "the installed Narwhal's release"
+        )
+        tree.put(("release", "manifestSha256"), release.sha256, f"the SHA-256 of {release.source}")
+        chosen_backend = backend or DEFAULT_BACKEND
+        tested = release.manifest.engines.get(chosen_backend)
+        if tested is not None:
+            tree.put(
+                ("engines", "image"),
+                tested.reference,
+                f"the release manifest's tested {chosen_backend} engine image",
+            )
+    model_source_note = "--model" if model is not None else "default served model name"
+    tree.put(("engines", "model", "name"), served_name, model_source_note)
+    if fetch_url is not None:
+        tree.put(
+            ("engines", "model", "treeSha256"),
+            "0" * 64,
+            "placeholder checkpoint digest; set model_tree_sha256 before deploy run",
+        )
+        tree.put(
+            ("engines", "model", "fetch", "source"),
+            fetch_url,
+            "--model; the model Job stages the fetched tree in the model volume",
+        )
+        if fetch_url.startswith("hf://"):
+            tree.put(
+                ("engines", "model", "fetch", "revision"),
+                "0" * 40,
+                "placeholder 40-character commit hash; pin the repository commit before deploy run",
+            )
+    claim_note = (
+        "--model-claim"
+        if model_claim != KUBERNETES_MODEL_CLAIM
+        else "PersistentVolumeClaim serving the staged checkpoint"
+    )
+    tree.put(
+        ("engines", "modelVolume", "persistentVolumeClaim", "claimName"),
+        clean_claim,
+        claim_note,
+    )
+    if transport == RDMA:
+        tree.put(
+            ("engines", "resources", "rdma"),
+            KUBERNETES_RDMA_RESOURCE,
+            "--transport ucx_rdma: RDMA device-plugin extended resource",
+        )
+    if engines is not None:
+        tree.put(("engines", "nodeCount"), engines, "--engines")
+    if gpus_per_engine is not None:
+        tree.put(("engines", "gpusPerEngine"), gpus_per_engine, "--gpus-per-engine")
+    if backend:
+        tree.launch("NARWHAL_ENGINE_BACKEND", backend, "--backend")
+    if transport in (TCP, RDMA):
+        tree.launch("NARWHAL_TRANSFER_TRANSPORT", transport, "--transport")
+    if ttft_s is not None and tpot_s is not None:
+        tree.put(("slo", "ttftS"), ttft_s, "TTFT target in seconds")
+        tree.put(("slo", "tpotS"), tpot_s, "TPOT target in seconds")
+
+    header = [
+        "narwhal deploy init wrote this NarwhalFleet for a Kubernetes cluster.",
+        "The fleet controller generates and owns the router token, engine key, and attestation",
+        f"key Secrets in namespace {clean_ns}. Every field: {FLEET_PAGE}",
+    ]
+    rendered = fleet_text(tree, clean_ns, header)
+    document = {
+        "apiVersion": fleet_resource.API_VERSION,
+        "kind": fleet_resource.KIND,
+        "metadata": {"name": fleet_resource.NAME, "namespace": clean_ns},
+        "spec": tree.root,
+    }
+    problems = fleet_spec.check_document(document, target="kubernetes")
+    if problems:
+        raise ValueError("; ".join(problems))
+    kubernetes_cli.prepare(document, {})
+    return tree, served_name, rendered
+
+
+def next_kubernetes_plan(out: Path) -> str:
+    """Build the follow-up `narwhal deploy plan --target kubernetes` command for `out`."""
+    command = "narwhal deploy plan --target kubernetes"
+    if out != Path(FLEET_FILE):
+        command += f" --fleet {shlex.quote(str(out))}"
+    return command
+
+
+def kubernetes_init(
+    out: Path,
+    *,
+    namespace: str = KUBERNETES_NAMESPACE,
+    model: str | None = None,
+    model_claim: str = KUBERNETES_MODEL_CLAIM,
+    backend: str = "",
+    transport: str | None = None,
+    engines: int | None = None,
+    gpus_per_engine: int | None = None,
+    ttft_s: str | None = None,
+    tpot_s: str | None = None,
+    release: str | None = None,
+    release_file: Path | None = None,
+    fetcher: Callable[[str], bytes] = release_manifest.fetch,
+    signed: bool = False,
+    force: bool = False,
+) -> Written:
+    """Generate, validate, and write a Kubernetes `NarwhalFleet` YAML manifest to `out`."""
+    _check_out(out, force=force)
+    resolved: Release | None = None
+    if release is not None or release_file is not None:
+        resolved = resolve_release(release, release_file, fetcher=fetcher, signed=signed)
+    tree, served_name, rendered = build_kubernetes_tree(
+        namespace=namespace,
+        model=model,
+        model_claim=model_claim,
+        backend=backend,
+        transport=transport,
+        engines=engines,
+        gpus_per_engine=gpus_per_engine,
+        ttft_s=ttft_s,
+        tpot_s=tpot_s,
+        release=resolved,
+    )
+    out.write_text(rendered, encoding="utf-8")
+    secret_names = sorted(str(entry["name"]) for entry in fleet_resource.GENERATED_SECRETS)
+    validate_cmd = f"narwhal config validate --fleet {shlex.quote(str(out))}"
+    plan_cmd = next_kubernetes_plan(out)
+    notes = [
+        "The Kubernetes controller generates and owns the router token, engine key, and "
+        "attestation Secrets in the fleet namespace."
+    ]
+    written = Written(
+        target="kubernetes",
+        out=out,
+        secrets=Path(),
+        secret_names=secret_names,
+        values=tree.values,
+        notes=notes,
+        next_steps=[validate_cmd, plan_cmd],
+    )
+    placement = (
+        f"{engines} {'node' if engines == 1 else 'nodes'}"
+        if engines is not None
+        else "derived from Ready GPU nodes"
+    )
+    if gpus_per_engine is not None:
+        placement += f", {gpus_per_engine} {'GPU' if gpus_per_engine == 1 else 'GPUs'} per engine"
+    written.facts = [
+        ("Namespace", namespace.strip()),
+        ("Model", f"{served_name} (PVC {model_claim.strip()})"),
+        ("Engines", placement),
+        ("Secrets", f"controller-managed ({', '.join(secret_names)})"),
+    ]
+    return written
 
 
 ROUTER_TOKEN_KEY, ENGINE_KEY_KEY, MODEL_TOKEN_KEY = "routerToken", "engineKey", "modelToken"
@@ -1103,6 +1345,8 @@ def ssh_init(
     router_pair: bool = False,
     gpus_per_engine: int | None = None,
     interface: str | None = None,
+    ttft_s: str | None = None,
+    tpot_s: str | None = None,
     fetcher: Callable[[str], bytes] = release_manifest.fetch,
     signed: bool = False,
     step: Callable[[str], None] = lambda _: None,
@@ -1147,6 +1391,9 @@ def ssh_init(
     derived.name = name or ""
     derived.router_pair = router_pair
     tree = fleet_spec(derived)
+    if ttft_s is not None and tpot_s is not None:
+        tree.put(("slo", "ttftS"), ttft_s, "TTFT target in seconds")
+        tree.put(("slo", "tpotS"), tpot_s, "TPOT target in seconds")
     ssh_section(tree, derived, known_hosts=known_hosts, jump=jump, secrets_file=secrets_file)
     generated = {
         ROUTER_TOKEN_KEY: token_hex(32),

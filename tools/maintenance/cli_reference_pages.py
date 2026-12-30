@@ -359,22 +359,36 @@ PAGES: tuple[Page, ...] = (
             rules=(
                 (
                     "init",
+                    "With no options on an interactive terminal, `init` opens an in-place "
+                    "setup stepper across `local`, `ssh`, and `kubernetes`.\n\n"
                     "With `--target ssh`:\n\n"
                     + _list(
-                        "With no options on an interactive terminal, `init` opens a guided setup "
-                        "wizard.",
                         "`init` needs `--hosts`, `--known-hosts` and `--model`, and rejects "
-                        "`--run`, `--template`, `--engine-count`, `--port-base` and "
-                        "`--accelerator`.",
+                        "`--run`, `--template`, `--engine-count`, `--port-base`, "
+                        "`--accelerator`, `--namespace`, `--model-claim`, `--engines` and "
+                        "`--force`.",
                         "`--known-hosts` is an existing file.",
-                        "`--out` and its secrets file must not exist, and their directory must "
-                        "exist.",
+                        "`--out` (or `--fleet`) and its secrets file must not exist, and their "
+                        "directory must exist.",
                         "`--name` contains lowercase letters, digits, `.`, `_` or `-`, starts "
                         "with a letter or digit and has at most 63 characters.",
                         "`--router-pair` needs three or more hosts.",
                         "`--skip-signature-check` needs `--release-manifest`.",
                         "The variable in `--model-token-env` is set and not empty.",
                         "`--gpus-per-engine` is at least 1.",
+                    )
+                    + "\n\nWith `--target kubernetes`:\n\n"
+                    + _list(
+                        "`init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), "
+                        "`--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, "
+                        "`--backend`, `--transport`, `--release`, `--release-manifest`, "
+                        "`--skip-signature-check` and `--force`, and rejects SSH-only and "
+                        "local-only options.",
+                        "`--fleet` must not exist unless `--force` is set, and its directory "
+                        "must exist.",
+                        "`--namespace` and `--model-claim` are valid Kubernetes names.",
+                        "`--engines` is from 1 to 64, and `--gpus-per-engine` is at least 1.",
+                        "`--skip-signature-check` needs `--release-manifest`.",
                     )
                     + "\n\nWith `--target local`:\n\n"
                     + _list(
@@ -527,7 +541,8 @@ PAGES: tuple[Page, ...] = (
                 "across targets. `--target` selects the target of each of these subcommands: "
                 "`ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from "
                 "explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` "
-                "accepts `ssh` and `local`, and `roll` and `tunnel` accept `ssh` and `kubernetes`.",
+                "accepts `ssh`, `kubernetes` and `local`, and `roll` and `tunnel` accept `ssh` "
+                "and `kubernetes`.",
                 "The remaining subcommands apply to SSH hosts only, except `roll` and `tunnel` "
                 "which also support `--target kubernetes`:",
                 _table(
@@ -685,8 +700,10 @@ PAGES: tuple[Page, ...] = (
                 (
                     "ask",
                     FLEET_TARGETS.format(name="ask")
-                    + " Needs a prompt or `--repeat`. `--repeat`, `--concurrency`, and "
-                    "`--max-tokens` are positive.",
+                    + " Without `PROMPT` or `--repeat` on an interactive terminal (when "
+                    "`--format` is `text`), `ask` opens an interactive multi-turn chat REPL. "
+                    "Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. "
+                    "`--repeat`, `--concurrency`, and `--max-tokens` are positive.",
                 ),
             ),
         ),
@@ -733,8 +750,10 @@ PAGES: tuple[Page, ...] = (
             rules=(
                 (
                     "ask",
-                    "`ask` needs a prompt or `--repeat`. `--repeat`, `--concurrency` and "
-                    "`--max-tokens` are positive.",
+                    "Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` "
+                    "is `text`), `ask` opens an interactive multi-turn chat REPL. "
+                    "Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. "
+                    "`--repeat`, `--concurrency` and `--max-tokens` are positive.",
                 ),
                 ("watch", "`--interval` is positive."),
                 (

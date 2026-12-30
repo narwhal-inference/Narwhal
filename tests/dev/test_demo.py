@@ -101,3 +101,54 @@ def test_load_note_names_the_phase_and_the_seconds_left():
     load.current.started = 0
 
     assert load.note() == "phase 2 of 2: long prompts, 20 s left, 4 in flight"
+
+
+def test_demo_progress_bar_and_token_shape_render_across_color_and_no_color(monkeypatch):
+    from rich.console import Console
+
+    from narwhal.dev import watch
+
+    load = demo.Load("http://r", "m", {}, seconds=30.0, concurrency=8, clock=lambda: 15.0)
+    load.current = load.phases[0]
+    load.current.started = 5.0
+    load.current.requests = 20
+    prog_replies = load.progress()
+    assert prog_replies is not None
+    assert prog_replies["name"] == "long replies"
+    assert prog_replies["elapsed_s"] == 10.0
+    assert prog_replies["output_tokens"] == demo.REPLY_TOKENS
+    assert prog_replies["prompt_tokens"] < 30
+
+    load.current = load.phases[1]
+    load.current.started = 0.0
+    load.current.requests = 30
+    prog_prompts = load.progress()
+    assert prog_prompts is not None
+    assert prog_prompts["name"] == "long prompts"
+    assert prog_prompts["output_tokens"] == demo.PROMPT_TOKENS
+    assert prog_prompts["prompt_tokens"] > 500
+
+    shown = watch.view(None, watch.parse(15.0, SPLIT, metrics(served=30), "http://r"))
+    context = watch.Context(None, "http://r", "model", 4)
+
+    color_buf = io.StringIO()
+    color_con = Console(file=color_buf, width=80, force_terminal=True, color_system="truecolor")
+    color_con.print(watch.panel(shown, context, [], workload=prog_prompts))
+    color_txt = color_buf.getvalue()
+    assert "phase 2/2 long prompts" in color_txt
+    assert "15/30s" in color_txt
+    assert f"x{demo.PROMPT_TOKENS} tok" in color_txt
+    assert "━" in color_txt
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    plain_buf = io.StringIO()
+    plain_con = Console(file=plain_buf, width=80, no_color=True, color_system=None)
+    plain_con.print(watch.panel(shown, context, [], workload=prog_replies))
+    plain_txt = plain_buf.getvalue()
+    assert "\x1b[" not in plain_txt
+    assert "phase 1/2 long replies" in plain_txt
+    assert "[" in plain_txt
+    assert "=" in plain_txt
+    assert "10/30s" in plain_txt
+    assert f"x{demo.REPLY_TOKENS} tok" in plain_txt
+    assert max(len(line) for line in plain_txt.splitlines()) <= 80

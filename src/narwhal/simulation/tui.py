@@ -6,6 +6,7 @@ import base64
 import contextlib
 import io
 import json
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -22,7 +23,8 @@ from ..logo import SMALL, art
 from ..profiling.card import CardHandoff, ProfileCard, load_profile_card
 from ..scheduling.control import SLO
 from ..terminal.braille import BraillePlot, BrailleSeries, ReferenceLine
-from ..terminal.console import no_color_active
+from ..terminal.console import DARK_THEME, NarwhalTheme, active_theme, no_color_active
+from ..terminal.keys import RESIZE_KEY
 from ..terminal.keys import KeyReader as KeyReader
 from ..terminal.keys import KeyStream as KeyStream
 from ..terminal.keys import PosixKeyReader as PosixKeyReader
@@ -88,6 +90,7 @@ class WorkspaceDiscovery:
 
 
 def _is_sensitive_name(name: str) -> bool:
+    """Return True when `name` matches a secret, credential, key, or `.env` filename."""
     lower = name.lower()
     return (
         lower.startswith(".env")
@@ -108,6 +111,7 @@ def discover_workspace(root: Path | None = None, *, max_depth: int = 3) -> Works
     fleets: list[Path] = []
 
     def walk(directory: Path, depth: int) -> None:
+        """Recursively collect non-sensitive artifacts down to `max_depth`."""
         if depth > max_depth or not directory.is_dir():
             return
         try:
@@ -200,6 +204,7 @@ def fuzzy_match_commands(query: str) -> tuple[str, ...]:
 
 
 def _default_bundled(catalog: Sequence[BundledCard]) -> BundledCard:
+    """Return the default single-GPU 35B profile card or the first catalog entry."""
     return next(
         (c for c in catalog if c.card.environment.tp_size == 1 and "35b" in c.slug),
         catalog[0],
@@ -234,6 +239,7 @@ class WhatIfStudio:
         presets: Sequence[str] | None = None,
         record_frames: bool = False,
     ) -> None:
+        """Initialize the studio state, discovered workspace artifacts, and terminal console."""
         self._catalog: tuple[BundledCard, ...] | None = None if catalog is None else tuple(catalog)
         self._presets: tuple[str, ...] = (
             WORKLOAD_PRESETS if presets is None or len(presets) == 0 else tuple(presets)
@@ -271,6 +277,7 @@ class WhatIfStudio:
         self.fleet_target: FleetTarget = fleet_target
 
         self.view: StudioView = "timeline"
+        self.cursor_index: int | None = None
         self.picker_open = start_in_picker
         self.picker_query = ""
         self.picker_index = 0
@@ -284,6 +291,9 @@ class WhatIfStudio:
             Console(no_color=no_color_env, color_system=None if no_color_env else "auto")
             if console is None
             else console
+        )
+        self._explicit_dimensions = console is not None and (
+            console._width is not None or console._height is not None
         )
         self._stdin = stdin
         self._key_reader: KeyReader = PosixKeyReader(stdin) if key_reader is None else key_reader
@@ -305,9 +315,18 @@ class WhatIfStudio:
         return self._catalog
 
     def _no_color(self) -> bool:
+        """Return True when ANSI colors are disabled on `console` or the active environment."""
         return bool(self.console.no_color or no_color_active())
 
+    def _palette(self) -> NarwhalTheme:
+        """Return the active `NarwhalTheme` palette resolved for `self._no_color()`."""
+        resolved = active_theme()
+        if self._no_color():
+            return resolved
+        return DARK_THEME if resolved.no_color else resolved
+
     def _all_picker_cards(self) -> list[tuple[str, ProfileCard]]:
+        """Return discovered and bundled profile cards matching `self.picker_query`."""
         items = list(self._extra_cards)
         items.extend((entry.slug, entry.card) for entry in self.catalog)
         if not self.picker_query.strip():
@@ -323,6 +342,7 @@ class WhatIfStudio:
         return filtered or items
 
     def _load_arrivals(self) -> tuple[tuple[TraceArrival, ...], str, WorkloadShape | None]:
+        """Load timestamped arrivals from `trace_path` or synthesize them from `shape_spec`."""
         block_sz = max(1, self.card.environment.block_size)
         raw_pblock = self.card.samples.get("prefill_block_tokens")
         if isinstance(raw_pblock, int) and not isinstance(raw_pblock, bool):
@@ -350,6 +370,7 @@ class WhatIfStudio:
         return arrivals, f"{self.shape_spec} [{phase_names}]", shape
 
     def _recompute(self) -> CounterfactualReport:
+        """Re-run counterfactual and active secondary simulations after a parameter change."""
         arrivals, label, _shape = self._load_arrivals()
         splits = tuple(dict.fromkeys((1, self.num_engines // 2, self.num_engines - 1)))
         valid_splits = tuple(p for p in splits if 1 <= p < self.num_engines)
@@ -388,9 +409,68 @@ class WhatIfStudio:
                 skip_incompatible=True,
             )
         self._dirty = False
+        self._clamp_cursor()
         return self._report
 
+    def _bucket_count(self) -> int:
+        """Return the number of scrubbable buckets in the active chart view."""
+        report = self._ensure_report()
+        if self.view == "cliff" and self._cliff is not None:
+            return len(self._cliff.points)
+        if self.view == "compare":
+            return 0
+        return len(report.adaptive.split_timeline)
+
+    def _clamp_cursor(self) -> None:
+        """Clamp `self.cursor_index` to the active view's available buckets."""
+        if self.cursor_index is None:
+            return
+        if self._report is None:
+            return
+        if self.view == "cliff" and self._cliff is not None:
+            count = len(self._cliff.points)
+        elif self.view == "compare":
+            count = 0
+        else:
+            count = len(self._report.adaptive.split_timeline)
+        self.cursor_index = None if count <= 0 else max(0, min(self.cursor_index, count - 1))
+
+    def _scrub_cursor(self, key: str) -> None:
+        """Move the time or rate cursor for `LEFT`, `RIGHT`, `HOME`, or `END`."""
+        count = self._bucket_count()
+        if count <= 0:
+            self.cursor_index = None
+            return
+        if key == "HOME":
+            self.cursor_index = 0
+        elif key == "END":
+            self.cursor_index = count - 1
+        elif key == "RIGHT":
+            if self.cursor_index is None:
+                self.cursor_index = min(count - 1, 1)
+            else:
+                self.cursor_index = min(count - 1, self.cursor_index + 1)
+        elif key == "LEFT":
+            if self.cursor_index is None:
+                self.cursor_index = max(0, count - 2)
+            else:
+                self.cursor_index = max(0, self.cursor_index - 1)
+        report = self._ensure_report()
+        if self.view == "cliff" and self._cliff is not None and self.cursor_index is not None:
+            pt = self._cliff.points[self.cursor_index]
+            top = pt.strategies[0].attainment * 100.0 if pt.strategies else 0.0
+            self.status_message = (
+                f"Cursor {pt.offered_rps:.1f} req/s ({pt.rate_scale:.2f}x) · SLO {top:.1f}%"
+            )
+        elif self.cursor_index is not None:
+            sample = report.adaptive.split_timeline[self.cursor_index]
+            self.status_message = (
+                f"t={sample.at_s:.1f}s · {sample.prefill_engines}P:{sample.decode_engines}D · "
+                f"load P={sample.prefill_load:.2f}x D={sample.decode_load:.2f}x"
+            )
+
     def _emit_osc52(self, markdown_text: str) -> None:
+        """Write an OSC-52 clipboard sequence containing `markdown_text` to `console.file`."""
         self.last_clipboard_markdown = markdown_text
         encoded = base64.b64encode(markdown_text.encode("utf-8")).decode("ascii")
         seq = f"\x1b]52;c;{encoded}\x07"
@@ -399,6 +479,7 @@ class WhatIfStudio:
         out_file.flush()
 
     def _toggle_transport(self) -> None:
+        """Toggle the card's KV handoff transport between `ucx_rdma` and `ucx_tcp`."""
         current = "ucx_rdma" if self.card.handoff is None else self.card.handoff.transport
         if current == "ucx_rdma":
             next_handoff = CardHandoff(
@@ -419,11 +500,13 @@ class WhatIfStudio:
         self._dirty = True
 
     def _ensure_report(self) -> CounterfactualReport:
+        """Return the cached `CounterfactualReport`, recomputing when dirty."""
         if self._dirty or self._report is None:
             return self._recompute()
         return self._report
 
     def _export_fleet(self, path: Path | None = None, target: FleetTarget | None = None) -> None:
+        """Export the winning fleet configuration as a `NarwhalFleet` YAML file."""
         report = self._ensure_report()
         out = path or self.fleet_out_path
         chosen_target = target or self.fleet_target
@@ -438,6 +521,7 @@ class WhatIfStudio:
         self.status_message = f"Wrote {chosen_target} NarwhalFleet -> {out}"
 
     def _export_html(self, path: Path | None = None) -> None:
+        """Export an offline self-contained HTML report with inline SVG charts."""
         report = self._ensure_report()
         out = path or self.html_out_path
         write_html_report(
@@ -451,6 +535,7 @@ class WhatIfStudio:
         self.status_message = f"Wrote offline HTML report -> {out}"
 
     def _execute_slash_command(self, raw: str) -> None:
+        """Parse and execute one interactive `/` command line."""
         text = raw.strip()
         if not text:
             return
@@ -464,6 +549,7 @@ class WhatIfStudio:
         try:
             if cmd == "/cliff":
                 self.view = "cliff"
+                self.cursor_index = None
                 self._dirty = True
                 self.status_message = "Switched to rate-cliff view"
             elif cmd == "/card":
@@ -485,6 +571,7 @@ class WhatIfStudio:
                     self.status_message = "Type to filter profile cards, Enter to select"
             elif cmd == "/compare":
                 self.view = "compare"
+                self.cursor_index = None
                 self._dirty = True
                 self.status_message = "Comparing cards on equal total GPUs"
             elif cmd == "/trace":
@@ -492,6 +579,7 @@ class WhatIfStudio:
                     self._preset_index = (self._preset_index + 1) % len(self._presets)
                     self.trace_path = None
                     self.shape_spec = self._presets[self._preset_index]
+                    self.cursor_index = None
                     self._dirty = True
                     self.status_message = f"Preset -> {self.shape_spec}"
                 else:
@@ -500,12 +588,14 @@ class WhatIfStudio:
                     if p.is_file():
                         self.trace_path = p
                         self.trace_format = parts[2] if len(parts) >= 3 else "auto"
+                        self.cursor_index = None
                         self._dirty = True
                         self.status_message = f"Loaded trace {p.name}"
                     else:
                         parse_shape(arg)
                         self.trace_path = None
                         self.shape_spec = arg
+                        self.cursor_index = None
                         self._dirty = True
                         self.status_message = f"Shape -> {arg}"
             elif cmd == "/slo":
@@ -548,7 +638,33 @@ class WhatIfStudio:
         except (OSError, ValueError) as exc:
             self.status_message = f"Error: {exc}"
 
+    def _refresh_size(self) -> None:
+        """Refresh console dimensions on `SIGWINCH` when dimensions were not pinned explicitly."""
+        if self._explicit_dimensions:
+            return
+        out = self.console.file
+        width: int | None = None
+        height: int | None = None
+        if hasattr(out, "fileno"):
+            with contextlib.suppress(OSError, ValueError, io.UnsupportedOperation):
+                sz = os.get_terminal_size(out.fileno())
+                width, height = sz.columns, sz.lines
+        if width is None:
+            cols_env = os.environ.get("COLUMNS", "").strip()
+            if cols_env.isdigit():
+                width = int(cols_env)
+        if height is None:
+            lines_env = os.environ.get("LINES", "").strip()
+            if lines_env.isdigit():
+                height = int(lines_env)
+        self.console._width = width
+        self.console._height = height
+
     def _handle_key(self, key: str) -> bool:
+        """Process one keystroke token and return False when the user quits."""
+        if key == RESIZE_KEY:
+            self._refresh_size()
+            return True
         if self.picker_open:
             cards = self._all_picker_cards()
             if key == "ESC":
@@ -618,6 +734,12 @@ class WhatIfStudio:
         if key == "/":
             self.command_open = True
             self.command_buffer = ""
+        elif key == "ESC":
+            if self.cursor_index is not None:
+                self.cursor_index = None
+                self.status_message = "Cleared time cursor"
+        elif key in ("LEFT", "RIGHT", "HOME", "END"):
+            self._scrub_cursor(key)
         elif key == "UP":
             self.num_engines = min(64, self.num_engines + 1)
             self.status_message = f"Engines -> {self.num_engines}"
@@ -638,10 +760,12 @@ class WhatIfStudio:
             self._toggle_transport()
         elif key == "v":
             self.view = "cliff" if self.view != "cliff" else "timeline"
+            self.cursor_index = None
             self.status_message = f"View -> {self.view}"
             self._dirty = True
         elif key == "c":
             self.view = "compare" if self.view != "compare" else "timeline"
+            self.cursor_index = None
             self.status_message = f"View -> {self.view}"
             self._dirty = True
         elif key == "f":
@@ -652,22 +776,46 @@ class WhatIfStudio:
         return True
 
     def _render_role_ribbon(self, report: CounterfactualReport, inner_w: int) -> Text:
+        """Render the horizontal dominant-role history ribbon with switch markers and cursor."""
         no_color = self._no_color()
+        palette = self._palette()
         ribbon_w = max(12, inner_w - 10)
         timeline = report.adaptive.split_timeline
         flips_ts = [float(f["at_s"]) for f in report.adaptive.flips]
         out = Text(no_wrap=True, overflow="crop")
-        out.append("roles ", style="" if no_color else "dim")
+        out.append("roles ", style="" if no_color else palette.muted)
         if not timeline:
-            out.append("─" * ribbon_w, style="" if no_color else "dim")
+            out.append("─" * ribbon_w, style="" if no_color else palette.muted)
             return out
+
+        cursor_col: int | None = None
+        if (
+            self.view == "timeline"
+            and self.cursor_index is not None
+            and 0 <= self.cursor_index < len(timeline)
+        ):
+            t_hi = max(1.0, float(timeline[-1].at_s))
+            t_lo = float(timeline[0].at_s) if len(timeline) > 1 else 0.0
+            span = max(1e-6, t_hi - t_lo)
+            cursor_col = min(
+                ribbon_w - 1,
+                max(
+                    0,
+                    round(
+                        ((float(timeline[self.cursor_index].at_s) - t_lo) / span) * (ribbon_w - 1)
+                    ),
+                ),
+            )
 
         t_max = max(1.0, float(timeline[-1].at_s))
         for col in range(ribbon_w):
+            if cursor_col is not None and col == cursor_col:
+                out.append("▼", style="" if no_color else palette.strong)
+                continue
             t0 = (col / ribbon_w) * t_max
             t1 = ((col + 1) / ribbon_w) * t_max
             if any(t0 <= ft < t1 for ft in flips_ts):
-                out.append("┃", style="" if no_color else "bold white")
+                out.append("|" if no_color else "┃", style="" if no_color else "bold white")
                 continue
             idx = min(len(timeline) - 1, int((col / ribbon_w) * len(timeline)))
             sample = timeline[idx]
@@ -675,22 +823,72 @@ class WhatIfStudio:
             if no_color:
                 out.append("P" if prefill_dominant else "D")
             else:
-                out.append("█", style="cyan" if prefill_dominant else "magenta")
+                out.append("█", style=palette.prefill if prefill_dominant else palette.decode)
         return out
 
-    def _render_picker(self, inner_w: int, max_rows: int) -> RenderableType:
+    def _render_cursor_readout(self, report: CounterfactualReport) -> Text | None:
+        """Render instantaneous metrics at the active `cursor_index` bucket, or return None."""
+        if self.cursor_index is None:
+            return None
         no_color = self._no_color()
+        palette = self._palette()
+        if self.view == "cliff" and self._cliff is not None:
+            pts = self._cliff.points
+            if not (0 <= self.cursor_index < len(pts)):
+                return None
+            pt = pts[self.cursor_index]
+            strat = pt.strategies[0] if pt.strategies else None
+            att = 0.0 if strat is None else strat.attainment * 100.0
+            tok_s = 0.0 if strat is None else strat.goodput_tokens_per_s
+            ok = att >= self._cliff.target_attainment * 100.0
+            badge = "[PASS]" if ok else "[MISS]"
+            st = "" if no_color else (palette.ok if ok else palette.bad)
+            line = Text(no_wrap=True, overflow="crop")
+            line.append(
+                f"Cursor [{self.cursor_index + 1}/{len(pts)}] {pt.offered_rps:.2f} req/s "
+                f"({pt.rate_scale:.2f}x) · SLO {att:.1f}% · {tok_s:,.0f} tok/s ",
+                style="" if no_color else palette.strong,
+            )
+            line.append(badge, style=st)
+            return line
+
+        tl = report.adaptive.split_timeline
+        if self.view != "timeline" or not (0 <= self.cursor_index < len(tl)):
+            return None
+        s = tl[self.cursor_index]
+        peak_load = max(float(s.prefill_load), float(s.decode_load))
+        if peak_load > 1.0:
+            verdict, v_style = "[BREACH]", palette.bad
+        elif peak_load >= 0.85:
+            verdict, v_style = "[WARN]", palette.warn
+        else:
+            verdict, v_style = "[OK]", palette.ok
+        line = Text(no_wrap=True, overflow="crop")
+        line.append(
+            f"Cursor t={s.at_s:.1f}s [{self.cursor_index + 1}/{len(tl)}] · "
+            f"{s.prefill_engines}P:{s.decode_engines}D "
+            f"(act {s.active_prefill}P/{s.active_decode}D) · "
+            f"load P={s.prefill_load:.2f}x D={s.decode_load:.2f}x SLO ",
+            style="" if no_color else palette.strong,
+        )
+        line.append(verdict, style="" if no_color else v_style)
+        return line
+
+    def _render_picker(self, inner_w: int, max_rows: int) -> RenderableType:
+        """Render the type-to-filter profile card and workload preset picker."""
+        no_color = self._no_color()
+        palette = self._palette()
         cards = self._all_picker_cards()
         header = Text(
             f"⠑⢦⡄ Narwhal What-If — Card & Workload Picker  [preset: {self.shape_spec}]",
-            style="" if no_color else "bold bright_cyan",
+            style="" if no_color else palette.brand,
             no_wrap=True,
             overflow="crop",
         )
         filter_line = Text(
             f"Filter: {self.picker_query or '(type to filter)'}   "
             f"[Tab] cycle preset   [Enter] launch",
-            style="" if no_color else "yellow",
+            style="" if no_color else palette.warn,
             no_wrap=True,
             overflow="crop",
         )
@@ -701,7 +899,7 @@ class WhatIfStudio:
         )
         ws_line = Text(
             ws_summary[:inner_w],
-            style="" if no_color else "dim",
+            style="" if no_color else palette.muted,
             no_wrap=True,
             overflow="crop",
         )
@@ -715,7 +913,9 @@ class WhatIfStudio:
         for offset, (slug, c) in enumerate(cards[start : start + shown_limit]):
             idx = start + offset
             marker = "> " if idx == self.picker_index else "  "
-            row_style = "" if no_color else ("bold green" if idx == self.picker_index else "")
+            row_style = (
+                "" if no_color else (f"bold {palette.ok}" if idx == self.picker_index else "")
+            )
             env = c.environment
             tbl.add_row(
                 f"{marker}{slug}",
@@ -731,7 +931,9 @@ class WhatIfStudio:
         inner_w: int,
         total_h: int,
     ) -> RenderableType:
+        """Render the main simulation flight deck with Braille chart, cursor, and scorecard."""
         no_color = self._no_color()
+        palette = self._palette()
         wide = inner_w >= 96 and total_h >= 30
         env = self.card.environment
         transport = "none" if self.card.handoff is None else self.card.handoff.transport
@@ -739,7 +941,7 @@ class WhatIfStudio:
         title_line = Text(
             f"⠑⢦⡄ NARWHAL WHAT-IF  {env.model} · {self.num_engines}x {env.gpu_model} "
             f"TP{env.tp_size} · {transport} · {self.rate_scale:.2f}x",
-            style="" if no_color else "bold bright_cyan",
+            style="" if no_color else palette.brand,
             no_wrap=True,
             overflow="crop",
         )
@@ -752,7 +954,7 @@ class WhatIfStudio:
             f"Winner: {report.winner.label} · {report.winner.attainment * 100.0:.1f}% SLO"
             f"{gain_txt} · {report.adaptive.role_switches} flips · "
             f"bottleneck: {report.winner.dominant_bottleneck}",
-            style="" if no_color else "bold green",
+            style="" if no_color else f"bold {palette.ok}",
             no_wrap=True,
             overflow="crop",
         )
@@ -760,7 +962,7 @@ class WhatIfStudio:
             f"Workload: {report.trace_label or self.shape_spec} · "
             f"{report.offered_requests} reqs · "
             f"SLO TTFT<={self.slo.ttft_s:.2f}s TPOT<={self.slo.tpot_s * 1000.0:.0f}ms",
-            style="" if no_color else "dim",
+            style="" if no_color else palette.muted,
             no_wrap=True,
             overflow="crop",
         )
@@ -775,7 +977,9 @@ class WhatIfStudio:
             header_block = Group(title_line, verdict, phase_bar)
 
         ribbon = self._render_role_ribbon(report, inner_w)
+        cursor_readout = self._render_cursor_readout(report)
         plot_rows = 8 if total_h >= 30 else 4
+        cursor_style = "bold #0f172a" if palette.kind == "light" else "bold bright_white"
 
         if self.view == "cliff" and self._cliff is not None:
             series_map: dict[str, list[tuple[float, float]]] = {}
@@ -784,17 +988,22 @@ class WhatIfStudio:
                     series_map.setdefault(strat.label, []).append(
                         (pt.offered_rps, strat.attainment * 100.0)
                     )
-            styles = ("cyan", "magenta", "green")
+            styles = (palette.prefill, palette.decode, palette.ok)
+            cliff_cursor_x: float | None = None
+            if self.cursor_index is not None and 0 <= self.cursor_index < len(self._cliff.points):
+                cliff_cursor_x = float(self._cliff.points[self.cursor_index].offered_rps)
             center_block: RenderableType = BraillePlot(
                 [
                     BrailleSeries(lbl, pts, style=styles[idx % len(styles)])
                     for idx, (lbl, pts) in enumerate(series_map.items())
                 ],
-                references=(ReferenceLine(95.0, label="SLO 95%", style="yellow"),),
+                references=(ReferenceLine(95.0, label="SLO 95%", style=palette.warn),),
                 height=plot_rows,
                 x_label="offered req/s",
                 y_min=0.0,
                 y_max=100.0,
+                cursor_x=cliff_cursor_x,
+                cursor_style=cursor_style,
             )
         elif self.view == "compare" and self._comparison is not None:
             cmp_tbl = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
@@ -814,18 +1023,28 @@ class WhatIfStudio:
             tl = report.adaptive.split_timeline
             p_pts = [(float(s.at_s), float(s.prefill_load)) for s in tl] or [(0.0, 0.0), (1.0, 0.0)]
             d_pts = [(float(s.at_s), float(s.decode_load)) for s in tl] or [(0.0, 0.0), (1.0, 0.0)]
+            tl_cursor_x: float | None = None
+            if self.cursor_index is not None and 0 <= self.cursor_index < len(tl):
+                tl_cursor_x = float(tl[self.cursor_index].at_s)
             center_block = BraillePlot(
                 (
-                    BrailleSeries("Prefill load", p_pts, style="cyan"),
-                    BrailleSeries("Decode load", d_pts, style="magenta"),
+                    BrailleSeries("Prefill load", p_pts, style=palette.prefill),
+                    BrailleSeries("Decode load", d_pts, style=palette.decode),
                 ),
-                references=(ReferenceLine(1.0, label="SLO 1.0", style="yellow"),),
+                references=(ReferenceLine(1.0, label="SLO 1.0", style=palette.warn),),
                 height=plot_rows,
                 x_label="time (s)",
                 y_min=0.0,
+                cursor_x=tl_cursor_x,
+                cursor_style=cursor_style,
             )
 
-        score = Table(box=box.SIMPLE_HEAD, pad_edge=False, expand=True)
+        score = Table(
+            box=box.SIMPLE_HEAD,
+            show_edge=total_h >= 26 or cursor_readout is None,
+            pad_edge=False,
+            expand=True,
+        )
         score.add_column("Strategy", no_wrap=True, ratio=2)
         score.add_column("SLO%", justify="right", no_wrap=True)
         score.add_column("Tok/s", justify="right", no_wrap=True)
@@ -855,7 +1074,7 @@ class WhatIfStudio:
             row_st = (
                 ""
                 if no_color
-                else ("bold green" if row.strategy_id == report.winner.strategy_id else "")
+                else (f"bold {palette.ok}" if row.strategy_id == report.winner.strategy_id else "")
             )
             score.add_row(*cells, style=row_st)
 
@@ -864,20 +1083,27 @@ class WhatIfStudio:
             hints = " ".join(fuzzy_match_commands(head)[:4])
             prompt = Text(
                 f"/{self.command_buffer}█   ({hints})",
-                style="" if no_color else "bold yellow",
+                style="" if no_color else f"bold {palette.warn}",
                 no_wrap=True,
                 overflow="crop",
             )
         else:
-            keys_line = "[↑/↓]eng [+/-]rate [t]xport [v]cliff [c]cmp [f]yaml [m]copy [/]cmd [q]quit"
+            keys_line = (
+                "[↑/↓]eng [←/→]scrub [+/-]rate [t]xport "
+                "[v]cliff [c]cmp [f]yaml [m]copy [/]cmd [q]quit"
+            )
             prompt = Text(
                 f"{keys_line} · {self.status_message}",
-                style="" if no_color else "dim",
+                style="" if no_color else palette.muted,
                 no_wrap=True,
                 overflow="crop",
             )
 
-        return Group(header_block, ribbon, center_block, score, prompt)
+        blocks: list[RenderableType] = [header_block, ribbon, center_block]
+        if cursor_readout is not None:
+            blocks.append(cursor_readout)
+        blocks.extend([score, prompt])
+        return Group(*blocks)
 
     def render_frame(self) -> Panel:
         """Render the current studio view into a Rich `Panel` sized to the console."""
@@ -885,6 +1111,7 @@ class WhatIfStudio:
         height = max(18, self.console.height)
         inner_w = max(36, width - 4)
         no_color = self._no_color()
+        palette = self._palette()
 
         body = (
             self._render_picker(inner_w, height)
@@ -894,12 +1121,13 @@ class WhatIfStudio:
         return Panel(
             body,
             title="narwhal what-if",
-            border_style="" if no_color else "blue",
+            border_style="" if no_color else palette.border,
             width=width,
             padding=(0, 1),
         )
 
     def _record_snapshot(self, frame: RenderableType) -> None:
+        """Capture a rendered snapshot of `frame` into `self.rendered_frames` for tests."""
         no_color = self._no_color()
         buf = io.StringIO()
         snap = Console(
@@ -935,6 +1163,8 @@ class WhatIfStudio:
                         self._record_snapshot(frame)
                     live.update(frame, refresh=True)
                     key = self._key_reader.read_key(0.25)
+                    if getattr(self._key_reader, "eof", False):
+                        break
                     if key is None:
                         continue
                     if not self._handle_key(key):
