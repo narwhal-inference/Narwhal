@@ -23,7 +23,11 @@ from ...engines.client import EngineError
 from ...engines.stream import sse_token_count
 from ...engines.validation import recovery_pairs, validation_pairs
 from ...engines.wire import LocalFailure, local_failure
-from ...profiling.calibration import next_build_problem
+from ...profiling.calibration import (
+    incremental_probe_check,
+    incremental_probe_problem,
+    next_build_problem,
+)
 from ...profiling.generation import binding_digest, profile_generation_problems
 from ...profiling.store import ProfileStore
 from ...types import Instance, Role
@@ -75,9 +79,18 @@ async def validate_readmission(
     transport: httpx.AsyncBaseTransport | None = None,
     candidates: Sequence[EngineSpec] = (),
     profiles: ProfileStore | None = None,
+    homogeneous_reuse: bool = False,
 ) -> ValidationOutcome:
     """Run readmission checks on recovering or joining engines and return the outcome."""
-    gates = _Readmission(router, engines, wave, transport, tuple(candidates), profiles)
+    gates = _Readmission(
+        router,
+        engines,
+        wave,
+        transport,
+        tuple(candidates),
+        profiles,
+        homogeneous_reuse=homogeneous_reuse,
+    )
     return await gates.run()
 
 
@@ -92,6 +105,8 @@ class _Readmission:
         transport: httpx.AsyncBaseTransport | None,
         candidates: tuple[EngineSpec, ...],
         profiles: ProfileStore | None,
+        *,
+        homogeneous_reuse: bool = False,
     ) -> None:
         self.router = router
         self.engines = engines
@@ -100,6 +115,7 @@ class _Readmission:
         self.candidates = candidates
         self.candidate_ids = {spec.iid for spec in candidates}
         self.store = router.profiles if profiles is None else profiles
+        self.homogeneous_reuse = homogeneous_reuse
         self.cfg: FleetConfig = router.cfg
         self.outcome = ValidationOutcome()
         self.by_id: dict[str, EngineSpec] = {}
@@ -374,9 +390,14 @@ class _Readmission:
             outcome.fail_local(spec.iid, f"role switch could not run: {switched}")
         elif switched:
             outcome.fail(spec.iid, f"role switch failed: {switched}")
-        problems = profile_generation_problems(
-            self.store, spec.iid, binding_digest(payload), contract=True
-        )
+        digest = binding_digest(payload)
+        if (
+            self.homogeneous_reuse
+            and spec.iid in self.candidate_ids
+            and not self.store.profiles_for_engine(spec.iid)
+        ):
+            self.store.clone_homogeneous(spec.iid, generation=digest)
+        problems = profile_generation_problems(self.store, spec.iid, digest, contract=True)
         for problem in problems:
             outcome.fail(spec.iid, problem)
         if not problems:
@@ -578,6 +599,7 @@ class _Readmission:
         router.role_switch.record_handoff(by_id[source].url, by_id[target].url)
         try:
             router.monitor.sent(source, target)
+            started = router._clock()
             handoff = await router.engines.start_handoff(
                 by_id[source].url,
                 "/v1/completions",
@@ -585,10 +607,12 @@ class _Readmission:
                 {},
                 producer=router.launches.get(source),
             )
+            prefill_elapsed_s = max(0.0, router._clock() - started)
             if not await self._identities_unchanged():
                 await handoff.settle(cancel=True)
                 handoff.close()
                 return False
+            decode_started = router._clock()
             tokens = 0
             async for batch in router.engines.decode_handoff(
                 handoff,
@@ -599,8 +623,10 @@ class _Readmission:
                 first_token_timeout_s=cfg.first_token_timeout_s,
             ):
                 tokens += sum(sse_token_count(event) for event in batch)
+            decode_elapsed_s = max(0.0, router._clock() - decode_started)
             if tokens < 1:
                 raise EngineError("decode", by_id[target].url, 502, "no tokens")
+            probe_elapsed_s = prefill_elapsed_s + decode_elapsed_s
         except Exception as exc:
             detail = f"fabric {source}->{target}: {type(exc).__name__}: {exc}"
             if local_failure(exc):
@@ -610,6 +636,17 @@ class _Readmission:
                 outcome.fail_fabric(source, detail)
                 outcome.fail_fabric(target, detail)
         else:
+            if problem := incremental_probe_problem(
+                source, target, probe_elapsed_s, cfg.first_token_timeout_s
+            ):
+                outcome.fail_fabric(source, problem)
+                outcome.fail_fabric(target, problem)
+                return True
             outcome.ok(source, f"fabric produce to {target}")
             outcome.ok(target, f"fabric consume from {source}")
+            budget = incremental_probe_check(
+                source, target, probe_elapsed_s, cfg.first_token_timeout_s
+            )
+            outcome.ok(source, budget)
+            outcome.ok(target, budget)
         return True

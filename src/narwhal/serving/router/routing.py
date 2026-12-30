@@ -8,7 +8,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -385,7 +385,9 @@ class NarwhalRouter:
             return frozenset(self.membership.ids)
         return frozenset(spec.iid for spec in self.membership if spec.pin)
 
-    def apply_membership(self, membership: Membership) -> None:
+    def apply_membership(
+        self, membership: Membership, *, roles: Mapping[str, Role] | None = None
+    ) -> None:
         """Install the next membership generation after a join or leave."""
         current = self.membership
         if membership.generation <= current.generation:
@@ -405,7 +407,7 @@ class NarwhalRouter:
         shared = sorted(spec.iid for spec in (*removed, *added) if spec.shared_device is not None)
         if shared:
             raise ValueError(f"shared-device membership cannot change: {', '.join(shared)}")
-        self._install(membership, removed, added)
+        self._install(membership, removed, added, roles=roles)
         for spec in added:
             self.scheduler.roles.joined(spec.iid)
 
@@ -433,13 +435,19 @@ class NarwhalRouter:
         self._install(membership, removed, added)
 
     def _install(
-        self, membership: Membership, removed: list[EngineSpec], added: list[EngineSpec]
+        self,
+        membership: Membership,
+        removed: list[EngineSpec],
+        added: list[EngineSpec],
+        *,
+        roles: Mapping[str, Role] | None = None,
     ) -> None:
         self.membership = membership
         for spec in removed:
             self._forget_engine(spec)
         for spec in added:
-            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=spec.role, node=spec.node))
+            role = roles.get(spec.iid, spec.role) if roles is not None else spec.role
+            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=role, node=spec.node))
             self.trust.configure(spec.url)
             self.verifier.verified_at.pop(spec.iid, None)
         for spec in membership:

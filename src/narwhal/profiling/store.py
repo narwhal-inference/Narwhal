@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -20,7 +22,14 @@ from ..contracts import (
 )
 from ..provenance import stamp
 from ..types import Role
-from .model import _FIELD_NAMES, _REQUIRED_FIELDS, Profile, evidence_matches, profile_row
+from .model import (
+    _FIELD_NAMES,
+    _REQUIRED_FIELDS,
+    Profile,
+    evidence_matches,
+    profile_row,
+    profiles_homogeneous,
+)
 
 # Increment when `narwhal-profile` measurements change so deployments reprofile.
 METHOD_VERSION = 3
@@ -133,6 +142,7 @@ class ProfileStore:
         self._by_mix: dict[tuple[str, str, int, int, str], Profile] = {}
         self._mix_iids: set[str] = set()
         self._group_by_id: dict[str, str] = {}
+        self._cloned_ids: set[str] = set()
         self._mix_for_group: Callable[[str], tuple[int, int]] | None = None
         self._role_for_id: Callable[[str], Role] | None = None
         if load and path.exists():
@@ -197,8 +207,35 @@ class ProfileStore:
         self._by_id = dict(other._by_id)
         self._by_mix = dict(other._by_mix)
         self._mix_iids = set(other._mix_iids)
+        self._cloned_ids = set(other._cloned_ids)
         for iid, group in other._group_by_id.items():
             self._group_by_id.setdefault(iid, group)
+
+    @property
+    def cloned_ids(self) -> frozenset[str]:
+        """Engine IDs synthesized in memory from homogeneous fleet profiles."""
+        return frozenset(self._cloned_ids)
+
+    def is_homogeneous(self) -> bool:
+        """Return True when stored profiles are non-empty, measured, dedicated, and homogeneous."""
+        profiles = self.all_profiles()
+        return (
+            bool(profiles)
+            and not self._by_mix
+            and all(profile.colocated_group is None and not profile.nominal for profile in profiles)
+            and profiles_homogeneous(profiles)
+        )
+
+    def clone_homogeneous(self, iid: str, *, generation: str = "") -> Profile | None:
+        """Clone a homogeneous fleet profile in memory for `iid`, or return None."""
+        if not self.is_homogeneous():
+            return None
+        template = copy.deepcopy(self.all_profiles()[0])
+        digest = generation if generation else template.generation_digest
+        cloned = replace(template, iid=iid, generation_digest=digest)
+        self._insert(cloned)
+        self._cloned_ids.add(iid)
+        return cloned
 
     def bind_role_mix(
         self,
@@ -280,6 +317,7 @@ class ProfileStore:
         except ValueError as exc:
             raise ValueError(f"{self.path}: {exc}") from exc
         self._insert(profile)
+        self._cloned_ids.discard(profile.iid)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         profiles = [*self._by_id.values(), *self._by_mix.values()]
         rows = [

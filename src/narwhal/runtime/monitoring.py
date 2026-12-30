@@ -447,10 +447,10 @@ async def monitor_once(router: NarwhalRouter, *, urgent: bool = False) -> Instan
             body()
     with router.monitoring.stage("readmission"):
         await readmit(router, interval * router.cfg.readmit_every)
-        if controls_fleet(router):
-            release_peers(router)
         if not router.lifecycle.lock.locked() and controls_fleet(router):
             complete_leaves(router)
+        if controls_fleet(router):
+            release_peers(router)
     with router.monitoring.stage("transfer_refresh"):
         if controls_fleet(router):
             refresh_consumers(router)

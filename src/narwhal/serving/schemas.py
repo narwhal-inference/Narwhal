@@ -334,7 +334,10 @@ class FlipOut(BaseModel):
     at: float = Field(description="Router monotonic clock reading at the role change, in seconds")
     iid: str = Field(description="Engine ID")
     to: str = Field(description="New role: `prefill` or `decode`")
-    by: str = Field(description="Caller: `reactive`, `decode_floor`, `floor_recovery` or `opening`")
+    by: str = Field(
+        description="Caller: `reactive`, `decode_floor`, `floor_recovery`, `opening`, or "
+        "`scale_in_replacement`"
+    )
     prefill_inflight: int = Field(description="Prefill requests on the engine at the change")
     decode_inflight: int = Field(description="Decode requests on the engine at the change")
     drained_s: float | None = Field(
@@ -537,7 +540,8 @@ class ControllerDecisionOut(BaseModel):
     )
     by: str = Field(
         description="Caller: `reactive` for an evaluation, `decode_floor` or `floor_recovery` "
-        "for a role floor restoration, or `opening` for the opening split"
+        "for a role floor restoration, `opening` for the opening split, or `scale_in_replacement` "
+        "for a scale-in prefill replacement"
     )
     reason: str = Field(
         description="Reason the controller moved, held or blocked, such as `waiting for sustained "
@@ -1157,6 +1161,38 @@ class EngineSpecOut(BaseModel):
     )
 
 
+class ScaleInIn(BaseModel):
+    """Scale-in request payload for draining one automatically selected engine."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deadline_s: float = Field(
+        default=300.0,
+        description="Seconds the drain may take before the engine passes its deadline. Must be "
+        "above 0",
+    )
+
+
+class ScaleInOut(BaseModel):
+    """Selected scale-in victim, optional replacement flip, and drain cost estimates."""
+
+    victim_iid: str = Field(description="Engine ID selected to drain and leave the fleet")
+    victim_role: Literal["prefill", "decode"] = Field(
+        description="Role of the selected engine when scale-in began"
+    )
+    replacement_flip_iid: str | None = Field(
+        default=None,
+        description="Decode engine switched to prefill before draining the victim, or null",
+    )
+    drain_horizon_s: float = Field(
+        description="Estimated seconds for resident work on the victim engine to finish"
+    )
+    eviction_cost_blocks: int = Field(
+        description="Unique GPU and local host-RAM cache blocks lost when the victim leaves"
+    )
+    reason: str = Field(description="Selection rule that picked the victim engine")
+
+
 class JoinOut(BaseModel):
     """Validation outcome for a single joining engine."""
 
@@ -1196,6 +1232,11 @@ class MembershipOut(BaseModel):
         description="Join results for both engines in a pair join (prefill first, then decode). "
         "Null on other requests, on HTTP 422 for an entry, and on HTTP 503 before the router "
         "checks the entries",
+    )
+    scale_in: ScaleInOut | None = Field(
+        default=None,
+        description="Victim selection plan for a scale-in request. Null on other requests or "
+        "when no eligible engine could leave",
     )
 
 

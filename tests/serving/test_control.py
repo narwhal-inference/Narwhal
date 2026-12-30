@@ -20,6 +20,7 @@ pytestmark = pytest.mark.anyio
 
 CONTROL_ROUTES = [
     ("POST", "/narwhal/engines"),
+    ("POST", "/narwhal/engines/scale-in"),
     ("DELETE", "/narwhal/engines/d0"),
     ("PUT", "/narwhal/engine-builds"),
     ("POST", "/narwhal/engine-builds/promote"),
@@ -267,16 +268,48 @@ async def test_a_removal_deadline_that_is_not_a_number_answers_422(client):
 
 
 @pytest.mark.parametrize(
-    ("method", "path"),
-    [("POST", "/narwhal/engines"), ("DELETE", "/narwhal/engines/d0")],
+    ("method", "path", "payload"),
+    [
+        ("POST", "/narwhal/engines", JOIN),
+        ("POST", "/narwhal/engines/scale-in", {}),
+        ("DELETE", "/narwhal/engines/d0", None),
+    ],
 )
-async def test_a_membership_change_on_a_standby_answers_503(client, router, method, path):
+async def test_a_membership_change_on_a_standby_answers_503(client, router, method, path, payload):
     router.standby = True
 
-    response = await client.request(method, path, headers=AUTH, json=JOIN)
+    response = await client.request(method, path, headers=AUTH, json=payload)
 
     assert response.status_code == 503
     assert response.json()["error"] == "this router does not control the fleet"
+
+
+@pytest.mark.parametrize(
+    ("payload", "status", "match"),
+    [
+        ({"deadline_s": 0}, 409, "deadline_s"),
+        ({}, 409, "engine_contract"),
+    ],
+    ids=["zero-deadline", "no-contract"],
+)
+async def test_a_refused_scale_in_names_its_cause(client, payload, status, match):
+    response = await client.post("/narwhal/engines/scale-in", headers=AUTH, json=payload)
+
+    assert response.status_code == status
+    assert match in response.json()["error"]
+    assert response.json()["scale_in"] is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{"deadline_s": "soon"}, {"unknown": 1}],
+    ids=["bad-deadline", "unknown-field"],
+)
+async def test_a_scale_in_with_invalid_body_answers_422(client, payload):
+    response = await client.post("/narwhal/engines/scale-in", headers=AUTH, json=payload)
+
+    assert response.status_code == 422
+    assert "detail" in response.json()
 
 
 async def test_lifecycle_returns_one_record_per_engine(client):

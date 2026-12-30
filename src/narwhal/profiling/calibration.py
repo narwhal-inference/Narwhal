@@ -62,16 +62,51 @@ def candidate_deadline(samples: list[float]) -> tuple[float, float, float]:
     return p99, maximum, max(maximum, P99_FACTOR * p99) + CANDIDATE_PAD_S
 
 
+def incremental_probe_problem(
+    source: str,
+    target: str,
+    probe_elapsed_s: float,
+    first_token_timeout_s: float,
+) -> str | None:
+    """Return an error when a single-peer probe exceeds `first_token_timeout_s`, else None."""
+    if not is_finite(probe_elapsed_s) or probe_elapsed_s < 0:
+        return f"fabric {source}->{target}: invalid probe duration {probe_elapsed_s!r}"
+    if not is_finite(first_token_timeout_s) or first_token_timeout_s <= 0:
+        return f"fabric {source}->{target}: invalid first_token_timeout_s {first_token_timeout_s!r}"
+    if probe_elapsed_s > first_token_timeout_s:
+        return (
+            f"fabric {source}->{target}: probe took {probe_elapsed_s:.3f}s, "
+            f"above engine.first_token_timeout_s {first_token_timeout_s:g}s"
+        )
+    return None
+
+
+def incremental_probe_check(
+    source: str,
+    target: str,
+    probe_elapsed_s: float,
+    first_token_timeout_s: float,
+) -> str:
+    """Format a passed incremental single-peer probe timing check for `source -> target`."""
+    return (
+        f"fabric_budget_bound {source}->{target}: "
+        f"{probe_elapsed_s:.3f}s <= {first_token_timeout_s:g}s"
+    )
+
+
 def evidence_problems(
     cfg: FleetConfig,
     document: dict[str, Any],
     *,
     engines: Sequence[EngineSpec] | None = None,
     contract: EngineContract | None = None,
+    incremental_join_iids: Collection[str] = (),
 ) -> list[str]:
     """Validate `document` against `cfg`, `engines`, and `contract` and return any problems."""
     engines = cfg.engines if engines is None else engines
     contract = cfg.engine_contract if contract is None else contract
+    exempt = set(incremental_join_iids) if contract is not None else set()
+    base_engines = [spec for spec in engines if spec.iid not in exempt]
     problems: list[str] = []
     if document.get("schema") != SCHEMA or document.get("schema_version") != 1:
         return ["first-token calibration has an unknown schema or version"]
@@ -86,12 +121,17 @@ def evidence_problems(
         problems.append("first-token calibration model differs from the fleet")
     if document.get("contract_fingerprint") != (contract.fingerprint() if contract else None):
         problems.append("first-token calibration engine contract differs from the fleet")
-    expected = {spec.iid: spec.url for spec in engines}
+    if exempt and not base_engines:
+        problems.append("first-token calibration requires at least one calibrated base engine")
+    expected = {spec.iid: spec.url for spec in base_engines}
+    all_expected = {spec.iid: spec.url for spec in engines}
     urls = document.get("engine_urls")
     recorded = urls if isinstance(urls, dict) else {}
     if missing := [iid for iid in expected if iid not in recorded]:
         problems.append(f"first-token calibration has no samples for {', '.join(missing)}")
-    if moved := [iid for iid, url in expected.items() if iid in recorded and recorded[iid] != url]:
+    if moved := [
+        iid for iid, url in all_expected.items() if iid in recorded and recorded[iid] != url
+    ]:
         problems.append(
             f"first-token calibration engine addresses differ from the fleet for {', '.join(moved)}"
         )
@@ -127,7 +167,7 @@ def evidence_problems(
         return problems
     expected_groups = {
         (src, dst, length)
-        for src, dst in validation_pairs(list(engines), mesh=True)
+        for src, dst in validation_pairs(list(base_engines), mesh=True)
         for length in lengths
     }
     groups = document.get("groups")
@@ -213,6 +253,8 @@ def evidence_problems(
         problems.append("first-token calibration repeats a group")
     if any(src not in recorded or dst not in recorded for src, dst, _ in actual_groups):
         problems.append("first-token calibration has a group for an unrecorded engine")
+    if exempt and not actual_groups:
+        problems.append("first-token calibration has no measured pair groups")
     if not expected_groups <= actual_groups:
         problems.append(
             "first-token calibration does not cover every directed pair and input length"
@@ -414,6 +456,7 @@ async def verify_calibration(
     transport: httpx.AsyncBaseTransport | None = None,
     key: EngineKey | None = None,
     builds: EngineBuilds | None = None,
+    incremental_join_iids: Collection[str] = (),
 ) -> CalibrationCheck:
     """Verify the configured calibration file against the fleet and running engines."""
     engines = cfg.engines if engines is None else engines
@@ -424,10 +467,11 @@ async def verify_calibration(
     if isinstance(document, str):
         return CalibrationCheck("rejected", (document,), path)
     problems: list[str] = []
-    parts: list[tuple[dict[str, Any], list[EngineSpec]]] = []
+    parts: list[tuple[dict[str, Any], list[EngineSpec], set[str]]] = []
     uncovered: dict[str, EngineLabel] = {}
     for build, contract, members in _build_groups(cfg, engines, builds):
         part = build_evidence(document, contract)
+        exempt = set(incremental_join_iids) if contract is not None and build != NEXT else set()
         if build == NEXT:
             # The router blocks pair joins, promotions, and next-build admissions until this
             # calibration covers every next-build engine.
@@ -441,13 +485,22 @@ async def verify_calibration(
                 continue
         elif part is None:
             part = document
-        problems.extend(evidence_problems(cfg, part, engines=members, contract=contract))
+        problems.extend(
+            evidence_problems(
+                cfg,
+                part,
+                engines=members,
+                contract=contract,
+                incremental_join_iids=exempt,
+            )
+        )
         if not isinstance(part.get("generations"), dict):
             problems.append("first-token calibration has no process-generation evidence")
             return CalibrationCheck("rejected", tuple(problems), path)
-        parts.append((part, members))
+        parts.append((part, members, exempt))
     starts: dict[str, float] = {}
-    for part, members in parts:
+    reused_joins: dict[str, EngineLabel] = {}
+    for part, members, exempt in parts:
         for spec in members:
             if live is not None and spec.iid not in live:
                 continue
@@ -465,6 +518,9 @@ async def verify_calibration(
                     "restart its attestation sidecar if it answers HTTP 503"
                 )
                 continue
+            if spec.iid in exempt and spec.iid not in part["generations"]:
+                reused_joins[spec.iid] = "reused"
+                continue
             if part["generations"].get(spec.iid) != current.digest:
                 problems.append(f"{spec.iid} process differs from first-token calibration")
             starts[spec.iid] = current.process_start_time_seconds
@@ -473,15 +529,18 @@ async def verify_calibration(
     if not parts:
         return CalibrationCheck("uncalibrated", path=path, engines=uncovered)
     calibrated = {
-        spec.iid: part["process_starts"][spec.iid] for part, members in parts for spec in members
+        spec.iid: part["process_starts"][spec.iid]
+        for part, members, _ in parts
+        for spec in members
+        if spec.iid in part["process_starts"]
     }
-    labels = {**_labels(calibrated, starts), **uncovered}
+    labels = {**_labels(calibrated, starts), **reused_joins, **uncovered}
     return CalibrationCheck(
         _status(labels),
         path=path,
-        captured_at_unix=min(part["captured_at_unix"] for part, _ in parts),
-        candidate_deadline_s=max(part["candidate_deadline_s"] for part, _ in parts),
+        captured_at_unix=min(part["captured_at_unix"] for part, _, _ in parts),
+        candidate_deadline_s=max(part["candidate_deadline_s"] for part, _, _ in parts),
         engines=labels,
         process_starts=calibrated,
-        longest_input_tokens=max(max(part["input_tokens"]) for part, _ in parts),
+        longest_input_tokens=max(max(part["input_tokens"]) for part, _, _ in parts),
     )

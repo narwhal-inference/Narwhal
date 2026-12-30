@@ -632,7 +632,10 @@ CONTROL = Page(
             "the router fleet file. " + MEMBERSHIP_ERRORS + " `join` reports the checks that "
             "the engine passed and failed.",
             "An engine entry sent over HTTP cannot reference environment variables with "
-            "`${...}`.\n\n"
+            "`${...}`. In homogeneous fleets with an `engine_contract`, the router reuses the "
+            "fleet profile card and checks a single-peer KV handoff against "
+            "`engine.first_token_timeout_s`. Before serving traffic, the router assigns an "
+            "unpinned joining engine to the bottlenecked role.\n\n"
             + table(
                 STATUS,
                 ("The engine joined", "200"),
@@ -644,6 +647,34 @@ CONTROL = Page(
                 ),
                 ("The body is not JSON, or not a valid engine entry", "422"),
                 ("The router does not control the fleet, or lost control during the join", "503"),
+            ),
+            group="Membership",
+        ),
+        Route(
+            "POST",
+            "/narwhal/engines/scale-in",
+            "Selects one eligible engine, drains its resident work, and removes it from the "
+            "fleet. " + MEMBERSHIP_ERRORS + " `scale_in` reports the selected victim, optional "
+            "replacement flip, drain horizon, and cache eviction cost.",
+            "The router ranks unpinned prefill engines ahead of decode engines by drain horizon "
+            "and unbacked cache blocks. When prefill count equals `controller.min_prefill`, the "
+            "router flips an eligible decode engine to prefill before draining the victim.\n\n"
+            + table(
+                STATUS,
+                ("The selected engine left the membership immediately", "200"),
+                ("The selected engine is draining and leaves when its work ends", "202"),
+                ("No control token", "401"),
+                (
+                    "`deadline_s` is not positive, no eligible engine can leave, or a lifecycle "
+                    "action is already active",
+                    "409",
+                ),
+                ("The body does not match the request fields", "422"),
+                (
+                    "The router does not control the fleet, lost control during scale-in, or the "
+                    "drain is blocked",
+                    "503",
+                ),
             ),
             group="Membership",
         ),

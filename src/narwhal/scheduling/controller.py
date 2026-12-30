@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..config import EngineSpec
+from ..profiling.model import Profile
 from ..types import Instance, Request, Role
 from .autoscaling import AutoscalingDecision, AutoscalingPolicy
 from .consolidation import ConsolidationEvidence, ConsolidationSafety
@@ -362,6 +365,102 @@ class ReactiveController:
             <= prefill
             <= (len(self.scheduler.live_instances()) - self.scheduler.min_decode)
         )
+
+    def choose_join_role(
+        self, spec: EngineSpec, profile: Profile | None = None
+    ) -> tuple[Role, str]:
+        """Choose the initial role for a joining engine against live floors and demand."""
+        if spec.pin:
+            return spec.role, "pinned"
+        if spec.backfill:
+            return spec.role, "backfill"
+        if self.scheduler.advisory:
+            return spec.role, "advisory"
+        if self.scheduler.builds is not None:
+            return spec.role, "dual_build"
+        if (
+            self.scheduler.availability.roles_bound
+            and not self.scheduler.switch_requires_idle
+            and self.scheduler.on_flip is None
+        ):
+            return spec.role, "roles_bound"
+
+        live_prefill = len(self.scheduler.live_instances(Role.PREFILL, switching=True))
+        live_decode = len(self.scheduler.live_instances(Role.DECODE, switching=True))
+        if live_prefill < self.scheduler.min_prefill and live_decode >= self.scheduler.min_decode:
+            return Role.PREFILL, "min_prefill_floor"
+        if live_decode < self.scheduler.min_decode and live_prefill >= self.scheduler.min_prefill:
+            return Role.DECODE, "min_decode_floor"
+        if live_prefill == 0 and live_decode > 0:
+            return Role.PREFILL, "min_prefill_floor"
+        if live_decode == 0 and live_prefill > 0:
+            return Role.DECODE, "min_decode_floor"
+
+        now = self._clock()
+        observed_load = (
+            self.scheduler.pool_load(Role.PREFILL),
+            self.scheduler.pool_load(Role.DECODE),
+        )
+        estimates = self.demand.refresh_output_estimates()
+        correction = self.demand._decode_correction()
+        confirmation_s = self.step_s * max(
+            self.confirmations_needed, self.scheduler.th.sustained_intervals
+        )
+        horizon_s: float | None = None
+        if confirmation_s < self.window_s and self.demand.arrival_count(now - confirmation_s) >= 2:
+            short_profiles = tuple(
+                row
+                for inst in self.scheduler.live_instances()
+                if (row := self.scheduler.profiles.get(inst.iid)) is not None
+            )
+            short_demand = self.demand.price_profiles(
+                now,
+                window_s=self.window_s,
+                step_s=self.step_s,
+                profiles=short_profiles,
+                horizon_s=confirmation_s,
+                estimates=estimates,
+                correction=correction,
+                prefill_iids={inst.iid for inst in self.scheduler.live_instances(Role.PREFILL)},
+                resident_s=confirmation_s,
+            )
+            if short_demand.complete:
+                horizon_s = confirmation_s
+
+        resolved_profile = profile if profile is not None else self.scheduler.profiles.get(spec.iid)
+        scores = self.scorer.score_join(
+            now,
+            profile=resolved_profile,
+            utilization=self.utilization,
+            observed_load=observed_load,
+            window_s=self.window_s,
+            step_s=self.step_s,
+            horizon_s=horizon_s,
+            estimates=estimates,
+            correction=correction,
+            refused_span_s=confirmation_s,
+        )
+        prefill_score = scores[Role.PREFILL]
+        decode_score = scores[Role.DECODE]
+        eps = 1e-9
+        if math.isfinite(decode_score.objective) and (
+            not math.isfinite(prefill_score.objective)
+            or decode_score.objective + eps < prefill_score.objective
+        ):
+            return Role.DECODE, "decode_bottleneck"
+        if math.isfinite(prefill_score.objective) and (
+            not math.isfinite(decode_score.objective)
+            or prefill_score.objective + eps < decode_score.objective
+        ):
+            return Role.PREFILL, "prefill_bottleneck"
+        if (
+            not math.isfinite(decode_score.objective)
+            and not math.isfinite(prefill_score.objective)
+            and not decode_score.decode_profile_covered
+            and decode_score.decode_tokens_per_engine + eps < prefill_score.decode_tokens_per_engine
+        ):
+            return Role.DECODE, "decode_bottleneck"
+        return spec.role, "requested_role"
 
     def restore_floor(self) -> int:
         """Switch a decode engine to prefill when live prefill falls below `min_prefill`."""

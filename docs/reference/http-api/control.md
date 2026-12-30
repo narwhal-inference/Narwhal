@@ -16,6 +16,7 @@ Every route on this page requires the control token. See [Authentication](#authe
 | Lifecycle | `POST /narwhal/lifecycle/readmit` | Validate and return engines to placement. |
 | Membership | `GET /narwhal/engines` | The engine membership snapshot and its generation. |
 | Membership | `POST /narwhal/engines` | Validate an engine and add it to the fleet. |
+| Membership | `POST /narwhal/engines/scale-in` | Select a low-residency engine, drain it, and remove it from the fleet. |
 | Membership | `DELETE /narwhal/engines/{iid}` | Drain an engine and remove it from the fleet. |
 | Engine builds | `GET /narwhal/engine-builds` | Accepted engine builds and the build of each member. |
 | Engine builds | `PUT /narwhal/engine-builds` | Accept the next engine build. |
@@ -128,6 +129,7 @@ Versioned fleet membership document and join outcome.
 | `error` | string | Reason the request failed. Empty on success. |
 | `join` | object or null | Result of a join request. Null on the other requests, and on a join rejected with HTTP 422 for its body or with HTTP 503 before the router checked the entry. |
 | `pair` | list of objects or null | Join results for both engines in a pair join (prefill first, then decode). Null on other requests, on HTTP 422 for an entry, and on HTTP 503 before the router checks the entries. |
+| `scale_in` | object or null | Victim selection plan for a scale-in request. Null on other requests or when no eligible engine could leave. |
 
 #### `engines[]`
 
@@ -177,6 +179,19 @@ Validation outcome for a single joining engine.
 | `checks` | list of strings | Checks that the candidate passed. |
 | `failures` | list of strings | Checks that the candidate failed. Empty when the router refused the entry before validation, with the reason in `error`. |
 
+#### `scale_in`
+
+Selected scale-in victim, optional replacement flip, and drain cost estimates.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `victim_iid` | string | Engine ID selected to drain and leave the fleet. |
+| `victim_role` | `prefill` or `decode` | Role of the selected engine when scale-in began. |
+| `replacement_flip_iid` | string or null | Decode engine switched to prefill before draining the victim, or null. |
+| `drain_horizon_s` | number | Estimated seconds for resident work on the victim engine to finish. |
+| `eviction_cost_blocks` | integer | Unique GPU and local host-RAM cache blocks lost when the victim leaves. |
+| `reason` | string | Selection rule that picked the victim engine. |
+
 | Outcome | Status | Error type |
 | --- | :---: | --- |
 | The router controls the fleet | 200 | |
@@ -217,7 +232,7 @@ GPU memory allocation for an engine in a shared-GPU group.
 
 The response has the fields of `GET /narwhal/engines`.
 
-An engine entry sent over HTTP cannot reference environment variables with `${...}`.
+An engine entry sent over HTTP cannot reference environment variables with `${...}`. In homogeneous fleets with an `engine_contract`, the router reuses the fleet profile card and checks a single-peer KV handoff against `engine.first_token_timeout_s`. Before serving traffic, the router assigns an unpinned joining engine to the bottlenecked role.
 
 | Outcome | Status |
 | --- | :---: |
@@ -226,6 +241,33 @@ An engine entry sent over HTTP cannot reference environment variables with `${..
 | The router refused the engine, or the engine failed a check. See [Join](../../concepts/engine-lifecycle.md#join) | 409 |
 | The body is not JSON, or not a valid engine entry | 422 |
 | The router does not control the fleet, or lost control during the join | 503 |
+
+## `POST /narwhal/engines/scale-in`
+
+Selects one eligible engine, drains its resident work, and removes it from the fleet. Every response carries the membership document. A refusal sets `error`. `scale_in` reports the selected victim, optional replacement flip, drain horizon, and cache eviction cost.
+
+### Request body
+
+Scale-in request payload for draining one automatically selected engine.
+
+| Field | Type | Default | Description |
+| --- | --- | :---: | --- |
+| `deadline_s` | number | `300.0` | Seconds the drain may take before the engine passes its deadline. Must be above 0. |
+
+### Response
+
+The response has the fields of `GET /narwhal/engines`.
+
+The router ranks unpinned prefill engines ahead of decode engines by drain horizon and unbacked cache blocks. When prefill count equals `controller.min_prefill`, the router flips an eligible decode engine to prefill before draining the victim.
+
+| Outcome | Status |
+| --- | :---: |
+| The selected engine left the membership immediately | 200 |
+| The selected engine is draining and leaves when its work ends | 202 |
+| No control token | 401 |
+| `deadline_s` is not positive, no eligible engine can leave, or a lifecycle action is already active | 409 |
+| The body does not match the request fields | 422 |
+| The router does not control the fleet, lost control during scale-in, or the drain is blocked | 503 |
 
 ## `DELETE /narwhal/engines/{iid}`
 

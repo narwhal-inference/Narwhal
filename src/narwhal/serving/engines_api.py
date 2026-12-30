@@ -7,7 +7,7 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI, Path, Query, Request
+from fastapi import Body, FastAPI, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from ..config.loading import read_engine_spec
@@ -15,11 +15,12 @@ from ..config.serialization import engine_row
 from ..contracts import MEMBERSHIP, versioned
 from ..runtime import state as handoff_state
 from ..runtime.lifecycle.join import JoinOutcome, join_engine, spec_problem
-from ..runtime.lifecycle.leave import begin_leave
+from ..runtime.lifecycle.leave import begin_leave, scale_in_engine
 from ..runtime.lifecycle.records import LifecycleError
 from ..runtime.standby import controls_fleet
+from ..scheduling.scale_in import ScaleInPlan
 from .records import NOT_CONTROLLING
-from .schemas import EngineSpecIn, MembershipOut
+from .schemas import EngineSpecIn, MembershipOut, ScaleInIn
 
 if TYPE_CHECKING:
     from ..config import EngineSpec
@@ -34,6 +35,7 @@ ENGINE_SPEC_SCHEMA = {
     ).items()
     if key != "$defs"
 }
+SCALE_IN_BODY = Body(default_factory=ScaleInIn)
 
 
 def _join_row(join: JoinOutcome) -> dict[str, Any]:
@@ -45,12 +47,24 @@ def _join_row(join: JoinOutcome) -> dict[str, Any]:
     }
 
 
+def _scale_in_row(plan: ScaleInPlan) -> dict[str, Any]:
+    return {
+        "victim_iid": plan.victim_iid,
+        "victim_role": plan.victim_role.value,
+        "replacement_flip_iid": plan.replacement_flip_iid,
+        "drain_horizon_s": plan.drain_horizon_s,
+        "eviction_cost_blocks": plan.eviction_cost_blocks,
+        "reason": plan.reason,
+    }
+
+
 def membership_document(
     router: NarwhalRouter,
     *,
     error: str = "",
     join: JoinOutcome | None = None,
     pair: list[JoinOutcome] | None = None,
+    scale_in: ScaleInPlan | None = None,
 ) -> dict[str, Any]:
     """Build the versioned membership document with optional error and join outcomes."""
     membership = router.membership
@@ -65,6 +79,7 @@ def membership_document(
             "error": error,
             "join": None if join is None else _join_row(join),
             "pair": None if pair is None else [_join_row(row) for row in pair],
+            "scale_in": None if scale_in is None else _scale_in_row(scale_in),
         },
     )
 
@@ -75,10 +90,11 @@ def _reply(
     *,
     error: str = "",
     join: JoinOutcome | None = None,
+    scale_in: ScaleInPlan | None = None,
 ) -> Response:
     return JSONResponse(
         status_code=status_code,
-        content=membership_document(router, error=error, join=join),
+        content=membership_document(router, error=error, join=join, scale_in=scale_in),
     )
 
 
@@ -149,6 +165,47 @@ def add_engine_routes(
             return _reply(router, 200, join=outcome)
         status = 503 if not controls_fleet(router) else 409
         return _reply(router, status, error=outcome.error, join=outcome)
+
+    @app.post(
+        "/narwhal/engines/scale-in",
+        response_model=MembershipOut,
+        summary="Select a low-residency engine, drain it, and remove it from the fleet",
+        dependencies=authenticated["dependencies"],
+        responses={
+            **authenticated["responses"],
+            202: {"model": MembershipOut},
+            409: {"model": MembershipOut},
+            503: {"model": MembershipOut},
+        },
+    )
+    async def scale_in(action: ScaleInIn = SCALE_IN_BODY) -> Response:
+        if not controls_fleet(router):
+            return _reply(router, 503, error=NOT_CONTROLLING)
+        if not math.isfinite(action.deadline_s) or action.deadline_s <= 0:
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            return _reply(router, 409, error="deadline_s must be positive")
+        plan, error = await scale_in_engine(
+            router, deadline_s=action.deadline_s, transport=router.lifecycle_transport
+        )
+        if not controls_fleet(router):
+            return _reply(
+                router,
+                503,
+                error=error or "router control was fenced during scale-in",
+                scale_in=plan,
+            )
+        if error:
+            record = router.lifecycle.records.get(plan.victim_iid) if plan is not None else None
+            status = 503 if record is not None and record.state == "blocked" else 409
+            return _reply(router, status, error=error, scale_in=plan)
+        if plan is None:
+            return _reply(router, 409, error="no eligible engine can leave")
+        if plan.victim_iid not in router.membership:
+            return _reply(router, 200, scale_in=plan)
+        record = router.lifecycle.records.get(plan.victim_iid)
+        if record is not None and record.state == "blocked":
+            return _reply(router, 503, error=record.error, scale_in=plan)
+        return _reply(router, 202, scale_in=plan)
 
     @app.delete(
         "/narwhal/engines/{iid}",
