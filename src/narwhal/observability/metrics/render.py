@@ -12,6 +12,7 @@ from .engines import (
     render_availability,
     render_health,
     render_requests,
+    render_residency,
     render_roles,
     render_work,
 )
@@ -45,6 +46,7 @@ def render(
     yield from render_availability(state)
     yield from render_controller(state)
     yield from render_work(state)
+    yield from render_residency(state)
     if requests is not None:
         yield from render_requests(requests)
     yield from render_slo(state)

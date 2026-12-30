@@ -1601,7 +1601,27 @@ class ResidencyOut(BaseModel):
         "from a sidecar that has seen a stored block",
     )
     resident_blocks: dict[str, int] = Field(
-        default_factory=dict, description="Resident block identities, counted by cache group"
+        default_factory=dict, description="Resident GPU block identities, counted by cache group"
+    )
+    host_known: bool = Field(
+        default=False,
+        description="True when the engine's host-RAM prefix cache view is known",
+    )
+    host_reason: str = Field(
+        default="not yet synchronized",
+        description="Reason the sidecar or router gives for the host-RAM cache view state",
+    )
+    host_block_size: int | None = Field(
+        default=None,
+        description="Tokens in one host-RAM cache block, or null until a host block is stored",
+    )
+    host_pool: str | None = Field(
+        default=None,
+        description="Shared host or rack KV pool identifier reported by the sidecar, or null",
+    )
+    host_resident_blocks: dict[str, int] = Field(
+        default_factory=dict,
+        description="Resident host-RAM block identities, counted by cache group",
     )
     resyncs: int = Field(default=0, description="Full snapshots read from the sidecar")
 

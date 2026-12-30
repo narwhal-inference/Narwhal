@@ -491,3 +491,103 @@ def test_restore_accepts_legacy_four_item_group_records():
     assert restored.snapshot()["known"] is True
     assert restored.snapshot()["groups"][0]["block_size"] == 2
     assert restored.cached_prefix_blocks(IDS) == 2
+
+
+@pytest.mark.parametrize("medium", ["CPU", "CPU_PINNED", "EXTERNAL"])
+def test_gpu_to_host_eviction_and_host_removal_track_tiers_independently(medium):
+    tokens = (1, 2, 3, 4, 5, 6)
+    ids = block_identities(NAMESPACE, tokens, 2)
+    found = index(
+        [store((11, 12), tokens[:4], size=2, group=0, kind="full_attention", medium="GPU")],
+        [
+            store(
+                (11, 12),
+                tokens[:4],
+                size=2,
+                group=0,
+                kind="full_attention",
+                medium=medium,
+                pool="rack-0",
+            ),
+            store(
+                (13,),
+                tokens[4:],
+                size=2,
+                parent=12,
+                group=0,
+                kind="full_attention",
+                medium=medium,
+                pool="rack-0",
+            ),
+            RemovedBlocks((12,), group=0, medium="GPU"),
+        ],
+    )
+
+    snap = found.snapshot()
+    assert (snap["known"], snap["host_known"]) == (True, True)
+    assert snap["groups"][0]["identities"] == [ids[0].hex()]
+    assert snap["host_groups"][0]["identities"] == [i.hex() for i in ids]
+    assert snap["host_groups"][0]["pool"] == "rack-0"
+    assert found.cached_prefix_tiers({2: ids}) == (2, 4)
+
+    # Removing from host drops only host residency and preserves GPU block 11.
+    found.apply(2, [RemovedBlocks((11, 12, 13), group=0, medium=medium)])
+    assert found.cached_prefix_tiers({2: ids}) == (2, 0)
+    assert found.snapshot()["groups"][0]["identities"] == [ids[0].hex()]
+    assert found.snapshot()["host_groups"][0]["identities"] == []
+
+    # Disk and remote object-storage mediums stay ignored.
+    found.apply(
+        3,
+        [
+            store((14,), tokens[4:], size=2, group=0, medium="DISK"),
+            store((15,), tokens[4:], size=2, group=0, medium="STORAGE"),
+        ],
+    )
+    assert found.snapshot()["host_groups"][0]["identities"] == []
+
+
+def test_host_block_overflow_invalidates_only_host_tier_without_losing_gpu_residency():
+    found = ResidencyIndex("m", "t", max_gpu_blocks=10, max_host_blocks=1)
+    found.apply(0, [store((11, 12), TOKENS, size=2, group=0, medium="GPU")])
+    found.apply(1, [store((21, 22), TOKENS, size=2, group=0, medium="CPU")])
+
+    snap = found.snapshot()
+    assert snap["known"] is True
+    assert snap["groups"][0]["identities"] == [i.hex() for i in IDS]
+    assert snap["host_known"] is False
+    assert "1 resident blocks" in snap["host_reason"]
+    assert snap["host_groups"] == []
+    assert found.cached_prefix_tiers({2: IDS}) == (4, 0)
+
+    # Delta stream notifies followers of host_cleared while continuing GPU streaming.
+    delta = found.changes_after(0)
+    assert delta is not None
+    assert delta.host_known is False
+    assert delta.changes[0]["host_cleared"] is True
+
+    # Subsequent GPU events still apply normally while host stays unknown until CacheCleared.
+    more = (1, 2, 3, 4, 5, 6)
+    more_ids = block_identities(NAMESPACE, more, 2)
+    found.apply(2, [store((13,), (5, 6), size=2, parent=12, group=0, medium="GPU")])
+    assert found.cached_prefix_tiers({2: more_ids}) == (6, 0)
+
+
+def test_host_page_runs_coalesce_sub_block_pages_and_roundtrip_restore():
+    tokens = (1, 2, 3, 4, 5, 6, 7, 8)
+    ids_4 = block_identities(NAMESPACE, tokens, 4)
+    found = index(
+        [store((1, 2, 3, 4), tokens, size=2, medium="CPU_PINNED")],
+        min_block_tokens=4,
+        host_pool="c2c-rack-1",
+    )
+
+    assert found.snapshot()["host_pool"] == "c2c-rack-1"
+    assert found.cached_prefix_tiers({4: ids_4}) == (0, 8)
+
+    restored = ResidencyIndex("m", "t", min_block_tokens=4, host_pool="c2c-rack-1")
+    restored.restore(found.state())
+    assert restored.cached_prefix_tiers({4: ids_4}) == (0, 8)
+
+    restored.apply(1, [RemovedBlocks((4,), medium="CPU_PINNED")])
+    assert restored.cached_prefix_tiers({4: ids_4}) == (0, 4)

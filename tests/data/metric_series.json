@@ -622,6 +622,35 @@
       },
       "type": "counter"
     },
+    "narwhal_engine_residency_blocks": {
+      "help": "Resident prefix-cache block identities tracked for each engine tier",
+      "series": {
+        "narwhal_engine_residency_blocks": [
+          "iid",
+          "tier"
+        ]
+      },
+      "type": "gauge"
+    },
+    "narwhal_engine_residency_known": {
+      "help": "1 while the router has a known prefix-cache residency view for an engine tier",
+      "series": {
+        "narwhal_engine_residency_known": [
+          "iid",
+          "tier"
+        ]
+      },
+      "type": "gauge"
+    },
+    "narwhal_engine_residency_resyncs": {
+      "help": "Full residency snapshots read from each engine sidecar",
+      "series": {
+        "narwhal_engine_residency_resyncs_total": [
+          "iid"
+        ]
+      },
+      "type": "counter"
+    },
     "narwhal_engine_seats": {
       "help": "Engine seats by phase; 0 means no seat limit",
       "series": {

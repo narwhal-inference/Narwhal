@@ -38,11 +38,13 @@ Sidecars compute block identities from cache-event tokens, and routers compute t
 
 ## Sidecar residency index
 
-When launched with `--kv-events`, `narwhal-attest` subscribes to its engine's cache stream and maintains an index of GPU-cached block identities:
+When launched with `--kv-events`, `narwhal-attest` subscribes to its engine's cache stream and indexes resident GPU and host-RAM block identities separately:
 
 - Stored-block events add identities from the new block's tokens and its parent block's identity.
-- Removed-block events delete identities from the index.
-- Cleared-cache events empty the index.
+- Removed-block events delete identities from the matching tier (`GPU` or host RAM).
+- Cleared-cache events empty both tiers.
+
+Host-RAM mediums (`CPU`, `CPU_PINNED`, and `EXTERNAL`) stay isolated from GPU HBM blocks with their own block limit. If host blocks exceed that limit, only `host_known` turns `false` while GPU residency stays `known`. Disk and object-storage mediums (`DISK`, `STORAGE`) are ignored. When engines share a host or rack DRAM pool, pass `--host-kv-pool` or emit shared pool ownership so the router exposes host blocks across all engines in that pool, even after the writer switches to decode.
 
 Every event batch carries a sequence number. On startup, the sidecar replays from sequence `0`, or from a saved sequence when restoring from disk (see [Sidecar restart](#restart-of-the-sidecar)). Any sequence gap triggers a replay request for the missing batches. vLLM and SGLang buffer their last 1,000 batches.
 
@@ -109,6 +111,6 @@ The scheduler credits cached tokens during prefill estimation ([Placement](place
 
 ## What the operator observes
 
-- In `GET /narwhal/state`, `residency` reports each view's `known`, `reason`, `epoch`, `sequence`, `block_size`, resident blocks per cache group, and full-snapshot count (`resyncs`). See [State route](../reference/http-api/state.md).
+- In `GET /narwhal/state`, `residency` reports each view's GPU and host-tier status (`known`, `host_known`, `block_size`, `host_block_size`, `host_pool`), resident block counts per group, and full-snapshot count (`resyncs`). See [State route](../reference/http-api/state.md).
 - Journal rows record per-engine `cached_tokens` and placement details in `cache_placement`. See [Request journal](../reference/files/journal.md).
 - At startup, sidecars log `narwhal-attest: restored the residency index at sequence <n> from <path>` on restore, or `narwhal-attest: ignored the residency index in <path>: <reason>` when discarding a file. Save errors log `cannot save the residency index to <path>: <error>` once until a later write succeeds.

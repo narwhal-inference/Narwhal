@@ -248,6 +248,10 @@ PAGES = (
                     "[Health, ejections and holds](#health-ejections-and-holds)",
                 ),
                 (
+                    "GPU and host-RAM prefix-cache residency views and snapshot resyncs",
+                    "[Prefix residency](#prefix-residency)",
+                ),
+                (
                     "Which router is active, standby or fenced, and whether it admits traffic",
                     "[Router lease](#router-lease)",
                 ),
@@ -271,6 +275,7 @@ PAGES = (
                 "narwhal_(instance_role|pool_.*|resident_requests|engine_requests_total|"
                 "prefill_below_floor.*)",
             ),
+            Section("Prefix residency", "", "engines", "narwhal_engine_residency_.*"),
             Section("Health, ejections and holds", "", "engines"),
             Section("Router lease", "", "runtime", "narwhal_router_.*"),
             Section("Monitoring loop", "", "runtime", "narwhal_(monitoring|event_loop)_.*"),
