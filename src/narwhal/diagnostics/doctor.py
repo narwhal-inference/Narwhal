@@ -742,10 +742,7 @@ def run_checks(
     if (
         manifest_path is not None
         and not manifest_path.parent.is_symlink()
-        and (
-            _within_allowed_roots_without_symlinks(manifest_path, (base,))
-            or not _has_symlink_ancestor(manifest_path.parent, manifest_path.parent)
-        )
+        and not _has_symlink_ancestor(manifest_path.parent, base)
     ):
         allowed_roots.append(manifest_path.parent)
     workspace_secrets = _discover_workspace_secret_files(target, run_dir, base)
