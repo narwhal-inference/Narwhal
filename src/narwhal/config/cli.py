@@ -13,8 +13,9 @@ from rich.table import Table
 from rich.text import Text
 
 from ..command_results import add_format, invoke, json_mode, set_data, set_operation
-from ..redaction import Redactor
 from ..terminal.console import render_console
+from ..terminal.diagnostics import has_source_diagnostic, render_diagnostic
+from ..terminal.help_formatter import NarwhalArgumentParser
 from .inspection import inspect_config
 from .model import FleetConfig
 
@@ -28,12 +29,13 @@ def main(argv: list[str] | None = None) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for `narwhal config`."""
-    parser = argparse.ArgumentParser(prog="narwhal config")
+    parser = NarwhalArgumentParser(prog="narwhal config")
     configure_parser(parser)
     return parser
 
 
 def _main(argv: list[str] | None = None) -> int:
+    """Parse `narwhal config` arguments and run the selected action."""
     return run(build_parser().parse_args(argv))
 
 
@@ -124,9 +126,16 @@ def run(args: argparse.Namespace) -> int:
         if json_mode():
             raise
         cause = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
-        if not cause.startswith(f"{args.fleet}: "):
+        if not cause.startswith((f"{args.fleet}: ", f"{args.fleet} ")):
             cause = f"{args.fleet}: {cause}"
-        print(f"narwhal: config {args.action}: {Redactor().text(cause)}", file=sys.stderr)
+        render_diagnostic(
+            command="narwhal",
+            operation=f"config {args.action}",
+            detail=cause,
+            error=exc,
+            source_path=fleet_path,
+            file=sys.stderr,
+        )
         return 2
     result = inspect_config(config, args.fleet)
     set_data(result)
@@ -149,7 +158,22 @@ def _run_diff(args: argparse.Namespace) -> int:
         if json_mode():
             raise
         cause = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
-        print(f"narwhal: config diff: {Redactor().text(cause)}", file=sys.stderr)
+        source_path: Path | None = getattr(exc, "source_path", None)
+        if source_path is None:
+            for candidate in (args.left, args.right):
+                if str(candidate) in cause or has_source_diagnostic(
+                    detail=cause, error=exc, source_path=candidate
+                ):
+                    source_path = candidate
+                    break
+        render_diagnostic(
+            command="narwhal",
+            operation="config diff",
+            detail=cause,
+            error=exc,
+            source_path=source_path,
+            file=sys.stderr,
+        )
         return 2
     set_data(diff_result)
     if json_mode():

@@ -445,3 +445,55 @@ def test_cli_strips_theme_and_color_before_or_after_subcommand_preserving_json(c
     with pytest.raises(SystemExit) as excinfo:
         command.main(["--theme", "rainbow", "config", "--help"])
     assert excinfo.value.code == 2
+
+
+def test_detect_workspace_covers_manifests_and_runs_read_only(tmp_path):
+    from narwhal.terminal import detect_workspace
+
+    empty = detect_workspace(tmp_path)
+    assert empty.target is None
+    assert empty.summary == "no fleet manifest in current directory"
+
+    (tmp_path / "fleet.json").write_text(
+        json.dumps({"engines": [{"iid": "e0"}, {"iid": "e1"}]}),
+        encoding="utf-8",
+    )
+    router_ws = detect_workspace(tmp_path)
+    assert router_ws.target == "router"
+    assert "fleet.json (2 engines)" in router_ws.summary
+
+    k8s_dir = tmp_path / "k8s"
+    k8s_dir.mkdir()
+    (k8s_dir / "narwhal-fleet.yaml").write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\nspec: {}\n",
+        encoding="utf-8",
+    )
+    k8s_ws = detect_workspace(k8s_dir)
+    assert k8s_ws.target == "kubernetes"
+    assert "target: kubernetes" in k8s_ws.summary
+
+    rec_dir = tmp_path / "recorded"
+    (rec_dir / ".narwhal" / "runs" / "prod").mkdir(parents=True)
+    (rec_dir / ".narwhal" / "runs" / "prod" / "run.json").write_text(
+        json.dumps({"target": "ssh", "stages": {}}),
+        encoding="utf-8",
+    )
+    rec_ws = detect_workspace(rec_dir)
+    assert rec_ws.target == "ssh"
+    assert ".narwhal/runs/prod (ssh)" in rec_ws.summary
+
+
+def test_cli_support_failure_renders_left_gutter_on_interactive_stderr(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+
+    from narwhal.cli_support import failure
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    assert failure("narwhal", "fleet status", RuntimeError("no router controls the fleet"), 4) == 4
+    err = capsys.readouterr().err
+    assert "narwhal: fleet status: no router controls the fleet" in err
+    assert "│ Fix:" in err
+    assert "│ Docs: https://docs.narwhal-inference.com/reference/cli/fleet/" in err

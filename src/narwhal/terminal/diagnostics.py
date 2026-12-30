@@ -1,0 +1,737 @@
+"""Frameless left-gutter error diagnostics with YAML and JSON source snippets and redaction."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TextIO
+
+import yaml
+from rich.text import Text
+
+from ..redaction import REDACTED, Redactor, credential_field
+from .console import NarwhalTheme, active_theme, color_mode, osc8_link, render_console
+
+SITE = "https://docs.narwhal-inference.com/"
+_MAX_SNIPPET_FILE_BYTES = 1_048_576
+_MAX_DISPLAY_LINE = 104
+_MAX_SPANS = 4
+
+_SECRET_REFERENCE_KEYS = frozenset(
+    {
+        "secretsFile",
+        "apiKeySecret",
+        "controlTokenSecret",
+        "tokenSecret",
+        "routerToken",
+        "engineKey",
+        "attestationKey",
+        "modelToken",
+    }
+)
+_SECRET_FILE_RE = re.compile(r"(?:secret|token|passwd|password|credential)", re.I)
+_KEY_VALUE_LINE_RE = re.compile(
+    r"""^\s*(?:-\s*)?["']?([A-Za-z0-9_.-]+)["']?\s*:\s*(.+?)\s*,?\s*$"""
+)
+_YAML_LINE_RE = re.compile(r"\bis not valid YAML at line (\d+)\b")
+_UNKNOWN_SECTION_KEY_RE = re.compile(r"\bunknown ([A-Za-z0-9_.\[\]]+) key '([^']+)'")
+_UNKNOWN_TOP_KEY_RE = re.compile(r"\bunknown key '([^']+)'")
+_NO_FIELD_RE = re.compile(r"^([A-Za-z0-9_.\[\]=-]+) is no field of\b")
+_REMOVE_FIELD_RE = re.compile(r"^remove ([A-Za-z0-9_.\[\]=-]+)\b")
+_NOT_APPLY_RE = re.compile(r"^([A-Za-z0-9_.\[\]=-]+) does not apply\b")
+_MISSING_REQ_KEY_RE = re.compile(r"\bmissing required key '([^']+)'")
+_IS_MISSING_KEY_RE = re.compile(r"^([A-Za-z0-9_.\[\]=-]+) is missing '([^']+)'")
+_SET_FIELD_RE = re.compile(
+    r"^set (?:both )?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+|\[[^\]]+\])*)\b"
+)
+_DOTTED_PATH_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])+)")
+_TOP_FIELD_RE = re.compile(
+    r"^(apiVersion|kind|metadata|spec|status|schema|schema_version|model|engines|slo|"
+    r"controller|serving|engine|recovery|profiles|engine_contract|hardware|autoscaling)\b"
+)
+_PROBLEM_SPLIT_RE = re.compile(
+    r"; (?=(?:unknown |missing required key |set |remove |"
+    r"[A-Za-z_][A-Za-z0-9_.\[\]=-]*(?:: |\s+(?:must|is|cannot|exceeds|permits|plus|requires|"
+    r"needs|holds|does not apply))|"
+    r"shared_device group |backend ))"
+)
+_PATH_TOKEN_RE = re.compile(r"([^\s:;,'\"]+\.(?:yaml|yml|json))", re.I)
+
+
+@dataclass(frozen=True)
+class SourceSpan:
+    """One-based line and column range for a diagnostic highlight in a source file."""
+
+    path: Path
+    line: int
+    column: int
+    length: int
+    label: str = ""
+
+
+def _is_secret_file(path: Path) -> bool:
+    """Return True when `path` names a private secrets, token, key, or env file."""
+    name = path.name
+    lower = name.lower()
+    if lower.startswith(".env") or lower in ("engine.env", "router-token"):
+        return True
+    if path.suffix.lower() in (".secrets", ".key", ".pem"):
+        return True
+    return bool(_SECRET_FILE_RE.search(name))
+
+
+def _collect_reference_secrets(value: Any, redactor: Redactor) -> None:
+    """Collect values under `_SECRET_REFERENCE_KEYS` into `redactor.secrets`."""
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if str(key) in _SECRET_REFERENCE_KEYS:
+                if isinstance(item, str) and item:
+                    redactor.secrets.add(item)
+                elif isinstance(item, Mapping):
+                    secret_name = item.get("name")
+                    if isinstance(secret_name, str) and len(secret_name) >= 4:
+                        redactor.secrets.add(secret_name)
+            else:
+                _collect_reference_secrets(item, redactor)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            _collect_reference_secrets(item, redactor)
+
+
+def _build_redactor(text: str = "", extra: Redactor | None = None) -> Redactor:
+    """Build a `Redactor` seeded with environment, parsed, and line-level secrets in `text`."""
+    redactor = Redactor(extra.secrets if extra is not None else ())
+    if not text:
+        return redactor
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError:
+        parsed = None
+    if isinstance(parsed, Mapping | list):
+        redactor.references(parsed)
+        _collect_reference_secrets(parsed, redactor)
+    for raw_line in text.splitlines():
+        match = _KEY_VALUE_LINE_RE.match(raw_line)
+        if match is None:
+            continue
+        key, raw_val = match[1], match[2].strip()
+        if not (credential_field(key) or key in _SECRET_REFERENCE_KEYS):
+            continue
+        if raw_val and raw_val[0] in ("'", '"'):
+            quote = raw_val[0]
+            end_quote = raw_val.find(quote, 1)
+            candidate = raw_val[1:end_quote] if end_quote > 1 else raw_val.strip("\"'")
+        else:
+            candidate = raw_val.split(" #", 1)[0].rstrip(",").strip()
+        if candidate and candidate not in ("{}", "[]", "null", "None", "~", "|", ">"):
+            redactor.secrets.add(candidate)
+    return redactor
+
+
+def _read_source_file(path: Path | None) -> str | None:
+    """Read UTF-8 source text from `path` when it is a safe non-secret regular file."""
+    if path is None or _is_secret_file(path):
+        return None
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_SNIPPET_FILE_BYTES:
+            return None
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def infer_source_path(*texts: str) -> Path | None:
+    """Extract the first existing non-secret `.yaml`, `.yml`, or `.json` path from `texts`."""
+    for text in texts:
+        if not text:
+            continue
+        for match in _PATH_TOKEN_RE.finditer(text):
+            candidate = Path(match[1])
+            if not _is_secret_file(candidate) and candidate.is_file():
+                return candidate
+    return None
+
+
+def _token_length(line: str, col0: int) -> int:
+    """Estimate the highlight width of the token starting at 0-based `col0` on `line`."""
+    if col0 >= len(line):
+        return 1
+    rest = line[col0:]
+    if rest[0] in ('"', "'"):
+        quote = rest[0]
+        end = rest.find(quote, 1)
+        if end != -1:
+            return end + 1
+    token = re.match(r"[^\s,\[\]{}#]+", rest)
+    return max(1, len(token[0]) if token is not None else 1)
+
+
+def _split_path_segments(field_path: str) -> list[str]:
+    """Split dotted and bracketed path `field_path` into traversal segments."""
+    segments: list[str] = []
+    for part in field_path.split("."):
+        if not part:
+            continue
+        head, _, rest = part.partition("[")
+        if head:
+            segments.append(head)
+        if rest:
+            segments.extend(f"[{bracket}]" for bracket in re.findall(r"\[([^\]]+)\]", "[" + rest))
+    return segments
+
+
+def _node_span(path: Path, lines: list[str], node: yaml.Node, label: str) -> SourceSpan:
+    """Build a 1-based `SourceSpan` from a PyYAML AST `node`."""
+    line1 = node.start_mark.line + 1
+    col0 = node.start_mark.column
+    if node.end_mark.line == node.start_mark.line and node.end_mark.column > col0:
+        length = node.end_mark.column - col0
+    elif 1 <= line1 <= len(lines):
+        length = _token_length(lines[line1 - 1], col0)
+    else:
+        length = 1
+    return SourceSpan(path=path, line=line1, column=col0 + 1, length=max(1, length), label=label)
+
+
+def _match_sequence_item(seq_node: yaml.SequenceNode, selector: str) -> yaml.Node | None:
+    """Match `[0]`, `[0..1]`, `[key=val]`, or `[name]` inside a `yaml.SequenceNode`."""
+    inner = selector[1:-1].strip()
+    if ".." in inner:
+        inner = inner.split("..", 1)[0].strip()
+    if inner.isdigit():
+        idx = int(inner)
+        return seq_node.value[idx] if 0 <= idx < len(seq_node.value) else None
+    if "=" in inner:
+        match_key, _, match_val = inner.partition("=")
+        candidates: tuple[str, ...] = (match_key.strip(),)
+        wanted = match_val.strip()
+    else:
+        candidates = ("name", "iid", "engine")
+        wanted = inner
+    for item in seq_node.value:
+        if not isinstance(item, yaml.MappingNode):
+            continue
+        for k_node, v_node in item.value:
+            if (
+                isinstance(k_node, yaml.ScalarNode)
+                and k_node.value in candidates
+                and isinstance(v_node, yaml.ScalarNode)
+                and str(v_node.value) == wanted
+            ):
+                return item
+    return None
+
+
+def _walk_yaml_path(
+    root: yaml.Node,
+    segments: Sequence[str],
+    *,
+    prefer_key: bool,
+) -> yaml.Node | None:
+    """Walk `root` along `segments` and return the target or closest parent `yaml.Node`."""
+    current: yaml.Node = root
+    last_matched: yaml.Node = root
+    for idx, seg in enumerate(segments):
+        is_last = idx == len(segments) - 1
+        if seg.startswith("["):
+            if not isinstance(current, yaml.SequenceNode):
+                return last_matched
+            matched = _match_sequence_item(current, seg)
+            if matched is None:
+                return last_matched
+            current = matched
+            last_matched = matched
+            continue
+        if not isinstance(current, yaml.MappingNode):
+            return last_matched
+        found_pair: tuple[yaml.Node, yaml.Node] | None = None
+        for k_node, v_node in current.value:
+            if isinstance(k_node, yaml.ScalarNode) and str(k_node.value) == seg:
+                found_pair = (k_node, v_node)
+                break
+        if found_pair is None:
+            if idx == 0:
+                # Handle `<iid>.hardware.*` or `<iid>: shared_device` paths on FleetConfig engines.
+                for k_node, v_node in current.value:
+                    if (
+                        isinstance(k_node, yaml.ScalarNode)
+                        and k_node.value == "engines"
+                        and isinstance(v_node, yaml.SequenceNode)
+                    ):
+                        by_iid = _match_sequence_item(v_node, f"[iid={seg}]")
+                        if by_iid is not None:
+                            current = by_iid
+                            last_matched = by_iid
+                            break
+                else:
+                    return last_matched
+                continue
+            return last_matched
+        key_node, val_node = found_pair
+        if is_last:
+            if prefer_key or isinstance(val_node, yaml.MappingNode | yaml.SequenceNode):
+                if (
+                    not prefer_key
+                    and isinstance(val_node, yaml.MappingNode | yaml.SequenceNode)
+                    and val_node.start_mark.line == val_node.end_mark.line
+                    and val_node.end_mark.column > val_node.start_mark.column
+                ):
+                    return val_node
+                return key_node
+            return val_node
+        current = val_node
+        last_matched = key_node
+    return current
+
+
+def _extract_field_query(problem: str, source_path: Path | None) -> tuple[str | None, bool]:
+    """Extract `(field_path, prefer_key)` from a validation `problem` message."""
+    cleaned = problem.strip()
+    if source_path is not None:
+        for prefix in (f"{source_path}: ", f"{source_path.resolve()}: ", f"{source_path.name}: "):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :].strip()
+                break
+    if cleaned.startswith("spec.ssh.secretsFile:"):
+        return "spec.ssh.secretsFile", False
+    if match := _UNKNOWN_SECTION_KEY_RE.search(cleaned):
+        return f"{match[1]}.{match[2]}", True
+    if match := _UNKNOWN_TOP_KEY_RE.search(cleaned):
+        return match[1], True
+    for pattern in (_NO_FIELD_RE, _REMOVE_FIELD_RE, _NOT_APPLY_RE):
+        if match := pattern.search(cleaned):
+            return match[1], True
+    if match := _MISSING_REQ_KEY_RE.search(cleaned):
+        return match[1], True
+    if match := _IS_MISSING_KEY_RE.search(cleaned):
+        return f"{match[1]}.{match[2]}", True
+    if match := _SET_FIELD_RE.search(cleaned):
+        return match[1], False
+    if "declares no engines" in cleaned or "repeats an instance id" in cleaned:
+        return "engines", False
+    if match := _DOTTED_PATH_RE.search(cleaned):
+        candidate = match[1]
+        if (
+            not candidate.endswith((".yaml", ".yml", ".json", ".md"))
+            and "://" not in cleaned[max(0, match.start() - 8) : match.end()]
+        ):
+            return candidate, False
+    if match := _TOP_FIELD_RE.search(cleaned):
+        return match[1], False
+    if ":" in cleaned:
+        head = cleaned.split(":", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]+", head):
+            return f"engines[iid={head}]", False
+    return None, False
+
+
+def _split_problems(detail: str, error: BaseException | None) -> list[str]:
+    """Return individual validation problem messages from `error` or `detail`."""
+    explicit = getattr(error, "problems", None)
+    if isinstance(explicit, list | tuple) and explicit:
+        return [str(item) for item in explicit if str(item).strip()]
+    parts = [part.strip() for part in _PROBLEM_SPLIT_RE.split(detail) if part.strip()]
+    return parts or [detail]
+
+
+def locate_spans(
+    path: Path,
+    problems: Sequence[str],
+    *,
+    error: BaseException | None = None,
+    text: str | None = None,
+) -> list[SourceSpan]:
+    """Locate 1-based `SourceSpan` highlights in `path` for syntax or field `problems`."""
+    raw_text = _read_source_file(path) if text is None else text
+    if not raw_text:
+        return []
+    lines = raw_text.splitlines()
+    if not lines:
+        return []
+
+    if isinstance(error, json.JSONDecodeError):
+        line1 = min(max(1, error.lineno), len(lines))
+        col0 = max(0, min(error.colno - 1, max(0, len(lines[line1 - 1]))))
+        return [
+            SourceSpan(
+                path=path,
+                line=line1,
+                column=col0 + 1,
+                length=_token_length(lines[line1 - 1], col0),
+                label=error.msg,
+            )
+        ]
+
+    try:
+        composed = yaml.compose(raw_text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError as yerr:
+        mark = getattr(error, "problem_mark", None) or getattr(yerr, "problem_mark", None)
+        problem_msg = getattr(yerr, "problem", None) or (
+            problems[0] if problems else "syntax error"
+        )
+        if mark is not None:
+            if mark.line >= len(lines):
+                line1 = len(lines)
+                while line1 > 1 and not lines[line1 - 1].strip():
+                    line1 -= 1
+                col0 = max(0, len(lines[line1 - 1].rstrip()) - 1)
+                span_len = 1
+            else:
+                line1 = max(1, mark.line + 1)
+                col0 = max(0, min(mark.column, max(0, len(lines[line1 - 1]))))
+                span_len = _token_length(lines[line1 - 1], col0)
+            return [
+                SourceSpan(
+                    path=path,
+                    line=line1,
+                    column=col0 + 1,
+                    length=span_len,
+                    label=str(problem_msg),
+                )
+            ]
+        joined = " ".join(problems)
+        if line_match := _YAML_LINE_RE.search(joined):
+            line1 = min(max(1, int(line_match[1])), len(lines))
+            stripped = len(lines[line1 - 1]) - len(lines[line1 - 1].lstrip())
+            return [
+                SourceSpan(
+                    path=path,
+                    line=line1,
+                    column=stripped + 1,
+                    length=_token_length(lines[line1 - 1], stripped),
+                    label=problems[0],
+                )
+            ]
+        return []
+
+    if composed is None:
+        return [SourceSpan(path=path, line=1, column=1, length=max(1, len(lines[0])), label="")]
+
+    spans: list[SourceSpan] = []
+    seen_coords: set[tuple[int, int]] = set()
+    for problem in problems:
+        field_path, prefer_key = _extract_field_query(problem, path)
+        clean_label = problem
+        for prefix in (f"{path}: ", f"{path.resolve()}: ", f"{path.name}: "):
+            if clean_label.startswith(prefix):
+                clean_label = clean_label[len(prefix) :]
+                break
+        if field_path is None:
+            if "is not a NarwhalFleet document" in problem:
+                span = _node_span(path, lines, composed, clean_label)
+                coords = (span.line, span.column)
+                if coords not in seen_coords:
+                    seen_coords.add(coords)
+                    spans.append(span)
+            continue
+        segments = _split_path_segments(field_path)
+        target_node = _walk_yaml_path(composed, segments, prefer_key=prefer_key)
+        if target_node is None:
+            continue
+        span = _node_span(path, lines, target_node, clean_label)
+        coords = (span.line, span.column)
+        if coords not in seen_coords:
+            seen_coords.add(coords)
+            spans.append(span)
+        if len(spans) >= _MAX_SPANS:
+            break
+    return spans
+
+
+def _redact_line_and_span(
+    raw_line: str,
+    col1: int,
+    length: int,
+    redactor: Redactor,
+) -> tuple[str, int, int]:
+    """Redact `raw_line` and adjust 1-based `(col1, length)` so carets align without leaking."""
+    safe_line = redactor.text(raw_line)
+    col0 = max(0, col1 - 1)
+    if safe_line == raw_line:
+        clamped_col = min(col0, max(0, len(safe_line)))
+        max_len = max(1, len(safe_line) - clamped_col) if clamped_col < len(safe_line) else 1
+        return safe_line, clamped_col + 1, max(1, min(length, max_len))
+    safe_prefix = redactor.text(raw_line[:col0])
+    safe_token = redactor.text(raw_line[col0 : col0 + max(1, length)])
+    if safe_token and safe_line.startswith(safe_prefix + safe_token):
+        return safe_line, len(safe_prefix) + 1, len(safe_token)
+    approx_col0 = min(len(safe_prefix), max(0, len(safe_line) - 1))
+    redacted_idx = safe_line.find(REDACTED, max(0, approx_col0 - 2))
+    if redacted_idx != -1 and redacted_idx <= approx_col0 + 2:
+        return safe_line, redacted_idx + 1, len(REDACTED)
+    max_len = max(1, len(safe_line) - approx_col0)
+    return safe_line, approx_col0 + 1, max(1, min(len(safe_token) or length, max_len))
+
+
+def _window_code_line(
+    safe_line: str,
+    col1: int,
+    length: int,
+    max_width: int = _MAX_DISPLAY_LINE,
+) -> tuple[str, int, int]:
+    """Crop ultra-long single-line JSON/YAML around `col1` while keeping `^` carets aligned."""
+    if len(safe_line) <= max_width:
+        return safe_line, col1, length
+    col0 = max(0, col1 - 1)
+    half = max_width // 2
+    start = max(0, min(col0 - half // 2, len(safe_line) - max_width))
+    end = min(len(safe_line), start + max_width)
+    window = safe_line[start:end]
+    shifted_col0 = col0 - start
+    if start > 0:
+        window = "…" + window[1:]
+        shifted_col0 = max(1, shifted_col0)
+    if end < len(safe_line):
+        window = window[:-1] + "…"
+    clamped_len = max(1, min(length, max(1, len(window) - shifted_col0)))
+    return window, shifted_col0 + 1, clamped_len
+
+
+def _doc_url_for(
+    command: str,
+    operation: str,
+    source_path: Path | None,
+    detail: str,
+) -> str:
+    """Select the published documentation URL matching the failing command or manifest."""
+    if source_path is not None and source_path.suffix.lower() in (".yaml", ".yml"):
+        return f"{SITE}reference/configuration/narwhalfleet/"
+    if (
+        source_path is not None
+        and source_path.suffix.lower() == ".json"
+        and ("config " in operation or "fleet" in operation or "narwhal.fleet" in detail)
+    ):
+        return f"{SITE}reference/configuration/router-fleet-file/"
+    if command != "narwhal" and command.startswith("narwhal-"):
+        return f"{SITE}reference/cli/{command}/"
+    head = operation.split()[0] if operation.split() else ""
+    if head in ("deploy", "fleet", "dev", "profile", "check", "trial", "journal", "what-if"):
+        return f"{SITE}reference/cli/{head}/"
+    return f"{SITE}reference/cli/narwhal/"
+
+
+def _fix_hint_for(
+    command: str,
+    operation: str,
+    detail: str,
+    source_path: Path | None,
+    error: BaseException | None,
+) -> str:
+    """Build an actionable one-line `Fix` command or remediation hint."""
+    lower = detail.lower()
+    if (
+        "write one with narwhal deploy init" in lower
+        or "write it with narwhal deploy init" in lower
+    ):
+        if "--target local" in lower:
+            return "narwhal deploy init --target local"
+        return "narwhal deploy init"
+    if (
+        isinstance(error, FileNotFoundError)
+        or "no such file or directory" in lower
+        or ("does not exist" in lower and source_path is not None and not source_path.exists())
+    ):
+        if "deploy" in operation or (
+            source_path is not None and source_path.name == "narwhal-fleet.yaml"
+        ):
+            return "Create a manifest with narwhal deploy init, or pass --fleet FILE"
+        return "Check the file path, or initialize a manifest with narwhal deploy init"
+    if "chmod 600" in lower and source_path is not None:
+        return "Restrict the secrets file permissions to mode 0600, then retry"
+    if isinstance(error, json.JSONDecodeError):
+        target = f" --fleet {source_path}" if source_path is not None else ""
+        return (
+            f"Repair the JSON syntax at line {error.lineno}, "
+            f"then run narwhal config validate{target}"
+        )
+    if "is not valid yaml" in lower and source_path is not None:
+        return (
+            f"Repair the YAML syntax in {source_path}, "
+            f"then run narwhal config validate --fleet {source_path}"
+        )
+    if "cannot diff" in lower:
+        return (
+            "Pass two JSON router-fleet files or two YAML NarwhalFleet manifests "
+            "to narwhal config diff"
+        )
+    if source_path is not None and source_path.is_file():
+        return (
+            f"Update {source_path}, then verify with narwhal config validate --fleet {source_path}"
+        )
+    if operation.startswith("doctor") or "prerequisite" in lower or "docker" in lower:
+        return "narwhal doctor"
+    if operation.startswith("fleet"):
+        return "narwhal deploy status"
+    if command == "narwhal" and operation:
+        family = operation.split()[0]
+        return f"narwhal {family} --help"
+    return f"{command} --help"
+
+
+def _build_snippet_lines(
+    raw_text: str,
+    spans: Sequence[SourceSpan],
+    redactor: Redactor,
+    theme: NarwhalTheme,
+) -> list[Text]:
+    """Render frameless left-gutter (`│`) source snippet lines with `^` caret spans."""
+    raw_lines = raw_text.splitlines()
+    if not raw_lines or not spans:
+        return []
+    max_line_no = min(len(raw_lines), max(span.line + 1 for span in spans))
+    num_width = max(2, len(str(max_line_no)))
+    pad_gutter = " " * num_width
+    gutter_style = theme.rule if not theme.no_color else ""
+    caret_style = theme.bad if not theme.no_color else ""
+    loc_style = theme.muted if not theme.no_color else ""
+
+    rendered: list[Text] = []
+    for index, span in enumerate(spans):
+        if index > 0:
+            rendered.append(Text(f" {pad_gutter} │", style=gutter_style))
+        rendered.append(
+            Text.assemble(
+                (f" {pad_gutter}--> ", gutter_style),
+                (f"{span.path}:{span.line}:{span.column}", loc_style),
+            )
+        )
+        rendered.append(Text(f" {pad_gutter} │", style=gutter_style))
+        start_line = max(1, span.line - 1)
+        end_line = min(len(raw_lines), span.line + 1)
+        for line_no in range(start_line, end_line + 1):
+            raw_code = raw_lines[line_no - 1].expandtabs(2)
+            if line_no == span.line:
+                safe_code, safe_col1, safe_len = _redact_line_and_span(
+                    raw_code,
+                    span.column,
+                    span.length,
+                    redactor,
+                )
+                shown_code, shown_col1, shown_len = _window_code_line(
+                    safe_code,
+                    safe_col1,
+                    safe_len,
+                )
+                rendered.append(
+                    Text.assemble(
+                        (f" {line_no:>{num_width}} │ ", theme.strong if not theme.no_color else ""),
+                        (shown_code, ""),
+                    )
+                )
+                carets = " " * max(0, shown_col1 - 1) + "^" * max(1, shown_len)
+                safe_label = redactor.text(span.label)
+                caret_row = Text.assemble(
+                    (f" {pad_gutter} │ ", gutter_style),
+                    (carets, caret_style),
+                )
+                if safe_label:
+                    caret_row.append(f" {safe_label}", style=caret_style)
+                rendered.append(caret_row)
+            else:
+                safe_context = redactor.text(raw_code)
+                if len(safe_context) > _MAX_DISPLAY_LINE:
+                    safe_context = safe_context[: _MAX_DISPLAY_LINE - 1] + "…"
+                rendered.append(
+                    Text.assemble(
+                        (f" {line_no:>{num_width}} │ ", gutter_style),
+                        (safe_context, theme.muted if not theme.no_color else ""),
+                    )
+                )
+    rendered.append(Text(f" {pad_gutter} │", style=gutter_style))
+    return rendered
+
+
+def has_source_diagnostic(
+    *,
+    detail: str,
+    operation: str = "",
+    error: BaseException | None = None,
+    source_path: Path | None = None,
+) -> bool:
+    """Return True when `source_path` or error text yields a YAML/JSON source snippet."""
+    resolved = source_path or infer_source_path(detail, operation)
+    raw_text = _read_source_file(resolved)
+    if raw_text is None or resolved is None:
+        return False
+    problems = _split_problems(detail, error)
+    return bool(locate_spans(resolved, problems, error=error, text=raw_text))
+
+
+def render_diagnostic(
+    *,
+    command: str,
+    operation: str,
+    detail: str,
+    error: BaseException | None = None,
+    source_path: Path | None = None,
+    problems: Sequence[str] | None = None,
+    file: TextIO | None = None,
+    include_hints: bool = True,
+) -> None:
+    """Render a frameless left-gutter (`│`) diagnostic with redacted source snippets to `file`."""
+    stream = sys.stderr if file is None else file
+    resolved_path = source_path if source_path is not None else infer_source_path(detail, operation)
+    if resolved_path is not None and _is_secret_file(resolved_path):
+        resolved_path = None
+    raw_text = _read_source_file(resolved_path) or ""
+    redactor = _build_redactor(raw_text)
+
+    problem_list = (
+        [str(item) for item in problems if str(item).strip()]
+        if problems
+        else _split_problems(detail, error)
+    )
+    spans = (
+        locate_spans(resolved_path, problem_list, error=error, text=raw_text)
+        if resolved_path is not None and raw_text
+        else []
+    )
+
+    console = render_console(file=stream)
+    theme = active_theme()
+    if not console.is_terminal and color_mode() != "always":
+        from .console import NO_COLOR_THEME
+
+        theme = NO_COLOR_THEME
+
+    safe_command = redactor.text(command)
+    safe_operation = redactor.text(operation)
+    headlines = [redactor.text(item) for item in (problems if problems else [detail])]
+    for idx, headline in enumerate(headlines):
+        line = Text()
+        prefix = f"{safe_command}: {safe_operation}: " if safe_operation else f"{safe_command}: "
+        line.append(prefix, style=theme.bad if not theme.no_color else "")
+        line.append(headline)
+        if idx == 0 or not spans:
+            console.print(line, soft_wrap=True)
+        else:
+            console.print(line, soft_wrap=True)
+
+    snippet_lines = _build_snippet_lines(raw_text, spans, redactor, theme) if spans else []
+    for row in snippet_lines:
+        console.print(row, soft_wrap=True)
+
+    if include_hints:
+        gutter_pad = (
+            " " * max(2, len(str(max((s.line + 1 for s in spans), default=1)))) if spans else " "
+        )
+        gutter_prefix = f" {gutter_pad} │ " if spans else "  │ "
+        gutter_style = theme.rule if not theme.no_color else ""
+        fix_text = redactor.text(_fix_hint_for(command, operation, detail, resolved_path, error))
+        doc_url = _doc_url_for(command, operation, resolved_path, detail)
+        fix_row = Text.assemble(
+            (gutter_prefix, gutter_style),
+            ("Fix:  ", theme.strong if not theme.no_color else ""),
+            (fix_text, theme.command if not theme.no_color else ""),
+        )
+        docs_row = Text.assemble(
+            (gutter_prefix, gutter_style),
+            ("Docs: ", theme.strong if not theme.no_color else ""),
+            osc8_link(doc_url, doc_url, theme=theme, no_color=theme.no_color),
+        )
+        console.print(fix_row, soft_wrap=True)
+        console.print(docs_row, soft_wrap=True)

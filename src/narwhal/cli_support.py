@@ -11,8 +11,12 @@ from importlib import metadata
 
 import httpx
 
+from . import command_results as results
 from . import provenance
 from .observability.tools import METRICS_URL_ENV, listen_address
+from .redaction import Redactor
+from .terminal.console import color_mode
+from .terminal.diagnostics import has_source_diagnostic, render_diagnostic
 
 SITE = "https://docs.narwhal-inference.com/"
 
@@ -83,5 +87,29 @@ def failure(command: str, operation: str, error: Exception, status: int) -> int:
     elif isinstance(error, subprocess.TimeoutExpired):
         executable = error.cmd[0] if isinstance(error.cmd, (list, tuple)) else error.cmd
         detail = f"{executable} timed out after {error.timeout} seconds"
-    print(f"{command}: {operation}: {detail}", file=sys.stderr)
+    source_path = getattr(error, "source_path", None)
+    if not results.json_mode() and (
+        has_source_diagnostic(
+            detail=detail,
+            operation=operation,
+            error=error,
+            source_path=source_path,
+        )
+        or sys.stderr.isatty()
+        or color_mode() == "always"
+    ):
+        render_diagnostic(
+            command=command,
+            operation=operation,
+            detail=detail,
+            error=error,
+            source_path=source_path,
+            file=sys.stderr,
+        )
+        return status
+    redactor = Redactor()
+    print(
+        f"{redactor.text(command)}: {redactor.text(operation)}: {redactor.text(detail)}",
+        file=sys.stderr,
+    )
     return status

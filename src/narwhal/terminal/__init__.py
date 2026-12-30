@@ -1,4 +1,4 @@
-"""Shared Rich console, theme, status-pill, hyperlink, key-reader, and Braille plotting helpers."""
+"""Shared Rich console, theme, welcome, help, diagnostic, key-reader, and Braille helpers."""
 
 from .braille import BraillePlot, BrailleSeries, ReferenceLine
 from .console import (
@@ -27,6 +27,8 @@ from .console import (
     split_pills,
     theme_mode,
 )
+from .diagnostics import SourceSpan, has_source_diagnostic, locate_spans, render_diagnostic
+from .help_formatter import NarwhalArgumentParser, build_help_renderable, render_parser_help
 from .keys import (
     PASTE_PREFIX,
     RESIZE_KEY,
@@ -37,14 +39,24 @@ from .keys import (
     ResizeWatcher,
     paste_text,
 )
+from .welcome import (
+    COMMAND_CATEGORIES,
+    STARTER_COMMANDS,
+    WorkspaceSummary,
+    build_welcome,
+    detect_workspace,
+    render_welcome,
+)
 
 __all__ = [
     "COLOR_CHOICES",
+    "COMMAND_CATEGORIES",
     "DARK_THEME",
     "LIGHT_THEME",
     "NO_COLOR_THEME",
     "PASTE_PREFIX",
     "RESIZE_KEY",
+    "STARTER_COMMANDS",
     "THEMES",
     "THEME_CHOICES",
     "BraillePlot",
@@ -52,21 +64,32 @@ __all__ = [
     "ColorMode",
     "KeyReader",
     "KeyStream",
+    "NarwhalArgumentParser",
     "NarwhalTheme",
     "PosixKeyReader",
     "RawTerminal",
     "ReferenceLine",
     "ResizeWatcher",
+    "SourceSpan",
     "ThemeKind",
     "ThemeMode",
+    "WorkspaceSummary",
     "active_theme",
+    "build_help_renderable",
+    "build_welcome",
     "chip",
     "color_mode",
+    "detect_workspace",
+    "has_source_diagnostic",
     "interactive_console",
+    "locate_spans",
     "no_color_active",
     "osc8_link",
     "paste_text",
     "render_console",
+    "render_diagnostic",
+    "render_parser_help",
+    "render_welcome",
     "reset_color_mode",
     "reset_theme_mode",
     "resolve_theme_kind",

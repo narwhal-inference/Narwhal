@@ -94,7 +94,11 @@ def environment(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[st
                 print(f"Note: {unsigned_note(args)}")
         except (deploy_inputs.InputError, ValueError) as error:
             problems = getattr(error, "problems", None) or [str(error)]
-            invalid(args.action, [fleet_spec.terms(problem) for problem in problems])
+            invalid(
+                args.action,
+                [fleet_spec.terms(problem) for problem in problems],
+                source_path=args.fleet,
+            )
             return None
     attached = args.action in ATTACH_ACTIONS and args.namespace
     if attached and args.namespace != env.get(cluster_client.NAMESPACE):

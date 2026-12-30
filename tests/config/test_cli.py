@@ -118,3 +118,129 @@ def test_help_and_argument_errors_exit_with_a_usage_message(capsys, argv, code):
 
     assert excinfo.value.code == code
     assert "usage:" in "".join(capsys.readouterr())
+
+
+def test_yaml_syntax_and_field_errors_render_left_gutter_snippets_and_redact_secrets(
+    tmp_path, monkeypatch, capsys
+):
+    syntax_yaml = tmp_path / "broken.yaml"
+    syntax_yaml.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "spec:\n"
+        '  routerToken: "yaml-inline-secret-token-777"\n'
+        "  slo: [unclosed\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main(["validate", "--fleet", str(syntax_yaml)]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "is not valid YAML" in err
+    assert f"{syntax_yaml}:5:" in err
+    assert " 4 │ " in err
+    assert " 5 │ " in err
+    assert "^" in err
+    assert "Fix:" in err
+    assert "Docs: https://docs.narwhal-inference.com/reference/configuration/narwhalfleet/" in err
+    assert "yaml-inline-secret-token-777" not in err
+    assert "[REDACTED]" in err
+    assert not any(ch in err for ch in ("┐", "┘", "┤"))
+
+    field_yaml = tmp_path / "invalid-field.yaml"
+    field_yaml.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "  namespace: prod\n"
+        "spec:\n"
+        "  controlTokenSecret:\n"
+        "    name: prod-control-secret-ref\n"
+        "    key: token\n"
+        "  unexpectedField: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    assert (
+        command.main(["--color", "always", "config", "validate", "--fleet", str(field_yaml)]) == 2
+    )
+    colored_err = capsys.readouterr().err
+    assert "spec.unexpectedField" in colored_err
+    assert f"{field_yaml}:10:3" in colored_err
+    assert "^^^^^^^^^^^^^^^" in colored_err
+    assert "prod-control-secret-ref" not in colored_err
+    assert "\x1b]8;" in colored_err
+
+    assert main(["validate", "--fleet", str(field_yaml), "--format", "json"]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "invalid_input"
+    assert payload["exit_code"] == 2
+    assert "spec.unexpectedField" in payload["errors"][0]["message"]
+
+
+def test_json_syntax_and_field_errors_render_left_gutter_snippets_and_redact_credentials(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("NO_COLOR", "1")
+    syntax_json = tmp_path / "broken.json"
+    syntax_json.write_text(
+        '{\n  "schema": "narwhal.fleet",\n  "api_key": "json-inline-secret-555",\n  "slo": {\n',
+        encoding="utf-8",
+    )
+    assert main(["validate", "--fleet", str(syntax_json)]) == 2
+    err = capsys.readouterr().err
+    assert f"{syntax_json}:" in err
+    assert "│" in err
+    assert "^" in err
+    assert "Fix:" in err
+    assert "narwhal config validate" in err
+    assert "json-inline-secret-555" not in err
+
+    field_json = tmp_path / "bad-fleet.json"
+    field_json.write_text(
+        "{\n"
+        '  "schema": "narwhal.fleet",\n'
+        '  "schema_version": 2,\n'
+        '  "model": "served",\n'
+        '  "engines": [\n'
+        '    {"iid": "p0", "url": "http://admin:top-secret-pw@127.0.0.1:0", "role": "prefill"}\n'
+        "  ],\n"
+        '  "slo": {"ttft_s": 2.0, "tpot_s": 0.1}\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    assert main(["inspect", "--fleet", str(field_json)]) == 2
+    inspect_err = capsys.readouterr().err
+    assert f"{field_json}:6:26" in inspect_err
+    assert "http://[REDACTED]@127.0.0.1:0" in inspect_err
+    assert "top-secret-pw" not in inspect_err
+    assert "^" * len('"http://[REDACTED]@127.0.0.1:0"') in inspect_err
+    assert (
+        "Docs: https://docs.narwhal-inference.com/reference/configuration/router-fleet-file/"
+        in inspect_err
+    )
+
+    valid_json = tmp_path / "valid-fleet.json"
+    valid_json.write_text(
+        field_json.read_text(encoding="utf-8").replace(
+            "http://admin:top-secret-pw@127.0.0.1:0", "http://127.0.0.1:8000"
+        ),
+        encoding="utf-8",
+    )
+    assert main(["diff", "--left", str(valid_json), "--right", str(field_json)]) == 2
+    diff_err = capsys.readouterr().err
+    assert f"{field_json}:6:26" in diff_err
+    assert "top-secret-pw" not in diff_err
+
+
+def test_secret_named_files_never_emit_source_snippets(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("NO_COLOR", "1")
+    secret_path = tmp_path / "fleet-secrets.yaml"
+    secret_path.write_text("rawSecretLineShouldNeverAppear: PlainValue999\n", encoding="utf-8")
+
+    assert main(["validate", "--fleet", str(secret_path)]) == 2
+    err = capsys.readouterr().err
+    assert "PlainValue999" not in err
+    assert "rawSecretLineShouldNeverAppear" not in err

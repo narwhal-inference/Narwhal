@@ -8,6 +8,7 @@ from contextvars import ContextVar
 
 from . import command_results as results
 from .cli_support import add_version_argument, documentation
+from .terminal.help_formatter import NarwhalArgumentParser
 
 _raw_arguments: ContextVar[tuple[str, ...] | None] = ContextVar(
     "narwhal_raw_arguments", default=None
@@ -43,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level `narwhal` argument parser with all subcommands."""
-    parser = argparse.ArgumentParser(
+    parser = NarwhalArgumentParser(
         prog="narwhal",
         description="Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. "
         "Manage a running fleet, validate fleet configs, and collect diagnostics.",
@@ -105,6 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _main(argv: list[str]) -> int:
     """Parse CLI arguments and dispatch the selected subcommand."""
+    if not argv and not results.json_mode() and sys.stdout.isatty():
+        from .terminal.welcome import render_welcome
+
+        render_welcome()
+        return 0
     from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
