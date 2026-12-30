@@ -27,7 +27,13 @@ from .console import (
     split_pills,
     theme_mode,
 )
-from .diagnostics import SourceSpan, has_source_diagnostic, locate_spans, render_diagnostic
+from .diagnostics import (
+    SourceSpan,
+    build_diagnostic_renderable,
+    has_source_diagnostic,
+    locate_spans,
+    render_diagnostic,
+)
 from .help_formatter import NarwhalArgumentParser, build_help_renderable, render_parser_help
 from .keys import (
     PASTE_PREFIX,
@@ -75,6 +81,7 @@ __all__ = [
     "ThemeMode",
     "WorkspaceSummary",
     "active_theme",
+    "build_diagnostic_renderable",
     "build_help_renderable",
     "build_welcome",
     "chip",

@@ -10,7 +10,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | Command | Purpose | Options |
 | --- | --- | --- |
 | `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
-| `narwhal completion` | Print shell completion scripts for bash, zsh, or fish. | [`narwhal completion`](#narwhal-completion) |
+| `narwhal completion` | Print or install shell completion scripts for bash, zsh, fish, or PowerShell. | [`narwhal completion`](#narwhal-completion) |
 | `narwhal card` | Export, check, and list portable profile cards. | [`export`](#narwhal-card-export), [`verify`](#narwhal-card-verify), [`list`](#narwhal-card-list) |
 | `narwhal observe` | Start, inspect, or stop the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`status`](#narwhal-observe-status), [`down`](#narwhal-observe-down), [`targets`](#narwhal-observe-targets) |
 | `narwhal journal` | Summarize and tail router request journals. | [`narwhal journal`](journal.md) |
@@ -96,15 +96,23 @@ Both files must have the same kind: router fleet JSON or `NarwhalFleet` YAML. Mi
 
 ## `narwhal completion`
 
-Print shell completion scripts for bash, zsh, or fish.
+Print or install shell completion scripts for bash, zsh, fish, or PowerShell.
 
 ```text
-narwhal completion [-h] [--format {text,json}] {bash,zsh,fish}
+narwhal completion [-h] [--shell {bash,zsh,fish,powershell}] [--path FILE] [--dry-run]
+                   [--format {text,json}] {bash,zsh,fish,powershell,install}
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `shell` | `bash`, `zsh` or `fish` | | Target shell name. |
+| `target` | string | | Shell name to print, or `install` to write a completion file. |
+| `--shell` | `bash`, `zsh`, `fish` or `powershell` | active shell | Target shell for install. |
+| `--path` | path | shell completion directory | Destination file path for install. |
+| `--dry-run` | flag | | Preview the install path without writing files. |
+
+`target` is one of `bash`, `zsh`, `fish`, `powershell` and `install`.
+
+`--shell`, `--path`, and `--dry-run` apply to `narwhal completion install` only. `install` writes to `--path` or the default user completion directory and refuses symbolic links.
 
 ## `narwhal diagnostics collect`
 

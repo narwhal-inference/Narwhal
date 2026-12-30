@@ -8,13 +8,14 @@ import textwrap
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TextIO
+from typing import Any, ClassVar, TextIO
 
 from rich import box
 from rich.cells import cell_len
-from rich.console import Console, Group, RenderableType
+from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.live import Live
-from rich.markdown import Markdown
+from rich.markdown import BlockQuote, HorizontalRule, ListItem, Markdown, MarkdownElement
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
@@ -161,11 +162,73 @@ def render_reasoning_block(
     return Group(*lines)
 
 
+class _AsciiListItem(ListItem):
+    """Markdown bullet list item that substitutes `-` when `options.ascii_only` is active."""
+
+    def render_bullet(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Render one list bullet using `-` on ASCII consoles or `•` on UTF-8 consoles."""
+        if not options.ascii_only:
+            yield from super().render_bullet(console, options)
+            return
+        render_options = options.update(width=max(1, options.max_width - 3))
+        lines = console.render_lines(self.elements, render_options, style=self.style)
+        bullet_style = console.get_style("markdown.item.bullet", default="none")
+        bullet = Segment(" - ", bullet_style)
+        padding = Segment("   ", bullet_style)
+        new_line = Segment("\n")
+        for idx, line in enumerate(lines):
+            yield bullet if idx == 0 else padding
+            yield from line
+            yield new_line
+
+
+class _AsciiHorizontalRule(HorizontalRule):
+    """Markdown horizontal rule that uses `-` when `options.ascii_only` is active."""
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Render a horizontal rule across `options.max_width`."""
+        if not options.ascii_only:
+            yield from super().__rich_console__(console, options)
+            return
+        style = console.get_style("markdown.hr", default="none")
+        yield Text("-" * max(1, options.max_width), style=style)
+
+
+class _AsciiBlockQuote(BlockQuote):
+    """Markdown blockquote that uses `|` gutter markers when `options.ascii_only` is active."""
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Render an indented blockquote using `| ` on ASCII consoles."""
+        if not options.ascii_only:
+            yield from super().__rich_console__(console, options)
+            return
+        blockquote_style = console.get_style("markdown.block_quote", default="none")
+        child_options = options.update(width=max(1, options.max_width - 2))
+        lines = console.render_lines(self.elements, child_options, style=self.style)
+        quote_prefix = Segment("| ", blockquote_style)
+        new_line = Segment("\n")
+        for line in lines:
+            yield quote_prefix
+            yield from line
+            yield new_line
+
+
+class _AdaptiveMarkdown(Markdown):
+    """Frameless Rich `Markdown` renderable that degrades bullets and rules to pure ASCII."""
+
+    elements: ClassVar[dict[str, type[MarkdownElement]]] = {
+        **Markdown.elements,
+        "list_item_open": _AsciiListItem,
+        "hr": _AsciiHorizontalRule,
+        "blockquote_open": _AsciiBlockQuote,
+    }
+
+
 def render_markdown_reply(text: str, *, theme: NarwhalTheme | None = None) -> Markdown:
     """Build a frameless Rich `Markdown` renderable with adaptive syntax-highlighting theme."""
     resolved = active_theme() if theme is None else theme
     code_theme = "friendly" if resolved.kind == "light" else "monokai"
-    return Markdown(text, code_theme=code_theme, justify="left")
+    return _AdaptiveMarkdown(text, code_theme=code_theme, justify="left")
 
 
 def _console_theme(console: Console) -> NarwhalTheme:

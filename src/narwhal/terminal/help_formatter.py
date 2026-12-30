@@ -87,6 +87,8 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     "narwhal completion": (
         ("narwhal completion bash", "Print the bash completion script"),
         ("narwhal completion zsh", "Print the zsh completion script"),
+        ("narwhal completion powershell", "Print the PowerShell completion script"),
+        ("narwhal completion install", "Install completions for the active shell"),
     ),
     "narwhal deploy": (
         ("narwhal deploy init --target local", "Write a local fleet manifest"),

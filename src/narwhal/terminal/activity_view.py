@@ -372,7 +372,7 @@ def render_activity_frame(
                     (lead, "" if no_color else "cyan"),
                     (active_detail, "" if no_color else "dim"),
                     no_wrap=True,
-                    overflow="ellipsis",
+                    overflow="crop" if ascii_only else "ellipsis",
                 )
             )
     parts.append(_progress_footer(snapshot, no_color=no_color))

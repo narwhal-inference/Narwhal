@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from rich.console import Console, Group, RenderableType
+from rich.console import Console, Group, OverflowMethod, RenderableType
 from rich.live import Live
 from rich.padding import Padding
 from rich.panel import Panel
@@ -148,12 +148,13 @@ def _mark(console: Console, state: str) -> Text:
     return Text(_MARKS[state][console.options.ascii_only], style=_STYLES[state])
 
 
-def _grid(*, ellipsis: bool = False) -> Table:
+def _grid(*, ellipsis: bool = False, ascii_only: bool = False) -> Table:
     grid = Table.grid(padding=(0, 1), expand=True)
     grid.add_column(no_wrap=True)
     grid.add_column(no_wrap=True)
     grid.add_column(no_wrap=True, justify="right")
-    grid.add_column(ratio=1, no_wrap=ellipsis, overflow="ellipsis" if ellipsis else "fold")
+    overflow_mode: OverflowMethod = ("crop" if ascii_only else "ellipsis") if ellipsis else "fold"
+    grid.add_column(ratio=1, no_wrap=ellipsis, overflow=overflow_mode)
     grid.add_column(no_wrap=True, justify="right")
     return grid
 
@@ -578,7 +579,7 @@ class View(Reporter):
     def table(self, *, final: bool = False) -> Table:
         """Build the gate and stage grid for the live frame or final summary."""
         now = self.now()
-        grid = _grid(ellipsis=True)
+        grid = _grid(ellipsis=True, ascii_only=bool(self.console.options.ascii_only))
         gates: dict[tuple[int, str], list[_Row]] = {}
         for row in self.rows.values():
             gates.setdefault(row.gate, []).append(row)
@@ -596,8 +597,9 @@ class View(Reporter):
     def _findings(self, limit: int | None = None) -> list[Text]:
         found = self.findings[-limit:] if limit else self.findings
         lines = []
+        overflow_mode: OverflowMethod = "crop" if self.console.options.ascii_only else "ellipsis"
         for line, _, more in found:
-            text = Text(line, style="dim", no_wrap=limit is not None, overflow="ellipsis")
+            text = Text(line, style="dim", no_wrap=limit is not None, overflow=overflow_mode)
             if more:
                 text.append(f" (and {more} more like it)")
             lines.append(text)
@@ -612,7 +614,7 @@ class View(Reporter):
                         ("> " if self.console.options.ascii_only else "▸ ", _ACCENT),
                         (self.latest, "dim"),
                         no_wrap=True,
-                        overflow="ellipsis",
+                        overflow="crop" if self.console.options.ascii_only else "ellipsis",
                     )
                 ]
                 if self.latest
@@ -678,7 +680,8 @@ class View(Reporter):
         for index, chip in enumerate(found.chips):
             chips.append(f" {chip} ", style=f"bold black on {CHIPS[index % len(CHIPS)]}")
             chips.append(" ")
-        about = "  ·  ".join(part for part in (found.release, found.hosts) if part)
+        sep = "  *  " if self.console.options.ascii_only else "  ·  "
+        about = sep.join(part for part in (found.release, found.hosts) if part)
         lines: list[RenderableType] = [
             Text.assemble(
                 ("Narwhal", "bold bright_white"),
@@ -1076,7 +1079,7 @@ class Checking:
                         ("> " if self.console.options.ascii_only else "▸ ", _ACCENT),
                         (self.latest, "dim"),
                         no_wrap=True,
-                        overflow="ellipsis",
+                        overflow="crop" if self.console.options.ascii_only else "ellipsis",
                     )
                 ]
                 if self.latest
