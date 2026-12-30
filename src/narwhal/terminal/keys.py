@@ -320,32 +320,53 @@ class PosixKeyReader:
             return text[0]
         return text or "\ufffd"
 
+    def _read_chunk(self, fd: int, timeout_s: float) -> bytes | None:
+        """Read up to 4096 buffered or available bytes from `fd`, returning `b''` on EOF or None."""
+        if self._buffer:
+            chunk = bytes(self._buffer)
+            self._buffer.clear()
+            return chunk
+        ready, _, _ = select.select([fd], [], [], max(0.0, timeout_s))
+        if not ready:
+            return None
+        return os.read(fd, 4096)
+
     def _read_bracketed_paste(self, fd: int) -> str:
         """Drain a bracketed paste payload up to `ESC [ 201 ~` and return a `PASTE:` token."""
         collected = bytearray()
-        tail = bytearray()
+        window = bytearray()
         end_len = len(_PASTE_END)
+        keep_tail = end_len - 1
         deadline = time.monotonic() + _PASTE_MAX_DURATION_S
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            nxt = self._next_byte(fd, min(_PASTE_TIMEOUT_S, remaining))
-            if nxt is None:
+            chunk = self._read_chunk(fd, min(_PASTE_TIMEOUT_S, remaining))
+            if chunk is None:
                 break
-            if nxt == b"":
+            if chunk == b"":
                 self._pending_eof = True
                 break
-            tail.extend(nxt)
-            if tail == _PASTE_END:
-                tail.clear()
-                break
-            if len(tail) >= end_len:
-                oldest = tail.pop(0)
+            window.extend(chunk)
+            end_idx = window.find(_PASTE_END)
+            if end_idx != -1:
                 if len(collected) < _PASTE_MAX_BYTES:
-                    collected.append(oldest)
-        if tail and len(collected) < _PASTE_MAX_BYTES:
-            collected.extend(tail[: _PASTE_MAX_BYTES - len(collected)])
+                    need = _PASTE_MAX_BYTES - len(collected)
+                    collected.extend(window[: min(end_idx, need)])
+                after = bytes(window[end_idx + end_len :])
+                if after:
+                    self._push_front(after)
+                window.clear()
+                break
+            if len(window) > keep_tail:
+                flush_len = len(window) - keep_tail
+                if len(collected) < _PASTE_MAX_BYTES:
+                    need = _PASTE_MAX_BYTES - len(collected)
+                    collected.extend(window[: min(flush_len, need)])
+                del window[:flush_len]
+        if window and len(collected) < _PASTE_MAX_BYTES:
+            collected.extend(window[: _PASTE_MAX_BYTES - len(collected)])
         pasted = (
             collected.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         )
@@ -359,15 +380,28 @@ class PosixKeyReader:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            nxt = self._next_byte(fd, min(_ESC_TIMEOUT_S, remaining))
-            if nxt is None:
+            chunk = self._read_chunk(fd, min(_ESC_TIMEOUT_S, remaining))
+            if chunk is None:
                 return
-            if nxt == b"":
+            if chunk == b"":
                 self._pending_eof = True
                 return
-            if nxt == b"\x07" or (prev_esc and nxt == b"\\"):
+            if prev_esc and chunk.startswith(b"\\"):
+                if len(chunk) > 1:
+                    self._push_front(chunk[1:])
                 return
-            prev_esc = nxt == b"\x1b"
+            bel_idx = chunk.find(b"\x07")
+            st_idx = chunk.find(b"\x1b\\")
+            end_after: int | None = None
+            if bel_idx != -1 and (st_idx == -1 or bel_idx < st_idx):
+                end_after = bel_idx + 1
+            elif st_idx != -1:
+                end_after = st_idx + 2
+            if end_after is not None:
+                if end_after < len(chunk):
+                    self._push_front(chunk[end_after:])
+                return
+            prev_esc = chunk.endswith(b"\x1b")
 
     def _decode_csi(self, fd: int) -> str | None:
         """Drain a CSI sequence and return its normalized key token, or None when ignored."""

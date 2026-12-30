@@ -434,6 +434,65 @@ def test_posix_key_reader_drains_64k_paste_boundary_and_long_osc_without_leaking
             os.close(r_fd)
 
 
+def test_posix_key_reader_drains_split_paste_and_large_osc_in_bulk_reads(monkeypatch):
+    r_fd, w_fd = os.pipe()
+    read_calls = 0
+    real_os_read = os.read
+    real_select = select.select
+    writer_closed = False
+    segments = iter(
+        (
+            b"\x1b[200~" + (b"a" * 4096),
+            (b"b" * 30000),
+            (b"c" * 32000) + b"q\x1b[201",
+            b"~\x1b]52;c;" + (b"Z" * 16384) + b"q\x1b",
+            b"\\\x1b]11;rgb:00/00/00\x07k",
+        )
+    )
+
+    def feed_select(rlist, wlist, xlist, timeout=None):
+        nonlocal writer_closed
+        ready, _, _ = real_select([r_fd], [], [], 0.0)
+        if not ready and not writer_closed:
+            nxt = next(segments, None)
+            if nxt is None:
+                os.close(w_fd)
+                writer_closed = True
+            else:
+                os.write(w_fd, nxt)
+        return real_select(rlist, wlist, xlist, timeout)
+
+    def counting_read(fd: int, n: int) -> bytes:
+        nonlocal read_calls
+        if fd == r_fd:
+            read_calls += 1
+        return real_os_read(fd, n)
+
+    monkeypatch.setattr(select, "select", feed_select)
+    monkeypatch.setattr(os, "read", counting_read)
+
+    try:
+        with os.fdopen(r_fd, "r", encoding="utf-8", closefd=False) as stream:
+            reader = PosixKeyReader(stream)
+            first = reader.read_key(1.0)
+            second = reader.read_key(1.0)
+            third = reader.read_key(1.0)
+            fourth = reader.read_key(1.0)
+
+        assert first is not None
+        assert first.startswith(PASTE_PREFIX)
+        assert len(first) == len(PASTE_PREFIX) + 65536
+        assert "q" not in first
+        assert second is None
+        assert third is None
+        assert fourth == "k"
+        assert read_calls <= 64
+    finally:
+        os.close(r_fd)
+        if not writer_closed:
+            os.close(w_fd)
+
+
 @pytest.mark.skipif(not hasattr(signal, "SIGWINCH"), reason="SIGWINCH requires POSIX")
 def test_posix_key_reader_wakes_immediately_on_sigwinch():
     chained: list[int] = []
