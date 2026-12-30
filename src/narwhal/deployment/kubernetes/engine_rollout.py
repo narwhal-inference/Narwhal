@@ -1261,6 +1261,11 @@ class _KubernetesRollDriver:
             "model_config_sha256": obs["model_sha256"],
             "accelerator": launch_doc["accelerator"],
             "tensor_parallel_size": launch_doc["tensor_parallel_size"],
+            **(
+                {"data_parallel_size": launch_doc["data_parallel_size"]}
+                if launch_doc.get("data_parallel_size", 1) != 1
+                else {}
+            ),
             "gpu_visibility_env": launch_doc["gpu_visibility_env"],
             "runtime": launch_doc["runtime"],
             "transport": launch_doc["transfer"]["transport"],

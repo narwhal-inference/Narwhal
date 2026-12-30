@@ -28,6 +28,7 @@ from ..pipeline.command_rows import (
 )
 from ..pipeline.run_record import RunLocked
 from ..pipeline.runner.contract import Decision, check_directory
+from ..provision import discovery
 from ..spec import fleet_env as spec_fleet_env
 from ..spec import inputs as deploy_inputs
 from ..spec import topology
@@ -137,6 +138,14 @@ def _cluster_plan(args: argparse.Namespace, env: dict[str, str]) -> int:
     config = workstation_config(args.model) if args.model is not None else None
     missing = "no first-token budget estimate: give --model with the model's config.json"
     priced, basis = _recorded_env(directory, fleet_env)
+    if parallel_errors := discovery.parallel_config_problems(priced, config):
+        message = "discover would refuse the fleet: " + spec_fleet_env.fleet_terms(
+            "; ".join(parallel_errors)
+        )
+        results.record_error("gate_failed", message, stage="plan")
+        results.set_status("failed_gate")
+        print(f"narwhal: deploy plan: {message}", file=sys.stderr)
+        return 1
     source = str(config_path(args.model)) if args.model is not None else ""
     estimated = estimate(args, priced, config, missing, estimate_field, basis, source=source)
     if estimated.code is not None:

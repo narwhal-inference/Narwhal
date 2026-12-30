@@ -66,12 +66,17 @@ class Workload:
         return asdict(self)
 
 
-def workload_budget(payload: int, workload: Workload) -> dict:
+def workload_budget(payload: int, workload: Workload, *, multi_rank_scope: bool = False) -> dict:
     """Compute the required bitrate in Gbit/s for one directed host edge."""
     integer({"payload": payload}, "payload")
     rate = max(workload.handoffs_per_s, workload.burst / workload.transfer_budget_s)
     required = 8 * payload * rate * workload.headroom / 1e9
     positive(required, "required_gbps")
+    scope = (
+        "one directed host edge; all parallel ranks; declared workload"
+        if multi_rank_scope
+        else "one directed host edge; all TP ranks; declared workload"
+    )
     return {
         "payload_bytes_per_handoff": payload,
         "peak_handoffs_per_s": workload.handoffs_per_s,
@@ -79,32 +84,76 @@ def workload_budget(payload: int, workload: Workload) -> dict:
         "transfer_budget_s": workload.transfer_budget_s,
         "headroom": workload.headroom,
         "required_gbps": required,
-        "scope": "one directed host edge; all TP ranks; declared workload",
+        "scope": scope,
     }
 
 
-def runtime_payload(layout: dict, tp: int, prompt_tokens: int) -> int:
-    """Compute the upper-bound KV handoff payload in bytes across all TP ranks."""
+def _rank_payload(rank: dict, rank_tokens: int) -> int:
+    layers = rank["layers"]
+    if not layers or len({layer["layer"] for layer in layers}) != len(layers):
+        raise ValueError("runtime cache sizing requires distinct layers on every rank")
+    payload = 0
+    for layer in layers:
+        page = integer(layer, "page_bytes")
+        block = integer(layer, "block_tokens")
+        extra = layer["extra_blocks"]
+        if type(extra) is not int or extra < 0:
+            raise ValueError("runtime cache extra_blocks must be a nonnegative integer")
+        payload += (((rank_tokens + block - 1) // block) + extra) * page
+    return payload
+
+
+def runtime_payload(
+    layout: dict,
+    tp: int,
+    prompt_tokens: int,
+    *,
+    data_parallel_size: int = 1,
+    dcp_size: int = 1,
+) -> int:
+    """Compute the upper-bound KV handoff payload in bytes across one request's attention ranks."""
     integer({"prompt_tokens": prompt_tokens}, "prompt_tokens")
     integer({"tp": tp}, "tp")
+    integer({"data_parallel_size": data_parallel_size}, "data_parallel_size")
+    integer({"dcp_size": dcp_size}, "dcp_size")
+    if dcp_size > tp or tp % dcp_size != 0:
+        raise ValueError("runtime cache sizing requires dcp_size to divide tp")
     if layout["schema_version"] != 1 or layout["sizing"] != "runtime_padded_page_upper_bound":
         raise ValueError("unsupported runtime cache sizing record")
     ranks = layout["ranks"]
-    if len(ranks) != tp or sorted(rank["rank"] for rank in ranks) != list(range(tp)):
-        raise ValueError("runtime cache sizing requires every TP rank exactly once")
-    payload = 0
-    for rank in ranks:
-        layers = rank["layers"]
-        if not layers or len({layer["layer"] for layer in layers}) != len(layers):
-            raise ValueError("runtime cache sizing requires distinct layers on every rank")
-        for layer in layers:
-            page = integer(layer, "page_bytes")
-            block = integer(layer, "block_tokens")
-            extra = layer["extra_blocks"]
-            if type(extra) is not int or extra < 0:
-                raise ValueError("runtime cache extra_blocks must be a nonnegative integer")
-            payload += (((prompt_tokens + block - 1) // block) + extra) * page
-    return payload
+    expected = data_parallel_size * tp
+    if len(ranks) != expected or sorted(rank["rank"] for rank in ranks) != list(range(expected)):
+        if data_parallel_size == 1:
+            raise ValueError("runtime cache sizing requires every TP rank exactly once")
+        raise ValueError(
+            f"runtime cache sizing requires every parallel rank "
+            f"(dp={data_parallel_size} * tp={tp} = {expected}) exactly once"
+        )
+    ordered = sorted(ranks, key=lambda rank: rank["rank"])
+    rank_tokens = (prompt_tokens + dcp_size - 1) // dcp_size
+    if data_parallel_size == 1:
+        return sum(_rank_payload(rank, rank_tokens) for rank in ordered)
+    by_dp: dict[int, list[dict]] = {}
+    if any("dp_rank" in rank for rank in ordered):
+        if not all(
+            type(rank.get("dp_rank")) is int and 0 <= rank["dp_rank"] < data_parallel_size
+            for rank in ordered
+        ):
+            raise ValueError(
+                f"runtime cache sizing requires integer dp_rank in 0..{data_parallel_size - 1} "
+                "on every rank when dp_rank is present"
+            )
+        for rank in ordered:
+            by_dp.setdefault(rank["dp_rank"], []).append(rank)
+        if len(by_dp) != data_parallel_size or any(len(group) != tp for group in by_dp.values()):
+            raise ValueError(
+                f"runtime cache sizing requires {tp} ranks for each of {data_parallel_size} "
+                "data-parallel replicas"
+            )
+    else:
+        for dp_rank in range(data_parallel_size):
+            by_dp[dp_rank] = ordered[dp_rank * tp : (dp_rank + 1) * tp]
+    return max(sum(_rank_payload(rank, rank_tokens) for rank in group) for group in by_dp.values())
 
 
 def runtime_layout_name(layout: dict) -> str | None:
@@ -161,7 +210,23 @@ def budget(
     """Compute a cache group's fabric budget from a runtime cache layout or transfer record."""
     if (runtime_layout is None) == (transfer is None):
         raise ValueError("size the budget from one runtime layout or one transfer record")
-    tp = json.loads(launch_data)["tensor_parallel_size"]
+    launch = json.loads(launch_data)
+    tp = integer(launch, "tensor_parallel_size")
+    dp = integer(launch, "data_parallel_size") if "data_parallel_size" in launch else 1
+    dcp = integer(launch, "dcp_size") if "dcp_size" in launch else 1
+    if dcp > tp or tp % dcp != 0:
+        raise ValueError(f"dcp_size ({dcp}) must divide tensor_parallel_size ({tp})")
+    raw_ep = launch.get("expert_parallel", False)
+    raw_dwdp = launch.get("dwdp", False)
+    if type(raw_ep) is not bool:
+        raise ValueError("expert_parallel must be true or false")
+    if type(raw_dwdp) is not bool:
+        raise ValueError("dwdp must be true or false")
+    if raw_dwdp and not raw_ep:
+        raise ValueError("dwdp requires expert_parallel to be true")
+    ep = raw_ep
+    dwdp = raw_dwdp
+    multi_rank = dp > 1 or ep or dwdp or dcp > 1
     hashes = {
         "model_config_sha256": hashlib.sha256(model_data).hexdigest(),
         "launch_config_sha256": hashlib.sha256(launch_data).hexdigest(),
@@ -170,8 +235,14 @@ def budget(
         runtime = json.loads(runtime_layout)
         if any(runtime[key] != value for key, value in hashes.items()):
             raise ValueError("runtime cache sizing differs from the model or launch record")
-        payload = runtime_payload(runtime, tp, workload.prompt_tokens)
-        result = workload_budget(payload, workload)
+        payload = runtime_payload(
+            runtime,
+            tp,
+            workload.prompt_tokens,
+            data_parallel_size=dp,
+            dcp_size=dcp,
+        )
+        result = workload_budget(payload, workload, multi_rank_scope=multi_rank)
         result.update(
             layout=runtime["sizing"],
             prompt_tokens=workload.prompt_tokens,
@@ -184,9 +255,17 @@ def budget(
     else:
         assert transfer is not None
         payload, evidence = transfer_record(transfer, workload.prompt_tokens)
-        result = workload_budget(payload, workload)
+        result = workload_budget(payload, workload, multi_rank_scope=multi_rank)
         result.update(prompt_tokens=workload.prompt_tokens, **evidence)
     result.update(tensor_parallel_size=tp, **hashes)
+    if dp != 1:
+        result["data_parallel_size"] = dp
+    if ep:
+        result["expert_parallel"] = True
+    if dwdp:
+        result["dwdp"] = True
+    if dcp != 1:
+        result["dcp_size"] = dcp
     return result
 
 

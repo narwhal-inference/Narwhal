@@ -292,6 +292,27 @@ FILE_KEYS: dict[str, Key] = {
     "engines[].hardware.tensor_parallel": Key(
         "1 to `accelerators_per_engine`", "Tensor-parallel size of this engine. Required."
     ),
+    "engines[].hardware.data_parallel": Key(
+        "1 or greater",
+        "Data-parallel attention replicas of this engine. When above 1, `data_parallel * "
+        "tensor_parallel` must equal `accelerators_per_engine`.",
+        "`1`",
+    ),
+    "engines[].hardware.expert_parallel": Key(
+        "`true` or `false`",
+        "Enable expert-parallel sharding across all `data_parallel * tensor_parallel` ranks.",
+        "`false`",
+    ),
+    "engines[].hardware.dwdp": Key(
+        "`true` or `false`",
+        "Enable distributed weight data parallelism. Requires `expert_parallel: true`.",
+        "`false`",
+    ),
+    "engines[].hardware.dcp_size": Key(
+        "Positive divisor of `tensor_parallel`",
+        "Decode context-parallel degree shared across this engine's tensor-parallel ranks.",
+        "`1`",
+    ),
     "slo.origin": Key(
         "`configured` or `derived`",
         "Where the targets come from: the operator, or `fleet-limits`, which derives them from "
@@ -373,6 +394,27 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "hardware.tensor_parallel": Key(
         "1 to `accelerators_per_engine`", "Tensor-parallel size of each engine. Required."
+    ),
+    "hardware.data_parallel": Key(
+        "1 or greater",
+        "Data-parallel attention replicas per engine. When above 1, `data_parallel * "
+        "tensor_parallel` must equal `accelerators_per_engine`.",
+        "`1`",
+    ),
+    "hardware.expert_parallel": Key(
+        "`true` or `false`",
+        "Enable expert-parallel sharding across all `data_parallel * tensor_parallel` ranks.",
+        "`false`",
+    ),
+    "hardware.dwdp": Key(
+        "`true` or `false`",
+        "Enable distributed weight data parallelism. Requires `expert_parallel: true`.",
+        "`false`",
+    ),
+    "hardware.dcp_size": Key(
+        "Positive divisor of `tensor_parallel`",
+        "Decode context-parallel degree shared across each engine's tensor-parallel ranks.",
+        "`1`",
     ),
     "engine_contract.engine_version": Key("Text", "Engine version. Required."),
     "engine_contract.image_digest": Key("`sha256:<hex>`", "Digest of the engine image."),

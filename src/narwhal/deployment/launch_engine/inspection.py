@@ -423,14 +423,17 @@ class _Inspection:
             raise CheckFailed("; ".join(problems))
 
     def ucx_ports(self, observed: dict) -> list[str]:
-        """Verify that UCX_TCP_PORT_RANGE has enough free TCP ports for all TP ranks."""
+        """Verify that UCX_TCP_PORT_RANGE has enough free TCP ports for all parallel ranks."""
         value = self.inputs.values["UCX_TCP_PORT_RANGE"]
         source = self.inputs.env[f"NARWHAL_NODE_{self.inputs.node}_IP"]
         bounds = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", value)
         if bounds is None or not 1 <= int(bounds[1]) <= int(bounds[2]) <= 65535:
             return [f"NARWHAL_UCX_TCP_PORT_RANGE {value!r} is not a port range LOW-HIGH"]
         devices = [d for d in str(self.record["transfer"]["net_devices"]).split(",") if d.strip()]
-        needed = int(self.record["tensor_parallel_size"]) * max(1, len(devices))
+        ranks = int(self.record["tensor_parallel_size"]) * int(
+            self.record.get("data_parallel_size", 1)
+        )
+        needed = ranks * max(1, len(devices))
         busy = []
         ports = range(int(bounds[1]), int(bounds[2]) + 1)
         for port in ports:

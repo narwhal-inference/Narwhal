@@ -30,36 +30,18 @@ spec:
 
 `NARWHAL_<input>` applies to every engine. `NARWHAL_NODE_<n>_<input>` applies to engine `<n>` (counted from 1) and overrides the fleet-wide value.
 
-Discovery parses each string value into typed fields in the launch document. For example, discovery converts this input:
-
-```yaml
-spec:
-  engines:
-    launch:
-      - name: NARWHAL_CONTEXT_LENGTH
-        value: "8192"
-```
-
-into a numeric `runtime.context_length` on every engine:
-
-```json
-{
-  "engines": {
-    "engine-1": {
-      "runtime": {
-        "context_length": 8192
-      }
-    }
-  }
-}
-```
+Discovery parses each string value into typed fields in the launch document. For example, `NARWHAL_CONTEXT_LENGTH: "8192"` becomes `runtime.context_length: 8192` on every engine.
 
 | Input | Default | Backends | Meaning |
 | --- | --- | --- | --- |
 | `ENGINE_BACKEND` | `vllm` | All | Engine backend (`vllm`, `sglang`, or `trtllm`). Fleet-wide only. |
 | `ENGINE_CONNECTOR` | `nixl` for vLLM, `mooncake` for SGLang, `ucx` for TensorRT-LLM | All | Backend KV connector. Fleet-wide only. |
 | `GPU_IDS` | Host GPUs assigned by discovery | All | Comma-separated GPU indices or UUIDs for the engine. |
-| `TENSOR_PARALLEL_SIZE` | Engine GPU count | All | Tensor-parallel size. |
+| `TENSOR_PARALLEL_SIZE` | Engine GPUs / `DATA_PARALLEL_SIZE` | All | Tensor-parallel size. |
+| `DATA_PARALLEL_SIZE` | `1` | All | Data-parallel attention replicas. `DATA_PARALLEL_SIZE * TENSOR_PARALLEL_SIZE` must equal engine GPUs. |
+| `EXPERT_PARALLEL` | `false` | All | `true` or `false`. Shards experts across `DATA_PARALLEL_SIZE * TENSOR_PARALLEL_SIZE` ranks. |
+| `DWDP` | `false` | All | `true` or `false`. Enables distributed weight data parallelism. Requires `EXPERT_PARALLEL=true`. |
+| `DCP_SIZE` | `1` | All | Decode context-parallel degree inside tensor-parallel ranks. Must divide `TENSOR_PARALLEL_SIZE`. |
 | `MODEL_DTYPE` | Checkpoint dtype, or `bfloat16` when unset | All | Model weight dtype (`bfloat16` or `float16`). |
 | `KV_CACHE_DTYPE` | `auto` | All | KV cache dtype: `auto`, `fp8`, or `fp8_e4m3` on vLLM, `auto` or `fp8_e4m3` on SGLang, and `auto` or `fp8` on TensorRT-LLM. Fleet-wide only. |
 | `CONTEXT_LENGTH` | Checkpoint `max_position_embeddings`, capped at 16384 | All | Context length in tokens (`runtime.context_length`). |
@@ -87,17 +69,17 @@ When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list that ex
 
 On Kubernetes, `spec.engines.nodes[].gpus` selects per-engine GPU counts and tensor-parallel sizes, and the controller groups matching sizes into per-shape StatefulSets.
 
-Discovery also adds model- and version-specific flags automatically:
+Discovery also adds backend flags automatically:
 
-- When the model or tokenizer configuration uses custom code, discovery adds the backend's trust-remote-code flag.
-- For GGUF models on vLLM, discovery adds `--load-format gguf` and `--hf-config-path /model`.
-- On SGLang 0.5.23 and later, discovery adds `--decode-attention-backend flashinfer`. On SGLang 1.0.0 and later, discovery sets `--prefill-attention-backend` to `trtllm_mha` on [Blackwell GPUs](../../integrations/sglang.md#attention-backends-and-page-size) and to `flashinfer` on other GPUs or when `BLOCK_SIZE` is `1`.
-- For models with convolution or state-space layers, discovery sets `VLLM_SSM_CONV_STATE_LAYOUT=DS` in `runtime.environment` on vLLM. On SGLang versions before 0.5.23, discovery adds `--mamba-radix-cache-strategy no_buffer`, plus `--disable-overlap-schedule` unless prefix caching is disabled.
+- For custom model or tokenizer code, discovery adds the backend's trust-remote-code flag.
+- For GGUF checkpoints on vLLM, discovery adds `--load-format gguf` and `--hf-config-path /model`.
+- On SGLang 0.5.23+, discovery adds `--decode-attention-backend flashinfer`. On 1.0.0+, discovery sets `--prefill-attention-backend` to `trtllm_mha` on [Blackwell GPUs](../../integrations/sglang.md#attention-backends-and-page-size) and `flashinfer` elsewhere or at `BLOCK_SIZE` `1`.
+- For convolution or state-space models, discovery sets `VLLM_SSM_CONV_STATE_LAYOUT=DS` on vLLM. On SGLang before 0.5.23, discovery adds `--mamba-radix-cache-strategy no_buffer`, plus `--disable-overlap-schedule` when prefix caching is on.
 
 Narwhal rejects a `spec.engines.launch` entry when:
 
-- Another fleet field already sets the variable (such as `NARWHAL_ENGINE_IMAGE`, `NARWHAL_MODEL_DIR`, or `NARWHAL_FABRIC_INTERFACE`). Narwhal names the conflicting field in the validation error. See [Environment variables](environment.md) for the full mapping.
-- The variable name contains a credential word such as `SECRET`, `PASSWORD`, `TOKEN`, or `KEY`. Set the engine API key in `spec.engines.apiKeySecret` or the secrets file, and set the control token in `spec.controlTokenSecret` or the secrets file.
+- Another fleet field sets the variable (for example `NARWHAL_ENGINE_IMAGE` or `NARWHAL_MODEL_DIR`). See [Environment variables](environment.md).
+- The variable name contains `SECRET`, `PASSWORD`, `TOKEN`, or `KEY`. Use `spec.engines.apiKeySecret`, `spec.controlTokenSecret`, or the secrets file instead.
 
 ## The `narwhal.engine-launch` document
 
@@ -116,6 +98,10 @@ On SSH hosts, the `discover` stage writes the launch document to `engine-launch.
 | `accelerator` | Yes | Nonempty string | GPU product name. Must equal `hardware.accelerator` or the engine's `engines[].hardware.accelerator` in the router fleet file. |
 | `gpu_ids` | Yes | One or more distinct GPU indices or UUIDs | GPUs assigned to the engine. |
 | `tensor_parallel_size` | Yes | Integer from 1 to the length of `gpu_ids` | Tensor-parallel size. |
+| `data_parallel_size` | No | Integer, at least 1 | Data-parallel replicas (omitted when `1`). |
+| `expert_parallel` | No | `true` or `false` | Expert-parallel sharding across all ranks (omitted when `false`). |
+| `dwdp` | No | `true` or `false` | Distributed weight data parallelism. Requires `expert_parallel: true` (omitted when `false`). |
+| `dcp_size` | No | Divisor of `tensor_parallel_size` | Decode context-parallel degree inside tensor-parallel ranks (omitted when `1`). |
 | `gpu_visibility_env` | Yes | `CUDA_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` | Environment variable that selects the GPUs and determines CUDA vs. ROCm rules in [Transfer](#transfer). |
 | `accelerator_devices` | Yes | Paths under `/dev` | Device nodes mounted into the engine container. ROCm engines require `/dev/kfd` and at least one `/dev/dri` path. |
 | `network_mode` | Yes | `host` | Container network mode. |
@@ -125,7 +111,7 @@ On SSH hosts, the `discover` stage writes the launch document to `engine-launch.
 | `nvlink_peers` | No | GPU indices and UUIDs | GPUs reachable over NVLink from every GPU of this engine. Populated by discovery. |
 | `shared_device` | No | Object | Memory budget when multiple engines share one GPU. See [Shared device](#shared-device). |
 
-In the router fleet file, each engine's `engines[].hardware` (or top-level `hardware` in a homogeneous fleet) must match the `gpu_ids` count and `tensor_parallel_size`.
+In the router fleet file, each engine's `engines[].hardware` (or top-level `hardware`) must match its `gpu_ids` count and `tensor_parallel_size`. Any `data_parallel`, `expert_parallel`, `dwdp`, or `dcp_size` settings must also match.
 
 ### Transfer
 
@@ -145,7 +131,7 @@ The launcher sets `UCX_TLS` to `tcp,sm,self,<gpu_tls>` for `ucx_tcp` and `rc,sm,
 
 ### Shared device
 
-`shared_device` requires all four fields below, `CUDA_VISIBLE_DEVICES`, a single GPU, and `tensor_parallel_size` set to `1`. Kubernetes engines cannot use `shared_device`.
+`shared_device` requires all four fields below, `CUDA_VISIBLE_DEVICES`, one GPU, `tensor_parallel_size` `1`, and default parallel settings. Kubernetes engines cannot use `shared_device`.
 
 | Field | Values | Meaning |
 | --- | --- | --- |

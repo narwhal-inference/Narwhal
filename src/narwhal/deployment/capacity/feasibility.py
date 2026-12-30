@@ -429,6 +429,10 @@ class Settings:
     gpu: str = ""
     profiles: tuple[Profile, ...] = ()
     nvlink: bool = False
+    tensor_parallel: int | None = None
+    data_parallel: int = 1
+    expert_parallel: bool = False
+    dcp_size: int = 1
 
     def prefill_rate(self) -> float | None:
         """Estimate per-GPU prefill FLOP/s for a recognized GPU model, or return None."""
@@ -495,7 +499,7 @@ class Estimate:
 
     def data(self) -> dict[str, Any]:
         """Serialize the estimate into command-result dictionary fields."""
-        return {
+        out: dict[str, Any] = {
             "verdict": self.verdict,
             "tokens": self.terms.tokens,
             "transport": self.settings.transport,
@@ -511,6 +515,22 @@ class Estimate:
             "margin": MARGIN,
             "longest_fit": self.longest_fit,
         }
+        if (
+            self.settings.data_parallel > 1
+            or self.settings.expert_parallel
+            or self.settings.dcp_size > 1
+        ):
+            out["tensor_parallel"] = (
+                self.settings.tensor_parallel
+                if self.settings.tensor_parallel is not None
+                else max(1, self.settings.gpus // max(1, self.settings.data_parallel))
+            )
+            out["data_parallel"] = self.settings.data_parallel
+            if self.settings.expert_parallel:
+                out["expert_parallel"] = True
+            if self.settings.dcp_size > 1:
+                out["dcp_size"] = self.settings.dcp_size
+        return out
 
 
 def terms(shape: ModelShape, settings: Settings, tokens: int) -> Terms:
@@ -683,23 +703,51 @@ def settings(env: Mapping[str, str]) -> Settings:
     transport = (
         "ucx_tcp" if "ucx_tcp" in transports or not transports <= set(TRANSFER) else ("ucx_rdma")
     )
-    per_engine = topology.gpus_per_engine(env) or 1
-    counts = []
+    per_engine = topology.gpus_per_engine(env)
+    layouts: list[tuple[int, int, int, bool, int]] = []
     for n in priced:
-        ids = _value(env, n, "GPU_IDS")
-        tp = _value(env, n, "TENSOR_PARALLEL_SIZE")
-        counts.append(int(tp) if tp.isdigit() else len(ids.split(",")) if ids else per_engine)
+        ids = [part for part in _value(env, n, "GPU_IDS").split(",") if part.strip()]
+        raw_own = env.get(f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE", "").strip() if n else ""
+        own_gpus = (
+            int(raw_own)
+            if raw_own.isascii() and raw_own.isdecimal() and int(raw_own) >= 1
+            else per_engine
+        )
+        tp_raw = _value(env, n, "TENSOR_PARALLEL_SIZE").strip()
+        dp_raw = _value(env, n, "DATA_PARALLEL_SIZE").strip()
+        dcp_raw = _value(env, n, "DCP_SIZE").strip()
+        dp = int(dp_raw) if dp_raw.isascii() and dp_raw.isdecimal() and int(dp_raw) >= 1 else 1
+        dcp = int(dcp_raw) if dcp_raw.isascii() and dcp_raw.isdecimal() and int(dcp_raw) >= 1 else 1
+        ep = _value(env, n, "EXPERT_PARALLEL").strip() == "true"
+        if tp_raw.isascii() and tp_raw.isdecimal() and int(tp_raw) >= 1:
+            tp = int(tp_raw)
+            world = tp * dp
+        elif ids:
+            world = len(ids)
+            tp = max(1, world // dp)
+        elif own_gpus is not None:
+            world = own_gpus
+            tp = max(1, world // dp)
+        else:
+            tp = 1
+            world = dp
+        layouts.append((max(1, world), tp, dp, ep, dcp))
     context = env.get("NARWHAL_CONTEXT_LENGTH", "")
     ttft = env.get("NARWHAL_TTFT_S")
+    min_gpus, min_tp, min_dp, min_ep, min_dcp = min(layouts, key=lambda item: (item[0], item[1]))
     return Settings(
         float(ttft) if ttft else None,
         float(env.get("NARWHAL_ROUTER_OVERHEAD_S") or 0),
         float(env.get("NARWHAL_FIRST_TOKEN_MARGIN_S") or 0),
         tuple(int(part) for part in env["NARWHAL_CALIBRATION_INPUT_TOKENS"].split(",")),
         transport,
-        max(1, min(counts)),
-        int(context) if context.isdigit() else None,
+        min_gpus,
+        int(context) if context.isascii() and context.isdecimal() else None,
         ONE_HOST if ssh and len(hosts) == 1 else NETWORK,
+        tensor_parallel=min_tp if (min_dp > 1 or min_ep or min_dcp > 1) else None,
+        data_parallel=min_dp,
+        expert_parallel=min_ep,
+        dcp_size=min_dcp,
     )
 
 

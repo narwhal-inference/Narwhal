@@ -130,17 +130,221 @@ def _joined(items: Sequence[str], conjunction: str = " and ") -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + conjunction + items[-1]
 
 
+_ROUTED_EXPERT_KEYS = (
+    "num_routed_experts",
+    "n_routed_experts",
+    "num_local_experts",
+    "num_experts",
+)
+
+
+def _positive_model_dim(mapping: Mapping[str, Any], *names: str) -> int | None:
+    for name in names:
+        raw = mapping.get(name)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+    return None
+
+
+def _parse_int_input(
+    env: Mapping[str, str], node: int, field: str, default: int | None = None
+) -> tuple[int | None, str | None]:
+    own = f"NARWHAL_NODE_{node}_{field}"
+    fleet_name = f"NARWHAL_{field}"
+    present = own in env or fleet_name in env
+    name = own if own in env else fleet_name
+    if not present:
+        return default, None
+    raw = value(env, node, field)
+    stripped = raw.strip()
+    if not (stripped.isascii() and stripped.isdecimal()) or int(stripped) < 1:
+        return None, f"engine-{node}: {name} {raw!r} must be a whole number of at least 1"
+    return int(stripped), None
+
+
+def _parse_bool_input(env: Mapping[str, str], node: int, field: str) -> tuple[bool, str | None]:
+    own = f"NARWHAL_NODE_{node}_{field}"
+    fleet_name = f"NARWHAL_{field}"
+    present = own in env or fleet_name in env
+    name = own if own in env else fleet_name
+    if not present:
+        return False, None
+    raw = value(env, node, field).strip()
+    if raw not in ("true", "false"):
+        return False, f"engine-{node}: {name} {raw!r} must be true or false"
+    return raw == "true", None
+
+
+def parallel_layout(
+    env: Mapping[str, str], node: int, count: int | None
+) -> tuple[tuple[int | None, int, bool, bool, int], list[str]]:
+    """Parse and validate an engine's `(tp, dp, ep, dwdp, dcp)` layout against GPU `count`."""
+    tp, tp_err = _parse_int_input(env, node, "TENSOR_PARALLEL_SIZE")
+    dp_val, dp_err = _parse_int_input(env, node, "DATA_PARALLEL_SIZE", default=1)
+    ep, ep_err = _parse_bool_input(env, node, "EXPERT_PARALLEL")
+    dwdp, dwdp_err = _parse_bool_input(env, node, "DWDP")
+    dcp_val, dcp_err = _parse_int_input(env, node, "DCP_SIZE", default=1)
+    problems = [err for err in (tp_err, dp_err, ep_err, dwdp_err, dcp_err) if err is not None]
+    dp = dp_val if dp_val is not None else 1
+    dcp = dcp_val if dcp_val is not None else 1
+    if dwdp and not ep:
+        problems.append(f"engine-{node}: DWDP requires EXPERT_PARALLEL to be true")
+    if problems:
+        return (tp, dp, ep, dwdp, dcp), problems
+    wide = dp > 1 or ep or dwdp or dcp > 1
+    if tp is None and count is not None:
+        if count % dp != 0:
+            dp_name = (
+                f"NARWHAL_NODE_{node}_DATA_PARALLEL_SIZE"
+                if f"NARWHAL_NODE_{node}_DATA_PARALLEL_SIZE" in env
+                else "NARWHAL_DATA_PARALLEL_SIZE"
+            )
+            problems.append(
+                f"engine-{node}: {dp_name} {dp} does not divide the engine's {count} "
+                f"{'GPU' if count == 1 else 'GPUs'}"
+            )
+        else:
+            tp = count // dp
+    elif tp is not None and count is not None:
+        if wide:
+            if dp * tp != count:
+                problems.append(
+                    f"engine-{node}: DATA_PARALLEL_SIZE ({dp}) * TENSOR_PARALLEL_SIZE ({tp}) "
+                    f"must equal the engine's {count} {'GPU' if count == 1 else 'GPUs'}"
+                )
+        elif tp > count:
+            tp_name = (
+                f"NARWHAL_NODE_{node}_TENSOR_PARALLEL_SIZE"
+                if f"NARWHAL_NODE_{node}_TENSOR_PARALLEL_SIZE" in env
+                else "NARWHAL_TENSOR_PARALLEL_SIZE"
+            )
+            problems.append(
+                f"engine-{node}: {tp_name} {tp} exceeds the engine's {count} "
+                f"{'GPU' if count == 1 else 'GPUs'}"
+            )
+    if tp is not None and (dcp > tp or tp % dcp != 0):
+        dcp_name = (
+            f"NARWHAL_NODE_{node}_DCP_SIZE"
+            if f"NARWHAL_NODE_{node}_DCP_SIZE" in env
+            else "NARWHAL_DCP_SIZE"
+        )
+        problems.append(f"engine-{node}: {dcp_name} {dcp} must divide tensor-parallel size {tp}")
+    return (tp, dp, ep, dwdp, dcp), problems
+
+
+def model_parallel_problems(
+    config: Mapping[str, Any],
+    *,
+    tp: int,
+    dp: int = 1,
+    expert_parallel: bool = False,
+    dcp_size: int = 1,
+    label: str = "",
+) -> list[str]:
+    """Validate parallel degrees against model KV head and routed expert counts."""
+    prefix = f"{label}: " if label else ""
+    text = config.get("text_config", config)
+    if not isinstance(text, Mapping):
+        text = config
+    problems: list[str] = []
+    kv_heads = _positive_model_dim(
+        text, "num_key_value_heads", "kv_heads", "num_attention_heads", "n_head"
+    )
+    if kv_heads is not None and tp > 1 and dcp_size >= 1 and tp % dcp_size == 0:
+        kv_shards = tp // dcp_size
+        if kv_shards > 1 and kv_heads % kv_shards != 0 and kv_shards % kv_heads != 0:
+            if dcp_size > 1:
+                problems.append(
+                    f"{prefix}model num_key_value_heads ({kv_heads}) is not divisible by "
+                    f"tensor-parallel size {tp} / DCP size {dcp_size} ({kv_shards})"
+                )
+            else:
+                problems.append(
+                    f"{prefix}model num_key_value_heads ({kv_heads}) is not divisible by "
+                    f"tensor-parallel size {tp}"
+                )
+    if expert_parallel:
+        ep_size = dp * tp
+        routed = _positive_model_dim(text, *_ROUTED_EXPERT_KEYS)
+        has_model_dims = (
+            routed is not None
+            or kv_heads is not None
+            or "num_hidden_layers" in text
+            or "num_routed_experts" in text
+            or "n_routed_experts" in text
+        )
+        if routed is None:
+            if has_model_dims:
+                problems.append(
+                    f"{prefix}EXPERT_PARALLEL requires a MoE model config with "
+                    "num_routed_experts or n_routed_experts"
+                )
+        elif routed % ep_size != 0:
+            problems.append(
+                f"{prefix}model routed experts ({routed}) is not divisible by expert-parallel "
+                f"size {ep_size} (data_parallel_size={dp} * tensor_parallel_size={tp})"
+            )
+    return problems
+
+
+def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] | None) -> list[str]:
+    """Validate fleet parallel launch inputs against model `config.json` dimensions."""
+    if config is None:
+        return []
+    engine_re = re.compile(
+        r"NARWHAL_NODE_([1-9][0-9]*)_(?:SSH|KUBERNETES_NODE|GPU_IDS|GPUS_PER_ENGINE"
+        r"|TENSOR_PARALLEL_SIZE|DATA_PARALLEL_SIZE|EXPERT_PARALLEL|DWDP|DCP_SIZE)"
+    )
+    found = {int(m[1]) for name in env if (m := engine_re.fullmatch(name))}
+    raw_count = env.get("NARWHAL_KUBERNETES_NODE_COUNT", "").strip()
+    if raw_count.isascii() and raw_count.isdecimal() and int(raw_count) >= 1:
+        found.update(range(1, int(raw_count) + 1))
+    numbers = sorted(found) or [1]
+    try:
+        shared = topology.gpus_per_engine(env)
+    except ValueError:
+        shared = None
+    problems: list[str] = []
+    for n in numbers:
+        ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
+        own_gpu_name = f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE"
+        raw_own = env.get(own_gpu_name, "").strip()
+        own_gpus = (
+            int(raw_own)
+            if raw_own.isascii() and raw_own.isdecimal() and int(raw_own) >= 1
+            else None
+        )
+        count = len(ids) or own_gpus or shared
+        (tp, dp, ep, _dwdp, dcp), layout_errors = parallel_layout(env, n, count)
+        if layout_errors:
+            problems.extend(layout_errors)
+            continue
+        effective_tp = tp if tp is not None else 1
+        problems.extend(
+            model_parallel_problems(
+                config,
+                tp=effective_tp,
+                dp=dp,
+                expert_parallel=ep,
+                dcp_size=dcp,
+                label=f"engine-{n}",
+            )
+        )
+    return list(dict.fromkeys(problems))
+
+
 def size_problems(
     env: Mapping[str, str], numbers: Sequence[int], *, allow_mixed: bool = True
 ) -> list[str]:
-    """Return validation errors for invalid or unsupported engine GPU counts and TP sizes."""
+    """Return validation errors for invalid or unsupported engine GPU counts and parallel sizes."""
     try:
         shared = topology.gpus_per_engine(env)
     except ValueError as error:
         return [str(error)]
     problems: list[str] = []
     groups: dict[str, list[str]] = {}
-    counts, sizes = set(), set()
+    counts: set[int] = set()
+    layouts: set[tuple[int | None, int, bool, bool, int]] = set()
     engine_sizes: dict[int, int] = {}
     for n in numbers:
         ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
@@ -162,31 +366,34 @@ def size_problems(
                 )
                 continue
         count = len(ids) or own_gpus or shared
-        own = f"NARWHAL_NODE_{n}_TENSOR_PARALLEL_SIZE"
-        present = own in env or "NARWHAL_TENSOR_PARALLEL_SIZE" in env
-        name = own if own in env else "NARWHAL_TENSOR_PARALLEL_SIZE"
-        raw = value(env, n, "TENSOR_PARALLEL_SIZE")
-        tp = raw.strip()
-        if present and (not (tp.isascii() and tp.isdecimal()) or int(tp) < 1):
-            problems.append(f"engine-{n}: {name} {raw!r} must be a whole number of at least 1")
+        (tp, dp, ep, dwdp, dcp), layout_errors = parallel_layout(env, n, count)
+        if layout_errors:
+            problems.extend(layout_errors)
             continue
-        if tp and count is not None and int(tp) > count:
-            problems.append(
-                f"engine-{n}: {name} {tp} exceeds the engine's {count} "
-                f"{'GPU' if count == 1 else 'GPUs'}"
-            )
+        wide = dp > 1 or ep or dwdp or dcp > 1
+        if tp is None and not wide:
             continue
-        size = int(tp) if tp else count
-        if size is None:
-            continue
-        counts |= {count} - {None}
-        sizes.add(size)
-        engine_sizes[n] = size
-        shape = f"tensor-parallel size {size}"
+        if count is not None:
+            counts.add(count)
+        layouts.add((tp, dp, ep, dwdp, dcp))
+        if tp is not None:
+            engine_sizes[n] = tp
+        parts: list[str] = []
+        if tp is not None:
+            parts.append(f"tensor-parallel size {tp}")
+        if dp > 1:
+            parts.append(f"data-parallel size {dp}")
+        if ep:
+            parts.append("expert-parallel")
+        if dwdp:
+            parts.append("DWDP")
+        if dcp > 1:
+            parts.append(f"DCP size {dcp}")
+        shape = ", ".join(parts)
         if count is not None:
             shape = f"{count} {'GPU' if count == 1 else 'GPUs'} at {shape}"
         groups.setdefault(shape, []).append(f"engine-{n}")
-    if len(counts) < 2 and len(sizes) < 2:
+    if len(counts) < 2 and len(layouts) < 2:
         return problems
     if not allow_mixed:
         found = [
@@ -506,9 +713,9 @@ def build_records(
     engines: list[dict] = []
     sources: dict[str, dict] = {}
     derived: dict[str, str] = {}
-    shapes: set[tuple[str, int, int]] = set()
+    shapes: set[tuple[str, int, int, int, bool, bool, int]] = set()
     products_all: set[str] = set()
-    engine_hardware: dict[str, dict[str, str | int]] = {}
+    engine_hardware: dict[str, dict[str, str | int | bool]] = {}
     engine_shapes: dict[str, EngineShape] = {}
     role_iids: dict[str, str] = {}
     kv_heads_seen: set[int] = set()
@@ -545,13 +752,21 @@ def build_records(
             if allocated & physical:
                 raise ValueError(f"{role}: colocated GPU allocations overlap")
             allocated |= physical
-            tp = int(value(env, node, "TENSOR_PARALLEL_SIZE", str(len(selected))))
+            (tp_val, dp, ep, dwdp, dcp), layout_errors = parallel_layout(env, node, len(selected))
+            if layout_errors:
+                raise ValueError("; ".join(layout_errors))
+            assert tp_val is not None
+            tp = tp_val
+            if model_errors := model_parallel_problems(
+                observed, tp=tp, dp=dp, expert_parallel=ep, dcp_size=dcp, label=role
+            ):
+                raise ValueError("; ".join(model_errors))
             products = {g["name"] for g in selected}
             if len(products) != 1:
                 raise ValueError(f"{role}: allocated GPUs must share one product")
             product = products.pop()
             products_all.add(product)
-            shapes.add((product, len(selected), tp))
+            shapes.add((product, len(selected), tp, dp, ep, dwdp, dcp))
             try:
                 # Scope observed GPUs to this engine's allocation. All engines share one GPU model.
                 allocation = {**observed, "gpus": selected}
@@ -565,8 +780,10 @@ def build_records(
             engine.validate_runtime(runtime)
             block_size = runtime.get("block_size")
             engine_shapes[role] = EngineShape(tp, block_size if type(block_size) is int else None)
-            observed_heads = observed.get("kv_heads")
-            if type(observed_heads) is int and observed_heads > 0:
+            observed_heads = _positive_model_dim(
+                observed, "kv_heads", "num_key_value_heads", "num_attention_heads", "n_head"
+            )
+            if observed_heads is not None:
                 kv_heads_seen.add(observed_heads)
             transport = value(env, node, "TRANSFER_TRANSPORT", "ucx_tcp")
             net = value(env, node, "TRANSFER_NET_DEVICES", value(env, node, "FABRIC_INTERFACE"))
@@ -582,11 +799,21 @@ def build_records(
                 "policy": "workstation .env and documented discovery defaults",
             }
             inspected = f"{out.name}/{role}.json"
+            parallel_launch: dict[str, int | bool] = {}
+            if dp != 1:
+                parallel_launch["data_parallel_size"] = dp
+            if ep:
+                parallel_launch["expert_parallel"] = True
+            if dwdp:
+                parallel_launch["dwdp"] = True
+            if dcp != 1:
+                parallel_launch["dcp_size"] = dcp
             launches[role] = {
                 "accelerator": product,
                 "gpu_ids": ids,
                 "host_gpu_ids": [str(g["id"]) for g in observed["gpus"] if g["name"] == product],
                 "tensor_parallel_size": tp,
+                **parallel_launch,
                 "gpu_visibility_env": "ROCR_VISIBLE_DEVICES"
                 if observed["runtime"] == "rocm"
                 else "CUDA_VISIBLE_DEVICES",
@@ -615,11 +842,20 @@ def build_records(
                 )
             iid = f"n{node}"
             role_iids[role] = iid
-            engine_hardware[iid] = {
+            own_hw: dict[str, str | int | bool] = {
                 "accelerator": product,
                 "accelerators_per_engine": len(selected),
                 "tensor_parallel": tp,
             }
+            if dp != 1:
+                own_hw["data_parallel"] = dp
+            if ep:
+                own_hw["expert_parallel"] = True
+            if dwdp:
+                own_hw["dwdp"] = True
+            if dcp != 1:
+                own_hw["dcp_size"] = dcp
+            engine_hardware[iid] = own_hw
             engines.append(
                 {
                     "iid": iid,
@@ -684,12 +920,21 @@ def build_records(
         "profiles": {"path": "runs/profiles.json"},
     }
     if len(shapes) == 1:
-        product, count, tp = shapes.pop()
-        fleet["hardware"] = {
+        product, count, tp, dp, ep, dwdp, dcp = shapes.pop()
+        hardware: dict[str, str | int | bool] = {
             "accelerator": product,
             "accelerators_per_engine": count,
             "tensor_parallel": tp,
         }
+        if dp != 1:
+            hardware["data_parallel"] = dp
+        if ep:
+            hardware["expert_parallel"] = True
+        if dwdp:
+            hardware["dwdp"] = True
+        if dcp != 1:
+            hardware["dcp_size"] = dcp
+        fleet["hardware"] = hardware
     else:
         for entry in engines:
             entry["hardware"] = engine_hardware[entry["iid"]]

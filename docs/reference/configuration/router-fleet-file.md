@@ -91,6 +91,10 @@ A group has 2 to 8 engines with the same `gpu_uuid` and `device_allowance`, whos
 | `engines[].hardware.accelerator` | | Text, not empty | Accelerator product of this engine. Required. |
 | `engines[].hardware.accelerators_per_engine` | | 1 or greater | Accelerators assigned to this engine. Required. |
 | `engines[].hardware.tensor_parallel` | | 1 to `accelerators_per_engine` | Tensor-parallel size of this engine. Required. |
+| `engines[].hardware.data_parallel` | `1` | 1 or greater | Data-parallel attention replicas of this engine. When above 1, `data_parallel * tensor_parallel` must equal `accelerators_per_engine`. |
+| `engines[].hardware.expert_parallel` | `false` | `true` or `false` | Enable expert-parallel sharding across all `data_parallel * tensor_parallel` ranks. |
+| `engines[].hardware.dwdp` | `false` | `true` or `false` | Enable distributed weight data parallelism. Requires `expert_parallel: true`. |
+| `engines[].hardware.dcp_size` | `1` | Positive divisor of `tensor_parallel` | Decode context-parallel degree shared across this engine's tensor-parallel ranks. |
 
 When top-level `hardware` is omitted on a mixed-size fleet, every engine must set `hardware` with the same `accelerator` product. Each role-permitted pair must satisfy the backend connector's tensor-parallel rules.
 
@@ -131,6 +135,10 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `hardware.accelerator` | | Text, not empty | Accelerator product of each engine. Required. |
 | `hardware.accelerators_per_engine` | | 1 or greater | Accelerators of each engine. Required. |
 | `hardware.tensor_parallel` | | 1 to `accelerators_per_engine` | Tensor-parallel size of each engine. Required. |
+| `hardware.data_parallel` | `1` | 1 or greater | Data-parallel attention replicas per engine. When above 1, `data_parallel * tensor_parallel` must equal `accelerators_per_engine`. |
+| `hardware.expert_parallel` | `false` | `true` or `false` | Enable expert-parallel sharding across all `data_parallel * tensor_parallel` ranks. |
+| `hardware.dwdp` | `false` | `true` or `false` | Enable distributed weight data parallelism. Requires `expert_parallel: true`. |
+| `hardware.dcp_size` | `1` | Positive divisor of `tensor_parallel` | Decode context-parallel degree shared across each engine's tensor-parallel ranks. |
 
 ## `engine_contract`
 

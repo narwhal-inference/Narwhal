@@ -43,7 +43,7 @@ def static_inputs(
         observed = json.loads(source.read_text())
     except (OSError, ValueError) as error:
         raise ValueError(f"{role}: read sources.runtime {source}: {error}") from None
-    inputs = {
+    inputs: dict[str, Any] = {
         "image_id": observed["image_id"],
         "model_config_sha256": observed["model_sha256"],
         "accelerator": launch["accelerator"],
@@ -52,6 +52,14 @@ def static_inputs(
         "runtime": launch["runtime"],
         "transport": launch["transfer"]["transport"],
     }
+    for key, default in (
+        ("data_parallel_size", 1),
+        ("expert_parallel", False),
+        ("dwdp", False),
+        ("dcp_size", 1),
+    ):
+        if launch.get(key, default) != default:
+            inputs[key] = launch[key]
     return inputs, source
 
 
@@ -78,8 +86,18 @@ def packaged_launch(role: str, package: Path, launch: Mapping[str, Any]) -> Path
     except (OSError, ValueError) as error:
         raise ValueError(f"{role}: read {found[0]}: {error}") from None
     fields = ("accelerator", "tensor_parallel_size", "gpu_visibility_env", "runtime", "gpu_ids")
+    parallel_defaults = (
+        ("data_parallel_size", 1),
+        ("expert_parallel", False),
+        ("dwdp", False),
+        ("dcp_size", 1),
+    )
     if (
         any(packaged.get(name) != launch.get(name) for name in fields)
+        or any(
+            packaged.get(name, default) != launch.get(name, default)
+            for name, default in parallel_defaults
+        )
         or packaged.get("transfer", {}).get("transport") != launch["transfer"]["transport"]
     ):
         raise ValueError(f"{role}: the package's launch record differs from the launch records")
@@ -102,16 +120,23 @@ def layout_geometry(
         raise ValueError(f"{role}: the cache layout was captured from another launch record")
     ranks = document.get("ranks")
     tp = inputs["tensor_parallel_size"]
+    dp = inputs.get("data_parallel_size", 1)
+    expected = dp * tp
     if not isinstance(ranks, list):
         ranks = []
     numbered = all(isinstance(rank, dict) and type(rank.get("rank")) is int for rank in ranks)
-    if not numbered or sorted(rank["rank"] for rank in ranks) != list(range(tp)):
-        raise ValueError(f"{role}: the cache layout needs every one of its {tp} TP ranks once")
+    if not numbered or sorted(rank["rank"] for rank in ranks) != list(range(expected)):
+        if dp == 1:
+            raise ValueError(f"{role}: the cache layout needs every one of its {tp} TP ranks once")
+        raise ValueError(
+            f"{role}: the cache layout needs every one of its {expected} parallel ranks once"
+        )
     geometry = []
     for rank in sorted(ranks, key=lambda rank: rank["rank"]):
         layers = rank.get("layers")
         if not isinstance(layers, list) or not layers:
-            raise ValueError(f"{role}: TP rank {rank['rank']} records no cache layers")
+            label = "TP rank" if dp == 1 else "parallel rank"
+            raise ValueError(f"{role}: {label} {rank['rank']} records no cache layers")
         record = {key: value for key, value in rank.items() if key != "rank"}
         record["layers"] = sorted(layers, key=lambda layer: str(layer.get("layer")))
         geometry.append(record)
