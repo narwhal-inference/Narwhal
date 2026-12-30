@@ -247,7 +247,9 @@ def model_parallel_problems(
     if not isinstance(text, Mapping):
         text = config
     problems: list[str] = []
-    kv_heads = _positive_model_dim(text, "num_key_value_heads", "num_attention_heads", "n_head")
+    kv_heads = _positive_model_dim(
+        text, "num_key_value_heads", "kv_heads", "num_attention_heads", "n_head"
+    )
     if kv_heads is not None and tp > 1 and dcp_size >= 1 and tp % dcp_size == 0:
         kv_shards = tp // dcp_size
         if kv_shards > 1 and kv_heads % kv_shards != 0 and kv_shards % kv_heads != 0:
@@ -289,8 +291,15 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
     """Validate fleet parallel launch inputs against model `config.json` dimensions."""
     if config is None:
         return []
-    engine_re = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_(?:SSH|KUBERNETES_NODE)")
-    numbers = sorted({int(m[1]) for name in env if (m := engine_re.fullmatch(name))}) or [1]
+    engine_re = re.compile(
+        r"NARWHAL_NODE_([1-9][0-9]*)_(?:SSH|KUBERNETES_NODE|GPU_IDS|GPUS_PER_ENGINE"
+        r"|TENSOR_PARALLEL_SIZE|DATA_PARALLEL_SIZE|EXPERT_PARALLEL|DWDP|DCP_SIZE)"
+    )
+    found = {int(m[1]) for name in env if (m := engine_re.fullmatch(name))}
+    raw_count = env.get("NARWHAL_KUBERNETES_NODE_COUNT", "").strip()
+    if raw_count.isascii() and raw_count.isdecimal() and int(raw_count) >= 1:
+        found.update(range(1, int(raw_count) + 1))
+    numbers = sorted(found) or [1]
     try:
         shared = topology.gpus_per_engine(env)
     except ValueError:
@@ -771,8 +780,10 @@ def build_records(
             engine.validate_runtime(runtime)
             block_size = runtime.get("block_size")
             engine_shapes[role] = EngineShape(tp, block_size if type(block_size) is int else None)
-            observed_heads = observed.get("kv_heads")
-            if type(observed_heads) is int and observed_heads > 0:
+            observed_heads = _positive_model_dim(
+                observed, "kv_heads", "num_key_value_heads", "num_attention_heads", "n_head"
+            )
+            if observed_heads is not None:
                 kv_heads_seen.add(observed_heads)
             transport = value(env, node, "TRANSFER_TRANSPORT", "ucx_tcp")
             net = value(env, node, "TRANSFER_NET_DEVICES", value(env, node, "FABRIC_INTERFACE"))

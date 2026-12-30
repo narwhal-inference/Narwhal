@@ -4,21 +4,33 @@ from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from narwhal.deployment.capacity.cache_groups import layout_geometry
-from narwhal.deployment.capacity.fabric_budget import Workload, budget, runtime_payload
-from narwhal.deployment.capacity.feasibility import ModelShape, estimate, settings
+from narwhal.deployment.capacity.fabric import Endpoint, Engine, Fabric, _test_parameters
+from narwhal.deployment.capacity.fabric_budget import (
+    TRANSFER_SCHEMA,
+    Workload,
+    budget,
+    runtime_payload,
+)
+from narwhal.deployment.capacity.feasibility import ModelShape, estimate, named, settings
+from narwhal.deployment.kubernetes.engine_rollout import _KubernetesRollDriver
+from narwhal.deployment.launch_engine import inspection as engine_inspection
+from narwhal.deployment.launch_engine.plan import build as build_engine_plan
 from narwhal.deployment.launch_engine.plan import model_facts
 from narwhal.deployment.provision.discovery import (
     build_records,
     derive_hosts,
+    model_parallel_problems,
     parallel_config_problems,
     size_problems,
 )
 from narwhal.deployment.provision.engine_launch import check_hardware, selected_launch
 from narwhal.deployment.spec import fleet_spec
+from narwhal.deployment.ssh.rollout import SSHHostDriver
 from tests.deployment.capacity.conftest import MODEL, PAGE_BYTES, sha
 from tests.deployment.capacity.test_feasibility import CONFIG as FEASIBILITY_CONFIG
 from tests.deployment.capacity.test_feasibility import ENV as FEASIBILITY_ENV
@@ -418,3 +430,340 @@ def test_feasibility_scales_prefill_flops_across_full_parallel_rank_layout():
     assert found.data()["data_parallel"] == 12
     assert found.data()["tensor_parallel"] == 1
     assert found.data()["expert_parallel"] is True
+
+
+def test_mixed_size_wide_ep_discovery_check_hardware_and_feasibility(tmp_path):
+    env = {
+        **ENV,
+        "NARWHAL_NODE_1_GPU_IDS": ",".join(str(i) for i in range(8)),
+        "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "1",
+        "NARWHAL_NODE_1_DATA_PARALLEL_SIZE": "8",
+        "NARWHAL_NODE_1_EXPERT_PARALLEL": "true",
+        "NARWHAL_NODE_2_GPU_IDS": ",".join(str(i) for i in range(16)),
+        "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_2_DATA_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_2_EXPERT_PARALLEL": "true",
+        "NARWHAL_NODE_2_DCP_SIZE": "2",
+    }
+    obs = {
+        "engine-1": inspected("10.0.0.1", gpus=tuple(str(i) for i in range(8)), name="NVIDIA B200"),
+        "engine-2": inspected(
+            "10.0.0.2", gpus=tuple(str(i) for i in range(16)), name="NVIDIA B200"
+        ),
+    }
+    obs["engine-1"]["num_key_value_heads"] = 128
+    obs["engine-1"]["num_routed_experts"] = 256
+    obs["engine-2"]["num_key_value_heads"] = 128
+    obs["engine-2"]["num_routed_experts"] = 256
+
+    fleet, launch, _, _ = build_records(derive_hosts(env), env, obs, tmp_path)
+
+    assert "hardware" not in fleet
+    assert fleet["engines"][0]["hardware"] == {
+        "accelerator": "NVIDIA B200",
+        "accelerators_per_engine": 8,
+        "tensor_parallel": 1,
+        "data_parallel": 8,
+        "expert_parallel": True,
+    }
+    assert fleet["engines"][1]["hardware"] == {
+        "accelerator": "NVIDIA B200",
+        "accelerators_per_engine": 16,
+        "tensor_parallel": 4,
+        "data_parallel": 4,
+        "expert_parallel": True,
+        "dcp_size": 2,
+    }
+    check_hardware(fleet, launch["engines"])
+
+    bad_bool = json.loads(json.dumps(fleet))
+    bad_bool["engines"][0]["hardware"]["expert_parallel"] = 1
+    with pytest.raises(ValueError, match=r"n1\.hardware\.expert_parallel"):
+        check_hardware(bad_bool, launch["engines"])
+
+    mixed_env = {
+        **FEASIBILITY_ENV,
+        "NARWHAL_NODE_1_SSH": "root@10.0.0.1",
+        "NARWHAL_NODE_2_SSH": "root@10.0.0.2",
+        "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "1",
+        "NARWHAL_NODE_1_DATA_PARALLEL_SIZE": "8",
+        "NARWHAL_NODE_1_EXPERT_PARALLEL": "true",
+        "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_2_DATA_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_2_EXPERT_PARALLEL": "true",
+    }
+    mixed_settings = settings(mixed_env)
+    assert (
+        mixed_settings.gpus,
+        mixed_settings.tensor_parallel,
+        mixed_settings.data_parallel,
+        mixed_settings.expert_parallel,
+    ) == (8, 1, 8, True)
+
+    per_node_env = {
+        **FEASIBILITY_ENV,
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "16",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "16",
+        "NARWHAL_DATA_PARALLEL_SIZE": "4",
+    }
+    per_node_settings = settings(per_node_env)
+    assert (
+        per_node_settings.gpus,
+        per_node_settings.tensor_parallel,
+        per_node_settings.data_parallel,
+    ) == (
+        16,
+        4,
+        4,
+    )
+
+
+def test_feasibility_named_requires_gpu_ids_or_tp_when_only_dp_is_set():
+    dp_only = {
+        "NARWHAL_NODE_1_SSH": "root@10.0.0.1",
+        "NARWHAL_DATA_PARALLEL_SIZE": "4",
+        "NARWHAL_TRANSFER_TRANSPORT": "ucx_rdma",
+    }
+    assert named(dp_only) is False
+    assert named({**dp_only, "NARWHAL_TENSOR_PARALLEL_SIZE": "2"}) is True
+
+
+def test_parallel_config_problems_checks_node_count_overrides_and_kv_heads_alias():
+    k8s_env = {
+        "NARWHAL_KUBERNETES_NODE_COUNT": "2",
+        "NARWHAL_GPUS_PER_ENGINE": "12",
+        "NARWHAL_NODE_2_DATA_PARALLEL_SIZE": "12",
+        "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "1",
+        "NARWHAL_NODE_2_EXPERT_PARALLEL": "true",
+    }
+    problems = parallel_config_problems(k8s_env, MOE_256_CONFIG)
+    assert any(
+        "engine-2: model routed experts (256) is not divisible by expert-parallel size 12" in p
+        for p in problems
+    )
+
+    alias_problems = model_parallel_problems({"kv_heads": 6}, tp=4, label="engine-1")
+    assert any("num_key_value_heads (6) is not divisible" in p for p in alias_problems)
+    dense_ep = model_parallel_problems({"kv_heads": 8}, tp=1, dp=8, expert_parallel=True)
+    assert any("EXPERT_PARALLEL requires a MoE model config" in p for p in dense_ep)
+
+
+def test_runtime_payload_rejects_bad_dp_rank_and_budget_validates_transfer_launch():
+    launch_bytes = json.dumps({"tensor_parallel_size": 4, "data_parallel_size": 2}).encode()
+    partial = json.loads(_multi_rank_layout(launch_bytes, 8, dp=2, with_dp_rank=True))
+    del partial["ranks"][0]["dp_rank"]
+    with pytest.raises(ValueError, match="integer dp_rank"):
+        runtime_payload(partial, 4, 1024, data_parallel_size=2)
+
+    out_of_range = json.loads(_multi_rank_layout(launch_bytes, 8, dp=2, with_dp_rank=True))
+    out_of_range["ranks"][0]["dp_rank"] = 99
+    with pytest.raises(ValueError, match="integer dp_rank"):
+        runtime_payload(out_of_range, 4, 1024, data_parallel_size=2)
+
+    workload = Workload(
+        prompt_tokens=1024, handoffs_per_s=1.0, burst=1, transfer_budget_s=1.0, headroom=1.25
+    )
+    transfer_doc = json.dumps(
+        {
+            "schema": TRANSFER_SCHEMA,
+            "schema_version": 1,
+            "prompt_tokens": 1024,
+            "series": "nixl_bytes",
+            "handoffs": 4,
+            "payload_bytes_per_handoff": 1024 * 1024,
+            "metrics_sha256": {"before.prom": "a" * 64, "after.prom": "b" * 64},
+        }
+    ).encode()
+    for bad_launch, match in (
+        ({"tensor_parallel_size": 4, "data_parallel_size": 0}, "data_parallel_size"),
+        ({"tensor_parallel_size": 4, "dcp_size": 3}, "dcp_size"),
+        ({"tensor_parallel_size": 1, "expert_parallel": "false"}, "expert_parallel"),
+        ({"tensor_parallel_size": 1, "dwdp": True}, "dwdp requires expert_parallel"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            budget(MODEL, json.dumps(bad_launch).encode(), workload, transfer=transfer_doc)
+
+
+def test_plan_build_rejects_shared_device_with_wide_parallel_settings(tmp_path):
+    record = {
+        "role": "engine-1",
+        "accelerator": "NVIDIA B200",
+        "gpu_ids": ["0"],
+        "tensor_parallel_size": 1,
+        "expert_parallel": True,
+        "gpu_visibility_env": "CUDA_VISIBLE_DEVICES",
+        "accelerator_devices": ["/dev/nvidia0"],
+        "network_mode": "host",
+        "transfer": {
+            "transport": "ucx_tcp",
+            "net_devices": "eth0",
+            "devices": [],
+            "gpu_tls": "cuda",
+        },
+        "sources": {"allocation": "a", "devices": "b", "transfer": "c", "runtime": "d"},
+        "environment": {"CUDA_VISIBLE_DEVICES": "0", "UCX_NET_DEVICES": "eth0"},
+        "shared_device": {
+            "group": "g1",
+            "gpu_uuid": "GPU-1",
+            "device_allowance": 0.9,
+            "gpu_memory_utilization": 0.4,
+        },
+        "runtime": {
+            "backend": "vllm",
+            "connector": "nixl",
+            "expected_packages": {"vllm": "0.34.0", "nixl": "0.7.0"},
+            "model_dtype": "bfloat16",
+            "kv_cache_dtype": "auto",
+            "context_length": 4096,
+            "block_size": 128,
+            "extra_args": ["--gpu-memory-utilization", "0.4"],
+            "environment": {},
+        },
+    }
+    env = {
+        "NARWHAL_ENGINE_IMAGE": "vllm/vllm-openai:v0.34.0@sha256:" + "0" * 64,
+        "NARWHAL_MODEL_DIR": "/model",
+        "NARWHAL_ENGINE_MODEL_NAME": "Qwen",
+        "NARWHAL_ENGINE_PORT": "8001",
+        "NARWHAL_ATTEST_PORT": "9001",
+        "NARWHAL_KV_SIDE_CHANNEL_PORT": "5557",
+        "NARWHAL_NODE_1_URL": "http://10.0.0.1:8001",
+        "NARWHAL_NODE_1_ATTESTATION_URL": "http://10.0.0.1:9001",
+        "NARWHAL_NODE_1_IP": "10.0.0.1",
+        "NARWHAL_UCX_TCP_PORT_RANGE": "30000-30020",
+    }
+    with pytest.raises(ValueError, match="default parallel settings"):
+        build_engine_plan(record, env, tmp_path / "hooks")
+
+
+def test_rollout_cache_geometry_ucx_ports_and_tcp_fabric_parallel_ranks(tmp_path, monkeypatch):
+    launch_doc = {
+        "accelerator": "NVIDIA B200",
+        "gpu_ids": [str(i) for i in range(8)],
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "gpu_visibility_env": "CUDA_VISIBLE_DEVICES",
+        "transfer": {"transport": "ucx_tcp", "net_devices": "eth0", "devices": []},
+        "runtime": {"backend": "vllm", "connector": "nixl"},
+    }
+    launch_path = tmp_path / "package" / "node-1" / "engine-launch.engine-1.json"
+    launch_path.parent.mkdir(parents=True)
+    launch_bytes = json.dumps(launch_doc).encode()
+    launch_path.write_bytes(launch_bytes)
+    layout_bytes = _multi_rank_layout(launch_bytes, 8, dp=4)
+    layout_path = tmp_path / "cache-layout.json"
+    layout_path.write_bytes(layout_bytes)
+
+    obs = {"image_id": "sha256:" + "1" * 64, "model_sha256": sha(MODEL)}
+    inputs = {
+        "image_id": obs["image_id"],
+        "model_config_sha256": obs["model_sha256"],
+        "accelerator": "NVIDIA B200",
+        "tensor_parallel_size": 2,
+        "data_parallel_size": 4,
+        "gpu_visibility_env": "CUDA_VISIBLE_DEVICES",
+        "runtime": launch_doc["runtime"],
+        "transport": "ucx_tcp",
+    }
+    geom = layout_geometry("engine-1", json.loads(layout_bytes), inputs, sha(launch_bytes))
+
+    cache_dir = tmp_path / "cache-groups"
+    cache_dir.mkdir()
+    (cache_dir / "cache-groups.json").write_text(
+        json.dumps({"engines": {"engine-1": {"geometry": geom}}})
+    )
+
+    class _Dep:
+        def recorded(self, stage: str):
+            return cache_dir
+
+        def node(self, role: str) -> str:
+            return "node-1"
+
+    ssh_driver = object.__new__(SSHHostDriver)
+    ssh_driver.record = {
+        "stages": {"cache-groups": {"status": "passed", "directory": "cache-groups"}}
+    }
+    ssh_driver.deployment = SimpleNamespace(directory=tmp_path)  # type: ignore[assignment]
+    ssh_cand = SimpleNamespace(
+        roles_dir=tmp_path / "package",
+        launches={"engine-1": launch_doc},
+        observations={"engine-1": obs},
+    )
+    ssh_host = SimpleNamespace(id="node-1")
+    ssh_driver._check_cache_geometry(
+        "engine-1",
+        ssh_host,  # type: ignore[arg-type]
+        layout_path,
+        ssh_cand,  # type: ignore[arg-type]
+    )
+
+    cand = SimpleNamespace(discover_dir=tmp_path, observations={"engine-1": obs})
+    k8s_rollout = object.__new__(_KubernetesRollDriver)
+    k8s_rollout.deployment = _Dep()  # type: ignore[assignment]
+    k8s_rollout._check_cache_geometry("engine-1", cand, layout_path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(engine_inspection, "check_engine_bind", lambda host, port: None)
+
+    inputs_obj = SimpleNamespace(
+        node=1,
+        values={"UCX_TCP_PORT_RANGE": "31000-31006"},
+        env={"NARWHAL_NODE_1_IP": "127.0.0.1"},
+    )
+
+    inspector = object.__new__(engine_inspection._Inspection)
+    inspector.record = launch_doc
+    inspector.inputs = inputs_obj  # type: ignore[assignment]
+    observed_ports: dict[str, object] = {}
+    port_problems = inspector.ucx_ports(observed_ports)
+    assert observed_ports["ucx_tcp_port_range"]["listeners"] == 8  # type: ignore[index]
+    assert port_problems
+
+    fabric_env = {
+        "NARWHAL_NODE_1_SSH": "root@10.0.0.1",
+        "NARWHAL_NODE_2_SSH": "root@10.0.0.1",
+        "NARWHAL_NODE_3_SSH": "root@10.0.0.2",
+    }
+    hosts = derive_hosts(fabric_env)
+    h1, h2 = hosts[0], hosts[1]
+    ep1 = Endpoint(h1, "10.0.0.1", "eth0", "ucx_tcp", None)
+    ep2 = Endpoint(h2, "10.0.0.2", "eth0", "ucx_tcp", None)
+    fab = Fabric(
+        engines={
+            "engine-1": Engine(
+                "engine-1", h1, ep1, "eth0", 1, launch_path, {}, {}, False, False, 4
+            ),
+            "engine-2": Engine(
+                "engine-2", h1, ep1, "eth0", 1, launch_path, {}, {}, False, False, 8
+            ),
+            "engine-3": Engine(
+                "engine-3", h2, ep2, "eth0", 1, launch_path, {}, {}, False, False, 4
+            ),
+        },
+        groups=(),
+        workload=Workload(1024, 1.0, 1, 1.0, 1.25),
+        test_port=5201,
+        remote_dir="/tmp",
+        layouts={},
+        transfers={},
+    )
+    with pytest.raises(ValueError, match="differ in parallel rank count"):
+        fab.edges()
+    same_fab = Fabric(
+        engines={
+            "engine-1": Engine(
+                "engine-1", h1, ep1, "eth0", 2, launch_path, {}, {}, False, False, 4
+            ),
+            "engine-2": Engine(
+                "engine-2", h2, ep2, "eth0", 2, launch_path, {}, {}, False, False, 4
+            ),
+        },
+        groups=(),
+        workload=Workload(1024, 1.0, 1, 1.0, 1.25),
+        test_port=5201,
+        remote_dir="/tmp",
+        layouts={},
+        transfers={},
+    )
+    params = _test_parameters(same_fab, same_fab.edges()[0].samples[0], ())
+    assert params["parallel"] == 8

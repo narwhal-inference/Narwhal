@@ -429,10 +429,16 @@ def _check_hardware_spec(
     ):
         kv_shards = hardware.tensor_parallel // hardware.dcp_size
         if kv_shards > 1 and kv_heads % kv_shards != 0 and kv_shards % kv_heads != 0:
-            problems.append(
-                f"engine_contract.kv_heads ({kv_heads}) is not divisible "
-                f"by {prefix}.tensor_parallel / {prefix}.dcp_size ({kv_shards})"
-            )
+            if hardware.dcp_size > 1:
+                problems.append(
+                    f"engine_contract.kv_heads ({kv_heads}) is not divisible "
+                    f"by {prefix}.tensor_parallel / {prefix}.dcp_size ({kv_shards})"
+                )
+            else:
+                problems.append(
+                    f"engine_contract.kv_heads ({kv_heads}) is not divisible "
+                    f"by {prefix}.tensor_parallel ({hardware.tensor_parallel})"
+                )
     return len(problems) == start
 
 

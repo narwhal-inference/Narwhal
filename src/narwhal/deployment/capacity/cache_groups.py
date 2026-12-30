@@ -135,7 +135,8 @@ def layout_geometry(
     for rank in sorted(ranks, key=lambda rank: rank["rank"]):
         layers = rank.get("layers")
         if not isinstance(layers, list) or not layers:
-            raise ValueError(f"{role}: TP rank {rank['rank']} records no cache layers")
+            label = "TP rank" if dp == 1 else "parallel rank"
+            raise ValueError(f"{role}: {label} {rank['rank']} records no cache layers")
         record = {key: value for key, value in rank.items() if key != "rank"}
         record["layers"] = sorted(layers, key=lambda layer: str(layer.get("layer")))
         geometry.append(record)

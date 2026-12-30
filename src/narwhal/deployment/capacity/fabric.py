@@ -214,9 +214,9 @@ class Fabric:
                 if sample.source.rdma is None and len(sizes) > 1:
                     raise ValueError(
                         f"{name}: {', '.join(sample.source_roles)} share one TCP fabric "
-                        f"endpoint on {source.id} but differ in tensor parallel size "
+                        f"endpoint on {source.id} but differ in parallel rank count "
                         f"({', '.join(str(size) for size in sorted(sizes))}), so one sample "
-                        "cannot qualify them; give the engines on one host one TP size"
+                        "cannot qualify them; give the engines on one host one parallel rank count"
                     )
                 samples.append(sample)
             edges.append(Edge(source, destination, tuple(samples)))
@@ -832,7 +832,7 @@ def _test_parameters(fabric: Fabric, sample: Sample, gids: Sequence[str]) -> dic
     if sample.source.rdma is None or sample.destination.rdma is None:
         streams = {fabric.engines[role].parallel_ranks for role in sample.source_roles}
         if len(streams) != 1:
-            raise ValueError(f"{sample.name}: the source roles differ in tensor parallel size")
+            raise ValueError(f"{sample.name}: the source roles differ in parallel rank count")
         return {
             "port": fabric.test_port,
             "parallel": streams.pop(),

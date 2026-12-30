@@ -688,8 +688,15 @@ def build(
             record["gpu_visibility_env"] != "CUDA_VISIBLE_DEVICES"
             or len(record["gpu_ids"]) != 1
             or record["tensor_parallel_size"] != 1
+            or record.get("data_parallel_size", 1) != 1
+            or record.get("expert_parallel", False)
+            or record.get("dwdp", False)
+            or record.get("dcp_size", 1) != 1
         ):
-            raise ValueError(f"{role}: shared allocation requires one CUDA GPU and TP=1")
+            raise ValueError(
+                f"{role}: shared allocation requires one CUDA GPU, TP=1, and default parallel "
+                "settings"
+            )
         check_shared_memory(engine, role, args, shared["gpu_memory_utilization"])
     plan = {
         "role": role,

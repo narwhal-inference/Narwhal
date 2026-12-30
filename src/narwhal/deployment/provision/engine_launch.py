@@ -122,7 +122,9 @@ def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
             or dwdp
             or dcp != 1
         ):
-            raise ValueError(f"{role}: shared_device requires one CUDA GPU and TP=1")
+            raise ValueError(
+                f"{role}: shared_device requires one CUDA GPU, TP=1, and default parallel settings"
+            )
         if not all(
             isinstance(shared[name], str) and shared[name] for name in ("group", "gpu_uuid")
         ):
@@ -258,9 +260,10 @@ def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
             "tensor_parallel": record["tensor_parallel_size"],
         }
         for field, value in declared.items():
-            if hardware.get(field) != value:
+            actual_val = hardware.get(field)
+            if type(actual_val) is not type(value) or actual_val != value:
                 raise ValueError(
-                    f"{role}: the fleet's {prefix}.{field} is {hardware.get(field)!r}, but the "
+                    f"{role}: the fleet's {prefix}.{field} is {actual_val!r}, but the "
                     f"launch record gives {value!r}; correct the fleet or rerun discovery"
                 )
         for hw_field, launch_field, default in (
@@ -271,7 +274,7 @@ def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
         ):
             expected = record.get(launch_field, default)
             actual = hardware.get(hw_field, default)
-            if actual != expected:
+            if type(actual) is not type(expected) or actual != expected:
                 raise ValueError(
                     f"{role}: the fleet's {prefix}.{hw_field} is {actual!r}, but the "
                     f"launch record gives {expected!r}; correct the fleet or rerun discovery"

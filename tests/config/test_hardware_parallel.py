@@ -149,7 +149,13 @@ def test_fleet_config_rejects_invalid_parallel_hardware(fleet, write_fleet, hard
 
 
 def test_fleet_config_rejects_contract_kv_heads_not_divisible_by_tp(complete_fleet, fleet_with):
-    with pytest.raises(ValueError, match=r"engine_contract\.kv_heads \(6\) is not divisible"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"engine_contract\.kv_heads \(6\) is not divisible "
+            r"by hardware\.tensor_parallel \(4\)"
+        ),
+    ):
         load(
             fleet_with(
                 {
@@ -163,3 +169,72 @@ def test_fleet_config_rejects_contract_kv_heads_not_divisible_by_tp(complete_fle
                 base=complete_fleet,
             )
         )
+
+
+def test_fleet_config_round_trips_mixed_per_engine_parallel_hardware(fleet, write_fleet):
+    engines = [
+        {
+            **fleet["engines"][0],
+            "hardware": {
+                "accelerator": "NVIDIA B200",
+                "accelerators_per_engine": 8,
+                "tensor_parallel": 1,
+                "data_parallel": 8,
+                "expert_parallel": True,
+            },
+        },
+        {
+            **fleet["engines"][1],
+            "hardware": {
+                "accelerator": "NVIDIA B200",
+                "accelerators_per_engine": 16,
+                "tensor_parallel": 4,
+                "data_parallel": 4,
+                "expert_parallel": True,
+                "dcp_size": 2,
+            },
+        },
+    ]
+    raw = {k: v for k, v in fleet.items() if k != "hardware"} | {"engines": engines}
+    loaded = load(write_fleet(raw))
+
+    assert loaded.hardware is None
+    assert loaded.engines[0].hardware is not None
+    assert loaded.engines[0].hardware.parallel_ranks == 8
+    assert loaded.engines[1].hardware is not None
+    assert loaded.engines[1].hardware.dcp_size == 2
+    serialized = document(loaded)
+    assert "hardware" not in serialized
+    assert serialized["engines"][0]["hardware"]["data_parallel"] == 8
+    assert serialized["engines"][1]["hardware"]["dcp_size"] == 2
+    assert load(write_fleet(serialized)) == loaded
+
+
+def test_fleet_config_rejects_invalid_per_engine_parallel_hardware(fleet, write_fleet):
+    engines = [
+        {
+            **fleet["engines"][0],
+            "hardware": {
+                "accelerator": "NVIDIA B200",
+                "accelerators_per_engine": 8,
+                "tensor_parallel": 1,
+                "data_parallel": 8,
+                "dwdp": True,
+            },
+        },
+        {
+            **fleet["engines"][1],
+            "hardware": {
+                "accelerator": "NVIDIA B200",
+                "accelerators_per_engine": 8,
+                "tensor_parallel": 1,
+                "data_parallel": 8,
+                "expert_parallel": True,
+            },
+        },
+    ]
+    raw = {k: v for k, v in fleet.items() if k != "hardware"} | {"engines": engines}
+    with pytest.raises(
+        ValueError, match=r"p0\.hardware\.dwdp requires p0\.hardware\.expert_parallel"
+    ):
+        load(write_fleet(raw))

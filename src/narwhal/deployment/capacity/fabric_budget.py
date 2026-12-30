@@ -134,10 +134,15 @@ def runtime_payload(
     if data_parallel_size == 1:
         return sum(_rank_payload(rank, rank_tokens) for rank in ordered)
     by_dp: dict[int, list[dict]] = {}
-    if all(
-        type(rank.get("dp_rank")) is int and 0 <= rank["dp_rank"] < data_parallel_size
-        for rank in ordered
-    ):
+    if any("dp_rank" in rank for rank in ordered):
+        if not all(
+            type(rank.get("dp_rank")) is int and 0 <= rank["dp_rank"] < data_parallel_size
+            for rank in ordered
+        ):
+            raise ValueError(
+                f"runtime cache sizing requires integer dp_rank in 0..{data_parallel_size - 1} "
+                "on every rank when dp_rank is present"
+            )
         for rank in ordered:
             by_dp.setdefault(rank["dp_rank"], []).append(rank)
         if len(by_dp) != data_parallel_size or any(len(group) != tp for group in by_dp.values()):
@@ -206,11 +211,21 @@ def budget(
     if (runtime_layout is None) == (transfer is None):
         raise ValueError("size the budget from one runtime layout or one transfer record")
     launch = json.loads(launch_data)
-    tp = launch["tensor_parallel_size"]
-    dp = launch.get("data_parallel_size", 1)
-    ep = bool(launch.get("expert_parallel", False))
-    dwdp = bool(launch.get("dwdp", False))
-    dcp = launch.get("dcp_size", 1)
+    tp = integer(launch, "tensor_parallel_size")
+    dp = integer(launch, "data_parallel_size") if "data_parallel_size" in launch else 1
+    dcp = integer(launch, "dcp_size") if "dcp_size" in launch else 1
+    if dcp > tp or tp % dcp != 0:
+        raise ValueError(f"dcp_size ({dcp}) must divide tensor_parallel_size ({tp})")
+    raw_ep = launch.get("expert_parallel", False)
+    raw_dwdp = launch.get("dwdp", False)
+    if type(raw_ep) is not bool:
+        raise ValueError("expert_parallel must be true or false")
+    if type(raw_dwdp) is not bool:
+        raise ValueError("dwdp must be true or false")
+    if raw_dwdp and not raw_ep:
+        raise ValueError("dwdp requires expert_parallel to be true")
+    ep = raw_ep
+    dwdp = raw_dwdp
     multi_rank = dp > 1 or ep or dwdp or dcp > 1
     hashes = {
         "model_config_sha256": hashlib.sha256(model_data).hexdigest(),

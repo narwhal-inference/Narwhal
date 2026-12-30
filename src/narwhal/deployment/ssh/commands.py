@@ -644,6 +644,8 @@ def _host_checks(
     unchecked = ""
     priced, basis, gpu, nvlink = dict(env), "", "", False
     read: topology.Derived | None = None
+    derived: topology.Derived | None = None
+    values: Mapping[str, str] = env
     if args.target == "ssh":
         ssh = SSH(env, access_logs())
         hosts = discovery.derive_hosts(env)
@@ -714,7 +716,7 @@ def _host_checks(
         refused.append(refusal)
     if refusal := _kv_cache_refusal(env):
         refused.append(refusal)
-    if refusal := _parallel_refusal(priced, config):
+    if refusal := _parallel_refusal(values if derived is not None else priced, config):
         refused.append(refusal)
     if estimated is None:
         estimated = estimate(

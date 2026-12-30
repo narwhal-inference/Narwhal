@@ -423,7 +423,7 @@ class _Inspection:
             raise CheckFailed("; ".join(problems))
 
     def ucx_ports(self, observed: dict) -> list[str]:
-        """Verify that UCX_TCP_PORT_RANGE has enough free TCP ports for all TP ranks."""
+        """Verify that UCX_TCP_PORT_RANGE has enough free TCP ports for all parallel ranks."""
         value = self.inputs.values["UCX_TCP_PORT_RANGE"]
         source = self.inputs.env[f"NARWHAL_NODE_{self.inputs.node}_IP"]
         bounds = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", value)
