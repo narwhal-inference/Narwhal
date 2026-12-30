@@ -237,27 +237,26 @@ Upgrade a running SSH or Kubernetes fleet across spec.engines.image or spec.rele
 ```text
 narwhal deploy roll [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
                     [--target {ssh,kubernetes,local}] [--deadline SECONDS] [--timeout SECONDS]
-                    [--stop-after N] [--allow-outage] [--namespace NAME]
-                    [--release VERSION | --release-manifest FILE] [--skip-signature-check]
+                    [--stop-after N] [--allow-outage] [--release VERSION | --release-manifest FILE]
+                    [--skip-signature-check]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--fleet` | path | narwhal-fleet.yaml | Fleet file, a NarwhalFleet manifest in YAML. |
-| `--run` | path | .narwhal/runs/NAME from spec.ssh.monitoring.fleetName | Run directory for the deployment. |
+| `--run` | path | .narwhal/runs/NAME from spec.ssh.monitoring.fleetName or metadata.namespace | Run directory for the deployment. |
 | `--target` | `ssh`, `kubernetes` or `local` | workspace target, or `ssh` | Deployment target: `ssh`, `kubernetes`, or `local`. |
 | `--deadline` | float | 300 | Drain deadline in seconds per engine or calibration peer. |
 | `--timeout` | float | 600 | Timeout in seconds for each router request, drain wait, or Kubernetes reconciliation follow. |
 | `--stop-after` | integer | | Number of engines to upgrade before pausing without promotion, at least 2. |
 | `--allow-outage` | flag | | Accept the serving outage when upgrading the sole router of a single-router SSH fleet. |
-| `--namespace` | string | | Kubernetes namespace for the fleet with `--target kubernetes`. |
 | `--release` | string | spec.release.version | Narwhal version whose release manifest to fetch from GitHub over HTTPS, matching spec.release.version. |
 | `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. On SSH hosts, cosign checks its signature against FILE.sigstore.json. |
 | `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` for SSH hosts and print a warning. |
 
 - `roll` applies to SSH hosts and Kubernetes (`--target kubernetes`).
-- On SSH hosts, requires the fleet file and a run record with `discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.
+- On SSH hosts, `roll` requires the fleet file and a run record with `discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.
 - `--deadline` is positive and at most 86400, `--timeout` is positive, and `--stop-after` is at least 2 (SSH hosts only).
 - `--allow-outage` applies to single-router SSH release upgrades only.
 

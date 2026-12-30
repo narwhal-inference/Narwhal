@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from narwhal import __version__
 from narwhal.contracts import canonical_digest
 from narwhal.files import digest as file_digest
 from narwhal.files import replace_private, write_private
@@ -157,7 +158,7 @@ class _RollContext(contexts.LiveContext):
 
     @property
     def cancelled(self) -> bool:
-        """Return True when the fleet pass was cancelled for `discover`."""
+        """True when the fleet pass was cancelled for `discover`."""
         return bool(self.stop is not None and self.stop.cancelled("discover"))
 
 
@@ -258,23 +259,22 @@ class _RollChanges:
     orig_fabric_image: str
     new_fabric_image: str
     revision_changed: bool
-    router_changed: bool
 
     @property
     def engine_image_changed(self) -> bool:
-        """Return True when `spec.engines.image` differs from the recorded image."""
+        """True when `spec.engines.image` differs from the recorded image."""
         return self.new_engine_image != self.orig_engine_image
 
     @property
     def sidecar_image_changed(self) -> bool:
-        """Return True when the Narwhal sidecar and router image changed."""
+        """True when the Narwhal sidecar and router image changed."""
         return self.new_sidecar_image != self.orig_sidecar_image
 
 
 def _recorded_release_images(
     deployment: KubernetesDeployment, roles: Sequence[str]
-) -> tuple[str, str, str] | None:
-    """Read `(engine_image, sidecar_image, fabric_image)` from recorded stage outputs."""
+) -> tuple[str, str, str, bool] | None:
+    """Read `(engine_image, sidecar_image, fabric_image, has_release_file)` from stage outputs."""
     try:
         discover_dir = deployment.recorded("discover")
         first_obs = placement.read_json(discover_dir / "inspection" / f"{roles[0]}.json")
@@ -283,6 +283,7 @@ def _recorded_release_images(
         return None
     orig_sidecar = ""
     orig_fabric = ""
+    has_release_file = False
     release_file = discover_dir / "config" / "release.json"
     if release_file.is_file():
         with contextlib.suppress(OSError, ValueError):
@@ -290,6 +291,16 @@ def _recorded_release_images(
             if isinstance(doc, Mapping):
                 orig_sidecar = str(doc.get("sidecar_image") or "")
                 orig_fabric = str(doc.get("fabric_image") or "")
+                has_release_file = bool(orig_sidecar and orig_fabric)
+    if not orig_sidecar:
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            plan_doc = placement.read_json(
+                deployment.recorded("engine-prepare", roles[0]) / "launch" / "launch.json"
+            )
+            if isinstance(plan_doc, Mapping):
+                k8s_block = plan_doc.get("kubernetes")
+                if isinstance(k8s_block, Mapping) and k8s_block.get("sidecar_image"):
+                    orig_sidecar = str(k8s_block["sidecar_image"])
     if not orig_sidecar:
         for stage, kind_name, container_name in (
             ("install", engine_set.STATEFULSET, SIDECAR_CONTAINER),
@@ -318,7 +329,114 @@ def _recorded_release_images(
         orig_sidecar = deployment.env.get(SIDECAR_IMAGE_ENV, "")
     if not orig_fabric:
         orig_fabric = deployment.env.get(fleet_resource.FABRIC_IMAGE_ENV, "")
-    return orig_engine, orig_sidecar, orig_fabric
+    return orig_engine, orig_sidecar, orig_fabric, has_release_file
+
+
+def _pre_release_discovery_matches(
+    deployment: KubernetesDeployment,
+    roles: Sequence[str],
+    restored_env: Mapping[str, str],
+) -> bool:
+    """Verify non-image discovery inputs against recorded outputs without `release.json`."""
+    try:
+        discover_dir = deployment.recorded("discover")
+        recorded_fleet = placement.read_json(discover_dir / "config" / "fleet.json")
+        recorded_launches = placement.read_json(discover_dir / "config" / "engine-launch.json")
+        recorded_sources = placement.read_json(
+            discover_dir / "config" / "engine-launch.sources.json"
+        )
+        observations = {
+            role: placement.read_json(discover_dir / "inspection" / f"{role}.json")
+            for role in roles
+        }
+        prep_dir = deployment.recorded("engine-prepare", roles[0])
+        recorded_plan = placement.read_json(prep_dir / "launch" / "launch.json")
+        k8s_plan = recorded_plan.get("kubernetes") or {}
+    except (OSError, ValueError, KeyError):
+        return False
+
+    topo_env = dict(deployment.topology_env())
+    topo_env.update(restored_env)
+    hosts = deployment.nodes.hosts()
+    try:
+        built_fleet, built_launches, built_sources, _ = discovery.build_records(
+            hosts, topo_env, observations, discover_dir / "inspection"
+        )
+    except (OSError, ValueError, KeyError):
+        return False
+    if restored_env.get(API_KEY_SECRET_ENV):
+        built_fleet.setdefault("engine", {})["engine_api_key_env"] = API_KEY_ENV
+    built_fleet.setdefault("engine", {})["attestation_key_path"] = (
+        f"{fleet_resource.ATTESTATION_KEY_MOUNT}/key"
+    )
+    for role, entry in built_launches["engines"].items():
+        if entry["transfer"]["transport"] == "ucx_tcp":
+            entry["transfer"]["gpu_tls"] = gpu_transport(
+                role, entry["transfer"], entry["gpu_visibility_env"], pod=True
+            )
+    for doc in (built_fleet, recorded_fleet):
+        engine_block = doc.get("engine")
+        if isinstance(engine_block, dict):
+            engine_block.pop("engine_api_key_env", None)
+            engine_block.pop("attestation_key_path", None)
+    if (
+        built_fleet != recorded_fleet
+        or built_launches != recorded_launches
+        or built_sources != recorded_sources
+    ):
+        return False
+
+    try:
+        run_user, run_group = k8s_inputs.run_as(restored_env)
+        side_user = k8s_inputs.sidecar_user(restored_env)
+        api_secret = k8s_inputs.api_key_secret(restored_env)
+        wanted_model_vol = json.loads(restored_env[MODEL_VOLUME])
+    except (ValueError, KeyError):
+        return False
+    rdma_wanted = restored_env.get(k8s_inputs.RDMA_RESOURCE) or None
+    if (
+        k8s_plan.get("gpu_resource") != deployment.nodes.gpu_resource()
+        or k8s_plan.get("rdma_resource") != rdma_wanted
+        or k8s_plan.get("model_volume") != wanted_model_vol
+        or k8s_plan.get("service_account") != restored_env.get(k8s_inputs.ENGINE_ACCOUNT, "")
+        or k8s_plan.get("sidecar_user") != side_user
+        or k8s_plan.get("sidecar_group") != run_group
+        or k8s_plan.get("api_key_secret") != api_secret
+        or (k8s_plan.get("runtime_class") or "") != restored_env.get(RUNTIME_CLASS, "")
+    ):
+        return False
+
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        router_objs = placement.read_json(deployment.recorded("router-start") / "objects.json")
+        if isinstance(router_objs, list):
+            for obj in router_objs:
+                if (
+                    isinstance(obj, Mapping)
+                    and obj.get("kind") == "StatefulSet"
+                    and (obj.get("metadata") or {}).get("name") == kubernetes_objects.ROUTER_SET
+                ):
+                    pod_spec = ((obj.get("spec") or {}).get("template") or {}).get("spec") or {}
+                    sec = pod_spec.get("securityContext") or {}
+                    if sec.get("runAsUser") not in (None, run_user) or sec.get(
+                        "runAsGroup"
+                    ) not in (
+                        None,
+                        run_group,
+                    ):
+                        return False
+                    for volume in pod_spec.get("volumes") or ():
+                        pvc = (
+                            volume.get("persistentVolumeClaim")
+                            if isinstance(volume, Mapping)
+                            else None
+                        )
+                        if (
+                            isinstance(pvc, Mapping)
+                            and volume.get("name") == "state"
+                            and pvc.get("claimName") != restored_env.get(k8s_inputs.STATE_CLAIM, "")
+                        ):
+                            return False
+    return True
 
 
 def _check_roll_changes(
@@ -333,7 +451,6 @@ def _check_roll_changes(
         return None
     recorded_inputs = record.get("inputs") or {}
     revision_changed = False
-    router_changed = False
     for name, item in keyed.items():
         if name == "discovery":
             continue
@@ -345,7 +462,6 @@ def _check_roll_changes(
             revision_changed = differs
             continue
         if name == "router":
-            router_changed = differs
             continue
         if differs:
             return None
@@ -366,7 +482,7 @@ def _check_roll_changes(
     recorded_imgs = _recorded_release_images(deployment, roles)
     if recorded_imgs is None:
         return None
-    orig_engine, orig_sidecar, orig_fabric = recorded_imgs
+    orig_engine, orig_sidecar, orig_fabric, has_release_file = recorded_imgs
     restored_env = {
         **deployment.env,
         "NARWHAL_ENGINE_IMAGE": orig_engine,
@@ -380,7 +496,10 @@ def _check_roll_changes(
     }
     restored_digest = run_record.keyed(salt, Input.value(restored_facts, "the fleet").digest)
     if recorded_disc is not None and restored_digest != recorded_disc:
-        return None
+        if has_release_file or new_sidecar == orig_sidecar:
+            return None
+        if not _pre_release_discovery_matches(deployment, roles, restored_env):
+            return None
     return _RollChanges(
         orig_engine_image=orig_engine,
         new_engine_image=new_engine,
@@ -389,7 +508,6 @@ def _check_roll_changes(
         orig_fabric_image=orig_fabric,
         new_fabric_image=new_fabric,
         revision_changed=revision_changed,
-        router_changed=router_changed,
     )
 
 
@@ -2151,38 +2269,9 @@ def _adopt_promoted_into_run_record(
         write_json(dest / "statefulset.json", sts.get("status", {}))
         _advance_entry(install_entry, attempt, rel, now=now)
 
-    groups_entry = stages_map.get("cache-groups")
-    if groups_entry is not None and groups_entry.get("status") == PASSED:
-        launch_cfg = directory / discover_entry["directory"] / "config" / "engine-launch.json"
-        package_dir = directory / discover_entry["directory"] / "package"
-        if launch_cfg.is_file() and package_dir.is_dir():
-            layouts: dict[str, Path] = {}
-            transfers: dict[str, Path] = {}
-            for role in roles:
-                c_entry = stages_map.get(key("cache-capture", role))
-                if c_entry is not None and c_entry.get("status") == PASSED:
-                    c_path = directory / c_entry["directory"] / "cache-layout.json"
-                    if c_path.is_file():
-                        layouts[role] = c_path
-                t_entry = stages_map.get(key("transfer-measure", role))
-                if t_entry is not None and t_entry.get("status") == PASSED:
-                    t_path = directory / t_entry["directory"] / "transfer" / "transfer.json"
-                    if t_path.is_file():
-                        pkg_launch = (
-                            package_dir / deployment.node(role) / f"engine-launch.{role}.json"
-                        )
-                        t_attempt, t_rel, t_dest = _next_attempt_dir(directory, t_entry)
-                        _copy_tree_private(directory / t_entry["directory"], t_dest)
-                        t_out = t_dest / "transfer" / "transfer.json"
-                        if pkg_launch.is_file():
-                            t_doc = placement.read_json(t_out)
-                            t_doc["launch_config_sha256"] = file_digest(pkg_launch)
-                            replace_private(t_out, (json.dumps(t_doc, indent=2) + "\n").encode())
-                        _advance_entry(t_entry, t_attempt, t_rel, now=now)
-                        transfers[role] = t_out
-            attempt, rel, dest = _next_attempt_dir(directory, groups_entry)
-            cache_groups.derive(launch_cfg, layouts, transfers, package_dir, dest)
-            _advance_entry(groups_entry, attempt, rel, now=now)
+    _advance_cache_groups_and_transfers(
+        directory, deployment, stages_map, discover_entry, roles, now=now
+    )
 
     fin_entry = stages_map.get("finalize-fleet")
     if fin_entry is not None and fin_entry.get("status") == PASSED:
@@ -2274,6 +2363,8 @@ def _adopt_promoted_into_run_record(
             for fact in spec.produces:
                 if fact in (entry.get("products") or {}):
                     dry_run.values[key(fact, instance)] = entry["products"][fact]
+            if stage_idx < router_idx:
+                entry["definition"] = KUBERNETES_GRAPH.definition(spec.name)
             if stage_idx == model_idx:
                 entry["input_digests"] = _recompute_digests(
                     dry_run, spec, instance, entry.get("input_digests") or {}, updated_inputs
@@ -2300,6 +2391,9 @@ def _adopt_promoted_into_run_record(
                     observed[fact] = runner.clock()
             entry["observed_at"] = observed
 
+    record["narwhal_version"] = __version__
+    record["revision"] = runner.revision
+    record["graph_sha256"] = KUBERNETES_GRAPH.digest()
     record["updated_at"] = now
     run_record.write(directory, record)
 
@@ -2927,6 +3021,55 @@ def _can_roll_sidecars(
     return prefill_capable >= 2 and decode_capable >= 2
 
 
+def _advance_cache_groups_and_transfers(
+    directory: Path,
+    deployment: KubernetesDeployment,
+    stages_map: dict[str, dict[str, Any]],
+    discover_entry: Mapping[str, Any],
+    roles: Sequence[str],
+    *,
+    now: float,
+    reason: str | None = None,
+) -> None:
+    """Refresh `transfer-measure` launch hashes and re-derive `cache-groups` against `discover`."""
+    groups_entry = stages_map.get("cache-groups")
+    if groups_entry is None or groups_entry.get("status") != PASSED:
+        return
+    launch_cfg = directory / discover_entry["directory"] / "config" / "engine-launch.json"
+    package_dir = directory / discover_entry["directory"] / "package"
+    if not (launch_cfg.is_file() and package_dir.is_dir()):
+        return
+    layouts: dict[str, Path] = {}
+    transfers: dict[str, Path] = {}
+    for role in roles:
+        c_entry = stages_map.get(key("cache-capture", role))
+        if c_entry is not None and c_entry.get("status") == PASSED:
+            c_path = directory / c_entry["directory"] / "cache-layout.json"
+            if c_path.is_file():
+                layouts[role] = c_path
+        t_entry = stages_map.get(key("transfer-measure", role))
+        if t_entry is not None and t_entry.get("status") == PASSED:
+            t_path = directory / t_entry["directory"] / "transfer" / "transfer.json"
+            if t_path.is_file():
+                pkg_launch = package_dir / deployment.node(role) / f"engine-launch.{role}.json"
+                t_attempt, t_rel, t_dest = _next_attempt_dir(directory, t_entry)
+                _copy_tree_private(directory / t_entry["directory"], t_dest)
+                t_out = t_dest / "transfer" / "transfer.json"
+                if pkg_launch.is_file():
+                    t_doc = placement.read_json(t_out)
+                    t_doc["launch_config_sha256"] = file_digest(pkg_launch)
+                    replace_private(t_out, (json.dumps(t_doc, indent=2) + "\n").encode())
+                _advance_entry(t_entry, t_attempt, t_rel, now=now)
+                if reason is not None:
+                    t_entry["reasons"] = [reason]
+                transfers[role] = t_out
+    attempt, rel, dest = _next_attempt_dir(directory, groups_entry)
+    cache_groups.derive(launch_cfg, layouts, transfers, package_dir, dest)
+    _advance_entry(groups_entry, attempt, rel, now=now)
+    if reason is not None:
+        groups_entry["reasons"] = [reason]
+
+
 def _adopt_release_into_run_record(
     runner: KeyedRunner,
     keyed: Mapping[str, Input],
@@ -3022,6 +3165,21 @@ def _adopt_release_into_run_record(
                 _advance_entry(check_entry, attempt, rel, now=now)
                 check_entry["reasons"] = ["rolled Narwhal release"]
 
+            cache_entry = stages_map.get(key("cache-capture", role))
+            if cache_entry is not None and cache_entry.get("status") == PASSED:
+                layout_src = role_dir / "cache-layout.json"
+                if layout_src.is_file() and meta.get("cache_geometry") is not None:
+                    attempt, rel, dest = _next_attempt_dir(directory, cache_entry)
+                    _copy_file_private(layout_src, dest / "cache-layout.json")
+                    _advance_entry(
+                        cache_entry,
+                        attempt,
+                        rel,
+                        products={"cache_geometry": meta["cache_geometry"]},
+                        now=now,
+                    )
+                    cache_entry["reasons"] = ["rolled Narwhal release"]
+
             attest_entry = stages_map.get(key("attest-capture", role))
             if attest_entry is not None and attest_entry.get("status") == PASSED:
                 attempt, rel, dest = _next_attempt_dir(directory, attest_entry)
@@ -3061,6 +3219,16 @@ def _adopt_release_into_run_record(
             _advance_entry(install_entry, attempt, rel, now=now)
             install_entry["reasons"] = ["rolled Narwhal release"]
 
+        _advance_cache_groups_and_transfers(
+            directory,
+            deployment,
+            stages_map,
+            discover_entry,
+            roles,
+            now=now,
+            reason="rolled Narwhal release",
+        )
+
     run_record.write(directory, record)
     deployment.derived_topology = None
 
@@ -3085,6 +3253,8 @@ def _adopt_release_into_run_record(
             for fact in spec.produces:
                 if fact in (entry.get("products") or {}):
                     dry_run.values[key(fact, instance)] = entry["products"][fact]
+            if stage_idx < router_idx:
+                entry["definition"] = KUBERNETES_GRAPH.definition(spec.name)
             if stage_idx == model_idx:
                 entry["input_digests"] = _recompute_digests(
                     dry_run, spec, instance, entry.get("input_digests") or {}, updated_inputs
@@ -3112,6 +3282,9 @@ def _adopt_release_into_run_record(
                         observed[fact] = runner.clock()
                 entry["observed_at"] = observed
 
+    record["narwhal_version"] = __version__
+    record["revision"] = runner.revision
+    record["graph_sha256"] = KUBERNETES_GRAPH.digest()
     record["updated_at"] = now
     run_record.write(directory, record)
 
@@ -3176,45 +3349,96 @@ def _execute_release_rollout(
     configured_payloads = [
         _spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order
     ]
-    status_doc, builds_doc = driver.router_status_and_builds(
-        configured_payloads, timeout_s=DEFAULT_TIMEOUT_S
+    marker = directory / "roll" / RELEASE_STATE_FILE
+    in_progress: str | None = None
+    in_progress_role: str | None = None
+    has_saved_release_state = False
+    if marker.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            saved = placement.read_json(marker)
+            if (
+                isinstance(saved, Mapping)
+                and saved.get("sidecar_image") == changes.new_sidecar_image
+            ):
+                has_saved_release_state = True
+                if isinstance(saved.get("role_artifacts"), Mapping):
+                    for saved_role, saved_meta in saved["role_artifacts"].items():
+                        if isinstance(saved_meta, Mapping):
+                            driver._role_artifacts[str(saved_role)] = dict(saved_meta)
+                if isinstance(saved.get("in_progress"), str):
+                    in_progress = saved["in_progress"]
+                if isinstance(saved.get("target_role"), str):
+                    in_progress_role = saved["target_role"]
+
+    def _persist_release_state(
+        active_iid: str | None = None, active_role: str | None = None
+    ) -> None:
+        payload: dict[str, Any] = {
+            "sidecar_image": changes.new_sidecar_image,
+            "role_artifacts": driver._role_artifacts,
+        }
+        if active_iid is not None:
+            payload["in_progress"] = active_iid
+        if active_role is not None:
+            payload["target_role"] = active_role
+        replace_private(marker, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode())
+
+    def _query_live_state() -> tuple[EngineContract, list[str], dict[str, str]]:
+        status_doc, builds_doc = driver.router_status_and_builds(
+            configured_payloads, timeout_s=DEFAULT_TIMEOUT_S
+        )
+        membership = status_doc.get("membership") or {}
+        if (status_doc.get("wave") or {}).get("active") or (membership.get("wave") or {}).get(
+            "active"
+        ):
+            raise shared_rollout.RollGateError("a whole-wave restart is active on the router")
+        if builds_doc.get("next") is not None:
+            raise shared_rollout.RollGateError(
+                "the router has an active next engine build; finish or withdraw it before rolling "
+                "the Narwhal release"
+            )
+        current_entry = builds_doc.get("current")
+        if not isinstance(current_entry, dict) or not isinstance(
+            current_entry.get("contract"), dict
+        ):
+            raise shared_rollout.RollGateError("the router has no complete current engine_contract")
+        rows = membership.get("engines") or []
+        non_active = [
+            f"{row['engine']} ({row['state']})"
+            for row in rows
+            if row.get("state") != "active" or not row.get("accepts_new")
+        ]
+        if non_active:
+            raise shared_rollout.RollGateError(
+                "every member engine must be active in placement before rolling: "
+                + ", ".join(non_active)
+            )
+        m_ids = [str(row["engine"]) for row in rows]
+        l_roles = {str(row["engine"]): str(row["role"]) for row in rows}
+        return EngineContract(**current_entry["contract"]), m_ids, l_roles
+
+    current_contract, member_ids, live_roles = _query_live_state()
+    extra_members = set(member_ids) - set(configured_order)
+    missing_members = [iid for iid in configured_order if iid not in member_ids]
+    resumable_missing = (
+        len(missing_members) == 1
+        and not extra_members
+        and (in_progress == missing_members[0] or (has_saved_release_state and in_progress is None))
     )
-    membership = status_doc.get("membership") or {}
-    if (status_doc.get("wave") or {}).get("active") or (membership.get("wave") or {}).get("active"):
-        raise shared_rollout.RollGateError("a whole-wave restart is active on the router")
-    if builds_doc.get("next") is not None:
-        raise shared_rollout.RollGateError(
-            "the router has an active next engine build; finish or withdraw it before rolling "
-            "the Narwhal release"
-        )
-    current_entry = builds_doc.get("current")
-    if not isinstance(current_entry, dict) or not isinstance(current_entry.get("contract"), dict):
-        raise shared_rollout.RollGateError("the router has no complete current engine_contract")
-    current_contract = EngineContract(**current_entry["contract"])
-    rows = membership.get("engines") or []
-    non_active = [
-        f"{row['engine']} ({row['state']})"
-        for row in rows
-        if row.get("state") != "active" or not row.get("accepts_new")
-    ]
-    if non_active:
-        raise shared_rollout.RollGateError(
-            "every member engine must be active in placement before rolling: "
-            + ", ".join(non_active)
-        )
-    member_ids = [str(row["engine"]) for row in rows]
-    live_roles = {str(row["engine"]): str(row["role"]) for row in rows}
-    if set(member_ids) != set(configured_order):
+    if extra_members or (missing_members and not resumable_missing):
         raise shared_rollout.RollGateError(
             f"router membership ({', '.join(member_ids)}) differs from the fleet file; "
             "run narwhal fleet reset first"
         )
 
-    sidecar_plan = _plan_sidecar_roll(configured_order, specs_by_id, live_roles)
-    if sidecar_plan is None:
+    if (
+        not missing_members
+        and not driver._role_artifacts
+        and _plan_sidecar_roll(configured_order, specs_by_id, live_roles) is None
+    ):
         deployment.announce(
-            "roll: keeping existing engine pods running because no single-engine order preserves "
-            "a live prefill-decode pair; rolling router pair and HAProxy"
+            "roll: keeping existing engine pods running because no single-engine order "
+            "preserves a live prefill-decode pair; rolling router pair and HAProxy"
         )
         _adopt_release_into_run_record(runner, keyed)
         return
@@ -3224,31 +3448,89 @@ def _execute_release_rollout(
     sts_ctx = driver._context("release-sts")
     statefulset = deployment.engine_stages._observed_engines(sts_ctx)
     revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
-
-    marker = directory / "roll" / RELEASE_STATE_FILE
-    if marker.is_file():
-        with contextlib.suppress(OSError, ValueError):
-            saved = placement.read_json(marker)
-            if (
-                isinstance(saved, Mapping)
-                and saved.get("sidecar_image") == changes.new_sidecar_image
-                and isinstance(saved.get("role_artifacts"), Mapping)
-            ):
-                for saved_role, saved_meta in saved["role_artifacts"].items():
-                    if isinstance(saved_meta, Mapping):
-                        driver._role_artifacts[str(saved_role)] = dict(saved_meta)
-
     cluster = deployment.cluster()
-    for iid, target_role in sidecar_plan:
+
+    def _pod_updated(iid: str) -> bool:
         role = _role_of(iid)
+        if role not in driver._role_artifacts:
+            return False
         pod = cluster.get(POD, role)
-        if pod is not None and role in driver._role_artifacts:
-            held_rev = (pod.get("metadata") or {}).get("labels", {}).get("controller-revision-hash")
-            sidecar_ok = (rollout.container(pod, SIDECAR_CONTAINER) or {}).get("ready")
-            engine_ok = (rollout.container(pod, ENGINE_CONTAINER) or {}).get("ready")
-            if held_rev == revision and sidecar_ok and engine_ok:
-                continue
+        if pod is None:
+            return False
+        held_rev = (pod.get("metadata") or {}).get("labels", {}).get("controller-revision-hash")
+        sidecar_ok = (rollout.container(pod, SIDECAR_CONTAINER) or {}).get("ready")
+        engine_ok = (rollout.container(pod, ENGINE_CONTAINER) or {}).get("ready")
+        return bool(held_rev == revision and sidecar_ok and engine_ok)
+
+    if missing_members:
+        absent = missing_members[0]
+        spec = specs_by_id[absent]
+        remaining_after = [
+            iid
+            for iid in configured_order
+            if iid != absent and not (iid in member_ids and _pod_updated(iid))
+        ]
+        prefills = sum(role == "prefill" for role in live_roles.values())
+        decodes = sum(role == "decode" for role in live_roles.values())
+        if spec.pin:
+            join_role = spec.role.value
+        elif prefills == 0 or (
+            prefills == 1 and any(live_roles.get(other) == "prefill" for other in remaining_after)
+        ):
+            join_role = "prefill"
+        elif decodes == 0 or (
+            decodes == 1 and any(live_roles.get(other) == "decode" for other in remaining_after)
+        ):
+            join_role = "decode"
+        else:
+            join_role = in_progress_role or spec.role.value
+        deployment.announce(f"roll: resuming {absent} replacement for Narwhal release upgrade")
+        _persist_release_state(absent, join_role)
+        if not _pod_updated(absent):
+            driver.relaunch_pod(
+                absent,
+                candidate=candidate,
+                current_contract=current_contract,
+                expected_next=None,
+                allow_same_contract=True,
+            )
+        join_doc = driver._builds_gate(
+            {
+                "verb": "join",
+                "entry": _spec_payload(spec, join_role),
+                "timeout_s": DEFAULT_TIMEOUT_S,
+            },
+            tag=f"join-{absent}",
+        )
+        if join_doc.get("outcome") != fleet_actions.OK:
+            raise shared_rollout.RollGateError(f"{absent} join refused: {join_doc.get('error')}")
+        _persist_release_state()
+        current_contract, member_ids, live_roles = _query_live_state()
+
+    first_pass = True
+    while True:
+        if not first_pass:
+            current_contract, member_ids, live_roles = _query_live_state()
+        first_pass = False
+        if set(member_ids) != set(configured_order):
+            raise shared_rollout.RollGateError(
+                f"router membership ({', '.join(member_ids)}) differs from the fleet file; "
+                "run narwhal fleet reset first"
+            )
+        remaining = [
+            iid for iid in configured_order if not (iid in member_ids and _pod_updated(iid))
+        ]
+        if not remaining:
+            break
+        dynamic_plan = _plan_sidecar_roll(remaining, specs_by_id, live_roles)
+        if dynamic_plan is None:
+            raise shared_rollout.RollGateError(
+                "current live roles leave no redundant engine to drain without losing a prefill "
+                f"or decode role (remaining: {', '.join(remaining)})"
+            )
+        iid, target_role = dynamic_plan[0]
         deployment.announce(f"roll: draining and replacing {iid} for Narwhal release upgrade")
+        _persist_release_state(iid, target_role)
         leave_doc = driver._builds_gate(
             {
                 "verb": "leave",
@@ -3278,20 +3560,7 @@ def _execute_release_rollout(
         )
         if join_doc.get("outcome") != fleet_actions.OK:
             raise shared_rollout.RollGateError(f"{iid} join refused: {join_doc.get('error')}")
-        replace_private(
-            marker,
-            (
-                json.dumps(
-                    {
-                        "sidecar_image": changes.new_sidecar_image,
-                        "role_artifacts": driver._role_artifacts,
-                    },
-                    indent=2,
-                    sort_keys=True,
-                )
-                + "\n"
-            ).encode(),
-        )
+        _persist_release_state()
 
     driver.prune_engine_configmaps(candidate)
     _adopt_release_into_run_record(

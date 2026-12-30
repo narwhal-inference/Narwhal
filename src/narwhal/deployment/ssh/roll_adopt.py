@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from narwhal import __version__
 from narwhal.contracts import canonical_digest
 from narwhal.files import digest as file_digest
 from narwhal.files import replace_private, write_private
@@ -556,6 +557,7 @@ def adopt_promoted_rollout(
             for fact in spec.produces:
                 if fact in (entry.get("products") or {}):
                     dry_run.values[key(fact, instance)] = entry["products"][fact]
+            entry["definition"] = DEPLOY_GRAPH.definition(spec.name)
             if stage_idx < discover_idx:
                 continue
             attempt_dir = directory / entry["directory"]
@@ -577,6 +579,9 @@ def adopt_promoted_rollout(
             else:
                 entry["observed_at"] = {}
 
+    record["narwhal_version"] = __version__
+    record["revision"] = runner.revision
+    record["graph_sha256"] = DEPLOY_GRAPH.digest()
     record["updated_at"] = now
     run_record.write(directory, record)
     if unlink_marker:

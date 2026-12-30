@@ -17,6 +17,7 @@ from narwhal.deployment.spec.role_env import write_environment
 from narwhal.deployment.ssh import inputs as ssh_inputs
 from narwhal.deployment.ssh import release_rollout
 from narwhal.deployment.ssh import rollout as ssh_rollout
+from narwhal.deployment.ssh.target import deployment as stage_run
 from narwhal.fleet import actions
 from narwhal.provenance import stamp
 
@@ -534,7 +535,119 @@ def _seed_ssh_run(
         "stages": stages,
     }
     run_record.write(run_dir, record)
+    _seed_remaining_graph_stages(run_dir, base_env, loaded.release)
     return run_dir, v2_path, base_env
+
+
+def _seed_remaining_graph_stages(
+    run_dir: Path,
+    env: dict[str, str],
+    release: Any,
+) -> None:
+    """Seed all remaining `DEPLOY_GRAPH` stages and real `v1` digests so `plan` holds."""
+    from narwhal.deployment.capacity import cache_groups
+    from narwhal.deployment.pipeline.run_record import key
+    from narwhal.deployment.pipeline.runner.run import Run
+
+    record = run_record.read(run_dir)
+    salt = run_record.salt(run_dir)
+    stages = record["stages"]
+    cg_dir = run_dir / "stages/cache-groups/fleet/attempt-1"
+    cg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (cg_dir / cache_groups.EVIDENCE).write_text(json.dumps({"groups": []}) + "\n")
+    stages.setdefault(
+        "cache-groups",
+        {
+            "stage": "cache-groups",
+            "instance": "",
+            "scope": "fleet",
+            "attempt": 1,
+            "directory": "stages/cache-groups/fleet/attempt-1",
+            "status": "passed",
+            "products": {},
+            "processes": [],
+            "outputs": [],
+            "input_digests": {},
+            "definition": DEPLOY_GRAPH.definition("cache-groups"),
+            "started_at": 1.0,
+            "ended_at": 2.0,
+            "failure": None,
+            "invalidation": None,
+            "reasons": ["seeded"],
+            "reused": None,
+            "observed_at": {},
+            "live_outputs": [],
+            "command": None,
+            "jobs": [],
+            "job_uids": {},
+            "stale_jobs": [],
+        },
+    )
+    run_record.write(run_dir, record)
+
+    v1_inputs = ssh_inputs.inputs(env)
+    deployment = stage_run.Deployment(run_dir, env, dry=True, release=release)
+    runner = deployment.runner()
+    order = DEPLOY_GRAPH.order()
+    dry_run = Run(runner, v1_inputs, None, order, dry=True)
+    dry_run.record = record
+    dry_run._key(record, salt)
+    scope_names = {
+        "W": "fleet",
+        "H": "host",
+        "E": "engine",
+        "R": "router",
+        "G": "group",
+        "X": "edge",
+    }
+    for stage_name in order:
+        spec = DEPLOY_GRAPH.stages[stage_name]
+        try:
+            instances = list(dry_run.instances_of(spec))
+        except (ValueError, KeyError, OSError):
+            continue
+        for instance in instances:
+            skey = key(stage_name, instance)
+            if skey not in stages:
+                rel = f"stages/{stage_name}/{instance or 'fleet'}/attempt-1"
+                (run_dir / rel).mkdir(mode=0o700, parents=True, exist_ok=True)
+                stages[skey] = {
+                    "stage": stage_name,
+                    "instance": instance,
+                    "scope": scope_names.get(spec.scope, spec.scope),
+                    "attempt": 1,
+                    "directory": rel,
+                    "status": "passed",
+                    "products": {fact: {"seeded": True} for fact in spec.produces},
+                    "processes": [],
+                    "outputs": [],
+                    "input_digests": {},
+                    "definition": DEPLOY_GRAPH.definition(stage_name),
+                    "started_at": 1.0,
+                    "ended_at": 2.0,
+                    "failure": None,
+                    "invalidation": None,
+                    "reasons": ["seeded"],
+                    "reused": None,
+                    "observed_at": {},
+                    "live_outputs": [],
+                    "command": None,
+                    "jobs": [],
+                    "job_uids": {},
+                    "stale_jobs": [],
+                }
+            entry = stages[skey]
+            for fact in spec.produces:
+                if fact in (entry.get("products") or {}):
+                    dry_run.values[key(fact, instance)] = entry["products"][fact]
+            entry["definition"] = DEPLOY_GRAPH.definition(stage_name)
+            stage_dir = run_dir / str(entry["directory"])
+            if stage_dir.is_dir():
+                entry["outputs"] = dry_run.outputs(stage_dir, set())
+            entry["input_digests"] = release_rollout._recompute_stage_digests(
+                dry_run, spec, instance, entry.get("input_digests") or {}, v1_inputs
+            )
+    run_record.write(run_dir, record)
 
 
 class _RouterPairSim:
@@ -732,6 +845,18 @@ def test_ssh_release_roll_paired_router_sequencing_and_zero_restart_adopt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_dir, v2_manifest, _ = _seed_ssh_run(tmp_path, fleet_file, count=2, paired=True)
+    # Simulate an earlier release whose stage definitions differ from the upgraded graph.
+    seeded = run_record.read(run_dir)
+    for stale_stage in (
+        "access[node-1]",
+        "witness-start",
+        "sidecar-start[engine-1]",
+        "router-start[node-1]",
+        "profile",
+        "trial",
+    ):
+        seeded["stages"][stale_stage]["definition"] = "sha256:" + "0" * 64
+    run_record.write(run_dir, seeded)
     v2_sha = hashlib.sha256(v2_manifest.read_bytes()).hexdigest()
     fleet_file.write_text(
         _paired_fleet_yaml(image=IMAGE, version="1.1.0", manifest_sha=v2_sha, count=2, paired=True)
@@ -794,14 +919,23 @@ def test_ssh_release_roll_paired_router_sequencing_and_zero_restart_adopt(
     loaded_v2 = fleet_spec.load(
         fleet_file, target="ssh", environ={}, manifest=True, release_file=v2_manifest, signed=False
     )
+    v2_env = {**fleet_spec.workstation({}), **loaded_v2.env}
     salt = run_record.salt(run_dir)
-    v2_inputs = ssh_inputs.inputs({**fleet_spec.workstation({}), **loaded_v2.env})
+    v2_inputs = ssh_inputs.inputs(v2_env)
     assert record["inputs"]["release"]["digest"] == run_record.keyed(
         salt, v2_inputs["release"].digest
     )
     assert record["inputs"]["router"]["digest"] == run_record.keyed(
         salt, v2_inputs["router"].digest
     )
+    from types import SimpleNamespace
+
+    deployment = stage_run.Deployment(run_dir, v2_env, dry=True, release=loaded_v2.release)
+    deployment.recorded_fabric = lambda: SimpleNamespace(edges=lambda: [])  # type: ignore[assignment]
+    runner = deployment.runner()
+    runner.probes = {name: (lambda _inst, val: val) for name in runner.probes}
+    plan = runner.plan(v2_inputs)
+    assert [(d.key, d.reasons) for d in plan.decisions if d.ran] == []
 
 
 def test_ssh_release_roll_paired_when_standby_currently_holds_lease(
@@ -1098,3 +1232,30 @@ def test_ssh_combined_engine_image_and_release_roll_orchestrates_engines_then_ro
         == "rtr-v2"
     )
     assert any(s == "router-start" for s in DEPLOY_GRAPH.order())
+
+
+def test_ssh_roll_refuses_allow_outage_on_paired_router_release(
+    tmp_path: Path,
+    fleet_file: Path,
+    deploy: Callable[..., tuple[int, dict[str, Any]]],
+) -> None:
+    run_dir, v2_manifest, _ = _seed_ssh_run(tmp_path, fleet_file, count=2, paired=True)
+    v2_sha = hashlib.sha256(v2_manifest.read_bytes()).hexdigest()
+    fleet_file.write_text(
+        _paired_fleet_yaml(image=IMAGE, version="1.1.0", manifest_sha=v2_sha, count=2, paired=True)
+    )
+
+    status, result = deploy(
+        "roll",
+        "--fleet",
+        str(fleet_file),
+        "--run",
+        str(run_dir),
+        "--release-manifest",
+        str(v2_manifest),
+        "--skip-signature-check",
+        "--allow-outage",
+    )
+
+    assert (status, result["status"]) == (2, "invalid_input")
+    assert "--allow-outage" in result["errors"][0]["message"]

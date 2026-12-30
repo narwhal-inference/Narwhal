@@ -85,7 +85,7 @@ narwhal fleet status
 
 ## Roll an engine image or release on SSH hosts
 
-`narwhal deploy roll` updates `spec.engines.image`, `spec.release`, or both on a running SSH fleet while serving. When `spec.engines.image` changes, it replaces engines one at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds). When `spec.release` changes, it pulls new release images, upgrades sidecars and the witness, rolls routers standby-first, and updates HAProxy.
+`narwhal deploy roll` updates `spec.engines.image`, `spec.release`, or both on a running SSH fleet while serving. When `spec.engines.image` changes, it replaces engines one at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds). When `spec.release` changes, it pulls new release images and rolls sidecars and routers standby-first. On paired-router fleets, it also upgrades the witness and HAProxy.
 
 Requirements:
 
@@ -106,7 +106,7 @@ narwhal deploy roll
 
 Pass `--release-manifest FILE` when the workstation cannot reach GitHub. Pass `--stop-after N` (`N >= 2`) during an engine-image roll to pause after `N` engines, then rerun `narwhal deploy roll` to finish. If the first pair fails validation, `roll` restores the previous image. On a later failure or interrupt, fix the cause and rerun `narwhal deploy roll` to resume.
 
-Routers accept handoff snapshots from the preceding release and keep accepted engine builds across failover. Upgrade one release compatibility window at a time. After routers and sidecars finish upgrading, `narwhal deploy roll` updates the run record. The next `narwhal deploy plan` and `narwhal deploy run` hold every stage with zero restarts. If you also change another fleet setting such as `spec.slo`, `run` executes only the stages affected by that change. Neither `plan` nor `run` adopts an incomplete `--stop-after` roll or a failed later roll.
+Routers accept handoff snapshots from the preceding release and keep accepted engine builds across failover. Upgrade one release compatibility window at a time. A release roll updates the run record at completion. An engine-image roll records promotion for the next `narwhal deploy plan` or `narwhal deploy run` to adopt. In both cases, the next `plan` and `run` hold every stage with zero restarts. If you also change another fleet setting such as `spec.slo`, `run` executes only the stages affected by that change. Neither `plan` nor `run` adopts an incomplete `--stop-after` roll or a failed later roll.
 
 ## Upgrade a fleet on Kubernetes
 
@@ -162,7 +162,7 @@ narwhal deploy status --target kubernetes
 
 ## Roll an engine image or release on Kubernetes
 
-Changing only `spec.engines.image`, `spec.release`, or chart Narwhal images rolls a running Kubernetes fleet while serving. The router `StatefulSet` uses `OnDelete`. The controller checks peer health, replaces the standby pod first, checks `shadowing`, and then replaces the primary pod.
+Changing only `spec.engines.image`, `spec.release`, or chart Narwhal images rolls a running Kubernetes fleet while serving. The router `StatefulSet` uses `OnDelete`. The controller checks router-pair health and replaces the standby pod first. Once the upgraded standby reports `shadowing`, the controller fails over and replaces the primary pod.
 
 Requirements:
 
@@ -179,9 +179,9 @@ For a Narwhal release upgrade, first apply the new CRD and upgrade the Helm char
 narwhal deploy roll --target kubernetes
 ```
 
-`narwhal deploy roll --target kubernetes` refuses changes outside `spec.engines.image` and `spec.release`, applies the NarwhalFleet, and follows reconciliation until ready. You can also apply the NarwhalFleet through GitOps. For an engine-image change, the controller inspects the candidate image with zero-GPU Jobs and replaces an initial prefill-decode pair. It then rolls the remaining pods one by one, promotes the build, and rolls the router pair standby-first.
+`narwhal deploy roll --target kubernetes` refuses changes outside `spec.engines.image` and `spec.release`. It applies the NarwhalFleet and follows reconciliation until ready. You can also apply the NarwhalFleet through GitOps. For an engine-image change, the controller inspects the candidate image with zero-GPU Jobs and replaces an initial prefill-decode pair. It rolls the remaining pods one by one, then promotes the build and rolls the router pair standby-first.
 
-If a check fails before promotion, or if the standby is not shadowing, the controller sets `Stalled` to `True` (`"reason": "StageFailed"`). The remaining engines and primary router keep serving. Fix the reported cause, then trigger another reconciliation. If another field changed or an engine-image roll has too few engines, the controller falls back to a full `discover` pass.
+The controller sets `Stalled` to `True` (`"reason": "StageFailed"`) when a pre-promotion check fails or the standby is not shadowing. The remaining engines and primary router keep serving. Fix the reported cause, then trigger another reconciliation. If another field changed or an engine-image roll has too few engines, the controller falls back to a full `discover` pass.
 
 ## Upgrade across the control token on read routes
 

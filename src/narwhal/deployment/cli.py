@@ -252,7 +252,8 @@ def add_commands(commands: Any) -> None:
                     "--run",
                     type=Path,
                     help="run directory for the deployment "
-                    f"(default: {RUNS}/NAME from spec.ssh.monitoring.fleetName)",
+                    f"(default: {RUNS}/NAME from spec.ssh.monitoring.fleetName or "
+                    "metadata.namespace)",
                 )
                 action.add_argument(
                     "--target",
@@ -303,11 +304,6 @@ def add_commands(commands: Any) -> None:
                     action="store_true",
                     help="accept the serving outage when upgrading the sole router of a "
                     "single-router SSH fleet",
-                )
-                action.add_argument(
-                    "--namespace",
-                    metavar="NAME",
-                    help="Kubernetes namespace for the fleet with --target kubernetes",
                 )
                 roll_release = action.add_mutually_exclusive_group()
                 roll_release.add_argument(

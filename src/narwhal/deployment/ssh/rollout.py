@@ -1,4 +1,4 @@
-"""Rolling engine-image upgrades on SSH hosts (`narwhal deploy roll`)."""
+"""Rolling engine-image and Narwhal release upgrades on SSH hosts (`narwhal deploy roll`)."""
 
 from __future__ import annotations
 
@@ -2368,6 +2368,12 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                 return _gate_failed(str(error), {"run": str(directory)})
 
         urls = release_rollout.router_urls(env)
+        if allow_outage and (not changes.release_changed or len(urls) >= 2):
+            invalid(
+                "roll",
+                ["--allow-outage applies to single-router SSH release upgrades only"],
+            )
+            return 2
         if changes.release_changed and len(urls) < 2 and not allow_outage:
             return _gate_failed(
                 "upgrading a single router stops serving requests until it starts again; "

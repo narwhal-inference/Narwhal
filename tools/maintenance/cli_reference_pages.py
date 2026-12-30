@@ -448,8 +448,8 @@ PAGES: tuple[Page, ...] = (
                     "roll",
                     _list(
                         "`roll` applies to SSH hosts and Kubernetes (`--target kubernetes`).",
-                        "On SSH hosts, requires the fleet file and a run record with `discover`, "
-                        "`images`, `roles`, `fleet-limits`, and `router-start` passed.",
+                        "On SSH hosts, `roll` requires the fleet file and a run record with "
+                        "`discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.",
                         "`--deadline` is positive and at most 86400, `--timeout` is positive, "
                         "and `--stop-after` is at least 2 (SSH hosts only).",
                         "`--allow-outage` applies to single-router SSH release upgrades only.",

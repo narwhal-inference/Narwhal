@@ -1,4 +1,4 @@
-"""Kubernetes target handlers for `narwhal deploy` plan, run, status, and down."""
+"""Kubernetes target handlers for `narwhal deploy` plan, run, roll, status, and down."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from ..spec import fleet_env as spec_fleet_env
 from ..spec import inputs as deploy_inputs
 from ..spec import topology
 from ..spec.fleet_resource import identity as fleet_resource
+from ..spec.fleet_resource.crd import with_defaults
 from . import cli as kubernetes_cli
 from . import cluster as cluster_client
 from . import placement
@@ -696,8 +697,10 @@ def _cluster_down(args: argparse.Namespace, env: dict[str, str]) -> int:
 
 def _only_roll_spec_changed(live: Mapping[str, Any], wanted: Mapping[str, Any]) -> str:
     """Verify only `spec.engines.image` or `spec.release` differs between `live` and `wanted`."""
-    live_spec = dict(live.get("spec") or {})
-    wanted_spec = dict(wanted.get("spec") or {})
+    live_norm = with_defaults(dict(live))
+    wanted_norm = with_defaults(dict(wanted))
+    live_spec = dict(live_norm.get("spec") or {})
+    wanted_spec = dict(wanted_norm.get("spec") or {})
     if live_spec.get("stopped"):
         return "cannot roll a stopped fleet; start it with narwhal deploy run --target kubernetes"
     live_spec.pop("stopped", None)

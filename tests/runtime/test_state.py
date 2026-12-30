@@ -583,3 +583,19 @@ def test_apply_preserves_mid_roll_builds_when_standby_fleet_matches_next_contrac
     assert replacement.builds.bound == ("d1",)
     assert replacement.builds.on_next == {"d1"}
     assert replacement.scheduler.builds == {"p0": "current", "d0": "current", "d1": "next"}
+
+
+def test_apply_drops_saved_current_contract_when_fleet_removes_engine_contract(
+    make_router, contract
+):
+    earlier = make_router(engine_contract=contract)
+    doc = state.snapshot(earlier)
+    replacement = make_router(engine_contract=None)
+
+    report = state.apply(replacement, doc)
+
+    assert report.applied
+    assert replacement.cfg.engine_contract is None
+    assert replacement.builds.current is None
+    assert replacement.builds.next is None
+    assert replacement.builds.origin is None

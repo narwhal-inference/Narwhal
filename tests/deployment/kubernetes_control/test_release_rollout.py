@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from narwhal.deployment.capacity import fabric
 from narwhal.deployment.kubernetes import objects as kubernetes_objects
 from narwhal.deployment.kubernetes.controller import reconcile
 from narwhal.deployment.kubernetes.controller.controller import Controller
@@ -37,6 +38,7 @@ from .test_engine_rollout import (
 from .test_reconcile import reconcile_once
 
 NEXT_NARWHAL_IMAGE = "registry.example.com/narwhal@sha256:" + "8" * 64
+NEXT_HOST_IMAGE = "registry.example.com/narwhal-host@sha256:" + "6" * 64
 NEXT_HAPROXY_IMAGE = "registry.example.com/haproxy@sha256:" + "7" * 64
 NODES_2 = ("gpu-a", "gpu-b")
 NODES_3 = ("gpu-a", "gpu-b", "gpu-c")
@@ -182,7 +184,7 @@ class _OnDeleteRouterSim:
 def _write_discover_release(
     run_directory: Path, settings: Any, *, engine_image: str = ENGINE_IMAGE
 ) -> None:
-    """Persist `config/release.json` into the seeded `discover` attempt and refresh its outputs."""
+    """Write `config/release.json` into the seeded `discover` attempt."""
     record = run_record.read(run_directory)
     disc_dir = run_directory / record["stages"]["discover"]["directory"]
     write_json(
@@ -369,6 +371,16 @@ def test_kubernetes_release_roll_three_engines_replaces_sidecars_one_by_one_then
     )
     assert sidecar_container["image"] == NEXT_NARWHAL_IMAGE
 
+    # Adopted cache-groups stays consistent with the updated discover launch configs.
+    adopted = run_record.read(run_directory)
+    disc_dir = run_directory / adopted["stages"]["discover"]["directory"]
+    groups_dir = run_directory / adopted["stages"]["cache-groups"]["directory"]
+    from narwhal.deployment.spec.hosts import Host
+
+    hosts = [Host(node, NAMESPACE, None, (f"engine-{idx}",)) for idx, node in enumerate(NODES_3, 1)]
+    engines = fabric.read_engines(hosts, disc_dir / "package")
+    fabric.read_groups(groups_dir / "cache-groups.json", engines)
+
     # Second pass is a no-op with zero engine or router restarts.
     sim.deleted_engines.clear()
     sim.deleted_routers.clear()
@@ -412,3 +424,175 @@ def test_kubernetes_combined_release_and_engine_image_roll_five_engines(
     assert NARWHAL_IMAGE != NEXT_NARWHAL_IMAGE
     for rname in ("router-0", "router-1"):
         assert api.get(POD, rname)["status"]["containerStatuses"][0]["image"] == NEXT_NARWHAL_IMAGE
+
+
+def _unpin_fleet(run_directory: Path) -> None:
+    """Clear `pin` on every engine in the recorded `fleet-limits` fleet file."""
+    from narwhal.files import digest as file_digest
+
+    record = run_record.read(run_directory)
+    lim_path = run_directory / record["stages"]["fleet-limits"]["directory"] / "fleet.json"
+    fleet_json = json.loads(lim_path.read_text())
+    for entry in fleet_json["engines"]:
+        entry["pin"] = False
+    lim_path.write_text(json.dumps(fleet_json, indent=2) + "\n")
+    for item in record["stages"]["fleet-limits"]["outputs"]:
+        if item["path"].endswith("fleet.json"):
+            item["size"] = lim_path.stat().st_size
+            item["sha256"] = file_digest(lim_path)
+    run_record.write(run_directory, record)
+
+
+@pytest.mark.timeout(30)
+def test_kubernetes_release_roll_from_pre_1187_fleet_changing_host_image(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+) -> None:
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path, nodes=NODES_2
+    )
+    # Remove config/release.json to simulate a fleet reconciled before #1187, and sync the
+    # synthetic fixture's engine-prepare UIDs with the controller settings.
+    seeded = run_record.read(run_directory)
+    disc_release = (
+        run_directory / seeded["stages"]["discover"]["directory"] / "config" / "release.json"
+    )
+    disc_release.unlink(missing_ok=True)
+    seeded["stages"]["discover"]["outputs"] = [
+        row
+        for row in seeded["stages"]["discover"]["outputs"]
+        if not row["path"].endswith("release.json")
+    ]
+    prep_launch = (
+        run_directory
+        / seeded["stages"]["engine-prepare[engine-1]"]["directory"]
+        / "launch"
+        / "launch.json"
+    )
+    prep_doc = json.loads(prep_launch.read_text())
+    prep_doc["kubernetes"]["sidecar_user"] = settings.values["sidecarUser"]
+    prep_doc["kubernetes"]["sidecar_group"] = settings.values["runAsGroup"]
+    prep_launch.write_text(json.dumps(prep_doc, indent=2) + "\n")
+    run_record.write(run_directory, seeded)
+    sim = _OnDeleteRouterSim(api, harness, active_pod="router-0", shadowing=True)
+    sim.attach()
+
+    settings.values["image"] = NEXT_NARWHAL_IMAGE
+    settings.values["hostImage"] = NEXT_HOST_IMAGE
+    edited = copy.deepcopy(fleet_doc)
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Ready")[:2] == ("True", "Passed"), condition(api, "Stalled")
+    assert harness.stop_engines_deleted == []
+    assert sim.deleted_routers == ["router-1", "router-0"]
+
+
+@pytest.mark.timeout(30)
+def test_kubernetes_sidecar_roll_replans_after_role_switch_between_pods(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+) -> None:
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path, nodes=NODES_3
+    )
+    _unpin_fleet(run_directory)
+    _write_discover_release(run_directory, settings)
+    sim = _OnDeleteRouterSim(api, harness, active_pod="router-0", shadowing=True)
+    sim.attach()
+
+    # After engine-2 joins as prefill, simulate the RoleController switching it back to decode.
+    base_job = api.run_job
+    switched = {"done": False}
+    leave_live_prefills: list[int] = []
+
+    def tracking_job(job: dict[str, Any]) -> tuple[Any, ...]:
+        res = base_job(job)
+        if harness.events and harness.events[-1][0] == "leave":
+            left_iid = harness.events[-1][1]
+            # Check remaining members still hold at least one prefill and one decode.
+            remaining_roles = [
+                row["role"] for iid, row in harness.members.items() if iid != left_iid
+            ]
+            leave_live_prefills.append(sum(r == "prefill" for r in remaining_roles))
+            assert "prefill" in remaining_roles
+            assert "decode" in remaining_roles
+        if (
+            not switched["done"]
+            and harness.events
+            and harness.events[-1] == ("join", ("n2", "prefill"))
+        ):
+            harness.members["n2"]["role"] = "decode"
+            switched["done"] = True
+        return res
+
+    api.run_job = tracking_job  # type: ignore[method-assign]
+
+    settings.values["image"] = NEXT_NARWHAL_IMAGE
+    edited = copy.deepcopy(fleet_doc)
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Ready")[:2] == ("True", "Passed"), condition(api, "Stalled")
+    assert switched["done"] is True
+    assert all(count >= 1 for count in leave_live_prefills)
+    assert sim.deleted_engines == ["engine-2", "engine-3", "engine-1"]
+
+
+@pytest.mark.timeout(30)
+def test_kubernetes_sidecar_roll_resumes_after_mid_step_failure_between_leave_and_join(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+) -> None:
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path, nodes=NODES_3
+    )
+    _unpin_fleet(run_directory)
+    _write_discover_release(run_directory, settings)
+    sim = _OnDeleteRouterSim(api, harness, active_pod="router-0", shadowing=True)
+    sim.attach()
+
+    base_delete = api.delete
+    failed_once = {"done": False}
+
+    def fail_on_first_engine_delete(kind: Any, name: str, **kwargs: Any) -> bool:
+        if kind is POD and name == "engine-2" and not failed_once["done"]:
+            failed_once["done"] = True
+            raise RuntimeError("transient pod delete interruption")
+        return base_delete(kind, name, **kwargs)
+
+    api.delete = fail_on_first_engine_delete  # type: ignore[method-assign]
+
+    settings.values["image"] = NEXT_NARWHAL_IMAGE
+    edited = copy.deepcopy(fleet_doc)
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+    assert condition(api, "Ready")[:2] == ("False", "Retrying")
+    assert "n2" not in harness.members
+
+    # Next reconcile resumes relaunch + join for absent n2 without failing on membership mismatch.
+    clock.sleep(60.0)
+    reconcile_once(controller)
+
+    assert condition(api, "Ready")[:2] == ("True", "Passed"), condition(api, "Stalled")
+    assert set(harness.members) == {"n1", "n2", "n3"}
+    assert set(sim.deleted_engines) == {"engine-1", "engine-2", "engine-3"}
+    assert sim.deleted_routers == ["router-1", "router-0"]

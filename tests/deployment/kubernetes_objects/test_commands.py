@@ -7,6 +7,7 @@ import json
 import pytest
 
 from narwhal import command
+from narwhal.deployment.spec.fleet_resource.crd import with_defaults
 
 from .conftest import UID, condition, stored, write_record
 from .test_rollout import manifest, pinned
@@ -31,8 +32,8 @@ def deploy(tmp_path, monkeypatch, capsys, fleet_document):
 
 
 def live(fleet_document: dict, *conditions: dict, managers: tuple = (), **status) -> dict:
-    """Stored fleet with conditions, status fields and managed fields."""
-    found = stored(fleet_document, conditions=list(conditions), **status)
+    """Stored fleet with API-server defaults, conditions, status fields and managed fields."""
+    found = stored(with_defaults(fleet_document), conditions=list(conditions), **status)
     found["metadata"]["managedFields"] = list(managers)
     return found
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from narwhal import __version__
 from narwhal.contracts import canonical_digest
 from narwhal.files import digest as file_digest
 from narwhal.files import replace_private, write_private
@@ -747,7 +748,6 @@ async def roll_routers(
     )
     steps.append({"host": other_host.id, "role": "standby", "outcome": "ok"})
 
-    # Re-verify the upgraded standby shadows the active primary immediately before failover.
     recheck = await actions.status(client, None, timeout_s=min(timeout_s, actions.READ_SECONDS))
     recheck_ok, re_holder, re_shadow, re_detail = fleet_restart.check_router_verified(
         recheck, paired=True
@@ -1144,11 +1144,17 @@ def adopt_release_rollout(
             for fact in spec.produces:
                 if fact in (entry.get("products") or {}):
                     dry_run.values[key(fact, instance)] = entry["products"][fact]
+            entry["definition"] = DEPLOY_GRAPH.definition(spec.name)
             if stage_name == "access":
                 continue
             stage_dir = directory / str(entry["directory"])
             if stage_dir.is_dir():
-                entry["outputs"] = dry_run.outputs(stage_dir, set())
+                live = {
+                    (directory / rel_live).resolve()
+                    for rel_live in (entry.get("live_outputs") or ())
+                    if isinstance(rel_live, str)
+                }
+                entry["outputs"] = dry_run.outputs(stage_dir, live)
             entry["input_digests"] = _recompute_stage_digests(
                 dry_run, spec, instance, entry.get("input_digests") or {}, current_inputs
             )
@@ -1159,5 +1165,8 @@ def adopt_release_rollout(
                 if DEPLOY_GRAPH.facts[fact].kind == LIVE
                 and ((skey, fact) in observed_live or fact in previous_obs)
             }
+    record["narwhal_version"] = __version__
+    record["revision"] = runner.revision
+    record["graph_sha256"] = DEPLOY_GRAPH.digest()
     record["updated_at"] = now
     run_record.write(directory, record)
