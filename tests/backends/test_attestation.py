@@ -452,6 +452,12 @@ def test_sglang_evidence_records_the_server_contract_and_bootstrap(sglang_contex
     assert contract["kv_cache_dtype"] == "auto"
     assert (contract["connector"], contract["speculative_config"]) == ("mooncake", "disabled")
     assert contract["speculative_cache_compatible"] is True
+    assert evidence.launch == {
+        "bootstrap": {"bootstrap_host": "10.0.0.1", "bootstrap_port": 8998},
+        "role_switch": True,
+        "decode_cuda_graph_memory_gb": 2,
+        "max_running_requests": 8,
+    }
 
 
 @pytest.mark.parametrize(
@@ -493,12 +499,6 @@ def test_sglang_evidence_attests_speculative_cache_compatibility(
     assert evidence.contract["speculative_config"] == expected_cfg
     assert evidence.contract["speculative_cache_compatible"] is compatible
     assert evidence.sources["speculative_cache_compatible"].name == "server-info.json"
-    assert evidence.launch == {
-        "bootstrap": {"bootstrap_host": "10.0.0.1", "bootstrap_port": 8998},
-        "role_switch": True,
-        "decode_cuda_graph_memory_gb": 2,
-        "max_running_requests": 8,
-    }
 
 
 @pytest.mark.parametrize(
@@ -630,6 +630,8 @@ def test_trtllm_evidence_records_the_configuration_contract(tmp_path):
     assert evidence.engine_version == "1.4.0"
     assert (contract["model_dtype"], contract["kv_cache_dtype"]) == ("bfloat16", "auto")
     assert (contract["connector"], contract["speculative_config"]) == ("UCX", '{"a": 2, "b": 1}')
+    assert contract["speculative_cache_compatible"] is None
+    assert "speculative_cache_compatible" not in evidence.sources
 
 
 def test_trtllm_evidence_attests_launch_kv_cache_dtype(tmp_path, runtime):

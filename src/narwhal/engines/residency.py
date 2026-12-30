@@ -522,6 +522,21 @@ class ResidencyIndex:
     def _gpu(medium: str | None) -> bool:
         return medium is None or medium == GPU_MEDIUM
 
+    def _named_for_size(
+        self, block_hash: Hashable, block_size: int, preferred: _Group
+    ) -> bytes | None:
+        if (entry := preferred.blocks.get(block_hash)) is not None and entry[0] is not None:
+            return entry[0]
+        for other in self._groups.values():
+            if (
+                other is not preferred
+                and (other.block_size or self.block_size) == block_size
+                and (entry := other.blocks.get(block_hash)) is not None
+                and entry[0] is not None
+            ):
+                return entry[0]
+        return None
+
     def _store(self, event: StoredBlocks) -> None:
         if not self._gpu(event.medium):
             return
@@ -541,12 +556,11 @@ class ResidencyIndex:
         self.block_size = min(sizes) if sizes else None
         self._touched.setdefault(event.group, {})
         if event.complete:
-            if event.parent_hash is None:
-                parent = None
-            elif (parent_entry := group.blocks.get(event.parent_hash)) is not None:
-                parent = parent_entry[0]
-            else:
-                parent = self._named.get(event.parent_hash)
+            parent = (
+                None
+                if event.parent_hash is None
+                else self._named_for_size(event.parent_hash, event.block_size, group)
+            )
             identities: Sequence[bytes | None] | None = stored_identities(
                 event, self.model, self.tokenizer, parent
             )
@@ -554,12 +568,12 @@ class ResidencyIndex:
                 identities = [None] * len(event.block_hashes)
         else:
             same_size: dict[Hashable, bytes] = {}
-            for other in self._groups.values():
-                if other.block_size == event.block_size:
-                    for bhash, entry in other.blocks.items():
-                        if entry[0] is not None:
-                            same_size[bhash] = entry[0]
-            identities = matched_identities(event, same_size or self._named)
+            for block_hash in event.block_hashes:
+                if (
+                    identity := self._named_for_size(block_hash, event.block_size, group)
+                ) is not None:
+                    same_size[block_hash] = identity
+            identities = matched_identities(event, same_size)
         for block_hash, identity in zip(event.block_hashes, identities, strict=True):
             self._touch(event.group, group, identity)
             group.add(block_hash, identity)

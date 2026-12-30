@@ -96,12 +96,12 @@ The router skips prefix lookup and estimates the request cold when any of these 
 - The prompt does not supply token IDs and `engine.tokenize` is `false`.
 - The prompt contains fewer than two tokens.
 - The engine returns zero token IDs.
-- `engine_contract` sets `speculative_config` to an active method and `speculative_cache_compatible` is not `true`.
+- `engine_contract.speculative_config` is neither empty nor `disabled`, and `speculative_cache_compatible` is not `true`.
 - The request body includes non-text content, `truncate_prompt_tokens`, or a render field that the backend does not match during tokenization.
 
-vLLM matches `documents` and `reasoning_effort` on Jinja chat templates, and SGLang matches `reasoning_effort`. Requests that set `truncate_prompt_tokens`, `documents` on SGLang, or `reasoning_effort` on vLLM Harmony models bypass prefix lookup.
+vLLM matches `documents` and `reasoning_effort` on Jinja chat templates, and SGLang matches `reasoning_effort`. Requests that set `truncate_prompt_tokens`, `documents` on SGLang, or `reasoning_effort` on vLLM Harmony (`GptOssForCausalLM`) models bypass prefix lookup.
 
-When an engine enables Multi-Token Prediction (MTP) or EAGLE speculative decoding, the sidecar tracks both target and draft cache groups with per-group block sizes. The router credits only the leading prefix covered by every group so draft-block eviction lowers the matched prefix immediately. Speculative methods without complete KV events keep `speculative_cache_compatible` set to `false` and fall back to cold sizing.
+When an engine enables multi-token prediction (MTP) or EAGLE speculative decoding, the sidecar tracks target and draft cache groups with per-group block sizes. The router credits only the leading prefix covered by every group, so evicting a draft block lowers the matched prefix. For speculative methods without complete KV events, attestation sets `engine_contract.speculative_cache_compatible` to `false` and the router estimates requests cold.
 
 Because `cache_salt` enters the root hash, salted requests match only blocks cached under the same salt.
 

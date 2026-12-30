@@ -60,7 +60,6 @@ async def test_mtp_compatible_contract_matches_multi_block_size_groups_and_reche
     assert cached == {"p0": 8}
     assert sequences == {"p0": 12}
 
-    # Evict the second draft block and recheck: cached credit drops to 4 tokens.
     request = Request(
         "r1",
         count,

@@ -152,7 +152,7 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `engine_contract.kv_role` | `""` | Text | KV role of the connector. |
 | `engine_contract.transfer_mode` | `""` | Text | KV transfer mode. |
 | `engine_contract.speculative_config` | `""` | Text | Speculative decoding configuration. |
-| `engine_contract.speculative_cache_compatible` | | `true`, `false` or `null` | True when the active speculative configuration publishes complete KV cache events for every required cache group. |
+| `engine_contract.speculative_cache_compatible` | | `true`, `false` or `null` | True when the engine publishes complete KV cache events for every cache group under `speculative_config`. |
 | `engine_contract.enforce_handshake_compat` | `true` for a backend that attests it | `true` | The connector's handshake compatibility check, which must stay on for a backend that attests it. |
 
 A field that the backend does not attest must stay unset.

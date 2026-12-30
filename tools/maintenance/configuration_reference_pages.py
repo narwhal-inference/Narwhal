@@ -386,8 +386,8 @@ FILE_KEYS: dict[str, Key] = {
     "engine_contract.speculative_config": Key("Text", "Speculative decoding configuration."),
     "engine_contract.speculative_cache_compatible": Key(
         "`true`, `false` or `null`",
-        "True when the active speculative configuration publishes complete KV cache events for "
-        "every required cache group.",
+        "True when the engine publishes complete KV cache events for every cache group under "
+        "`speculative_config`.",
     ),
     "engine_contract.enforce_handshake_compat": Key(
         "`true`",

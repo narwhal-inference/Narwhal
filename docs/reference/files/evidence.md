@@ -64,7 +64,7 @@ These fields also appear under `engine_contract` in the [router fleet file](../c
 | `kv_role` | string | KV role passed at engine startup. |
 | `transfer_mode` | string | Transfer mode resolved by the connector. |
 | `speculative_config` | string | Speculative decoding configuration. |
-| `speculative_cache_compatible` | boolean or null | True when the active speculative configuration publishes complete KV cache events for every required cache group. |
+| `speculative_cache_compatible` | boolean or null | True when the engine publishes complete KV cache events for every cache group under `speculative_config`. |
 | `enforce_handshake_compat` | boolean or null | True when the engine enforces the handshake compatibility hash (`false` is rejected). |
 
 Integer fields are nonnegative, and `0`, `""`, and `null` all indicate an unset field. Each backend populates a subset of fields. See [Engine backends](../backends.md).

@@ -47,7 +47,7 @@ class VllmDialect(EngineDialect):
             return payload
         documents = body.get("documents")
         effort = body.get("reasoning_effort")
-        if documents is None and effort is None:
+        if documents is None and not isinstance(effort, str):
             return payload
         existing = payload.get("chat_template_kwargs")
         if existing is not None and not isinstance(existing, dict):

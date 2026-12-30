@@ -424,17 +424,14 @@ def test_target_and_mtp_groups_with_distinct_block_sizes_track_and_reconcile_evi
     assert {g["group"]: g["block_size"] for g in snap["groups"]} == {0: 2, 1: 4}
     assert found.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 8
 
-    # Evict only the second MTP draft block: target keeps 8 tokens, reconciled hit drops to 4.
     found.apply(2, [RemovedBlocks((101,), group=1, medium="GPU")])
     assert found.snapshot()["known"] is True
     assert found.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 4
 
-    # Save and restore preserves per-group block sizes.
     restored = ResidencyIndex("m", "t")
     restored.restore(found.state())
     assert restored.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 4
 
-    # Direct cached_prefix_tokens aligns to common block multiple (lcm(2, 4) == 4).
     assert (
         cached_prefix_tokens(
             [("full_attention", None, 2, set(ids_2[:3])), ("mtp", None, 4, set(ids_4))],
@@ -449,6 +446,39 @@ def test_target_and_mtp_groups_with_distinct_block_sizes_track_and_reconcile_evi
         )
         == 4
     )
+
+
+def test_partial_and_parent_lookups_isolate_distinct_block_sizes():
+    tokens = (1, 2, 3, 4)
+    ids_2 = block_identities(NAMESPACE, tokens, 2)
+    ids_4 = block_identities(NAMESPACE, tokens, 4)
+
+    partial_idx = index(
+        [
+            store((100,), tokens[:2], size=2, group=0, kind="full_attention"),
+            StoredBlocks((100,), None, (), 4, group=1, kind="mtp"),
+        ]
+    )
+    assert partial_idx.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 0
+
+    parent_idx = index(
+        [
+            store((100, 101), tokens, size=2, group=0, kind="full_attention"),
+            store((100,), tokens, size=4, group=1, kind="mtp"),
+        ],
+        [
+            store(
+                (101,),
+                tokens[2:],
+                size=2,
+                parent=100,
+                group=2,
+                kind="sliding_window",
+                sliding_window=2,
+            ),
+        ],
+    )
+    assert parent_idx.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 4
 
 
 def test_restore_accepts_legacy_four_item_group_records():

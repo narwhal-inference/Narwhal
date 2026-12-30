@@ -125,7 +125,10 @@ COMPLETIONS = Page(
                     "Each number is finite, all text is valid Unicode, and values nest at "
                     "most 500 levels deep.",
                     "`model` is a string, `stream` is a boolean, and `n`, `best_of`, "
-                    "`max_tokens` and `max_completion_tokens` are positive 64-bit integers.",
+                    "`max_tokens`, `max_completion_tokens`, and `truncate_prompt_tokens` are "
+                    "positive 64-bit integers.",
+                    "`documents` is absent, null, or an array of objects, and `reasoning_effort` "
+                    "is absent, null, or a string.",
                     "`stream_options` is an object whose `include_usage` and "
                     "`continuous_usage_stats` fields, when set, are booleans.",
                     "`prompt` contains one prompt: a string, an array of non-negative 64-bit "
