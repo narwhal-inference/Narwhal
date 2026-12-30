@@ -239,7 +239,6 @@ async def test_evidence_route_requires_auth_and_accepts_large_payload_on_primary
 
     from narwhal.config import EngineSpec
     from narwhal.profiling import calibration as calibration_module
-    from narwhal.runtime.standby import _takeover_problem
     from narwhal.types import Role
 
     cal_path = tmp_path / "first-token-calibration.json"
@@ -280,6 +279,10 @@ async def test_evidence_route_requires_auth_and_accepts_large_payload_on_primary
 
     assert resp.status_code == 200
     assert router.profiles.get("p1") is not None
+    assert router.scheduler.profiles is router.profiles
+    assert router.monitor.profiles is router.profiles
+    assert router.scheduler.profiles.get("p1") is not None
+    assert router.monitor.profiles.get("p1") is not None
     assert router.checked_engines == ()
     assert router.checked_exact is False
     assert cal_path.is_file()
@@ -296,7 +299,13 @@ async def test_evidence_route_requires_auth_and_accepts_large_payload_on_primary
         )
 
     monkeypatch.setattr(calibration_module, "read_generation", fake_read_generation)
-    assert await _takeover_problem(router, state.HandoffReport(applied=True)) == ""
+    assert (
+        await calibration_module.verify_calibration(
+            router.cfg,
+            engines=router.membership.specs,
+            builds=router.builds,
+        )
+    ).status == "measured"
 
 
 async def test_evidence_route_rejects_invalid_payload_without_mutating_files(upgrading, tmp_path):
@@ -352,5 +361,28 @@ async def test_evidence_route_falls_back_to_writable_state_dir_on_readonly_fleet
             state_dir / "engine-build-evidence" / "first-token-calibration.json"
         )
         assert router.profiles.get("p1") is not None
+        assert router.scheduler.profiles is router.profiles
+        assert router.monitor.profiles is router.profiles
+        assert router.scheduler.profiles.get("p1") is not None
+        assert router.monitor.profiles.get("p1") is not None
     finally:
         ro_dir.chmod(0o700)
+
+
+async def test_evidence_route_returns_503_on_disk_write_failure(upgrading, tmp_path, monkeypatch):
+    from narwhal.serving import builds_api
+
+    _, client = upgrading
+    profiles_doc, samples_doc = _profiles_payload(tmp_path, ["p0", "d0"])
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(builds_api, "_write_evidence_files", fail_write)
+    resp = await client.put(
+        "/narwhal/engine-builds/evidence",
+        json={"profiles": profiles_doc, "profiles_samples": samples_doc},
+    )
+
+    assert resp.status_code == 503
+    assert "No space left on device" in (resp.json().get("error") or "")

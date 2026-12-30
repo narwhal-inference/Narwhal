@@ -1,4 +1,4 @@
-"""Unit and envtest integration tests for Kubernetes rolling engine-image upgrades."""
+"""Tests for Kubernetes rolling engine-image upgrades."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+from dataclasses import asdict
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ from narwhal.deployment.spec.role_env import (
 from narwhal.files import digest as file_digest
 from narwhal.profiling import calibration as calibration_module
 from narwhal.profiling import store as profile_store
+from narwhal.profiling.model import nominal_profile, profile_row
 from narwhal.runtime.kubernetes_api import (
     CONFIG_MAP,
     DEPLOYMENT,
@@ -198,14 +200,26 @@ def _calibration_doc(contract: EngineContract, iids: list[str], namespace: str) 
     }
 
 
-def _profiles_docs(iids: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _profiles_docs(iids: list[str], *, pad_bytes: int = 0) -> tuple[dict[str, Any], dict[str, Any]]:
+    rows = [
+        nominal_profile(
+            iid,
+            prefill_token_s=0.001,
+            token_interval_s=0.005,
+            kv_capacity_tokens=65536,
+            max_requests=64,
+        )
+        for iid in iids
+    ]
     profiles = {
         "schema": "narwhal.profiles",
         "schema_version": 1,
-        "method_version": profile_store.METHOD_VERSION,
-        "profiles": [{"iid": iid, "prefill_tps": 1000.0, "decode_tps": 200.0} for iid in iids],
+        "profiles": [profile_row(row) for row in rows],
     }
-    samples = {"method_version": profile_store.METHOD_VERSION, "samples": []}
+    engines: dict[str, dict[str, Any]] = {row.iid: {"profile": asdict(row)} for row in rows}
+    if pad_bytes > 0 and iids:
+        engines[iids[0]]["padding"] = "x" * pad_bytes
+    samples = {"method_version": profile_store.METHOD_VERSION, "engines": engines}
     return profiles, samples
 
 
@@ -264,7 +278,7 @@ class _RolloutHarness:
         self._pod_seq = itertools.count(1)
         self.sts_revisions: dict[str, tuple[int, str]] = {}
         self.pod_images: dict[str, str] = {}
-        self.launch_config_sha: dict[str, str] = {}
+        self.launch_config_sha: dict[tuple[str, str], str] = {}
         self.router_url = f"http://router-0.routers.{namespace}.svc.cluster.local:8000"
         self.router_urls = [
             f"http://router-{n}.routers.{namespace}.svc.cluster.local:8000" for n in (0, 1)
@@ -284,6 +298,11 @@ class _RolloutHarness:
         self.evidence_pushes: list[list[str]] = []
         self.fail_discovery = False
         self.fail_attest_role: str | None = None
+        self.fail_cache_geometry_role: str | None = None
+        self.fail_promote_cal = False
+        self.fail_calibrate_for_iid: str | None = None
+        self.evidence_snapshots: list[tuple[list[str], bytes]] = []
+        self.on_builds_verb: Any = None
         self.stop_engines_deleted: list[str] = []
         self._recreating_pod = False
 
@@ -705,10 +724,12 @@ class _RolloutHarness:
                 dest = work / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
-            env = read_environment(work / ".env")
             launch_cfg = next((work / "config").glob("engine-launch.*.json"))
             role_from_cfg = launch_cfg.stem.removeprefix("engine-launch.")
-            self.launch_config_sha[role_from_cfg] = file_digest(launch_cfg)
+            env = read_environment(work / ".env")
+            self.launch_config_sha[(role_from_cfg, env["NARWHAL_ENGINE_IMAGE"])] = file_digest(
+                launch_cfg
+            )
             env["NARWHAL_ENGINE_LAUNCH_CONFIG"] = str(launch_cfg)
             env["NARWHAL_MODEL_DIR"] = str(self.model_dir)
             for helper_file in sorted(work.rglob("*.py")):
@@ -752,7 +773,7 @@ class _RolloutHarness:
                 return "Failed", f"narwhal-check: simulated failure on {role}\n"
             image = self.pod_images.get(role, plan["image"])
             version = self.image_versions.get(image, "0.12.0")
-            launch_sha = self.launch_config_sha[role]
+            launch_sha = self.launch_config_sha[(role, image)]
             if "attestation/" in cmd_text:
                 doc = _attestation_doc(image, role, version=version)
                 return (
@@ -760,6 +781,9 @@ class _RolloutHarness:
                     gate_log({"attestation/engine-attestation.json": json.dumps(doc).encode()}),
                 )
             layout = _cache_layout_doc(image, self.model_sha, launch_sha)
+            if self.fail_cache_geometry_role == role:
+                layout["ranks"][0]["kv_cache_bytes_per_token"] = 2048
+                layout["ranks"][0]["layers"][0]["bytes"] = 2048
             return (
                 "Complete",
                 gate_log({"published/cache-layout.json": json.dumps(layout).encode()}),
@@ -768,8 +792,20 @@ class _RolloutHarness:
         if kind == "sidecar-verify":
             return "Complete", gate_log({"verify/result.json": b'{"ok": true}'})
 
+        if kind == "finalize-fleet":
+            files = self._unpack_inputs(job)
+            fin_fleet = json.loads(files["fleet.json"])
+            fin_fleet["engine_contract"] = self.current_contract.fields()
+            data = (json.dumps(fin_fleet, indent=2) + "\n").encode()
+            return "Complete", gate_log({"host/fleet.json": data})
+
+        if kind == "preflight":
+            return "Complete", gate_log({"host/preflight-evidence.json": b'{"ok": true}\n'})
+
         if kind == "state":
             script = container["command"][-1]
+            if self.fail_promote_cal and "promote_build_evidence" in script:
+                return "Failed", "simulated crash after build promotion\n"
             files = self._unpack_inputs(job)
             in_dir = self.state_pvc / "_in" / name
             in_dir.mkdir(parents=True, exist_ok=True)
@@ -788,8 +824,10 @@ class _RolloutHarness:
             return "Complete", gate_log({})
 
         if kind == "profile":
+            script = container["command"][-1]
+            assert "flatten_samples" in script
             iids = sorted(self.members)
-            profiles, samples = _profiles_docs(list(self.engine_builds))
+            profiles, samples = _profiles_docs(sorted(f"n{i}" for i in range(1, 6)))
             # Persist into state_pvc roll dir referenced by the Job.
             mount = next(
                 (
@@ -819,6 +857,8 @@ class _RolloutHarness:
             files = self._unpack_inputs(job)
             cal_fleet = json.loads(files["fleet.json"])
             cal_iids = [e["iid"] for e in cal_fleet["engines"]]
+            if self.fail_calibrate_for_iid and self.fail_calibrate_for_iid in cal_iids:
+                return "Failed", f"simulated calibration failure on {self.fail_calibrate_for_iid}\n"
             contract = EngineContract(**cal_fleet["engine_contract"])
             cal_doc = _calibration_doc(contract, cal_iids, self.namespace)
             mount = next(
@@ -848,6 +888,9 @@ class _RolloutHarness:
             script = container["command"][-1]
             if " builds " in script:
                 return self._handle_builds_job(script)
+            if " readmit " in script:
+                payload = base64.b64encode(b'{"ok": true}').decode()
+                return "Complete", f"{remote.FILE}readmit.json {payload}\n"
             if " responses " in script:
                 resp_files = {
                     "health.json": b'{"status":"ok"}',
@@ -872,6 +915,8 @@ class _RolloutHarness:
         req = json.loads(tokens[req_idx])
         verb = req["verb"]
         bases = [tok for tok in tokens if tok.startswith("http://")]
+        if self.on_builds_verb is not None:
+            self.on_builds_verb(verb, req)
         if verb == "status":
             rows = [
                 {
@@ -909,6 +954,15 @@ class _RolloutHarness:
             self._assert_serving_pair(f"leave {iid}")
             doc = {"outcome": "ok", "error": None}
         elif verb == "evidence":
+            ev_dir_idx = tokens.index("--evidence-dir") + 1
+            ev_dir = Path(tokens[ev_dir_idx].replace("/narwhal-state", str(self.state_pvc)))
+            profile_store.ProfileStore(ev_dir / "profiles.json")
+            _, problems = profile_store.measured_evidence(ev_dir / "profiles.samples.json")
+            assert not problems, f"invalid evidence sidecar: {problems}"
+            raw_samples = json.loads((ev_dir / "profiles.samples.json").read_text())
+            assert "engines" in raw_samples
+            assert "sources" not in raw_samples
+            self.evidence_snapshots.append((bases, (ev_dir / "profiles.samples.json").read_bytes()))
             self.evidence_pushes.append(bases)
             self.events.append(("evidence", bases))
             doc = {"outcome": "ok", "routers": dict.fromkeys(bases, 200)}
@@ -947,7 +1001,7 @@ class _RolloutHarness:
                 "state": "active",
                 "accepts_new": True,
             }
-            self.engine_builds[iid] = "next"
+            self.engine_builds[iid] = "next" if self.next_contract is not None else "current"
             self.events.append(("join", (iid, entry["role"])))
             self._assert_serving_pair(f"join {iid}")
             doc = {"outcome": "ok", "error": None}
@@ -1227,7 +1281,7 @@ def _seed_passed_five_engine_fleet(
         )
         cc_dir = put_entry("cache-capture", role)
         launch_sha = file_digest(disc_dir / "package" / node / f"engine-launch.{role}.json")
-        harness.launch_config_sha[role] = launch_sha
+        harness.launch_config_sha[(role, ENGINE_IMAGE)] = launch_sha
         write_json(
             cc_dir / "cache-layout.json",
             _cache_layout_doc(ENGINE_IMAGE, harness.model_sha, launch_sha),
@@ -1423,6 +1477,12 @@ def test_five_engine_image_upgrade_rolls_pair_then_remaining_and_holds_next_pass
     harness, fleet_doc = _setup_fake_five_engine(
         api, controller, settings, run_directory, clock, tmp_path
     )
+    before_record = run_record.read(run_directory)
+    link_obs_before = {
+        skey: entry["observed_at"]["link"]
+        for skey, entry in before_record["stages"].items()
+        if skey.startswith("fabric-edge[")
+    }
     api.writes.clear()
     harness.events.clear()
     harness.discovery_resources.clear()
@@ -1459,6 +1519,11 @@ def test_five_engine_image_upgrade_rolls_pair_then_remaining_and_holds_next_pass
     controller.queue.add(f"{NAMESPACE}/fleet")
     controller.work_once()
     assert ("create", "Job") not in [w[:2] for w in api.writes]
+
+    # Unprobed LIVE facts such as fabric-edge link retain their prior observed_at timestamp.
+    record = run_record.read(run_directory)
+    for skey, prior in link_obs_before.items():
+        assert record["stages"][skey]["observed_at"]["link"] == prior
 
 
 def test_bad_candidate_image_stalls_without_touching_running_engine_pods(
@@ -1572,7 +1637,7 @@ def test_non_image_change_falls_back_to_discover(
     assert condition(api, "Ready")[:2] == ("False", "EnginesStopped")
 
 
-def test_small_fleet_and_whole_wave_fall_back_to_discover(
+def test_whole_wave_falls_back_to_discover(
     controller: Controller,
     api: FakeApi,
     settings: Any,
@@ -1580,34 +1645,213 @@ def test_small_fleet_and_whole_wave_fall_back_to_discover(
     clock: Clock,
     tmp_path: Path,
 ):
-    from narwhal.deployment.kubernetes import engine_rollout
-
-    _, fleet_doc = _setup_fake_five_engine(
+    harness, fleet_doc = _setup_fake_five_engine(
         api, controller, settings, run_directory, clock, tmp_path
     )
+    harness.fail_discovery = True
     edited = copy.deepcopy(fleet_doc)
     edited["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
     edited["spec"].setdefault("recovery", {})["engineRestartPolicy"] = "whole_wave"
-    env = rollout.settings_env(edited, settings.values)
-    deployment = KubernetesDeployment(run_directory, env, cluster=lambda _e, _p: ApiCluster(api))
-    keyed = deployment.credentials.located(
-        deployment.credentials.keyed(k8s_inputs.inputs(env, policy=settings.policy), observe=False)
-    )
-    assert engine_rollout._eligible(deployment, keyed, until=None) is None
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
 
-    small = copy.deepcopy(fleet_doc)
-    small["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
-    small["spec"]["engines"]["nodes"] = [{"node": "gpu-a"}, {"node": "gpu-b"}]
-    small_env = rollout.settings_env(small, settings.values)
-    small_dep = KubernetesDeployment(
-        run_directory, small_env, cluster=lambda _e, _p: ApiCluster(api)
+    reconcile_once(controller)
+
+    assert harness.stop_engines_deleted == [engine_set.STATEFULSET]
+    assert condition(api, "Ready")[:2] == ("False", "EnginesStopped")
+
+
+def test_phase1_cache_geometry_change_halts_before_accept(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+):
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path
     )
-    small_keyed = small_dep.credentials.located(
-        small_dep.credentials.keyed(
-            k8s_inputs.inputs(small_env, policy=settings.policy), observe=False
-        )
+    harness.fail_cache_geometry_role = "engine-1"
+
+    edited = copy.deepcopy(fleet_doc)
+    edited["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Stalled")[:2] == ("True", reconcile.STAGE_FAILED)
+    assert "KV cache layout geometry differs" in condition(api, "Stalled")[2]
+    verbs = [verb for verb, _ in harness.events]
+    assert "accept" not in verbs
+    assert "pair" not in verbs
+
+
+@pytest.mark.timeout(30)
+def test_phase1_failure_then_revert_image_restores_fleet_without_wedge(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+):
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path
     )
-    assert engine_rollout._eligible(small_dep, small_keyed, until=None) is None
+    # Fail the second pod of the Phase 1 pair after engine-1 has already left and relaunched.
+    harness.fail_attest_role = "engine-3"
+
+    edited = copy.deepcopy(fleet_doc)
+    edited["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Stalled")[:2] == ("True", reconcile.STAGE_FAILED)
+    assert (run_directory / "roll" / "state.json").is_file()
+    assert sorted(harness.members) == ["n2", "n4", "n5"]
+
+    # Revert spec.engines.image back to ENGINE_IMAGE; fleet must restore cleanly without wedging.
+    harness.fail_attest_role = None
+    reverted = copy.deepcopy(fleet_doc)
+    reverted["spec"]["engines"]["image"] = ENGINE_IMAGE
+    reverted["metadata"]["generation"] = 3
+    api.put(FLEET, reverted, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Ready")[:2] == ("True", "Passed")
+    assert condition(api, "Stalled")[0] == "False"
+    assert not (run_directory / "roll" / "state.json").exists()
+    assert sorted(harness.members) == ["n1", "n2", "n3", "n4", "n5"]
+    assert harness.current_contract.image_digest == ENGINE_IMAGE.rpartition("@")[2]
+    assert all(harness.pod_images[f"engine-{i}"] == ENGINE_IMAGE for i in range(1, 6))
+
+
+@pytest.mark.timeout(30)
+def test_crash_after_promote_completes_adoption_on_retry(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+):
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path
+    )
+    harness.fail_promote_cal = True
+
+    edited = copy.deepcopy(fleet_doc)
+    edited["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Stalled")[:2] == ("True", reconcile.STAGE_FAILED)
+    assert harness.current_contract.image_digest == NEXT_ENGINE_IMAGE.rpartition("@")[2]
+    assert harness.next_contract is None
+
+    # Clear the transient post-promote failure and retry; adoption must complete instead of wedging.
+    harness.fail_promote_cal = False
+    harness.events.clear()
+    retried = copy.deepcopy(api.get(FLEET, "fleet"))
+    retried["metadata"]["annotations"] = {"narwhal-inference.com/requested-at": "retry-promote"}
+    api.put(FLEET, retried, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Ready")[:2] == ("True", "Passed")
+    assert condition(api, "Stalled")[0] == "False"
+    assert not (run_directory / "roll" / "state.json").exists()
+    assert "promote" not in [verb for verb, _ in harness.events]
+
+
+def test_cancelled_rollout_does_not_enter_super_run(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+):
+    from narwhal.deployment.pipeline.runner.contract import Stop
+
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path
+    )
+    stop = Stop()
+    harness.on_builds_verb = lambda verb, _req: (
+        stop.cancel("discover") if verb == "status" else None
+    )
+
+    next_fleet = copy.deepcopy(fleet_doc)
+    next_fleet["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
+    next_env = rollout.settings_env(next_fleet, settings.values)
+    deployment = KubernetesDeployment(
+        run_directory, next_env, cluster=lambda _e, _p: ApiCluster(api), max_age=reconcile.MAX_AGE
+    )
+    deployment.clock = clock
+    deployment.sleep = clock.sleep
+    deployment.key_check = False
+    deployment.announce = lambda _: None
+    result = deployment.runner().run(k8s_inputs.inputs(next_env, policy=settings.policy), stop=stop)
+
+    assert result.stopped is True
+    assert result.decisions == ()
+    assert harness.stop_engines_deleted == []
+
+
+@pytest.mark.timeout(30)
+def test_large_evidence_rollback_restores_state_pvc(
+    controller: Controller,
+    api: FakeApi,
+    settings: Any,
+    run_directory: Path,
+    clock: Clock,
+    tmp_path: Path,
+):
+    harness, fleet_doc = _setup_fake_five_engine(
+        api, controller, settings, run_directory, clock, tmp_path
+    )
+    # Replace seeded profiles.samples.json with a >750 KB self-contained sidecar on disk and PVC.
+    record = run_record.read(run_directory)
+    run_id = str(record["run_id"])
+    lim_rel = record["stages"]["fleet-limits"]["directory"]
+    big_profiles, big_samples = _profiles_docs([f"n{i}" for i in range(1, 6)], pad_bytes=780_000)
+    big_samples_bytes = (json.dumps(big_samples, indent=2) + "\n").encode()
+    assert len(big_samples_bytes) > 750_000
+    for base_dir in (run_directory / lim_rel, harness.state_pvc / f"deploy/{run_id}/{lim_rel}"):
+        (base_dir / "profiles.json").write_text(json.dumps(big_profiles, indent=2) + "\n")
+        (base_dir / "profiles.samples.json").write_bytes(big_samples_bytes)
+    # Recompute fleet-limits outputs digest in run.json so generation 2 enters rollout cleanly.
+    record["stages"]["fleet-limits"]["outputs"] = [
+        {
+            **item,
+            "size": (run_directory / item["path"]).stat().st_size,
+            "sha256": file_digest(run_directory / item["path"]),
+        }
+        for item in record["stages"]["fleet-limits"]["outputs"]
+    ]
+    run_record.write(run_directory, record)
+
+    # Fail Phase 1 calibration after profile overwrote state_roll_dir/profiles.samples.json.
+    harness.fail_calibrate_for_iid = "n1"
+    edited = copy.deepcopy(fleet_doc)
+    edited["spec"]["engines"]["image"] = NEXT_ENGINE_IMAGE
+    edited["metadata"]["generation"] = 2
+    api.put(FLEET, edited, event="MODIFIED")
+
+    reconcile_once(controller)
+
+    assert condition(api, "Stalled")[:2] == ("True", reconcile.STAGE_FAILED)
+    # The rollback evidence push must have restored the >750 KB snapshot on the state PVC.
+    assert harness.evidence_snapshots
+    assert harness.evidence_snapshots[-1][1] == big_samples_bytes
 
 
 ENVTEST = binaries()

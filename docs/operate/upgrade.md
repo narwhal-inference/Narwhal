@@ -5,7 +5,7 @@ type: guide
 
 # Upgrading a fleet
 
-On SSH hosts, pin the new release in the fleet file and rerun the deployment, or [roll an engine image](#roll-an-engine-image-on-ssh-hosts) in place. On Kubernetes, apply the new CustomResourceDefinition (CRD), upgrade the Helm release, and update the NarwhalFleet, or [roll an engine image](#roll-an-engine-image-on-kubernetes) in place.
+On SSH hosts, pin the new release in the fleet file and rerun the deployment, or [roll an engine image](#roll-an-engine-image-on-ssh-hosts) in place. On Kubernetes, apply the new CustomResourceDefinition (CRD), upgrade the Helm release, and update the NarwhalFleet. You can also [roll an engine image](#roll-an-engine-image-on-kubernetes) in place on Kubernetes.
 
 To verify a release and read its manifest digest, see [Verifying a release](../deploy/release.md). For chart setup details, see [Helm chart installation](../deploy/helm-chart.md).
 

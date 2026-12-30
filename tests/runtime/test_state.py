@@ -418,10 +418,111 @@ def test_apply_keeps_next_build_after_fleet_file_edit(
     edited = make_router(engine_contract=upgrade)
 
     assert state.apply(edited, state.snapshot(upgrading)).applied
-
     assert (edited.builds.current, edited.builds.next) == (upgrade, second)
     assert edited.builds.origin == upgrade.fingerprint()
     assert edited.scheduler.builds == {"p0": "current", "d0": "current", "d1": "next"}
+
+
+def test_apply_adopts_readonly_engine_build_evidence_mid_roll_and_post_promotion(
+    make_router, contract, upgrade, bind_members, tmp_path
+):
+    from narwhal.config import EngineSpec
+    from narwhal.profiling.model import nominal_profile
+    from narwhal.profiling.store import ProfileStore
+    from narwhal.types import Role
+
+    # Build a read-only fleet directory holding only initial p0/d0/d1 profiles.
+    ro_dir = tmp_path / "ro-fleet"
+    ro_dir.mkdir(mode=0o700)
+    ro_profiles = ro_dir / "profiles.json"
+    ro_cal = ro_dir / "first-token-calibration.json"
+    ro_cal.write_text('{"schema": "narwhal.first-token-calibration", "schema_version": 1}\n')
+    base_store = ProfileStore(ro_profiles, load=False)
+    for iid in ("p0", "d0", "d1"):
+        base_store.put(
+            nominal_profile(
+                iid,
+                prefill_token_s=0.001,
+                token_interval_s=0.005,
+                kv_capacity_tokens=65536,
+                max_requests=64,
+            )
+        )
+
+    # Populate state_dir/engine-build-evidence with an extra engine d2 and updated calibration.
+    state_dir = tmp_path / "router-state"
+    ev_dir = state_dir / "engine-build-evidence"
+    ev_dir.mkdir(mode=0o700, parents=True)
+    ev_profiles = ev_dir / "profiles.json"
+    ev_cal = ev_dir / "first-token-calibration.json"
+    ev_cal.write_text(
+        json.dumps(
+            {
+                "schema": "narwhal.first-token-calibration",
+                "schema_version": 1,
+                "contract_fingerprint": upgrade.fingerprint(),
+            }
+        )
+        + "\n"
+    )
+    ev_store = ProfileStore(ev_profiles, load=False)
+    for iid in ("p0", "d0", "d1", "d2"):
+        ev_store.put(
+            nominal_profile(
+                iid,
+                prefill_token_s=0.001,
+                token_interval_s=0.005,
+                kv_capacity_tokens=65536,
+                max_requests=64,
+            )
+        )
+
+    # Primary router mid-roll has d2 joined on the next build.
+    primary = make_router(
+        engine_contract=contract,
+        state_path=state_dir / "router-state.json",
+        profiles_path=ev_profiles,
+    )
+    accept_build(primary, upgrade, ["d1", "d2"])
+    primary.builds.record("d1", upgrade)
+    primary.builds.record("d2", upgrade)
+    d2_spec = EngineSpec("d2", "http://d2:8000", Role.DECODE)
+    primary.apply_membership(primary.membership.joined(d2_spec))
+    primary.lifecycle.process_starts.update(dict.fromkeys(primary.membership.ids, 1.0))
+
+    standby_mid = make_router(
+        engine_contract=contract,
+        state_path=state_dir / "router-state.json",
+        profiles_path=ro_profiles,
+        first_token_calibration_path=ro_cal,
+    )
+    mid_report = state.apply(standby_mid, json.loads(json.dumps(state.snapshot(primary))))
+    assert mid_report.applied
+    assert standby_mid.cfg.profiles_path == ev_profiles
+    assert standby_mid.cfg.first_token_calibration_path == ev_cal
+    assert standby_mid.scheduler.profiles is standby_mid.profiles
+    assert standby_mid.monitor.profiles is standby_mid.profiles
+    assert standby_mid.scheduler.profiles.get("d2") is not None
+    assert standby_mid.monitor.profiles.get("d2") is not None
+
+    # After promotion, saved.next is None while saved.current != origin; failover must still load
+    # engine-build-evidence so calibration matches the promoted contract before router pods roll.
+    bind_members(primary)
+    promote_build(primary)
+    standby_post = make_router(
+        engine_contract=contract,
+        state_path=state_dir / "router-state.json",
+        profiles_path=ro_profiles,
+        first_token_calibration_path=ro_cal,
+    )
+    post_report = state.apply(standby_post, json.loads(json.dumps(state.snapshot(primary))))
+    assert post_report.applied
+    assert standby_post.builds.next is None
+    assert standby_post.cfg.engine_contract == upgrade
+    assert standby_post.cfg.profiles_path == ev_profiles
+    assert standby_post.cfg.first_token_calibration_path == ev_cal
+    assert standby_post.scheduler.profiles is standby_post.profiles
+    assert standby_post.scheduler.profiles.get("d2") is not None
 
 
 @pytest.mark.parametrize("build", ["current", "next"])

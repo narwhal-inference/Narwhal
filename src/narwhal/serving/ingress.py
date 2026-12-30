@@ -153,7 +153,11 @@ class ServingIngress:
             await _unauthenticated(scope, receive, send)
             return
         try:
-            limit = EVIDENCE_BODY_LIMIT if scope["path"] == EVIDENCE_PATH else CONTROL_BODY_LIMIT
+            limit = (
+                EVIDENCE_BODY_LIMIT
+                if scope.get("method") == "PUT" and scope["path"] == EVIDENCE_PATH
+                else CONTROL_BODY_LIMIT
+            )
             body = await bounded_body(Request(scope, receive), limit)
         except BodyTooLarge:
             await Response(status_code=413)(scope, receive, send)

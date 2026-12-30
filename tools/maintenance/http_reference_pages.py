@@ -742,17 +742,19 @@ CONTROL = Page(
             "/narwhal/engine-builds/evidence",
             "Replaces the router's profiles, measurement sidecar, and calibration evidence for "
             "engine builds. Both primary and standby routers accept this route up to 16 MiB. "
-            + f"Responses return the {BUILDS_DOCUMENT}, with `error` set on a refusal.",
+            + BODY_REFUSALS
+            + f" All other responses return the {BUILDS_DOCUMENT}, with `error` set on a refusal.",
             "The router validates the profile store, sidecar, and calibration schema before "
             "writing files. When the configured fleet directory is read-only, the router stores "
-            "validated evidence under its writable state directory and clears cached takeover "
-            "checks.\n\n"
+            "validated evidence under its writable state directory. Every successful update "
+            "clears cached takeover checks.\n\n"
             + table(
                 STATUS,
                 ("The router stored and loaded the evidence", "200"),
                 ("No control token", "401"),
                 ("Body exceeds 16 MiB", "413"),
                 ("The profile store, sidecar, or calibration document failed validation", "422"),
+                ("The router could not write the evidence files to disk", "503"),
             ),
             group="Engine builds",
         ),

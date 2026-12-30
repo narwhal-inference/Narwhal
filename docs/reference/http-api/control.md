@@ -349,7 +349,7 @@ The response has the fields of `GET /narwhal/engine-builds`.
 
 ## `PUT /narwhal/engine-builds/evidence`
 
-Replaces the router's profiles, measurement sidecar, and calibration evidence for engine builds. Both primary and standby routers accept this route up to 16 MiB. Responses return the [engine builds document](../files/router-state.md#engine-builds-document), with `error` set on a refusal.
+Replaces the router's profiles, measurement sidecar, and calibration evidence for engine builds. Both primary and standby routers accept this route up to 16 MiB. HTTP 401 returns the `unauthenticated` error object. The router rejects a mismatched request body with HTTP 422 and `{"detail": [...]}`. All other responses return the [engine builds document](../files/router-state.md#engine-builds-document), with `error` set on a refusal.
 
 ### Request body
 
@@ -365,7 +365,7 @@ Profile and calibration evidence uploaded during a rolling engine upgrade.
 
 The response has the fields of `GET /narwhal/engine-builds`.
 
-The router validates the profile store, sidecar, and calibration schema before writing files. When the configured fleet directory is read-only, the router stores validated evidence under its writable state directory and clears cached takeover checks.
+The router validates the profile store, sidecar, and calibration schema before writing files. When the configured fleet directory is read-only, the router stores validated evidence under its writable state directory. Every successful update clears cached takeover checks.
 
 | Outcome | Status |
 | --- | :---: |
@@ -373,6 +373,7 @@ The router validates the profile store, sidecar, and calibration schema before w
 | No control token | 401 |
 | Body exceeds 16 MiB | 413 |
 | The profile store, sidecar, or calibration document failed validation | 422 |
+| The router could not write the evidence files to disk | 503 |
 
 ## `POST /narwhal/engine-builds/pair`
 
