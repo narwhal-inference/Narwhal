@@ -8,7 +8,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -39,6 +39,7 @@ from ...runtime.residency import ResidencySubscriptions
 from ...runtime.standby import lease_refused, lease_role
 from ...runtime.standby import ready as router_ready
 from ...runtime.transfer_refresh import TransferRefresh
+from ...scheduling.autoscaling import AutoscalingPolicy, disabled_autoscaling_snapshot
 from ...scheduling.controller import ReactiveController
 from ...scheduling.health import DriftTracker
 from ...scheduling.monitor import InstanceMonitor
@@ -288,6 +289,9 @@ class NarwhalRouter:
             "one, including KV handoff and decode seat wait",
             cfg.slo.tpot_s,
         )
+        self.autoscaling: AutoscalingPolicy | None = (
+            AutoscalingPolicy(cfg.autoscaling, clock=clock) if cfg.autoscaling is not None else None
+        )
         self.controller = ReactiveController(
             self.monitor,
             self.scheduler,
@@ -305,6 +309,7 @@ class NarwhalRouter:
             evidence_min_arrivals=cfg.reactive_evidence_min_arrivals,
             demand_rise_tolerance=cfg.reactive_demand_rise_tolerance,
             decode_recovery=cfg.reactive_decode_recovery,
+            autoscaling=self.autoscaling,
         )
         self.scheduler.switch_hold_s = 3 * cfg.reactive_step_s
         self.scheduler.output_estimator = self.controller.demand.output_estimator
@@ -380,7 +385,9 @@ class NarwhalRouter:
             return frozenset(self.membership.ids)
         return frozenset(spec.iid for spec in self.membership if spec.pin)
 
-    def apply_membership(self, membership: Membership) -> None:
+    def apply_membership(
+        self, membership: Membership, *, roles: Mapping[str, Role] | None = None
+    ) -> None:
         """Install the next membership generation after a join or leave."""
         current = self.membership
         if membership.generation <= current.generation:
@@ -400,7 +407,7 @@ class NarwhalRouter:
         shared = sorted(spec.iid for spec in (*removed, *added) if spec.shared_device is not None)
         if shared:
             raise ValueError(f"shared-device membership cannot change: {', '.join(shared)}")
-        self._install(membership, removed, added)
+        self._install(membership, removed, added, roles=roles)
         for spec in added:
             self.scheduler.roles.joined(spec.iid)
 
@@ -428,13 +435,19 @@ class NarwhalRouter:
         self._install(membership, removed, added)
 
     def _install(
-        self, membership: Membership, removed: list[EngineSpec], added: list[EngineSpec]
+        self,
+        membership: Membership,
+        removed: list[EngineSpec],
+        added: list[EngineSpec],
+        *,
+        roles: Mapping[str, Role] | None = None,
     ) -> None:
         self.membership = membership
         for spec in removed:
             self._forget_engine(spec)
         for spec in added:
-            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=spec.role, node=spec.node))
+            role = roles.get(spec.iid, spec.role) if roles is not None else spec.role
+            self.monitor.add(Instance(iid=spec.iid, url=spec.url, role=role, node=spec.node))
             self.trust.configure(spec.url)
             self.verifier.verified_at.pop(spec.iid, None)
         for spec in membership:
@@ -829,9 +842,14 @@ class NarwhalRouter:
             invalid.headers["x-request-id"] = rid
             return invalid
         req.single_leg = single_leg(self, body)
-        state.demand_observation = self.controller.saw_arrival(
-            req.input_len, wanted_len=req.wanted_len, at=arrived
-        )
+        if self.autoscaling is not None:
+            state.demand_observation = self.controller.saw_arrival(
+                req.input_len, wanted_len=req.wanted_len, at=arrived, priority=req.priority
+            )
+        else:
+            state.demand_observation = self.controller.saw_arrival(
+                req.input_len, wanted_len=req.wanted_len, at=arrived
+            )
 
         def reserve() -> bool | None:
             if self.inflight >= self.max_concurrent:
@@ -1068,5 +1086,10 @@ class NarwhalRouter:
                 for f in self.scheduler.roles.flips
             ],
             "decode_floor": self.scheduler.roles.decode_floor_snapshot(),
+            "autoscaling": (
+                self.autoscaling.snapshot(self.scheduler)
+                if self.autoscaling is not None
+                else disabled_autoscaling_snapshot(self.scheduler)
+            ),
         }
         return versioned(STATE, out)

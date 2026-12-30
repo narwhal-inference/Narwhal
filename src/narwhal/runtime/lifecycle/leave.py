@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import time
 from typing import TYPE_CHECKING
 
 import httpx
 
+from ...scheduling.scale_in import ScaleInPlan, select_scale_in_victim
+from ...types import Role, RoleModel
+from .. import state as handoff_state
 from ..standby import controls_fleet
 from .identity import capture_process_identities
 from .records import DrainRecord, LifecycleError
@@ -119,4 +123,125 @@ def complete_leaves(router: NarwhalRouter) -> list[str]:
             generation=membership.generation,
             process_start=process_start,
         )
+    if done:
+        router.control_wakeup.set()
     return done
+
+
+async def scale_in_engine(
+    router: NarwhalRouter,
+    *,
+    deadline_s: float = 300.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[ScaleInPlan | None, str]:
+    """Select a low-residency victim, run any replacement flip, and begin draining it."""
+    if not math.isfinite(deadline_s) or deadline_s <= 0:
+        router.lifecycle.membership_counts.leaves["refused"] += 1
+        return None, "deadline_s must be positive"
+    async with router.lifecycle.lock:
+        if not controls_fleet(router):
+            return None, "this router does not control the fleet"
+        cfg = router.cfg
+        if cfg.engine_restart_policy == "whole_wave":
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            return None, "engine_restart_policy whole_wave changes engines only as one managed wave"
+        if cfg.engine_contract is None or cfg.contract_missing():
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            return None, "removing an engine requires a complete engine_contract"
+        held = sorted(iid for iid, rec in router.lifecycle.records.items() if rec.state != "active")
+        if held:
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            return None, f"lifecycle action already active for {', '.join(held)}"
+        excluded = {spec.iid for spec in router.membership if spec.shared_device is not None} | {
+            iid
+            for iid, rec in router.lifecycle.records.items()
+            if rec.leaving or rec.state != "active"
+        }
+        live_ids = {inst.iid for inst in router.scheduler.live_instances()}
+        plan = select_scale_in_victim(
+            router.scheduler,
+            excluded=excluded,
+            eviction_cost=lambda iid: router.residency.unbacked_eviction_blocks(
+                iid, surviving_peers=live_ids - {iid}
+            ),
+        )
+        if plan is None:
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            floor = router.scheduler.min_prefill + router.scheduler.min_decode
+            if len(router.membership) - 1 < floor:
+                return (
+                    None,
+                    f"leaving would keep {len(router.membership) - 1} engine(s), fewer than "
+                    f"min_prefill + min_decode = {floor}",
+                )
+            return None, "no eligible engine can leave without breaching role floors or pins"
+        if refusal := leave_refusal(router, plan.victim_iid):
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            return None, refusal
+        flipped_donor = None
+        if plan.replacement_flip_iid is not None:
+            donor = router.monitor.instances.get(plan.replacement_flip_iid)
+            if donor is None or donor.role is not Role.DECODE:
+                router.lifecycle.membership_counts.leaves["refused"] += 1
+                return None, f"replacement donor {plan.replacement_flip_iid} is unavailable"
+            if router.role_switch.model is RoleModel.ENGINE:
+                if donor.prefill or donor.decode:
+                    router.lifecycle.membership_counts.leaves["refused"] += 1
+                    return (
+                        None,
+                        f"replacement donor {donor.iid} is busy for an engine-side role switch",
+                    )
+                error = await router.switch_role(donor.iid, Role.PREFILL)
+                if error is not None:
+                    router.lifecycle.membership_counts.leaves["refused"] += 1
+                    return None, f"replacement role switch of {donor.iid} failed: {error}"
+                if not controls_fleet(router):
+                    return None, "router control was fenced during scale-in"
+                moved = router.scheduler.roles.flip(
+                    Role.PREFILL,
+                    "scale_in_replacement",
+                    candidate=donor,
+                    bypass_cooldown=True,
+                    bypass_dwell=True,
+                    notify=False,
+                )
+                if moved is None:
+                    await router.switch_role(donor.iid, Role.DECODE)
+                    router.lifecycle.membership_counts.leaves["refused"] += 1
+                    return None, f"replacement flip of {donor.iid} to prefill was blocked"
+                flipped_donor = moved
+            else:
+                moved = router.scheduler.roles.flip(
+                    Role.PREFILL,
+                    "scale_in_replacement",
+                    candidate=donor,
+                    bypass_cooldown=True,
+                    bypass_dwell=True,
+                )
+                if moved is None:
+                    router.lifecycle.membership_counts.leaves["refused"] += 1
+                    return None, f"replacement flip of {donor.iid} to prefill was blocked"
+                flipped_donor = moved
+        try:
+            record = await begin_leave(
+                router, plan.victim_iid, deadline_s=deadline_s, transport=transport
+            )
+        except LifecycleError as exc:
+            if flipped_donor is not None:
+                if router.role_switch.model is RoleModel.ENGINE:
+                    await router.switch_role(flipped_donor.iid, Role.DECODE)
+                router.scheduler.roles.flip(
+                    Role.DECODE,
+                    "scale_in_rollback",
+                    candidate=flipped_donor,
+                    bypass_cooldown=True,
+                    bypass_dwell=True,
+                    notify=False,
+                )
+            return None, str(exc)
+        handoff_state.persist(router)
+        if not controls_fleet(router):
+            return plan, "router control was fenced during scale-in"
+        if record.state == "blocked":
+            return plan, record.error
+        return plan, ""

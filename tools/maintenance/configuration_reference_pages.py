@@ -242,6 +242,10 @@ FILE_KEYS: dict[str, Key] = {
         "Object",
         "Accelerator shape shared by every engine in a homogeneous fleet. Optional.",
     ),
+    "autoscaling": Key(
+        "Object",
+        "Capacity-weighted `P0` and `P1` fleet sizing policy. Optional.",
+    ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
         "`http://HOST:PORT`, or an endpoint that the environment resolves",
@@ -451,6 +455,72 @@ FILE_KEYS: dict[str, Key] = {
         "The connector's handshake compatibility check, which must stay on for a backend that "
         "attests it.",
         "`true` for a backend that attests it",
+    ),
+    "autoscaling.advisory": Key(
+        "`true` or `false`",
+        "Report engine count targets without changing fleet membership.",
+    ),
+    "autoscaling.min_engines": Key(
+        "0 or greater",
+        (
+            "Minimum total engines to retain. At 0, the role minimums and pinned engines "
+            "set the floor."
+        ),
+    ),
+    "autoscaling.max_engines": Key(
+        "0 or greater",
+        "Maximum total engines permitted. At 0, no upper ceiling limits target engine counts.",
+    ),
+    "autoscaling.target_utilization": Key(
+        "Greater than 0, at most 1",
+        (
+            "Target fraction of each swing engine's capacity used to size aggregate `P0` "
+            "and `P1` work."
+        ),
+    ),
+    "autoscaling.kv_headroom_ratio": Key(
+        "Greater than 0, at most 1",
+        (
+            "Maximum share of per-engine KV token capacity allowed before the policy requests "
+            "more swing engines."
+        ),
+    ),
+    "autoscaling.refusal_window_s": Key(
+        "Greater than 0",
+        "Lookback window in seconds for counting non-`P2` overload refusals.",
+    ),
+    "autoscaling.refusal_count_trigger": Key(
+        "1 or greater",
+        (
+            "Non-`P2` overload refusals in `autoscaling.refusal_window_s` that request one "
+            "extra swing engine."
+        ),
+    ),
+    "autoscaling.scale_up_cooldown_s": Key(
+        "0 or greater",
+        "Seconds the policy waits after a scale-up decision before requesting another scale-up.",
+    ),
+    "autoscaling.scale_down_cooldown_s": Key(
+        "0 or greater",
+        "Seconds the policy waits after a scaling change before requesting a scale-down.",
+    ),
+    "autoscaling.hysteresis_margin": Key(
+        "0 or greater, below 1",
+        (
+            "Margin subtracted from `autoscaling.target_utilization` and "
+            "`autoscaling.kv_headroom_ratio` before confirming a scale-down."
+        ),
+    ),
+    "autoscaling.scale_up_confirmations": Key(
+        "1 or greater",
+        "Consecutive control ticks above target capacity required before confirming a scale-up.",
+    ),
+    "autoscaling.scale_down_confirmations": Key(
+        "1 or greater",
+        (
+            "Consecutive control ticks below the downscale margin required before confirming "
+            "a scale-down."
+        ),
     ),
 }
 
@@ -1137,6 +1207,12 @@ PAGES: tuple[Page, ...] = (
                 "`engine_contract`",
                 "file:engine_contract",
                 after="A field that the backend does not attest must stay unset.",
+            ),
+            Section(
+                "`autoscaling`",
+                "file:autoscaling",
+                after="Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand "
+                "while excluding `P2` arrivals, decode tokens, and refusals.",
             ),
             Section(
                 "Effective configuration",

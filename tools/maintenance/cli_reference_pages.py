@@ -842,18 +842,23 @@ PAGES: tuple[Page, ...] = (
                 (
                     "",
                     _list(
-                        "`--engines` and `--max-engines` are from 2 to 64.",
+                        "`--engines`, `--min-engines` and `--max-engines` are from 2 to 64.",
                         "`--ttft-s`, `--tpot-s` and `--rate-scale` are finite and positive. "
-                        "`--router-overhead-s` is finite and zero or greater.",
+                        "`--router-overhead-s` and `--boot-latency-s` are finite and zero or "
+                        "greater.",
                         "`--gpu-hour-usd` is finite and positive when set.",
                         "`--target-attainment` is above 0 and at most 1.",
                         "`--trace` names an existing file when set.",
                         "`--compare`, `--find-min-engines` and `--cliff` exclude each other.",
+                        "With `--strategy elastic`, `--min-engines` cannot exceed `--engines` "
+                        "and `--max-engines` must be at least `--engines`. `--strategy elastic` "
+                        "rejects `--compare`, `--find-min-engines`, and `--cliff`.",
                         "`--fleet-out` must not exist and rejects `--compare` and `--cliff`. "
                         "`--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.",
                         "`--list-cards`, `--no-interactive`, `--format json`, "
-                        "`--find-min-engines`, `--cliff`, `--compare`, `--html-out` and "
-                        "`--fleet-out` run without starting the interactive studio.",
+                        "`--strategy elastic`, `--find-min-engines`, `--cliff`, `--compare`, "
+                        "`--html-out` and `--fleet-out` run without starting the interactive "
+                        "studio.",
                     ),
                 ),
             ),

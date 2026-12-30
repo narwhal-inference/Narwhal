@@ -202,6 +202,47 @@ class ResidencySubscriptions:
                         backed.update(blocks)
         return len(own_gpu - backed)
 
+    def unbacked_eviction_blocks(
+        self, iid: str, *, surviving_peers: Collection[str] | None = None
+    ) -> int:
+        """Count unique GPU and local host-RAM blocks lost when `iid` leaves the fleet."""
+        view = self.views.get(iid)
+        if view is None or not view.known:
+            return 0
+        own_gpu: set[bytes] = set()
+        for _, _, blocks in view.groups.values():
+            own_gpu.update(blocks)
+        peers = {
+            peer_iid: peer
+            for peer_iid, peer in self.views.items()
+            if peer_iid != iid
+            and peer.known
+            and (surviving_peers is None or peer_iid in surviving_peers)
+        }
+        surviving_pools = {
+            pool for peer in peers.values() if peer.host_known for pool in peer.shared_pools()
+        }
+        own_local_host: set[bytes] = set()
+        own_shared_host: set[bytes] = set()
+        if view.host_known:
+            for key, (_, _, blocks) in view.host_groups.items():
+                pool = view.host_group_pools.get(key) or view.host_pool
+                if pool and pool in surviving_pools:
+                    own_shared_host.update(blocks)
+                else:
+                    own_local_host.update(blocks)
+        candidates = own_gpu | own_local_host
+        if not candidates:
+            return 0
+        backed: set[bytes] = set(own_shared_host)
+        for peer in peers.values():
+            for _, _, blocks in peer.groups.values():
+                backed.update(blocks)
+            if peer.host_known:
+                for _, _, blocks in peer.host_groups.values():
+                    backed.update(blocks)
+        return len(candidates - backed)
+
     def _accessible_host_groups(
         self, view: EngineResidency
     ) -> dict[str, tuple[str | None, int | None, int | None, set[bytes]]]:

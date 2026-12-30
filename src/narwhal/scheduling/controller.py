@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..config import EngineSpec
+from ..profiling.model import Profile
 from ..types import Instance, Request, Role
-from .consolidation import ConsolidationSafety
+from .autoscaling import AutoscalingDecision, AutoscalingPolicy
+from .consolidation import ConsolidationEvidence, ConsolidationSafety
 from .demand import ArrivalObservation, Demand, DemandModel, OutputEstimates, rounded
 from .monitor import InstanceMonitor
 from .reactive import ReactivePolicy
@@ -90,6 +94,7 @@ class ReactiveController:
         evidence_min_arrivals: int = 10,
         demand_rise_tolerance: float = 0.25,
         decode_recovery: bool = False,
+        autoscaling: AutoscalingPolicy | None = None,
     ) -> None:
         self.monitor = monitor
         self.scheduler = scheduler
@@ -103,12 +108,15 @@ class ReactiveController:
         self.monitor_interval_s = monitor_interval_s
         self.movement_margin = movement_margin
         self._last_step = clock()
+        self.autoscaling = autoscaling
+        self._last_evidence: tuple[float, ConsolidationEvidence] | None = None
         self.demand = DemandModel(
             monitor,
             scheduler,
             clock,
             window_s=window_s,
             bucket_s=min(1.0, step_s, evidence_span_s),
+            track_p01=autoscaling is not None,
         )
         self.reactive = ReactivePolicy()
         self.scorer = SplitScorer(self.demand)
@@ -145,6 +153,8 @@ class ReactiveController:
         """Reset pending proposals and role-switch state after fleet membership changes."""
         self.reactive.reset(self)
         self.scheduler.roles.membership_changed()
+        if self.autoscaling is not None:
+            self.autoscaling.membership_changed()
 
     def _clamp_prefill_target(self, want: int) -> int:
         return max(
@@ -153,9 +163,18 @@ class ReactiveController:
         )
 
     def saw_arrival(
-        self, input_len: int, *, wanted_len: int | None = None, at: float | None = None
+        self,
+        input_len: int,
+        *,
+        wanted_len: int | None = None,
+        at: float | None = None,
+        priority: str = "P0",
     ) -> ArrivalObservation:
         """Record an arriving request's prompt and requested output lengths."""
+        if self.autoscaling is not None:
+            return self.demand.saw_arrival(
+                input_len, wanted_len=wanted_len, at=at, priority=priority
+            )
         return self.demand.saw_arrival(input_len, wanted_len=wanted_len, at=at)
 
     def saw_completion(
@@ -278,6 +297,7 @@ class ReactiveController:
         *,
         estimates: OutputEstimates | None = None,
         correction: float | None = None,
+        p01_only: bool = False,
     ) -> tuple[float, float]:
         return self.demand.estimate(
             now,
@@ -286,11 +306,47 @@ class ReactiveController:
             horizon_s=horizon_s,
             estimates=estimates,
             correction=correction,
+            p01_only=p01_only,
         )
+
+    def evaluate_autoscaling(
+        self, *, now: float | None = None, evidence: ConsolidationEvidence | None = None
+    ) -> AutoscalingDecision | None:
+        """Evaluate the optional autoscaling policy and return its decision, or None."""
+        if self.autoscaling is None:
+            return None
+        at = self._clock() if now is None else now
+        if evidence is None:
+            if (
+                not self.demand.track_p01
+                and now is None
+                and self._last_evidence is not None
+                and self._last_evidence[0] == self._last_step
+            ):
+                evidence = self._last_evidence[1]
+            else:
+                evidence = self.safety.capture(
+                    at,
+                    estimates=self.demand.current_estimates(),
+                    p01_only=self.demand.track_p01,
+                )
+        decision = self.autoscaling.evaluate(self, now=at, evidence=evidence)
+        if self.scheduler.on_control_event is not None:
+            snap = decision.snapshot()
+            self.scheduler.on_control_event(
+                {
+                    "event": "autoscaling_decision",
+                    "at": at,
+                    **{key: value for key, value in snap.items() if key != "at"},
+                }
+            )
+        return decision
 
     def step(self, *, urgent: bool = False, scheduled: bool | None = None) -> Instance | None:
         """Run one role evaluation and return the switched engine, or None."""
         advances_cadence = not urgent if scheduled is None else scheduled
+        prev_step = self._last_step
+        self._last_evidence = None
         recovery = (
             self.consume_prefill_risk(self._clock())
             if urgent or self._prefill_urgency is not None
@@ -310,6 +366,8 @@ class ReactiveController:
             self.scheduler.roles.start_decode_cooldown(self.step_at)
         if recovery is not None and moved is not None and moved.role is Role.PREFILL:
             self._rearm_prefill_risk(self._clock())
+        if self.autoscaling is not None and advances_cadence and self._last_step != prev_step:
+            self.evaluate_autoscaling()
         return moved
 
     def within_floors(self, prefill: int) -> bool:
@@ -319,6 +377,102 @@ class ReactiveController:
             <= prefill
             <= (len(self.scheduler.live_instances()) - self.scheduler.min_decode)
         )
+
+    def choose_join_role(
+        self, spec: EngineSpec, profile: Profile | None = None
+    ) -> tuple[Role, str]:
+        """Choose the initial role for a joining engine against live floors and demand."""
+        if spec.pin:
+            return spec.role, "pinned"
+        if spec.backfill:
+            return spec.role, "backfill"
+        if self.scheduler.advisory:
+            return spec.role, "advisory"
+        if self.scheduler.builds is not None:
+            return spec.role, "dual_build"
+        if (
+            self.scheduler.availability.roles_bound
+            and not self.scheduler.switch_requires_idle
+            and self.scheduler.on_flip is None
+        ):
+            return spec.role, "roles_bound"
+
+        live_prefill = len(self.scheduler.live_instances(Role.PREFILL, switching=True))
+        live_decode = len(self.scheduler.live_instances(Role.DECODE, switching=True))
+        if live_prefill < self.scheduler.min_prefill and live_decode >= self.scheduler.min_decode:
+            return Role.PREFILL, "min_prefill_floor"
+        if live_decode < self.scheduler.min_decode and live_prefill >= self.scheduler.min_prefill:
+            return Role.DECODE, "min_decode_floor"
+        if live_prefill == 0 and live_decode > 0:
+            return Role.PREFILL, "min_prefill_floor"
+        if live_decode == 0 and live_prefill > 0:
+            return Role.DECODE, "min_decode_floor"
+
+        now = self._clock()
+        observed_load = (
+            self.scheduler.pool_load(Role.PREFILL),
+            self.scheduler.pool_load(Role.DECODE),
+        )
+        estimates = self.demand.refresh_output_estimates()
+        correction = self.demand._decode_correction()
+        confirmation_s = self.step_s * max(
+            self.confirmations_needed, self.scheduler.th.sustained_intervals
+        )
+        horizon_s: float | None = None
+        if confirmation_s < self.window_s and self.demand.arrival_count(now - confirmation_s) >= 2:
+            short_profiles = tuple(
+                row
+                for inst in self.scheduler.live_instances()
+                if (row := self.scheduler.profiles.get(inst.iid)) is not None
+            )
+            short_demand = self.demand.price_profiles(
+                now,
+                window_s=self.window_s,
+                step_s=self.step_s,
+                profiles=short_profiles,
+                horizon_s=confirmation_s,
+                estimates=estimates,
+                correction=correction,
+                prefill_iids={inst.iid for inst in self.scheduler.live_instances(Role.PREFILL)},
+                resident_s=confirmation_s,
+            )
+            if short_demand.complete:
+                horizon_s = confirmation_s
+
+        resolved_profile = profile if profile is not None else self.scheduler.profiles.get(spec.iid)
+        scores = self.scorer.score_join(
+            now,
+            profile=resolved_profile,
+            utilization=self.utilization,
+            observed_load=observed_load,
+            window_s=self.window_s,
+            step_s=self.step_s,
+            horizon_s=horizon_s,
+            estimates=estimates,
+            correction=correction,
+            refused_span_s=confirmation_s,
+        )
+        prefill_score = scores[Role.PREFILL]
+        decode_score = scores[Role.DECODE]
+        eps = 1e-9
+        if math.isfinite(decode_score.objective) and (
+            not math.isfinite(prefill_score.objective)
+            or decode_score.objective + eps < prefill_score.objective
+        ):
+            return Role.DECODE, "decode_bottleneck"
+        if math.isfinite(prefill_score.objective) and (
+            not math.isfinite(decode_score.objective)
+            or prefill_score.objective + eps < decode_score.objective
+        ):
+            return Role.PREFILL, "prefill_bottleneck"
+        if (
+            not math.isfinite(decode_score.objective)
+            and not math.isfinite(prefill_score.objective)
+            and not decode_score.decode_profile_covered
+            and decode_score.decode_tokens_per_engine + eps < prefill_score.decode_tokens_per_engine
+        ):
+            return Role.DECODE, "decode_bottleneck"
+        return spec.role, "requested_role"
 
     def restore_floor(self) -> int:
         """Switch a decode engine to prefill when live prefill falls below `min_prefill`."""

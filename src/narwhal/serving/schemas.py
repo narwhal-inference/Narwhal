@@ -334,7 +334,10 @@ class FlipOut(BaseModel):
     at: float = Field(description="Router monotonic clock reading at the role change, in seconds")
     iid: str = Field(description="Engine ID")
     to: str = Field(description="New role: `prefill` or `decode`")
-    by: str = Field(description="Caller: `reactive`, `decode_floor`, `floor_recovery` or `opening`")
+    by: str = Field(
+        description="Caller: `reactive`, `decode_floor`, `floor_recovery`, `opening`, or "
+        "`scale_in_replacement`"
+    )
     prefill_inflight: int = Field(description="Prefill requests on the engine at the change")
     decode_inflight: int = Field(description="Decode requests on the engine at the change")
     drained_s: float | None = Field(
@@ -537,7 +540,8 @@ class ControllerDecisionOut(BaseModel):
     )
     by: str = Field(
         description="Caller: `reactive` for an evaluation, `decode_floor` or `floor_recovery` "
-        "for a role floor restoration, or `opening` for the opening split"
+        "for a role floor restoration, `opening` for the opening split, or `scale_in_replacement` "
+        "for a scale-in prefill replacement"
     )
     reason: str = Field(
         description="Reason the controller moved, held or blocked, such as `waiting for sustained "
@@ -1157,6 +1161,38 @@ class EngineSpecOut(BaseModel):
     )
 
 
+class ScaleInIn(BaseModel):
+    """Scale-in request payload for draining one automatically selected engine."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deadline_s: float = Field(
+        default=300.0,
+        description="Seconds the drain may take before the engine passes its deadline. Must be "
+        "above 0",
+    )
+
+
+class ScaleInOut(BaseModel):
+    """Selected scale-in victim, optional replacement flip, and drain cost estimates."""
+
+    victim_iid: str = Field(description="Engine ID selected to drain and leave the fleet")
+    victim_role: Literal["prefill", "decode"] = Field(
+        description="Role of the selected engine when scale-in began"
+    )
+    replacement_flip_iid: str | None = Field(
+        default=None,
+        description="Decode engine switched to prefill before draining the victim, or null",
+    )
+    drain_horizon_s: float = Field(
+        description="Estimated seconds for resident work on the victim engine to finish"
+    )
+    eviction_cost_blocks: int = Field(
+        description="Unique GPU and local host-RAM cache blocks lost when the victim leaves"
+    )
+    reason: str = Field(description="Selection rule that picked the victim engine")
+
+
 class JoinOut(BaseModel):
     """Validation outcome for a single joining engine."""
 
@@ -1196,6 +1232,11 @@ class MembershipOut(BaseModel):
         description="Join results for both engines in a pair join (prefill first, then decode). "
         "Null on other requests, on HTTP 422 for an entry, and on HTTP 503 before the router "
         "checks the entries",
+    )
+    scale_in: ScaleInOut | None = Field(
+        default=None,
+        description="Victim selection plan for a scale-in request. Null on other requests or "
+        "when no eligible engine could leave",
     )
 
 
@@ -1678,6 +1719,114 @@ class FirstTokenCalibrationOut(BaseModel):
     )
 
 
+class AutoscalingDecisionOut(BaseModel):
+    """Latest capacity-weighted P0 and P1 autoscaling decision record."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    at: float = Field(description="Router monotonic clock reading at the decision, in seconds")
+    desired_swing: int = Field(description="Target unpinned swing engine count")
+    active_swing: int = Field(description="Live unpinned swing engines at the decision")
+    desired_total: int = Field(description="Target total engine count including pinned engines")
+    active_total: int = Field(description="Live total engines at the decision")
+    pinned_total: int = Field(description="Live pinned engines excluded from swing sizing")
+    action: Literal["hold", "scale_up", "scale_down"] = Field(
+        description="Autoscaling action: `hold`, `scale_up`, or `scale_down`"
+    )
+    reason: str = Field(
+        description="Reason for the decision, such as `within_band`, `utilization`, "
+        "`kv_headroom`, `refusal_pressure`, `evidence_open`, or `underutilized`"
+    )
+    advisory: bool = Field(
+        description="True when autoscaling reports targets without changing fleet size"
+    )
+    p01_prefill_work: float = Field(
+        description="Capacity-weighted `P0` and `P1` prefill work in engine equivalents"
+    )
+    p01_decode_work: float = Field(
+        description="Capacity-weighted `P0` and `P1` decode work in engine equivalents"
+    )
+    p01_aggregate_work: float = Field(
+        description="Combined `P0` and `P1` prefill and decode work in engine equivalents"
+    )
+    decode_kv_utilization: float = Field(
+        description="Non-`P2` resident decode token share of effective decode KV capacity"
+    )
+    refusal_count: int = Field(
+        description="Non-`P2` overload refusals counted inside `autoscaling.refusal_window_s`"
+    )
+    evidence_closed: bool = Field(
+        description="True when consolidation demand evidence permitted scale-down checks"
+    )
+    cooldown_remaining_s: float = Field(
+        description="Remaining cooldown seconds blocking a scaling transition"
+    )
+
+
+class AutoscalingOut(BaseModel):
+    """Autoscaling configuration summary, current targets, demand totals, and decision history."""
+
+    enabled: bool = Field(
+        default=False,
+        description="True when an `autoscaling` section is configured in the fleet file",
+    )
+    advisory: bool = Field(
+        default=True,
+        description="True when autoscaling records targets without changing fleet membership",
+    )
+    min_engines: int = Field(
+        default=0,
+        description="Configured minimum total engine count (`autoscaling.min_engines`)",
+    )
+    max_engines: int = Field(
+        default=0,
+        description="Configured maximum total engine count (`autoscaling.max_engines`), 0 for none",
+    )
+    target_utilization: float = Field(
+        default=0.75,
+        description="Target swing engine utilization fraction (`autoscaling.target_utilization`)",
+    )
+    kv_headroom_ratio: float = Field(
+        default=0.8,
+        description="Decode KV headroom ceiling fraction (`autoscaling.kv_headroom_ratio`)",
+    )
+    desired_swing: int = Field(default=0, description="Latest target unpinned swing engine count")
+    active_swing: int = Field(default=0, description="Current live unpinned swing engine count")
+    desired_total: int = Field(
+        default=0, description="Latest target total engine count including pinned engines"
+    )
+    active_total: int = Field(default=0, description="Current live total engine count")
+    pinned_total: int = Field(default=0, description="Current live pinned engine count")
+    p01_prefill_work: float = Field(
+        default=0.0,
+        description="Latest capacity-weighted `P0` and `P1` prefill work in engine equivalents",
+    )
+    p01_decode_work: float = Field(
+        default=0.0,
+        description="Latest capacity-weighted `P0` and `P1` decode work in engine equivalents",
+    )
+    p01_aggregate_work: float = Field(
+        default=0.0,
+        description="Latest combined `P0` and `P1` prefill and decode work in engine equivalents",
+    )
+    decode_kv_utilization: float = Field(
+        default=0.0,
+        description="Latest non-`P2` resident decode token share of effective decode KV capacity",
+    )
+    refusal_count: int = Field(
+        default=0,
+        description="Current non-`P2` overload refusals inside `autoscaling.refusal_window_s`",
+    )
+    decisions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Autoscaling decision counts keyed by `<action>:<reason>`",
+    )
+    last_decision: AutoscalingDecisionOut | None = Field(
+        default=None,
+        description="Most recent autoscaling decision record, or null before evaluation",
+    )
+
+
 class StateOut(BaseModel):
     """Versioned router and scheduler state snapshot."""
 
@@ -1865,4 +2014,10 @@ class StateOut(BaseModel):
     decode_floor: DecodeFloorOut = Field(
         description="Available decode engines against `controller.min_decode`, and the moves "
         "that restored it"
+    )
+    autoscaling: AutoscalingOut = Field(
+        default_factory=AutoscalingOut,
+        description=(
+            "Capacity-weighted `P0` and `P1` autoscaling targets and latest policy decision"
+        ),
     )

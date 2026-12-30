@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import contracts
 from ..profiling.card import ProfileCard
+from ..scheduling.autoscaling import AutoscalingConfig
 from ..scheduling.control import SLO, Flip
 from .cards import BundledCard
 from .engine import (
@@ -303,6 +304,11 @@ class StrategySummary:
     dominant_bottleneck: str
     fleet_cost_usd: float | None = None
     usd_per_1m_goodput_tokens: float | None = None
+    active_gpu_hours: float = 0.0
+    mean_active_engines: float = 0.0
+    peak_active_engines: int = 0
+    scale_up_events: int = 0
+    scale_down_events: int = 0
 
     def to_dict(self, *, include_timeline: bool = True) -> dict[str, Any]:
         """Return a JSON-serializable dictionary for this strategy scorecard."""
@@ -354,6 +360,11 @@ class StrategySummary:
                 if self.usd_per_1m_goodput_tokens is None
                 else round(self.usd_per_1m_goodput_tokens, 4)
             ),
+            "active_gpu_hours": round(self.active_gpu_hours, 6),
+            "mean_active_engines": round(self.mean_active_engines, 4),
+            "peak_active_engines": self.peak_active_engines,
+            "scale_up_events": self.scale_up_events,
+            "scale_down_events": self.scale_down_events,
         }
         if include_timeline:
             row["split_timeline"] = [_sample_to_dict(s) for s in self.split_timeline]
@@ -371,7 +382,8 @@ def summarize_strategy(
 ) -> StrategySummary:
     """Build a `StrategySummary` from a finished `SimulationResult`."""
     checked_usd = _require_gpu_hour_usd(gpu_hour_usd)
-    total_gpus = config.num_engines * max(1, tp_size)
+    resolved_tp = max(1, tp_size)
+    total_gpus = config.num_engines * resolved_tp
 
     ttfts: list[float] = []
     tpots: list[float] = []
@@ -387,15 +399,30 @@ def summarize_strategy(
     tpots.sort()
 
     dur = result.duration_s
+    if result.active_gpu_hours > 0.0 or config.mode == "elastic":
+        tp_scale = resolved_tp / max(1, config.tp_size)
+        active_gpu_hours = result.active_gpu_hours * tp_scale
+        mean_active_engines = (
+            result.mean_active_engines
+            if result.mean_active_engines > 0.0
+            else float(config.num_engines)
+        )
+        peak_active_engines = result.peak_active_engines or config.num_engines
+    else:
+        active_gpu_hours = total_gpus * (dur / 3600.0)
+        mean_active_engines = float(config.num_engines)
+        peak_active_engines = config.num_engines
+
+    effective_gpus = mean_active_engines * resolved_tp if config.mode == "elastic" else total_gpus
     goodput_rps = result.within_slo / dur if dur > 0.0 else 0.0
     goodput_tok_s = result.goodput_output_tokens / dur if dur > 0.0 else 0.0
-    goodput_tok_gpu_s = goodput_tok_s / total_gpus if total_gpus > 0 else 0.0
+    goodput_tok_gpu_s = goodput_tok_s / effective_gpus if effective_gpus > 0.0 else 0.0
     cache_hit_rate = result.cache_hits / result.completed if result.completed > 0 else 0.0
 
     fleet_cost_usd: float | None = None
     usd_per_1m: float | None = None
     if checked_usd is not None and dur > 0.0:
-        fleet_cost_usd = total_gpus * (dur / 3600.0) * checked_usd
+        fleet_cost_usd = active_gpu_hours * checked_usd
         if result.goodput_output_tokens > 0:
             usd_per_1m = fleet_cost_usd / (result.goodput_output_tokens / 1_000_000.0)
 
@@ -405,7 +432,7 @@ def summarize_strategy(
         mode=config.mode,
         admission=config.admission,
         num_engines=config.num_engines,
-        tp_size=max(1, tp_size),
+        tp_size=resolved_tp,
         total_gpus=total_gpus,
         fixed_prefill=config.fixed_prefill if config.mode == "fixed" else None,
         opening_split=result.opening_split,
@@ -442,6 +469,11 @@ def summarize_strategy(
         dominant_bottleneck=classify_bottleneck(result, config),
         fleet_cost_usd=fleet_cost_usd,
         usd_per_1m_goodput_tokens=usd_per_1m,
+        active_gpu_hours=active_gpu_hours,
+        mean_active_engines=mean_active_engines,
+        peak_active_engines=peak_active_engines,
+        scale_up_events=result.scale_up_events,
+        scale_down_events=result.scale_down_events,
     )
 
 
@@ -450,7 +482,7 @@ def _strategy_rank_key(summary: StrategySummary) -> tuple[float, float, int, int
     return (
         round(summary.attainment, 6),
         round(summary.goodput_tokens_per_gpu_s, 3),
-        1 if summary.mode == "adaptive" else 0,
+        1 if summary.mode in ("adaptive", "elastic") else 0,
         1 if summary.admission == "predictive" else 0,
         -ttft_tail,
     )
@@ -483,6 +515,7 @@ class CounterfactualReport:
     aggregated: StrategySummary | None
     winner: StrategySummary
     adaptive_gain_pp: float | None
+    elastic: StrategySummary | None = None
 
     def to_document(self, *, include_timelines: bool = True) -> dict[str, Any]:
         """Return a versioned `narwhal.simulation-report` counterfactual document."""
@@ -515,6 +548,8 @@ class CounterfactualReport:
             },
             "strategies": [s.to_dict(include_timeline=include_timelines) for s in self.strategies],
         }
+        if self.elastic is not None:
+            body["elastic"] = self.elastic.to_dict(include_timeline=include_timelines)
         return contracts.versioned(contracts.SIMULATION_REPORT, body)
 
 
@@ -528,13 +563,18 @@ def run_counterfactual(
     fixed_admissions: Sequence[AdmissionMode] = ("predictive", "none"),
     include_aggregated: bool = True,
     aggregated_admission: AdmissionMode = "predictive",
+    include_elastic: bool = False,
+    min_engines: int | None = None,
+    max_engines: int | None = None,
+    boot_latency_s: float = 60.0,
+    autoscaling: AutoscalingConfig | None = None,
     gpu_hour_usd: float | None = None,
     card_slug: str | None = None,
     trace_label: str | None = None,
     workers: int = 1,
     **config_overrides: Any,
 ) -> CounterfactualReport:
-    """Compare adaptive, fixed-split, and optional aggregated strategies on `arrivals`."""
+    """Compare adaptive, elastic, fixed-split, and optional aggregated strategies on `arrivals`."""
     if isinstance(num_engines, bool) or num_engines < 2:
         raise ValueError("counterfactual comparison requires num_engines >= 2")
     checked_usd = _require_gpu_hour_usd(gpu_hour_usd)
@@ -562,6 +602,21 @@ def run_counterfactual(
         **config_overrides,
     )
     specs.append(("adaptive", "Narwhal Adaptive", adaptive_cfg))
+
+    if include_elastic:
+        elastic_cfg = SimulationConfig.from_card(
+            card,
+            slo=slo,
+            num_engines=num_engines,
+            mode="elastic",
+            admission="predictive",
+            min_engines=min_engines,
+            max_engines=max_engines,
+            boot_latency_s=boot_latency_s,
+            autoscaling=autoscaling,
+            **config_overrides,
+        )
+        specs.append(("elastic", "Narwhal Elastic", elastic_cfg))
 
     for prefill_count in splits:
         decode_count = num_engines - prefill_count
@@ -617,6 +672,8 @@ def run_counterfactual(
         )
 
     adaptive_summary = summaries[0]
+    elastic_list = [s for s in summaries if s.mode == "elastic"]
+    elastic_summary = elastic_list[0] if elastic_list else None
     fixed_pred = [s for s in summaries if s.mode == "fixed" and s.admission == "predictive"]
     fixed_unb = [s for s in summaries if s.mode == "fixed" and s.admission == "none"]
     agg_list = [s for s in summaries if s.mode == "aggregated"]
@@ -653,6 +710,7 @@ def run_counterfactual(
         aggregated=agg_summary,
         winner=winner,
         adaptive_gain_pp=gain_pp,
+        elastic=elastic_summary,
     )
 
 

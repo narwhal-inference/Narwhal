@@ -252,3 +252,52 @@ def render_decode_floor(state: dict) -> Iterator[Metric]:
         "Moves made to restore the live decode floor",
         [({}, float(floor.get("restoration_moves", 0)))],
     )
+
+
+def render_autoscaling(state: dict) -> Iterator[Metric]:
+    """Yield Prometheus metrics for capacity-weighted P0 and P1 autoscaling."""
+    autoscaling = state.get("autoscaling") or {}
+    yield gauge(
+        "narwhal_autoscaling_enabled",
+        "1 while fleet autoscaling policy evaluation is enabled",
+        [({}, 1.0 if autoscaling.get("enabled") else 0.0)],
+    )
+    yield gauge(
+        "narwhal_autoscaling_advisory",
+        "1 while autoscaling records targets without changing fleet size",
+        [({}, 1.0 if autoscaling.get("advisory", True) else 0.0)],
+    )
+    yield gauge(
+        "narwhal_autoscaling_target_swing_engines",
+        "Target unpinned swing engine count from autoscaling",
+        [({}, float(autoscaling.get("desired_swing", 0)))],
+    )
+    yield gauge(
+        "narwhal_autoscaling_active_swing_engines",
+        "Live unpinned swing engines counted by autoscaling",
+        [({}, float(autoscaling.get("active_swing", 0)))],
+    )
+    yield gauge(
+        "narwhal_autoscaling_target_total_engines",
+        "Target total engine count including pinned engines",
+        [({}, float(autoscaling.get("desired_total", 0)))],
+    )
+    yield gauge(
+        "narwhal_autoscaling_demand_engines",
+        "Capacity-weighted P0 and P1 demand in engine equivalents by phase",
+        [
+            ({"phase": "prefill"}, float(autoscaling.get("p01_prefill_work", 0.0))),
+            ({"phase": "decode"}, float(autoscaling.get("p01_decode_work", 0.0))),
+            ({"phase": "aggregate"}, float(autoscaling.get("p01_aggregate_work", 0.0))),
+        ],
+    )
+    decisions = autoscaling.get("decisions") or {}
+    decision_samples: list[tuple[Mapping[str, str], float | int]] = []
+    for raw_key, value in sorted(decisions.items()):
+        action, _, reason = str(raw_key).partition(":")
+        decision_samples.append(({"action": action, "reason": reason}, float(value)))
+    yield counter(
+        "narwhal_autoscaling_decisions_total",
+        "Autoscaling decisions counted by action and reason",
+        decision_samples,
+    )

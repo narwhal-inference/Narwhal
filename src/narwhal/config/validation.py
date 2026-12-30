@@ -23,6 +23,7 @@ def validate(config: FleetConfig, source: str = "config") -> None:
     _check_health(config, problems)
     _check_backend(config, problems)
     _check_pool_minimums(config, problems)
+    _check_autoscaling(config, problems)
     _check_contract(config, problems)
     _check_hardware(config, problems)
     _check_shared_devices(config, problems)
@@ -321,6 +322,80 @@ def _check_pool_minimums(config: FleetConfig, problems: list[str]) -> None:
                 f"controller.min_prefill {config.min_prefill} plus controller.min_decode "
                 f"{config.min_decode} "
                 f"exceeds the fleet size {len(config.engines)}"
+            )
+
+
+def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
+    """Validate optional `autoscaling` bounds, utilization targets, and cooldowns."""
+    policy = config.autoscaling
+    if policy is None:
+        return
+    if not isinstance(policy.advisory, bool):
+        problems.append("autoscaling.advisory must be a boolean")
+    for name, minimum in (
+        ("min_engines", 0),
+        ("max_engines", 0),
+        ("refusal_count_trigger", 1),
+        ("scale_up_confirmations", 1),
+        ("scale_down_confirmations", 1),
+    ):
+        value = getattr(policy, name)
+        if not isinstance(value, int) or isinstance(value, bool):
+            problems.append(f"autoscaling.{name} must be an integer")
+        elif minimum == 0 and value < 0:
+            problems.append(f"autoscaling.{name} must be nonnegative, got {value}")
+        elif minimum == 1 and value < 1:
+            problems.append(f"autoscaling.{name} must be at least 1, got {value}")
+    if not 0 < policy.target_utilization <= 1.0:
+        problems.append(
+            f"autoscaling.target_utilization must be in (0, 1], got {policy.target_utilization}"
+        )
+    if not 0 < policy.kv_headroom_ratio <= 1.0:
+        problems.append(
+            f"autoscaling.kv_headroom_ratio must be in (0, 1], got {policy.kv_headroom_ratio}"
+        )
+    if policy.refusal_window_s <= 0:
+        problems.append(
+            f"autoscaling.refusal_window_s must be positive, got {policy.refusal_window_s}"
+        )
+    for name in ("scale_up_cooldown_s", "scale_down_cooldown_s"):
+        value = getattr(policy, name)
+        if value < 0:
+            problems.append(f"autoscaling.{name} must be nonnegative, got {value}")
+    if not 0 <= policy.hysteresis_margin < 1.0:
+        problems.append(
+            f"autoscaling.hysteresis_margin must be in [0, 1), got {policy.hysteresis_margin}"
+        )
+    valid_bounds = (
+        isinstance(policy.min_engines, int)
+        and not isinstance(policy.min_engines, bool)
+        and isinstance(policy.max_engines, int)
+        and not isinstance(policy.max_engines, bool)
+    )
+    if valid_bounds and policy.max_engines > 0:
+        if policy.min_engines > policy.max_engines:
+            problems.append(
+                f"autoscaling.max_engines {policy.max_engines} must be at least "
+                f"autoscaling.min_engines {policy.min_engines}"
+            )
+        role_floor = config.min_prefill + config.min_decode
+        if (
+            isinstance(config.min_prefill, int)
+            and not isinstance(config.min_prefill, bool)
+            and isinstance(config.min_decode, int)
+            and not isinstance(config.min_decode, bool)
+            and len(config.engines) > 1
+            and policy.max_engines < role_floor
+        ):
+            problems.append(
+                f"autoscaling.max_engines {policy.max_engines} is below "
+                f"controller.min_prefill plus controller.min_decode ({role_floor})"
+            )
+        pinned = sum(1 for spec in config.engines if spec.pin)
+        if pinned > policy.max_engines:
+            problems.append(
+                f"autoscaling.max_engines {policy.max_engines} is below pinned engine count "
+                f"{pinned}"
             )
 
 

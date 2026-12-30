@@ -14,6 +14,7 @@ type: guide
 | [Find the smallest passing pool](#size-a-fleet-and-compare-hardware-or-models) | `--find-min-engines` | Smallest engine count meeting `--target-attainment` |
 | [Find the arrival-rate cliff](#size-a-fleet-and-compare-hardware-or-models) | `--cliff` | Highest passing request rate per strategy |
 | [Compare cards on equal GPUs](#size-a-fleet-and-compare-hardware-or-models) | `--compare` | Ranked hardware, backend, or tensor-parallel options |
+| [Simulate an elastic fleet](#simulate-an-elastic-fleet) | `--strategy elastic` | Elastic engine sizing, boot latency, and active GPU-hour cost |
 
 For all CLI options and validation rules, see [`narwhal what-if`](../reference/cli/what-if.md).
 
@@ -155,13 +156,37 @@ Append `prefix=<tokens>,sessions=<count>` to an inline phase to model shared sys
 
     `narwhal what-if` divides `--total-gpus` by each card's `tp_size` (requiring at least two engines) and ranks cards by SLO attainment and goodput.
 
+## Simulate an elastic fleet
+
+Pass `--strategy elastic` to simulate capacity-weighted `P0` and `P1` fleet sizing alongside adaptive and fixed-split baselines. The simulator evaluates aggregate demand, KV headroom, and overload refusals while excluding `P2` traffic:
+
+```bash
+narwhal what-if \
+  --card b200-tp1-vllm-qwen4-35b-a3b-fp8 \
+  --shape phase-shift \
+  --strategy elastic \
+  --engines 4 \
+  --min-engines 2 \
+  --max-engines 8 \
+  --boot-latency-s 60 \
+  --gpu-hour-usd 4.50 \
+  --no-interactive
+```
+
+`--min-engines` sets the elastic lower bound (`2` by default). `--max-engines` sets the upper bound (`16` by default), and `--boot-latency-s` models engine startup delay (`60` seconds by default).
+
+After `--boot-latency-s` seconds, the simulator assigns each newly booted engine to the more loaded role. During scale-in, the simulator drains spare prefill engines first to avoid interrupting long decode streams.
+
+The scorecard reports mean active engines, time-weighted `active_gpu_hours`, and scale event counts for `Narwhal Elastic`. When `--gpu-hour-usd` is set, `narwhal what-if` multiplies `active_gpu_hours` by `--gpu-hour-usd` to calculate elastic fleet cost.
+
 ## Interpret split comparisons and domain warnings
 
-Each simulation replays identical request arrivals across up to four strategies:
+Each simulation replays identical request arrivals across up to five strategies:
 
 | Strategy | Behavior |
 | --- | --- |
 | `Narwhal Adaptive` | Runs Narwhal's role controller, predictive admission gate, and prefix-aware placement over virtual engine clocks. |
+| `Narwhal Elastic` | Runs the adaptive role controller plus capacity-weighted `P0` and `P1` autoscaling between `--min-engines` and `--max-engines` when `--strategy elastic` is set. |
 | `Fixed Split (predictive)` | Pins static prefill and decode engine counts (such as `2P/6D` or `4P/4D`) with predictive admission enabled. |
 | `Fixed Split (unbounded)` | Pins the same static splits without predictive admission rejections to expose queue growth during phase shifts. |
 | `Aggregated` | Schedules both prefill and decode on every engine when the card includes `decode_prefill_slowdown` and `decode_prefill_max_share`. |

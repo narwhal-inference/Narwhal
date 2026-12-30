@@ -28,8 +28,17 @@ async def check_startup(router: NarwhalRouter, *, standby: bool) -> None:
             log.info("no control-plane handoff applied: %s", handoff.why)
             if cfg.engine_contract is not None and cfg.state_path.exists():
                 router.lifecycle.require_restart_wave(f"handoff rejected: {handoff.why}")
+    incremental = (
+        router.profiles.cloned_ids
+        if cfg.engine_contract is not None and router.profiles.cloned_ids
+        else ()
+    )
     calibration = await verify_calibration(
-        cfg, engines=router.membership.specs, transport=transport, builds=router.builds
+        cfg,
+        engines=router.membership.specs,
+        transport=transport,
+        builds=router.builds,
+        incremental_join_iids=incremental,
     )
     if calibration.engines and calibration.status == "uncalibrated":
         log.warning(
@@ -62,7 +71,15 @@ async def check_startup(router: NarwhalRouter, *, standby: bool) -> None:
     router.checked_engines = tuple(router.membership.ids)
     router.checked_exact = exact or not extra
     failures = await generation_problems(
-        cfg, router.profiles, router.membership.specs, transport=transport, builds=router.builds
+        cfg,
+        router.profiles,
+        router.membership.specs,
+        transport=transport,
+        builds=router.builds,
+        allow_homogeneous_reuse=bool(
+            cfg.engine_contract is not None and router.profiles.cloned_ids
+        ),
+        joining_iids=router.profiles.cloned_ids,
     )
     if failures:
         raise RuntimeError("; ".join(failures))

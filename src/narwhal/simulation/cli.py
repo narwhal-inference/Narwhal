@@ -118,10 +118,29 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="find the smallest engine count meeting --target-attainment",
     )
     parser.add_argument(
+        "--strategy",
+        choices=("counterfactual", "elastic"),
+        default="counterfactual",
+        help="simulation strategy: counterfactual (fixed fleet) or elastic (autoscaling pool) "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--min-engines",
+        type=int,
+        help="minimum engine count for --strategy elastic, from 2 to 64 (default: 2)",
+    )
+    parser.add_argument(
         "--max-engines",
         type=int,
         default=16,
-        help="maximum engine count searched by --find-min-engines (default: %(default)s)",
+        help="maximum engine count for --find-min-engines and --strategy elastic "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--boot-latency-s",
+        type=float,
+        default=60.0,
+        help="engine boot latency in seconds for --strategy elastic (default: %(default)s)",
     )
     parser.add_argument(
         "--target-attainment",
@@ -221,9 +240,25 @@ def _validate_args(args: argparse.Namespace) -> SLO:
         raise ValueError("--target-attainment must lie in (0.0, 1.0]")
     if args.max_engines < 2 or args.max_engines > 64:
         raise ValueError("--max-engines must lie between 2 and 64")
+    if args.min_engines is not None and (args.min_engines < 2 or args.min_engines > 64):
+        raise ValueError("--min-engines must lie between 2 and 64")
+    if not (math.isfinite(args.boot_latency_s) and args.boot_latency_s >= 0.0):
+        raise ValueError("--boot-latency-s must be a nonnegative finite number")
     sweep_modes = sum(bool(flag) for flag in (args.compare, args.find_min_engines, args.cliff))
     if sweep_modes > 1:
         raise ValueError("--compare, --find-min-engines, and --cliff are mutually exclusive")
+    if args.strategy == "elastic":
+        if sweep_modes > 0:
+            raise ValueError(
+                "--strategy elastic cannot combine with --compare, --find-min-engines, or --cliff"
+            )
+        eff_min = 2 if args.min_engines is None else args.min_engines
+        if eff_min > args.engines:
+            raise ValueError("--min-engines must not exceed --engines when --strategy elastic")
+        if args.max_engines < args.engines:
+            raise ValueError("--max-engines must be at least --engines when --strategy elastic")
+        if eff_min > args.max_engines:
+            raise ValueError("--min-engines must not exceed --max-engines")
     if args.fleet_out is not None and (args.compare or args.cliff):
         raise ValueError("--fleet-out cannot combine with --compare or --cliff")
     if args.html_out is not None and sweep_modes > 0:
@@ -285,6 +320,7 @@ def _should_run_interactive(args: argparse.Namespace) -> bool:
         or args.find_min_engines
         or args.cliff
         or args.compare
+        or args.strategy == "elastic"
         or args.html_out is not None
         or args.fleet_out is not None
     ):
@@ -449,6 +485,10 @@ def run(args: argparse.Namespace) -> int:
             arrivals,
             slo=slo,
             num_engines=args.engines,
+            include_elastic=args.strategy == "elastic",
+            min_engines=args.min_engines,
+            max_engines=args.max_engines if args.strategy == "elastic" else None,
+            boot_latency_s=args.boot_latency_s,
             gpu_hour_usd=args.gpu_hour_usd,
             card_slug=slug,
             trace_label=trace_label,

@@ -11,6 +11,7 @@ from pathlib import Path
 from ..backends import DEFAULT_BACKEND
 from ..backends import load as load_backend
 from ..contracts import canonical_digest
+from ..scheduling.autoscaling import AutoscalingConfig
 from ..scheduling.control import SLO, Thresholds
 from ..serving.policy import ServingPolicy
 from ..types import Role
@@ -249,6 +250,7 @@ class FleetConfig:
     dialect: str = ""
     engine_contract: EngineContract | None = None
     hardware: HardwareSpec | None = None
+    autoscaling: AutoscalingConfig | None = None
     profile_validation: ProfileValidationPolicy = field(default_factory=ProfileValidationPolicy)
     source_sha256: str = field(default="", compare=False, repr=False)
 

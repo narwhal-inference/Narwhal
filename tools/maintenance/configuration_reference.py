@@ -32,6 +32,7 @@ from narwhal.deployment.spec import router_settings
 from narwhal.deployment.spec.fleet_resource import identity, schema, targets
 from narwhal.deployment.spec.fleet_resource.patterns import DECIMAL
 from narwhal.dev.target import default_template, installed
+from narwhal.scheduling.autoscaling import AutoscalingConfig
 from narwhal.scheduling.control import SLO
 from tools.maintenance.configuration_reference_pages import (
     CONDITION_MEANINGS,
@@ -746,6 +747,7 @@ def file_defaults() -> dict[str, Any]:
     for section in ("controller", "serving", "engine", "recovery", "profiles"):
         flatten(settings[section], section)
     flatten(EngineContract().fields(), "engine_contract")
+    flatten(AutoscalingConfig().fields(), "autoscaling")
     for field in fields(EngineSpec):
         if field.default is not MISSING:
             found[f"engines[].{field.name}"] = getattr(field.default, "value", field.default)

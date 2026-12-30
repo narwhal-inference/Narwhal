@@ -1,5 +1,6 @@
 """Fleet configuration models, loading, validation, and serialization."""
 
+from ..scheduling.autoscaling import AutoscalingConfig
 from ..scheduling.control import SLO, Thresholds
 from .model import (
     EngineContract,
@@ -11,6 +12,7 @@ from .model import (
 
 __all__ = [
     "SLO",
+    "AutoscalingConfig",
     "EngineContract",
     "EngineSpec",
     "FleetConfig",

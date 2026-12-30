@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import MISSING, asdict, dataclass, fields
 from typing import Any
 
@@ -516,6 +516,30 @@ _OPTIONAL_FLOAT_FIELDS = tuple(
     name for name in _FLOAT_FIELDS if _OPTIONAL_DEFAULTS.get(name, MISSING) is None
 )
 _FIELD_NAMES = frozenset(f.name for f in fields(Profile))
+_SHAPE_FIELDS = tuple(f.name for f in fields(Profile) if f.name not in ("iid", "generation_digest"))
+_SHAPE_CACHE_LIMIT = 64
+_SHAPE_CACHE: dict[int, tuple[Profile, tuple[object, ...]]] = {}
+
+
+def profile_shape(profile: Profile) -> tuple[object, ...]:
+    """Return a hashable signature of `profile`'s latency model and capacity limits."""
+    pid = id(profile)
+    cached = _SHAPE_CACHE.get(pid)
+    if cached is not None and cached[0] is profile:
+        return cached[1]
+    if len(_SHAPE_CACHE) >= _SHAPE_CACHE_LIMIT:
+        _SHAPE_CACHE.clear()
+    shape = tuple(getattr(profile, name) for name in _SHAPE_FIELDS)
+    _SHAPE_CACHE[pid] = (profile, shape)
+    return shape
+
+
+def profiles_homogeneous(profiles: Sequence[Profile]) -> bool:
+    """Return True when every profile in `profiles` shares one capacity signature."""
+    if len(profiles) <= 1:
+        return True
+    first = profile_shape(profiles[0])
+    return all(profile_shape(profile) == first for profile in profiles[1:])
 
 
 def evidence_matches(saved: object, row: Profile) -> bool:

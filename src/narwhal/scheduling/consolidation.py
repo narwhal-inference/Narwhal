@@ -127,12 +127,18 @@ class ConsolidationSafety:
         *,
         estimates: OutputEstimates | None = None,
         correction: float | None = None,
+        p01_only: bool = False,
     ) -> ConsolidationEvidence:
         """Capture current demand evidence and evaluate consolidation safety gates."""
         cutoff = now - self.evidence_max_span_s
         if self._risk_since is not None:
             cutoff = max(cutoff, self._risk_since)
-        count, oldest = self.demand.arrivals.evidence(cutoff)
+        arrivals = (
+            self.demand.p01_arrivals
+            if p01_only and self.demand.p01_arrivals is not None
+            else self.demand.arrivals
+        )
+        count, oldest = arrivals.evidence(cutoff)
         span = now - oldest if oldest is not None and oldest <= now else 0.0
         risk_age = now - self._risk_since if self._risk_since is not None else None
         closed = bool(
@@ -140,14 +146,23 @@ class ConsolidationSafety:
             or (oldest is not None and span >= self.evidence_max_span_s)
             or (risk_age is not None and risk_age >= self.evidence_max_span_s)
         )
-        samples, _ = self.demand.arrivals.evidence(now - self.evidence_span_s)
+        samples, _ = arrivals.evidence(now - self.evidence_span_s)
         _, short = self.controller._demand(
             now,
             horizon_s=self.evidence_span_s,
             estimates=estimates,
             correction=correction,
+            p01_only=p01_only,
         )
-        long_estimate = self.controller.last_demand.decode_engines
+        if p01_only:
+            _, long_estimate = self.controller._demand(
+                now,
+                estimates=estimates,
+                correction=correction,
+                p01_only=True,
+            )
+        else:
+            long_estimate = self.controller.last_demand.decode_engines
         gate, reason = "none", ""
         if not closed:
             if self._risk_since is not None and self._risk_kind is not None:

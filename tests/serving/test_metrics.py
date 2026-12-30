@@ -49,6 +49,7 @@ REACHED = {
         "verifying": [{"iid": "d0", "kind": "inference"}],
     },
     "control": {"decisions": {"reactive:applied": 1}, "last_decision": DECISION},
+    "autoscaling": {"enabled": True, "decisions": {"hold:within_band": 1}},
     "demand_evidence": {"trend_ratio": 1.2, "risk_events": {"first_token_timeout": 1}},
     "attainment": {"pruned_buckets": 1, "pruned_outcomes": 1},
 }

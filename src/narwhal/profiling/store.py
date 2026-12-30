@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -20,10 +22,99 @@ from ..contracts import (
 )
 from ..provenance import stamp
 from ..types import Role
-from .model import _FIELD_NAMES, _REQUIRED_FIELDS, Profile, evidence_matches, profile_row
+from .model import (
+    _FIELD_NAMES,
+    _REQUIRED_FIELDS,
+    Profile,
+    evidence_matches,
+    profile_row,
+    profiles_homogeneous,
+)
 
 # Increment when `narwhal-profile` measurements change so deployments reprofile.
 METHOD_VERSION = 3
+HOMOGENEOUS_LATENCY_RATIO = 1.25
+
+
+def _within_ratio(values: list[float], max_ratio: float) -> bool:
+    lo, hi = min(values), max(values)
+    if lo <= 0.0:
+        return hi <= 1e-6
+    return hi <= lo * max_ratio
+
+
+def _homogeneous_domain(profiles: Sequence[Profile]) -> tuple[int, int, int, int, int, int]:
+    lo_p = max(1, *(p.prefill_min_tokens or 1 for p in profiles))
+    hi_p = min(p.prefill_max_tokens or 4096 for p in profiles)
+    if hi_p < lo_p:
+        hi_p = max(lo_p, 4096)
+    lo_r = max(1, *(p.decode_min_requests or 1 for p in profiles))
+    hi_r = min(p.decode_max_requests or 32 for p in profiles)
+    if hi_r < lo_r:
+        hi_r = max(lo_r, 32)
+    lo_kv = max(1, *(p.decode_min_kv_tokens or 1024 for p in profiles))
+    hi_kv = min(p.decode_max_kv_tokens or p.kv_capacity_tokens or 65536 for p in profiles)
+    if hi_kv < lo_kv:
+        hi_kv = max(lo_kv, 65536)
+    return lo_p, hi_p, lo_r, hi_r, lo_kv, hi_kv
+
+
+def _reusable_homogeneous(profiles: Sequence[Profile]) -> bool:
+    if len(profiles) <= 1 or profiles_homogeneous(profiles):
+        return True
+
+    def structure(p: Profile) -> tuple[object, ...]:
+        return (
+            p.kv_capacity_tokens,
+            p.decode_max_requests,
+            p.prefill_min_tokens,
+            p.prefill_max_tokens,
+            p.ttft_block_tokens,
+            p.cached_ttft_a is not None,
+            p.host_cached_ttft_a is not None,
+            p.decode_prefill_slowdown is not None,
+            p.ttft_queue_c is not None,
+            p.decode_max_kv_tokens is not None if p.kv_capacity_tokens is None else True,
+        )
+
+    first_structure = structure(profiles[0])
+    if any(structure(p) != first_structure for p in profiles[1:]):
+        return False
+    if (
+        profiles[0].kv_capacity_tokens is None
+        and profiles[0].decode_max_kv_tokens is not None
+        and not _within_ratio(
+            [float(p.decode_max_kv_tokens) for p in profiles if p.decode_max_kv_tokens is not None],
+            HOMOGENEOUS_LATENCY_RATIO,
+        )
+    ):
+        return False
+    lo_p, hi_p, lo_r, hi_r, lo_kv, hi_kv = _homogeneous_domain(profiles)
+    mid_p = (lo_p + hi_p) // 2
+    for tokens in {lo_p, mid_p, hi_p}:
+        if not _within_ratio([p.prefill_time(tokens) for p in profiles], HOMOGENEOUS_LATENCY_RATIO):
+            return False
+    mid_r = max(lo_r, (lo_r + hi_r) // 2)
+    mid_kv = max(lo_kv, (lo_kv + hi_kv) // 2)
+    for kv_tokens, reqs in {(lo_kv, lo_r), (mid_kv, mid_r), (hi_kv, hi_r)}:
+        if not _within_ratio(
+            [p.token_interval(kv_tokens, reqs) for p in profiles], HOMOGENEOUS_LATENCY_RATIO
+        ):
+            return False
+    return True
+
+
+def _conservative_template(profiles: Sequence[Profile]) -> Profile:
+    _, hi_p, _, hi_r, _, hi_kv = _homogeneous_domain(profiles)
+    max_p = max(p.prefill_time(hi_p) for p in profiles) or 1.0
+    max_d = max(p.token_interval(hi_kv, hi_r) for p in profiles) or 1.0
+    return min(
+        profiles,
+        key=lambda p: (
+            -(p.prefill_time(hi_p) / max_p + p.token_interval(hi_kv, hi_r) / max_d),
+            p.iid,
+        ),
+    )
 
 
 def _reject_constant(name: str) -> NoReturn:
@@ -133,6 +224,8 @@ class ProfileStore:
         self._by_mix: dict[tuple[str, str, int, int, str], Profile] = {}
         self._mix_iids: set[str] = set()
         self._group_by_id: dict[str, str] = {}
+        self._cloned_ids: set[str] = set()
+        self._unbound_cloned_ids: set[str] = set()
         self._mix_for_group: Callable[[str], tuple[int, int]] | None = None
         self._role_for_id: Callable[[str], Role] | None = None
         if load and path.exists():
@@ -197,8 +290,59 @@ class ProfileStore:
         self._by_id = dict(other._by_id)
         self._by_mix = dict(other._by_mix)
         self._mix_iids = set(other._mix_iids)
+        self._cloned_ids = set(other._cloned_ids)
+        self._unbound_cloned_ids = set(other._unbound_cloned_ids)
         for iid, group in other._group_by_id.items():
             self._group_by_id.setdefault(iid, group)
+
+    @property
+    def cloned_ids(self) -> frozenset[str]:
+        """Engine IDs synthesized in memory from homogeneous fleet profiles."""
+        return frozenset(self._cloned_ids)
+
+    @property
+    def unbound_cloned_ids(self) -> frozenset[str]:
+        """Cloned engine IDs awaiting first contract-verified generation digest binding."""
+        return frozenset(self._unbound_cloned_ids)
+
+    def rebind_cloned(self, iid: str, generation: str) -> Profile | None:
+        """Bind a cloned profile for `iid` to its attested `generation` digest."""
+        if iid not in self._cloned_ids or not generation:
+            return None
+        current = self._by_id.get(iid)
+        if current is None:
+            return None
+        rebound = replace(current, generation_digest=generation)
+        self._by_id[iid] = rebound
+        self._unbound_cloned_ids.discard(iid)
+        return rebound
+
+    def is_homogeneous(self) -> bool:
+        """Return True when stored profiles are non-empty, measured, dedicated, and homogeneous."""
+        profiles = self.all_profiles()
+        return (
+            bool(profiles)
+            and not self._by_mix
+            and all(profile.colocated_group is None and not profile.nominal for profile in profiles)
+            and _reusable_homogeneous(profiles)
+        )
+
+    def clone_homogeneous(self, iid: str, *, generation: str = "") -> Profile | None:
+        """Clone a conservative homogeneous fleet profile in memory for `iid`, or return None."""
+        if not self.is_homogeneous():
+            return None
+        profiles = self.all_profiles()
+        measured = [p for p in profiles if p.iid not in self._cloned_ids] or profiles
+        template = copy.deepcopy(_conservative_template(measured))
+        digest = generation if generation else template.generation_digest
+        cloned = replace(template, iid=iid, generation_digest=digest)
+        self._insert(cloned)
+        self._cloned_ids.add(iid)
+        if generation:
+            self._unbound_cloned_ids.discard(iid)
+        else:
+            self._unbound_cloned_ids.add(iid)
+        return cloned
 
     def bind_role_mix(
         self,
@@ -280,6 +424,8 @@ class ProfileStore:
         except ValueError as exc:
             raise ValueError(f"{self.path}: {exc}") from exc
         self._insert(profile)
+        self._cloned_ids.discard(profile.iid)
+        self._unbound_cloned_ids.discard(profile.iid)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         profiles = [*self._by_id.values(), *self._by_mix.values()]
         rows = [

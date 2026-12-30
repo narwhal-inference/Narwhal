@@ -91,6 +91,14 @@ class Instance:
         """Return total tokens across all decode requests placed on the engine."""
         return sum(r.length for r in self.decode.values())
 
+    def p2_decode_tokens(self) -> int:
+        """Return total tokens across `P2` decode requests placed on the engine."""
+        return sum(r.length for r in self.decode.values() if r.priority == "P2")
+
+    def non_p2_decode_tokens(self) -> int:
+        """Return total tokens across `P0` and `P1` decode requests placed on the engine."""
+        return sum(r.length for r in self.decode.values() if r.priority != "P2")
+
     def prefill_tokens(self) -> int:
         """Return total tokens across all prefill requests placed on the engine."""
         return sum(r.length for r in self.prefill.values())

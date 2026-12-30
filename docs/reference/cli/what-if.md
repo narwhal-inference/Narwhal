@@ -25,9 +25,11 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
                 [--shape SHAPE] [--engines ENGINES] [--ttft-s TTFT_S] [--tpot-s TPOT_S]
                 [--router-overhead-s ROUTER_OVERHEAD_S] [--rate-scale RATE_SCALE] [--window WINDOW]
                 [--transport {ucx_rdma,ucx_tcp}] [--gpu-hour-usd GPU_HOUR_USD] [--find-min-engines]
-                [--max-engines MAX_ENGINES] [--target-attainment TARGET_ATTAINMENT] [--cliff]
-                [--compare COMPARE] [--total-gpus TOTAL_GPUS] [--html-out HTML_OUT]
-                [--fleet-out FLEET_OUT] [--target {kubernetes,ssh}] [--no-interactive]
+                [--strategy {counterfactual,elastic}] [--min-engines MIN_ENGINES]
+                [--max-engines MAX_ENGINES] [--boot-latency-s BOOT_LATENCY_S]
+                [--target-attainment TARGET_ATTAINMENT] [--cliff] [--compare COMPARE]
+                [--total-gpus TOTAL_GPUS] [--html-out HTML_OUT] [--fleet-out FLEET_OUT]
+                [--target {kubernetes,ssh}] [--no-interactive]
 ```
 
 | Option | Type | Default | Description |
@@ -47,7 +49,10 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 | `--transport` | `ucx_rdma` or `ucx_tcp` | | KV handoff transport override for the card. |
 | `--gpu-hour-usd` | float | | Hourly cost of one GPU in USD to report USD / 1M goodput tokens. |
 | `--find-min-engines` | flag | | Find the smallest engine count meeting `--target-attainment`. |
-| `--max-engines` | integer | `16` | Maximum engine count searched by `--find-min-engines`. |
+| `--strategy` | `counterfactual` or `elastic` | `counterfactual` | Simulation strategy: `counterfactual` (fixed fleet) or `elastic` (autoscaling pool). |
+| `--min-engines` | integer | 2 | Minimum engine count for `--strategy elastic`, from 2 to 64. |
+| `--max-engines` | integer | `16` | Maximum engine count for `--find-min-engines` and `--strategy elastic`. |
+| `--boot-latency-s` | float | `60.0` | Engine boot latency in seconds for `--strategy elastic`. |
 | `--target-attainment` | float | `0.95` | SLO attainment fraction required by `--find-min-engines` and `--cliff`. |
 | `--cliff` | flag | | Sweep arrival-rate multipliers and report the highest passing req/s per strategy. |
 | `--compare` | string | | Comma-separated card slugs or .card.json paths (or all) to compare on equal GPUs. |
@@ -59,11 +64,12 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 
 `--trace-format` is one of `auto`, `journal`, `block-trace`, `usage-jsonl`, `azure-csv` and `burst-csv`.
 
-- `--engines` and `--max-engines` are from 2 to 64.
-- `--ttft-s`, `--tpot-s` and `--rate-scale` are finite and positive. `--router-overhead-s` is finite and zero or greater.
+- `--engines`, `--min-engines` and `--max-engines` are from 2 to 64.
+- `--ttft-s`, `--tpot-s` and `--rate-scale` are finite and positive. `--router-overhead-s` and `--boot-latency-s` are finite and zero or greater.
 - `--gpu-hour-usd` is finite and positive when set.
 - `--target-attainment` is above 0 and at most 1.
 - `--trace` names an existing file when set.
 - `--compare`, `--find-min-engines` and `--cliff` exclude each other.
+- With `--strategy elastic`, `--min-engines` cannot exceed `--engines` and `--max-engines` must be at least `--engines`. `--strategy elastic` rejects `--compare`, `--find-min-engines`, and `--cliff`.
 - `--fleet-out` must not exist and rejects `--compare` and `--cliff`. `--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.
-- `--list-cards`, `--no-interactive`, `--format json`, `--find-min-engines`, `--cliff`, `--compare`, `--html-out` and `--fleet-out` run without starting the interactive studio.
+- `--list-cards`, `--no-interactive`, `--format json`, `--strategy elastic`, `--find-min-engines`, `--cliff`, `--compare`, `--html-out` and `--fleet-out` run without starting the interactive studio.

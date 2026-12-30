@@ -370,6 +370,15 @@ def _adoption_problem(
         store = ProfileStore(target_path)
     except (OSError, ValueError) as exc:
         return f"profile store {target_path} is unreadable: {exc}", None
+    if router.cfg.engine_contract is not None and store.is_homogeneous():
+        missing, _ = store.engine_set_diff(saved.ids)
+        for iid in missing:
+            spec = saved.spec(iid)
+            if spec.shared_device is None and all(
+                router.cfg.engine_hardware(member) == router.cfg.engine_hardware(spec)
+                for member in current
+            ):
+                store.clone_homogeneous(iid)
     problem = engine_set_problem(store, saved.ids, "saved", exact=False)
     if problem:
         return f"handoff membership lacks profiles: {problem}", None

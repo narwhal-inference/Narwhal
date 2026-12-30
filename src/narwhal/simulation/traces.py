@@ -127,6 +127,7 @@ class TraceArrival:
     request_id: str | None = None
     session_id: str | None = None
     phase: str | None = None
+    priority: str = "P0"
 
     @property
     def input_len(self) -> int:
@@ -305,6 +306,7 @@ def transform_arrivals(
             request_id=arrival.request_id,
             session_id=arrival.session_id,
             phase=arrival.phase,
+            priority=arrival.priority,
         )
 
 
@@ -482,7 +484,7 @@ def _stream_shape(
 
 
 def _read_journal(path: Path) -> Iterator[TraceArrival]:
-    rows: list[tuple[float, int, int, int, tuple[int, ...], str, str | None]] = []
+    rows: list[tuple[float, int, int, int, tuple[int, ...], str, str | None, str]] = []
     with path.open(encoding="utf-8") as stream:
         for line_no, text in enumerate(stream, 1):
             stripped = text.strip()
@@ -518,10 +520,18 @@ def _read_journal(path: Path) -> Iterator[TraceArrival]:
                 else str(row["rid"])
             )
             session_id = str(row["session_id"]) if isinstance(row.get("session_id"), str) else None
-            rows.append((arrived, line_no, raw_in, out_tokens, hash_ids, req_id, session_id))
+            raw_priority = row.get("priority")
+            priority = (
+                raw_priority
+                if isinstance(raw_priority, str) and raw_priority in ("P0", "P1", "P2")
+                else "P0"
+            )
+            rows.append(
+                (arrived, line_no, raw_in, out_tokens, hash_ids, req_id, session_id, priority)
+            )
     rows.sort(key=lambda item: (item[0], item[1]))
     origin = rows[0][0] if rows else 0.0
-    for arrived, _, in_tok, out_tok, hashes, req_id, sess_id in rows:
+    for arrived, _, in_tok, out_tok, hashes, req_id, sess_id, priority in rows:
         yield TraceArrival(
             at_s=max(0.0, arrived - origin),
             input_tokens=in_tok,
@@ -529,6 +539,7 @@ def _read_journal(path: Path) -> Iterator[TraceArrival]:
             hash_ids=hashes,
             request_id=req_id,
             session_id=sess_id,
+            priority=priority,
         )
 
 

@@ -1,0 +1,87 @@
+"""Tests for loading, validating, serializing, and inspecting fleet autoscaling config."""
+
+from __future__ import annotations
+
+import pytest
+
+from narwhal.config import AutoscalingConfig
+from narwhal.config.inspection import inspect_config
+from narwhal.config.loading import load
+from narwhal.config.serialization import document
+
+
+def test_autoscaling_omitted_by_default_and_loads_defaults_when_empty_object(fleet, write_fleet):
+    bare = load(write_fleet(fleet))
+    assert bare.autoscaling is None
+    assert "autoscaling" not in document(bare)
+    assert inspect_config(bare, "fleet.json")["settings"]["autoscaling"] is None
+
+    with_empty = dict(fleet) | {"autoscaling": {}}
+    loaded = load(write_fleet(with_empty))
+    assert loaded.autoscaling == AutoscalingConfig()
+    assert document(loaded)["autoscaling"] == AutoscalingConfig().fields()
+
+
+def test_autoscaling_round_trips_through_save_and_load(fleet_with, tmp_path):
+    path = fleet_with(
+        {
+            "autoscaling": {
+                "advisory": False,
+                "min_engines": 2,
+                "max_engines": 12,
+                "target_utilization": 0.7,
+                "kv_headroom_ratio": 0.75,
+                "refusal_window_s": 45.0,
+                "refusal_count_trigger": 2,
+                "scale_up_cooldown_s": 15.0,
+                "scale_down_cooldown_s": 90.0,
+                "hysteresis_margin": 0.12,
+                "scale_up_confirmations": 3,
+                "scale_down_confirmations": 4,
+            }
+        }
+    )
+    loaded = load(path)
+    saved = tmp_path / "saved.json"
+    loaded.save(saved)
+    assert load(saved) == loaded
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"autoscaling.advisory": "yes"}, "autoscaling.advisory"),
+        ({"autoscaling.min_engines": -1}, "autoscaling.min_engines"),
+        ({"autoscaling.max_engines": -1}, "autoscaling.max_engines"),
+        ({"autoscaling.min_engines": 6, "autoscaling.max_engines": 4}, "autoscaling.max_engines"),
+        ({"autoscaling.max_engines": 1}, "min_prefill plus controller.min_decode"),
+        ({"autoscaling.target_utilization": 0.0}, "autoscaling.target_utilization"),
+        ({"autoscaling.target_utilization": 1.1}, "autoscaling.target_utilization"),
+        ({"autoscaling.kv_headroom_ratio": 0.0}, "autoscaling.kv_headroom_ratio"),
+        ({"autoscaling.kv_headroom_ratio": 1.5}, "autoscaling.kv_headroom_ratio"),
+        ({"autoscaling.refusal_window_s": 0.0}, "autoscaling.refusal_window_s"),
+        ({"autoscaling.refusal_count_trigger": 0}, "autoscaling.refusal_count_trigger"),
+        ({"autoscaling.scale_up_cooldown_s": -1.0}, "autoscaling.scale_up_cooldown_s"),
+        ({"autoscaling.scale_down_cooldown_s": -5.0}, "autoscaling.scale_down_cooldown_s"),
+        ({"autoscaling.hysteresis_margin": -0.1}, "autoscaling.hysteresis_margin"),
+        ({"autoscaling.hysteresis_margin": 1.0}, "autoscaling.hysteresis_margin"),
+        ({"autoscaling.scale_up_confirmations": 0}, "autoscaling.scale_up_confirmations"),
+        ({"autoscaling.scale_down_confirmations": 0}, "autoscaling.scale_down_confirmations"),
+        ({"autoscaling.unknown_key": 1}, "unknown_key"),
+    ],
+)
+def test_autoscaling_validation_rejects_invalid_values(fleet_with, overrides, match):
+    with pytest.raises(ValueError, match=match):
+        load(fleet_with(overrides))
+
+
+def test_autoscaling_rejects_max_engines_below_pinned_count(fleet_with):
+    path = fleet_with(
+        {
+            "engines.0.pin": True,
+            "engines.1.pin": True,
+            "autoscaling": {"max_engines": 1},
+        }
+    )
+    with pytest.raises(ValueError, match=r"autoscaling\.max_engines"):
+        load(path)

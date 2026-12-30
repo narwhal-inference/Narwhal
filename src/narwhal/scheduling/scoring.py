@@ -1051,6 +1051,278 @@ class SplitScorer:
             active_decode_token_capacity=active_tok_cap,
         )
 
+    def score_join(
+        self,
+        now: float,
+        *,
+        profile: Profile | None,
+        utilization: float,
+        observed_load: tuple[float, float],
+        window_s: float,
+        step_s: float,
+        horizon_s: float | None = None,
+        estimates: OutputEstimates | None = None,
+        correction: float | None = None,
+        refused_span_s: float = 0.0,
+    ) -> dict[Role, SplitScore]:
+        """Score adding one engine with `profile` to prefill versus decode."""
+        instances = tuple(self.scheduler.live_instances())
+        current_prefill = sum(inst.role is Role.PREFILL for inst in instances)
+        current_decode = sum(inst.role is Role.DECODE for inst in instances)
+        estimates = self.demand._output_estimates() if estimates is None else estimates
+        eff_correction = self.demand._decode_correction() if correction is None else correction
+        live_profiles = tuple(
+            row for inst in instances if (row := self.scheduler.profiles.get(inst.iid)) is not None
+        )
+        all_profiles = (*live_profiles, profile) if profile is not None else live_profiles
+        profiles_complete = profile is not None and len(live_profiles) == len(instances)
+        colocated = any(row.colocated_group for row in all_profiles)
+        mixed = profiles_complete and not colocated and not profiles_homogeneous(all_profiles)
+
+        demand = self.demand.price_profiles(
+            now,
+            window_s=window_s,
+            step_s=step_s,
+            profiles=live_profiles,
+            horizon_s=horizon_s,
+            estimates=estimates,
+            correction=eff_correction,
+            prefill_iids={inst.iid for inst in instances if inst.role is Role.PREFILL},
+            resident_s=horizon_s,
+        )
+        snapshot = self.capture(
+            now,
+            demand,
+            utilization=utilization,
+            observed_load=observed_load,
+            estimates=estimates,
+            correction=eff_correction,
+            window_s=window_s,
+            step_s=step_s,
+            resident_s=horizon_s,
+            prefills=(),
+            refused_span_s=refused_span_s,
+        )
+        occupancy, refused_spans, last = self._occupancy_inputs(step_s, refused_span_s)
+        tpot_slo = self.scheduler.slo.tpot_s
+        ttft_slo = self.scheduler.slo.ttft_s
+        scores: dict[Role, SplitScore] = {}
+
+        if mixed and profile is not None:
+            p_weights = prefill_weights(all_profiles)
+            d_weights = decode_weights(all_profiles, tpot_slo, correction=eff_correction)
+            tok_weights = decode_token_weights(all_profiles, tpot_slo, correction=eff_correction)
+            current_p_cap = math.fsum(
+                p_weights.get(inst.iid, 1.0) for inst in instances if inst.role is Role.PREFILL
+            )
+            current_d_cap = math.fsum(
+                d_weights.get(inst.iid, 1.0) for inst in instances if inst.role is Role.DECODE
+            )
+            active_tok_cap = math.fsum(
+                tok_weights.get(inst.iid, 1.0) for inst in instances if inst.decode
+            )
+            handoff_base = self.scheduler.handoff_s() * current_d_cap / ttft_slo
+            resident_window = horizon_s if horizon_s is not None else window_s
+            resident_load = self.demand.resident_demand(now, resident_window)
+            live_p = tuple(
+                row
+                for inst in instances
+                if inst.role is Role.PREFILL
+                and (row := self.scheduler.profiles.get(inst.iid)) is not None
+            )
+            live_d = tuple(
+                row
+                for inst in instances
+                if inst.role is Role.DECODE
+                and (row := self.scheduler.profiles.get(inst.iid)) is not None
+            )
+            for target_role in (Role.PREFILL, Role.DECODE):
+                new_p = current_prefill + (1 if target_role is Role.PREFILL else 0)
+                new_d = current_decode + (1 if target_role is Role.DECODE else 0)
+                if new_p <= 0 or new_d <= 0:
+                    scores[target_role] = SplitScore(
+                        new_p, new_d, float("inf"), float("inf"), float("inf")
+                    )
+                    continue
+                p_rows = (*live_p, profile) if target_role is Role.PREFILL else live_p
+                d_rows = (*live_d, profile) if target_role is Role.DECODE else live_d
+                p_cap = math.fsum(p_weights.get(row.iid, 1.0) for row in p_rows)
+                d_cap = math.fsum(d_weights.get(row.iid, 1.0) for row in d_rows)
+                d_tok_w = tuple(tok_weights.get(row.iid, 1.0) for row in d_rows)
+                d_tok_cap = math.fsum(d_tok_w)
+                p_load, exp_d_load, _ = self.demand.price_pool_loads(
+                    now,
+                    window_s=window_s,
+                    step_s=step_s,
+                    prefill_profiles=p_rows,
+                    decode_profiles=d_rows,
+                    horizon_s=horizon_s,
+                    estimates=estimates,
+                    correction=eff_correction,
+                )
+                d_load = max(resident_load / d_tok_cap if d_tok_cap > 0.0 else 0.0, exp_d_load)
+                resident_work = (
+                    snapshot.weighted_resident_prefill_s
+                    if snapshot.weighted_resident_prefill_s is not None
+                    else snapshot.resident_prefill_s
+                )
+                ttft_ratio = max(
+                    p_load / utilization,
+                    observed_load[0] * current_p_cap / p_cap if p_cap > 0.0 else float("inf"),
+                    resident_work / (p_cap * ttft_slo) if p_cap > 0.0 else float("inf"),
+                )
+                tpot_ratio = max(
+                    d_load / utilization,
+                    observed_load[1] * current_d_cap / d_cap if d_cap > 0.0 else float("inf"),
+                )
+                resident_cap = max(d_tok_cap, active_tok_cap or d_tok_cap)
+                per_tokens = [
+                    snapshot.resident_decode_tokens * (w / resident_cap)
+                    if resident_cap > 0.0
+                    else 0.0
+                    for w in d_tok_w
+                ]
+                per_requests = [
+                    snapshot.resident_decode_requests * (w / resident_cap)
+                    if resident_cap > 0.0
+                    else 0.0
+                    for w in d_tok_w
+                ]
+                active_pairs = [
+                    (1.0 if 0 < rq < 1 else rq, tk / rq if 0 < rq < 1 else tk)
+                    for tk, rq in zip(per_tokens, per_requests, strict=True)
+                ]
+                covered = bool(d_rows) and all(
+                    row.covers_decode(active_rq, active_tk)
+                    for row, (active_rq, active_tk) in zip(d_rows, active_pairs, strict=True)
+                )
+                if not covered:
+                    tpot_ratio = float("inf")
+                elif d_rows and d_tok_cap > 0.0:
+                    weighted_modeled = 0.0
+                    for row, w, (active_rq, active_tk) in zip(
+                        d_rows, d_tok_w, active_pairs, strict=True
+                    ):
+                        interval = (
+                            row.token_interval(math.ceil(active_tk), active_rq) * eff_correction
+                        )
+                        floor = row.token_interval(0) * eff_correction
+                        modeled_row = (
+                            interval / tpot_slo
+                            if floor >= tpot_slo
+                            else max(0.0, interval - floor) / (tpot_slo - floor)
+                        )
+                        weighted_modeled += w * modeled_row
+                    tpot_ratio = max(tpot_ratio, weighted_modeled / d_tok_cap)
+                base_wait = handoff_base / d_cap if d_cap > 0.0 else 0.0
+                if occupancy is not None:
+                    if d_rows and all(row.decode_max_requests is not None for row in d_rows):
+                        slots = sum(
+                            row.decode_max_requests
+                            for row in d_rows
+                            if row.decode_max_requests is not None
+                        )
+                    elif occupancy.engines:
+                        slots = occupancy.slots * len(d_rows) // len(occupancy.engines)
+                    else:
+                        slots = 0
+                else:
+                    slots = 0
+                wait_ratio = self._wait_ratio_for_slots(
+                    occupancy, refused_spans, last, base_ratio=base_wait, slots=slots
+                )
+                mean_tokens = math.fsum(per_tokens) / len(d_rows) if d_rows else 0.0
+                mean_requests = math.fsum(per_requests) / len(d_rows) if d_rows else 0.0
+                scores[target_role] = SplitScore(
+                    prefill=new_p,
+                    decode=new_d,
+                    ttft_ratio=ttft_ratio,
+                    tpot_ratio=tpot_ratio,
+                    objective=max(ttft_ratio, tpot_ratio, wait_ratio),
+                    decode_queue_ratio=wait_ratio,
+                    decode_tokens_per_engine=mean_tokens,
+                    decode_requests_per_engine=mean_requests,
+                    decode_profile_covered=covered,
+                    decode_correction=eff_correction,
+                    prefill_capacity=p_cap,
+                    decode_capacity=d_cap,
+                )
+            return scores
+
+        handoff_total = self.scheduler.handoff_s() * current_decode / ttft_slo
+        for target_role in (Role.PREFILL, Role.DECODE):
+            new_p = current_prefill + (1 if target_role is Role.PREFILL else 0)
+            new_d = current_decode + (1 if target_role is Role.DECODE else 0)
+            if new_p <= 0 or new_d <= 0:
+                scores[target_role] = SplitScore(
+                    new_p, new_d, float("inf"), float("inf"), float("inf")
+                )
+                continue
+            ttft_ratio = max(
+                demand.prefill_engines / (new_p * utilization),
+                observed_load[0] * current_prefill / new_p,
+                snapshot.resident_prefill_s / (new_p * ttft_slo),
+            )
+            tpot_ratio = max(
+                demand.decode_engines / (new_d * utilization),
+                observed_load[1] * current_decode / new_d,
+            )
+            resident_engines = max(new_d, snapshot.active_decode_instances or current_decode)
+            tokens = snapshot.resident_decode_tokens / resident_engines
+            requests = snapshot.resident_decode_requests / resident_engines
+            active_requests = 1.0 if 0 < requests < 1 else requests
+            active_tokens = tokens / requests if 0 < requests < 1 else tokens
+            covered = (
+                bool(all_profiles)
+                and all(row.covers_decode(active_requests, active_tokens) for row in all_profiles)
+                if snapshot.resident_decode_requests > 0
+                else True
+            )
+            if not covered and all_profiles:
+                tpot_ratio = float("inf")
+            elif all_profiles:
+                interval = (
+                    math.fsum(
+                        row.token_interval(math.ceil(active_tokens), active_requests)
+                        for row in all_profiles
+                    )
+                    / len(all_profiles)
+                    * eff_correction
+                )
+                floor = (
+                    math.fsum(row.token_interval(0) for row in all_profiles)
+                    / len(all_profiles)
+                    * eff_correction
+                )
+                modeled = (
+                    interval / tpot_slo
+                    if floor >= tpot_slo
+                    else max(0.0, interval - floor) / (tpot_slo - floor)
+                )
+                tpot_ratio = max(tpot_ratio, modeled)
+            base_wait = handoff_total / new_d
+            slots = (
+                occupancy.slots * new_d // len(occupancy.engines)
+                if occupancy is not None and occupancy.engines
+                else 0
+            )
+            wait_ratio = self._wait_ratio_for_slots(
+                occupancy, refused_spans, last, base_ratio=base_wait, slots=slots
+            )
+            scores[target_role] = SplitScore(
+                prefill=new_p,
+                decode=new_d,
+                ttft_ratio=ttft_ratio,
+                tpot_ratio=tpot_ratio,
+                objective=max(ttft_ratio, tpot_ratio, wait_ratio),
+                decode_queue_ratio=wait_ratio,
+                decode_tokens_per_engine=tokens,
+                decode_requests_per_engine=requests,
+                decode_profile_covered=covered,
+                decode_correction=eff_correction,
+            )
+        return scores
+
 
 def decision_details(
     current: SplitScore,

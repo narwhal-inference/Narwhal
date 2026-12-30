@@ -202,6 +202,7 @@ class InstanceMonitor:
         self._prefill_windows: dict[str, _PrefillWindow] = {}
         self._prefill_legs: dict[str, _PrefillLeg] = {}
         self._decode_tokens: dict[str, int] = {}
+        self._p2_decode_tokens: dict[str, int] = {}
         self._decoding: dict[str, list[int]] = {}
         self._decoding_on: dict[str, str] = {}
         self._prices: dict[str, _PriceWindow] = {}
@@ -234,6 +235,7 @@ class InstanceMonitor:
         self._prefill_windows[instance.iid] = _PrefillWindow()
         self._prices[instance.iid] = _PriceWindow(anchor=now, window_start=now)
         self._decode_tokens[instance.iid] = instance.decode_tokens()
+        self._p2_decode_tokens[instance.iid] = instance.p2_decode_tokens()
         self._decoding[instance.iid] = [0, 0]
         self.requests_sent.setdefault(instance.iid, 0)
         self.cold_start(instance.iid)
@@ -270,6 +272,7 @@ class InstanceMonitor:
             self._prefill_windows,
             self._prices,
             self._decode_tokens,
+            self._p2_decode_tokens,
             self._decoding,
             self._last_prefill_activity,
             self._lent,
@@ -363,6 +366,8 @@ class InstanceMonitor:
             replaced = inst.decode.get(request.rid)
             if replaced is not None:
                 self._decode_tokens[iid] -= replaced.length
+                if replaced.priority == "P2":
+                    self._p2_decode_tokens[iid] -= replaced.length
                 self._stop_decoding(iid, replaced)
             self._share_prefill(iid, self._prefill_sent.get(iid, ()))
             now = self._clock()
@@ -375,6 +380,8 @@ class InstanceMonitor:
             else:
                 self._decode_seated.pop(request.rid, None)
             self._decode_tokens[iid] += request.length
+            if request.priority == "P2":
+                self._p2_decode_tokens[iid] += request.length
             self._decode_ended.discard(request.rid)
             if 0 < limit < len(inst.decode):
                 self._reprice_prefill(request)
@@ -534,6 +541,8 @@ class InstanceMonitor:
         if req is not None:
             req.output_len += 1
             self._decode_tokens[iid] += 1
+            if req.priority == "P2":
+                self._p2_decode_tokens[iid] += 1
             decoding = self._decoding[iid]
             if self._decoding_on.get(rid) == iid:
                 decoding[1] += 1
@@ -577,6 +586,8 @@ class InstanceMonitor:
         decoding = inst.decode.pop(rid, None)
         if decoding is not None:
             self._decode_tokens[iid] -= decoding.length
+            if decoding.priority == "P2":
+                self._p2_decode_tokens[iid] -= decoding.length
             self._stop_decoding(iid, decoding)
             if 0 < limit <= len(inst.decode):
                 promoted = next(islice(inst.decode.values(), limit - 1, None))
@@ -759,6 +770,10 @@ class InstanceMonitor:
         """Return seconds elapsed since `rid` emitted its first token."""
         prefilled = self._prefilled_at.get(rid)
         return 0.0 if prefilled is None else self._clock() - prefilled
+
+    def p2_decode_tokens(self, iid: str) -> int:
+        """Return tracked `P2` decode tokens currently resident on `iid`."""
+        return max(0, self._p2_decode_tokens.get(iid, 0))
 
     def decoding(self, iid: str) -> tuple[int, int]:
         """Return `(requests, tokens)` currently generating output on `iid`."""

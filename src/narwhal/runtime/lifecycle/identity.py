@@ -152,8 +152,11 @@ async def check_process_identities(
                 if attested.failures:
                     return None, "attestation: " + "; ".join(attested.failures)
                 payload = attested.payload
+                live_digest = binding_digest(payload)
+                if spec.iid in router.profiles.unbound_cloned_ids:
+                    router.profiles.rebind_cloned(spec.iid, live_digest)
                 problems = profile_generation_problems(
-                    router.profiles, spec.iid, binding_digest(payload), contract=True
+                    router.profiles, spec.iid, live_digest, contract=True
                 )
                 if problems:
                     return None, "; ".join(problems)

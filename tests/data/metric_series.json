@@ -111,6 +111,60 @@
       },
       "type": "counter"
     },
+    "narwhal_autoscaling_active_swing_engines": {
+      "help": "Live unpinned swing engines counted by autoscaling",
+      "series": {
+        "narwhal_autoscaling_active_swing_engines": []
+      },
+      "type": "gauge"
+    },
+    "narwhal_autoscaling_advisory": {
+      "help": "1 while autoscaling records targets without changing fleet size",
+      "series": {
+        "narwhal_autoscaling_advisory": []
+      },
+      "type": "gauge"
+    },
+    "narwhal_autoscaling_decisions": {
+      "help": "Autoscaling decisions counted by action and reason",
+      "series": {
+        "narwhal_autoscaling_decisions_total": [
+          "action",
+          "reason"
+        ]
+      },
+      "type": "counter"
+    },
+    "narwhal_autoscaling_demand_engines": {
+      "help": "Capacity-weighted P0 and P1 demand in engine equivalents by phase",
+      "series": {
+        "narwhal_autoscaling_demand_engines": [
+          "phase"
+        ]
+      },
+      "type": "gauge"
+    },
+    "narwhal_autoscaling_enabled": {
+      "help": "1 while fleet autoscaling policy evaluation is enabled",
+      "series": {
+        "narwhal_autoscaling_enabled": []
+      },
+      "type": "gauge"
+    },
+    "narwhal_autoscaling_target_swing_engines": {
+      "help": "Target unpinned swing engine count from autoscaling",
+      "series": {
+        "narwhal_autoscaling_target_swing_engines": []
+      },
+      "type": "gauge"
+    },
+    "narwhal_autoscaling_target_total_engines": {
+      "help": "Target total engine count including pinned engines",
+      "series": {
+        "narwhal_autoscaling_target_total_engines": []
+      },
+      "type": "gauge"
+    },
     "narwhal_cancelled": {
       "help": "Requests abandoned by their client before completion",
       "series": {

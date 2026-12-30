@@ -74,6 +74,7 @@ class RequestLifecycle:
         self.input_source = "estimate"
         self.engine_prompt_tokens: int | None = None
         self.demand_pending = False
+        self.p01_demand_pending = False
         self.demand_observation: ArrivalObservation | None = None
         self.decode_tokens_observed = 0
         self.upstream_seconds = {"prefill": 0.0, "decode": 0.0}
@@ -109,8 +110,12 @@ class RequestLifecycle:
         if not refusals_retried(router):
             state.counted = True
             router.offered += 1
-        router.controller.demand.unsized_pending += 1
+        demand = router.controller.demand
+        demand.unsized_pending += 1
         state.demand_pending = True
+        if demand.track_p01 and request.priority != "P2":
+            demand.p01_unsized_pending += 1
+            state.p01_demand_pending = True
         return state
 
     def credit_retry_budget(self) -> None:
@@ -123,7 +128,11 @@ class RequestLifecycle:
         """Settle the unsized demand counted for the request at arrival."""
         if self.demand_pending:
             self.demand_pending = False
-            self.router.controller.demand.resolve_unsized(at=self.arrived, retain=retain_unsized)
+            p01_pending = self.p01_demand_pending
+            self.p01_demand_pending = False
+            self.router.controller.demand.resolve_unsized(
+                at=self.arrived, retain=retain_unsized, p01=p01_pending
+            )
 
     async def wait(self, operation: Callable[[], Awaitable[T]], *, engine: str | None = None) -> T:
         """Await `operation` until it finishes, the request deadline expires, or `engine` fails."""

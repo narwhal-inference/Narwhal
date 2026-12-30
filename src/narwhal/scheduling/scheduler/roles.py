@@ -277,6 +277,7 @@ class RoleChanges:
         bypass_cooldown: bool = False,
         bypass_dwell: bool = False,
         decision_details: dict[str, object] | None = None,
+        notify: bool = True,
     ) -> Instance | None:
         """Switch one donor engine into `target` when all safety guards pass."""
         take_from = Role.DECODE if target is Role.PREFILL else Role.PREFILL
@@ -357,6 +358,7 @@ class RoleChanges:
             "floor_recovery": "restore min_prefill",
             "reactive": "post-move objective improved",
             "opening": "opening split",
+            "scale_in_replacement": "scale-in prefill replacement",
         }.get(by, by)
         if self.scheduler.advisory:
             self.record_decision(
@@ -410,7 +412,7 @@ class RoleChanges:
             len(chosen.prefill),
             len(chosen.decode),
         )
-        if self.scheduler.on_flip is not None:
+        if notify and self.scheduler.on_flip is not None:
             self.scheduler.on_flip(chosen, target)
         self.scheduler.refresh_floor_state()
         return chosen

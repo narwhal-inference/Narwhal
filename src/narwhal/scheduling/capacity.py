@@ -4,43 +4,21 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import fields
 
 from ..profiling.model import Profile
+from ..profiling.model import profile_shape as profile_shape
+from ..profiling.model import profiles_homogeneous as profiles_homogeneous
 from .prefill import batched_prefill_seconds
 
 # Request shape for sizing splits and weights when profiles lack measured ranges.
 REFERENCE_INPUT_TOKENS = 1024
 REFERENCE_OUTPUT_TOKENS = 256
 
-_SHAPE_FIELDS = tuple(f.name for f in fields(Profile) if f.name not in ("iid", "generation_digest"))
 _CACHE_LIMIT = 64
-_SHAPE_CACHE: dict[int, tuple[Profile, tuple[object, ...]]] = {}
 _WEIGHT_CACHE: dict[
     tuple[str, tuple[int, ...], float, float],
     tuple[tuple[Profile, ...], dict[str, float]],
 ] = {}
-
-
-def profile_shape(profile: Profile) -> tuple[object, ...]:
-    """Return a hashable signature of `profile`'s latency model and capacity limits."""
-    pid = id(profile)
-    cached = _SHAPE_CACHE.get(pid)
-    if cached is not None and cached[0] is profile:
-        return cached[1]
-    if len(_SHAPE_CACHE) >= _CACHE_LIMIT:
-        _SHAPE_CACHE.clear()
-    shape = tuple(getattr(profile, name) for name in _SHAPE_FIELDS)
-    _SHAPE_CACHE[pid] = (profile, shape)
-    return shape
-
-
-def profiles_homogeneous(profiles: Sequence[Profile]) -> bool:
-    """Return True when every profile in `profiles` shares one capacity signature."""
-    if len(profiles) <= 1:
-        return True
-    first = profile_shape(profiles[0])
-    return all(profile_shape(profile) == first for profile in profiles[1:])
 
 
 def reference_prompts(profiles: Sequence[Profile]) -> tuple[int, ...] | None:

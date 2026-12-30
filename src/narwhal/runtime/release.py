@@ -55,7 +55,10 @@ class PeerRelease:
 
     def forget(self, iid: str) -> None:
         """Retain remaining release rounds for an engine that left membership."""
+        schedule = self.fabric.release_after_s
         reason, since, done = self._rounds.get(iid, ("left", self._clock(), 0))
+        if schedule and done >= len(schedule):
+            reason, since, done = ("left", self._clock(), 0)
         self._rounds[iid] = (reason, since, done)
         self._left.add(iid)
         self.missed.discard(iid)

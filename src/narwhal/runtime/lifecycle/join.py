@@ -14,6 +14,7 @@ import httpx
 from ...config import EngineSpec
 from ...engines.attestation import normalize_url
 from ...engines.builds import NEXT
+from ...engines.wire import LocalFailure
 from ...profiling.calibration import next_build_problem
 from ...profiling.generation import AttestationMismatch, read_generation
 from ...profiling.membership import check_engine_set
@@ -138,7 +139,7 @@ def _forget_candidate(router: NarwhalRouter, spec: EngineSpec) -> None:
 
 async def _attestation_problem(
     router: NarwhalRouter, spec: EngineSpec, transport: httpx.AsyncBaseTransport | None
-) -> str:
+) -> tuple[str, str]:
     try:
         evidence = await read_generation(
             router.cfg,
@@ -148,11 +149,11 @@ async def _attestation_problem(
             alternate=router.builds.alternate(spec.iid),
         )
     except AttestationMismatch as exc:
-        return f"attestation does not match the engine contract: {exc}"
+        return f"attestation does not match the engine contract: {exc}", ""
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        return f"attestation unreadable: {type(exc).__name__}: {exc}"
+        return f"attestation unreadable: {type(exc).__name__}: {exc}", ""
     router.record_build(spec.iid, evidence.document)
-    return ""
+    return "", evidence.digest
 
 
 async def join_engine(
@@ -229,14 +230,15 @@ async def _join(
         ]
     for spec in specs:
         counts["joined"] += 1
+        assigned_role = router.monitor.instances[spec.iid].role
         manager._emit(
             "joined",
             iid=spec.iid,
             generation=generation,
             process_start=outcome.starts[spec.iid],
-            role=spec.role.value,
+            role=assigned_role.value,
         )
-        log.info("joined %s in generation %d as %s", spec.iid, generation, spec.role.value)
+        log.info("joined %s in generation %d as %s", spec.iid, generation, assigned_role.value)
     return [
         JoinOutcome(spec.iid, True, generation, checks=list(outcome.checks.get(spec.iid, [])))
         for spec in specs
@@ -256,9 +258,13 @@ async def _validate_and_join(
     outcome: ValidationOutcome,
     transport: httpx.AsyncBaseTransport | None,
 ) -> bool:
+    attested_digests: dict[str, str] = {}
     for spec in specs:
-        if problem := await _attestation_problem(router, spec, transport):
+        problem, digest = await _attestation_problem(router, spec, transport)
+        if problem:
             outcome.fail(spec.iid, problem)
+        elif digest:
+            attested_digests[spec.iid] = digest
     if not outcome.passed:
         return False
     if len(specs) == 2:
@@ -272,8 +278,38 @@ async def _validate_and_join(
     live = {
         iid for iid in current.ids if iid not in scheduler.ejected and iid not in scheduler.draining
     } | {spec.iid for spec in specs}
+    homogeneous_reuse = (
+        len(specs) == 1
+        and router.cfg.engine_contract is not None
+        and specs[0].shared_device is None
+        and router.builds.build(specs[0].iid) != NEXT
+        and all(
+            router.cfg.engine_hardware(member) == router.cfg.engine_hardware(specs[0])
+            for member in current
+        )
+        and router.profiles.is_homogeneous()
+    )
+    joining_iids = (
+        tuple(sorted(router.profiles.cloned_ids | {specs[0].iid})) if homogeneous_reuse else ()
+    )
+    seeded_digests: dict[str, str] | None = None
+    if homogeneous_reuse:
+        seeded_digests = {
+            iid: prof.generation_digest
+            for iid in router.profiles.cloned_ids
+            if iid not in router.profiles.unbound_cloned_ids
+            and (prof := router.profiles.get(iid)) is not None
+            and prof.generation_digest
+        } | attested_digests
     evidence = await check_engine_set(
-        router.cfg, proposed.specs, live=live, transport=transport, builds=router.builds
+        router.cfg,
+        proposed.specs,
+        live=live,
+        transport=transport,
+        builds=router.builds,
+        allow_homogeneous_reuse=homogeneous_reuse,
+        joining_iids=joining_iids,
+        attested_digests=seeded_digests,
     )
     if evidence.problems:
         for spec in specs:
@@ -287,6 +323,7 @@ async def _validate_and_join(
         transport=transport,
         candidates=specs,
         profiles=evidence.profiles,
+        homogeneous_reuse=homogeneous_reuse,
     )
     outcome.checks.update(validated.checks)
     outcome.starts.update(validated.starts)
@@ -305,10 +342,46 @@ async def _validate_and_join(
         if outcome.passed:
             outcome.fail(first, "validation recorded no process identity")
         return False
+    assigned_roles: dict[str, Role] = {}
+    if len(specs) == 1:
+        joining_spec = specs[0]
+        if (
+            router.role_switch.model is not RoleModel.FIXED
+            and not joining_spec.pin
+            and not joining_spec.backfill
+        ):
+            chosen_role, role_reason = router.controller.choose_join_role(
+                joining_spec, evidence.profiles.get(joining_spec.iid)
+            )
+            if chosen_role is not joining_spec.role:
+                if router.role_switch.model is RoleModel.ENGINE:
+                    switched = await router.switch_spec_role(joining_spec, chosen_role)
+                    if isinstance(switched, LocalFailure):
+                        outcome.fail_local(
+                            joining_spec.iid, f"post-join role switch could not run: {switched}"
+                        )
+                        return False
+                    if switched:
+                        outcome.fail(
+                            joining_spec.iid,
+                            f"post-join role switch to {chosen_role.value} failed: {switched}",
+                        )
+                        return False
+                    if not controls_fleet(router):
+                        outcome.fail(
+                            joining_spec.iid, "router control was fenced during validation"
+                        )
+                        return False
+                    if router.membership is not current:
+                        outcome.fail(joining_spec.iid, "membership changed during validation")
+                        return False
+                assigned_roles[joining_spec.iid] = chosen_role
+            outcome.ok(joining_spec.iid, f"join_role {chosen_role.value}: {role_reason}")
     router.profiles.adopt(evidence.profiles)
     if evidence.calibration.path is not None:
         router.first_token_calibration = evidence.calibration
-    router.apply_membership(proposed)
+    router.apply_membership(proposed, roles=assigned_roles or None)
     for spec in specs:
         router.lifecycle.process_starts[spec.iid] = outcome.starts[spec.iid]
+    router.control_wakeup.set()
     return True

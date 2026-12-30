@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -482,15 +483,22 @@ def _tco_per_1m_tokens(
     goodput_tokens: int,
     duration_s: float,
     *,
-    gpus: int | None,
+    gpus: float | None,
     gpu_hour_usd: float | None,
     energy_j: float | None,
     kwh_usd: float,
     pue: float,
+    active_gpu_hours: float | None = None,
 ) -> float | None:
-    if goodput_tokens <= 0 or gpus is None or gpu_hour_usd is None:
+    if goodput_tokens <= 0 or gpu_hour_usd is None:
         return None
-    compute_usd = gpus * (duration_s / 3600.0) * gpu_hour_usd
+    if active_gpu_hours is not None:
+        gpu_hours = active_gpu_hours
+    elif gpus is not None:
+        gpu_hours = gpus * (duration_s / 3600.0)
+    else:
+        return None
+    compute_usd = gpu_hours * gpu_hour_usd
     if kwh_usd == 0.0:
         electricity_usd = 0.0
     elif energy_j is None:
@@ -523,6 +531,8 @@ def _score_window(
     energy_j: float | None = None,
     *,
     gpus: int | None = None,
+    mean_active_gpus: float | None = None,
+    active_gpu_hours: float | None = None,
     gpu_hour_usd: float | None = None,
     kwh_usd: float = DEFAULT_KWH_USD,
     pue: float = DEFAULT_PUE,
@@ -558,7 +568,17 @@ def _score_window(
     misses["unrecorded"] = offered - len(rows)
     attainment = within / offered if offered > 0 else 0.0
     goodput_tok_per_s = goodput_tokens / duration_s
-    goodput_per_gpu = goodput_tok_per_s / gpus if gpus is not None else None
+    eff_gpus: float | None = mean_active_gpus
+    if eff_gpus is None and active_gpu_hours is not None and duration_s > 0.0:
+        eff_gpus = active_gpu_hours / (duration_s / 3600.0)
+    if eff_gpus is None and gpus is not None:
+        eff_gpus = float(gpus)
+    eff_gpu_hours: float | None = active_gpu_hours
+    if eff_gpu_hours is None and eff_gpus is not None:
+        eff_gpu_hours = eff_gpus * (duration_s / 3600.0)
+    goodput_per_gpu = (
+        goodput_tok_per_s / eff_gpus if eff_gpus is not None and eff_gpus > 0 else None
+    )
     return {
         "offered": offered,
         "recorded": len(rows),
@@ -573,17 +593,20 @@ def _score_window(
         "goodput_output_tokens": goodput_tokens,
         "goodput_tok_per_s": goodput_tok_per_s,
         "goodput_tok_per_s_per_gpu": goodput_per_gpu,
+        "mean_active_gpus": eff_gpus,
+        "active_gpu_hours": eff_gpu_hours,
         "fleet_size_multiplier": _fleet_size_multiplier(
             goodput_tok_per_s, reference_goodput_tok_per_s
         ),
         "tco_per_1m_goodput_tokens": _tco_per_1m_tokens(
             goodput_tokens,
             duration_s,
-            gpus=gpus,
+            gpus=eff_gpus,
             gpu_hour_usd=gpu_hour_usd,
             energy_j=energy_j,
             kwh_usd=kwh_usd,
             pue=pue,
+            active_gpu_hours=eff_gpu_hours,
         ),
         "status_counts": statuses,
         "misses": misses,
@@ -639,18 +662,133 @@ def _group_rows_by_phase(
     return by_phase
 
 
-def _compute_window_energies(
+def _parse_timestamp_s(raw: object) -> float | None:
+    if isinstance(raw, int | float) and not isinstance(raw, bool) and math.isfinite(raw):
+        return float(raw)
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _sample_active_gpus(sample: Mapping[str, Any], gpus_per_engine: int) -> float | None:
+    for key in ("active_gpus", "gpus"):
+        val = sample.get(key)
+        if isinstance(val, int | float) and not isinstance(val, bool) and math.isfinite(val):
+            return max(0.0, float(val))
+    for key in ("active_engines", "active_total"):
+        val = sample.get(key)
+        if isinstance(val, int | float) and not isinstance(val, bool) and math.isfinite(val):
+            return max(0.0, float(val) * gpus_per_engine)
+    autoscaling = sample.get("autoscaling")
+    if isinstance(autoscaling, Mapping):
+        val = autoscaling.get("active_total")
+        if isinstance(val, int | float) and not isinstance(val, bool) and math.isfinite(val):
+            return max(0.0, float(val) * gpus_per_engine)
+    pools = sample.get("pools")
+    if isinstance(pools, Mapping):
+        prefill = pools.get("prefill")
+        decode = pools.get("decode")
+        if (
+            isinstance(prefill, Sequence)
+            and not isinstance(prefill, str | bytes)
+            and isinstance(decode, Sequence)
+            and not isinstance(decode, str | bytes)
+        ):
+            ejected = sample.get("ejected")
+            ejected_set = (
+                set(ejected)
+                if isinstance(ejected, Sequence) and not isinstance(ejected, str | bytes)
+                else set()
+            )
+            live = sum(
+                1 for iid in (*prefill, *decode) if isinstance(iid, str) and iid not in ejected_set
+            )
+            return float(live * gpus_per_engine)
+    return None
+
+
+def _prepare_state_timeline(
+    state_timeline: Sequence[Mapping[str, Any]] | None,
+    gpus_per_engine: int,
+) -> list[tuple[float, float]]:
+    if not state_timeline:
+        return []
+    points: list[tuple[float, float]] = []
+    for sample in state_timeline:
+        if not isinstance(sample, Mapping):
+            continue
+        ts: float | None = None
+        for key in ("epoch_s", "timestamp", "observed_at", "at_s", "at"):
+            if key in sample:
+                ts = _parse_timestamp_s(sample[key])
+                if ts is not None:
+                    break
+        if ts is None:
+            continue
+        active = _sample_active_gpus(sample, gpus_per_engine)
+        if active is not None:
+            points.append((ts, active))
+    points.sort(key=lambda item: item[0])
+    return points
+
+
+def _integrate_mean_gpus(
+    points: Sequence[tuple[float, float]],
+    start_s: float,
+    end_s: float,
+) -> float | None:
+    if not points or end_s <= start_s:
+        return None
+    span_s = end_s - start_s
+    current_gpus = points[0][1]
+    for ts, gpus in points:
+        if ts <= start_s:
+            current_gpus = gpus
+        else:
+            break
+    cursor = start_s
+    gpu_seconds = 0.0
+    for ts, gpus in points:
+        if ts <= start_s:
+            continue
+        if ts >= end_s:
+            break
+        gpu_seconds += current_gpus * (ts - cursor)
+        cursor = ts
+        current_gpus = gpus
+    gpu_seconds += current_gpus * (end_s - cursor)
+    return gpu_seconds / span_s
+
+
+def _compute_window_usage(
     windows: Sequence[Mapping[str, Any]],
     by_phase: Mapping[str, Sequence[Mapping[str, Any]]],
     rows: Sequence[Mapping[str, Any]],
     gpu_samples: Sequence[Mapping[str, Any]] | None,
     gpu_exporters: Mapping[str, Any] | None,
-) -> tuple[dict[str, float | None], float | None]:
+    state_timeline: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    gpus_per_engine: int = 1,
+) -> tuple[
+    dict[str, float | None],
+    float | None,
+    dict[str, float | None],
+    float | None,
+]:
     prepared = _trim_gpu_samples(gpu_samples) if gpu_samples and gpu_exporters else None
+    timeline_points = _prepare_state_timeline(state_timeline, gpus_per_engine)
 
-    def window_energy(subset: Sequence[Mapping[str, Any]]) -> float | None:
-        if not prepared or not gpu_exporters or not subset:
-            return None
+    def window_metrics(subset: Sequence[Mapping[str, Any]]) -> tuple[float | None, float | None]:
+        if not subset:
+            return None, None
         starts = [
             float(r["started_epoch_s"])
             for r in subset
@@ -662,12 +800,48 @@ def _compute_window_energies(
             if isinstance(r.get("finished_epoch_s"), int | float)
         ]
         if not starts or not ends or max(ends) <= min(starts):
-            return None
-        usage = gpu_evidence(prepared, dict(gpu_exporters), (min(starts), max(ends)), None)
-        return None if usage is None else usage["energy_j"]
+            return None, None
+        win_start, win_end = min(starts), max(ends)
+        energy_j: float | None = None
+        dcgm_mean_gpus: float | None = None
+        if prepared and gpu_exporters:
+            usage = gpu_evidence(prepared, dict(gpu_exporters), (win_start, win_end), None)
+            if usage is not None:
+                energy_j = usage["energy_j"]
+                span_s = usage.get("span_s")
+                alloc_s = usage.get("allocated_gpu_s")
+                if (
+                    isinstance(span_s, int | float)
+                    and span_s > 0.0
+                    and isinstance(alloc_s, int | float)
+                    and alloc_s > 0.0
+                ):
+                    dcgm_mean_gpus = float(alloc_s) / float(span_s)
+        timeline_mean_gpus = _integrate_mean_gpus(timeline_points, win_start, win_end)
+        mean_gpus = timeline_mean_gpus if timeline_mean_gpus is not None else dcgm_mean_gpus
+        return energy_j, mean_gpus
 
-    phase_energies = {str(w["name"]): window_energy(by_phase[str(w["name"])]) for w in windows}
-    return phase_energies, window_energy(rows)
+    phase_energies: dict[str, float | None] = {}
+    phase_mean_gpus: dict[str, float | None] = {}
+    for w in windows:
+        name = str(w["name"])
+        e_j, m_gpus = window_metrics(by_phase[name])
+        phase_energies[name] = e_j
+        phase_mean_gpus[name] = m_gpus
+    agg_energy, agg_mean_gpus = window_metrics(rows)
+    return phase_energies, agg_energy, phase_mean_gpus, agg_mean_gpus
+
+
+def _load_timeline_file(path: Path) -> list[dict[str, Any]]:
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    if text[0] == "[":
+        loaded = json.loads(text)
+        if not isinstance(loaded, list):
+            raise ValueError("state timeline JSON must be a list of sample objects")
+        return [item for item in loaded if isinstance(item, dict)]
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def score_phases(
@@ -676,6 +850,8 @@ def score_phases(
     *,
     gpu_samples: Sequence[Mapping[str, Any]] | None = None,
     gpu_exporters: Mapping[str, Any] | None = None,
+    state_timeline: Sequence[Mapping[str, Any]] | None = None,
+    gpus_per_engine: int = 1,
     gpus: int | None = None,
     gpu_hour_usd: float | None = None,
     kwh_usd: float = DEFAULT_KWH_USD,
@@ -684,6 +860,7 @@ def score_phases(
 ) -> dict[str, Any]:
     """Score per-phase and overall SLO goodput, HTTP statuses, percentiles and unit economics."""
     validated = validate_phases(dict(spec))
+    resolved_gpe = _positive_int(gpus_per_engine, "gpus_per_engine")
     resolved_gpus, resolved_gpu_usd, resolved_kwh, resolved_pue = _validate_economics(
         gpus if gpus is not None else _exporter_gpu_count(gpu_exporters),
         gpu_hour_usd,
@@ -699,8 +876,14 @@ def score_phases(
     ref_by_phase = (
         _group_rows_by_phase(windows, reference_rows) if reference_rows is not None else None
     )
-    phase_energies, agg_energy = _compute_window_energies(
-        windows, by_phase, rows, gpu_samples, gpu_exporters
+    phase_energies, agg_energy, phase_mean_gpus, agg_mean_gpus = _compute_window_usage(
+        windows,
+        by_phase,
+        rows,
+        gpu_samples,
+        gpu_exporters,
+        state_timeline,
+        gpus_per_engine=resolved_gpe,
     )
 
     per_phase: dict[str, dict[str, Any]] = {}
@@ -726,6 +909,7 @@ def score_phases(
             share,
             phase_energies[name],
             gpus=resolved_gpus,
+            mean_active_gpus=phase_mean_gpus[name],
             gpu_hour_usd=resolved_gpu_usd,
             kwh_usd=resolved_kwh,
             pue=resolved_pue,
@@ -753,6 +937,7 @@ def score_phases(
         share,
         agg_energy,
         gpus=resolved_gpus,
+        mean_active_gpus=agg_mean_gpus,
         gpu_hour_usd=resolved_gpu_usd,
         kwh_usd=resolved_kwh,
         pue=resolved_pue,
@@ -780,6 +965,8 @@ def sweep_slo_grid(
     tpot_grid_s: Sequence[float] = DEFAULT_TPOT_GRID_S,
     gpu_samples: Sequence[Mapping[str, Any]] | None = None,
     gpu_exporters: Mapping[str, Any] | None = None,
+    state_timeline: Sequence[Mapping[str, Any]] | None = None,
+    gpus_per_engine: int = 1,
     gpus: int | None = None,
     gpu_hour_usd: float | None = 4.50,
     kwh_usd: float = DEFAULT_KWH_USD,
@@ -790,6 +977,7 @@ def sweep_slo_grid(
     validated = validate_phases(dict(spec))
     ttfts = _parse_float_grid(ttft_grid_s, "ttft_grid_s")
     tpots = _parse_float_grid(tpot_grid_s, "tpot_grid_s")
+    resolved_gpe = _positive_int(gpus_per_engine, "gpus_per_engine")
     resolved_gpus, resolved_gpu_usd, resolved_kwh, resolved_pue = _validate_economics(
         gpus if gpus is not None else _exporter_gpu_count(gpu_exporters),
         gpu_hour_usd,
@@ -802,8 +990,14 @@ def sweep_slo_grid(
     ref_by_phase = (
         _group_rows_by_phase(windows, reference_rows) if reference_rows is not None else None
     )
-    phase_energies, agg_energy = _compute_window_energies(
-        windows, by_phase, rows, gpu_samples, gpu_exporters
+    phase_energies, agg_energy, phase_mean_gpus, agg_mean_gpus = _compute_window_usage(
+        windows,
+        by_phase,
+        rows,
+        gpu_samples,
+        gpu_exporters,
+        state_timeline,
+        gpus_per_engine=resolved_gpe,
     )
     total_offered = sum(w["offered"] for w in windows)
     total_duration = sum(w["duration_s"] for w in windows)
@@ -834,6 +1028,7 @@ def sweep_slo_grid(
                     share,
                     phase_energies[name],
                     gpus=resolved_gpus,
+                    mean_active_gpus=phase_mean_gpus[name],
                     gpu_hour_usd=resolved_gpu_usd,
                     kwh_usd=resolved_kwh,
                     pue=resolved_pue,
@@ -859,6 +1054,7 @@ def sweep_slo_grid(
                 share,
                 agg_energy,
                 gpus=resolved_gpus,
+                mean_active_gpus=agg_mean_gpus,
                 gpu_hour_usd=resolved_gpu_usd,
                 kwh_usd=resolved_kwh,
                 pue=resolved_pue,
@@ -987,6 +1183,19 @@ def _add_economics_args(cmd: argparse.ArgumentParser, *, default_gpu_usd: float 
         "--gpu-exporters", type=Path, help="optional JSON file mapping engine names to GPU UUIDs"
     )
     cmd.add_argument(
+        "--state-timeline",
+        type=Path,
+        help="optional JSON or JSONL timeline of active engine or GPU counts for elastic GPU-hours",
+    )
+    cmd.add_argument(
+        "--gpus-per-engine",
+        type=int,
+        default=1,
+        help=(
+            "GPUs per engine when converting active engine counts in --state-timeline (default: 1)"
+        ),
+    )
+    cmd.add_argument(
         "--gpus",
         type=int,
         help="number of GPUs in the evaluated pool (defaults to unique GPUs in --gpu-exporters)",
@@ -1091,6 +1300,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if isinstance(exporters, dict) and isinstance(exporters.get("gpu_metrics"), dict):
             exporters = exporters["gpu_metrics"]
+        timeline = _load_timeline_file(args.state_timeline) if args.state_timeline else None
         if args.command == "score":
             write_private_json(
                 args.out,
@@ -1099,6 +1309,8 @@ def main(argv: list[str] | None = None) -> int:
                     rows,
                     gpu_samples=samples,
                     gpu_exporters=exporters,
+                    state_timeline=timeline,
+                    gpus_per_engine=args.gpus_per_engine,
                     gpus=args.gpus,
                     gpu_hour_usd=args.gpu_hour_usd,
                     kwh_usd=args.kwh_usd,
@@ -1116,6 +1328,8 @@ def main(argv: list[str] | None = None) -> int:
                 tpot_grid_s=_parse_float_grid(args.tpot_grid, "tpot_grid"),
                 gpu_samples=samples,
                 gpu_exporters=exporters,
+                state_timeline=timeline,
+                gpus_per_engine=args.gpus_per_engine,
                 gpus=args.gpus,
                 gpu_hour_usd=args.gpu_hour_usd,
                 kwh_usd=args.kwh_usd,

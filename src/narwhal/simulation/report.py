@@ -109,7 +109,7 @@ def build_fleet_document(
     if isinstance(max_model_len, int) and not isinstance(max_model_len, bool) and max_model_len > 0:
         launch.append({"name": "NARWHAL_CONTEXT_LENGTH", "value": str(max_model_len)})
 
-    if summary.mode == "adaptive":
+    if summary.mode in ("adaptive", "elastic"):
         opening_p = summary.opening_split[0] if 1 <= summary.opening_split[0] < num_engines else 0
         controller: dict[str, Any] = {
             "advisory": False,
@@ -288,6 +288,7 @@ def render_markdown_summary(report: CounterfactualReport | Mapping[str, Any]) ->
     winner = doc.get("winner") or {}
     strategies = doc.get("strategies") or []
     has_cost = doc.get("gpu_hour_usd") is not None
+    has_elastic = any(row.get("mode") == "elastic" for row in strategies)
 
     lines = [
         f"### Narwhal What-If: {card.get('model', 'model')} "
@@ -300,17 +301,18 @@ def render_markdown_summary(report: CounterfactualReport | Mapping[str, Any]) ->
         f"{float(winner.get('goodput_tokens_per_s', 0.0)):.1f} goodput tok/s).",
         "",
     ]
+    headers = ["Strategy", "Attainment", "Goodput tok/s", "TTFT p95", "TPOT p95", "Flips"]
+    aligns = ["---", "---:", "---:", "---:", "---:", "---:"]
+    if has_elastic:
+        headers.extend(["Mean Eng", "Active GPU-h", "Scale +/-"])
+        aligns.extend(["---:", "---:", "---:"])
     if has_cost:
-        lines.append(
-            "| Strategy | Attainment | Goodput tok/s | TTFT p95 | TPOT p95 "
-            "| Flips | USD / 1M tok | Bottleneck |"
-        )
-        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
-    else:
-        lines.append(
-            "| Strategy | Attainment | Goodput tok/s | TTFT p95 | TPOT p95 | Flips | Bottleneck |"
-        )
-        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | --- |")
+        headers.append("USD / 1M tok")
+        aligns.append("---:")
+    headers.append("Bottleneck")
+    aligns.append("---")
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("| " + " | ".join(aligns) + " |")
 
     for row in strategies[:12]:
         att = f"{float(row.get('attainment', 0.0)) * 100.0:.1f}%"
@@ -321,17 +323,18 @@ def render_markdown_summary(report: CounterfactualReport | Mapping[str, Any]) ->
         )
         flips = str(row.get("role_switches", 0))
         bneck = str(row.get("dominant_bottleneck", "none"))
+        cells = [str(row.get("label")), att, gtok, ttft, tpot, flips]
+        if has_elastic:
+            mean_eng = float(row.get("mean_active_engines") or row.get("num_engines") or 0.0)
+            gpu_h = float(row.get("active_gpu_hours") or 0.0)
+            up_n = int(row.get("scale_up_events", 0))
+            dn_n = int(row.get("scale_down_events", 0))
+            cells.extend([f"{mean_eng:.2f}", f"{gpu_h:.3f}", f"+{up_n}/-{dn_n}"])
         if has_cost:
             cost_val = row.get("usd_per_1m_goodput_tokens")
-            cost_str = "-" if cost_val is None else f"${float(cost_val):.2f}"
-            lines.append(
-                f"| {row.get('label')} | {att} | {gtok} | {ttft} | {tpot} "
-                f"| {flips} | {cost_str} | `{bneck}` |"
-            )
-        else:
-            lines.append(
-                f"| {row.get('label')} | {att} | {gtok} | {ttft} | {tpot} | {flips} | `{bneck}` |"
-            )
+            cells.append("-" if cost_val is None else f"${float(cost_val):.2f}")
+        cells.append(f"`{bneck}`")
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -361,7 +364,13 @@ def _svg_attainment_bars(strategies: Sequence[Mapping[str, Any]], winner_id: str
         width = max(2.0, att * bar_w)
         is_winner = item.get("strategy_id") == winner_id
         fill = (
-            "#22c55e" if is_winner else ("#06b6d4" if item.get("mode") == "adaptive" else "#64748b")
+            "#22c55e"
+            if is_winner
+            else (
+                "#a855f7"
+                if item.get("mode") == "elastic"
+                else ("#06b6d4" if item.get("mode") == "adaptive" else "#64748b")
+            )
         )
         label = _esc(str(item.get("label", ""))[:30])
         parts.append(f'<text x="16" y="{y + 16}" fill="#e2e8f0" font-size="11">{label}</text>')
@@ -574,17 +583,22 @@ def render_html_report(
     strategies = doc.get("strategies") or []
     domain = doc.get("domain") or {}
     has_cost = doc.get("gpu_hour_usd") is not None
+    has_elastic = any(row.get("mode") == "elastic" for row in strategies)
     trace_label = doc.get("trace_label") or "workload"
 
     adaptive_row = next(
-        (s for s in strategies if s.get("mode") == "adaptive"),
-        winner,
+        (s for s in strategies if s.get("mode") == "elastic"),
+        next((s for s in strategies if s.get("mode") == "adaptive"), winner),
+    )
+    timeline_max_engines = max(
+        int(doc.get("num_engines", 2)),
+        int(adaptive_row.get("peak_active_engines") or 0),
     )
     bars_svg = _svg_attainment_bars(strategies, str(winner.get("strategy_id", "")))
     timeline_svg = _svg_split_timeline(
         adaptive_row.get("split_timeline") or [],
         adaptive_row.get("flips") or [],
-        int(doc.get("num_engines", 2)),
+        timeline_max_engines,
     )
     latency_svg = _svg_latency_percentiles(strategies, slo)
 
@@ -609,6 +623,9 @@ def render_html_report(
             f"<pre>{_esc(yaml_snippet)}</pre></section>"
         )
 
+    elastic_headers = (
+        "<th>Mean Eng</th><th>Active GPU-h</th><th>Scale +/-</th>" if has_elastic else ""
+    )
     cost_header = "<th>USD / 1M tok</th>" if has_cost else ""
     table_rows: list[str] = []
     for row in strategies:
@@ -618,6 +635,13 @@ def render_html_report(
         tpot95 = (
             "-" if row.get("tpot_p95_s") is None else f"{float(row['tpot_p95_s']) * 1000.0:.1f}ms"
         )
+        elastic_td = ""
+        if has_elastic:
+            mean_eng = float(row.get("mean_active_engines") or row.get("num_engines") or 0.0)
+            gpu_h = float(row.get("active_gpu_hours") or 0.0)
+            up_n = int(row.get("scale_up_events", 0))
+            dn_n = int(row.get("scale_down_events", 0))
+            elastic_td = f"<td>{mean_eng:.2f}</td><td>{gpu_h:.3f}</td><td>+{up_n}/-{dn_n}</td>"
         cost_td = ""
         if has_cost:
             cval = row.get("usd_per_1m_goodput_tokens")
@@ -633,6 +657,7 @@ def render_html_report(
             f"<td>{ttft95}</td>"
             f"<td>{tpot95}</td>"
             f"<td>{int(row.get('role_switches', 0))}</td>"
+            f"{elastic_td}"
             f"{cost_td}"
             f"<td><code>{_esc(row.get('dominant_bottleneck', 'none'))}</code></td>"
             "</tr>"
@@ -697,7 +722,7 @@ def render_html_report(
         '<section class="panel"><h2>Counterfactual Scorecard</h2>\n'
         "<table><thead><tr><th>Strategy</th><th>Attainment</th><th>Goodput tok/s</th>"
         "<th>Completed</th><th>Refused</th><th>TTFT p95</th><th>TPOT p95</th>"
-        f"<th>Flips</th>{cost_header}<th>Bottleneck</th></tr></thead>\n"
+        f"<th>Flips</th>{elastic_headers}{cost_header}<th>Bottleneck</th></tr></thead>\n"
         f"<tbody>{''.join(table_rows)}</tbody></table></section>\n"
         f"{fleet_section}\n"
         "</div>\n</body>\n</html>\n"
