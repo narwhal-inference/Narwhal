@@ -18,7 +18,7 @@ from ..types import Role
 
 @dataclass(frozen=True)
 class EngineSpec:
-    """Fleet engine entry with ID, URL, role, pin flag, attestation endpoint, and node."""
+    """Fleet engine entry with ID, URL, role, pin, attestation endpoint, node, and hardware."""
 
     iid: str
     url: str
@@ -27,6 +27,7 @@ class EngineSpec:
     attestation_url: str = ""
     shared_device: SharedDeviceAllocation | None = None
     node: str = ""
+    hardware: HardwareSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -252,6 +253,16 @@ class FleetConfig:
         if self.engine_contract is None:
             return None
         return self.engine_contract.missing(self.attested_fields())
+
+    def engine_hardware(self, engine: EngineSpec | str) -> HardwareSpec | None:
+        """Return hardware metadata for `engine`, falling back to fleet-level `hardware`."""
+        if isinstance(engine, str):
+            spec = next((item for item in self.engines if item.iid == engine), None)
+            if spec is None:
+                return self.hardware
+        else:
+            spec = engine
+        return spec.hardware if spec.hardware is not None else self.hardware
 
     @staticmethod
     def load(path: str | Path) -> FleetConfig:

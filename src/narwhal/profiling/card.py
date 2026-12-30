@@ -1274,9 +1274,12 @@ def export_profile_card(
 
     discover_eng: Mapping[str, Any] = {}
     if isinstance(discover_launch, Mapping) and isinstance(discover_launch.get("engines"), Mapping):
-        first_val = next(iter(discover_launch["engines"].values()), None)
-        if isinstance(first_val, Mapping):
-            discover_eng = first_val
+        role_key = f"engine-{selected.iid.removeprefix('n')}"
+        selected_val = discover_launch["engines"].get(role_key) or next(
+            iter(discover_launch["engines"].values()), None
+        )
+        if isinstance(selected_val, Mapping):
+            discover_eng = selected_val
     discover_runtime: Mapping[str, Any] = (
         discover_eng["runtime"] if isinstance(discover_eng.get("runtime"), Mapping) else {}
     )
@@ -1353,9 +1356,10 @@ def export_profile_card(
             or "unknown"
         )
 
+        engine_hw = cfg.engine_hardware(selected.iid) if cfg is not None else None
         gpu_model = (
             env_overrides.get("gpu_model")
-            or (cfg.hardware.accelerator if cfg is not None and cfg.hardware is not None else None)
+            or (engine_hw.accelerator if engine_hw is not None else None)
             or discover_eng.get("accelerator")
         )
         if not gpu_model and isinstance(discover_host, Mapping):
@@ -1387,11 +1391,7 @@ def export_profile_card(
         )
         tp_size = (
             env_overrides.get("tp_size")
-            or (
-                cfg.hardware.tensor_parallel
-                if cfg is not None and cfg.hardware is not None
-                else None
-            )
+            or (engine_hw.tensor_parallel if engine_hw is not None else None)
             or discover_eng.get("tensor_parallel_size")
             or (int(arg_tp) if arg_tp and arg_tp.isdigit() else None)
             or 1

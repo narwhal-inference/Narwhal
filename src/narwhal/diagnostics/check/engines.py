@@ -384,10 +384,17 @@ async def gate_pace(
                 times[spec.iid] = best
 
     slow: set[str] = set(failed_probes)
-    if len(times) >= 3:
-        ordered = sorted(times.values())
+    groups: dict[object, dict[str, float]] = {}
+    for iid, t in times.items():
+        groups.setdefault(cfg.engine_hardware(iid), {})[iid] = t
+    median_checked: set[str] = set()
+    for group in groups.values():
+        if len(group) < 3:
+            continue
+        ordered = sorted(group.values())
         median = ordered[len(ordered) // 2]
-        for iid, t in sorted(times.items()):
+        for iid, t in sorted(group.items()):
+            median_checked.add(iid)
             if t > tolerance * median:
                 slow.add(iid)
                 rep.fail(
@@ -421,7 +428,7 @@ async def gate_pace(
                 )
             else:
                 rep.ok(f"{iid} pace {t:.2f}s (own profile {want:.2f}s)")
-    if 0 < len(times) < 3 and (missing := set(times) - profiled):
+    if missing := set(times) - median_checked - profiled:
         rep.skip(
             "pace needs 3 engines or individual profiles with exact prompt lengths; "
             f"missing evidence for {', '.join(sorted(missing))}"

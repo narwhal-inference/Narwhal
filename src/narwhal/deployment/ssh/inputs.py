@@ -437,6 +437,7 @@ def inputs(env: Mapping[str, str], trial: capacity.Snapshot | None = None) -> di
                 for role in host.roles
                 if role.startswith("engine-")
             ],
+            allow_mixed=True,
         )
     )
     try:

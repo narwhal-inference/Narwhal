@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from ...engines.connector import KvConnector
+from ...engines.connector import EngineShape, KvConnector
 
 
 class NixlConnector(KvConnector):
@@ -69,3 +69,40 @@ class NixlConnector(KvConnector):
         """Validate `params` and attach `kv_transfer_params` to a decode request body."""
         self._validate(params)
         body["kv_transfer_params"] = params
+
+    def transfer_pair_problem(
+        self,
+        prefill: EngineShape,
+        decode: EngineShape,
+        *,
+        kv_heads: int | None = None,
+    ) -> str | None:
+        """Return why `prefill` cannot transfer KV cache to `decode` over NIXL, or None."""
+        prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
+        if prefill_tp < 1 or decode_tp < 1:
+            return "tensor-parallel sizes must be at least 1"
+        if prefill_tp == decode_tp:
+            return None
+        smaller, larger = min(prefill_tp, decode_tp), max(prefill_tp, decode_tp)
+        if larger % smaller != 0:
+            return (
+                f"vLLM NIXL requires one tensor-parallel size to divide the other "
+                f"(got {smaller} and {larger})"
+            )
+        if (
+            prefill_tp > decode_tp
+            and prefill.block_size is not None
+            and decode.block_size is not None
+            and prefill.block_size != decode.block_size
+        ):
+            return (
+                f"vLLM NIXL requires equal block sizes when the prefill engine is larger "
+                f"({prefill_tp} > {decode_tp}: block sizes {prefill.block_size} and "
+                f"{decode.block_size})"
+            )
+        if kv_heads is not None and kv_heads > 0 and larger > kv_heads:
+            return (
+                f"vLLM NIXL requires the larger tensor-parallel size ({larger}) to be at most "
+                f"the model's {kv_heads} KV heads"
+            )
+        return None
