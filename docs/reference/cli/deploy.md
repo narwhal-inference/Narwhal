@@ -37,10 +37,11 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Deploying to 
 
 ## `narwhal deploy init`
 
-Write a NarwhalFleet file for SSH hosts or for this workstation.
+Write a NarwhalFleet file for SSH hosts, Kubernetes, or this workstation.
 
 ```text
-narwhal deploy init [-h] [--format {text,json}] [--target {ssh,local}] [--out OUT]
+narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--out OUT]
+                    [--fleet FILE] [--namespace NAME] [--model-claim CLAIM] [--engines N] [--force]
                     [--release VERSION | --release-manifest FILE] [--skip-signature-check]
                     [--name NAME] [--router-pair] [--model-token-env NAME] [--gpus-per-engine N]
                     [--interface NAME] [--run RUN] [--template NAME] [--engine-count N]
@@ -52,8 +53,13 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,local}] [--out OU
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
-| `--target` | `ssh` or `local` | `ssh` | Deployment target: `ssh` for SSH hosts, or `local` for this workstation. |
-| `--out` | path | | NarwhalFleet output path for `--target ssh` (default: narwhal-fleet.yaml). init writes a companion -secrets file beside it and refuses to overwrite existing files. |
+| `--target` | `ssh`, `kubernetes` or `local` | `ssh` | Deployment target: `ssh`, `kubernetes`, or `local`. |
+| `--out` | path | narwhal-fleet.yaml | Output path for the NarwhalFleet manifest on `--target ssh` or `--target kubernetes`, with a companion -secrets file on SSH hosts. |
+| `--fleet` | path | narwhal-fleet.yaml | Output path alias for `--out` on `--target kubernetes` or `--target ssh`. |
+| `--namespace` | string | narwhal | Cluster namespace in metadata.namespace for `--target kubernetes`. |
+| `--model-claim` | string | models | Claim name for the PersistentVolumeClaim in spec.engines.modelVolume on `--target kubernetes`. |
+| `--engines` | integer | | Number of engine nodes from 1 to 64 in spec.engines.nodeCount for `--target kubernetes`. |
+| `--force` | flag | | Overwrite an existing NarwhalFleet output file on `--target kubernetes`. |
 | `--release` | string | installed version | Narwhal version whose release manifest init fetches from GitHub over HTTPS for `--target ssh`. The version must match the installed Narwhal version. |
 | `--release-manifest` | path | | Local narwhal-release-manifest.json file for `--target ssh`. cosign checks its signature against FILE.sigstore.json beside the file. |
 | `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` for `--target ssh` and print a warning. |
