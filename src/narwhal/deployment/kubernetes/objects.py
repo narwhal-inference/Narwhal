@@ -92,7 +92,7 @@ CREDENTIAL_KINDS = (
     "calibrate",
     "preflight",
 )
-CONTROL_KINDS = ("key-check", "router-check")
+CONTROL_KINDS = ("key-check", "router-check", "profile", "calibrate")
 NODE_KINDS = ("discovery", "fabric-probe", "fabric-server", "fabric-client", "transfer-measure")
 HOST_NETWORK_KINDS = ("fabric-probe", "fabric-server", "fabric-client", "transfer-measure")
 ACCOUNT_KIND = "sidecar-verify"

@@ -1,11 +1,11 @@
 ---
-description: Upgrade an SSH or Kubernetes fleet to a new release, roll an engine image on SSH hosts, and roll manually started routers.
+description: Upgrade an SSH or Kubernetes fleet to a new release, roll an engine image on SSH hosts or Kubernetes, and roll manually started routers.
 type: guide
 ---
 
 # Upgrading a fleet
 
-On SSH hosts, pin the new release in the fleet file and rerun the deployment, or [roll an engine image](#roll-an-engine-image-on-ssh-hosts) in place. On Kubernetes, apply the new CustomResourceDefinition (CRD), upgrade the Helm release, and update the NarwhalFleet.
+On SSH hosts, pin the new release in the fleet file and rerun the deployment, or [roll an engine image](#roll-an-engine-image-on-ssh-hosts) in place. On Kubernetes, apply the new CustomResourceDefinition (CRD), upgrade the Helm release, and update the NarwhalFleet, or [roll an engine image](#roll-an-engine-image-on-kubernetes) in place.
 
 To verify a release and read its manifest digest, see [Verifying a release](../deploy/release.md). For chart setup details, see [Helm chart installation](../deploy/helm-chart.md).
 
@@ -152,6 +152,22 @@ narwhal deploy status --target kubernetes
 ```
 
 `status` prints the NarwhalFleet conditions. The upgrade is complete when `Ready` is `True` with no `Stalled:` line.
+
+## Roll an engine image on Kubernetes
+
+Changing only `spec.engines.image` on a running Kubernetes fleet rolls the engine pods one at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds).
+
+Requirements:
+
+- At least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
+- `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
+- On multi-engine nodes, `spec.engines.launch` sets `UCX_CUDA_IPC_CACHE=n` for CUDA IPC on vLLM (UCX 1.22+), or `MOONCAKE_PROTOCOL` to `tcp` or `rdma` on SGLang.
+- Every engine shows `active` and `in placement` in `narwhal fleet status`.
+- Only `spec.engines.image` changed since the last passed reconciliation, and the new image keeps the same model and KV cache layout.
+
+Update `spec.engines.image` to the new digest and apply the NarwhalFleet. The controller inspects the candidate image with zero-GPU Jobs, replaces an initial prefill-decode pair, and then rolls the remaining pods one by one. After promoting the build, the controller rolls the router pair to the new fleet file and leaves all stages held on the next pass.
+
+If a check fails before promotion, the controller sets `Stalled` to `True` (`"reason": "StageFailed"`) while the remaining engines keep serving. Fix the image or node issue, then trigger another reconciliation. If another field changed or the fleet has too few engines, the controller falls back to a full `discover` pass.
 
 ## Upgrade across the control token on read routes
 
