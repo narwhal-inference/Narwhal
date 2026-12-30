@@ -233,7 +233,11 @@ PAGES: tuple[Page, ...] = (
             ROOT_PARSER,
             only=("config", "completion", "card", "observe", "doctor", "diagnostics"),
             rules=(
-                ("", "`narwhal` accepts `--format` and `--color` before or after the subcommand."),
+                (
+                    "",
+                    "`narwhal` accepts `--format`, `--color`, and `--theme` before or after the "
+                    "subcommand.",
+                ),
                 (
                     "config inspect",
                     "`--model` applies to SSH and Kubernetes `NarwhalFleet` YAML manifests only.",

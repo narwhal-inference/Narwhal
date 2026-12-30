@@ -164,7 +164,8 @@ def _render_bash(root: _Node) -> str:
         "  for ((i = 1; i < COMP_CWORD; i++)); do\n"
         '    word="${COMP_WORDS[i]}"\n'
         '    if [[ "$word" == -* ]]; then\n'
-        '      if [[ "$word" == "--format" || "$word" == "--color" ]]; then\n'
+        '      if [[ "$word" == "--format" || "$word" == "--color" '
+        '|| "$word" == "--theme" ]]; then\n'
         "        ((i++))\n"
         "      fi\n"
         "      continue\n"
@@ -233,7 +234,8 @@ def _render_zsh(root: _Node) -> str:
         "  for ((i = 2; i < CURRENT; i++)); do\n"
         "    word=$words[i]\n"
         '    if [[ "$word" == -* ]]; then\n'
-        '      if [[ "$word" == "--format" || "$word" == "--color" ]]; then\n'
+        '      if [[ "$word" == "--format" || "$word" == "--color" '
+        '|| "$word" == "--theme" ]]; then\n'
         "        ((i++))\n"
         "      fi\n"
         "      continue\n"

@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         selected, _ = results.output_arguments(arguments)
         selected, _ = results.color_arguments(selected)
+        selected, _ = results.theme_arguments(selected)
         return results.invoke(
             "narwhal",
             arguments,
@@ -67,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_version_argument(parser)
     results.add_format(parser)
     results.add_color(parser)
+    results.add_theme(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     from . import completion
     from .config import cli as config_cli

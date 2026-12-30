@@ -17,6 +17,7 @@ def test_completion_emits_scripts_covering_commands_and_choices(capsys, shell):
     out = capsys.readouterr().out
     assert status == 0
     flag = "-l color" if shell == "fish" else "--color"
+    theme_flag = "-l theme" if shell == "fish" else "--theme"
     for expected in (
         "config",
         "deploy",
@@ -27,6 +28,7 @@ def test_completion_emits_scripts_covering_commands_and_choices(capsys, shell):
         "restart",
         "bash",
         flag,
+        theme_flag,
     ):
         assert expected in out
     if shell == "bash" and shutil.which("bash"):

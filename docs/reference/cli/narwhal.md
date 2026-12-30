@@ -30,6 +30,7 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 
 ```text
 narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
+        [--theme {auto,dark,light}]
         {config,completion,diagnostics,doctor,deploy,fleet,dev,profile,card,check,trial,observe,journal,what-if}
         ...
 ```
@@ -39,8 +40,9 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 | `--version` | flag | | Print the version of the installed narwhal-inference distribution and exit. |
 | `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--color` | `auto`, `always` or `never` | `auto` | Terminal color mode. |
+| `--theme` | `auto`, `dark` or `light` | `auto` | Terminal color theme. |
 
-`narwhal` accepts `--format` and `--color` before or after the subcommand.
+`narwhal` accepts `--format`, `--color`, and `--theme` before or after the subcommand.
 
 ## Shared options
 

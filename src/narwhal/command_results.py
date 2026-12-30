@@ -21,7 +21,16 @@ import httpx
 
 from .contracts import COMMAND_RESULT, CONTRACTS, versioned
 from .redaction import Redactor
-from .terminal.console import COLOR_CHOICES, ColorMode, reset_color_mode, set_color_mode
+from .terminal.console import (
+    COLOR_CHOICES,
+    THEME_CHOICES,
+    ColorMode,
+    ThemeMode,
+    reset_color_mode,
+    reset_theme_mode,
+    set_color_mode,
+    set_theme_mode,
+)
 
 EXIT_CODES = {
     "success": 0,
@@ -75,6 +84,16 @@ def add_color(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_theme(parser: argparse.ArgumentParser) -> None:
+    """Add the `--theme` option for terminal palette selection."""
+    parser.add_argument(
+        "--theme",
+        choices=THEME_CHOICES,
+        default="auto",
+        help="terminal color theme (default: %(default)s)",
+    )
+
+
 def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
     """Strip valid `--color` flags from `argv` and return the remaining args and color mode."""
     stripped: list[str] = []
@@ -92,6 +111,31 @@ def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
                 index += 1
                 continue
         elif value == "--color" and index + 1 < len(argv) and argv[index + 1] in COLOR_CHOICES:
+            selected = argv[index + 1]  # type: ignore[assignment]
+            index += 2
+            continue
+        stripped.append(value)
+        index += 1
+    return stripped, selected
+
+
+def theme_arguments(argv: list[str]) -> tuple[list[str], ThemeMode]:
+    """Strip valid `--theme` flags from `argv` and return the remaining args and theme mode."""
+    stripped: list[str] = []
+    selected: ThemeMode = "auto"
+    index = 0
+    while index < len(argv):
+        value = argv[index]
+        if value == "--":
+            stripped.extend(argv[index:])
+            break
+        if value.startswith("--theme="):
+            choice = value.partition("=")[2]
+            if choice in THEME_CHOICES:
+                selected = choice  # type: ignore[assignment]
+                index += 1
+                continue
+        elif value == "--theme" and index + 1 < len(argv) and argv[index + 1] in THEME_CHOICES:
             selected = argv[index + 1]  # type: ignore[assignment]
             index += 2
             continue
@@ -176,6 +220,7 @@ class _RedactedStream:
     """Line-buffered stream wrapper that redacts secrets and captures the last argument error."""
 
     def __init__(self, stream: TextIO, redact: Callable[[str], str]) -> None:
+        """Wrap `stream` with line-buffered secret redaction and argument-error capture."""
         self.stream = stream
         self.redact = redact
         self.pending = ""
@@ -289,12 +334,15 @@ def invoke(
     """Run `callback` and emit one JSON result document when `--format json` is active."""
     raw = list(sys.argv[1:] if argv is None else argv)
     without_format, requested = output_arguments(raw)
-    arguments, selected_color = color_arguments(without_format)
+    without_color, selected_color = color_arguments(without_format)
+    arguments, selected_theme = theme_arguments(without_color)
     color_token = set_color_mode(selected_color)
+    theme_token = set_theme_mode(selected_theme)
     if not requested:
         try:
             return callback(arguments)
         finally:
+            reset_theme_mode(theme_token)
             reset_color_mode(color_token)
     result = _Result(command, operation)
     token = _active.set(result)
@@ -302,6 +350,7 @@ def invoke(
     redactor = Redactor()
 
     def redact(value: str) -> str:
+        """Redact active result secrets from `value`."""
         return redactor.text(value, result.secrets)
 
     diagnostics = _RedactedStream(sys.stderr, redact)
@@ -377,6 +426,7 @@ def invoke(
         schemas = {contract.schema for contract in CONTRACTS.values()}
 
         def identifier(key: str, value: str) -> bool:
+            """Return True when `key` and `value` name a contract schema or digest field."""
             if key == "schema" and value in schemas:
                 return True
             return key.endswith(("sha256", "digest", "fingerprint")) and bool(
@@ -389,6 +439,7 @@ def invoke(
             redactor.references(row.get("context"))
 
         def clean(value: Any) -> Any:
+            """Redact secrets from structured result data while preserving known digests."""
             return redactor.value(value, identifier)
 
         payload["data"] = clean(result.data)
@@ -405,4 +456,5 @@ def invoke(
         return exit_code
     finally:
         _active.reset(token)
+        reset_theme_mode(theme_token)
         reset_color_mode(color_token)
