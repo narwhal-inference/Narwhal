@@ -497,10 +497,18 @@ async def run(
             event_hooks=None if pairing is not None else key.hooks(),
             transport=pairing,
         ) as client,
+        httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                observation_timeout_s or 300.0,
+                connect=min(10.0, observation_timeout_s or 300.0),
+            ),
+            limits=pool,
+        ) as residency_client,
     ):
         profiler = _Profiler(
             cfg=cfg,
             client=client,
+            residency_client=residency_client,
             key=key,
             dialect=backend.dialect,
             metrics=backend.metrics,
@@ -693,6 +701,7 @@ class _Profiler:
 
     cfg: FleetConfig
     client: httpx.AsyncClient
+    residency_client: httpx.AsyncClient
     key: EngineKey
     dialect: EngineDialect
     metrics: Any
@@ -904,6 +913,7 @@ class _Profiler:
             kept=samples,
             max_num_seqs=self.limits.get(spec.iid),
             host_residency_url=host_residency_url,
+            host_residency_client=self.residency_client,
             host_tokenizer=host_tokenizer,
             host_tier_enabled=host_tier_enabled,
         )

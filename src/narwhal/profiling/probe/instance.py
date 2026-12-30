@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -81,7 +81,7 @@ class KeptPrefill:
     cached: list[dict[str, Any]]
     cached_reason: str | None
     queue: list[tuple[float, float, float]] | None = None
-    host_cached: list[dict[str, Any]] = ()  # type: ignore[assignment]
+    host_cached: list[dict[str, Any]] = field(default_factory=list)
     host_cached_reason: str | None = None
 
 
@@ -179,6 +179,7 @@ async def profile_instance(
     kept: KeptPrefill | None = None,
     max_num_seqs: int | None = None,
     host_residency_url: str | None = None,
+    host_residency_client: httpx.AsyncClient | None = None,
     host_tokenizer: str | None = None,
     host_tier_enabled: bool = False,
 ) -> tuple[Profile, KeptPrefill]:
@@ -365,7 +366,7 @@ async def profile_instance(
                 host_tokenizer,
                 s,
                 dialect,
-                metrics=metrics,
+                residency_client=host_residency_client,
                 observation_timeout_s=observation_timeout_s,
                 max_model_len=max_model_len,
                 block_tokens=block_tokens,

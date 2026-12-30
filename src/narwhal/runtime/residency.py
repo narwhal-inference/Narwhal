@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, overload
 
@@ -11,7 +11,11 @@ import httpx
 
 from ..config import EngineSpec
 from ..engines.attestation import ATTESTATION_PATH, RESIDENCY_PATH
-from ..engines.residency import cached_prefix_blocks, cached_prefix_tokens, merge_tier_groups
+from ..engines.residency import (
+    cached_prefix_blocks,
+    cached_prefix_tokens,
+    tiered_cached_prefix_tokens,
+)
 
 
 @dataclass
@@ -155,8 +159,8 @@ class ResidencySubscriptions:
             for view in self.views.values()
         )
 
-    def unbacked_gpu_blocks(self, iid: str) -> int:
-        """Count GPU block identities unique to `iid` and not backed in a shared host pool."""
+    def unbacked_gpu_blocks(self, iid: str, prefill_peers: Collection[str] | None = None) -> int:
+        """Count GPU block identities unique to `iid` and not backed in a reachable pool."""
         view = self.views.get(iid)
         if view is None or not view.known or not view.groups:
             return 0
@@ -165,22 +169,36 @@ class ResidencySubscriptions:
             own_gpu.update(blocks)
         if not own_gpu:
             return 0
+        other_prefill = {
+            peer_iid: peer
+            for peer_iid, peer in self.views.items()
+            if peer_iid != iid
+            and peer.known
+            and (prefill_peers is None or peer_iid in prefill_peers)
+        }
         backed: set[bytes] = set()
-        shared_pools = view.shared_pools()
-        if shared_pools:
-            for key, (_, _, blocks) in view.host_groups.items():
-                pool = view.host_group_pools.get(key) or view.host_pool
-                if pool in shared_pools:
-                    backed.update(blocks)
-        for peer_iid, peer in self.views.items():
-            if peer_iid == iid or not peer.known:
-                continue
+        for peer in other_prefill.values():
             for _, _, blocks in peer.groups.values():
                 backed.update(blocks)
-            if shared_pools and peer.host_known:
+        shared_pools = view.shared_pools()
+        reachable_pools = (
+            shared_pools
+            & {
+                pool
+                for peer in other_prefill.values()
+                if peer.host_known
+                for pool in peer.shared_pools()
+            }
+            if shared_pools
+            else set()
+        )
+        if reachable_pools:
+            for peer in self.views.values():
+                if not peer.known or not peer.host_known:
+                    continue
                 for key, (_, _, blocks) in peer.host_groups.items():
                     pool = peer.host_group_pools.get(key) or peer.host_pool
-                    if pool in shared_pools:
+                    if pool in reachable_pools:
                         backed.update(blocks)
         return len(own_gpu - backed)
 
@@ -282,6 +300,8 @@ class ResidencySubscriptions:
                 continue
             host_map = self._accessible_host_groups(view)
             host_sizes = {size for _, _, size, _ in host_map.values() if size and size > 0}
+            if view.host_known and view.host_block_size and view.host_block_size > 0:
+                host_sizes.add(view.host_block_size)
             used_sizes = set(gpu_sizes)
             host_tokens = 0
             if host_map and (gpu_sizes | host_sizes).issubset(identities_by_size):
@@ -289,11 +309,10 @@ class ResidencySubscriptions:
                     key: (kind, window, view.group_block_sizes.get(key) or view.block_size, blocks)
                     for key, (kind, window, blocks) in view.groups.items()
                 }
-                combined = merge_tier_groups(gpu_map, host_map)
-                total_tokens = cached_prefix_tokens(combined, identities_by_size)
+                total_tokens = tiered_cached_prefix_tokens(gpu_map, host_map, identities_by_size)
                 host_tokens = max(0, total_tokens - gpu_tokens)
-                if host_tokens > 0:
-                    used_sizes |= host_sizes
+            if host_tokens > 0 or (view.host_known and host_sizes):
+                used_sizes |= host_sizes
             total = gpu_tokens + host_tokens
             if total > 0:
                 cached[iid] = (gpu_tokens, host_tokens)

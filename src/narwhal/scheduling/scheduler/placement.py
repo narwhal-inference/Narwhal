@@ -462,7 +462,12 @@ class GlobalScheduler:
         return min(floors) if floors else None
 
     def fleet_may_prefill_within(
-        self, request: Request, budget_s: float, unknown_caches: Collection[str] = ()
+        self,
+        request: Request,
+        budget_s: float,
+        unknown_caches: Collection[str] = (),
+        *,
+        unknown_host_caches: Collection[str] = (),
     ) -> bool:
         """Return True when any eligible engine can prefill `request` within `budget_s`."""
         for iid, inst in self.monitor.instances.items():
@@ -473,6 +478,7 @@ class GlobalScheduler:
             if not profiles or any(
                 prefill_seconds(profile, request) * correction <= budget_s
                 or (iid in unknown_caches and profile.cached_ttft_a is not None)
+                or (iid in unknown_host_caches and profile.host_cached_ttft_a is not None)
                 for profile in profiles
             ):
                 return True

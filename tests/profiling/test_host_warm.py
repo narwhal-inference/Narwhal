@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
 from narwhal.backends.vllm.dialect import VllmDialect
-from narwhal.backends.vllm.metrics import VllmMetrics
 from narwhal.engines.prefix import CacheNamespace, block_identities
 from narwhal.profiling.fitting import fit_host_cached_prefill
 from narwhal.profiling.model import (
@@ -15,12 +16,14 @@ from narwhal.profiling.model import (
     host_cached_evidence_problems,
     profile_row,
 )
+from narwhal.profiling.probe.offline import refit_saved_prefill
 from narwhal.profiling.probe.sweep import Sweep
 from narwhal.profiling.probe.warm import (
     apply_host_cached_fit,
     has_host_kv_tier,
     probe_host_cached_prefill,
 )
+from narwhal.profiling.store import ProfileStore
 
 from .conftest import measured
 
@@ -150,31 +153,25 @@ def test_has_host_kv_tier_detects_offloading_flags_and_sidecar_state():
 @pytest.mark.anyio
 async def test_probe_host_cached_prefill_verifies_host_residency_before_probing():
     dialect = VllmDialect()
-    metrics = VllmMetrics()
     model = "m"
     tokenizer = "fp-1"
     block_size = 4
     host_identities: set[str] = set()
     gpu_identities: set[str] = set()
     last_primer_salt: str | None = None
+    sidecar_auth_headers: list[str | None] = []
 
     def tok_ids(text: str) -> list[int]:
         return [idx + 1 for idx, _ in enumerate(text.split())]
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def engine_handler(request: httpx.Request) -> httpx.Response:
         nonlocal last_primer_salt
         path = request.url.path
         if path == "/tokenize":
-            body = httpx.Response(200).json if False else None
-            _ = body
-            import json
-
             payload = json.loads(request.content)
             ids = tok_ids(payload["prompt"])
             return httpx.Response(200, json={"tokens": ids, "count": len(ids)})
         if path == "/v1/completions":
-            import json
-
             payload = json.loads(request.content)
             ids = tok_ids(payload["prompt"])
             salt = payload.get("cache_salt")
@@ -190,7 +187,11 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
                     "usage": {"prompt_tokens": len(ids), "completion_tokens": 1},
                 },
             )
-        if path == "/v1/residency":
+        return httpx.Response(404)
+
+    def sidecar_handler(request: httpx.Request) -> httpx.Response:
+        sidecar_auth_headers.append(request.headers.get("authorization"))
+        if request.url.path == "/v1/residency":
             return httpx.Response(
                 200,
                 json={
@@ -228,24 +229,110 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
         gpu_identities.clear()
 
     sweep = Sweep(cached_prefix_lens=(8, 16), cached_suffix_lens=(8, 16), cached_repeats=1)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(engine_handler),
+            headers={"authorization": "Bearer secret-engine-key"},
+        ) as engine_client,
+        httpx.AsyncClient(transport=httpx.MockTransport(sidecar_handler)) as residency_client,
+    ):
         samples, reason = await probe_host_cached_prefill(
-            client,
+            engine_client,
             "http://engine:8000",
             "http://sidecar:8010/v1/residency",
             model,
             tokenizer,
             sweep,
             dialect,
-            metrics=metrics,
+            residency_client=residency_client,
             block_tokens=block_size,
             evict_gpu=evict_to_host,
         )
 
     assert reason is None
     assert last_primer_salt is not None
+    assert sidecar_auth_headers
+    assert all(h is None for h in sidecar_auth_headers)
     host_samples = [s for s in samples if s["state"] == "host_warm"]
     assert len(host_samples) == 4
     assert all(
         s["prefix_tokens"] > 0 and s["cache_evidence"] == "residency_host" for s in host_samples
     )
+
+
+def test_apply_host_cached_fit_rejects_monotonicity_violations_and_overlap_check():
+    profile = Profile(**measured("e0", **CACHED))
+    faster_than_gpu: list[dict[str, object]] = [
+        {
+            "target_prefix": p,
+            "target_suffix": s,
+            "repeat": 0,
+            "state": "host_warm",
+            "prefix_tokens": p,
+            "suffix_tokens": s,
+            "seconds": 0.001 + 1e-7 * s,
+        }
+        for p in (500, 2000, 5000)
+        for s in (100, 500, 1000)
+    ]
+    with pytest.raises(ValueError, match="faster than GPU-cached"):
+        apply_host_cached_fit(profile, faster_than_gpu)
+
+    disjoint_upper = Profile(
+        **measured(
+            "e0",
+            **CACHED,
+            host_cached_ttft_a=1e-10,
+            host_cached_ttft_b=1e-6,
+            host_cached_ttft_c=0.001,
+            host_cached_ttft_d=1e-7,
+            host_cached_cv_mape=0.02,
+            host_cached_min_prefix_tokens=500,
+            host_cached_max_prefix_tokens=6000,
+            host_cached_min_suffix_tokens=20,
+            host_cached_max_suffix_tokens=1000,
+        )
+    )
+    problems = host_cached_evidence_problems(disjoint_upper)
+    assert any("faster than GPU-cached" in line for line in problems)
+
+
+def test_refit_saved_prefill_refits_host_cached_samples(tmp_path):
+    profile = Profile(**measured("e0", **CACHED))
+    records: list[dict[str, object]] = []
+    for p in (500, 2000, 4000):
+        for s in (100, 500, 1000):
+            sec = 1e-9 * (2 * p * s + s * s) + 2e-5 * s + 2.5e-5 * p + 0.015
+            records.append(
+                {
+                    "target_prefix": p,
+                    "target_suffix": s,
+                    "repeat": 0,
+                    "state": "host_warm",
+                    "prefix_tokens": p,
+                    "suffix_tokens": s,
+                    "seconds": sec,
+                }
+            )
+    source = tmp_path / "src.samples.json"
+    source.write_text(
+        json.dumps(
+            {
+                "method_version": 3,
+                "engines": {
+                    "e0": {
+                        "profile": profile_row(profile),
+                        "generation_evidence": {"process_digest": "sha256:" + "0" * 64},
+                        "prefill": [[500, 0.12], [1000, 0.22], [2000, 0.44], [4000, 0.96]],
+                        "host_cached_prefill": {"samples": records},
+                    }
+                },
+            }
+        )
+    )
+    out_store = tmp_path / "out.profiles.json"
+    assert refit_saved_prefill(source, out_store, {"e0"}) == 0
+    reloaded = ProfileStore(out_store).get("e0")
+    assert reloaded is not None
+    assert reloaded.host_cached_ttft_d is not None
+    assert host_cached_evidence_problems(reloaded) == []

@@ -596,16 +596,46 @@ def host_cached_evidence_problems(
         cold_s = profile.prefill_time(prefix + suffix)
         if host_s is None or not math.isfinite(host_s):
             problems.append(f"{iid} host-cached prefill prediction is unreadable")
-        else:
-            if host_s > cold_s:
+        elif host_s > cold_s:
+            problems.append(
+                f"{iid} host-cached prefill {host_s:.4f}s exceeds cold prefill {cold_s:.4f}s "
+                f"at prefix {prefix}, suffix {suffix}"
+            )
+    if (
+        profile.cached_ttft_a is not None
+        and profile.cached_min_prefix_tokens is not None
+        and profile.cached_max_prefix_tokens is not None
+        and profile.cached_min_suffix_tokens is not None
+        and profile.cached_max_suffix_tokens is not None
+        and profile.host_cached_min_prefix_tokens is not None
+        and profile.host_cached_max_prefix_tokens is not None
+        and profile.host_cached_min_suffix_tokens is not None
+        and profile.host_cached_max_suffix_tokens is not None
+    ):
+        overlap_prefix_lo = max(
+            profile.cached_min_prefix_tokens, profile.host_cached_min_prefix_tokens
+        )
+        overlap_prefix_hi = min(
+            profile.cached_max_prefix_tokens, profile.host_cached_max_prefix_tokens
+        )
+        overlap_suffix_lo = max(
+            profile.cached_min_suffix_tokens, profile.host_cached_min_suffix_tokens
+        )
+        overlap_suffix_hi = min(
+            profile.cached_max_suffix_tokens, profile.host_cached_max_suffix_tokens
+        )
+        if overlap_prefix_lo <= overlap_prefix_hi and overlap_suffix_lo <= overlap_suffix_hi:
+            overlap_host = profile.host_cached_prefill_time(overlap_prefix_hi, 0, overlap_suffix_lo)
+            overlap_gpu = profile.cached_prefill_time(overlap_prefix_hi, overlap_suffix_lo)
+            if (
+                overlap_host is not None
+                and overlap_gpu is not None
+                and math.isfinite(overlap_host)
+                and overlap_host < overlap_gpu
+            ):
                 problems.append(
-                    f"{iid} host-cached prefill {host_s:.4f}s exceeds cold prefill {cold_s:.4f}s "
-                    f"at prefix {prefix}, suffix {suffix}"
-                )
-            gpu_s = profile.cached_prefill_time(prefix, suffix)
-            if gpu_s is not None and host_s < gpu_s:
-                problems.append(
-                    f"{iid} host-cached prefill {host_s:.4f}s is faster than GPU-cached prefill "
-                    f"{gpu_s:.4f}s at prefix {prefix}, suffix {suffix}"
+                    f"{iid} host-cached prefill {overlap_host:.4f}s is faster than GPU-cached "
+                    f"prefill {overlap_gpu:.4f}s at prefix {overlap_prefix_hi}, "
+                    f"suffix {overlap_suffix_lo}"
                 )
     return problems

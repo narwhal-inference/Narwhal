@@ -62,7 +62,7 @@ Every row requires `iid`, `ttft_a`, `ttft_b`, `ttft_c`, `tpot_slope`, `tpot_inte
 | `cached_cv_mape` | float | Cross-validated MAPE of the cached prefill fit. |
 | `cached_min_prefix_tokens`, `cached_max_prefix_tokens` | integer | Shortest and longest measured cached prefixes. |
 | `cached_min_suffix_tokens`, `cached_max_suffix_tokens` | integer | Shortest and longest measured uncached suffixes. |
-| `host_cached_ttft_a`, `host_cached_ttft_b`, `host_cached_ttft_c`, `host_cached_ttft_d` | float | Host-RAM or C2C warm prefill time coefficients. Omitted on engines without host KV tiering. |
+| `host_cached_ttft_a`, `host_cached_ttft_b`, `host_cached_ttft_c`, `host_cached_ttft_d` | float | Host-RAM or chip-to-chip (C2C) warm prefill time coefficients. Omitted on engines without host KV tiering. |
 | `host_cached_cv_mape` | float | Cross-validated MAPE of the host-RAM warm prefill fit. |
 | `host_cached_min_prefix_tokens`, `host_cached_max_prefix_tokens` | integer | Shortest and longest measured host-cached prefixes. |
 | `host_cached_min_suffix_tokens`, `host_cached_max_suffix_tokens` | integer | Shortest and longest measured suffixes for host-warm prefills. |
@@ -78,12 +78,13 @@ Writers set all nine `cached_*` fields together, all nine `host_cached_*` fields
 The router predicts prefill and decode times from each row, clamping any negative result to zero. Below, `x` is prompt tokens (raised to at least `prefill_min_tokens`), `p` is cached prefix tokens, and `s` is uncached suffix tokens:
 
 ```text
-prefill_time(x)       = ttft_a * x^2 + ttft_b * x + ttft_c + split_step(x)
-cached_prefill(p, s)  = cached_ttft_a * (2 * p * s + s^2) + cached_ttft_b * s + cached_ttft_d * p + cached_ttft_c + split_step(s)
-token_interval        = tpot_slope * batch_tokens + tpot_request_slope * batch_requests + tpot_intercept
+prefill_time(x)            = ttft_a * x^2 + ttft_b * x + ttft_c + split_step(x)
+cached_prefill(p, s)       = cached_ttft_a * (2 * p * s + s^2) + cached_ttft_b * s + cached_ttft_d * p + cached_ttft_c + split_step(s)
+host_cached_prefill(g,h,s) = host_cached_ttft_a * (2 * (g + h) * s + s^2) + host_cached_ttft_b * s + host_cached_ttft_d * h + host_cached_ttft_c + split_step(s)
+token_interval             = tpot_slope * batch_tokens + tpot_request_slope * batch_requests + tpot_intercept
 ```
 
-The router uses `cached_prefill` only when `p` and `s` fall within the measured prefix and suffix ranges.
+The router uses `cached_prefill` or `host_cached_prefill` (with GPU prefix `g` and host prefix `h`) only when the prefix and suffix fall within the measured ranges.
 
 ## `profiles.samples.json`
 
@@ -118,9 +119,9 @@ Each entry under `engines` contains:
 | `cached_prefill` | object | `samples` with the cached fit, or `reason` when the engine kept a cold fit. |
 | `host_cached_prefill` | object | `samples` with the host-RAM warm fit, or `reason` when omitted. Present only on engines with host KV tiering. |
 | `colocated_load` | object | Neighbor load parameters during a shared-device measurement. |
-| `kept_prefill` | boolean | True when prefill and cached-prefill samples were reused from the immediately preceding rejected measurement. |
+| `kept_prefill` | boolean | True when cold, cached, and host-cached prefill samples were reused from the immediately preceding rejected measurement. |
 | `rejected_measurements` | list of strings | Rejection messages from earlier attempts on this engine during the same run. Written after a decode fit rejection. |
-| `seconds` | object | Elapsed seconds per phase (`warmup`, `prefill`, `decode`, `cached_prefill`, `fits`, `prefill_share`, `role_switch`), plus `engine` for total per-engine wall time including orchestration and role switching. Phase timings are per engine and do not sum across concurrent engine sweeps. |
+| `seconds` | object | Elapsed seconds per phase (`warmup`, `prefill`, `decode`, `cached_prefill`, `host_cached_prefill`, `fits`, `prefill_share`, `role_switch`), plus `engine` for total per-engine wall time including orchestration and role switching. Phase timings are per engine and do not sum across concurrent engine sweeps. |
 | `profile` | object | Fitted profile row produced by the sweep. |
 | `error` | string | Failure message written instead of `profile` when a sweep fails. |
 | `copied_from` | object | Source provenance written by `--copy-from`: source `iid`, source store path `profiles`, `profiles_sha256`, and `kv_capacity_tokens`. |

@@ -97,7 +97,7 @@ Returns the prefix blocks resident in the engine cache, from the cache events of
 | `block_size` | integer or null | Tokens in one cache block. |
 | `groups` | list of objects | Each GPU cache group with its `group`, `kind`, `sliding_window`, `block_size`, resident block `identities` and count of `unnamed` blocks. |
 | `host_known` | boolean | True when the sidecar has the full host-RAM cache state. |
-| `host_reason` | string | Reason the host-RAM cache state is not known. |
+| `host_reason` | string | Why the host-RAM cache state is known or unknown. |
 | `host_block_size` | integer or null | Tokens in one host-RAM cache block. |
 | `host_pool` | string or null | Shared host or rack KV pool identifier from `--host-kv-pool`, or null. |
 | `host_groups` | list of objects | Each host-RAM cache group with its `group`, `kind`, `sliding_window`, `block_size`, `pool`, resident block `identities` and `unnamed` count. |

@@ -191,7 +191,10 @@ class NarwhalRouter:
         )
         self.sizer = RequestSizer(self)
         self.scheduler.recheck_cache_evidence = self.sizer.recheck_cache_evidence
-        self.scheduler.unbacked_gpu_locality = self.residency.unbacked_gpu_blocks
+        self.scheduler.unbacked_gpu_locality = lambda iid: self.residency.unbacked_gpu_blocks(
+            iid,
+            prefill_peers={inst.iid for inst in self.scheduler.live_instances(Role.PREFILL)},
+        )
         self.lifecycle = LifecycleManager(self)
         if cfg.engine_restart_policy == "whole_wave":
             self.scheduler.on_eject = lambda iid: self.lifecycle.require_restart_wave(

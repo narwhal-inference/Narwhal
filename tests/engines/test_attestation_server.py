@@ -480,3 +480,15 @@ def test_main_fails_with_status_1_when_the_engine_process_is_unreadable(
 
     assert status == 1
     assert "http://e0:8000" in capsys.readouterr().err
+
+
+def test_main_rejects_host_kv_pool_without_kv_events(document, tmp_path, attestation_key, capsys):
+    argv = [
+        *base_argv(written_document(document, tmp_path), attestation_key),
+        "--host-kv-pool",
+        "rack-a",
+    ]
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+    assert "--host-kv-pool requires --kv-events" in capsys.readouterr().err

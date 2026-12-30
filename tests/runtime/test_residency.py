@@ -364,7 +364,6 @@ async def test_shared_host_pool_shares_blocks_across_engines_and_role_switches()
     client = httpx.AsyncClient(transport=httpx.MockTransport(dispatch))
 
     await views.refresh(client)
-    # Candidate prefill list excludes e0 (now decode), yet e1 sees shared pool blocks B and C.
     tiered, seqs, matched = views.match({16: [A, B, C, D]}, engines=["e1"], tiers=True)
     assert tiered == {"e1": (16, 32)}
     assert seqs == {"e1": 2}
@@ -372,8 +371,41 @@ async def test_shared_host_pool_shares_blocks_across_engines_and_role_switches()
     assert views.snapshot()["e0"]["host_resident_blocks"] == {"0": 3}
     assert views.snapshot()["e0"]["host_pool"] == "rack-c2c"
 
-    # Incremental host eviction on e0 immediately shrinks e1's shared host prefix.
     await views.refresh(client)
     tiered2, _, matched2 = views.match({16: [A, B, C, D]}, engines=["e1"], tiers=True)
     assert tiered2 == {"e1": (16, 16)}
     assert matched2 == {16: [A, B]}
+
+
+def test_match_tiers_retains_distinct_host_block_size_and_isolates_pools():
+    specs = [
+        EngineSpec("e0", "http://e0:8000", attestation_url="http://e0:8010/v1/attestation"),
+        EngineSpec("e1", "http://e1:8000", attestation_url="http://e1:8010/v1/attestation"),
+        EngineSpec("e2", "http://e2:8000", attestation_url="http://e2:8010/v1/attestation"),
+    ]
+    views = ResidencySubscriptions(specs)
+    v0, v1, v2 = views.view("e0"), views.view("e1"), views.view("e2")
+    for v in (v0, v1, v2):
+        v.known = True
+        v.host_known = True
+        v.block_size = 16
+        v.host_block_size = 32
+        v.sequence = 1
+    v0.host_pool = "rack-a"
+    v1.host_pool = "rack-b"
+    v2.host_pool = None
+    v0.groups = {"0": ("full_attention", None, {A, B})}
+    v0.group_block_sizes = {"0": 16}
+
+    ids = {16: [A, B], 32: [C]}
+    tiered, _, matched = views.match(ids, engines=["e0"], tiers=True)
+    assert tiered == {"e0": (32, 0)}
+    assert 32 in matched
+    assert matched[32] == [C]
+
+    v0.groups = {"0": ("full_attention", None, set())}
+    v0.host_groups = {"0": ("full_attention", None, {C})}
+    v0.host_group_block_sizes = {"0": 32}
+    v0.host_group_pools = {"0": "rack-a"}
+    rechecked, _, _ = views.match(matched, engines=["e0", "e1", "e2"], tiers=True)
+    assert rechecked == {"e0": (0, 32)}

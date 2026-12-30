@@ -5,7 +5,7 @@ type: concept
 
 # Prefix residency
 
-When two requests share a leading prompt prefix, an engine that still caches those KV blocks computes only the uncached suffix. Prefix residency tracks which blocks each engine holds in GPU memory without querying engines on the request path. For sidecar HTTP endpoints, see [Attestation sidecar routes](../reference/http-api/sidecar.md).
+When two requests share a leading prompt prefix, an engine that still caches those KV blocks computes only the uncached suffix. Prefix residency tracks which blocks each engine holds in GPU memory and host RAM without querying engines on the request path. For sidecar HTTP endpoints, see [Attestation sidecar routes](../reference/http-api/sidecar.md).
 
 <a id="purpose"></a>
 
@@ -44,7 +44,7 @@ When launched with `--kv-events`, `narwhal-attest` subscribes to its engine's ca
 - Removed-block events delete identities from the matching tier (`GPU` or host RAM).
 - Cleared-cache events empty both tiers.
 
-Host-RAM mediums (`CPU`, `CPU_PINNED`, and `EXTERNAL`) stay isolated from GPU HBM blocks with their own block limit. If host blocks exceed that limit, only `host_known` turns `false` while GPU residency stays `known`. The sidecar ignores disk and object-storage mediums (`DISK`, `STORAGE`). When engines share a host or rack DRAM pool, pass `--host-kv-pool` or emit pool ownership. The router then shares host blocks across every engine in that pool, even after the writer switches to decode.
+Host-RAM mediums (`CPU`, `CPU_PINNED`, and `EXTERNAL`) stay isolated from GPU high-bandwidth memory (HBM) blocks with their own block limit. If host blocks exceed that limit, only `host_known` turns `false` while GPU residency stays `known`. The sidecar ignores disk and object-storage mediums (`DISK`, `STORAGE`). When engines share a host or rack dynamic RAM (DRAM) pool, pass `--host-kv-pool` or configure the engine to emit shared pool ownership. The router then shares host blocks across every engine in that pool, even after the writer switches to decode.
 
 Every event batch carries a sequence number. On startup, the sidecar replays from sequence `0`, or from a saved sequence when restoring from disk (see [Sidecar restart](#restart-of-the-sidecar)). Any sequence gap triggers a replay request for the missing batches. vLLM and SGLang buffer their last 1,000 batches.
 
@@ -112,5 +112,5 @@ The scheduler credits cached tokens during prefill estimation ([Placement](place
 ## What the operator observes
 
 - In `GET /narwhal/state`, `residency` reports GPU and host status (`known`, `host_known`, `block_size`, `host_block_size`, `host_pool`), group block counts, and `resyncs`. See [State route](../reference/http-api/state.md).
-- Journal rows record per-engine `cached_tokens` and placement details in `cache_placement`. See [Request journal](../reference/files/journal.md).
+- Journal rows record per-engine `cached_tokens`, `host_cached_tokens`, and placement details in `cache_placement`. See [Request journal](../reference/files/journal.md).
 - At startup, sidecars log `narwhal-attest: restored the residency index at sequence <n> from <path>` on restore, or `narwhal-attest: ignored the residency index in <path>: <reason>` when discarding a file. Save errors log `cannot save the residency index to <path>: <error>` once until a later write succeeds.

@@ -112,7 +112,6 @@ def test_three_tier_prefill_costs_rank_gpu_warm_before_host_warm_before_cold(tmp
     _, host_const = prefill_terms(store.get("p_host"), req)
     assert host_const == pytest.approx(profile.host_cached_ttft_c)
 
-    # Placement prefers GPU-warm, then host-warm when GPU-warm is excluded, over cold.
     assert scheduler.place(req).iid == "p_gpu"
     chosen = scheduler.place(req, exclude={"p_gpu"})
     assert chosen.iid == "p_host"
@@ -122,7 +121,6 @@ def test_three_tier_prefill_costs_rank_gpu_warm_before_host_warm_before_cold(tmp
 
 
 def test_host_warm_prefill_passes_ttft_admission_when_cold_exceeds_slo(tmp_path):
-    # Cold prefill (8200 tokens) is ~2.33s (> 0.6s SLO), vs ~0.26s for 8000 host + 200 suffix.
     scheduler, monitor, store, _ = make_scheduler(
         tmp_path,
         ("p_host", "p_cold", "d0"),
@@ -203,7 +201,6 @@ def test_donor_selection_breaks_equal_load_ties_to_preserve_unbacked_gpu_localit
     assert donor is not None
     assert donor.iid == "p1"
 
-    # Busy load still dominates: if p1 has active prefill work, idle p0 is chosen instead.
     monitor.instances["p1"].prefill["busy"] = Request(rid="busy", input_len=2000)
     donor_busy, _ = scheduler.roles.planned_donor(Role.DECODE)
     assert donor_busy is not None
@@ -277,10 +274,135 @@ async def test_unbacked_gpu_blocks_excludes_shared_pool_and_replicated_blocks():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         await views.refresh(client)
 
-    # On p0: A is backed in shared pool rack-0, B is replicated on p1, only C is unbacked!
-    assert views.unbacked_gpu_blocks("p0") == 1
-    # On p1: B is replicated on p0, so 0 unbacked blocks.
-    assert views.unbacked_gpu_blocks("p1") == 0
+    assert views.unbacked_gpu_blocks("p0", prefill_peers={"p0", "p1"}) == 1
+    assert views.unbacked_gpu_blocks("p1", prefill_peers={"p0", "p1"}) == 0
+    assert views.unbacked_gpu_blocks("p0", prefill_peers={"p0"}) == 3
+
+
+def test_unbacked_gpu_blocks_ignores_decode_peers_and_unreachable_pools():
+    A, B = bytes([1]) * 4, bytes([2]) * 4
+    specs = [
+        EngineSpec("p0", "http://p0:8000", attestation_url="http://p0:8010/v1/attestation"),
+        EngineSpec("p1", "http://p1:8000", attestation_url="http://p1:8010/v1/attestation"),
+        EngineSpec("d0", "http://d0:8000", attestation_url="http://d0:8010/v1/attestation"),
+    ]
+    views = ResidencySubscriptions(specs)
+    for iid in ("p0", "p1", "d0"):
+        v = views.view(iid)
+        v.known = True
+        v.host_known = True
+        v.block_size = 16
+        v.host_block_size = 16
+    views.view("p0").groups = {"0": ("full_attention", None, {A, B})}
+    views.view("p0").host_pool = "rack-a"
+    views.view("p0").host_groups = {"0": ("full_attention", None, {A})}
+    views.view("p0").host_group_pools = {"0": "rack-a"}
+    views.view("p1").host_pool = "rack-b"
+    views.view("d0").groups = {"0": ("full_attention", None, {A, B})}
+    views.view("d0").host_pool = "rack-a"
+    views.view("d0").host_groups = {"0": ("full_attention", None, {A, B})}
+    views.view("d0").host_group_pools = {"0": "rack-a"}
+
+    assert views.unbacked_gpu_blocks("p0", prefill_peers={"p0", "p1"}) == 2
+    views.view("p1").host_pool = "rack-a"
+    assert views.unbacked_gpu_blocks("p0", prefill_peers={"p0", "p1"}) == 0
+
+
+def test_fleet_may_prefill_within_treats_unknown_host_cache_as_retryable(tmp_path):
+    scheduler, _monitor, store, _ = make_scheduler(
+        tmp_path,
+        ("p0", "d0"),
+        {"p0": Role.PREFILL, "d0": Role.DECODE},
+        slo=SLO(ttft_s=0.6, tpot_s=0.05),
+    )
+    host_only = {k: v for k, v in PROFILE_KWARGS.items() if not k.startswith("cached_")}
+    store.put(Profile(iid="p0", **host_only))
+    store.put(Profile(iid="d0", **host_only))
+    req = Request(rid="r-host-unknown", input_len=8200, phase=Phase.PREFILL)
+
+    assert scheduler.fleet_may_prefill_within(req, 0.6, unknown_caches=set()) is False
+    assert (
+        scheduler.fleet_may_prefill_within(
+            req, 0.6, unknown_caches=set(), unknown_host_caches={"p0"}
+        )
+        is True
+    )
+
+
+def test_mixed_size_pool_demand_and_candidate_donors_use_host_cache_and_locality(tmp_path):
+    now = [100.0]
+    store = ProfileStore(tmp_path / "profiles.json", load=False)
+    fast = {
+        **PROFILE_KWARGS,
+        "ttft_a": 5e-9,
+        "ttft_b": 1e-4,
+        "host_cached_ttft_d": 1.5e-5,
+    }
+    store.put(Profile(iid="p_small", **PROFILE_KWARGS))
+    store.put(Profile(iid="p_fast_a", **fast))
+    store.put(Profile(iid="p_fast_b", **fast))
+    store.put(Profile(iid="d0", **PROFILE_KWARGS))
+    monitor = InstanceMonitor(clock=lambda: now[0], profiles=store)
+    for iid, role in (
+        ("p_small", Role.PREFILL),
+        ("p_fast_a", Role.PREFILL),
+        ("p_fast_b", Role.PREFILL),
+        ("d0", Role.DECODE),
+    ):
+        monitor.add(Instance(iid=iid, url=f"http://{iid}:8000", role=role))
+    scheduler = GlobalScheduler(
+        monitor,
+        store,
+        SLO(ttft_s=1.0, tpot_s=0.05),
+        Thresholds(cooldown_s=0.0, dwell_s=0.0),
+        clock=lambda: now[0],
+    )
+    demand = DemandModel(monitor, scheduler, lambda: now[0], window_s=60.0, bucket_s=1.0)
+    obs = demand.saw_arrival(4200, wanted_len=64, at=now[0])
+    req = Request(
+        rid="r-mixed",
+        input_len=4200,
+        wanted_len=64,
+        arrived_at=now[0],
+        host_cached_tokens={"p_fast_a": 4000},
+    )
+    req.demand_arrival = demand.resize_arrival(
+        obs,
+        req.input_len,
+        req.wanted_len,
+        at=now[0],
+        cached_tokens={},
+        host_cached_tokens=req.host_cached_tokens,
+    )
+    prefill_profiles = (store.get("p_small"), store.get("p_fast_a"), store.get("p_fast_b"))
+    decode_profiles = (store.get("d0"),)
+    warm_p, _, _ = demand.price_pool_loads(
+        now[0] + 1.0,
+        window_s=60.0,
+        step_s=1.0,
+        prefill_profiles=tuple(p for p in prefill_profiles if p is not None),
+        decode_profiles=tuple(p for p in decode_profiles if p is not None),
+    )
+    req.host_cached_tokens.clear()
+    demand.reprice_arrival(req)
+    cold_p, _, _ = demand.price_pool_loads(
+        now[0] + 1.0,
+        window_s=60.0,
+        step_s=1.0,
+        prefill_profiles=tuple(p for p in prefill_profiles if p is not None),
+        decode_profiles=tuple(p for p in decode_profiles if p is not None),
+    )
+    assert warm_p < cold_p
+
+    locality = {"p_fast_a": 100, "p_fast_b": 0, "p_small": 50}
+    scheduler.unbacked_gpu_locality = lambda iid: locality[iid]
+    donors = {inst.iid for inst in scheduler.roles.candidate_donors(Role.DECODE)}
+    assert "p_fast_b" in donors
+    assert "p_fast_a" not in donors
+    scheduler.pinned = frozenset({"p_fast_b"})
+    donors_pinned = {inst.iid for inst in scheduler.roles.candidate_donors(Role.DECODE)}
+    assert "p_fast_a" in donors_pinned
+    assert "p_fast_b" not in donors_pinned
 
 
 @pytest.mark.anyio
@@ -356,7 +478,6 @@ async def test_request_sizer_tracks_and_rechecks_host_cached_tokens(tmp_path):
         cache_identities=identities,
         arrived_at=router._clock(),
     )
-    # Evict second block from d0's shared pool; recheck shrinks p0's host_cached_tokens.
     d0_view.host_groups["0"][2].remove(ids[1])
     router.sizer.recheck_cache_evidence(req, fresh_s=0.0)
     assert req.host_cached_tokens["p0"] == 16

@@ -329,6 +329,14 @@ class RequestSizer:
                     (view := self.router.residency.views.get(iid)) is not None
                     and view.known
                     and view.host_known
+                    and (
+                        not view.shared_pools()
+                        or all(
+                            peer.known and peer.host_known
+                            for peer in self.router.residency.views.values()
+                            if peer is not view and peer.supported
+                        )
+                    )
                     for iid in request.host_cached_tokens
                 )
             )

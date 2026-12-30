@@ -541,7 +541,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--host-kv-pool",
         metavar="ID",
-        help="shared host or rack KV cache pool identifier reported on host-tier residency routes",
+        help="shared host or rack KV cache pool identifier reported on host-tier residency routes. "
+        "Requires --kv-events",
     )
     parser.add_argument(
         "--hca",
@@ -601,8 +602,11 @@ def main(
         parser.error("--kv-events requires --model")
     if args.residency_state is not None and args.kv_events is None:
         parser.error("--residency-state requires --kv-events")
-    if args.host_kv_pool is not None and not args.host_kv_pool.strip():
-        parser.error("--host-kv-pool must be non-empty")
+    if args.host_kv_pool is not None:
+        if args.kv_events is None:
+            parser.error("--host-kv-pool requires --kv-events")
+        if not args.host_kv_pool.strip():
+            parser.error("--host-kv-pool must be non-empty")
     if urlsplit(args.attestation_url).path != ATTESTATION_PATH:
         parser.error(f"--attestation-url must name the {ATTESTATION_PATH} route")
     headers = dict(engine_headers or {})

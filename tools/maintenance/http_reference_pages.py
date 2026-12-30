@@ -977,7 +977,7 @@ SIDECAR = Page(
                 (
                     "`host_reason`",
                     "string",
-                    "Reason the host-RAM cache state is not known.",
+                    "Why the host-RAM cache state is known or unknown.",
                 ),
                 (
                     "`host_block_size`",
