@@ -850,9 +850,9 @@ PAGES: tuple[Page, ...] = (
                         "`--target-attainment` is above 0 and at most 1.",
                         "`--trace` names an existing file when set.",
                         "`--compare`, `--find-min-engines` and `--cliff` exclude each other.",
-                        "With `--strategy elastic`, `--min-engines` cannot exceed `--engines`, "
-                        "`--max-engines` is at least `--engines`, and `--compare`, "
-                        "`--find-min-engines` and `--cliff` are rejected.",
+                        "With `--strategy elastic`, `--min-engines` cannot exceed `--engines` "
+                        "and `--max-engines` must be at least `--engines`. `--strategy elastic` "
+                        "rejects `--compare`, `--find-min-engines`, and `--cliff`.",
                         "`--fleet-out` must not exist and rejects `--compare` and `--cliff`. "
                         "`--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.",
                         "`--list-cards`, `--no-interactive`, `--format json`, "

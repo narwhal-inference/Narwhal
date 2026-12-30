@@ -143,6 +143,7 @@ class ProfileStore:
         self._mix_iids: set[str] = set()
         self._group_by_id: dict[str, str] = {}
         self._cloned_ids: set[str] = set()
+        self._unbound_cloned_ids: set[str] = set()
         self._mix_for_group: Callable[[str], tuple[int, int]] | None = None
         self._role_for_id: Callable[[str], Role] | None = None
         if load and path.exists():
@@ -208,6 +209,7 @@ class ProfileStore:
         self._by_mix = dict(other._by_mix)
         self._mix_iids = set(other._mix_iids)
         self._cloned_ids = set(other._cloned_ids)
+        self._unbound_cloned_ids = set(other._unbound_cloned_ids)
         for iid, group in other._group_by_id.items():
             self._group_by_id.setdefault(iid, group)
 
@@ -215,6 +217,23 @@ class ProfileStore:
     def cloned_ids(self) -> frozenset[str]:
         """Engine IDs synthesized in memory from homogeneous fleet profiles."""
         return frozenset(self._cloned_ids)
+
+    @property
+    def unbound_cloned_ids(self) -> frozenset[str]:
+        """Cloned engine IDs awaiting first contract-verified generation digest binding."""
+        return frozenset(self._unbound_cloned_ids)
+
+    def rebind_cloned(self, iid: str, generation: str) -> Profile | None:
+        """Bind a cloned profile for `iid` to its attested `generation` digest."""
+        if iid not in self._cloned_ids or not generation:
+            return None
+        current = self._by_id.get(iid)
+        if current is None:
+            return None
+        rebound = replace(current, generation_digest=generation)
+        self._by_id[iid] = rebound
+        self._unbound_cloned_ids.discard(iid)
+        return rebound
 
     def is_homogeneous(self) -> bool:
         """Return True when stored profiles are non-empty, measured, dedicated, and homogeneous."""
@@ -235,6 +254,10 @@ class ProfileStore:
         cloned = replace(template, iid=iid, generation_digest=digest)
         self._insert(cloned)
         self._cloned_ids.add(iid)
+        if generation:
+            self._unbound_cloned_ids.discard(iid)
+        else:
+            self._unbound_cloned_ids.add(iid)
         return cloned
 
     def bind_role_mix(
@@ -318,6 +341,7 @@ class ProfileStore:
             raise ValueError(f"{self.path}: {exc}") from exc
         self._insert(profile)
         self._cloned_ids.discard(profile.iid)
+        self._unbound_cloned_ids.discard(profile.iid)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         profiles = [*self._by_id.values(), *self._by_mix.values()]
         rows = [

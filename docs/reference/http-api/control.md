@@ -232,7 +232,7 @@ GPU memory allocation for an engine in a shared-GPU group.
 
 The response has the fields of `GET /narwhal/engines`.
 
-An engine entry sent over HTTP cannot reference environment variables with `${...}`. In homogeneous fleets with an `engine_contract`, the router reuses the fleet profile card and checks a single-peer KV handoff against `engine.first_token_timeout_s`. Before serving traffic, the router assigns an unpinned joining engine to the bottlenecked role.
+An engine entry sent over HTTP cannot reference environment variables with `${...}`. In homogeneous fleets with an `engine_contract`, the router reuses the saved fleet profile and checks a single-peer KV handoff against `engine.first_token_timeout_s`. Before serving traffic, the router assigns an unpinned joining engine to the bottlenecked role.
 
 | Outcome | Status |
 | --- | :---: |

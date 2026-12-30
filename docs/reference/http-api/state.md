@@ -718,7 +718,7 @@ Autoscaling configuration summary, current targets, demand totals, and decision 
 | Field | Type | Description |
 | --- | --- | --- |
 | `enabled` | boolean | True when an `autoscaling` section is configured in the fleet file. |
-| `advisory` | boolean | True when autoscaling records targets without mutating fleet membership. |
+| `advisory` | boolean | True when autoscaling records targets without changing fleet membership. |
 | `min_engines` | integer | Configured minimum total engine count (`autoscaling.min_engines`). |
 | `max_engines` | integer | Configured maximum total engine count (`autoscaling.max_engines`), 0 for none. |
 | `target_utilization` | number | Target swing engine utilization fraction (`autoscaling.target_utilization`). |

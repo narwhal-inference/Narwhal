@@ -93,7 +93,7 @@ If any step fails, the primary leaves live membership unchanged. `join` prints t
 
 When a dedicated-GPU engine joins a homogeneous fleet under `engine_contract`, the primary skips reprofiling and full mesh calibration:
 
-- The primary verifies signed attestation against `engine_contract` and clones the saved fleet profile card in memory.
+- The primary verifies signed attestation against `engine_contract` and clones a measured entry from the saved profiles file in memory.
 - The primary validates the saved fleet calibration and checks a single-peer bidirectional KV handoff against `engine.first_token_timeout_s`.
 - Before admitting traffic, the role controller compares prefill and decode pressure and places an unpinned switchable engine in the bottlenecked role.
 - Standby takeover and `recovery.resume` synthesize elastic member profiles in memory from the homogeneous profile file on read-only mounts.
@@ -134,7 +134,7 @@ The primary selects one unpinned victim engine before starting its drain:
 
 - The primary ranks prefill engines ahead of decode engines by estimated drain horizon and unbacked GPU and local host-memory blocks.
 - When live prefill count equals `controller.min_prefill`, the primary flips the lowest-load eligible decode engine to prefill first.
-- The primary falls back to unpinned decode engines only when fixed roles or pins block every prefill drain.
+- The primary falls back to unpinned decode engines only when pins, advisory mode, or busy donors block every prefill drain and replacement flip.
 - The primary returns HTTP `200` when the victim leaves immediately, HTTP `202` while draining, or HTTP `409` when no engine qualifies.
 
 ### Drain and remove an engine

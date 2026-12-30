@@ -1772,7 +1772,7 @@ class AutoscalingOut(BaseModel):
     )
     advisory: bool = Field(
         default=True,
-        description="True when autoscaling records targets without mutating fleet membership",
+        description="True when autoscaling records targets without changing fleet membership",
     )
     min_engines: int = Field(
         default=0,

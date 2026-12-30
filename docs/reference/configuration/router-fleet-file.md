@@ -171,16 +171,16 @@ A field that the backend does not attest must stay unset.
 
 | Key | Default | Values | Meaning |
 | --- | --- | --- | --- |
-| `autoscaling.advisory` | `true` | `true` or `false` | Report engine count targets without mutating fleet membership. |
+| `autoscaling.advisory` | `true` | `true` or `false` | Report engine count targets without changing fleet membership. |
 | `autoscaling.min_engines` | `0` | 0 or greater | Minimum total engines to retain. At 0, the role minimums and pinned engines set the floor. |
 | `autoscaling.max_engines` | `0` | 0 or greater | Maximum total engines permitted. At 0, no upper ceiling limits target engine counts. |
 | `autoscaling.target_utilization` | `0.75` | Greater than 0, at most 1 | Target fraction of each swing engine's capacity used to size aggregate `P0` and `P1` work. |
-| `autoscaling.kv_headroom_ratio` | `0.8` | Greater than 0, at most 1 | Maximum share of per-engine KV token capacity allowed before sizing adds decode engines. |
+| `autoscaling.kv_headroom_ratio` | `0.8` | Greater than 0, at most 1 | Maximum share of per-engine KV token capacity allowed before the policy requests more swing engines. |
 | `autoscaling.refusal_window_s` | `30.0` | Greater than 0 | Lookback window in seconds for counting non-`P2` overload refusals. |
-| `autoscaling.refusal_count_trigger` | `1` | 1 or greater | Non-`P2` overload refusals in `refusal_window_s` that request one extra swing engine. |
+| `autoscaling.refusal_count_trigger` | `1` | 1 or greater | Non-`P2` overload refusals in `autoscaling.refusal_window_s` that request one extra swing engine. |
 | `autoscaling.scale_up_cooldown_s` | `30.0` | 0 or greater | Seconds the policy waits after a scale-up decision before requesting another scale-up. |
 | `autoscaling.scale_down_cooldown_s` | `120.0` | 0 or greater | Seconds the policy waits after a scaling change before requesting a scale-down. |
-| `autoscaling.hysteresis_margin` | `0.1` | 0 or greater, below 1 | Load margin below the lower engine count required before confirming a scale-down. |
+| `autoscaling.hysteresis_margin` | `0.1` | 0 or greater, below 1 | Margin subtracted from `autoscaling.target_utilization` and `autoscaling.kv_headroom_ratio` before confirming a scale-down. |
 | `autoscaling.scale_up_confirmations` | `2` | 1 or greater | Consecutive control ticks above target capacity required before confirming a scale-up. |
 | `autoscaling.scale_down_confirmations` | `3` | 1 or greater | Consecutive control ticks below the downscale margin required before confirming a scale-down. |
 

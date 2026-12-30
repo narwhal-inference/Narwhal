@@ -350,11 +350,23 @@ def test_scale_down_gates_on_evidence_hysteresis_cooldown_and_confirmations(
     assert d_band.reason == "within_band"
     assert d_band.desired_swing == 4
 
-    # Advance past window so load drops to 0. Open evidence must block scale-down.
+    # Advance past window so load drops to 0. Unclosed risk evidence must block scale-down.
     clock.advance(70.0)
-    d_open = policy.evaluate(
-        controller, now=clock.now, evidence=_closed_evidence(closed=False, allowed=False)
+    risk_open = ConsolidationEvidence(
+        span_s=5.0,
+        arrivals=2,
+        required_span_s=30.0,
+        required_arrivals=10,
+        max_span_s=60.0,
+        closed=False,
+        risk_kind="p_to_d_recovery",
+        risk_age_s=5.0,
+        short_decode_engines=0.0,
+        long_decode_engines=0.0,
+        blocked_gate="risk",
+        reason="re-collecting one evidence window",
     )
+    d_open = policy.evaluate(controller, now=clock.now, evidence=risk_open)
     assert d_open.action == "hold"
     assert d_open.reason == "evidence_open"
     assert d_open.desired_swing == 4
@@ -507,3 +519,70 @@ def test_router_records_non_p2_refusals_and_exposes_state_and_metrics(tmp_path):
         "narwhal_autoscaling_decisions",
     ):
         assert name in families
+
+
+def test_scale_down_closes_idle_evidence_and_ignores_p2_decode_ramp(build, controller_for, clock):
+    scheduler = build("PPDD", slo=SLO(ttft_s=1.0, tpot_s=0.05))
+    policy = AutoscalingPolicy(
+        AutoscalingConfig(
+            advisory=True,
+            min_engines=2,
+            max_engines=8,
+            scale_down_cooldown_s=120.0,
+            scale_up_confirmations=1,
+            scale_down_confirmations=1,
+        ),
+        clock=clock,
+    )
+    controller = controller_for(
+        scheduler,
+        window_s=120.0,
+        step_s=5.0,
+        evidence_span_s=60.0,
+        evidence_max_span_s=120.0,
+        evidence_min_arrivals=10,
+        autoscaling=policy,
+    )
+
+    # Burst then drop to zero arrivals past the 120s window so arrivals age out completely.
+    _record_arrivals(controller, clock, count=20, input_len=1000, wanted_len=100, span_s=10.0)
+    clock.advance(130.0)
+
+    # Ramp P2 decode load while P0/P1 stays completely idle.
+    _record_arrivals(
+        controller, clock, count=40, input_len=512, wanted_len=1000, span_s=15.0, priority="P2"
+    )
+    decision = controller.evaluate_autoscaling(now=clock.now)
+    assert decision is not None
+    assert decision.action == "scale_down"
+    assert decision.reason == "underutilized"
+    assert decision.desired_swing == 2
+
+
+def test_refusal_pressure_caps_at_active_swing_plus_one_without_ratchet(
+    build, controller_for, clock
+):
+    scheduler = build("PD", slo=SLO(ttft_s=1.0, tpot_s=0.05))
+    policy = AutoscalingPolicy(
+        AutoscalingConfig(
+            advisory=True,
+            min_engines=2,
+            max_engines=0,
+            scale_up_cooldown_s=30.0,
+            scale_up_confirmations=1,
+            refusal_window_s=30.0,
+            refusal_count_trigger=1,
+        ),
+        clock=clock,
+    )
+    controller = controller_for(scheduler, window_s=60.0, step_s=5.0, autoscaling=policy)
+
+    policy.note_refusal("slot_wait", priority="P0", at=clock.now)
+    first = policy.evaluate(controller, now=clock.now, evidence=_closed_evidence())
+    assert (first.action, first.reason, first.desired_swing) == ("scale_up", "refusal_pressure", 3)
+
+    # Continued refusals on unchanged active_swing=2 must hold at 3 instead of ratcheting to 4+.
+    clock.advance(35.0)
+    policy.note_refusal("slot_wait", priority="P0", at=clock.now)
+    second = policy.evaluate(controller, now=clock.now, evidence=_closed_evidence())
+    assert (second.action, second.reason, second.desired_swing) == ("hold", "refusal_hold", 3)

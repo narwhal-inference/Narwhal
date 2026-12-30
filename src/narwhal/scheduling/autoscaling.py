@@ -404,14 +404,20 @@ class AutoscalingPolicy:
         refusal_triggered = refusal_count >= cfg.refusal_count_trigger
 
         demand_up = _ceil_engines(max(up_work_swing, up_kv_swing))
-        raw_up = max(demand_up, baseline + 1) if refusal_triggered else demand_up
+        raw_up = max(demand_up, active_swing + 1) if refusal_triggered else demand_up
         target_up = clamp_swing(raw_up)
 
         demand_down = _ceil_engines(max(down_work_swing, down_kv_swing))
         target_down = clamp_swing(demand_down)
 
-        evidence_closed = bool(evidence is not None and evidence.closed)
-        evidence_allowed = bool(evidence is not None and evidence.allowed)
+        idle_closed = bool(
+            evidence is not None
+            and evidence.blocked_gate == "evidence"
+            and evidence.risk_kind is None
+            and (at - controller.demand.started_at) >= evidence.max_span_s
+        )
+        evidence_closed = bool(evidence is not None and (evidence.closed or idle_closed))
+        evidence_allowed = bool(evidence is not None and (evidence.allowed or idle_closed))
 
         action: AutoscalingAction = "hold"
         reason = "within_band"

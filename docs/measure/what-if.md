@@ -175,9 +175,9 @@ narwhal what-if \
 
 `--min-engines` sets the elastic lower bound (`2` by default). `--max-engines` sets the upper bound (`16` by default), and `--boot-latency-s` models engine startup delay (`60` seconds by default).
 
-During scale-out, newly booted engines join the pool with higher pressure after `--boot-latency-s` seconds. During scale-in, the simulator drains spare prefill engines first to avoid interrupting long decode streams.
+After `--boot-latency-s` seconds, the simulator assigns each newly booted engine to the more loaded role. During scale-in, the simulator drains spare prefill engines first to avoid interrupting long decode streams.
 
-The scorecard reports mean active engines, time-weighted `active_gpu_hours`, and scale event counts for `Narwhal Elastic`. When `--gpu-hour-usd` is set, elastic cost uses `active_gpu_hours` instead of peak fleet size.
+The scorecard reports mean active engines, time-weighted `active_gpu_hours`, and scale event counts for `Narwhal Elastic`. When `--gpu-hour-usd` is set, `narwhal what-if` multiplies `active_gpu_hours` by `--gpu-hour-usd` to calculate elastic fleet cost.
 
 ## Interpret split comparisons and domain warnings
 

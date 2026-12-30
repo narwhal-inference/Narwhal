@@ -400,7 +400,8 @@ def summarize_strategy(
 
     dur = result.duration_s
     if result.active_gpu_hours > 0.0 or config.mode == "elastic":
-        active_gpu_hours = result.active_gpu_hours
+        tp_scale = resolved_tp / max(1, config.tp_size)
+        active_gpu_hours = result.active_gpu_hours * tp_scale
         mean_active_engines = (
             result.mean_active_engines
             if result.mean_active_engines > 0.0

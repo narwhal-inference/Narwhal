@@ -71,7 +71,15 @@ async def check_startup(router: NarwhalRouter, *, standby: bool) -> None:
     router.checked_engines = tuple(router.membership.ids)
     router.checked_exact = exact or not extra
     failures = await generation_problems(
-        cfg, router.profiles, router.membership.specs, transport=transport, builds=router.builds
+        cfg,
+        router.profiles,
+        router.membership.specs,
+        transport=transport,
+        builds=router.builds,
+        allow_homogeneous_reuse=bool(
+            cfg.engine_contract is not None and router.profiles.cloned_ids
+        ),
+        joining_iids=router.profiles.cloned_ids,
     )
     if failures:
         raise RuntimeError("; ".join(failures))

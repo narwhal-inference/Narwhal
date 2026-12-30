@@ -458,7 +458,7 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
-        "Report engine count targets without mutating fleet membership.",
+        "Report engine count targets without changing fleet membership.",
     ),
     "autoscaling.min_engines": Key(
         "0 or greater",
@@ -480,7 +480,10 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.kv_headroom_ratio": Key(
         "Greater than 0, at most 1",
-        "Maximum share of per-engine KV token capacity allowed before sizing adds decode engines.",
+        (
+            "Maximum share of per-engine KV token capacity allowed before the policy requests "
+            "more swing engines."
+        ),
     ),
     "autoscaling.refusal_window_s": Key(
         "Greater than 0",
@@ -488,7 +491,10 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.refusal_count_trigger": Key(
         "1 or greater",
-        "Non-`P2` overload refusals in `refusal_window_s` that request one extra swing engine.",
+        (
+            "Non-`P2` overload refusals in `autoscaling.refusal_window_s` that request one "
+            "extra swing engine."
+        ),
     ),
     "autoscaling.scale_up_cooldown_s": Key(
         "0 or greater",
@@ -500,7 +506,10 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.hysteresis_margin": Key(
         "0 or greater, below 1",
-        "Load margin below the lower engine count required before confirming a scale-down.",
+        (
+            "Margin subtracted from `autoscaling.target_utilization` and "
+            "`autoscaling.kv_headroom_ratio` before confirming a scale-down."
+        ),
     ),
     "autoscaling.scale_up_confirmations": Key(
         "1 or greater",

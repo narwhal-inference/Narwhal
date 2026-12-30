@@ -528,6 +528,7 @@ class _SimInstance(Instance):
     """Virtual engine instance with O(1) `decode_tokens()` lookup and role-epoch tracking."""
 
     _token_map: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+    _p2_token_map: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
     _role_epoch: list[int] = field(default_factory=lambda: [0], repr=False, compare=False)
     _rt: _EngineRuntime | None = field(default=None, repr=False, compare=False)
 
@@ -550,7 +551,7 @@ class _SimInstance(Instance):
         rt = self._rt
         if rt is not None:
             return rt.p2_decode_tokens
-        return super().p2_decode_tokens()
+        return self._p2_token_map.get(self.iid, 0)
 
     def non_p2_decode_tokens(self) -> int:
         """Return total tokens held by active non-`P2` decode requests on this engine."""
@@ -2058,6 +2059,7 @@ class VirtualEnginePool:
                     url=f"sim://{iid}",
                     role=initial_role,
                     _token_map=self.monitor._decode_tokens,
+                    _p2_token_map=self.monitor._p2_decode_tokens,
                     _role_epoch=sim_monitor._role_epoch,
                 )
             )
@@ -3528,7 +3530,11 @@ class VirtualEnginePool:
             self._sample_epoch += 1
         if not below_floor:
             moved = self.controller.step(urgent=urgent, scheduled=scheduled)
-        elif self.autoscaling is not None and scheduled:
+        elif (
+            self.autoscaling is not None
+            and scheduled
+            and self.controller.advance_step(self.clock._now)
+        ):
             self.controller.evaluate_autoscaling()
         if self._is_elastic and scheduled and self.autoscaling is not None:
             self._reconcile_elastic(self.autoscaling.last_decision)
@@ -3591,6 +3597,7 @@ class VirtualEnginePool:
             url=f"sim://{iid}",
             role=join_role,
             _token_map=self.monitor._decode_tokens,
+            _p2_token_map=self.monitor._p2_decode_tokens,
             _role_epoch=sim_mon._role_epoch,
         )
         self.monitor.add(inst_obj)

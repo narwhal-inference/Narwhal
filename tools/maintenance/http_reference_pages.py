@@ -633,7 +633,7 @@ CONTROL = Page(
             "the engine passed and failed.",
             "An engine entry sent over HTTP cannot reference environment variables with "
             "`${...}`. In homogeneous fleets with an `engine_contract`, the router reuses the "
-            "fleet profile card and checks a single-peer KV handoff against "
+            "saved fleet profile and checks a single-peer KV handoff against "
             "`engine.first_token_timeout_s`. Before serving traffic, the router assigns an "
             "unpinned joining engine to the bottlenecked role.\n\n"
             + table(

@@ -11,11 +11,13 @@ import httpx
 import pytest
 
 from narwhal.config import EngineSpec
+from narwhal.engines.attestation import AttestationDocument, EngineIdentity, make_attestation
 from narwhal.engines.fabric import FabricLifecycle
 from narwhal.engines.stream import parse_event
 from narwhal.runtime import state as handoff_state
+from narwhal.runtime.lifecycle.identity import check_process_identities
 from narwhal.runtime.lifecycle.join import join_engine
-from narwhal.runtime.lifecycle.leave import scale_in_engine
+from narwhal.runtime.lifecycle.leave import LifecycleError, scale_in_engine
 from narwhal.runtime.release import release_peers
 from narwhal.runtime.residency import ResidencySubscriptions
 from narwhal.runtime.standby import _takeover_problem
@@ -473,3 +475,145 @@ async def test_scale_in_engine_awaits_engine_side_replacement_switch_before_drai
     assert "p0" not in router.membership
     assert router.monitor.instances["d1"].role is Role.PREFILL
     assert events == ["fail:d1:prefill", "ok:d1:prefill"]
+
+
+async def test_standby_takeover_resume_and_ejected_clone_preserve_distinct_digests(
+    attested_router, serve, contract, clock, tmp_path, monkeypatch
+):
+    measured(tmp_path, dict.fromkeys(("p0", "d0", "d1"), contract))
+    base_attest = serve(signed, contract)
+
+    def host_payload(port: str) -> dict[str, Any]:
+        doc = AttestationDocument(
+            contract, dict.fromkeys(contract.fields(), "launch"), {"args": ["--port", port]}
+        )
+        return make_attestation(doc, EngineIdentity(contract.engine_version, STARTED))
+
+    e3_payload = host_payload("9003")
+    e4_payload = host_payload("9004")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        if path == "/v1/completions":
+            return httpx.Response(200, json={"choices": [{"text": "x"}]})
+        if path == "/pd_role_switch":
+            return httpx.Response(200, json={"ok": True})
+        if path == "/v1/attestation" and request.url.host in ("e3", "e4"):
+            url = str(request.url.copy_with(query=None))
+            payload = e3_payload if request.url.host == "e3" else e4_payload
+            return httpx.Response(200, json=signed(payload, request.url.params.get("nonce"), url))
+        return base_attest.handle_request(request)
+
+    transport = httpx.MockTransport(handle)
+    primary = attested_router(transport, ENGINES, clock=clock)
+    cal_path = tmp_path / "calibration.json"
+    write_calibration(primary, cal_path)
+    primary.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+    _patch_fabric(monkeypatch, primary, clock=clock, probe_delay_s=0.05)
+
+    joined_e3 = await join_engine(primary, spec("e3", Role.DECODE), transport=transport)
+    assert joined_e3.joined is True
+    e3_digest = primary.profiles.get("e3").generation_digest
+    p0_digest = primary.profiles.get("p0").generation_digest
+    assert e3_digest != p0_digest
+
+    # Standby takeover and recovery.resume must rebind e3 to its distinct live digest without
+    # ejecting e3 or aborting startup.
+    handoff = handoff_state.snapshot(primary)
+    handoff_state.save(primary, handoff)
+
+    standby = attested_router(
+        transport, ENGINES, clock=clock, first_token_calibration_path=cal_path
+    )
+    report = handoff_state.apply(standby, handoff)
+    assert report.applied is True
+    assert "e3" in standby.profiles.unbound_cloned_ids
+    assert await _takeover_problem(standby, report) == ""
+    assert await check_process_identities(standby) == []
+    assert "e3" not in standby.scheduler.ejected
+    assert "e3" not in standby.profiles.unbound_cloned_ids
+    assert standby.profiles.get("e3").generation_digest == e3_digest
+
+    resumed = attested_router(
+        transport, ENGINES, clock=clock, first_token_calibration_path=cal_path, resume=True
+    )
+    await check_startup(resumed, standby=False)
+    assert resumed.profiles.get("e3").generation_digest == e3_digest
+
+    # Joining e4 while cloned e3 is ejected must preserve e3's bound digest.
+    primary.scheduler.availability.eject("e3", "probe")
+    joined_e4 = await join_engine(primary, spec("e4", Role.DECODE), transport=transport)
+    assert joined_e4.joined is True
+    assert primary.profiles.get("e3").generation_digest == e3_digest
+    assert primary.profiles.get("e4").generation_digest != p0_digest
+
+
+async def test_scale_in_rolls_back_replacement_flip_and_checks_fencing(
+    attested_router, serve, contract, clock, tmp_path, monkeypatch
+):
+    from narwhal.runtime.lifecycle import join as join_mod
+    from narwhal.runtime.lifecycle import leave as leave_mod
+
+    fleet = (("p0", Role.PREFILL), ("d0", Role.DECODE), ("d1", Role.DECODE))
+    measured(tmp_path, dict.fromkeys(("p0", "d0", "d1"), contract))
+    transport = _engine_transport(serve, contract)
+    router = attested_router(transport, fleet, clock=clock, backend="sglang", connector="mooncake")
+    router.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+    router.monitor.dispatched(
+        "d0", Request("busy", input_len=512, phase=Phase.DECODE, wanted_len=200)
+    )
+
+    switch_calls: list[tuple[str, Role]] = []
+
+    async def ok_switch(iid: str, role: Role) -> None:
+        switch_calls.append((iid, role))
+
+    async def failing_leave(*args, **kwargs):
+        raise LifecycleError("injected leave failure")
+
+    monkeypatch.setattr(router, "switch_role", ok_switch)
+    monkeypatch.setattr(leave_mod, "begin_leave", failing_leave)
+    plan, error = await scale_in_engine(router, deadline_s=30.0, transport=transport)
+    assert plan is None
+    assert "injected leave failure" in error
+    assert router.monitor.instances["d1"].role is Role.DECODE
+    assert switch_calls == [("d1", Role.PREFILL), ("d1", Role.DECODE)]
+
+    # Fencing during switch_role must abort before mutating roles or calling begin_leave.
+    fenced = False
+
+    async def fencing_switch(iid: str, role: Role) -> None:
+        nonlocal fenced
+        fenced = True
+
+    monkeypatch.setattr(router, "switch_role", fencing_switch)
+    monkeypatch.setattr(leave_mod, "controls_fleet", lambda _r: not fenced)
+    plan2, error2 = await scale_in_engine(router, deadline_s=30.0, transport=transport)
+    assert plan2 is None
+    assert "fenced" in error2
+    assert router.monitor.instances["d1"].role is Role.DECODE
+
+    # Fencing during post-join switch_spec_role must abort join without adopting membership.
+    router2 = attested_router(transport, fleet, clock=clock, backend="sglang", connector="mooncake")
+    write_calibration(router2, tmp_path / "cal2.json")
+    router2.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+    _patch_fabric(monkeypatch, router2, clock=clock, probe_delay_s=0.05)
+    monkeypatch.setattr(
+        router2.controller,
+        "choose_join_role",
+        lambda _spec, _prof: (Role.DECODE, "decode_pressure"),
+    )
+    join_fenced = False
+
+    async def fencing_spec_switch(_spec, _role) -> None:
+        nonlocal join_fenced
+        join_fenced = True
+
+    monkeypatch.setattr(router2, "switch_spec_role", fencing_spec_switch)
+    monkeypatch.setattr(join_mod, "controls_fleet", lambda _r: not join_fenced)
+    out = await join_engine(router2, spec("e3", Role.PREFILL), transport=transport)
+    assert out.joined is False
+    assert "e3" not in router2.membership
+    assert any("fenced" in msg for msg in out.failures)

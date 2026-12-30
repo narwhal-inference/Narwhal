@@ -288,6 +288,15 @@ async def _validate_and_join(
     joining_iids = (
         tuple(sorted(router.profiles.cloned_ids | {specs[0].iid})) if homogeneous_reuse else ()
     )
+    seeded_digests: dict[str, str] | None = None
+    if homogeneous_reuse:
+        seeded_digests = {
+            iid: prof.generation_digest
+            for iid in router.profiles.cloned_ids
+            if iid not in router.profiles.unbound_cloned_ids
+            and (prof := router.profiles.get(iid)) is not None
+            and prof.generation_digest
+        } | attested_digests
     evidence = await check_engine_set(
         router.cfg,
         proposed.specs,
@@ -296,7 +305,7 @@ async def _validate_and_join(
         builds=router.builds,
         allow_homogeneous_reuse=homogeneous_reuse,
         joining_iids=joining_iids,
-        attested_digests=attested_digests if homogeneous_reuse else None,
+        attested_digests=seeded_digests,
     )
     if evidence.problems:
         for spec in specs:
@@ -353,6 +362,14 @@ async def _validate_and_join(
                             joining_spec.iid,
                             f"post-join role switch to {chosen_role.value} failed: {switched}",
                         )
+                        return False
+                    if not controls_fleet(router):
+                        outcome.fail(
+                            joining_spec.iid, "router control was fenced during validation"
+                        )
+                        return False
+                    if router.membership is not current:
+                        outcome.fail(joining_spec.iid, "membership changed during validation")
                         return False
                 assigned_roles[joining_spec.iid] = chosen_role
             outcome.ok(joining_spec.iid, f"join_role {chosen_role.value}: {role_reason}")

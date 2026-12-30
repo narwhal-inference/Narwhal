@@ -68,11 +68,13 @@ async def generation_problems(
         allow_homogeneous_reuse and cfg.engine_contract is not None and store.is_homogeneous()
     )
     for spec in engines:
+        missing_profile = not store.profiles_for_engine(spec.iid)
+        unbound_clone = spec.iid in store.unbound_cloned_ids
         if (
             reusable
             and spec.shared_device is None
             and (not joining or spec.iid in joining)
-            and not store.profiles_for_engine(spec.iid)
+            and (missing_profile or unbound_clone)
         ):
             digest = attested_digests.get(spec.iid) if attested_digests is not None else None
             if not digest:
@@ -90,7 +92,10 @@ async def generation_problems(
                     )
                     continue
                 digest = generation.digest
-            store.clone_homogeneous(spec.iid, generation=digest)
+            if unbound_clone and not missing_profile:
+                store.rebind_cloned(spec.iid, digest)
+            else:
+                store.clone_homogeneous(spec.iid, generation=digest)
             continue
         if cfg.engine_contract is not None and (problem := nominal_problem(store, spec.iid)):
             problems.append(problem)

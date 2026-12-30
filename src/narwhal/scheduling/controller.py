@@ -297,6 +297,7 @@ class ReactiveController:
         *,
         estimates: OutputEstimates | None = None,
         correction: float | None = None,
+        p01_only: bool = False,
     ) -> tuple[float, float]:
         return self.demand.estimate(
             now,
@@ -305,6 +306,7 @@ class ReactiveController:
             horizon_s=horizon_s,
             estimates=estimates,
             correction=correction,
+            p01_only=p01_only,
         )
 
     def evaluate_autoscaling(
@@ -315,10 +317,19 @@ class ReactiveController:
             return None
         at = self._clock() if now is None else now
         if evidence is None:
-            if self._last_evidence is not None and self._last_evidence[0] == at:
+            if (
+                not self.demand.track_p01
+                and now is None
+                and self._last_evidence is not None
+                and self._last_evidence[0] == self._last_step
+            ):
                 evidence = self._last_evidence[1]
             else:
-                evidence = self.safety.capture(at, estimates=self.demand.current_estimates())
+                evidence = self.safety.capture(
+                    at,
+                    estimates=self.demand.current_estimates(),
+                    p01_only=self.demand.track_p01,
+                )
         decision = self.autoscaling.evaluate(self, now=at, evidence=evidence)
         if self.scheduler.on_control_event is not None:
             snap = decision.snapshot()
@@ -335,6 +346,7 @@ class ReactiveController:
         """Run one role evaluation and return the switched engine, or None."""
         advances_cadence = not urgent if scheduled is None else scheduled
         prev_step = self._last_step
+        self._last_evidence = None
         recovery = (
             self.consume_prefill_risk(self._clock())
             if urgent or self._prefill_urgency is not None

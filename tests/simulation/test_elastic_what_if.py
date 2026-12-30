@@ -18,7 +18,7 @@ from narwhal.simulation.report import (
     render_html_report,
     render_markdown_summary,
 )
-from narwhal.simulation.runner import run_counterfactual
+from narwhal.simulation.runner import run_counterfactual, summarize_strategy
 from narwhal.simulation.traces import TraceArrival, generate_shape, parse_shape
 
 
@@ -300,3 +300,114 @@ def test_simulation_config_elastic_bounds_validation(make_sim_profile, default_s
         replace(base, num_engines=6, max_engines=4)
     with pytest.raises(ValueError, match="boot_latency_s"):
         replace(base, boot_latency_s=-5.0)
+
+
+def test_elastic_simulation_p2_only_with_prefill_on_decode_and_idle_scale_down(
+    make_sim_profile, default_slo
+):
+    # With prefill_on_decode=True (_lite_monitor is False), P2 cohort tokens must stay excluded.
+    profile = make_sim_profile(decode_max_requests=16)
+    p2_arrivals = tuple(
+        TraceArrival(
+            at_s=idx * 0.1,
+            input_tokens=4096,
+            output_tokens=256,
+            request_id=f"p2-pod-{idx}",
+            phase="p2_flood",
+            priority="P2",
+        )
+        for idx in range(200)
+    )
+    p2_cfg = SimulationConfig(
+        profile=profile,
+        slo=default_slo,
+        num_engines=2,
+        mode="elastic",
+        admission="predictive",
+        prefill_on_decode=True,
+        min_engines=2,
+        max_engines=6,
+        boot_latency_s=5.0,
+        reactive_window_s=20.0,
+        reactive_step_s=5.0,
+        autoscaling=AutoscalingConfig(
+            advisory=False,
+            min_engines=2,
+            max_engines=6,
+            scale_up_confirmations=1,
+            refusal_count_trigger=1,
+        ),
+    )
+    p2_res = VirtualEnginePool(p2_cfg).run(p2_arrivals)
+    assert p2_res.scale_up_events == 0
+    assert p2_res.peak_active_engines == 2
+
+    # summarize_strategy must scale active_gpu_hours and cost by explicit tp_size override.
+    summary_tp1 = summarize_strategy(
+        strategy_id="elastic",
+        label="Narwhal Elastic",
+        config=p2_cfg,
+        result=p2_res,
+        tp_size=1,
+        gpu_hour_usd=4.0,
+    )
+    summary_tp4 = summarize_strategy(
+        strategy_id="elastic",
+        label="Narwhal Elastic",
+        config=p2_cfg,
+        result=p2_res,
+        tp_size=4,
+        gpu_hour_usd=4.0,
+    )
+    assert summary_tp4.active_gpu_hours == pytest.approx(summary_tp1.active_gpu_hours * 4.0)
+    assert summary_tp4.fleet_cost_usd == pytest.approx(summary_tp1.fleet_cost_usd * 4.0)
+
+    # Burst followed by completely idle tail must scale back down to min_engines.
+    burst_then_idle = (
+        *tuple(
+            TraceArrival(
+                at_s=idx * 0.08,
+                input_tokens=4096,
+                output_tokens=128,
+                request_id=f"burst-{idx}",
+                phase="burst",
+                priority="P0",
+            )
+            for idx in range(250)
+        ),
+        TraceArrival(
+            at_s=260.0,
+            input_tokens=256,
+            output_tokens=16,
+            request_id="sentinel-end",
+            phase="idle",
+            priority="P0",
+        ),
+    )
+    idle_cfg = SimulationConfig(
+        profile=profile,
+        slo=default_slo,
+        num_engines=2,
+        mode="elastic",
+        admission="predictive",
+        min_engines=2,
+        max_engines=6,
+        boot_latency_s=5.0,
+        reactive_window_s=60.0,
+        reactive_step_s=5.0,
+        reactive_evidence_span_s=30.0,
+        reactive_evidence_max_span_s=60.0,
+        reactive_evidence_min_arrivals=10,
+        autoscaling=AutoscalingConfig(
+            advisory=False,
+            min_engines=2,
+            max_engines=6,
+            scale_up_cooldown_s=15.0,
+            scale_down_cooldown_s=30.0,
+            scale_up_confirmations=1,
+            scale_down_confirmations=1,
+        ),
+    )
+    idle_res = VirtualEnginePool(idle_cfg).run(burst_then_idle)
+    assert idle_res.scale_up_events >= 1
+    assert idle_res.scale_down_events >= 1

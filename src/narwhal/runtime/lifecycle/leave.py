@@ -178,6 +178,7 @@ async def scale_in_engine(
         if refusal := leave_refusal(router, plan.victim_iid):
             router.lifecycle.membership_counts.leaves["refused"] += 1
             return None, refusal
+        flipped_donor = None
         if plan.replacement_flip_iid is not None:
             donor = router.monitor.instances.get(plan.replacement_flip_iid)
             if donor is None or donor.role is not Role.DECODE:
@@ -194,6 +195,8 @@ async def scale_in_engine(
                 if error is not None:
                     router.lifecycle.membership_counts.leaves["refused"] += 1
                     return None, f"replacement role switch of {donor.iid} failed: {error}"
+                if not controls_fleet(router):
+                    return None, "router control was fenced during scale-in"
                 moved = router.scheduler.roles.flip(
                     Role.PREFILL,
                     "scale_in_replacement",
@@ -206,6 +209,7 @@ async def scale_in_engine(
                     await router.switch_role(donor.iid, Role.DECODE)
                     router.lifecycle.membership_counts.leaves["refused"] += 1
                     return None, f"replacement flip of {donor.iid} to prefill was blocked"
+                flipped_donor = moved
             else:
                 moved = router.scheduler.roles.flip(
                     Role.PREFILL,
@@ -217,11 +221,23 @@ async def scale_in_engine(
                 if moved is None:
                     router.lifecycle.membership_counts.leaves["refused"] += 1
                     return None, f"replacement flip of {donor.iid} to prefill was blocked"
+                flipped_donor = moved
         try:
             record = await begin_leave(
                 router, plan.victim_iid, deadline_s=deadline_s, transport=transport
             )
         except LifecycleError as exc:
+            if flipped_donor is not None:
+                if router.role_switch.model is RoleModel.ENGINE:
+                    await router.switch_role(flipped_donor.iid, Role.DECODE)
+                router.scheduler.roles.flip(
+                    Role.DECODE,
+                    "scale_in_rollback",
+                    candidate=flipped_donor,
+                    bypass_cooldown=True,
+                    bypass_dwell=True,
+                    notify=False,
+                )
             return None, str(exc)
         handoff_state.persist(router)
         if not controls_fleet(router):

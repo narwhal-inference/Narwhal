@@ -696,9 +696,18 @@ def _sample_active_gpus(sample: Mapping[str, Any], gpus_per_engine: int) -> floa
     if isinstance(pools, Mapping):
         prefill = pools.get("prefill")
         decode = pools.get("decode")
-        if isinstance(prefill, Sequence) and isinstance(decode, Sequence):
+        if (
+            isinstance(prefill, Sequence)
+            and not isinstance(prefill, str | bytes)
+            and isinstance(decode, Sequence)
+            and not isinstance(decode, str | bytes)
+        ):
             ejected = sample.get("ejected")
-            ejected_set = set(ejected) if isinstance(ejected, Sequence) else set()
+            ejected_set = (
+                set(ejected)
+                if isinstance(ejected, Sequence) and not isinstance(ejected, str | bytes)
+                else set()
+            )
             live = sum(
                 1 for iid in (*prefill, *decode) if isinstance(iid, str) and iid not in ejected_set
             )
