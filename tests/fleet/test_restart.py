@@ -1262,8 +1262,18 @@ def test_ssh_restart_tty_renders_live_step_strip_drain_bar_rich_table_and_notify
         {"iid": "n2", "role": "decode"},
     ]
     fleet.state["pools"] = {"prefill": ["n1"], "decode": ["n2"]}
+    from pathlib import Path as _Path
+
+    from narwhal.files import write_private
+
     fleet_file, run_dir = _restart_run(tmp_path)
-    monkeypatch.setattr(cli, "_loaded", lambda args: {"NARWHAL_ROUTER_TOKEN": TOKEN})
+    layout_yaml = _Path(__file__).resolve().parents[2] / "deploy/layouts/ssh/fleet.yaml"
+    fleet_file.write_text(layout_yaml.read_text(encoding="utf-8"))
+    (tmp_path / "ssh.known_hosts").write_text("host-a ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n")
+    write_private(
+        tmp_path / "narwhal-fleet-secrets.yaml",
+        f"routerToken: {TOKEN}\nattestationKey: {'b' * 64}\nengineKey: {'c' * 64}\n".encode(),
+    )
     monkeypatch.setattr(actions, "POLL_SECONDS", 0.005)
     monkeypatch.setenv("NARWHAL_NOTIFY", "bell")
     monkeypatch.setenv("TERM", "xterm-256color")
@@ -1307,8 +1317,8 @@ def test_ssh_restart_tty_renders_live_step_strip_drain_bar_rich_table_and_notify
 
     seen_steps: list[tuple[str, str]] = []
     seen_ticks: list[int] = []
-    orig_progress = cli._FleetLiveView.on_progress
-    orig_tick = cli._FleetLiveView.on_drain_tick
+    orig_progress = cli.FleetLiveView.on_progress
+    orig_tick = cli.FleetLiveView.on_drain_tick
 
     def record_progress(self, step: actions.StepProgress) -> None:
         seen_steps.append((step.step, step.state))
@@ -1318,8 +1328,8 @@ def test_ssh_restart_tty_renders_live_step_strip_drain_bar_rich_table_and_notify
         seen_ticks.append(tick.in_flight)
         orig_tick(self, tick)
 
-    monkeypatch.setattr(cli._FleetLiveView, "on_progress", record_progress)
-    monkeypatch.setattr(cli._FleetLiveView, "on_drain_tick", record_tick)
+    monkeypatch.setattr(cli.FleetLiveView, "on_progress", record_progress)
+    monkeypatch.setattr(cli.FleetLiveView, "on_drain_tick", record_tick)
 
     code = command.main(
         [

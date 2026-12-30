@@ -200,8 +200,8 @@ def test_local_down_renders_frameless_teardown_progress_and_summary_on_tty(tmp_p
         return {"status": "removed", "run": str(directory), "stopped": ["router", "engine-0"]}
 
     monkeypatch.setattr(deploy_commands.local_target, "down", fake_down)
-    args = argparse.Namespace(action="down", delete=True)
-    code = deploy_commands._local_down(args, tmp_path)
+    args = argparse.Namespace(action="down", run=tmp_path, delete=True)
+    code = deploy_commands.local_command(args)
     text = ANSI.sub("", buf.getvalue())
     assert code == 0
     assert any("stopping router" in frame for frame in seen_frames)
