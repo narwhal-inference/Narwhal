@@ -447,11 +447,12 @@ PAGES: tuple[Page, ...] = (
                 (
                     "roll",
                     _list(
-                        SSH_ONLY.format(name="roll"),
-                        "Requires the fleet file and a run record with `discover`, `images`, "
-                        "`roles`, `fleet-limits`, and `router-start` passed.",
+                        "`roll` applies to SSH hosts and Kubernetes (`--target kubernetes`).",
+                        "On SSH hosts, `roll` requires the fleet file and a run record with "
+                        "`discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.",
                         "`--deadline` is positive and at most 86400, `--timeout` is positive, "
-                        "and `--stop-after` is at least 2.",
+                        "and `--stop-after` is at least 2 (SSH hosts only).",
+                        "`--allow-outage` applies to single-router SSH release upgrades only.",
                     ),
                 ),
                 (
@@ -522,9 +523,9 @@ PAGES: tuple[Page, ...] = (
                 "across targets. `--target` selects the target of each of these subcommands: "
                 "`ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from "
                 "explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` "
-                "accepts `ssh` and `local`, and `tunnel` accepts `ssh` and `kubernetes`.",
-                "The remaining subcommands apply to SSH hosts only, except `tunnel` which also "
-                "supports `--target kubernetes`:",
+                "accepts `ssh` and `local`, and `roll` and `tunnel` accept `ssh` and `kubernetes`.",
+                "The remaining subcommands apply to SSH hosts only, except `roll` and `tunnel` "
+                "which also support `--target kubernetes`:",
                 _table(
                     ("Subcommand", "Purpose"),
                     (
@@ -551,7 +552,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         _links("narwhal deploy", "roll"),
-                        "Update a running fleet to `spec.engines.image` one engine at a time.",
+                        "Update a running fleet across `spec.engines.image` or `spec.release` "
+                        "changes while serving.",
                     ),
                     (
                         _links("narwhal deploy", "shell"),

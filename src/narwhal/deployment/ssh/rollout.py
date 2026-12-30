@@ -1,4 +1,4 @@
-"""Rolling engine-image upgrades on SSH hosts (`narwhal deploy roll`)."""
+"""Rolling engine-image and Narwhal release upgrades on SSH hosts (`narwhal deploy roll`)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import os
 import re
 import shlex
 import sys
@@ -65,6 +66,7 @@ from ..spec.role_env import (
     write_environment,
 )
 from . import inputs as ssh_inputs
+from . import release_rollout
 from .target import deployment as stage_run
 from .target.engines import START_MARGIN_SECONDS
 
@@ -264,6 +266,7 @@ class SSHHostDriver:
         loaded_fleet: Mapping[str, Any],
         *,
         discovery_input: Mapping[str, Any] | None = None,
+        images_dirs: Mapping[str, Path] | None = None,
     ) -> None:
         self.deployment = deployment
         self.record = record
@@ -273,6 +276,7 @@ class SSHHostDriver:
         self.attempt_id = attempt_id
         self.specs_by_id = dict(specs_by_id)
         self.loaded_fleet = dict(loaded_fleet)
+        self._images_dirs = dict(images_dirs) if images_dirs else {}
         self.run_id = str(record["run_id"])
         self.hosts = deployment.hosts()
         self.ssh = SSH(self.stage_env, roll_dir / "logs")
@@ -365,10 +369,17 @@ class SSHHostDriver:
     def _primary_host(self) -> Host:
         return self.deployment.host(self.deployment.primary())
 
+    def _container(self, host: Host, *, gpus: str | None = None) -> remote.Container:
+        if host.id in self._images_dirs:
+            return self.deployment.container(
+                self._images_dirs[host.id], self.remote_dir, host, gpus=gpus
+            )
+        return self.deployment.live_container(host, gpus=gpus)
+
     def _image_shell(self, *, gpus: str | None = None) -> remote.ImageShell:
         return remote.ImageShell(
             self.ssh,
-            lambda host: self.deployment.live_container(host, gpus=gpus),
+            lambda host: self._container(host, gpus=gpus),
         )
 
     def _run_host_step(
@@ -398,7 +409,7 @@ class SSHHostDriver:
                 None,
                 returns,
                 on_failure,
-                self.deployment.live_container(host, gpus=gpus),
+                self._container(host, gpus=gpus),
             ),
             out_dir,
         )
@@ -744,7 +755,7 @@ class SSHHostDriver:
             "create sidecar directory",
             f"(umask 077 && mkdir -p {shlex.join([work, *hidden])})",
         )
-        container = self.deployment.live_container(host)
+        container = self._container(host)
         environment_file = f"{work}/{name}.env"
         credential_directory = f"{credential_root}/{name}"
         secret_names = set()
@@ -2204,10 +2215,35 @@ async def _execute_rollout(
     }
 
 
+def _load_release_for_roll(args: argparse.Namespace, env: Mapping[str, str]) -> Any:
+    """Resolve and verify the pinned release manifest for a release rollout."""
+    loaded_manifest = getattr(args, "release_loaded", None)
+    if loaded_manifest is not None:
+        return loaded_manifest
+    fleet_path = getattr(args, "fleet", None)
+    if fleet_path is None:
+        return None
+    skipped = bool(getattr(args, "skip_signature_check", False))
+    try:
+        loaded = fleet_spec.load(
+            Path(fleet_path),
+            target="ssh",
+            environ=os.environ,
+            manifest=True,
+            release=getattr(args, "release", None),
+            release_file=getattr(args, "release_manifest", None),
+            signed=not skipped,
+        )
+    except (InputError, ValueError) as error:
+        problems = getattr(error, "problems", None) or [str(error)]
+        raise RollGateError("; ".join(fleet_spec.terms(problem) for problem in problems)) from None
+    return loaded.release
+
+
 def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
     """Execute `narwhal deploy roll` on an SSH deployment run directory."""
     if getattr(args, "target", "ssh") != "ssh":
-        invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
+        invalid("roll", ["--target: deploy roll supports ssh and kubernetes targets only"])
         return 2
     stop_after = getattr(args, "stop_after", None)
     if stop_after is not None and stop_after < MIN_STOP_AFTER:
@@ -2224,6 +2260,7 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
         invalid("roll", [f"--deadline must be at most {MAX_DEADLINE_SECONDS:g} seconds"])
         return 2
     timeout_s = float(getattr(args, "timeout", None) or DEFAULT_TIMEOUT_S)
+    allow_outage = bool(getattr(args, "allow_outage", False))
 
     if args.run is None:
         args.run = default_run(args)
@@ -2251,18 +2288,16 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
         if record["target"] != "ssh":
             invalid("roll", [f"{directory} is a {record['target']} run, not an SSH run"])
             return 2
-        if ssh_inputs.paired(env):
-            return _gate_failed(
-                "spec.ssh.standby is set: narwhal deploy roll on SSH hosts does not roll fleets "
-                "with a standby router or lease yet",
-                {"run": str(directory)},
-            )
 
-        deployment = stage_run.Deployment(directory, env)
+        deployment = stage_run.Deployment(
+            directory, env, release=getattr(args, "release_loaded", None)
+        )
         try:
             discover_dir = deployment.recorded("discover")
             limits_dir = deployment.recorded("fleet-limits")
             deployment.recorded("router-start", deployment.primary())
+            if ssh_inputs.paired(env):
+                deployment.recorded("router-start", deployment.owner("standby-router").id)
             for host in deployment.hosts():
                 deployment.recorded("images", host.id)
                 deployment.recorded("roles", host.id)
@@ -2271,51 +2306,96 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
             return 2
 
         loaded_fleet = stage_run.read_json(limits_dir / "fleet.json")
-        policy = (loaded_fleet.get("recovery") or {}).get("engine_restart_policy") or (
-            loaded_fleet.get("engine") or {}
-        ).get("restart_policy")
-        wanted_settings = router_settings.read(env)
-        wanted_policy = (wanted_settings.get("recovery") or {}).get("engine_restart_policy") or (
-            wanted_settings.get("engine") or {}
-        ).get("restart_policy")
-        if policy == "whole_wave" or wanted_policy == "whole_wave":
-            return _gate_failed(
-                "engine_restart_policy whole_wave changes engines only as one wave; set "
-                "individual restart policy before rolling",
-                {"run": str(directory)},
-            )
-        if any(
-            entry.get("shared_device") is not None for entry in loaded_fleet.get("engines") or []
-        ):
-            return _gate_failed(
-                "engines in a shared-device group cannot leave or join one at a time",
-                {"run": str(directory)},
-            )
-
         engine_roles = deployment.engines()
+        current_contract_doc = loaded_fleet.get("engine_contract")
+        inputs_file = discover_dir / "discovery" / f"{engine_roles[0]}-inputs.json"
+        base_recorded_image = str(stage_run.read_json(inputs_file)["image"])
+        effective_orig_image = (
+            _previous_image(directory, base_recorded_image, EngineContract(**current_contract_doc))
+            if isinstance(current_contract_doc, dict)
+            else base_recorded_image
+        )
         try:
-            base_image = _check_only_image_changed(
-                directory, record, env, discover_dir, engine_roles
+            changes = release_rollout.classify_changes(
+                directory,
+                record,
+                env,
+                discover_dir,
+                engine_roles,
+                effective_orig_image=effective_orig_image,
             )
         except RollGateError as error:
             return _gate_failed(str(error), {"run": str(directory)})
-        current_contract_doc = loaded_fleet.get("engine_contract")
-        orig_image = (
-            _previous_image(directory, base_image, EngineContract(**current_contract_doc))
-            if isinstance(current_contract_doc, dict)
-            else base_image
-        )
+
+        if changes.release_changed and not changes.engine_image_changed and stop_after is not None:
+            invalid(
+                "roll",
+                ["--stop-after applies only when rolling spec.engines.image"],
+            )
+            return 2
 
         stage_env, remote_dir, roles_dir = deployment.recorded_package()
-        backend_name = str(
-            (loaded_fleet.get("engine") or {}).get("backend")
-            or stage_env.get("NARWHAL_ENGINE_BACKEND")
-            or DEFAULT_BACKEND
-        )
-        try:
-            _check_colocated_peer_release(deployment, roles_dir, backend_name)
-        except RollGateError as error:
-            return _gate_failed(str(error), {"run": str(directory)})
+        if changes.engine_image_changed or not changes.release_changed:
+            policy = (loaded_fleet.get("recovery") or {}).get("engine_restart_policy") or (
+                loaded_fleet.get("engine") or {}
+            ).get("restart_policy")
+            wanted_settings = router_settings.read(env)
+            wanted_policy = (wanted_settings.get("recovery") or {}).get(
+                "engine_restart_policy"
+            ) or (wanted_settings.get("engine") or {}).get("restart_policy")
+            if policy == "whole_wave" or wanted_policy == "whole_wave":
+                return _gate_failed(
+                    "engine_restart_policy whole_wave changes engines only as one wave; set "
+                    "individual restart policy before rolling",
+                    {"run": str(directory)},
+                )
+            if any(
+                entry.get("shared_device") is not None
+                for entry in loaded_fleet.get("engines") or []
+            ):
+                return _gate_failed(
+                    "engines in a shared-device group cannot leave or join one at a time",
+                    {"run": str(directory)},
+                )
+            backend_name = str(
+                (loaded_fleet.get("engine") or {}).get("backend")
+                or stage_env.get("NARWHAL_ENGINE_BACKEND")
+                or DEFAULT_BACKEND
+            )
+            try:
+                _check_colocated_peer_release(deployment, roles_dir, backend_name)
+            except RollGateError as error:
+                return _gate_failed(str(error), {"run": str(directory)})
+
+        urls = release_rollout.router_urls(env)
+        if allow_outage and (not changes.release_changed or len(urls) >= 2):
+            invalid(
+                "roll",
+                ["--allow-outage applies to single-router SSH release upgrades only"],
+            )
+            return 2
+        if changes.release_changed and len(urls) < 2 and not allow_outage:
+            return _gate_failed(
+                "upgrading a single router stops serving requests until it starts again; "
+                "pass --allow-outage to accept the outage",
+                {"run": str(directory)},
+            )
+        if changes.release_changed and deployment.release is None:
+            try:
+                deployment.release = _load_release_for_roll(args, env)
+            except RollGateError as error:
+                return _gate_failed(str(error), {"run": str(directory)})
+            doc_images = (getattr(args, "fleet_document", None) or {}).get("spec", {}).get(
+                "images"
+            ) or {}
+            if (
+                ssh_inputs.paired(env)
+                and "haproxy" not in doc_images
+                and deployment.release is not None
+            ):
+                env = {**env, "NARWHAL_HAPROXY_IMAGE": deployment.release.reference("haproxy")}
+                deployment.env = env
+
         router_env = deployment.role_env(roles_dir, "router")
         expanded_env = {**stage_env, **router_env}
         specs_list = [
@@ -2335,21 +2415,164 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
         attempt_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         roll_dir = directory / "roll" / f"attempt-{attempt_id}"
         roll_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        driver = SSHHostDriver(
-            deployment,
-            record,
-            stage_env,
-            remote_dir,
-            roll_dir,
-            attempt_id,
-            specs_by_id,
-            loaded_fleet,
-        )
-
         token = read_token({ROUTER_TOKEN_ENV: env.get(ROUTER_TOKEN_ENV, "")})
-        urls = [env["NARWHAL_ROUTER_URL"].rstrip("/")]
-        new_image = env["NARWHAL_ENGINE_IMAGE"]
+        new_image = changes.new_image
+        orig_image = changes.orig_image
         results.add_artifact("action_log", action_record.path(directory))
+
+        async def _run_all(client: RouterClient) -> dict[str, Any]:
+            if len(urls) >= 2:
+                before_doc = await actions.status(
+                    client, None, timeout_s=min(timeout_s, actions.READ_SECONDS)
+                )
+                refusal, _ = release_rollout.precheck_router_pair(
+                    before_doc,
+                    urls,
+                    release_changed=changes.release_changed,
+                    allow_outage=allow_outage,
+                )
+                if refusal:
+                    raise RollGateError(refusal)
+
+            pulled_by_host: dict[str, dict[str, Any]] = {}
+            images_dirs: dict[str, Path] = {}
+            if changes.release_changed:
+                roll_ssh = SSH({**stage_env, **env}, roll_dir / "logs")
+                pulled_by_host = release_rollout.pull_release_images(
+                    deployment, roll_dir, roll_ssh, announce=deployment.announce
+                )
+                images_dirs = {
+                    host_id: Path(info["directory"]) for host_id, info in pulled_by_host.items()
+                }
+            else:
+                roll_ssh = SSH({**stage_env, **env}, roll_dir / "logs")
+
+            engine_summary: dict[str, Any] | None = None
+            sidecar_identities: dict[str, dict[str, Any]] = {}
+            if changes.engine_image_changed or not changes.release_changed:
+                driver = SSHHostDriver(
+                    deployment,
+                    record,
+                    stage_env,
+                    remote_dir,
+                    roll_dir,
+                    attempt_id,
+                    specs_by_id,
+                    loaded_fleet,
+                    images_dirs=images_dirs,
+                )
+                engine_summary = await _execute_rollout(
+                    client,
+                    driver,
+                    new_image=new_image,
+                    orig_image=orig_image,
+                    configured_order=configured_order,
+                    specs_by_id=specs_by_id,
+                    deadline_s=deadline_s,
+                    timeout_s=timeout_s,
+                    stop_after=stop_after,
+                    announce=deployment.announce,
+                )
+                if not changes.release_changed or not engine_summary["promoted"]:
+                    return engine_summary
+            else:
+                sidecar_identities = release_rollout.roll_sidecars(
+                    deployment,
+                    record,
+                    stage_env,
+                    remote_dir,
+                    roll_dir,
+                    attempt_id,
+                    loaded_fleet,
+                    pulled_by_host,
+                    roll_ssh,
+                    announce=deployment.announce,
+                )
+
+            witness_identity: dict[str, Any] | None = None
+            witness_evidence: dict[str, Any] | None = None
+            if len(urls) >= 2:
+                witness_identity, witness_evidence = release_rollout.roll_witness(
+                    deployment,
+                    record,
+                    remote_dir,
+                    roll_dir,
+                    attempt_id,
+                    loaded_fleet,
+                    pulled_by_host,
+                    roll_ssh,
+                    announce=deployment.announce,
+                )
+
+            router_result = await release_rollout.roll_routers(
+                client,
+                deployment,
+                record,
+                remote_dir,
+                roll_dir,
+                attempt_id,
+                loaded_fleet,
+                pulled_by_host,
+                roll_ssh,
+                allow_outage=allow_outage,
+                timeout_s=timeout_s,
+                announce=deployment.announce,
+            )
+
+            lb_identity: dict[str, Any] | None = None
+            if len(urls) >= 2:
+                lb_identity = release_rollout.roll_load_balancer(
+                    deployment,
+                    record,
+                    remote_dir,
+                    roll_dir,
+                    attempt_id,
+                    pulled_by_host,
+                    roll_ssh,
+                    announce=deployment.announce,
+                )
+
+            release_rollout.adopt_release_rollout(
+                deployment,
+                env,
+                pulled_by_host=pulled_by_host,
+                sidecar_identities=sidecar_identities,
+                witness_identity=witness_identity,
+                witness_evidence=witness_evidence,
+                router_result=router_result,
+                lb_identity=lb_identity,
+                roll_dir=roll_dir,
+            )
+            base: dict[str, Any] = (
+                dict(engine_summary)
+                if engine_summary is not None
+                else {
+                    "previous_image": orig_image,
+                    "image": new_image,
+                    "image_id": None,
+                    "current_build": (
+                        EngineContract(**current_contract_doc).fingerprint()
+                        if isinstance(current_contract_doc, dict)
+                        else None
+                    ),
+                    "next_build": None,
+                    "order": [],
+                    "replaced": [],
+                    "rolled_back": [],
+                    "promoted": True,
+                    "stopped_after": None,
+                    "steps": [],
+                }
+            )
+            return {
+                **base,
+                "release": env.get(RELEASE[0]),
+                "sidecars": sorted(sidecar_identities),
+                "routers": router_result["order"],
+                "router": router_result["router"],
+                "shadowing": router_result["shadowing"],
+                "load_balancer": lb_identity["host"] if lb_identity is not None else None,
+            }
 
         try:
             with open_router_client(
@@ -2359,20 +2582,7 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                 timeout_s,
                 roll_dir / "logs" / "router",
             ) as client:
-                summary = asyncio.run(
-                    _execute_rollout(
-                        client,
-                        driver,
-                        new_image=new_image,
-                        orig_image=orig_image,
-                        configured_order=configured_order,
-                        specs_by_id=specs_by_id,
-                        deadline_s=deadline_s,
-                        timeout_s=timeout_s,
-                        stop_after=stop_after,
-                        announce=deployment.announce,
-                    )
-                )
+                summary = asyncio.run(_run_all(client))
         except (RollTransportError, NoController, actions.FleetError) as error:
             action_record.append(
                 directory,
@@ -2413,16 +2623,28 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                 "action": "roll",
                 "outcome": actions.OK,
                 "image": new_image,
-                "image_id": summary["image_id"],
+                "image_id": summary.get("image_id"),
+                "release": summary.get("release"),
                 "replaced": summary["replaced"],
                 "rolled_back": summary["rolled_back"],
+                "routers": summary.get("routers", []),
                 "promoted": summary["promoted"],
                 "at": started_at,
                 "finished_at": datetime.now(UTC).isoformat(),
             },
         )
         results.set_data(data)
-        if summary["promoted"]:
+        if summary.get("release"):
+            engines_part = (
+                f"{len(summary['replaced'])} engines and "
+                if summary["replaced"]
+                else (f"{len(summary.get('sidecars') or ())} sidecars and ")
+            )
+            print(
+                f"Rolled {engines_part}{len(summary.get('routers') or ())} router(s) to "
+                f"release {summary['release']}."
+            )
+        elif summary["promoted"]:
             print(
                 f"Rolled {len(summary['replaced'])} engines to {new_image} and promoted build "
                 f"{summary['current_build']}."

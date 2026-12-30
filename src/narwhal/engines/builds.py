@@ -133,15 +133,12 @@ class EngineBuilds:
     @classmethod
     def restore(cls, raw: Any) -> EngineBuilds:
         """Deserialize and validate build state from a router handoff payload."""
-        if not isinstance(raw, dict) or set(raw) != {
-            "current",
-            "next",
-            "bound",
-            "on_next",
-            "origin",
-        }:
+        required = {"current", "next", "bound", "on_next"}
+        allowed = {*required, "origin"}
+        if not isinstance(raw, dict) or not (required <= set(raw) <= allowed):
             raise ValueError("handoff builds must hold current, next, bound, on_next and origin")
-        if raw["origin"] is not None and not isinstance(raw["origin"], str):
+        raw_origin = raw.get("origin")
+        if raw_origin is not None and not isinstance(raw_origin, str):
             raise ValueError("handoff builds origin must be null or a string")
         current = None if raw["current"] is None else read_contract(raw["current"])
         upcoming = None if raw["next"] is None else read_contract(raw["next"])
@@ -155,4 +152,7 @@ class EngineBuilds:
             raise ValueError("handoff builds need a current build and bound engines")
         if not set(on_next) <= set(bound):
             raise ValueError("handoff builds name an engine on the next build that is not bound")
-        return cls(current, upcoming, tuple(dict.fromkeys(bound)), set(on_next), raw["origin"])
+        origin = (
+            raw_origin if "origin" in raw else (None if current is None else current.fingerprint())
+        )
+        return cls(current, upcoming, tuple(dict.fromkeys(bound)), set(on_next), origin)

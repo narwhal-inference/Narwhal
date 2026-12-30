@@ -495,9 +495,23 @@ def _resolve_builds(
         return None, None, None
     saved = EngineBuilds.restore(raw)
     origin = router.builds.origin
-    if origin not in (saved.origin, saved.current and saved.current.fingerprint()):
-        log.info("handoff engine builds dropped: the fleet file sets another engine_contract")
-        return None, None, None
+    if origin is None:
+        if saved.origin is not None or saved.current is not None or saved.next is not None:
+            log.info("handoff engine builds dropped: the fleet file sets another engine_contract")
+            return None, None, None
+    else:
+        known = tuple(
+            fp
+            for fp in (
+                saved.origin,
+                saved.current.fingerprint() if saved.current is not None else None,
+                saved.next.fingerprint() if saved.next is not None else None,
+            )
+            if fp is not None
+        )
+        if origin not in known:
+            log.info("handoff engine builds dropped: the fleet file sets another engine_contract")
+            return None, None, None
     fleet = router.cfg.engine_contract
     for build in (saved.current, saved.next):
         if fleet is not None and build is not None and (change := fixed_change(fleet, build)):

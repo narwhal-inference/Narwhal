@@ -736,6 +736,14 @@ class Nodes:
         write_json(config / "fleet.json", fleet)
         write_json(package / "fleet.json", resolved)
         write_json(config / "engine-launch.sources.json", sources)
+        write_json(
+            config / "release.json",
+            {
+                "engine_image": env.get("NARWHAL_ENGINE_IMAGE", ""),
+                "sidecar_image": env.get(SIDECAR_IMAGE_ENV, ""),
+                "fabric_image": env.get(FABRIC_IMAGE_ENV, ""),
+            },
+        )
         write_environment(
             config / "deployment.env", {**(self.deployment.derived_topology or {}), **derived}
         )

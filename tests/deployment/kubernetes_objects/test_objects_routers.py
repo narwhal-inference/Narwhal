@@ -98,6 +98,7 @@ def test_routers_returns_the_packed_files_the_service_and_a_statefulset_of_two(f
 
     kinds = [document["kind"] for document in documents]
     assert kinds == ["ConfigMap", "Service", "StatefulSet"]
+    assert statefulset(documents)["spec"]["updateStrategy"] == {"type": "OnDelete"}
     assert documents[0]["immutable"] is True
     assert documents[0]["metadata"]["name"] == f"{settings().fleet_map()}-0"
     assert statefulset(documents)["spec"]["replicas"] == 2

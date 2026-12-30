@@ -147,6 +147,30 @@ def running(name: str = "engine", started: str = "2026-01-01T00:00:00Z") -> dict
     }
 
 
+def test_statefulset_rolled_accepts_ondelete_when_all_pods_run_update_revision():
+    sts = {
+        "metadata": {"generation": 2},
+        "spec": {"updateStrategy": {"type": "OnDelete"}},
+        "status": {
+            "observedGeneration": 2,
+            "currentRevision": "router-old",
+            "updateRevision": "router-new",
+        },
+    }
+    pods = {
+        f"router-{n}": {
+            "metadata": {"labels": {"controller-revision-hash": "router-new"}},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+        }
+        for n in (0, 1)
+    }
+
+    assert rollout.statefulset_rolled(sts, pods) == ""
+
+    pods["router-1"]["metadata"]["labels"]["controller-revision-hash"] = "router-old"
+    assert "router-old" in rollout.statefulset_rolled(sts, pods)
+
+
 def test_container_identity_reads_a_running_container():
     pod = {"status": {"containerStatuses": [running()]}}
 

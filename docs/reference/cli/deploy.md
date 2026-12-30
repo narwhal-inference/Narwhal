@@ -17,9 +17,9 @@ narwhal deploy run
 narwhal deploy status
 ```
 
-`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and prints whether `run` would run or skip each stage. `run` runs the stages. `status` prints the state of each stage and whether each started process still runs. `down` stops what the run started. `logs` streams deployment and role logs across targets. `--target` selects the target of each of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` accepts `ssh` and `local`, and `tunnel` accepts `ssh` and `kubernetes`.
+`init` writes the fleet file `narwhal-fleet.yaml`. `plan` checks the inputs and prints whether `run` would run or skip each stage. `run` runs the stages. `status` prints the state of each stage and whether each started process still runs. `down` stops what the run started. `logs` streams deployment and role logs across targets. `--target` selects the target of each of these subcommands: `ssh`, `kubernetes` or `local`. When omitted, Narwhal infers the target from explicit inputs or a single workspace manifest, and defaults to `ssh`. `init` accepts `ssh` and `local`, and `roll` and `tunnel` accept `ssh` and `kubernetes`.
 
-The remaining subcommands apply to SSH hosts only, except `tunnel` which also supports `--target kubernetes`:
+The remaining subcommands apply to SSH hosts only, except `roll` and `tunnel` which also support `--target kubernetes`:
 
 | Subcommand | Purpose |
 | --- | --- |
@@ -28,7 +28,7 @@ The remaining subcommands apply to SSH hosts only, except `tunnel` which also su
 | [`discover`](#narwhal-deploy-discover) | Inspect GPUs, engine image, and checkpoint across all hosts. |
 | [`fabric`](#narwhal-deploy-fabric) | Size the KV budget of each cache group and qualify the edges between engine hosts. |
 | [`logs`](#narwhal-deploy-logs) | Stream redacted stage or role logs across local, SSH, and Kubernetes targets. |
-| [`roll`](#narwhal-deploy-roll) | Update a running fleet to `spec.engines.image` one engine at a time. |
+| [`roll`](#narwhal-deploy-roll) | Update a running fleet across `spec.engines.image` or `spec.release` changes while serving. |
 | [`shell`](#narwhal-deploy-shell) | Open an interactive shell on the host of a role. |
 | [`transfer-measure`](#narwhal-deploy-transfer-measure) | Measure the KV handoffs of the engines whose backend sizes its fabric budget from them. |
 | [`tunnel`](#narwhal-deploy-tunnel) | Forward workstation loopback ports to SSH hosts or Kubernetes services. |
@@ -232,27 +232,33 @@ narwhal deploy down [-h] [--format {text,json}] [--fleet FILE] [--namespace NAME
 
 ## `narwhal deploy roll`
 
-Upgrade a running SSH fleet to spec.engines.image one engine at a time while traffic continues.
+Upgrade a running SSH or Kubernetes fleet across spec.engines.image or spec.release changes while serving.
 
 ```text
 narwhal deploy roll [-h] [--format {text,json}] [--fleet FILE] [--run RUN]
                     [--target {ssh,kubernetes,local}] [--deadline SECONDS] [--timeout SECONDS]
-                    [--stop-after N]
+                    [--stop-after N] [--allow-outage] [--release VERSION | --release-manifest FILE]
+                    [--skip-signature-check]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--fleet` | path | narwhal-fleet.yaml | Fleet file, a NarwhalFleet manifest in YAML. |
-| `--run` | path | .narwhal/runs/NAME from spec.ssh.monitoring.fleetName | Run directory for the deployment. |
+| `--run` | path | .narwhal/runs/NAME from spec.ssh.monitoring.fleetName or metadata.namespace | Run directory for the deployment. |
 | `--target` | `ssh`, `kubernetes` or `local` | workspace target, or `ssh` | Deployment target: `ssh`, `kubernetes`, or `local`. |
 | `--deadline` | float | 300 | Drain deadline in seconds per engine or calibration peer. |
-| `--timeout` | float | 600 | Timeout in seconds for each router request or drain wait. |
+| `--timeout` | float | 600 | Timeout in seconds for each router request, drain wait, or Kubernetes reconciliation follow. |
 | `--stop-after` | integer | | Number of engines to upgrade before pausing without promotion, at least 2. |
+| `--allow-outage` | flag | | Accept the serving outage when upgrading the sole router of a single-router SSH fleet. |
+| `--release` | string | spec.release.version | Narwhal version whose release manifest to fetch from GitHub over HTTPS, matching spec.release.version. |
+| `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. On SSH hosts, cosign checks its signature against FILE.sigstore.json. |
+| `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` for SSH hosts and print a warning. |
 
-- `roll` applies to SSH hosts only.
-- Requires the fleet file and a run record with `discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.
-- `--deadline` is positive and at most 86400, `--timeout` is positive, and `--stop-after` is at least 2.
+- `roll` applies to SSH hosts and Kubernetes (`--target kubernetes`).
+- On SSH hosts, `roll` requires the fleet file and a run record with `discover`, `images`, `roles`, `fleet-limits`, and `router-start` passed.
+- `--deadline` is positive and at most 86400, `--timeout` is positive, and `--stop-after` is at least 2 (SSH hosts only).
+- `--allow-outage` applies to single-router SSH release upgrades only.
 
 ## `narwhal deploy discover`
 

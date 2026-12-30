@@ -1382,6 +1382,7 @@ def routers(fleet: Fleet, settings: Routers) -> list[dict[str, Any]]:
                 "serviceName": ROUTER_SERVICE,
                 "replicas": len(ROUTER_PODS),
                 "podManagementPolicy": "Parallel",
+                "updateStrategy": {"type": "OnDelete"},
                 "selector": {"matchLabels": selector},
                 "template": {"metadata": {"labels": dict(selector)}, "spec": spec},
                 **({"volumeClaimTemplates": claims} if (claims := settings.claims()) else {}),
