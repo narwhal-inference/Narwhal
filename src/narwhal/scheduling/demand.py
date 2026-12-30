@@ -43,15 +43,25 @@ class Demand:
 
 @dataclass(frozen=True)
 class Arrival:
-    """Arriving request prompt length and per-engine cached token counts."""
+    """Arriving request prompt length and per-engine GPU and host cached token counts."""
 
     input_len: int
     cached: tuple[tuple[str, int], ...] = ()
+    host_cached: tuple[tuple[str, int], ...] = ()
 
     @classmethod
-    def of(cls, input_len: int, cached_tokens: Mapping[str, int] | None = None) -> Arrival:
-        """Build an `Arrival` with sorted per-engine cached token counts."""
-        return cls(input_len, tuple(sorted((cached_tokens or {}).items())))
+    def of(
+        cls,
+        input_len: int,
+        cached_tokens: Mapping[str, int] | None = None,
+        host_cached_tokens: Mapping[str, int] | None = None,
+    ) -> Arrival:
+        """Build an `Arrival` with sorted per-engine GPU and host cached token counts."""
+        return cls(
+            input_len,
+            tuple(sorted((cached_tokens or {}).items())),
+            tuple(sorted((host_cached_tokens or {}).items())),
+        )
 
 
 ArrivalObservation = tuple[Cohort[Arrival] | None, Cohort[tuple[int, int]] | None]
@@ -84,14 +94,20 @@ class DemandModel:
             tuple[tuple[int, ...], frozenset[str] | None],
             tuple[
                 tuple[Profile, ...],
-                dict[tuple[int, tuple[tuple[str, int], ...]], tuple[float, bool]],
+                dict[
+                    tuple[int, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]],
+                    tuple[float, bool],
+                ],
             ],
         ] = {}
         self._pool_arrival_prices: dict[
             tuple[int, ...],
             tuple[
                 tuple[Profile, ...],
-                dict[tuple[int, tuple[tuple[str, int], ...]], float],
+                dict[
+                    tuple[int, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]],
+                    float,
+                ],
             ],
         ] = {}
         self._capacities: dict[
@@ -160,10 +176,13 @@ class DemandModel:
         *,
         at: float,
         cached_tokens: dict[str, int] | None = None,
+        host_cached_tokens: dict[str, int] | None = None,
     ) -> Cohort[Arrival] | None:
-        """Update a recorded arrival with its final size and cached tokens."""
+        """Update a recorded arrival with its final size and GPU and host cached tokens."""
         arrival, expected = observation
-        repriced = self.arrivals.replace(arrival, Arrival.of(input_len, cached_tokens), at=at)
+        repriced = self.arrivals.replace(
+            arrival, Arrival.of(input_len, cached_tokens, host_cached_tokens), at=at
+        )
         self.expected_decode.replace(expected, (input_len, max(0, wanted_len)), at=at)
         return repriced
 
@@ -173,7 +192,7 @@ class DemandModel:
             return
         request.demand_arrival = self.arrivals.replace(
             request.demand_arrival,
-            Arrival.of(request.input_len, request.cached_tokens),
+            Arrival.of(request.input_len, request.cached_tokens, request.host_cached_tokens),
             at=request.arrived_at,
         )
 
@@ -325,7 +344,7 @@ class DemandModel:
         beyond = 0
         prices = self._prices_for(profiles, prefill_iids)
         for row in self.arrivals.rows(h0):
-            shape = (row.value.input_len, row.value.cached)
+            shape = (row.value.input_len, row.value.cached, row.value.host_cached)
             if shape not in prices:
                 prices[shape] = (
                     self._arrival_price(profiles, *shape, prefill_iids),
@@ -388,7 +407,10 @@ class DemandModel:
 
     def _prices_for(
         self, profiles: tuple[Profile, ...], prefill_iids: Collection[str] | None
-    ) -> dict[tuple[int, tuple[tuple[str, int], ...]], tuple[float, bool]]:
+    ) -> dict[
+        tuple[int, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]],
+        tuple[float, bool],
+    ]:
         key = (
             tuple(id(p) for p in profiles),
             None if prefill_iids is None else frozenset(prefill_iids),
@@ -449,7 +471,7 @@ class DemandModel:
 
     def _pool_prices_for(
         self, prefill_profiles: tuple[Profile, ...]
-    ) -> dict[tuple[int, tuple[tuple[str, int], ...]], float]:
+    ) -> dict[tuple[int, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], float]:
         key = tuple(id(p) for p in prefill_profiles)
         if (
             key not in self._pool_arrival_prices
@@ -466,18 +488,27 @@ class DemandModel:
         prefill_profiles: tuple[Profile, ...],
         length: int,
         cached: tuple[tuple[str, int], ...],
+        host_cached: tuple[tuple[str, int], ...] = (),
     ) -> float:
         times = [batched_prefill_seconds(p, length) for p in prefill_profiles]
         if any(t <= 0.0 for t in times):
             return 0.0
         cold = 1.0 / math.fsum(1.0 / t for t in times)
-        if not cached:
+        if not cached and not host_cached:
             return cold
-        tokens = dict(cached)
+        gpu_tokens = dict(cached)
+        host_tokens = dict(host_cached)
         warm = (
-            cold * (batched_prefill_seconds(p, length, tokens[p.iid]) / t_cold)
+            cold
+            * (
+                batched_prefill_seconds(
+                    p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0)
+                )
+                / t_cold
+            )
             for p, t_cold in zip(prefill_profiles, times, strict=True)
-            if warm_prefill_time(p, length, tokens.get(p.iid, 0)) is not None
+            if warm_prefill_time(p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0))
+            is not None
         )
         return min((cold, *warm))
 
@@ -571,7 +602,7 @@ class DemandModel:
         if prefill_profiles:
             prices = self._pool_prices_for(prefill_profiles)
             for row in self.arrivals.rows(h0):
-                shape = (row.value.input_len, row.value.cached)
+                shape = (row.value.input_len, row.value.cached, row.value.host_cached)
                 if shape not in prices:
                     prices[shape] = self._pool_arrival_price(prefill_profiles, *shape)
                 prefill += prices[shape] * row.count / span
@@ -592,28 +623,41 @@ class DemandModel:
         profiles: tuple[Profile, ...],
         length: int,
         cached: tuple[tuple[str, int], ...],
+        host_cached: tuple[tuple[str, int], ...],
         prefill_iids: Collection[str] | None,
     ) -> float:
+        gpu_tokens = dict(cached)
+        host_tokens = dict(host_cached)
         if profiles_homogeneous(profiles):
             cold = batched_prefill_seconds(profiles[0], length)
-            tokens = dict(cached)
             warm = (
-                batched_prefill_seconds(p, length, tokens[p.iid])
+                batched_prefill_seconds(
+                    p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0)
+                )
                 for p in profiles
                 if (prefill_iids is None or p.iid in prefill_iids)
-                and warm_prefill_time(p, length, tokens.get(p.iid, 0)) is not None
+                and warm_prefill_time(
+                    p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0)
+                )
+                is not None
             )
             return min((cold, *warm))
         times = [batched_prefill_seconds(p, length) for p in profiles]
         if any(t <= 0.0 for t in times):
             return 0.0
         cold = len(profiles) / math.fsum(1.0 / t for t in times)
-        tokens = dict(cached)
         warm = (
-            cold * (batched_prefill_seconds(p, length, tokens[p.iid]) / t_cold)
+            cold
+            * (
+                batched_prefill_seconds(
+                    p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0)
+                )
+                / t_cold
+            )
             for p, t_cold in zip(profiles, times, strict=True)
             if (prefill_iids is None or p.iid in prefill_iids)
-            and warm_prefill_time(p, length, tokens.get(p.iid, 0)) is not None
+            and warm_prefill_time(p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0))
+            is not None
         )
         return min((cold, *warm))
 

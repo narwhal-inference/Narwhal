@@ -148,6 +148,42 @@ class ResidencySubscriptions:
             sizes.update(view.block_sizes())
         return sizes
 
+    def has_host_cache(self) -> bool:
+        """Return True when any known engine view tracks host-RAM cache blocks or a shared pool."""
+        return any(
+            view.known and view.host_known and (view.host_groups or view.host_pool)
+            for view in self.views.values()
+        )
+
+    def unbacked_gpu_blocks(self, iid: str) -> int:
+        """Count GPU block identities unique to `iid` and not backed in a shared host pool."""
+        view = self.views.get(iid)
+        if view is None or not view.known or not view.groups:
+            return 0
+        own_gpu: set[bytes] = set()
+        for _, _, blocks in view.groups.values():
+            own_gpu.update(blocks)
+        if not own_gpu:
+            return 0
+        backed: set[bytes] = set()
+        shared_pools = view.shared_pools()
+        if shared_pools:
+            for key, (_, _, blocks) in view.host_groups.items():
+                pool = view.host_group_pools.get(key) or view.host_pool
+                if pool in shared_pools:
+                    backed.update(blocks)
+        for peer_iid, peer in self.views.items():
+            if peer_iid == iid or not peer.known:
+                continue
+            for _, _, blocks in peer.groups.values():
+                backed.update(blocks)
+            if shared_pools and peer.host_known:
+                for key, (_, _, blocks) in peer.host_groups.items():
+                    pool = peer.host_group_pools.get(key) or peer.host_pool
+                    if pool in shared_pools:
+                        backed.update(blocks)
+        return len(own_gpu - backed)
+
     def _accessible_host_groups(
         self, view: EngineResidency
     ) -> dict[str, tuple[str | None, int | None, int | None, set[bytes]]]:

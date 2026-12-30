@@ -747,10 +747,11 @@ async def serve_request(
             (
                 req.input_len,
                 req.cached_tokens,
+                req.host_cached_tokens,
                 req.cache_sequences,
                 req.cache_identities,
                 state.input_source,
-            ) = await state.wait(lambda: router.sizer.size(body))
+            ) = await state.wait(lambda: router.sizer.size_tiered(body))
             req.cache_checked_at = router._clock()
         finally:
             router.sizing_delays.add(router._clock() - sizing)
@@ -762,6 +763,7 @@ async def serve_request(
                 req.wanted_len,
                 at=state.arrived,
                 cached_tokens=req.cached_tokens,
+                host_cached_tokens=req.host_cached_tokens,
             )
             state.demand_observation = None
         prepared = await prepare_attempt(state, endpoint, body, engine_headers)

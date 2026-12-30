@@ -65,6 +65,7 @@ class Request:
     demand_arrival: Any = None
     borrowed: bool = False
     single_leg: bool = False
+    host_cached_tokens: dict[str, int] = field(default_factory=dict)
 
     @property
     def length(self) -> int:

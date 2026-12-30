@@ -73,6 +73,7 @@ class _SimRequest(Request):
     demand_arrival: Any = None
     borrowed: bool = False
     single_leg: bool = False
+    host_cached_tokens: dict[str, int] = _EMPTY_INT_DICT
 
 
 def _wanted_output_len(request: Request) -> int:
@@ -3211,15 +3212,17 @@ class VirtualEnginePool:
                 cold_prices = demand._prices_for(profiles, None)
                 cold_prefill = 0.0
                 cold_beyond = 0
-                warm_counts: dict[tuple[int, tuple[tuple[str, int], ...]], int] = {}
+                warm_counts: dict[
+                    tuple[int, tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]], int
+                ] = {}
                 for row in arr_rows:
                     val = row.value
-                    if not val.cached:
-                        c_shape = (val.input_len, ())
+                    if not val.cached and not val.host_cached:
+                        c_shape = (val.input_len, (), ())
                         c_entry = cold_prices.get(c_shape)
                         if c_entry is None:
                             c_entry = (
-                                demand._arrival_price(profiles, val.input_len, (), None),
+                                demand._arrival_price(profiles, val.input_len, (), (), None),
                                 not all(p.covers_prefill(val.input_len) for p in profiles),
                             )
                             cold_prices[c_shape] = c_entry
@@ -3227,7 +3230,7 @@ class VirtualEnginePool:
                         if c_entry[1]:
                             cold_beyond += row.count
                     else:
-                        w_shape = (val.input_len, val.cached)
+                        w_shape = (val.input_len, val.cached, val.host_cached)
                         warm_counts[w_shape] = warm_counts.get(w_shape, 0) + row.count
 
                 first_token_wait = round(
@@ -3297,7 +3300,9 @@ class VirtualEnginePool:
                     w_entry = prices.get(w_shape)
                     if w_entry is None:
                         w_entry = (
-                            demand._arrival_price(profiles, w_shape[0], w_shape[1], p_iids_key),
+                            demand._arrival_price(
+                                profiles, w_shape[0], w_shape[1], w_shape[2], p_iids_key
+                            ),
                             not all(p.covers_prefill(w_shape[0]) for p in profiles),
                         )
                         prices[w_shape] = w_entry

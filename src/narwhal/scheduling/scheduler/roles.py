@@ -152,6 +152,15 @@ class RoleChanges:
         indicator = 0.0 if inst.prefill else 1.0
         return (indicator, float(inst.decode_tokens()))
 
+    def _donor_key(self, inst: Instance) -> tuple[float, float, int]:
+        indicator, work = self.flip_cost(inst)
+        locality = (
+            self.scheduler.unbacked_gpu_locality(inst.iid)
+            if inst.role is Role.PREFILL and self.scheduler.unbacked_gpu_locality is not None
+            else 0
+        )
+        return (indicator, work, locality)
+
     def planned_donor(
         self,
         target: Role,
@@ -195,7 +204,7 @@ class RoleChanges:
             idle = [inst for inst in pool if not inst.prefill and not inst.decode]
             if not idle:
                 held = [inst for inst in pool if inst.iid in self.scheduler.held_for_switch()]
-                donor = held[0] if held else min(pool, key=self.flip_cost)
+                donor = held[0] if held else min(pool, key=self._donor_key)
                 if not hold:
                     return None, f"no idle {source.value} engine for an engine-side role switch"
                 self.scheduler.hold_for_switch(donor.iid)
@@ -205,7 +214,7 @@ class RoleChanges:
                     "for an engine-side role switch"
                 )
             pool = idle
-        return min(pool, key=self.flip_cost), ""
+        return min(pool, key=self._donor_key), ""
 
     def candidate_donors(self, target: Role) -> list[Instance]:
         """Return one least-busy eligible donor per profile shape for switching into `target`."""
@@ -251,12 +260,12 @@ class RoleChanges:
             if self.scheduler.switch_requires_idle:
                 idle = [inst for inst in group if not inst.prefill and not inst.decode]
                 if idle:
-                    donors.append(min(idle, key=self.flip_cost))
+                    donors.append(min(idle, key=self._donor_key))
                 else:
                     held_group = [inst for inst in group if inst.iid in held]
-                    donors.append(held_group[0] if held_group else min(group, key=self.flip_cost))
+                    donors.append(held_group[0] if held_group else min(group, key=self._donor_key))
             else:
-                donors.append(min(group, key=self.flip_cost))
+                donors.append(min(group, key=self._donor_key))
         return donors
 
     def flip(
