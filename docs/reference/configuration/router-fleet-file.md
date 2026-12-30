@@ -91,6 +91,10 @@ A group has 2 to 8 engines with the same `gpu_uuid` and `device_allowance`, whos
 | `engines[].hardware.accelerator` | | Text, not empty | Accelerator product of this engine. Required. |
 | `engines[].hardware.accelerators_per_engine` | | 1 or greater | Accelerators assigned to this engine. Required. |
 | `engines[].hardware.tensor_parallel` | | 1 to `accelerators_per_engine` | Tensor-parallel size of this engine. Required. |
+| `engines[].hardware.data_parallel` | 1 | 1 or greater | Data-parallel attention replicas of this engine. Multiplies `tensor_parallel` to equal `accelerators_per_engine`. |
+| `engines[].hardware.expert_parallel` | `false` | `true` or `false` | Enable expert-parallel sharding across all `data_parallel * tensor_parallel` ranks. |
+| `engines[].hardware.dwdp` | `false` | `true` or `false` | Enable distributed weight data parallelism alongside `expert_parallel`. |
+| `engines[].hardware.dcp_size` | 1 | Positive divisor of `tensor_parallel` | Decode context-parallel degree shared across this engine's tensor-parallel ranks. |
 
 When top-level `hardware` is omitted on a mixed-size fleet, every engine must set `hardware` with the same `accelerator` product. Each role-permitted pair must satisfy the backend connector's tensor-parallel rules.
 
