@@ -882,95 +882,33 @@ class _KubernetesRollDriver:
                 f"{role}: captured KV cache layout geometry differs from the running fleet"
             )
 
-    def restore_original_pods(
-        self,
-        missing_members: Sequence[str],
-        specs_by_id: Mapping[str, EngineSpec],
-        current_contract: EngineContract,
-    ) -> None:
-        """Restore `StatefulSet/engine` to the recorded image and rejoin any removed pods."""
-        roles = self.deployment.engines()
-        launch_dirs = [
-            self.deployment.recorded("engine-prepare", role) / "launch" for role in roles
-        ]
-        values = engine_set.statefulset_values(launch_dirs)
-        original_objects = kubernetes_objects.engines(
-            self.deployment.fleet(), values, self.deployment.placement(roles)
-        )
+    def _prune_engine_objects(self, desired_objects: Sequence[Mapping[str, Any]]) -> None:
+        """Delete obsolete engine ConfigMaps not referenced by `desired_objects` or live pods."""
         cluster = self.deployment.cluster()
-        for document in original_objects:
-            self.deployment.apply(cluster, document)
-        if not missing_members:
-            return
-        ctx = self._context("revert-sts")
-        statefulset = self.deployment.engine_stages._observed_engines(ctx)
-        revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
-        for iid in missing_members:
-            role = _role_of(iid)
-            node = self.deployment.node(role)
-            pod_ctx = self._context(f"revert-{role}")
-            pod = cluster.get(POD, role)
-            if pod is not None:
-                labels = (pod.get("metadata") or {}).get("labels") or {}
-                if labels.get("controller-revision-hash") != revision:
-                    old_uid = pod["metadata"].get("uid")
-                    self.deployment.remove(cluster, POD, role)
-                    pod = self.deployment.engine_stages._wait_pod(
-                        pod_ctx, role, functools.partial(jobs.other_pod, old_uid)
-                    )
-            else:
-                pod = self.deployment.engine_stages._wait_pod(pod_ctx, role, lambda p: True)
-            self.deployment.engine_stages._pin(cluster, pod, role)
-            seconds = self.deployment.limited(START_SECONDS)
-            deadline = self.deployment.clock() + seconds
-            engine_id: dict[str, Any] | None = None
-            while engine_id is None:
-                self._check_cancelled()
-                pod = cluster.get(POD, role)
-                if pod is not None:
-                    running = rollout.container_identity(pod, ENGINE_CONTAINER)
-                    status = rollout.container(pod, ENGINE_CONTAINER) or {}
-                    if running is not None and status.get("ready"):
-                        engine_id = running
-                        break
-                if self.deployment.clock() > deadline:
-                    raise jobs.GateFailed(
-                        node,
-                        f"{role} revert",
-                        124,
-                        f"the engine container did not become ready within {seconds:g}s",
-                        pod_ctx.directory / "logs",
-                    )
-                self.deployment.pause(jobs.POLL_SECONDS)
-            join_doc = self._builds_gate(
-                {
-                    "verb": "join",
-                    "entry": _spec_payload(specs_by_id[iid], specs_by_id[iid].role.value),
-                    "timeout_s": DEFAULT_TIMEOUT_S,
-                },
-                tag=f"revert-join-{iid}",
-            )
-            if join_doc.get("outcome") != fleet_actions.OK:
-                raise shared_rollout.RollGateError(
-                    f"{iid} revert join refused: {join_doc.get('error')}"
-                )
+        component = {kubernetes_objects.COMPONENT_LABEL: kubernetes_objects.ENGINE}
+        live = [
+            item
+            for kind in (STATEFUL_SET, SERVICE, CONFIG_MAP)
+            for item in cluster.list(kind, component)
+        ]
+        pods = cluster.list(POD, component)
+        for deletion in kubernetes_objects.prune(
+            self.deployment.owner(), desired_objects, live, pods
+        ):
+            self.deployment.remove(cluster, jobs.KINDS[deletion.kind], deletion.name)
 
-    def relaunch_pod(
+    def _boot_and_verify_pod(
         self,
-        iid: str,
         *,
-        candidate: _CandidateBuild,
-        current_contract: EngineContract,
-        expected_next: EngineContract | None,
-    ) -> EngineContract:
-        """Replace one engine pod on the candidate image and return its attested contract."""
-        role = _role_of(iid)
+        role: str,
+        launch_dir: Path,
+        revision: str,
+        tag_prefix: str,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, bytes], Path]:
+        """Replace, pin, check, and await engine and sidecar readiness for `role`."""
         node = self.deployment.node(role)
-        self._apply_candidate_engine_objects(candidate)
-        ctx = self._context(f"relaunch-{role}")
+        ctx = self._context(f"{tag_prefix}-{role}")
         cluster = self.deployment.cluster(ctx)
-        statefulset = self.deployment.engine_stages._observed_engines(ctx)
-        revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
         pod = cluster.get(POD, role)
         if pod is not None:
             labels = (pod.get("metadata") or {}).get("labels") or {}
@@ -984,7 +922,7 @@ class _KubernetesRollDriver:
                 old_uid = pod["metadata"].get("uid")
                 self.deployment.remove(cluster, POD, role)
                 pod = self.deployment.engine_stages._wait_pod(
-                    ctx, role, lambda p: p["metadata"].get("uid") != old_uid
+                    ctx, role, functools.partial(jobs.other_pod, old_uid)
                 )
         else:
             pod = self.deployment.engine_stages._wait_pod(ctx, role, lambda p: True)
@@ -1042,27 +980,12 @@ class _KubernetesRollDriver:
                 ctx.directory / "logs",
             )
         pod_uid = str(pod["metadata"]["uid"])
-        role_dir = self.roll_dir / "engines" / role
-        role_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_json(
-            role_dir / "pod.json",
-            {"metadata": pod["metadata"], "status": pod.get("status", {})},
-        )
-        engine_identity = {
-            "pod": role,
-            "pod_uid": pod_uid,
-            "node": node,
-            "plan_sha256": candidate.launch_products[role]["plan_sha256"],
-            **engine_id,
-        }
-
-        launch_dir = candidate.prepare_dir / role / "launch"
         launch_files = {
             path.relative_to(launch_dir).as_posix(): path.read_bytes()
             for path in sorted(launch_dir.rglob("*"))
             if path.is_file()
         }
-        check_ctx = self._context(f"engine-check-{role}")
+        check_ctx = self._context(f"{tag_prefix}-check-{role}")
         work = "/tmp/narwhal-check"
         check_script = (
             f"{_FETCH} --run /tmp/narwhal-in --into {POD_COPY} --seconds {START_SECONDS}\n"
@@ -1088,9 +1011,6 @@ class _KubernetesRollDriver:
                 check_res.log,
             )
         self.deployment.engine_stages._give_check(cluster, role, pod_uid, checked_text)
-        _copy_file_private(check_ctx.directory / "checked.json", role_dir / "checked.json")
-        if (check_ctx.directory / POD_RECORDS).is_dir():
-            _copy_tree_private(check_ctx.directory / POD_RECORDS, role_dir / POD_RECORDS)
 
         sidecar_id: dict[str, Any] | None = None
         sidecar_deadline = self.deployment.clock() + self.deployment.limited(START_SECONDS)
@@ -1115,6 +1035,92 @@ class _KubernetesRollDriver:
                 )
             self.deployment.pause(jobs.POLL_SECONDS)
         sidecar_identity = {"pod": role, "pod_uid": pod_uid, "node": node, **sidecar_id}
+        return pod, engine_id, sidecar_identity, launch_files, check_ctx.directory
+
+    def restore_original_pods(
+        self,
+        missing_members: Sequence[str],
+        specs_by_id: Mapping[str, EngineSpec],
+        current_contract: EngineContract,
+    ) -> None:
+        """Restore `StatefulSet/engine` to the recorded image and rejoin any removed pods."""
+        roles = self.deployment.engines()
+        launch_dirs = [
+            self.deployment.recorded("engine-prepare", role) / "launch" for role in roles
+        ]
+        values = engine_set.statefulset_values(launch_dirs)
+        original_objects = kubernetes_objects.engines(
+            self.deployment.fleet(), values, self.deployment.placement(roles)
+        )
+        cluster = self.deployment.cluster()
+        for document in original_objects:
+            self.deployment.apply(cluster, document)
+        if missing_members:
+            ctx = self._context("revert-sts")
+            statefulset = self.deployment.engine_stages._observed_engines(ctx)
+            revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
+            for iid in missing_members:
+                role = _role_of(iid)
+                launch_dir = self.deployment.recorded("engine-prepare", role) / "launch"
+                self._boot_and_verify_pod(
+                    role=role,
+                    launch_dir=launch_dir,
+                    revision=revision,
+                    tag_prefix="revert",
+                )
+                join_doc = self._builds_gate(
+                    {
+                        "verb": "join",
+                        "entry": _spec_payload(specs_by_id[iid], specs_by_id[iid].role.value),
+                        "timeout_s": DEFAULT_TIMEOUT_S,
+                    },
+                    tag=f"revert-join-{iid}",
+                )
+                if join_doc.get("outcome") != fleet_actions.OK:
+                    raise shared_rollout.RollGateError(
+                        f"{iid} revert join refused: {join_doc.get('error')}"
+                    )
+        self._prune_engine_objects(original_objects)
+
+    def relaunch_pod(
+        self,
+        iid: str,
+        *,
+        candidate: _CandidateBuild,
+        current_contract: EngineContract,
+        expected_next: EngineContract | None,
+    ) -> EngineContract:
+        """Replace one engine pod on the candidate image and return its attested contract."""
+        role = _role_of(iid)
+        node = self.deployment.node(role)
+        self._apply_candidate_engine_objects(candidate)
+        sts_ctx = self._context(f"relaunch-sts-{role}")
+        statefulset = self.deployment.engine_stages._observed_engines(sts_ctx)
+        revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
+        launch_dir = candidate.prepare_dir / role / "launch"
+        pod, engine_id, sidecar_identity, launch_files, check_dir = self._boot_and_verify_pod(
+            role=role,
+            launch_dir=launch_dir,
+            revision=revision,
+            tag_prefix="relaunch",
+        )
+        pod_uid = str(pod["metadata"]["uid"])
+        role_dir = self.roll_dir / "engines" / role
+        role_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_json(
+            role_dir / "pod.json",
+            {"metadata": pod["metadata"], "status": pod.get("status", {})},
+        )
+        engine_identity = {
+            "pod": role,
+            "pod_uid": pod_uid,
+            "node": node,
+            "plan_sha256": candidate.launch_products[role]["plan_sha256"],
+            **engine_id,
+        }
+        _copy_file_private(check_dir / "checked.json", role_dir / "checked.json")
+        if (check_dir / POD_RECORDS).is_dir():
+            _copy_tree_private(check_dir / POD_RECORDS, role_dir / POD_RECORDS)
 
         container_q = shlex.quote(engine_identity["container_id"])
         launch_bytes = (launch_dir / "launch.json").read_bytes()
@@ -1210,10 +1216,13 @@ class _KubernetesRollDriver:
             if src.is_file():
                 _copy_file_private(src, self.limits_dir / name)
         local_samples = self.limits_dir / "profiles.samples.json"
-        if local_samples.is_file():
-            raw_samples = placement.read_json(local_samples)
+        src_samples = source_dir / "profiles.samples.json"
+        if src_samples.is_file():
+            raw_samples = placement.read_json(src_samples)
             if isinstance(raw_samples, dict) and isinstance(raw_samples.get("sources"), list):
-                profile_store.flatten_samples(source_dir / "profiles.json", local_samples)
+                profile_store.flatten_samples(
+                    source_dir / "profiles.json", src_samples, local_samples
+                )
         ctx = self._context("seed-state")
         copies = "".join(
             f"cp -f {shlex.quote(f'{state_source_dir}/{name}')} "
@@ -1228,11 +1237,12 @@ class _KubernetesRollDriver:
             + shlex.quote(
                 "import json, sys; from pathlib import Path; "
                 "from narwhal.profiling.store import flatten_samples; "
-                "p, s = Path(sys.argv[1]), Path(sys.argv[2]); "
+                "p, s, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]); "
                 "raw = json.loads(s.read_text()) if s.is_file() else {}; "
-                "isinstance(raw.get('sources'), list) and flatten_samples(p, s)"
+                "isinstance(raw.get('sources'), list) and flatten_samples(p, s, out)"
             )
-            + f" {shlex.quote(f'{self.state_roll_dir}/profiles.json')}"
+            + f" {shlex.quote(f'{state_source_dir}/profiles.json')}"
+            + f" {shlex.quote(f'{state_source_dir}/profiles.samples.json')}"
             + f" {shlex.quote(f'{self.state_roll_dir}/profiles.samples.json')}\n"
         )
         script = (
@@ -1635,18 +1645,7 @@ class _KubernetesRollDriver:
 
     def prune_engine_configmaps(self, candidate: _CandidateBuild) -> None:
         """Delete obsolete engine ConfigMaps after every pod runs the candidate revision."""
-        cluster = self.deployment.cluster()
-        component = {kubernetes_objects.COMPONENT_LABEL: kubernetes_objects.ENGINE}
-        live = [
-            item
-            for kind in (STATEFUL_SET, SERVICE, CONFIG_MAP)
-            for item in cluster.list(kind, component)
-        ]
-        pods = cluster.list(POD, component)
-        for deletion in kubernetes_objects.prune(
-            self.deployment.owner(), candidate.desired_objects, live, pods
-        ):
-            self.deployment.remove(cluster, jobs.KINDS[deletion.kind], deletion.name)
+        self._prune_engine_objects(candidate.desired_objects)
 
     def copy_promoted_limits_to_state(self, limits_dir: Path, state_limits_dir: str) -> None:
         """Copy promoted `fleet.json`, profiles, and calibration into `state_limits_dir`."""

@@ -43,7 +43,9 @@ def measured_evidence(
     return found, problems
 
 
-def flatten_samples(profiles_path: Path, samples_path: Path) -> None:
+def flatten_samples(
+    profiles_path: Path, samples_path: Path, output_path: Path | None = None
+) -> None:
     """Rewrite a merged measurement sidecar into one self-contained `engines` mapping."""
     store = ProfileStore(profiles_path)
     evidence, problems = measured_evidence(samples_path)
@@ -67,7 +69,7 @@ def flatten_samples(profiles_path: Path, samples_path: Path) -> None:
             )
         engines[row.iid] = matched
     replace_private(
-        samples_path,
+        samples_path if output_path is None else output_path,
         (
             json.dumps({"method_version": METHOD_VERSION, "engines": engines}, indent=2) + "\n"
         ).encode(),
