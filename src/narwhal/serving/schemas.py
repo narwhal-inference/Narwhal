@@ -39,12 +39,21 @@ class AdmissionOut(BaseModel):
 
     inflight: int = Field(description="Number of requests with an admission seat")
     queued: int = Field(default=0, description="Number of requests in the admission queue")
+    queued_by_priority: dict[str, int] = Field(
+        default_factory=dict,
+        description="Requests in the admission queue by priority class (`P0`, `P1`, `P2`)",
+    )
     queue_capacity: int = Field(
         default=0,
-        description="Maximum size of the admission queue, from `serving.queue_capacity`",
+        description="Maximum size of the `P0` admission queue, from `serving.queue_capacity`",
     )
     queue_high_water: int = Field(
         default=0, description="Highest recorded depth of the admission queue"
+    )
+    priority_outcomes: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description="Request counts grouped by priority class (`P0`, `P1`, `P2`) and terminal "
+        "outcome",
     )
     waiting_prefill: int = Field(
         default=0, description="Number of requests waiting for a prefill seat"
@@ -182,7 +191,7 @@ class ServingOut(BaseModel):
     http_retained_limit: int = Field(
         default=0,
         description="Completion requests the ingress accepts at most: the in-flight limit plus "
-        "`serving.queue_capacity`",
+        "`serving.queue_capacity`, `serving.p1_queue_capacity`, and `serving.p2_queue_capacity`",
     )
     http_retained_high_water: int = Field(
         default=0, description="Maximum completion requests the router has retained at once"
@@ -1086,6 +1095,10 @@ class EngineSpecIn(BaseModel):
         description="Node or host that runs the engine. When empty, the router uses the `url` host "
         "to spread the opening split",
     )
+    backfill: bool = Field(
+        default=False,
+        description="True when the engine is designated to serve background `P2` prefill traffic",
+    )
 
 
 class PairPrefillIn(EngineSpecIn):
@@ -1137,6 +1150,10 @@ class EngineSpecOut(BaseModel):
         default="",
         description="Node or host that runs the engine. When empty, the router uses the `url` host "
         "to spread the opening split",
+    )
+    backfill: bool = Field(
+        default=False,
+        description="True when the engine is designated to serve background `P2` prefill traffic",
     )
 
 
@@ -1675,6 +1692,11 @@ class StateOut(BaseModel):
         description="Journal run ID (`run` field) for the current router process",
     )
     served: int = Field(description="Number of requests that completed without error")
+    preempted: int = Field(
+        default=0,
+        description="Number of lower-priority requests preempted to free seats for higher-priority "
+        "traffic",
+    )
     slo_met: int = Field(
         default=0,
         description="Number of completed requests that met both the TTFT and TPOT targets",
@@ -1725,8 +1747,8 @@ class StateOut(BaseModel):
     )
     outcome_reasons: dict[str, dict[str, int]] = Field(
         default_factory=dict,
-        description="Requests counted by outcome, `failed`, `rejected`, `expired` or `refused`,"
-        " and reason. Every reason the router defines appears, with 0 when it has "
+        description="Requests counted by outcome, `failed`, `rejected`, `expired`, `refused`, "
+        "or `preempted`, and reason. Every reason the router defines appears, with 0 when it has "
         "not occurred",
     )
     seats: SeatsOut = Field(

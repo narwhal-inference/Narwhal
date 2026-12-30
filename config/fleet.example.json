@@ -43,9 +43,17 @@
       "shrink": 0.5
     }
   },
-  "_serving": "media_domains lists the hosts that vLLM may download media from. Start each engine with the same hosts in --allowed-media-domains and VLLM_MEDIA_URL_ALLOW_REDIRECTS=0.",
+  "_serving": "media_domains lists the hosts that vLLM may download media from. Start each engine with the same hosts in --allowed-media-domains and VLLM_MEDIA_URL_ALLOW_REDIRECTS=0. Set priority_header or priority_auth_env with p1_*/p2_* limits to enable P0/P1/P2 admission classes.",
   "serving": {
-    "media_domains": []
+    "media_domains": [],
+    "priority_header": "",
+    "priority_auth_env": "",
+    "p1_queue_capacity": 0,
+    "p1_queue_timeout_s": 0.0,
+    "p1_max_pressure": 0.0,
+    "p2_queue_capacity": 0,
+    "p2_queue_timeout_s": 0.0,
+    "p2_max_pressure": 0.0
   },
   "profiles": {
     "path": "runs/profiles.json"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -11,8 +12,8 @@ REDACTED = "[REDACTED]"
 
 _CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL|AUTHORIZATION", re.I)
 _CREDENTIAL_WORD = (
-    r"(?:password[s]?|passwd|secret|token|api[_-]?key|authorization|private[_-]?key|"
-    r"credential[s]?|access[_-]?key|engine[_-]?key)"
+    r"(?:password[s]?|passwd|secret|token|api[_-]?key|authorization|priority[_-]?auth|"
+    r"private[_-]?key|credential[s]?|access[_-]?key|engine[_-]?key)"
 )
 _CREDENTIAL_FIELD = re.compile(rf"(?:^|[_-]){_CREDENTIAL_WORD}$", re.I)
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -78,6 +79,13 @@ class Redactor:
                     named = self.every_env_reference or credential_field(str(key)[:-4])
                     if named and (secret := os.environ.get(item)):
                         self.secrets.add(secret)
+                        if secret.lstrip().startswith("{"):
+                            try:
+                                parsed = json.loads(secret)
+                            except ValueError:
+                                parsed = None
+                            if isinstance(parsed, dict):
+                                self.secrets.update(k for k in parsed if isinstance(k, str) and k)
                 elif credential_field(str(key)) and isinstance(item, str) and item:
                     self.secrets.add(item)
                 self.references(item)

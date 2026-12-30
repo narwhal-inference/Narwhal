@@ -47,6 +47,7 @@ HANDOFF_COUNTERS = (
     "refused",
     "rejected",
     "cancelled",
+    "preempted",
 )
 
 

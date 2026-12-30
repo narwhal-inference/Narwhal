@@ -75,3 +75,8 @@ class VllmDialect(EngineDialect):
     def token_id_fields(self) -> dict[str, Any]:
         """Return request body fields that stream token IDs on every generated token."""
         return {"return_token_ids": True, "stream_interval": 1}
+
+    def backfill_cache_fields(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Return a `cache_salt` isolating background `P2` prefixes from `P0` cache blocks."""
+        salt = body.get("cache_salt")
+        return {} if isinstance(salt, str) and salt else {"cache_salt": "narwhal-p2-backfill"}

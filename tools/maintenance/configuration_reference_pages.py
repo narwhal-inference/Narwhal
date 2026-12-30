@@ -176,6 +176,16 @@ SETTING_VALUES: dict[str, str] = {
     "serving.max_connections": "1 or greater",
     "serving.queue_capacity": "0 or greater",
     "serving.queue_timeout_s": "0 or greater, and greater than 0 when using a queue",
+    "serving.priority_header": "Empty, or a lowercase HTTP header name",
+    "serving.priority_auth_env": "Empty, or an uppercase environment variable name",
+    "serving.p1_queue_capacity": "0 or greater",
+    "serving.p1_queue_timeout_s": "0 or greater, and greater than 0 when queueing P1 without "
+    "`queue_timeout_s`",
+    "serving.p1_max_pressure": "0 or greater",
+    "serving.p2_queue_capacity": "0 or greater",
+    "serving.p2_queue_timeout_s": "0 or greater, and greater than 0 when queueing P2 without "
+    "`queue_timeout_s`",
+    "serving.p2_max_pressure": "0 or greater, and at most `p1_max_pressure` when both are positive",
     "serving.max_attempts": "1 to 3",
     "serving.retry_base_s": "Greater than 0",
     "serving.retry_cap_s": "At least `retry_base_s`",
@@ -250,6 +260,11 @@ FILE_KEYS: dict[str, Key] = {
         "Text",
         "Node or host that runs the engine. When empty, the router uses the `url` host to spread "
         "the opening split.",
+    ),
+    "engines[].backfill": Key(
+        "`true` or `false`",
+        "Designate the engine for background `P2` prefill traffic. When set on at least one "
+        "engine, `P2` prefill routes only to marked engines.",
     ),
     "engines[].shared_device": Key(
         "Object", "Share of one GPU the engine uses in a group of engines on that GPU."
@@ -882,6 +897,15 @@ PAGES: tuple[Page, ...] = (
                 "Queue",
                 "settings:serving/queue_capacity,queue_timeout_s",
                 after="A positive `queue_capacity` requires a positive `queue_timeout_s`.",
+            ),
+            Section(
+                "Priority admission",
+                "settings:serving/priority_header,priority_auth_env,p1_queue_capacity,"
+                "p1_queue_timeout_s,p1_max_pressure,p2_queue_capacity,p2_queue_timeout_s,"
+                "p2_max_pressure",
+                after="Untagged requests default to `P0`. `P1` and `P2` queues never consume "
+                "`P0` queue capacity. `P2` waits whenever `P0` waiters are queued or pool "
+                "load exceeds `p2_max_pressure`.",
             ),
             Section(
                 "Retries",

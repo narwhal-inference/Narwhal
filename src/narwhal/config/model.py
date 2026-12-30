@@ -28,6 +28,7 @@ class EngineSpec:
     shared_device: SharedDeviceAllocation | None = None
     node: str = ""
     hardware: HardwareSpec | None = None
+    backfill: bool = False
 
 
 @dataclass(frozen=True)

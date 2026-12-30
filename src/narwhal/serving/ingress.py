@@ -94,8 +94,20 @@ class ServingIngress:
         router = self.router
         state = RequestLifecycle.offered(router, dict(Headers(scope=scope)))
         scope[LIFECYCLE] = state
-        limit = router.max_concurrent + router.cfg.serving.queue_capacity
-        if router.ingress_inflight >= limit:
+        priority = state.request.priority
+        p0_queue = router.cfg.serving.queue_capacity
+        limit = router.max_concurrent + router.cfg.serving.total_queue_capacity()
+        class_limit = router.max_concurrent + router.cfg.serving.queue_capacity_for(priority)
+        reserved_p0 = max(
+            0, p0_queue - max(0, router.ingress_by_priority["P0"] - router.max_concurrent)
+        )
+        if router.ingress_inflight >= limit or (
+            priority != "P0"
+            and (
+                router.ingress_by_priority[priority] >= class_limit
+                or router.ingress_inflight + reserved_p0 >= limit
+            )
+        ):
             await _overloaded(state, INFLIGHT_LIMIT_MESSAGE, "inflight_limit", scope, receive, send)
             return
         if saturated(router):
@@ -106,6 +118,7 @@ class ServingIngress:
             await _overloaded(state, message, "saturated", scope, receive, send)
             return
         router.ingress_inflight += 1
+        router.ingress_by_priority[priority] += 1
         router.ingress_high_water = max(router.ingress_high_water, router.ingress_inflight)
         started = False
 
@@ -143,6 +156,7 @@ class ServingIngress:
         finally:
             state.finish("cancelled")
             router.ingress_inflight -= 1
+            router.ingress_by_priority[priority] -= 1
 
     def _authorized(self, scope: Scope) -> bool:
         header = Headers(scope=scope).get("authorization")

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..runtime.standby import control_ready
-from ..types import Instance, Phase, Request, Role
+from ..types import PRIORITIES, Instance, Phase, Request, Role
 from .admission import AdmissionQueue
 from .outcomes import RouterHeld
 from .records import monitoring_degraded_reason
@@ -37,7 +37,10 @@ class Dispatcher:
         self.router = router
         self.queues = {
             phase: AdmissionQueue[Instance](
-                router.max_concurrent, router.cfg.request_timeout_s, clock=router._clock
+                router.max_concurrent,
+                router.cfg.request_timeout_s,
+                clock=router._clock,
+                capacities=dict.fromkeys(PRIORITIES, router.max_concurrent),
             )
             for phase in Phase
         }
@@ -128,7 +131,18 @@ class Dispatcher:
                 claim(placed)
                 return placed
             if phase is not Phase.PREFILL:
-                candidates = seated(scheduler.role_pool(role, live))
+                pool = scheduler.role_pool(role, live)
+                candidates = seated(pool)
+                if not candidates and request.priority == "P0" and router.preemptible_decodes:
+                    eligible = {inst.iid for inst in pool} - unusable
+                    with router.defer_capacity_notify():
+                        if router.preempt_p2_decodes(1, engines=eligible, reason="p0_slot_wait"):
+                            candidates = seated(pool)
+                            if candidates:
+                                excluded = set(router.monitor.instances) - candidates
+                                inst = scheduler.schedule(request, exclude=excluded)
+                                claim(inst)
+                                return inst
             else:
                 candidates = seated(scheduler.prefill_pool(request, live)[0])
             if not candidates:
@@ -147,7 +161,11 @@ class Dispatcher:
         router.monitor.waiting[request.rid] = request
         try:
             return await self.queues[phase].acquire(
-                reserve, deadline=deadline, wait_s=wait_s, check=recheck
+                reserve,
+                deadline=deadline,
+                wait_s=wait_s,
+                check=recheck,
+                priority=request.priority,
             )
         finally:
             router.monitor.waiting.pop(request.rid, None)

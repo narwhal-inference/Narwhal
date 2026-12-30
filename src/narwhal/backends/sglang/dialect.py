@@ -46,6 +46,11 @@ class SglangDialect(EngineDialect):
         """Return request body fields that enable token ID output."""
         return {"return_token_ids": True}
 
+    def backfill_cache_fields(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Return a `cache_salt` isolating background `P2` prefixes from `P0` radix entries."""
+        salt = body.get("cache_salt")
+        return {} if isinstance(salt, str) and salt else {"cache_salt": "narwhal-p2-backfill"}
+
     def stream_refused_fields(self, endpoint: str) -> tuple[str, ...]:
         """Return request fields that SGLang rejects on streaming chat completions."""
         if endpoint == "/v1/chat/completions":

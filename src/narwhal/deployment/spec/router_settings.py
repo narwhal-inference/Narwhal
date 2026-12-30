@@ -21,6 +21,8 @@ MEDIA_ENV = "NARWHAL_MEDIA_DOMAINS"
 MAX_MEDIA_DOMAINS = 64
 SECTIONS = ("controller", "serving", "recovery", "profiles")
 _DECIMAL = r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?$"
+_HEADER_PATTERN = r"^(|[a-z][a-z0-9-]*)$"
+_ENV_PATTERN = r"^(|[A-Z_][A-Z0-9_]*)$"
 
 
 @dataclass(frozen=True)
@@ -237,6 +239,56 @@ SETTINGS: tuple[Setting, ...] = (
         "positive with a queue",
     ),
     _s(
+        "serving.priority_header",
+        "header",
+        "",
+        "Lowercase HTTP header name for request priority tags (P0, P1, or P2). Empty disables "
+        "header tagging",
+    ),
+    _s(
+        "serving.priority_auth_env",
+        "env",
+        "",
+        "Environment variable holding a Bearer token secret or JSON token-to-priority map. "
+        "Empty skips credential checks",
+    ),
+    _s(
+        "serving.p1_queue_capacity",
+        "int",
+        0,
+        "Queued P1 requests permitted without consuming P0 queue slots. Zero disables P1 queueing",
+    ),
+    _s(
+        "serving.p1_queue_timeout_s",
+        "decimal",
+        "0.0",
+        "Seconds a P1 request may wait in queues. Zero falls back to queue_timeout_s",
+    ),
+    _s(
+        "serving.p1_max_pressure",
+        "decimal",
+        "0.0",
+        "Maximum pool load ratio allowing P1 admission. Zero disables the pressure ceiling",
+    ),
+    _s(
+        "serving.p2_queue_capacity",
+        "int",
+        0,
+        "Queued P2 requests permitted without consuming P0 queue slots. Zero disables P2 queueing",
+    ),
+    _s(
+        "serving.p2_queue_timeout_s",
+        "decimal",
+        "0.0",
+        "Seconds a P2 request may wait in queues. Zero falls back to queue_timeout_s",
+    ),
+    _s(
+        "serving.p2_max_pressure",
+        "decimal",
+        "0.0",
+        "Maximum pool load ratio allowing P2 admission. Zero disables the pressure ceiling",
+    ),
+    _s(
         "serving.max_attempts", "int", 2, "Complete prefill and decode attempts per request, 1 to 3"
     ),
     _s("serving.retry_base_s", "decimal", "0.1", "Seconds before the first retry"),
@@ -376,6 +428,20 @@ def _leaf(setting: Setting, max_length: int = 16) -> dict[str, Any]:
     if setting.kind == "hosts":
         host = string_field("A lowercase host name", 253, pattern=DNS_SUBDOMAIN)
         return array_field(description, host, MAX_MEDIA_DOMAINS)
+    if setting.kind == "header":
+        return {
+            "type": "string",
+            "description": description,
+            "maxLength": 64,
+            "pattern": _HEADER_PATTERN,
+        }
+    if setting.kind == "env":
+        return {
+            "type": "string",
+            "description": description,
+            "maxLength": 64,
+            "pattern": _ENV_PATTERN,
+        }
     if setting.kind == "enum":
         return {
             "type": "string",

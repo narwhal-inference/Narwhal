@@ -33,7 +33,7 @@ COMPLETE_FLEET = """{
     {"iid": "d0", "url": "http://d0:8000", "role": "decode",
      "shared_device": {"group": "g0", "gpu_uuid": "GPU-0", "device_allowance": 0.9,
                        "gpu_memory_utilization": 0.5}},
-    {"iid": "d1", "url": "http://d1:8000", "role": "decode"}
+    {"iid": "d1", "url": "http://d1:8000", "role": "decode", "backfill": true}
   ],
   "slo": {"ttft_s": 3.0, "tpot_s": 0.2, "router_overhead_s": 0.01, "origin": "derived"},
   "controller": {"monitor_interval_s": 0.5, "monitor_failure_limit": 4, "advisory": true,
@@ -54,7 +54,10 @@ COMPLETE_FLEET = """{
     "retry_cap_s": 2.0, "retry_budget": 5, "retry_replenish": 0.5, "max_request_bytes": 1024,
     "max_response_bytes": 2048, "max_journal_bytes": 1048576, "prefill_on_decode": true,
     "media_domains": ["media.example"], "media_min_pixels": 65536,
-    "media_max_pixels": 16777216},
+    "media_max_pixels": 16777216, "priority_header": "x-narwhal-priority",
+    "priority_auth_env": "NARWHAL_PRIORITY_TOKENS", "p1_queue_capacity": 4,
+    "p1_queue_timeout_s": 2.0, "p1_max_pressure": 0.85, "p2_queue_capacity": 6,
+    "p2_queue_timeout_s": 5.0, "p2_max_pressure": 0.6},
   "engine": {"backend": "vllm", "connector": "nixl", "dialect": "vllm", "tokenize": false,
     "chars_per_token": 4.2, "tokenize_timeout_s": 1.0, "control_connections": 9,
     "engine_api_key_env": "NARWHAL_TEST_ENGINE_KEY", "pool_timeout_s": 3.0,

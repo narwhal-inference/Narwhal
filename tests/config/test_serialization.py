@@ -18,6 +18,7 @@ OMITTED_AT_DEFAULT = (
         "engines.*.shared_device",
         "engines.*.node",
         "engines.*.hardware",
+        "engines.*.backfill",
     ),
 )
 DERIVED_LIMITS = (
@@ -101,7 +102,14 @@ def test_inspect_config_settings_spell_out_omitted_optional_values(fleet, write_
     config = load(write_fleet(fleet))
     expected = document(config) | {"engine_contract": None, "hardware": None}
     for row in expected["engines"]:
-        row.update(pin=False, attestation_url="", shared_device=None, node="", hardware=None)
+        row.update(
+            pin=False,
+            attestation_url="",
+            shared_device=None,
+            node="",
+            hardware=None,
+            backfill=False,
+        )
 
     assert inspect_config(config, "fleet.json")["settings"] == expected
 
@@ -125,4 +133,4 @@ def test_inspect_config_derives_the_serving_limits(complete_fleet, write_fleet):
 
     result = inspect_config(load(path), path)
 
-    assert result["derived"] == dict(zip(DERIVED_LIMITS, (3, 9, 32, 4, 64, 72, 10), strict=True))
+    assert result["derived"] == dict(zip(DERIVED_LIMITS, (3, 9, 32, 4, 64, 82, 10), strict=True))

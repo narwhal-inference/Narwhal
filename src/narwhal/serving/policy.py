@@ -12,6 +12,8 @@ from .retry import RetryPolicy
 MIN_JOURNAL_BYTES = 1024 * 1024
 _LABEL = r"[a-z0-9]([-a-z0-9]*[a-z0-9])?"
 _HOST = re.compile(rf"{_LABEL}(\.{_LABEL})*")
+_HEADER = re.compile(r"[a-z][a-z0-9-]*")
+_ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def check_media_domains(name: str, value: Any) -> None:
@@ -40,10 +42,25 @@ class ServingPolicy:
     media_domains: list[str] = field(default_factory=list)
     media_min_pixels: int = 0
     media_max_pixels: int = 0
+    priority_header: str = ""
+    priority_auth_env: str = ""
+    p1_queue_capacity: int = 0
+    p1_queue_timeout_s: float = 0.0
+    p1_max_pressure: float = 0.0
+    p2_queue_capacity: int = 0
+    p2_queue_timeout_s: float = 0.0
+    p2_max_pressure: float = 0.0
 
     def validate(self) -> None:
         """Validate all serving policy fields and raise `ValueError` on invalid settings."""
-        for name in ("queue_capacity", "retry_budget", "media_min_pixels", "media_max_pixels"):
+        for name in (
+            "queue_capacity",
+            "p1_queue_capacity",
+            "p2_queue_capacity",
+            "retry_budget",
+            "media_min_pixels",
+            "media_max_pixels",
+        ):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"serving.{name} must be a nonnegative integer")
@@ -57,6 +74,10 @@ class ServingPolicy:
             raise ValueError(f"serving.max_journal_bytes must be at least {MIN_JOURNAL_BYTES}")
         for name in (
             "queue_timeout_s",
+            "p1_queue_timeout_s",
+            "p1_max_pressure",
+            "p2_queue_timeout_s",
+            "p2_max_pressure",
             "retry_base_s",
             "retry_cap_s",
             "retry_replenish",
@@ -66,6 +87,30 @@ class ServingPolicy:
                 raise ValueError(f"serving.{name} must be finite and nonnegative")
         if self.queue_capacity and self.queue_timeout_s <= 0:
             raise ValueError("serving.queue_capacity requires positive serving.queue_timeout_s")
+        if self.p1_queue_capacity and self.p1_queue_timeout_s <= 0 and self.queue_timeout_s <= 0:
+            raise ValueError(
+                "serving.p1_queue_capacity requires positive serving.p1_queue_timeout_s "
+                "or serving.queue_timeout_s"
+            )
+        if self.p2_queue_capacity and self.p2_queue_timeout_s <= 0 and self.queue_timeout_s <= 0:
+            raise ValueError(
+                "serving.p2_queue_capacity requires positive serving.p2_queue_timeout_s "
+                "or serving.queue_timeout_s"
+            )
+        if 0 < self.p1_max_pressure < self.p2_max_pressure:
+            raise ValueError("serving.p2_max_pressure must not exceed serving.p1_max_pressure")
+        if type(self.priority_header) is not str or (
+            self.priority_header and not _HEADER.fullmatch(self.priority_header)
+        ):
+            raise ValueError(
+                "serving.priority_header must be empty or a lowercase HTTP header name"
+            )
+        if type(self.priority_auth_env) is not str or (
+            self.priority_auth_env and not _ENV_NAME.fullmatch(self.priority_auth_env)
+        ):
+            raise ValueError(
+                "serving.priority_auth_env must be empty or an uppercase environment variable name"
+            )
         if self.retry_base_s <= 0 or self.retry_cap_s < self.retry_base_s:
             raise ValueError("serving retry delays require 0 < retry_base_s <= retry_cap_s")
         if self.retry_replenish > 1:
@@ -78,6 +123,34 @@ class ServingPolicy:
                 f"serving.media_max_pixels {self.media_max_pixels} is below "
                 f"serving.media_min_pixels {self.media_min_pixels}"
             )
+
+    def total_queue_capacity(self) -> int:
+        """Return total admission queue slots across P0, P1, and P2 classes."""
+        return self.queue_capacity + self.p1_queue_capacity + self.p2_queue_capacity
+
+    def queue_capacity_for(self, priority: str) -> int:
+        """Return the admission queue slot limit for `priority`."""
+        if priority == "P1":
+            return self.p1_queue_capacity
+        if priority == "P2":
+            return self.p2_queue_capacity
+        return self.queue_capacity
+
+    def queue_timeout_for(self, priority: str) -> float:
+        """Return the queue wait timeout in seconds for `priority`."""
+        if priority == "P1":
+            return self.p1_queue_timeout_s or self.queue_timeout_s
+        if priority == "P2":
+            return self.p2_queue_timeout_s or self.queue_timeout_s
+        return self.queue_timeout_s
+
+    def max_pressure_for(self, priority: str) -> float | None:
+        """Return the pool-pressure admission ceiling for `priority`, or None when unbounded."""
+        if priority == "P1" and self.p1_max_pressure > 0:
+            return self.p1_max_pressure
+        if priority == "P2" and self.p2_max_pressure > 0:
+            return self.p2_max_pressure
+        return None
 
     def retry_policy(self) -> RetryPolicy:
         """Build a `RetryPolicy` from the configured attempt limit and backoff bounds."""

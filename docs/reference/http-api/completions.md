@@ -40,6 +40,7 @@ The router checks these rules before it places a request, and returns HTTP 400 w
 - `n` and `best_of` are at most 1: the prefill leg runs with `max_tokens=1`, and the two legs would sample differently.
 - Without `stream`, `audio` is absent and `modalities` is absent or `["text"]`. With or without `stream`, `tools` is absent or null, or an array of objects with type `function` (the type may be omitted).
 - The body omits fields reserved by the backend.
+- `narwhal_priority`, when present, is `"P0"`, `"P1"`, or `"P2"`. The router strips `narwhal_priority` before forwarding requests to engines.
 - The backend supports the request. See [Request limits](../backends.md#request-limits).
 
 The router returns HTTP 413 if the request body exceeds `serving.max_request_bytes`, and HTTP 404 (`model_not_found`) if `model` does not match the served model.
@@ -63,6 +64,8 @@ With `stream: true`, the router relays the server-sent events of the decode engi
 
 - `expired`: The request deadline, `serving.request_timeout_s`, passed.
 - `failed`: The request failed for another reason, such as an engine failure.
+
+When `P0` decode pressure preempts an active `P2` stream, the router aborts upstream generation and finishes the stream with `finish_reason: "preempted"`, a `narwhal_resume` object (`preempted`, `generated_tokens`, and `reason`), and `data: [DONE]`. On non-streaming `P2` requests, the router returns HTTP 200 with `finish_reason: "preempted"` and the same `narwhal_resume` object.
 
 Without `stream`, the router reads the decode stream and returns one JSON object with one choice, in the form of the route. A decode stream with more than one output sequence fails the request with HTTP 502. When the decode stream omits `usage`, the router adds a `usage` object using the output tokens it counted and the prompt tokens the decode engine reported. If the engine did not report a prompt token count, the router uses its own prompt count or estimate. It omits `usage` when a media prompt's length comes only from an estimate, because pixel-based estimates are approximate.
 
@@ -89,6 +92,7 @@ The `Retry-After` header specifies how many seconds to wait before retrying. For
 | Event-loop lag or request sizing delay reached the saturation threshold | 429 | `server_overloaded_error` | yes |
 | In predictive admission, no engine in the fleet can prefill the prompt within the TTFT budget | 400 | `invalid_request_error` | |
 | Any other predictive admission refusal | 429 | `server_overloaded_error` | yes |
+| Lower-priority request blocked by `serving.p1_max_pressure` or `serving.p2_max_pressure` without a free class queue slot | 429 | `server_overloaded_error` | yes |
 | The router does not hold the lease | 503 | `standby` | yes |
 | The router is not ready | 503 | `not_ready` | yes |
 | The router controls the fleet and no engine is available | 503 | `backend_unavailable` | yes |

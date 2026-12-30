@@ -166,6 +166,8 @@ class ReactiveController:
 
     def note_prefill_risk(self, request: Request, *, at: float | None = None) -> bool:
         """Arm an urgent evaluation when a request's projected TTFT exceeds the target."""
+        if request.priority == "P2":
+            return False
         seen = self._clock() if at is None else at
         projection = self.scorer.project_prefill(seen, request)
         if projection is None or not projection.breached:

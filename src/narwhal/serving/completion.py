@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..engines.stream import SseEvent
+from ..types import PRIORITIES
 from .media import DECODED_PIXELS, image_size, part_media, part_types
 
 if TYPE_CHECKING:
@@ -183,6 +184,9 @@ def completion_body_error(
     model = body.get("model")
     if model is not None and not isinstance(model, str):
         return "model must be a string", "model"
+    priority = body.get("narwhal_priority")
+    if priority is not None and (not isinstance(priority, str) or priority not in PRIORITIES):
+        return "narwhal_priority must be P0, P1, or P2", "narwhal_priority"
     stream = body.get("stream")
     if stream is not None and not isinstance(stream, bool):
         return "stream must be a boolean", "stream"

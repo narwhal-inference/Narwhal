@@ -15,6 +15,7 @@ _TOP_LEVEL = (
     "offered",
     "unsized_offered",
     "served",
+    "preempted",
     "slo_met",
     "expired",
     "failed",
@@ -85,7 +86,8 @@ class AdoptedCounts:
 
 def _by_reason(state: dict, terminal: str, label: str) -> list:
     return [
-        ({label: reason}, count) for reason, count in state["outcome_reasons"][terminal].items()
+        ({label: reason}, count)
+        for reason, count in state.get("outcome_reasons", {}).get(terminal, {}).items()
     ]
 
 
@@ -192,6 +194,22 @@ def render_admission(state: dict) -> Iterator[Metric]:
             help_text,
             [({}, admission.get(field_name, 0))],
         )
+    queued_by_priority = admission.get("queued_by_priority") or {}
+    yield gauge(
+        "narwhal_priority_queued",
+        "Requests waiting in the admission queue by priority class",
+        [({"priority": level}, count) for level, count in sorted(queued_by_priority.items())],
+    )
+    priority_outcomes = admission.get("priority_outcomes") or {}
+    yield counter(
+        "narwhal_priority_requests_total",
+        "Original requests by priority class and terminal outcome",
+        [
+            ({"priority": level, "terminal": terminal}, count)
+            for level, outcomes in sorted(priority_outcomes.items())
+            for terminal, count in sorted(outcomes.items())
+        ],
+    )
     seats = (state.get("seats") or {}).get("engines") or {}
     yield gauge(
         "narwhal_engine_seats",
@@ -269,6 +287,11 @@ def render_outcomes(state: dict) -> Iterator[Metric]:
         "narwhal_cancelled_total",
         "Requests abandoned by their client before completion",
         [({}, state.get("cancelled", 0))],
+    )
+    yield counter(
+        "narwhal_preempted_total",
+        "Lower-priority requests preempted to free seats for higher-priority traffic, by reason",
+        _by_reason(state, "preempted", "reason"),
     )
     yield counter(
         "narwhal_unserved_total",

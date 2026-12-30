@@ -154,6 +154,8 @@ COMPLETIONS = Page(
                     '`["text"]`. With or without `stream`, `tools` is absent or null, or '
                     "an array of objects with type `function` (the type may be omitted).",
                     "The body omits fields reserved by the backend.",
+                    '`narwhal_priority`, when present, is `"P0"`, `"P1"`, or `"P2"`. The '
+                    "router strips `narwhal_priority` before forwarding requests to engines.",
                     "The backend supports the request. See "
                     "[Request limits](../backends.md#request-limits).",
                 )
@@ -184,6 +186,11 @@ COMPLETIONS = Page(
             "failed (`prefill` or `decode`) as `type`, and one of these values as `code`:\n\n"
             "- `expired`: The request deadline, `serving.request_timeout_s`, passed.\n"
             "- `failed`: The request failed for another reason, such as an engine failure.\n\n"
+            "When `P0` decode pressure preempts an active `P2` stream, the router aborts upstream "
+            'generation and finishes the stream with `finish_reason: "preempted"`, a '
+            "`narwhal_resume` object (`preempted`, `generated_tokens`, and `reason`), and "
+            "`data: [DONE]`. On non-streaming `P2` requests, the router returns HTTP 200 with "
+            '`finish_reason: "preempted"` and the same `narwhal_resume` object.\n\n'
             "Without `stream`, the router reads the decode stream and returns one JSON object "
             "with one choice, in the form of the route. A decode stream with more than one output "
             "sequence fails the request with HTTP 502. When the decode stream omits `usage`, "
@@ -241,6 +248,13 @@ COMPLETIONS = Page(
                 ),
                 (
                     "Any other predictive admission refusal",
+                    "429",
+                    "`server_overloaded_error`",
+                    "yes",
+                ),
+                (
+                    "Lower-priority request blocked by `serving.p1_max_pressure` or "
+                    "`serving.p2_max_pressure` without a free class queue slot",
                     "429",
                     "`server_overloaded_error`",
                     "yes",

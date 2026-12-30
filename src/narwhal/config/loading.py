@@ -300,6 +300,7 @@ _ENGINE_SPEC_KEYS = {
     "shared_device",
     "node",
     "hardware",
+    "backfill",
 }
 _SHARED_DEVICE_KEYS = {"group", "gpu_uuid", "device_allowance", "gpu_memory_utilization"}
 
@@ -329,6 +330,10 @@ def _read_engine(
     if not isinstance(pin, bool):
         problems.append(f"{label}.pin must be a boolean")
         return None
+    backfill = e.get("backfill", _ENGINE["backfill"])
+    if not isinstance(backfill, bool):
+        problems.append(f"{label}.backfill must be a boolean")
+        return None
     iid = _read_name(problems, f"{label}.iid", e["iid"])
     url = _read_endpoint(problems, f"{label}.url", e["url"], ("http",))
     attestation = e.get("attestation_url", _ENGINE["attestation_url"])
@@ -356,6 +361,7 @@ def _read_engine(
         shared_device=_read_shared_device(problems, label, e.get("shared_device")),
         node=node,
         hardware=_read_hardware(problems, e.get("hardware"), f"{label}.hardware"),
+        backfill=backfill,
     )
 
 

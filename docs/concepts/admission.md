@@ -29,7 +29,7 @@ Every completion request passes through these checks in order:
 
 `--max-concurrent` on `narwhal-serve` caps concurrent admitted requests (or `serving.max_connections` when `--max-concurrent` is unset). Each admitted request holds one admission seat until completion.
 
-Ingress counts every admitted and queued completion request in the router. Once that total reaches the seat limit plus `serving.queue_capacity`, ingress rejects new arrivals with HTTP 429.
+Ingress counts every admitted and queued completion request in the router. Once that total reaches the seat limit plus total queue capacity, ingress rejects new arrivals with HTTP 429. Non-`P0` traffic cannot consume `P0`'s reserved `serving.queue_capacity` slots.
 
 ## Saturation
 
@@ -46,6 +46,27 @@ A queued request leaves without dispatching in three cases:
 - Wait time exceeds `serving.queue_timeout_s`, so the router returns HTTP 504 (`queue_expired` for an admission seat, or `expired` with `Request deadline expired` for a prefill seat).
 - The request reaches its overall request deadline.
 - In `predictive` mode, the request fails an admission check while waiting, so the router refuses it.
+
+### Priority classes
+
+The router supports three priority classes: `P0` for primary SLO traffic, `P1` for secondary traffic, and `P2` for background work. Untagged requests always default to `P0`.
+
+Configure `serving.priority_header` or `serving.priority_auth_env` to enable priority tagging. The router reads `P0`, `P1`, or `P2` from the configured lowercase HTTP header or the `narwhal_priority` body field, and strips `narwhal_priority` before forwarding requests to engines. When `serving.priority_auth_env` is set, the router verifies Bearer credentials against a shared secret or a JSON token-to-priority map. Authenticated callers can downgrade priority below their credential class, and can never upgrade above it.
+
+The router enforces isolation across priority queues and admission checks:
+
+- Admission and seat queues serve `P0` before `P1`, and `P1` before `P2`, in arrival order within each class.
+- The router caps `P1` and `P2` waiters at `p1_queue_capacity` and `p2_queue_capacity` so they never consume `P0` queue slots.
+- When pool load exceeds `p1_max_pressure` or `p2_max_pressure`, the router queues lower-priority requests or returns HTTP 429 (`server_overloaded_error`) with `reason: "priority_pressure"`.
+- The router holds `P2` requests while any `P0` waiter is queued and excludes `P2` from urgent role-switch alarms.
+
+The router also protects `P0` prefix caches and decode seats during contention:
+
+- The router attaches a `cache_salt` namespace to unsalted `P2` requests on vLLM and SGLang.
+- Setting `backfill: true` on one or more fleet engines confines `P2` prefill strictly to those engines.
+- Under `P0` decode seat pressure or urgent demand, the router preempts active `P2` decode streams to free seats.
+- The router aborts each preempted upstream stream immediately without penalizing engine health or circuit breakers.
+- Preempted streams finish with `finish_reason: "preempted"`, `narwhal_resume` metadata, and journal `outcome: "preempted"`.
 
 ## Predictive admission
 

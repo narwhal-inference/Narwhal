@@ -27,6 +27,21 @@ description: "Fields under spec.serving for admission, limits, queuing, retries,
 
 A positive `queue_capacity` requires a positive `queue_timeout_s`.
 
+## Priority admission
+
+| NarwhalFleet field | Router fleet file key | Default | Values | Meaning |
+| --- | --- | --- | --- | --- |
+| `serving.priorityHeader` | `serving.priority_header` | `""` | Empty, or a lowercase HTTP header name | Lowercase HTTP header name for request priority tags (P0, P1, or P2). Empty disables header tagging. |
+| `serving.priorityAuthEnv` | `serving.priority_auth_env` | `""` | Empty, or an uppercase environment variable name | Environment variable holding a Bearer token secret or JSON token-to-priority map. Empty skips credential checks. |
+| `serving.p1QueueCapacity` | `serving.p1_queue_capacity` | `0` | 0 or greater | Queued P1 requests permitted without consuming P0 queue slots. Zero disables P1 queueing. |
+| `serving.p1QueueTimeoutS` | `serving.p1_queue_timeout_s` | `0.0` | 0 or greater, and greater than 0 when queueing P1 without `queue_timeout_s` | Seconds a P1 request may wait in queues. Zero falls back to `queue_timeout_s`. |
+| `serving.p1MaxPressure` | `serving.p1_max_pressure` | `0.0` | 0 or greater | Maximum pool load ratio allowing P1 admission. Zero disables the pressure ceiling. |
+| `serving.p2QueueCapacity` | `serving.p2_queue_capacity` | `0` | 0 or greater | Queued P2 requests permitted without consuming P0 queue slots. Zero disables P2 queueing. |
+| `serving.p2QueueTimeoutS` | `serving.p2_queue_timeout_s` | `0.0` | 0 or greater, and greater than 0 when queueing P2 without `queue_timeout_s` | Seconds a P2 request may wait in queues. Zero falls back to `queue_timeout_s`. |
+| `serving.p2MaxPressure` | `serving.p2_max_pressure` | `0.0` | 0 or greater, and at most `p1_max_pressure` when both are positive | Maximum pool load ratio allowing P2 admission. Zero disables the pressure ceiling. |
+
+Untagged requests default to `P0`. `P1` and `P2` queues never consume `P0` queue capacity. `P2` waits whenever `P0` waiters are queued or pool load exceeds `p2_max_pressure`.
+
 ## Retries
 
 | NarwhalFleet field | Router fleet file key | Default | Values | Meaning |
