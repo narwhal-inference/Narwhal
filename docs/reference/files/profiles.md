@@ -80,11 +80,11 @@ The router predicts prefill and decode times from each row, clamping any negativ
 ```text
 prefill_time(x)            = ttft_a * x^2 + ttft_b * x + ttft_c + split_step(x)
 cached_prefill(p, s)       = cached_ttft_a * (2 * p * s + s^2) + cached_ttft_b * s + cached_ttft_d * p + cached_ttft_c + split_step(s)
-host_cached_prefill(g,h,s) = host_cached_ttft_a * (2 * (g + h) * s + s^2) + host_cached_ttft_b * s + host_cached_ttft_d * h + host_cached_ttft_c + split_step(s)
+host_cached_prefill(g,h,s) = host_cached_ttft_a * (2 * (g + h) * s + s^2) + host_cached_ttft_b * s + host_cached_ttft_d * h + gpu_linear * g + host_cached_ttft_c + split_step(s)
 token_interval             = tpot_slope * batch_tokens + tpot_request_slope * batch_requests + tpot_intercept
 ```
 
-The router uses `cached_prefill` or `host_cached_prefill` (with GPU prefix `g` and host prefix `h`) only when the prefix and suffix fall within the measured ranges.
+Here `gpu_linear` is `min(cached_ttft_d, host_cached_ttft_d)` when `cached_ttft_d` is set and `0` otherwise. The router uses `cached_prefill` or `host_cached_prefill` (with GPU prefix `g` and host prefix `h`) only when the prefix and suffix fall within the measured ranges.
 
 ## `profiles.samples.json`
 
