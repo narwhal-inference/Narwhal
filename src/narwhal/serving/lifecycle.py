@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 QUEUE_STAGES = ("admission", "prefill", "decode")
+CONTROL_HEADER = "X-Narwhal-Control-Token"
+CONTROL_HEADER_LOWER = "x-narwhal-control-token"
 
 
 class RequestLifecycle:
@@ -34,12 +36,14 @@ class RequestLifecycle:
         arrived: float,
         *,
         client_rid: str | None = None,
+        control_authenticated: bool = False,
     ) -> None:
         self.router = router
         self.request = request
         self.rid = request.rid
         self.arrived = arrived
         self.client_rid = client_rid
+        self.control_authenticated = control_authenticated
         self.admitted = False
         self.deadline = arrived + router.cfg.request_timeout_s
         self.ingress_timer: asyncio.Timeout | None = None
@@ -73,6 +77,7 @@ class RequestLifecycle:
         self.input_estimate: int | None = None
         self.input_source = "estimate"
         self.engine_prompt_tokens: int | None = None
+        self.engine_cached_tokens: int | None = None
         self.demand_pending = False
         self.p01_demand_pending = False
         self.demand_observation: ArrivalObservation | None = None
@@ -85,7 +90,12 @@ class RequestLifecycle:
 
     @classmethod
     def offered(
-        cls, router: NarwhalRouter, headers: dict[str, str], *, arrived: float | None = None
+        cls,
+        router: NarwhalRouter,
+        headers: dict[str, str],
+        *,
+        arrived: float | None = None,
+        control_authenticated: bool = False,
     ) -> RequestLifecycle:
         """Create a lifecycle record for an arriving request and count offered demand."""
         seen = router._clock() if arrived is None else arrived
@@ -100,12 +110,14 @@ class RequestLifecycle:
             request,
             seen,
             client_rid=headers.get("x-request-id"),
+            control_authenticated=control_authenticated,
         )
         priority_header = router.cfg.serving.priority_header.lower()
         state.auth_headers = {
             k: v
             for k, v in headers.items()
-            if k.lower() == "authorization" or (priority_header and k.lower() == priority_header)
+            if k.lower() != CONTROL_HEADER_LOWER
+            and (k.lower() == "authorization" or (priority_header and k.lower() == priority_header))
         }
         if not refusals_retried(router):
             state.counted = True
@@ -204,6 +216,8 @@ class RequestLifecycle:
             self.router.retry_attempts += 1
         self.tokens = 0
         self.reported_tokens = None
+        self.engine_prompt_tokens = None
+        self.engine_cached_tokens = None
         self.first_at = self.last_at = self.prefilled_at = None
         self.prefill_iid = self.decode_iid = self.prefill_role = None
         self.request.output_len = 0
@@ -288,6 +302,45 @@ class RequestLifecycle:
         if self.reported_tokens is None and self.router.engines.dialect.token_ids:
             return self.tokens
         return self.reported_tokens
+
+    def attribution(self) -> dict[str, Any]:
+        """Build the control-authenticated engine and prefix-cache summary for this request."""
+        req = self.request
+        prompt_tokens = (
+            self.engine_prompt_tokens
+            if self.engine_prompt_tokens is not None
+            else max(0, req.input_len)
+        )
+        prefill_iid = self.prefill_iid
+        placed_gpu = req.cached_tokens.get(prefill_iid, 0) if prefill_iid else 0
+        placed_host = req.host_cached_tokens.get(prefill_iid, 0) if prefill_iid else 0
+        placement = req.cache_placement
+        if isinstance(placement, dict) and (
+            prefill_iid is None or placement.get("placed_iid") == prefill_iid
+        ):
+            placed_cand = placement.get("placed_cached_tokens")
+            if type(placed_cand) is int and placed_cand > placed_gpu:
+                placed_gpu = placed_cand
+            host_cand = placement.get("placed_host_cached_tokens")
+            if type(host_cand) is int and host_cand > placed_host:
+                placed_host = host_cand
+        cached = placed_gpu + placed_host
+        if cached == 0 and self.engine_cached_tokens is not None:
+            cached = self.engine_cached_tokens
+        if prompt_tokens > 0:
+            cached = min(prompt_tokens, max(0, cached))
+            hit_rate = round(cached / prompt_tokens, 4)
+        else:
+            cached = max(0, cached)
+            hit_rate = 0.0
+        return {
+            "engines": {"prefill": prefill_iid, "decode": self.decode_iid},
+            "prefix_cache": {
+                "cached_tokens": cached,
+                "prompt_tokens": prompt_tokens,
+                "hit_rate": hit_rate,
+            },
+        }
 
     def finish(
         self,

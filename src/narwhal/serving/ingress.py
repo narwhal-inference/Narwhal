@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import math
 from typing import TYPE_CHECKING, Any
@@ -14,7 +15,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..runtime.control_token import UNAUTHENTICATED_ERROR, authorized
-from .lifecycle import RequestLifecycle
+from .lifecycle import CONTROL_HEADER_LOWER, RequestLifecycle
 from .outcomes import INFLIGHT_LIMIT_MESSAGE
 from .records import deadline_response, overloaded_response
 from .response import RequestStreamResponse
@@ -92,7 +93,12 @@ class ServingIngress:
             await self.app(scope, receive, send)
             return
         router = self.router
-        state = RequestLifecycle.offered(router, dict(Headers(scope=scope)))
+        request_headers = Headers(scope=scope)
+        state = RequestLifecycle.offered(
+            router,
+            dict(request_headers),
+            control_authenticated=self._completion_authorized(request_headers),
+        )
         scope[LIFECYCLE] = state
         priority = state.request.priority
         p0_queue = router.cfg.serving.queue_capacity
@@ -161,6 +167,19 @@ class ServingIngress:
     def _authorized(self, scope: Scope) -> bool:
         header = Headers(scope=scope).get("authorization")
         return bool(self.control_token) and authorized(header, self.control_token)
+
+    def _completion_authorized(self, headers: Headers) -> bool:
+        """Return True when a completion request carries the router control token."""
+        token = self.control_token
+        if not token:
+            return False
+        given = headers.get(CONTROL_HEADER_LOWER)
+        if given is not None:
+            return given.isascii() and hmac.compare_digest(given.encode(), token.encode())
+        auth = headers.get("authorization")
+        if auth is not None:
+            return authorized(auth, token)
+        return False
 
     async def _control(self, scope: Scope, receive: Receive, send: Send) -> None:
         if not self._authorized(scope):
