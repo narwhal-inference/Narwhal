@@ -128,12 +128,12 @@ def _make_fake_session(
 
     def fetch_journal(limit: int) -> dict[str, Any]:
         if journal_path is not None:
-            return fleet_console._read_local_journal_snapshot(journal_path.parent, limit)
+            return fleet_console.read_local_journal_snapshot(journal_path.parent, limit)
         return {
             "mode": "fallback",
             "summary": None,
             "rows": [],
-            "note": "Remote request journal is not mounted locally; showing live router telemetry.",
+            "note": "Remote request journal is not mounted locally. Showing live router telemetry.",
         }
 
     def send_ask(
@@ -323,14 +323,18 @@ def test_console_ask_tab_sanitizes_paste_edits_cjk_and_streams_reasoning_and_leg
             "BACKSPACE",
             "ENTER",
             "\x0f",
+            "ESC",
+            "1",
             "q",
         ]
     )
     app = fleet_console.FleetConsole(session, out=out, keys=keys, clock=lambda: 30.0)
     assert app.run() == 0
+    assert app.active_tab == 0
 
     assert len(ask_calls) == 1
     assert ask_calls[0] == [{"role": "user", "content": "Hello 世界!"}]
+    assert app.handle_key("5", None) is False
     frame = _render_to_string(app, width=120, height=36)
     plain_frame = re.sub(r"\x1b\[[0-9;]*m", "", frame)
     assert frame.count("╭") == 1
@@ -373,7 +377,7 @@ def test_console_viewports_80x24_120x36_themes_and_no_color(
         app.poll_watch()
 
         for tab_idx in range(len(fleet_console.TABS)):
-            app._switch_tab(tab_idx)
+            app.handle_key(str(tab_idx + 1), None)
             rendered = _render_to_string(
                 app,
                 width=width,
@@ -446,8 +450,19 @@ def test_run_console_reuses_one_ssh_tunnel_across_watch_explain_and_ask(
     subs = parser.add_subparsers(dest="action", required=True)
     fleet_console.add_console_parser(subs)
 
+    from narwhal.files import write_private
+
+    monkeypatch.chdir(tmp_path)
+    layout_yaml = Path(__file__).resolve().parents[2] / "deploy/layouts/ssh/fleet.yaml"
     fleet_file = tmp_path / "narwhal-fleet.yaml"
-    fleet_file.write_text("kind: NarwhalFleet\n", encoding="utf-8")
+    fleet_file.write_text(layout_yaml.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "ssh.known_hosts").write_text(
+        "host-a ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n", encoding="utf-8"
+    )
+    write_private(
+        tmp_path / "narwhal-fleet-secrets.yaml",
+        f"routerToken: {'ab' * 32}\nattestationKey: {'cd' * 32}\nengineKey: {'ef' * 32}\n".encode(),
+    )
     sock_path = tmp_path / "router.sock"
 
     forward_opens = 0
@@ -457,13 +472,13 @@ def test_run_console_reuses_one_ssh_tunnel_across_watch_explain_and_ask(
     def fake_forwarded(_env, _logs):
         nonlocal forward_opens
         forward_opens += 1
-        yield fleet_cli.Reach(sockets={"http://10.0.0.1:8000": sock_path}, held=())
+        yield fleet_cli.Reach(sockets={"http://192.0.2.10:8000": sock_path}, held=())
 
     class FakeReader:
         def __init__(self, client, check=None):
             self.client = client
             self.check = check
-            self.url = "http://10.0.0.1:8000"
+            self.url = "http://192.0.2.10:8000"
 
         def __enter__(self):
             return self
@@ -481,7 +496,7 @@ def test_run_console_reuses_one_ssh_tunnel_across_watch_explain_and_ask(
         return {
             "status": "answered",
             "router": urls[0],
-            "model": "demo-model",
+            "model": "served-model",
             "reply": "tunnel reply",
             "ttft_s": 0.1,
             "output_tokens": 2,
@@ -489,15 +504,6 @@ def test_run_console_reuses_one_ssh_tunnel_across_watch_explain_and_ask(
             "engines": {"prefill": "n1", "decode": "n3"},
         }
 
-    monkeypatch.setattr(
-        fleet_console,
-        "_load_env_from_fleet",
-        lambda _args, _env: {
-            "NARWHAL_ROUTER_URL": "http://10.0.0.1:8000",
-            "NARWHAL_ROUTER_TOKEN": "ab" * 32,
-            "NARWHAL_ENGINE_MODEL_NAME": "demo-model",
-        },
-    )
     monkeypatch.setattr(fleet_cli, "forwarded", fake_forwarded)
     monkeypatch.setattr(fleet_console, "Reader", FakeReader)
     monkeypatch.setattr(fleet_ask, "ask_remote", fake_ask_remote)
@@ -507,7 +513,41 @@ def test_run_console_reuses_one_ssh_tunnel_across_watch_explain_and_ask(
     keys = KeyStream(["2", "5", "ENTER", *"ping", "ENTER", "1", "q"])
     assert fleet_console.run_console(args, keys=keys, out=out) == 0
     assert forward_opens == 1
-    assert seen_sockets == [{"http://10.0.0.1:8000": sock_path}]
+    assert seen_sockets == [{"http://192.0.2.10:8000": sock_path}]
+
+
+def test_run_console_rejects_non_tty_streams_with_exit_code_two(capsys):
+    from narwhal import command
+
+    parser = command.build_parser()
+    args = parser.parse_args(["fleet", "console", "--router", "http://127.0.0.1:8000"])
+    assert fleet_console.run_console(args, stdin=io.StringIO(""), out=io.StringIO()) == 2
+    assert "interactive terminal" in capsys.readouterr().err
+
+
+def test_console_logs_tab_strips_escape_sequences():
+    def bad_logs(_limit: int):
+        return (
+            [
+                LogLine(
+                    "router\x1b]9;pwn\x07",
+                    "router",
+                    "2026-04-01T12:00:01Z",
+                    "hello\x1b[2J\x9cworld",
+                )
+            ],
+            None,
+        )
+
+    session = _make_fake_session()
+    session.fetch_logs = bad_logs
+    app = fleet_console.FleetConsole(session, clock=lambda: 50.0)
+    app.poll_watch()
+    app.handle_key("3", None)
+    rendered = _render_to_string(app, width=100, height=28, no_color=True)
+    assert "\x1b" not in rendered
+    assert "\x9c" not in rendered
+    assert "hello[2Jworld" in rendered
 
 
 def test_run_console_rejects_non_positive_tail_and_max_tokens(capsys):
@@ -518,46 +558,84 @@ def test_run_console_rejects_non_positive_tail_and_max_tokens(capsys):
         args = parser.parse_args(
             ["fleet", "console", "--router", "http://127.0.0.1:8000", bad_flag, "0"]
         )
-        assert fleet_cli.run(args) == 2
+        assert fleet_console.run_console(args, keys=KeyStream(["q"]), out=_FakeTTYOut()) == 2
         assert bad_flag in capsys.readouterr().err
 
 
 def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeypatch):
+    import functools
+
+    import httpx
+
     from narwhal import command
     from narwhal.dev import deploy_commands
+    from narwhal.fleet.routers import RouterClient
 
     class _TTYIn(io.StringIO):
         def isatty(self) -> bool:
             return True
 
     parser = command.build_parser()
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "ab" * 32)
 
-    called_ssh = 0
+    router_requests: list[str] = []
 
-    def fake_ssh(_args, _timeout, console=None):
-        nonlocal called_ssh
-        _ = console
-        called_ssh += 1
-        return {
-            "action": "drain",
-            "outcome": "ok",
-            "router": "http://127.0.0.1:8000",
-            "changes": [],
-        }
+    def handler(req: httpx.Request) -> httpx.Response:
+        router_requests.append(f"{req.method} {req.url.path}")
+        if req.url.path == "/narwhal/state":
+            return httpx.Response(
+                200,
+                json={
+                    "ha": {"role": "primary", "epoch": 1},
+                    "pools": {"prefill": ["n1"], "decode": ["n2"]},
+                    "membership": {
+                        "generation": 1,
+                        "engines": [
+                            {
+                                "iid": "n1",
+                                "role": "prefill",
+                                "state": "active",
+                                "accepts_new": True,
+                            },
+                            {"iid": "n2", "role": "decode", "state": "active", "accepts_new": True},
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "wave": {
+                    "id": "w1",
+                    "active": True,
+                    "ready_to_stop": False,
+                    "members": ["n1", "n2"],
+                },
+                "engines": {
+                    "n1": {"state": "draining", "accepts_new": False},
+                    "n2": {"state": "draining", "accepts_new": False},
+                },
+            },
+        )
 
-    monkeypatch.setattr(fleet_cli, "_ssh", fake_ssh)
+    monkeypatch.setattr(
+        fleet_cli,
+        "RouterClient",
+        functools.partial(RouterClient, transport=httpx.MockTransport(handler), retry_s=0),
+    )
     monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
     monkeypatch.setattr("sys.stdout", _FakeTTYOut())
 
     declined = parser.parse_args(["fleet", "drain", "--wave", "--router", "http://127.0.0.1:8000"])
     assert fleet_cli.run(declined) == 130
-    assert called_ssh == 0
+    assert router_requests == []
 
     bypassed = parser.parse_args(
         ["fleet", "drain", "--wave", "--yes", "--router", "http://127.0.0.1:8000"]
     )
     assert fleet_cli.run(bypassed) == 0
-    assert called_ssh == 1
+    assert any("drain" in item for item in router_requests)
+    count_after_wave = len(router_requests)
 
     monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
     monkeypatch.setattr("sys.stdout", _FakeTTYOut())
@@ -565,7 +643,7 @@ def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeyp
         ["fleet", "remove", "n1", "--router", "http://127.0.0.1:8000"]
     )
     assert fleet_cli.run(remove_declined) == 130
-    assert called_ssh == 1
+    assert len(router_requests) == count_after_wave
 
     fleet_yaml = tmp_path / "narwhal-fleet.yaml"
     fleet_yaml.write_text("kind: NarwhalFleet\n", encoding="utf-8")
@@ -587,7 +665,7 @@ def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeyp
         ]
     )
     assert fleet_cli.run(restart_declined) == 130
-    assert called_ssh == 1
+    assert len(router_requests) == count_after_wave
 
     local_run = tmp_path / "local-dev"
     local_run.mkdir()

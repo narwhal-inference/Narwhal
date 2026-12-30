@@ -435,7 +435,7 @@ def _resolve_control_token(
     return read_token({ROUTER_TOKEN_ENV: token})
 
 
-def _read_local_journal_snapshot(directory: Path | None, tail: int) -> dict[str, Any]:
+def read_local_journal_snapshot(directory: Path | None, tail: int) -> dict[str, Any]:
     """Read a journal summary and tail rows from `directory` when `journal.jsonl` is accessible."""
     if directory is not None:
         try:
@@ -537,7 +537,7 @@ def open_console_session(
                 router=lambda: router_url,
                 fetch_watch=fetch_local_watch,
                 fetch_logs=fetch_local_logs,
-                fetch_journal=lambda limit: _read_local_journal_snapshot(root, limit),
+                fetch_journal=lambda limit: read_local_journal_snapshot(root, limit),
                 send_ask=send_local_ask,
                 model=ctx.model,
                 instance=root,
@@ -631,7 +631,7 @@ def open_console_session(
                 router=lambda: k8s_reader.url,
                 fetch_watch=lambda: k8s_reader.fetch(k8s_reader.url),
                 fetch_logs=fetch_k8s_logs,
-                fetch_journal=lambda limit: _read_local_journal_snapshot(directory, limit),
+                fetch_journal=lambda limit: read_local_journal_snapshot(directory, limit),
                 send_ask=send_k8s_ask,
                 model=loaded.get("NARWHAL_ENGINE_MODEL_NAME"),
                 instance=directory or args.fleet,
@@ -716,7 +716,7 @@ def open_console_session(
             router=lambda: reader.url,
             fetch_watch=lambda: reader.fetch(reader.url),
             fetch_logs=fetch_ssh_logs,
-            fetch_journal=lambda limit: _read_local_journal_snapshot(directory, limit),
+            fetch_journal=lambda limit: read_local_journal_snapshot(directory, limit),
             send_ask=send_ssh_ask,
             model=loaded.get("NARWHAL_ENGINE_MODEL_NAME"),
             instance=directory or args.fleet,
@@ -799,6 +799,7 @@ class FleetConsole:
         self.palette_active = False
         self.palette_editor = InlineEditor()
         self.status_notice: str | None = None
+        self._typeahead: deque[str] = deque()
 
         self._samples: deque[dev_watch.Sample] = deque()
         self._history: deque[dict[str, Any]] = deque(maxlen=dev_watch.TREND_FRAMES - 1)
@@ -1016,7 +1017,9 @@ class FleetConsole:
             self.refresh_journal()
 
     def _poll_key(self, reader: KeyReader, timeout_s: float) -> tuple[str | None, bool]:
-        """Read one keystroke from `reader` and check `reader.eof` immediately."""
+        """Return buffered typeahead or read one keystroke from `reader`, checking `reader.eof`."""
+        if self._typeahead:
+            return self._typeahead.popleft(), False
         if getattr(reader, "eof", False):
             return None, True
         try:
@@ -1120,8 +1123,11 @@ class FleetConsole:
         reasoning_ended: float | None = None
         content_started = False
 
+        stop_stream_poll = False
+
         def poll_stream_keys() -> None:
-            if reader is None or self._should_quit:
+            nonlocal stop_stream_poll
+            if reader is None or self._should_quit or stop_stream_poll:
                 return
             while True:
                 key, is_eof = self._poll_key(reader, 0.0)
@@ -1139,6 +1145,8 @@ class FleetConsole:
                     self.ask_reasoning_expanded = not self.ask_reasoning_expanded
                     exchange.turn.expanded = self.ask_reasoning_expanded
                     continue
+                self._typeahead.append(key)
+                stop_stream_poll = True
                 return
 
         def refresh_live() -> None:
@@ -1535,7 +1543,13 @@ class FleetConsole:
         figures.add_column("95th percentile", justify="right", no_wrap=True)
         figures.add_column("trend", ratio=1, no_wrap=True)
 
-        empty_spark = ("·" if not ascii_only else ".", "") if muted else ("▁", palette.rule)
+        empty_spark = (
+            (".", "" if muted else palette.rule)
+            if ascii_only
+            else ("·", "")
+            if muted
+            else ("▁", palette.rule)
+        )
         for label, key, slo_target in (
             ("time to first token", "ttft_s", ttft_slo),
             ("time per output token", "tpot_s", tpot_slo),
@@ -1673,6 +1687,7 @@ class FleetConsole:
         summary = Text.assemble(*summary_parts, no_wrap=True, overflow="ellipsis")
         sections: list[RenderableType] = [summary]
 
+        sep = " | " if ascii_only else " · "
         scoring = doc.get("scoring")
         if not isinstance(scoring, Mapping):
             sections.append(
@@ -1688,7 +1703,9 @@ class FleetConsole:
             result_color = (
                 "green" if scoring.get("applied") else "yellow" if result_label == "HELD" else "red"
             )
-            reason_suffix = f" · {scoring['reason']}" if (compact and scoring.get("reason")) else ""
+            reason_suffix = (
+                f"{sep}{scoring['reason']}" if (compact and scoring.get("reason")) else ""
+            )
             res_cell = Text(*chip(result_label, result_color, no_color=muted))
             if reason_suffix:
                 res_cell.append(reason_suffix)
@@ -1710,7 +1727,7 @@ class FleetConsole:
                 f"{fleet_explain._fmt_pct(scoring.get('candidate_decode_ratio'))}"
             )
             if compact:
-                decision_tbl.add_row("TTFT / Decode", f"TTFT {ttft_row} · decode {dec_row}")
+                decision_tbl.add_row("TTFT / Decode", f"TTFT {ttft_row}{sep}decode {dec_row}")
             else:
                 decision_tbl.add_row("Projected TTFT", ttft_row)
                 decision_tbl.add_row("Decode ratio", dec_row)
@@ -1777,6 +1794,7 @@ class FleetConsole:
         *,
         palette: NarwhalTheme,
         muted: bool,
+        ascii_only: bool = False,
         body_budget: int,
     ) -> RenderableType:
         """Render Tab 3 (`Logs`) with redacted log lines and `UP`/`DOWN` viewport scrolling."""
@@ -1796,14 +1814,16 @@ class FleetConsole:
                 if needle
                 else "No log lines available yet (press r to refresh)."
             )
-            return Text(self._redactor.text(note), style="" if muted else palette.muted)
+            return Text(
+                sanitize_paste(self._redactor.text(note)), style="" if muted else palette.muted
+            )
 
         end_idx = max(1, min(len(matching), self.log_scroll + 1))
         start_idx = max(0, end_idx - max_rows)
         visible = matching[start_idx:end_idx]
+        hint_suffix = "| Up/Down scroll | r refresh" if ascii_only else "· ↑/↓ scroll · r refresh"
         header = Text(
-            f"Redacted logs ({start_idx + 1}-{end_idx} of {len(matching)} "
-            "· ↑/↓ scroll · r refresh)",
+            f"Redacted logs ({start_idx + 1}-{end_idx} of {len(matching)} {hint_suffix})",
             style="" if muted else palette.muted,
             no_wrap=True,
             overflow="ellipsis",
@@ -1811,10 +1831,10 @@ class FleetConsole:
         rows: list[RenderableType] = [header]
         for entry in visible:
             safe_entry = deploy_logs.LogLine(
-                source=self._redactor.text(entry.source),
+                source=sanitize_paste(self._redactor.text(entry.source)),
                 role=entry.role,
                 timestamp=entry.timestamp,
-                text=self._redactor.text(entry.text),
+                text=sanitize_paste(self._redactor.text(entry.text)),
             )
             formatted = deploy_logs.format_line(safe_entry, no_color=muted)
             formatted.no_wrap = True
@@ -1830,7 +1850,7 @@ class FleetConsole:
         body_budget: int,
     ) -> RenderableType:
         """Render Tab 4 (`Journal`) from `journal.jsonl` or router telemetry fallback."""
-        data = self.journal_data or _read_local_journal_snapshot(self.session.instance, self.tail)
+        data = self.journal_data or read_local_journal_snapshot(self.session.instance, self.tail)
         sections: list[RenderableType] = []
 
         if data.get("mode") == "file" and isinstance(data.get("summary"), Mapping):
@@ -2156,6 +2176,7 @@ class FleetConsole:
             tab_body = self._build_logs_body(
                 palette=palette,
                 muted=muted,
+                ascii_only=ascii_only,
                 body_budget=body_budget,
             )
         elif self.active_tab == 3:
@@ -2335,6 +2356,19 @@ def run_console(
             print(f"narwhal: {context}: {err}", file=sys.stderr)
             return 2
         return failure("narwhal", context, err, 2)
+
+    in_stream = sys.stdin if stdin is None else stdin
+    out_stream = sys.stdout if out is None else out
+    if keys is None and max_frames is None:
+        in_tty = bool(getattr(in_stream, "isatty", lambda: False)())
+        out_tty = bool(getattr(out_stream, "isatty", lambda: False)())
+        if not (in_tty and out_tty):
+            return failure(
+                "narwhal",
+                context,
+                ValueError("fleet console requires an interactive terminal"),
+                2,
+            )
 
     try:
         raw_tail = getattr(args, "tail", None)

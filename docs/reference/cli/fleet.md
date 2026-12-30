@@ -62,7 +62,7 @@ narwhal fleet drain [-h] [--format {text,json}] [--wave] [--target {ssh,kubernet
 
 The target rules of `status` apply. Pass either `ENGINE` or `--wave`, not both. `--deadline` is positive and at most 86400. `--timeout` is positive.
 
-With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it prompts for confirmation on an interactive terminal (unless `--yes` or `--format json` is set), prints an HTTP 503 warning on stderr, and drains every member as one whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` for each target, adding the router's reason when the outcome is not `ok`. When `drain` fails before finding the primary router, it omits ` at <router>`.
+With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, an interactive terminal prompts for confirmation unless `--yes` or `--format json` is set. `drain` then prints an HTTP 503 warning on stderr and drains every member as one whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` for each target, adding the router's reason when the outcome is not `ok`. When `drain` fails before finding the primary router, it omits ` at <router>`.
 
 | Outcome | Exit status | Cause |
 | --- | --- | --- |

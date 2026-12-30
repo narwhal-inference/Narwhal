@@ -289,6 +289,61 @@ def test_doctor_fix_refuses_symlinked_secrets_file(tmp_path: Path):
     assert (real_target.stat().st_mode & 0o777) == 0o644
 
 
+def test_doctor_fix_refuses_symlinked_parent_dir_and_outside_workspace_secrets(tmp_path: Path):
+    work = tmp_path / "workspace"
+    work.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    outside_token = outside / "router-token"
+    outside_token.write_text("do not chmod via parent symlink\n", encoding="utf-8")
+    outside_token.chmod(0o644)
+    (work / "runs").mkdir()
+    (work / "runs" / "dev").symlink_to(outside)
+
+    local_checks = doctor.run_checks(
+        target="local",
+        cwd=work,
+        fix=True,
+        which=lambda name: f"/usr/bin/{name}",
+        run_cmd=_fake_ok,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    local_by_name = {item.name: item for item in local_checks}
+    assert local_by_name["secrets_permissions"].status == "fail"
+    assert (outside_token.stat().st_mode & 0o777) == 0o644
+
+    escaped_secret = outside / "victim-secrets.yaml"
+    escaped_secret.write_text("routerToken: " + "a" * 64 + "\n", encoding="utf-8")
+    escaped_secret.chmod(0o644)
+    ssh_fleet = work / "narwhal-fleet.yaml"
+    ssh_fleet.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "spec:\n"
+        "  ssh:\n"
+        "    secretsFile: ../outside/victim-secrets.yaml\n",
+        encoding="utf-8",
+    )
+    ssh_checks = doctor.run_checks(
+        target="ssh",
+        fleet=ssh_fleet,
+        cwd=work,
+        fix=True,
+        which=lambda name: f"/usr/bin/{name}",
+        run_cmd=_fake_ok,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    ssh_by_name = {item.name: item for item in ssh_checks}
+    assert ssh_by_name["secrets_permissions"].status == "fail"
+    assert "outside workspace" in ssh_by_name["secrets_permissions"].detail
+    assert (escaped_secret.stat().st_mode & 0o777) == 0o644
+
+
 def test_doctor_fix_initializes_missing_local_manifest_in_text_and_json(
     tmp_path: Path, monkeypatch, capsys
 ):

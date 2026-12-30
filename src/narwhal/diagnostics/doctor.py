@@ -218,7 +218,27 @@ def _discover_workspace_secret_files(
     return unique
 
 
-def _check_one_secret_file(sec_path: Path, *, fix: bool) -> CheckResult:
+def _within_allowed_roots_without_symlinks(path: Path, allowed_roots: Sequence[Path]) -> bool:
+    """Return True when `path` sits inside an allowed root with zero symlinked ancestors."""
+    target_abs = os.path.abspath(os.fspath(path))
+    parent_abs = Path(os.path.dirname(target_abs))
+    for root in allowed_roots:
+        root_str = os.path.abspath(os.fspath(root))
+        try:
+            common = os.path.commonpath([root_str, target_abs])
+        except ValueError:
+            continue
+        if common == root_str and not _has_symlink_ancestor(parent_abs, Path(root_str)):
+            return True
+    return False
+
+
+def _check_one_secret_file(
+    sec_path: Path,
+    *,
+    fix: bool,
+    allowed_roots: Sequence[Path] = (),
+) -> CheckResult:
     """Inspect permissions on `sec_path` and apply `0600` remediation when `fix` is True."""
     try:
         st = os.lstat(sec_path)
@@ -257,6 +277,13 @@ def _check_one_secret_file(sec_path: Path, *, fix: bool) -> CheckResult:
             f"{sec_path} mode {oct(mode)} allows group or world access",
             fix=f"chmod 600 {sec_path}",
         )
+    if allowed_roots and not _within_allowed_roots_without_symlinks(sec_path, allowed_roots):
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"refused to repair {sec_path} outside workspace or through symlinked directory",
+            fix=f"chmod 600 {sec_path}",
+        )
     expected_uid = os.geteuid() if hasattr(os, "geteuid") else st.st_uid
     if st.st_uid != expected_uid:
         return CheckResult(
@@ -277,11 +304,15 @@ def _check_one_secret_file(sec_path: Path, *, fix: bool) -> CheckResult:
         )
     try:
         fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode) or fst.st_uid != expected_uid:
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or fst.st_uid != expected_uid
+            or (st.st_dev, st.st_ino) != (fst.st_dev, fst.st_ino)
+        ):
             return CheckResult(
                 "secrets_permissions",
                 "fail",
-                f"{sec_path} failed regular-file ownership verification",
+                f"{sec_path} failed regular-file identity or ownership verification",
                 fix=f"chmod 600 {sec_path}",
             )
         os.fchmod(fd, 0o600)
@@ -516,6 +547,7 @@ def _check_ssh(
     which: Callable[[str], str | None],
     extra_secrets: Sequence[Path] = (),
     fix: bool = False,
+    allowed_roots: Sequence[Path] = (),
 ) -> list[CheckResult]:
     checks: list[CheckResult] = []
     if which("ssh"):
@@ -576,12 +608,16 @@ def _check_ssh(
                 )
             )
         else:
-            secret_results.append(_check_one_secret_file(sec_path, fix=fix))
+            secret_results.append(
+                _check_one_secret_file(sec_path, fix=fix, allowed_roots=allowed_roots)
+            )
     for candidate in extra_secrets:
         key = os.path.abspath(os.fspath(candidate))
         if key not in seen_secrets:
             seen_secrets.add(key)
-            secret_results.append(_check_one_secret_file(candidate, fix=fix))
+            secret_results.append(
+                _check_one_secret_file(candidate, fix=fix, allowed_roots=allowed_roots)
+            )
     if secret_results:
         checks.append(_merge_secret_checks(secret_results))
     return checks
@@ -700,6 +736,18 @@ def run_checks(
         manifest_check,
         _check_credentials(environ),
     ]
+    allowed_roots: list[Path] = [base]
+    if run_dir is not None and not _has_symlink_ancestor(_local_run_directory(run_dir, base), base):
+        allowed_roots.append(_local_run_directory(run_dir, base))
+    if (
+        manifest_path is not None
+        and not manifest_path.parent.is_symlink()
+        and (
+            _within_allowed_roots_without_symlinks(manifest_path, (base,))
+            or not _has_symlink_ancestor(manifest_path.parent, manifest_path.parent)
+        )
+    ):
+        allowed_roots.append(manifest_path.parent)
     workspace_secrets = _discover_workspace_secret_files(target, run_dir, base)
     if target == "local":
         effective_local_run = _local_run_directory(run_dir, base) if run_dir else None
@@ -711,7 +759,10 @@ def run_checks(
         if workspace_secrets:
             checks.append(
                 _merge_secret_checks(
-                    [_check_one_secret_file(path, fix=fix) for path in workspace_secrets]
+                    [
+                        _check_one_secret_file(path, fix=fix, allowed_roots=allowed_roots)
+                        for path in workspace_secrets
+                    ]
                 )
             )
     elif target == "ssh":
@@ -722,6 +773,7 @@ def run_checks(
                 which=which,
                 extra_secrets=workspace_secrets,
                 fix=fix,
+                allowed_roots=allowed_roots,
             )
         )
     else:
@@ -730,7 +782,10 @@ def run_checks(
         if workspace_secrets:
             checks.append(
                 _merge_secret_checks(
-                    [_check_one_secret_file(path, fix=fix) for path in workspace_secrets]
+                    [
+                        _check_one_secret_file(path, fix=fix, allowed_roots=allowed_roots)
+                        for path in workspace_secrets
+                    ]
                 )
             )
     return checks
