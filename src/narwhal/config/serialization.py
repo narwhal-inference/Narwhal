@@ -143,6 +143,8 @@ def document(config: FleetConfig) -> dict[str, Any]:
         out["engine_contract"] = config.engine_contract.fields()
     if config.hardware is not None:
         out["hardware"] = config.hardware.fields()
+    if config.autoscaling is not None:
+        out["autoscaling"] = config.autoscaling.fields()
     return versioned(FLEET, out)
 
 

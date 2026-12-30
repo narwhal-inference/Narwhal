@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from ..backends import load as load_backend
 from ..contracts import FLEET, ContractVersionError, validate_document
+from ..scheduling.autoscaling import AutoscalingConfig
 from ..scheduling.control import SLO, Thresholds
 from ..serving.policy import ServingPolicy
 from ..types import Role
@@ -37,6 +38,7 @@ def _defaults(model: type) -> dict[str, Any]:
 
 _SLO = _defaults(SLO)
 _THRESHOLDS = _defaults(Thresholds)
+_AUTOSCALING = _defaults(AutoscalingConfig)
 _PROFILE_VALIDATION = _defaults(ProfileValidationPolicy)
 _CONTRACT = _defaults(EngineContract)
 _FLEET = _defaults(FleetConfig)
@@ -78,6 +80,7 @@ def load(path: str | Path) -> FleetConfig:
         )
     )
     hardware = _read_hardware(problems, raw.get("hardware"))
+    autoscaling = _read_autoscaling(problems, raw.get("autoscaling"))
     engine_contract = _read_contract(problems, raw.get("engine_contract"), sections["engine"])
     calibration_path = _read_str(
         problems,
@@ -100,6 +103,7 @@ def load(path: str | Path) -> FleetConfig:
         attestation_key_path=Path(key_path) if key_path else None,
         engine_contract=engine_contract,
         hardware=hardware,
+        autoscaling=autoscaling,
         profile_validation=profile_validation,
         **early,
         **_read_fleet_fields(problems, sections, _FLEET_FIELDS),
@@ -224,6 +228,19 @@ def _read_hardware(
     )
 
 
+def _read_autoscaling(problems: list[str], raw: object) -> AutoscalingConfig | None:
+    """Parse the optional `autoscaling` section from a raw fleet mapping."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        problems.append("autoscaling must be an object")
+        return None
+    _check_unknown(problems, "autoscaling", raw, _AUTOSCALING_KEYS)
+    return AutoscalingConfig(
+        **_read_fields(problems, "autoscaling", raw, _AUTOSCALING_READS, _AUTOSCALING)
+    )
+
+
 def _read_contract(
     problems: list[str], raw: object, engine_raw: dict[str, Any]
 ) -> EngineContract | None:
@@ -294,6 +311,7 @@ _KNOWN_KEYS = {
     "profiles",
     "engine_contract",
     "hardware",
+    "autoscaling",
 }
 
 _SLO_KEYS = {"ttft_s", "tpot_s", "router_overhead_s", "origin"}
@@ -464,6 +482,7 @@ _PROFILE_KEYS = {"path", "max_decode_fit_mape", "max_decode_cv_mape"}
 
 
 _ENGINE_CONTRACT_KEYS = {f.name for f in fields(EngineContract)}
+_AUTOSCALING_KEYS = {f.name for f in fields(AutoscalingConfig)}
 
 
 _HARDWARE_KEYS = {
@@ -591,6 +610,20 @@ _PROFILE_VALIDATION_READS: dict[str, Reader] = {
     "max_decode_fit_mape": _read_float,
     "max_decode_cv_mape": _read_float,
 }
+_AUTOSCALING_READS: dict[str, Reader] = {
+    "advisory": _read_bool,
+    "min_engines": _read_int,
+    "max_engines": _read_int,
+    "target_utilization": _read_float,
+    "kv_headroom_ratio": _read_float,
+    "refusal_window_s": _read_float,
+    "refusal_count_trigger": _read_int,
+    "scale_up_cooldown_s": _read_float,
+    "scale_down_cooldown_s": _read_float,
+    "hysteresis_margin": _read_float,
+    "scale_up_confirmations": _read_int,
+    "scale_down_confirmations": _read_int,
+}
 _CONTRACT_READS: dict[str, Reader] = {
     "engine_version": _read_str,
     "image_digest": _read_str,
@@ -690,4 +723,5 @@ def section_keys() -> dict[str, frozenset[str]]:
         **{name: frozenset(keys) for name, (_, _, keys) in _NESTED_SECTIONS.items()},
         "engine_contract": frozenset(_ENGINE_CONTRACT_KEYS),
         "hardware": frozenset(_HARDWARE_KEYS),
+        "autoscaling": frozenset(_AUTOSCALING_KEYS),
     }

@@ -7,7 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..types import Instance, Request, Role
-from .consolidation import ConsolidationSafety
+from .autoscaling import AutoscalingDecision, AutoscalingPolicy
+from .consolidation import ConsolidationEvidence, ConsolidationSafety
 from .demand import ArrivalObservation, Demand, DemandModel, OutputEstimates, rounded
 from .monitor import InstanceMonitor
 from .reactive import ReactivePolicy
@@ -90,6 +91,7 @@ class ReactiveController:
         evidence_min_arrivals: int = 10,
         demand_rise_tolerance: float = 0.25,
         decode_recovery: bool = False,
+        autoscaling: AutoscalingPolicy | None = None,
     ) -> None:
         self.monitor = monitor
         self.scheduler = scheduler
@@ -103,12 +105,15 @@ class ReactiveController:
         self.monitor_interval_s = monitor_interval_s
         self.movement_margin = movement_margin
         self._last_step = clock()
+        self.autoscaling = autoscaling
+        self._last_evidence: tuple[float, ConsolidationEvidence] | None = None
         self.demand = DemandModel(
             monitor,
             scheduler,
             clock,
             window_s=window_s,
             bucket_s=min(1.0, step_s, evidence_span_s),
+            track_p01=autoscaling is not None,
         )
         self.reactive = ReactivePolicy()
         self.scorer = SplitScorer(self.demand)
@@ -145,6 +150,8 @@ class ReactiveController:
         """Reset pending proposals and role-switch state after fleet membership changes."""
         self.reactive.reset(self)
         self.scheduler.roles.membership_changed()
+        if self.autoscaling is not None:
+            self.autoscaling.membership_changed()
 
     def _clamp_prefill_target(self, want: int) -> int:
         return max(
@@ -153,9 +160,18 @@ class ReactiveController:
         )
 
     def saw_arrival(
-        self, input_len: int, *, wanted_len: int | None = None, at: float | None = None
+        self,
+        input_len: int,
+        *,
+        wanted_len: int | None = None,
+        at: float | None = None,
+        priority: str = "P0",
     ) -> ArrivalObservation:
         """Record an arriving request's prompt and requested output lengths."""
+        if self.autoscaling is not None:
+            return self.demand.saw_arrival(
+                input_len, wanted_len=wanted_len, at=at, priority=priority
+            )
         return self.demand.saw_arrival(input_len, wanted_len=wanted_len, at=at)
 
     def saw_completion(
@@ -288,9 +304,34 @@ class ReactiveController:
             correction=correction,
         )
 
+    def evaluate_autoscaling(
+        self, *, now: float | None = None, evidence: ConsolidationEvidence | None = None
+    ) -> AutoscalingDecision | None:
+        """Evaluate the optional autoscaling policy and return its decision, or None."""
+        if self.autoscaling is None:
+            return None
+        at = self._clock() if now is None else now
+        if evidence is None:
+            if self._last_evidence is not None and self._last_evidence[0] == at:
+                evidence = self._last_evidence[1]
+            else:
+                evidence = self.safety.capture(at, estimates=self.demand.current_estimates())
+        decision = self.autoscaling.evaluate(self, now=at, evidence=evidence)
+        if self.scheduler.on_control_event is not None:
+            snap = decision.snapshot()
+            self.scheduler.on_control_event(
+                {
+                    "event": "autoscaling_decision",
+                    "at": at,
+                    **{key: value for key, value in snap.items() if key != "at"},
+                }
+            )
+        return decision
+
     def step(self, *, urgent: bool = False, scheduled: bool | None = None) -> Instance | None:
         """Run one role evaluation and return the switched engine, or None."""
         advances_cadence = not urgent if scheduled is None else scheduled
+        prev_step = self._last_step
         recovery = (
             self.consume_prefill_risk(self._clock())
             if urgent or self._prefill_urgency is not None
@@ -310,6 +351,8 @@ class ReactiveController:
             self.scheduler.roles.start_decode_cooldown(self.step_at)
         if recovery is not None and moved is not None and moved.role is Role.PREFILL:
             self._rearm_prefill_risk(self._clock())
+        if self.autoscaling is not None and advances_cadence and self._last_step != prev_step:
+            self.evaluate_autoscaling()
         return moved
 
     def within_floors(self, prefill: int) -> bool:

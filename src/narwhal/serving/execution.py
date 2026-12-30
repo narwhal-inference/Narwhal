@@ -845,14 +845,25 @@ async def serve_request(
             router.sizing_delays.add(router._clock() - sizing)
         router.input_lengths.add(req.input_len)
         if state.demand_observation is not None:
-            req.demand_arrival = router.controller.demand.resize_arrival(
-                state.demand_observation,
-                req.input_len,
-                req.wanted_len,
-                at=state.arrived,
-                cached_tokens=req.cached_tokens,
-                host_cached_tokens=req.host_cached_tokens,
-            )
+            if router.autoscaling is not None:
+                req.demand_arrival = router.controller.demand.resize_arrival(
+                    state.demand_observation,
+                    req.input_len,
+                    req.wanted_len,
+                    at=state.arrived,
+                    cached_tokens=req.cached_tokens,
+                    host_cached_tokens=req.host_cached_tokens,
+                    priority=req.priority,
+                )
+            else:
+                req.demand_arrival = router.controller.demand.resize_arrival(
+                    state.demand_observation,
+                    req.input_len,
+                    req.wanted_len,
+                    at=state.arrived,
+                    cached_tokens=req.cached_tokens,
+                    host_cached_tokens=req.host_cached_tokens,
+                )
             state.demand_observation = None
         prepared = await prepare_attempt(state, endpoint, body, engine_headers)
     except asyncio.CancelledError:

@@ -183,8 +183,8 @@ PAGES = (
         path="reference/telemetry/control-metrics.md",
         title="Role control metrics",
         description=(
-            "Router role change, controller decision, demand evidence, and decode floor metrics "
-            "with types, labels, and descriptions."
+            "Router role change, controller decision, autoscaling, demand evidence, and decode "
+            "floor metrics with types, labels, and descriptions."
         ),
         intro=(
             "A controller decision is a split of the engines between prefill and decode that "
@@ -221,6 +221,13 @@ PAGES = (
             Section("Controller decisions", "", "control", "narwhal_controller_.*"),
             Section("Role changes", "", "control", "narwhal_flips?_.*"),
             Section("Decode floor", "", "control", "narwhal_decode_.*"),
+            Section(
+                "Autoscaling",
+                "These metrics report capacity-weighted `P0` and `P1` engine targets and "
+                "autoscaling decisions. `P2` demand is excluded.",
+                "control",
+                "narwhal_autoscaling_.*",
+            ),
             Section(
                 "Demand evidence",
                 "These metrics report the evidence that gates a move of an engine from decode "
@@ -457,6 +464,21 @@ STATE: dict[str, Any] = {
         },
     },
     "demand_evidence": {"trend_ratio": 1.0, "risk_events": {"slot_wait": 1}},
+    "autoscaling": {
+        "enabled": True,
+        "advisory": True,
+        "desired_swing": 2,
+        "active_swing": 2,
+        "desired_total": 2,
+        "active_total": 2,
+        "pinned_total": 0,
+        "p01_prefill_work": 0.5,
+        "p01_decode_work": 0.5,
+        "p01_aggregate_work": 1.0,
+        "decode_kv_utilization": 0.25,
+        "refusal_count": 0,
+        "decisions": {"hold:within_band": 1},
+    },
     "attainment": {"pruned_buckets": 1, "pruned_outcomes": 1},
 }
 DEPLOYMENT_STATUS: dict[str, Any] = {

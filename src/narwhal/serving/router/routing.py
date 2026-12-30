@@ -39,6 +39,7 @@ from ...runtime.residency import ResidencySubscriptions
 from ...runtime.standby import lease_refused, lease_role
 from ...runtime.standby import ready as router_ready
 from ...runtime.transfer_refresh import TransferRefresh
+from ...scheduling.autoscaling import AutoscalingPolicy, disabled_autoscaling_snapshot
 from ...scheduling.controller import ReactiveController
 from ...scheduling.health import DriftTracker
 from ...scheduling.monitor import InstanceMonitor
@@ -288,6 +289,9 @@ class NarwhalRouter:
             "one, including KV handoff and decode seat wait",
             cfg.slo.tpot_s,
         )
+        self.autoscaling: AutoscalingPolicy | None = (
+            AutoscalingPolicy(cfg.autoscaling, clock=clock) if cfg.autoscaling is not None else None
+        )
         self.controller = ReactiveController(
             self.monitor,
             self.scheduler,
@@ -305,6 +309,7 @@ class NarwhalRouter:
             evidence_min_arrivals=cfg.reactive_evidence_min_arrivals,
             demand_rise_tolerance=cfg.reactive_demand_rise_tolerance,
             decode_recovery=cfg.reactive_decode_recovery,
+            autoscaling=self.autoscaling,
         )
         self.scheduler.switch_hold_s = 3 * cfg.reactive_step_s
         self.scheduler.output_estimator = self.controller.demand.output_estimator
@@ -829,9 +834,14 @@ class NarwhalRouter:
             invalid.headers["x-request-id"] = rid
             return invalid
         req.single_leg = single_leg(self, body)
-        state.demand_observation = self.controller.saw_arrival(
-            req.input_len, wanted_len=req.wanted_len, at=arrived
-        )
+        if self.autoscaling is not None:
+            state.demand_observation = self.controller.saw_arrival(
+                req.input_len, wanted_len=req.wanted_len, at=arrived, priority=req.priority
+            )
+        else:
+            state.demand_observation = self.controller.saw_arrival(
+                req.input_len, wanted_len=req.wanted_len, at=arrived
+            )
 
         def reserve() -> bool | None:
             if self.inflight >= self.max_concurrent:
@@ -1068,5 +1078,10 @@ class NarwhalRouter:
                 for f in self.scheduler.roles.flips
             ],
             "decode_floor": self.scheduler.roles.decode_floor_snapshot(),
+            "autoscaling": (
+                self.autoscaling.snapshot(self.scheduler)
+                if self.autoscaling is not None
+                else disabled_autoscaling_snapshot(self.scheduler)
+            ),
         }
         return versioned(STATE, out)

@@ -194,6 +194,8 @@ class ReactivePolicy:
             return None
 
         evidence = controller.safety.capture(now, estimates=estimates, correction=correction)
+        if controller.autoscaling is not None:
+            controller._last_evidence = (now, evidence)
         envelope_demand = replace(demand, decode_engines=evidence.envelope_decode_engines)
         th = controller.scheduler.th
         confirmation_s = controller.step_s * max(

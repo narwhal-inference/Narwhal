@@ -1678,6 +1678,114 @@ class FirstTokenCalibrationOut(BaseModel):
     )
 
 
+class AutoscalingDecisionOut(BaseModel):
+    """Latest capacity-weighted P0 and P1 autoscaling decision record."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    at: float = Field(description="Router monotonic clock reading at the decision, in seconds")
+    desired_swing: int = Field(description="Target unpinned swing engine count")
+    active_swing: int = Field(description="Live unpinned swing engines at the decision")
+    desired_total: int = Field(description="Target total engine count including pinned engines")
+    active_total: int = Field(description="Live total engines at the decision")
+    pinned_total: int = Field(description="Live pinned engines excluded from swing sizing")
+    action: Literal["hold", "scale_up", "scale_down"] = Field(
+        description="Autoscaling action: `hold`, `scale_up`, or `scale_down`"
+    )
+    reason: str = Field(
+        description="Reason for the decision, such as `within_band`, `utilization`, "
+        "`kv_headroom`, `refusal_pressure`, `evidence_open`, or `underutilized`"
+    )
+    advisory: bool = Field(
+        description="True when autoscaling reports targets without changing fleet size"
+    )
+    p01_prefill_work: float = Field(
+        description="Capacity-weighted `P0` and `P1` prefill work in engine equivalents"
+    )
+    p01_decode_work: float = Field(
+        description="Capacity-weighted `P0` and `P1` decode work in engine equivalents"
+    )
+    p01_aggregate_work: float = Field(
+        description="Combined `P0` and `P1` prefill and decode work in engine equivalents"
+    )
+    decode_kv_utilization: float = Field(
+        description="Non-`P2` resident decode token share of effective decode KV capacity"
+    )
+    refusal_count: int = Field(
+        description="Non-`P2` overload refusals counted inside `autoscaling.refusal_window_s`"
+    )
+    evidence_closed: bool = Field(
+        description="True when consolidation demand evidence permitted scale-down checks"
+    )
+    cooldown_remaining_s: float = Field(
+        description="Remaining cooldown seconds blocking a scaling transition"
+    )
+
+
+class AutoscalingOut(BaseModel):
+    """Autoscaling configuration summary, current targets, demand totals, and decision history."""
+
+    enabled: bool = Field(
+        default=False,
+        description="True when an `autoscaling` section is configured in the fleet file",
+    )
+    advisory: bool = Field(
+        default=True,
+        description="True when autoscaling records targets without mutating fleet membership",
+    )
+    min_engines: int = Field(
+        default=0,
+        description="Configured minimum total engine count (`autoscaling.min_engines`)",
+    )
+    max_engines: int = Field(
+        default=0,
+        description="Configured maximum total engine count (`autoscaling.max_engines`), 0 for none",
+    )
+    target_utilization: float = Field(
+        default=0.75,
+        description="Target swing engine utilization fraction (`autoscaling.target_utilization`)",
+    )
+    kv_headroom_ratio: float = Field(
+        default=0.8,
+        description="Decode KV headroom ceiling fraction (`autoscaling.kv_headroom_ratio`)",
+    )
+    desired_swing: int = Field(default=0, description="Latest target unpinned swing engine count")
+    active_swing: int = Field(default=0, description="Current live unpinned swing engine count")
+    desired_total: int = Field(
+        default=0, description="Latest target total engine count including pinned engines"
+    )
+    active_total: int = Field(default=0, description="Current live total engine count")
+    pinned_total: int = Field(default=0, description="Current live pinned engine count")
+    p01_prefill_work: float = Field(
+        default=0.0,
+        description="Latest capacity-weighted `P0` and `P1` prefill work in engine equivalents",
+    )
+    p01_decode_work: float = Field(
+        default=0.0,
+        description="Latest capacity-weighted `P0` and `P1` decode work in engine equivalents",
+    )
+    p01_aggregate_work: float = Field(
+        default=0.0,
+        description="Latest combined `P0` and `P1` prefill and decode work in engine equivalents",
+    )
+    decode_kv_utilization: float = Field(
+        default=0.0,
+        description="Latest non-`P2` resident decode token share of effective decode KV capacity",
+    )
+    refusal_count: int = Field(
+        default=0,
+        description="Current non-`P2` overload refusals inside `autoscaling.refusal_window_s`",
+    )
+    decisions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Autoscaling decision counts keyed by `<action>:<reason>`",
+    )
+    last_decision: AutoscalingDecisionOut | None = Field(
+        default=None,
+        description="Most recent autoscaling decision record, or null before evaluation",
+    )
+
+
 class StateOut(BaseModel):
     """Versioned router and scheduler state snapshot."""
 
@@ -1865,4 +1973,10 @@ class StateOut(BaseModel):
     decode_floor: DecodeFloorOut = Field(
         description="Available decode engines against `controller.min_decode`, and the moves "
         "that restored it"
+    )
+    autoscaling: AutoscalingOut = Field(
+        default_factory=AutoscalingOut,
+        description=(
+            "Capacity-weighted `P0` and `P1` autoscaling targets and latest policy decision"
+        ),
     )

@@ -21,6 +21,12 @@ from ..engines.role_switch import RoleSwitcher
 from ..profiling.fitting import cached_features, prefill_share, split_step
 from ..profiling.model import Profile
 from ..profiling.store import ProfileStore
+from ..scheduling.autoscaling import (
+    REFUSAL_CAUSES,
+    AutoscalingConfig,
+    AutoscalingDecision,
+    AutoscalingPolicy,
+)
 from ..scheduling.control import SLO, Flip, Thresholds
 from ..scheduling.controller import ReactiveController
 from ..scheduling.demand import Arrival, Demand
@@ -46,7 +52,7 @@ from .traces import TraceArrival, request_domain_violation
 
 T = TypeVar("T")
 
-SimulationMode = Literal["adaptive", "fixed", "aggregated"]
+SimulationMode = Literal["adaptive", "fixed", "aggregated", "elastic"]
 AdmissionMode = Literal["predictive", "none"]
 DecodeStepping = Literal["cohort", "token"]
 
@@ -126,6 +132,11 @@ class SimulationConfig:
     reactive_evidence_min_arrivals: int = 10
     reactive_demand_rise_tolerance: float = 0.25
     reactive_decode_recovery: bool = False
+    min_engines: int | None = None
+    max_engines: int | None = None
+    boot_latency_s: float = 60.0
+    autoscaling: AutoscalingConfig | None = None
+    tp_size: int = 1
     decode_stepping: DecodeStepping = "cohort"
     retain_outcomes: bool = True
 
@@ -144,7 +155,7 @@ class SimulationConfig:
             or self.router_overhead_s < 0.0
         ):
             raise ValueError("router_overhead_s must be finite and nonnegative")
-        if self.mode not in ("adaptive", "fixed", "aggregated"):
+        if self.mode not in ("adaptive", "fixed", "aggregated", "elastic"):
             raise ValueError(f"unsupported simulation mode {self.mode!r}")
         if self.admission not in ("predictive", "none"):
             raise ValueError(f"unsupported admission mode {self.admission!r}")
@@ -156,6 +167,33 @@ class SimulationConfig:
             self.fixed_prefill is None or not (1 <= self.fixed_prefill < self.num_engines)
         ):
             raise ValueError("fixed mode requires 1 <= fixed_prefill < num_engines")
+        if self.min_engines is not None and (
+            isinstance(self.min_engines, bool) or self.min_engines < 2
+        ):
+            raise ValueError("min_engines must be an integer >= 2")
+        if self.max_engines is not None and (
+            isinstance(self.max_engines, bool) or self.max_engines < 2 or self.max_engines > 64
+        ):
+            raise ValueError("max_engines must be an integer between 2 and 64")
+        if (
+            self.min_engines is not None
+            and self.max_engines is not None
+            and self.min_engines > self.max_engines
+        ):
+            raise ValueError("min_engines must not exceed max_engines")
+        if self.mode == "elastic":
+            if self.min_engines is not None and self.num_engines < self.min_engines:
+                raise ValueError("num_engines must be at least min_engines in elastic mode")
+            if self.max_engines is not None and self.num_engines > self.max_engines:
+                raise ValueError("num_engines must not exceed max_engines in elastic mode")
+        if (
+            isinstance(self.boot_latency_s, bool)
+            or not math.isfinite(self.boot_latency_s)
+            or self.boot_latency_s < 0.0
+        ):
+            raise ValueError("boot_latency_s must be finite and nonnegative")
+        if isinstance(self.tp_size, bool) or self.tp_size < 1:
+            raise ValueError("tp_size must be a positive integer")
         if isinstance(self.max_num_seqs, bool) or self.max_num_seqs < 1:
             raise ValueError("max_num_seqs must be a positive integer")
         if isinstance(self.block_size, bool) or self.block_size < 1:
@@ -223,6 +261,7 @@ class SimulationConfig:
             "max_num_seqs": int(getattr(env, "max_num_seqs", 128)) if env else 128,
             "block_size": block_size,
             "kv_bytes_per_token": int(getattr(env, "kv_bytes_per_token", 0) or 0) if env else 0,
+            "tp_size": int(getattr(env, "tp_size", 1) or 1) if env else 1,
             "handoff_base_s": handoff_base,
             "handoff_per_token_s": handoff_per_tok,
             "handoff_bandwidth_gb_s": bandwidth_gb_s,
@@ -305,6 +344,11 @@ class SimulationResult:
     cached_prefix_tokens: int
     cache_evictions: int
     outcomes: tuple[RequestOutcome, ...]
+    active_gpu_hours: float = 0.0
+    mean_active_engines: float = 0.0
+    peak_active_engines: int = 0
+    scale_up_events: int = 0
+    scale_down_events: int = 0
 
 
 @dataclass(slots=True, eq=False)
@@ -500,6 +544,20 @@ class _SimInstance(Instance):
         if rt is not None:
             return rt.decode_tokens
         return self._token_map.get(self.iid, 0)
+
+    def p2_decode_tokens(self) -> int:
+        """Return total tokens held by active `P2` decode requests on this engine."""
+        rt = self._rt
+        if rt is not None:
+            return rt.p2_decode_tokens
+        return super().p2_decode_tokens()
+
+    def non_p2_decode_tokens(self) -> int:
+        """Return total tokens held by active non-`P2` decode requests on this engine."""
+        rt = self._rt
+        if rt is not None:
+            return max(0, rt.decode_tokens - rt.p2_decode_tokens)
+        return max(0, self.decode_tokens() - self.p2_decode_tokens())
 
 
 class _SimProfileStore(ProfileStore):
@@ -1284,6 +1342,7 @@ class _SimMonitor(InstanceMonitor):
         if rt is not None:
             if self._lite_active:
                 rt.decode_tokens = self._decode_tokens.get(iid, 0)
+                rt.p2_decode_tokens = self._p2_decode_tokens.get(iid, 0)
             if request.phase is Phase.PREFILL:
                 rt.prefill_q_warm.clear()
         limit = self._seq_limits.get(iid, 0)
@@ -1313,6 +1372,7 @@ class _SimMonitor(InstanceMonitor):
         if rt is not None:
             if self._lite_active:
                 rt.decode_tokens = self._decode_tokens.get(iid, 0)
+                rt.p2_decode_tokens = self._p2_decode_tokens.get(iid, 0)
             rt.prefill_q_warm.clear()
         inst = self.instances.get(iid)
         if inst is not None:
@@ -1849,6 +1909,8 @@ class _EngineRuntime:
     slot_lead_win: _Window
     decoding_pair: list[int]
     decode_tokens: int = 0
+    p2_decode_tokens: int = 0
+    p2_active_streams: int = 0
     sent_delta: int = 0
     prefill_corr: float = 1.0
     dec_total_s: float = 0.0
@@ -1971,6 +2033,16 @@ class VirtualEnginePool:
         sim_monitor._runtimes_ref = self._runtimes
         sim_monitor._tpot_slo_s = self.slo.tpot_s
         self._homogeneous_profiles = isinstance(config.profile, Profile)
+        self._template_profile: Profile = (
+            config.profile
+            if isinstance(config.profile, Profile)
+            else next(iter(engine_profiles.values()))
+        )
+        self._template_kv_capacity: int = self._resolve_kv_capacity(self._template_profile)
+        self._next_elastic_id = itertools.count(len(engine_iids))
+        self._is_elastic = config.mode == "elastic"
+        self._is_adaptive = config.mode in ("adaptive", "elastic")
+        self._is_aggregated = config.mode == "aggregated"
         self._handoff_base_s = max(0.0, config.handoff_base_s)
         bw_term = (
             config.kv_bytes_per_token / (config.handoff_bandwidth_gb_s * 1.0e9)
@@ -2039,7 +2111,7 @@ class VirtualEnginePool:
             pinned=pinned,
             min_prefill=min_prefill,
             min_decode=min_decode,
-            advisory=config.mode != "adaptive",
+            advisory=not self._is_adaptive,
             outcome_bucket_s=config.monitor_interval_s,
             outcome_retained_s=4.0 * config.reactive_window_s,
             prefill_on_decode=config.prefill_on_decode and config.mode != "aggregated",
@@ -2070,11 +2142,39 @@ class VirtualEnginePool:
         self._consumer_received: dict[str, dict[str, int]] = {iid: {} for iid in engine_iids}
         role_model = self.role_switcher.model
         self.scheduler.availability.roles_bound = role_model is not RoleModel.ROUTER
-        if role_model is RoleModel.FIXED and config.mode == "adaptive":
+        if role_model is RoleModel.FIXED and self._is_adaptive:
             self.scheduler.pinned = frozenset(engine_iids)
-        elif role_model is RoleModel.ENGINE and config.mode == "adaptive":
+        elif role_model is RoleModel.ENGINE and self._is_adaptive:
             self.scheduler.switch_requires_idle = self.role_switcher.requires_idle
             self.scheduler.stale_handoff = self._stale_handoff
+
+        if self._is_elastic:
+            base_auto = config.autoscaling or AutoscalingConfig(advisory=False)
+            eff_min = (
+                config.min_engines
+                if config.min_engines is not None
+                else (base_auto.min_engines or max(2, min_prefill + min_decode))
+            )
+            eff_max = (
+                config.max_engines
+                if config.max_engines is not None
+                else (base_auto.max_engines or max(config.num_engines, eff_min))
+            )
+            auto_cfg = replace(
+                base_auto,
+                advisory=False,
+                min_engines=eff_min,
+                max_engines=eff_max,
+            )
+            self.autoscaling: AutoscalingPolicy | None = AutoscalingPolicy(
+                auto_cfg, clock=self.clock
+            )
+        else:
+            self.autoscaling = (
+                AutoscalingPolicy(config.autoscaling, clock=self.clock)
+                if config.autoscaling is not None
+                else None
+            )
 
         self.controller = ReactiveController(
             self.monitor,
@@ -2093,6 +2193,7 @@ class VirtualEnginePool:
             evidence_min_arrivals=config.reactive_evidence_min_arrivals,
             demand_rise_tolerance=config.reactive_demand_rise_tolerance,
             decode_recovery=config.reactive_decode_recovery,
+            autoscaling=self.autoscaling,
         )
         self.scheduler.switch_hold_s = 3.0 * config.reactive_step_s
         self.scheduler.output_estimator = lambda: _wanted_output_len
@@ -2111,8 +2212,6 @@ class VirtualEnginePool:
                 if isinstance(rt_init.inst, _SimInstance):
                     rt_init.inst._rt = rt_init
         self._queues_enabled = config.queue_capacity > 0
-        self._is_adaptive = config.mode == "adaptive"
-        self._is_aggregated = config.mode == "aggregated"
         self._ttft_budget = self.slo.ttft_s * (1.0 + config.admission_margin)
         self._single_leg_min_out = (
             0
@@ -2196,7 +2295,15 @@ class VirtualEnginePool:
         self._in_fast_run = False
         self._next_seq = self.loop._sequence.__next__
         self._is_predictive = config.admission == "predictive"
-        if config.mode == "adaptive":
+        self._booting_engines: dict[str, EventHandle] = {}
+        self._elastic_draining: set[str] = set()
+        self._scale_up_events = 0
+        self._scale_down_events = 0
+        self._active_engine_seconds = 0.0
+        self._gpu_clock_at: float | None = None
+        self._current_billed_engines = len(engine_iids)
+        self._peak_active_engines = len(engine_iids)
+        if self._is_adaptive:
             self._install_demand_memoizer()
             open_fleet(self.scheduler, config.opening_prefill)
             if role_model is RoleModel.ENGINE:
@@ -2235,6 +2342,16 @@ class VirtualEnginePool:
         self._obs_decode_add: Callable[..., Any] = self.controller.demand.observed_decode.add
         self._arrivals_add: Callable[..., Any] = self.controller.demand.arrivals.add
         self._exp_decode_add: Callable[..., Any] = self.controller.demand.expected_decode.add
+        self._p01_arrivals_add: Callable[..., Any] | None = (
+            self.controller.demand.p01_arrivals.add
+            if self.controller.demand.p01_arrivals is not None
+            else None
+        )
+        self._p01_exp_decode_add: Callable[..., Any] | None = (
+            self.controller.demand.p01_expected_decode.add
+            if self.controller.demand.p01_expected_decode is not None
+            else None
+        )
         self._last_cold_in_tok = -1
         self._last_cold_metrics: tuple[float, float, float, float] | None = None
         self._last_cold_arrival: Arrival | None = None
@@ -2280,6 +2397,7 @@ class VirtualEnginePool:
         on_handoff_fast = self._on_handoff_complete
         on_cohort_fast = self._on_cohort_timer
         rts_tup = self._runtimes_tup
+        is_elastic = self._is_elastic
         inf = math.inf
         executed = 0
         self._in_fast_run = True
@@ -2294,6 +2412,8 @@ class VirtualEnginePool:
                         self.loop._active_count -= 1
 
                 if self._cohort_dirty:
+                    if is_elastic:
+                        rts_tup = self._runtimes_tup
                     best_due = inf
                     best_seq = 0
                     best_rt: _EngineRuntime | None = None
@@ -2410,6 +2530,10 @@ class VirtualEnginePool:
                 mon.requests_sent[iid] += r.sent_delta
                 r.sent_delta = 0
             mon._decode_tokens[iid] = r.decode_tokens
+            if r.p2_decode_tokens:
+                mon._p2_decode_tokens[iid] = r.p2_decode_tokens
+            elif iid in mon._p2_decode_tokens:
+                mon._p2_decode_tokens[iid] = 0
             if r.last_prefill_activity_s > -math.inf:
                 mon._last_prefill_activity[iid] = r.last_prefill_activity_s
 
@@ -2480,6 +2604,15 @@ class VirtualEnginePool:
         attainment = within_slo / self._offered if self._offered > 0 else 0.0
         start_s = 0.0 if self._first_arrival_s is None else self._first_arrival_s
         duration_s = max(0.0, self._last_finish_s - start_s)
+        if self._gpu_clock_at is None:
+            engine_seconds = float(self.config.num_engines) * duration_s
+        else:
+            self._advance_billed_time(self._last_finish_s)
+            engine_seconds = self._active_engine_seconds
+        mean_active_engines = (
+            engine_seconds / duration_s if duration_s > 0.0 else float(len(self._runtimes))
+        )
+        active_gpu_hours = (engine_seconds * self.config.tp_size) / 3600.0
         live_flips = tuple(f for f in self.scheduler.roles.flips if f.by != "opening")
         return SimulationResult(
             offered=self._offered,
@@ -2503,6 +2636,11 @@ class VirtualEnginePool:
             cached_prefix_tokens=cached_prefix_tokens,
             cache_evictions=self.cache.evictions(),
             outcomes=ordered,
+            active_gpu_hours=active_gpu_hours,
+            mean_active_engines=mean_active_engines,
+            peak_active_engines=self._peak_active_engines,
+            scale_up_events=self._scale_up_events,
+            scale_down_events=self._scale_down_events,
         )
 
     @staticmethod
@@ -2653,6 +2791,8 @@ class VirtualEnginePool:
             and self.scheduler.health.probation_set()
         )
         self.scheduler.roles.settle_drains()
+        if self._elastic_draining:
+            self._settle_elastic_drains()
         self.monitor.roll_interval()
         self._refresh_idle_stale_consumers()
         self.scheduler.refresh_floor_state()
@@ -2666,6 +2806,8 @@ class VirtualEnginePool:
                 now + self.config.monitor_interval_s,
                 self._cb_monitor_tick,
             )
+        elif self._booting_engines:
+            self._cancel_pending_boots()
 
     def _install_demand_memoizer(self) -> None:
         demand = self.controller.demand
@@ -2869,6 +3011,13 @@ class VirtualEnginePool:
             demand.residency,
         ):
             accelerate_window(target_win)
+        for p01_win in (
+            demand.p01_arrivals,
+            demand.p01_expected_decode,
+            demand.p01_residency,
+        ):
+            if p01_win is not None:
+                accelerate_window(p01_win)
 
         first_dec_max_req = next(iter(self._runtimes.values())).dec_max_req
         scorer = self.controller.scorer
@@ -2930,7 +3079,12 @@ class VirtualEnginePool:
             prefills: Collection[int] | None = None,
             refused_span_s: float = 0.0,
         ) -> Any:
-            if self._fast_steady and not sim_mon.waiting and prefills is None:
+            if (
+                not self._is_elastic
+                and self._fast_steady
+                and not sim_mon.waiting
+                and prefills is None
+            ):
                 if sim_mon._cached_role_epoch != sim_mon._role_epoch[0]:
                     sim_mon._refresh_role_tuples()
                 p_entries = sim_mon._prefill_entries
@@ -3063,7 +3217,7 @@ class VirtualEnginePool:
 
         state_stamp: tuple[float, int, int, int, int, int] = (-1.0, -1, -1, -1, -1, -1)
         shapes_by_est: dict[int, tuple[Any, dict[Any, Any]]] = {}
-        stage_a_cache: dict[tuple[float, float, float, float | None], Any] = {}
+        stage_a_cache: dict[tuple[float, float, float, float | None, bool], Any] = {}
         stage_b_cache: dict[tuple[Any, ...], Any] = {}
         price_cache: dict[tuple[Any, ...], Demand] = {}
 
@@ -3090,10 +3244,15 @@ class VirtualEnginePool:
             _ = (input_len, estimates)
             return wanted_len if wanted_len > 0 else 0
 
-        def fast_resident_demand(now: float, window_s: float) -> float:
+        def fast_resident_demand(now: float, window_s: float, *, p01_only: bool = False) -> float:
+            res_win = (
+                demand.p01_residency
+                if p01_only and demand.p01_residency is not None
+                else demand.residency
+            )
             total_w = 0.0
             total_c = 0
-            for row in demand.residency.rows(now - window_s):
+            for row in res_win.rows(now - window_s):
                 c = row.count
                 total_c += c
                 total_w += row.value * c
@@ -3106,6 +3265,8 @@ class VirtualEnginePool:
                 if sim_mon._cached_role_epoch != sim_mon._role_epoch[0]:
                     sim_mon._refresh_role_tuples()
                 resident = 0.0
+                p01_resident = 0.0
+                track_p01 = demand.p01_residency is not None
                 for _iid, _inst, rt, _p, d_win in sim_mon._decode_entries:
                     n_dec = len(rt.decode_map)
                     if not n_dec:
@@ -3118,7 +3279,13 @@ class VirtualEnginePool:
                         ceiling = rt.profile.max_tokens(self.slo.tpot_s / d_win.correction, n_dec)
                     if ceiling > 0.0:
                         resident += rt.decode_tokens / ceiling
+                        if track_p01:
+                            non_p2 = rt.decode_tokens - rt.p2_decode_tokens
+                            if non_p2 > 0:
+                                p01_resident += non_p2 / ceiling
                 demand.residency.add(resident)
+                if demand.p01_residency is not None:
+                    demand.p01_residency.add(p01_resident)
                 return
             orig_sample()
 
@@ -3140,6 +3307,7 @@ class VirtualEnginePool:
             correction: float | None = None,
             prefill_iids: Collection[str] | None = None,
             resident_s: float | None = None,
+            p01_only: bool = False,
         ) -> Demand:
             nonlocal state_stamp
             stamp = (
@@ -3156,21 +3324,39 @@ class VirtualEnginePool:
                 stage_b_cache.clear()
                 price_cache.clear()
 
+            if (
+                p01_only
+                and demand.p01_arrivals is not None
+                and demand.p01_expected_decode is not None
+                and demand.p01_unsized is not None
+            ):
+                use_p01 = True
+                arr_win = demand.p01_arrivals
+                exp_win = demand.p01_expected_decode
+                unsized_win = demand.p01_unsized
+                unsized_pend = demand.p01_unsized_pending
+            else:
+                use_p01 = False
+                arr_win = demand.arrivals
+                exp_win = demand.expected_decode
+                unsized_win = demand.unsized
+                unsized_pend = demand.unsized_pending
+
             eff_horizon = horizon_s if horizon_s is not None else window_s
-            a_key = (window_s, step_s, eff_horizon, resident_s)
+            a_key = (window_s, step_s, eff_horizon, resident_s, use_p01)
             stage_a = stage_a_cache.get(a_key)
             if stage_a is None:
                 span = min(eff_horizon, max(step_s, now - demand.started_at))
                 h0 = now - eff_horizon
-                parsed = demand.arrivals.count(h0)
-                unsized = demand.unsized.count(h0) + demand.unsized_pending
+                parsed = arr_win.count(h0)
+                unsized = unsized_win.count(h0) + unsized_pend
                 res_val = demand.resident_demand(
-                    now, window_s if resident_s is None else resident_s
+                    now, window_s if resident_s is None else resident_s, p01_only=use_p01
                 )
                 arr_cnt = (
                     parsed + unsized
                     if eff_horizon == window_s
-                    else demand.arrival_count(now - window_s)
+                    else demand.arrival_count(now - window_s, p01_only=use_p01)
                 )
                 obs_cnt = demand.observed_decode.count(now - 4.0 * window_s)
                 stage_a = [span, h0, parsed, unsized, res_val, arr_cnt, obs_cnt, None, None]
@@ -3205,8 +3391,8 @@ class VirtualEnginePool:
             stage_b = stage_b_cache.get(b_key)
             if stage_b is None:
                 if arr_rows is None:
-                    arr_rows = tuple(demand.arrivals.rows(h0))
-                    exp_rows = tuple(demand.expected_decode.rows(h0))
+                    arr_rows = tuple(arr_win.rows(h0))
+                    exp_rows = tuple(exp_win.rows(h0))
                     stage_a[7] = arr_rows
                     stage_a[8] = exp_rows
 
@@ -3329,7 +3515,7 @@ class VirtualEnginePool:
         demand.price_profiles = memo_price_profiles  # type: ignore[method-assign]
 
     def _run_controller(self, *, urgent: bool, scheduled: bool) -> Instance | None:
-        if self.config.mode != "adaptive":
+        if not self._is_adaptive:
             return None
         below_floor = self.scheduler.roles.below_decode_floor()
         moved: Instance | None = None
@@ -3342,7 +3528,285 @@ class VirtualEnginePool:
             self._sample_epoch += 1
         if not below_floor:
             moved = self.controller.step(urgent=urgent, scheduled=scheduled)
+        elif self.autoscaling is not None and scheduled:
+            self.controller.evaluate_autoscaling()
+        if self._is_elastic and scheduled and self.autoscaling is not None:
+            self._reconcile_elastic(self.autoscaling.last_decision)
         return moved
+
+    def _advance_billed_time(self, now: float) -> None:
+        """Integrate active billed engine-seconds up to timestamp `now`."""
+        if self._gpu_clock_at is None:
+            if self._first_arrival_s is None:
+                return
+            self._gpu_clock_at = self._first_arrival_s
+        if now > self._gpu_clock_at:
+            self._active_engine_seconds += self._current_billed_engines * (now - self._gpu_clock_at)
+            self._gpu_clock_at = now
+
+    def _allocate_elastic_iid(self) -> str:
+        """Allocate the next unused virtual engine identifier for elastic scale-out."""
+        while True:
+            iid = f"e{next(self._next_elastic_id)}"
+            if iid not in self._runtimes and iid not in self._booting_engines:
+                return iid
+
+    def _choose_join_role(self) -> Role:
+        """Pick the initial role for a newly booted elastic engine."""
+        live = self.scheduler.live_instances(switching=True)
+        live_p = sum(1 for inst in live if inst.role is Role.PREFILL)
+        live_d = sum(1 for inst in live if inst.role is Role.DECODE)
+        if live_p < self.scheduler.min_prefill:
+            return Role.PREFILL
+        if live_d < self.scheduler.min_decode:
+            return Role.DECODE
+        last = self.autoscaling.last_decision if self.autoscaling is not None else None
+        if (
+            last is not None
+            and self.autoscaling is not None
+            and last.decode_kv_utilization > self.autoscaling.config.kv_headroom_ratio
+        ):
+            return Role.DECODE
+        p_load = self.scheduler.pool_load(Role.PREFILL)
+        d_load = self.scheduler.pool_load(Role.DECODE)
+        if last is not None:
+            p_pressure = max(p_load, last.p01_prefill_work / max(1, live_p))
+            d_pressure = max(d_load, last.p01_decode_work / max(1, live_d))
+            return Role.PREFILL if p_pressure > d_pressure else Role.DECODE
+        return Role.PREFILL if p_load > d_load else Role.DECODE
+
+    def _join_elastic_engine(self, iid: str) -> None:
+        """Add a booted virtual engine to the scheduler, monitor, and prefix cache."""
+        now = self.clock._now
+        self._advance_billed_time(now)
+        join_role = self._choose_join_role()
+        prof = self._wrap_cached_profile(self._template_profile, iid)
+        self.profiles._insert(prof)
+        self._sim_scheduler._profile_map[iid] = prof
+        kv_cap = self._template_kv_capacity
+        self.cache.add_engine(iid, kv_cap)
+        sim_mon = self._sim_monitor
+        inst_obj = _SimInstance(
+            iid=iid,
+            url=f"sim://{iid}",
+            role=join_role,
+            _token_map=self.monitor._decode_tokens,
+            _role_epoch=sim_mon._role_epoch,
+        )
+        self.monitor.add(inst_obj)
+        kv_limit = prof.decode_token_limit or kv_cap
+        inv_slope = 1.0 / prof.tpot_slope if prof.tpot_slope > 0.0 else 0.0
+        rt = _EngineRuntime(
+            iid=iid,
+            inst=inst_obj,
+            prefill_map=inst_obj.prefill,
+            decode_map=inst_obj.decode,
+            profile=prof,
+            cache_state=self.cache._engines[iid],
+            max_num_seqs=self.config.max_num_seqs,
+            kv_limit=kv_limit,
+            decode_win=sim_mon._windows[iid],
+            prefill_win=sim_mon._prefill_windows[iid],
+            price_win=sim_mon._prices[iid],
+            handoff_win=sim_mon._handoffs[iid],
+            slot_lead_win=sim_mon._slot_leads[iid],
+            decoding_pair=sim_mon._decoding[iid],
+            metrics_cache=(prof._metrics_cache if isinstance(prof, _CachedProfile) else None),
+            physical_cache=(prof._physical_cache if isinstance(prof, _CachedProfile) else None),
+            tpot_slope=prof.tpot_slope,
+            tpot_req_slope=prof.tpot_request_slope,
+            tpot_intercept=prof.tpot_intercept,
+            inv_tpot_slope=inv_slope,
+            dec_max_req=prof.decode_max_requests or 0,
+            has_queue_c=prof.ttft_queue_c is not None,
+            dec_max_kv=(
+                float(prof.decode_max_kv_tokens)
+                if prof.decode_max_kv_tokens is not None
+                else math.inf
+            ),
+            headroom_base=(self.slo.tpot_s - prof.tpot_intercept) * inv_slope,
+            headroom_step=prof.tpot_request_slope * inv_slope,
+        )
+        self._runtimes[iid] = rt
+        if self._lite_monitor:
+            inst_obj._rt = rt
+        self._max_num_seqs[iid] = self.config.max_num_seqs
+        seat_lim = self._decode_seats(iid)
+        self._decode_seat_limits[iid] = seat_lim
+        rt.pred_seat_limit = seat_lim
+        self._producer_generations[iid] = 0
+        self._consumer_received[iid] = {}
+        self.scheduler.roles.joined(iid)
+        self._runtimes_tup = tuple(self._runtimes.values())
+        self._current_billed_engines = len(self._runtimes)
+        if self._current_billed_engines > self._peak_active_engines:
+            self._peak_active_engines = self._current_billed_engines
+        sim_mon._refresh_all_headrooms()
+        sim_mon._refresh_role_tuples()
+        self.scheduler.refresh_floor_state()
+        self.controller.membership_changed()
+        self._refresh_fast_steady()
+        self._notify_queues()
+
+    def _on_elastic_boot_ready(self, iid: str) -> None:
+        """Join an elastic engine when its simulated startup delay finishes."""
+        self._booting_engines.pop(iid, None)
+        if not self._has_active_work():
+            return
+        self._join_elastic_engine(iid)
+
+    def _cancel_pending_boots(self) -> None:
+        """Cancel pending elastic boot timers when the simulated workload drains."""
+        if not self._booting_engines:
+            return
+        for handle in list(self._booting_engines.values()):
+            self.loop.cancel(handle)
+        self._booting_engines.clear()
+
+    def _is_engine_idle_for_removal(self, iid: str) -> bool:
+        """Return True when draining engine `iid` has no active work or pending handoffs."""
+        rt = self._runtimes.get(iid)
+        inst = self.monitor.instances.get(iid)
+        if rt is None or inst is None:
+            return False
+        return not (
+            inst.prefill
+            or inst.decode
+            or rt.active_prefills > 0
+            or rt.held_decode_seats > 0
+            or rt.waiting_seats
+            or rt.inflight_decode_ctxs
+            or self.monitor.pending_handoffs(iid) > 0
+        )
+
+    def _remove_elastic_engine(self, iid: str) -> None:
+        """Remove a drained virtual engine from the fleet and update billed time."""
+        now = self.clock._now
+        self._advance_billed_time(now)
+        self._elastic_draining.discard(iid)
+        rt = self._runtimes.pop(iid, None)
+        if rt is not None:
+            if rt.cohort_handle is not None:
+                self.loop.cancel(rt.cohort_handle)
+                rt.cohort_handle = None
+            if rt.slowdown_handle is not None:
+                self.loop.cancel(rt.slowdown_handle)
+                rt.slowdown_handle = None
+            if self._cohort_min_rt is rt:
+                self._cohort_dirty = True
+            if self._last_admit_rt is rt:
+                self._last_admit_rt = None
+        self.scheduler.availability.draining.discard(iid)
+        self.scheduler.forget(iid)
+        self.monitor.remove(iid)
+        self.profiles._by_id.pop(iid, None)
+        self._sim_scheduler._profile_map.pop(iid, None)
+        self.cache.remove_engine(iid)
+        self._max_num_seqs.pop(iid, None)
+        self._decode_seat_limits.pop(iid, None)
+        self._producer_generations.pop(iid, None)
+        self._consumer_received.pop(iid, None)
+        for peer_map in self._consumer_received.values():
+            peer_map.pop(iid, None)
+        self._runtimes_tup = tuple(self._runtimes.values())
+        self._cohort_dirty = True
+        self._current_billed_engines = len(self._runtimes)
+        self._sim_monitor._refresh_all_headrooms()
+        self._sim_monitor._refresh_role_tuples()
+        self.scheduler.refresh_floor_state()
+        self.controller.membership_changed()
+        self._refresh_fast_steady()
+
+    def _check_elastic_drain_complete(self, iid: str) -> None:
+        """Remove draining engine `iid` immediately once it becomes idle."""
+        if iid in self._elastic_draining and self._is_engine_idle_for_removal(iid):
+            self._remove_elastic_engine(iid)
+
+    def _settle_elastic_drains(self) -> None:
+        """Finalize removal for any elastic engines that finished draining."""
+        for iid in list(self._elastic_draining):
+            self._check_elastic_drain_complete(iid)
+
+    def _pick_scale_in_victim(self) -> Instance | None:
+        """Select a spare unpinned engine to drain, preferring prefill engines first."""
+        live = self.scheduler.live_instances(switching=True)
+        live_p = sum(1 for inst in live if inst.role is Role.PREFILL)
+        live_d = sum(1 for inst in live if inst.role is Role.DECODE)
+        candidates: list[Instance] = []
+        for inst in live:
+            if (
+                inst.iid in self.scheduler.pinned
+                or inst.iid in self.scheduler.availability.draining
+                or inst.iid in self.scheduler.availability.switching
+            ):
+                continue
+            if (inst.role is Role.PREFILL and live_p > self.scheduler.min_prefill) or (
+                inst.role is Role.DECODE and live_d > self.scheduler.min_decode
+            ):
+                candidates.append(inst)
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda inst: (
+                0 if inst.role is Role.PREFILL else 1,
+                len(inst.decode),
+                len(inst.prefill),
+                inst.decode_tokens(),
+                inst.iid,
+            ),
+        )
+
+    def _reconcile_elastic(self, decision: AutoscalingDecision | None) -> None:
+        """Schedule elastic boot timers or prefill-first drains toward `decision`."""
+        if decision is None or not self._is_elastic:
+            return
+        live = self.scheduler.live_instances(switching=True)
+        effective_total = len(live) + len(self._booting_engines)
+        desired_total = decision.desired_total
+        if desired_total > effective_total:
+            needed = desired_total - effective_total
+            for iid in sorted(self._elastic_draining):
+                if needed <= 0:
+                    break
+                if iid in self._runtimes:
+                    self._elastic_draining.discard(iid)
+                    self.scheduler.availability.draining.discard(iid)
+                    needed -= 1
+            if needed < desired_total - effective_total:
+                self.scheduler.refresh_floor_state()
+                self._refresh_fast_steady()
+                self._notify_queues()
+            for _ in range(needed):
+                new_iid = self._allocate_elastic_iid()
+                self._scale_up_events += 1
+                if self.config.boot_latency_s <= 0.0:
+                    self._join_elastic_engine(new_iid)
+                else:
+                    handle = self.loop.after(
+                        self.config.boot_latency_s,
+                        self._on_elastic_boot_ready,
+                        new_iid,
+                    )
+                    self._booting_engines[new_iid] = handle
+        elif decision.action == "scale_down" and desired_total < effective_total:
+            excess = effective_total - desired_total
+            while excess > 0 and self._booting_engines:
+                iid_cancel, handle = self._booting_engines.popitem()
+                _ = iid_cancel
+                self.loop.cancel(handle)
+                excess -= 1
+            while excess > 0:
+                victim = self._pick_scale_in_victim()
+                if victim is None:
+                    break
+                self._elastic_draining.add(victim.iid)
+                self.scheduler.availability.draining.add(victim.iid)
+                self._scale_down_events += 1
+                self.scheduler.refresh_floor_state()
+                self._refresh_fast_steady()
+                self._check_elastic_drain_complete(victim.iid)
+                excess -= 1
 
     def _rearm_urgent_if_pending(self) -> None:
         pending = self.controller.prefill_risk_pending or self.controller.decode_risk_pending
@@ -3450,9 +3914,12 @@ class VirtualEnginePool:
                 queue.notify()
         if self.admission_queue._sim_waiters:
             self.admission_queue.notify()
-        if not self._has_active_work() and self._monitor_handle is not None:
-            self.loop.cancel(self._monitor_handle)
-            self._monitor_handle = None
+        if not self._has_active_work():
+            if self._monitor_handle is not None:
+                self.loop.cancel(self._monitor_handle)
+                self._monitor_handle = None
+            if self._booting_engines:
+                self._cancel_pending_boots()
 
     def _record_input_length(self, input_len: int) -> None:
         now = self.clock.now
@@ -3622,6 +4089,7 @@ class VirtualEnginePool:
         self._offered += 1
         if self._first_arrival_s is None:
             self._first_arrival_s = now
+            self._gpu_clock_at = now
         if self._retain_outcomes and req_index == len(self._outcomes_list):
             self._outcomes_list.append(None)
         req_id = arrival.request_id or f"sim-{req_index}"
@@ -3633,6 +4101,8 @@ class VirtualEnginePool:
             req.input_len = in_tok
             req.wanted_len = out_tok
             req.arrived_at = now
+            if req.priority != arrival.priority:
+                req.priority = arrival.priority
             ctx.index = req_index
             ctx.arrival = arrival
             ctx.deadline_s = now + self._req_timeout_s
@@ -3645,6 +4115,8 @@ class VirtualEnginePool:
             sim_req.input_len = in_tok
             sim_req.wanted_len = out_tok
             sim_req.arrived_at = now
+            if arrival.priority != "P0":
+                sim_req.priority = arrival.priority
             req = sim_req
             ctx = _ReqContext(
                 req_index,
@@ -3674,6 +4146,10 @@ class VirtualEnginePool:
                 self._last_cold_arrival = arr_val
             req.demand_arrival = self._arrivals_add(arr_val)
             self._exp_decode_add((in_tok, out_tok))
+            if self._p01_arrivals_add is not None and req.priority != "P2":
+                self._p01_arrivals_add(arr_val)
+                if self._p01_exp_decode_add is not None:
+                    self._p01_exp_decode_add((in_tok, out_tok))
         self._active_requests += 1
         self._active_kv_bound += in_tok + out_tok
         self._inflight += 1
@@ -4025,6 +4501,7 @@ class VirtualEnginePool:
         self._offered += 1
         if self._first_arrival_s is None:
             self._first_arrival_s = now
+            self._gpu_clock_at = now
         req_id = arrival.request_id or f"sim-{req_index}"
 
         in_tok = arrival.input_tokens
@@ -4089,6 +4566,7 @@ class VirtualEnginePool:
             None,
             False,
             single,
+            priority=arrival.priority,
         )
         if arrival.hash_ids:
             self._ever_had_hashes = True
@@ -4107,6 +4585,10 @@ class VirtualEnginePool:
             )
             req.demand_arrival = demand.arrivals.add(arr_val, at=now)
             demand.expected_decode.add((in_tok, out_tok), at=now)
+            if demand.p01_arrivals is not None and req.priority != "P2":
+                demand.p01_arrivals.add(arr_val, at=now)
+                if demand.p01_expected_decode is not None:
+                    demand.p01_expected_decode.add((in_tok, out_tok), at=now)
 
         ctx = _ReqContext(
             req_index,
@@ -4135,10 +4617,10 @@ class VirtualEnginePool:
         ):
             ctx.admitted = True
             self._inflight += 1
-            self._begin_placement(ctx, check_risk=self.config.mode == "adaptive")
+            self._begin_placement(ctx, check_risk=self._is_adaptive)
             return
 
-        if self.config.mode == "adaptive" and not self._idle_prefill_covers(req):
+        if self._is_adaptive and not self._idle_prefill_covers(req):
             self.monitor.waiting[req.rid] = req
             if self.controller.note_prefill_risk(req, at=now):
                 self._arm_urgent_control()
@@ -4445,6 +4927,8 @@ class VirtualEnginePool:
         decode_inst.decode[rid] = req
         mon._decode_total += 1
         rt.decode_tokens += req.length
+        if req.priority == "P2":
+            rt.p2_decode_tokens += req.length
         ctx.decode_placed_iid = iid
         ctx.decode_placed_at_s = now
         limit = rt.max_num_seqs
@@ -5250,6 +5734,8 @@ class VirtualEnginePool:
                             c_dmap[req.rid] = req
                             sim_mon._decode_total += 1
                             c_rt.decode_tokens += req_len
+                            if req.priority == "P2":
+                                c_rt.p2_decode_tokens += req_len
                             ctx.decode_placed_iid = c_iid
                             ctx.decode_placed_at_s = now
                             dec_cnt = len(c_dmap)
@@ -5466,6 +5952,8 @@ class VirtualEnginePool:
         if ctx.prefill_cache_held and ctx.prefill_iid is not None:
             self.cache.release(ctx.prefill_iid, ctx.request.rid)
             ctx.prefill_cache_held = False
+        if self._elastic_draining and ctx.prefill_iid is not None:
+            self._check_elastic_drain_complete(ctx.prefill_iid)
         if ctx.finished:
             if rt.waiting_seats:
                 self._promote_waiting_seats(rt)
@@ -5530,6 +6018,8 @@ class VirtualEnginePool:
                 ctx.decode_started_on = decode_iid
                 req.output_len += 1
                 rt.decode_tokens += 1
+                if req.priority == "P2":
+                    rt.p2_decode_tokens += 1
                 decoding = rt.decoding_pair
                 decoding[0] += 1
                 decoding[1] += req.input_len + req.output_len
@@ -5621,6 +6111,8 @@ class VirtualEnginePool:
         ctx.finish_cursor = finish_cursor
         ctx.base_output_len = ctx.request.output_len
         rt.active_streams.add(ctx)
+        if ctx.request.priority == "P2":
+            rt.p2_active_streams += 1
         heapq.heappush(rt.finish_heap, (finish_cursor, ctx.index, ctx))
         rt.cohort_tokens += ctx.request.input_len + ctx.request.output_len
 
@@ -6086,6 +6578,8 @@ class VirtualEnginePool:
                 rt.dec_ratio_total += el_total / mean_expected
                 rt.dec_ratio_count += total_added
             rt.decode_tokens += total_added
+            if rt.p2_active_streams:
+                rt.p2_decode_tokens += steps * rt.p2_active_streams
         else:
             mon = self.monitor
             window = rt.decode_win
@@ -6103,6 +6597,10 @@ class VirtualEnginePool:
                 window.ratio_total += el_total / mean_expected
                 window.ratio_count += total_added
             mon._decode_tokens[rt.iid] += total_added
+            if rt.p2_active_streams:
+                mon._p2_decode_tokens[rt.iid] = (
+                    mon._p2_decode_tokens.get(rt.iid, 0) + steps * rt.p2_active_streams
+                )
         rt.decoding_pair[1] += total_added
 
     def _promote_waiting_seats(self, rt: _EngineRuntime) -> None:
@@ -6158,8 +6656,14 @@ class VirtualEnginePool:
             mon._decode_total -= 1
             if rt is not None:
                 rt.decode_tokens -= decoding.length
+                if decoding.priority == "P2":
+                    rt.p2_decode_tokens = max(0, rt.p2_decode_tokens - decoding.length)
             else:
                 mon._decode_tokens[iid] -= decoding.length
+                if decoding.priority == "P2":
+                    mon._p2_decode_tokens[iid] = max(
+                        0, mon._p2_decode_tokens.get(iid, 0) - decoding.length
+                    )
             if ctx.decode_started_on == iid:
                 ctx.decode_started_on = ""
                 counts = mon._decoding[iid]
@@ -6214,6 +6718,8 @@ class VirtualEnginePool:
                 ctx.join_cursor = rt.cohort_cursor
             ctx.finish_cursor = -1
             rt.active_streams.discard(ctx)
+            if req.priority == "P2" and rt.p2_active_streams > 0:
+                rt.p2_active_streams -= 1
             req_total_len = req.input_len + req.output_len
             rem_tok = rt.cohort_tokens - req_total_len
             rt.cohort_tokens = rem_tok if rem_tok > 0 else 0
@@ -6236,6 +6742,8 @@ class VirtualEnginePool:
                     mon._decode_total -= 1
                     dec_len = decoding.input_len + decoding.output_len
                     rt.decode_tokens -= dec_len
+                    if decoding.priority == "P2":
+                        rt.p2_decode_tokens = max(0, rt.p2_decode_tokens - dec_len)
                     if ctx.decode_started_on == decode_iid:
                         ctx.decode_started_on = ""
                         counts = rt.decoding_pair
@@ -6458,17 +6966,19 @@ class VirtualEnginePool:
 
         if rt.waiting_seats:
             self._promote_waiting_seats(rt)
+        if self._elastic_draining:
+            self._check_elastic_drain_complete(decode_iid)
+            if ctx.prefill_iid is not None and ctx.prefill_iid != decode_iid:
+                self._check_elastic_drain_complete(ctx.prefill_iid)
         if self._queues_enabled:
             if self._any_queue_waiters() or not self._has_active_work():
                 self._notify_queues()
-        elif (
-            not self._stream_pending
-            and self._active_requests == 0
-            and self._switching_count == 0
-            and self._monitor_handle is not None
-        ):
-            self.loop.cancel(self._monitor_handle)
-            self._monitor_handle = None
+        elif not self._stream_pending and self._active_requests == 0 and self._switching_count == 0:
+            if self._monitor_handle is not None:
+                self.loop.cancel(self._monitor_handle)
+                self._monitor_handle = None
+            if self._booting_engines:
+                self._cancel_pending_boots()
 
     def _fail_admission_or_queue(self, ctx: _ReqContext, exc: Exception) -> None:
         if ctx.finished:
@@ -6496,6 +7006,13 @@ class VirtualEnginePool:
                 else 429
             )
             terminal = "refused"
+            if (
+                self.autoscaling is not None
+                and status == 429
+                and req.priority != "P2"
+                and reason in REFUSAL_CAUSES
+            ):
+                self.autoscaling.note_refusal(reason, priority=req.priority, at=now)
         else:
             status = 503
             terminal = "refused"
@@ -6628,3 +7145,8 @@ class VirtualEnginePool:
         self._active_kv_bound = max(
             0, self._active_kv_bound - (req.input_len + ctx.arrival.output_tokens)
         )
+        if self._elastic_draining:
+            if ctx.prefill_iid is not None:
+                self._check_elastic_drain_complete(ctx.prefill_iid)
+            if ctx.decode_iid is not None and ctx.decode_iid != ctx.prefill_iid:
+                self._check_elastic_drain_complete(ctx.decode_iid)

@@ -17,7 +17,15 @@ EXAMPLE = Path(__file__).parents[2] / "config" / "fleet.example.json"
 
 SECTIONS = [
     *["", "slo", "controller", "controller.thresholds", "controller.reactive", "serving"],
-    *["engine", "recovery", "recovery.health", "profiles", "hardware", "engine_contract"],
+    *[
+        "engine",
+        "recovery",
+        "recovery.health",
+        "profiles",
+        "hardware",
+        "engine_contract",
+        "autoscaling",
+    ],
     *["engines.0", "engines.0.shared_device", "engines.0.hardware"],
 ]
 OPTIONAL = [section for section in SECTIONS if section not in ("", "slo", "engines.0")]

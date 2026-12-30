@@ -56,6 +56,7 @@ The `discover` stage writes [`engines`](#engines) and [`hardware`](#hardware) fr
 | `profiles` | | Object | Profile store and permitted fit errors. |
 | `engine_contract` | | Object | Engine build and model layout that every engine must attest. Optional. |
 | `hardware` | | Object | Accelerator shape shared by every engine in a homogeneous fleet. Optional. |
+| `autoscaling` | | Object | Capacity-weighted `P0` and `P1` fleet sizing policy. Optional. |
 
 The reader rejects an unknown key at every level, so that a typo cannot fall back to a default. A key that starts with `_` is ignored.
 
@@ -165,6 +166,25 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `engine_contract.enforce_handshake_compat` | `true` for a backend that attests it | `true` | The connector's handshake compatibility check, which must stay on for a backend that attests it. |
 
 A field that the backend does not attest must stay unset.
+
+## `autoscaling`
+
+| Key | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `autoscaling.advisory` | `true` | `true` or `false` | Report engine count targets without mutating fleet membership. |
+| `autoscaling.min_engines` | `0` | 0 or greater | Minimum total engines to retain. At 0, the role minimums and pinned engines set the floor. |
+| `autoscaling.max_engines` | `0` | 0 or greater | Maximum total engines permitted. At 0, no upper ceiling limits target engine counts. |
+| `autoscaling.target_utilization` | `0.75` | Greater than 0, at most 1 | Target fraction of each swing engine's capacity used to size aggregate `P0` and `P1` work. |
+| `autoscaling.kv_headroom_ratio` | `0.8` | Greater than 0, at most 1 | Maximum share of per-engine KV token capacity allowed before sizing adds decode engines. |
+| `autoscaling.refusal_window_s` | `30.0` | Greater than 0 | Lookback window in seconds for counting non-`P2` overload refusals. |
+| `autoscaling.refusal_count_trigger` | `1` | 1 or greater | Non-`P2` overload refusals in `refusal_window_s` that request one extra swing engine. |
+| `autoscaling.scale_up_cooldown_s` | `30.0` | 0 or greater | Seconds the policy waits after a scale-up decision before requesting another scale-up. |
+| `autoscaling.scale_down_cooldown_s` | `120.0` | 0 or greater | Seconds the policy waits after a scaling change before requesting a scale-down. |
+| `autoscaling.hysteresis_margin` | `0.1` | 0 or greater, below 1 | Load margin below the lower engine count required before confirming a scale-down. |
+| `autoscaling.scale_up_confirmations` | `2` | 1 or greater | Consecutive control ticks above target capacity required before confirming a scale-up. |
+| `autoscaling.scale_down_confirmations` | `3` | 1 or greater | Consecutive control ticks below the downscale margin required before confirming a scale-down. |
+
+Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand while excluding `P2` arrivals, decode tokens, and refusals.
 
 ## Effective configuration
 

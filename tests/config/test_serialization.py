@@ -11,7 +11,7 @@ from narwhal.config.loading import load
 from narwhal.config.serialization import document
 
 OMITTED_AT_DEFAULT = (
-    *("hardware", "engine_contract", "slo.router_overhead_s", "slo.origin"),
+    *("hardware", "engine_contract", "autoscaling", "slo.router_overhead_s", "slo.origin"),
     *(
         "engines.*.pin",
         "engines.*.attestation_url",
@@ -100,7 +100,7 @@ def test_inspect_config_resolves_the_source_working_directory_and_artifact_paths
 
 def test_inspect_config_settings_spell_out_omitted_optional_values(fleet, write_fleet):
     config = load(write_fleet(fleet))
-    expected = document(config) | {"engine_contract": None, "hardware": None}
+    expected = document(config) | {"engine_contract": None, "hardware": None, "autoscaling": None}
     for row in expected["engines"]:
         row.update(
             pin=False,

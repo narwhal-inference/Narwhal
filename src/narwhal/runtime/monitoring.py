@@ -396,6 +396,12 @@ def run_controller(
         router.controller.sample()
     if not below_floor:
         out = router.controller.step(urgent=urgent, scheduled=scheduled)
+    elif (
+        router.controller.autoscaling is not None
+        and scheduled
+        and router.controller.advance_step(router._clock())
+    ):
+        router.controller.evaluate_autoscaling()
     return out
 
 

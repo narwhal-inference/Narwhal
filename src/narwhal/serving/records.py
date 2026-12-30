@@ -259,6 +259,12 @@ def refuse_request(state: RequestLifecycle, exc: PlacementRefused) -> JSONRespon
         )
         headers = {"retry-after": str(max(1, math.ceil(placement_s - budget)))}
         log.info("refused %s: priced %.2fs vs %.2fs budget", rid, priced_s, budget)
+    if (
+        router.autoscaling is not None
+        and req.priority != "P2"
+        and cause in ("queue", "slot_wait", "kv_capacity", "tpot")
+    ):
+        router.autoscaling.note_refusal(cause, priority=req.priority, at=router._clock())
     state.finish(
         "refused",
         error=detail,

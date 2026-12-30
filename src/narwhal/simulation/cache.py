@@ -72,6 +72,16 @@ class SimulatedPrefixCache:
             self._rebuild_sorted_cached()
         self._mutation_epoch += 1
 
+    def remove_engine(self, iid: str) -> None:
+        """Remove an engine from the prefix cache while preserving cumulative evictions."""
+        state = self._engines.pop(iid, None)
+        if state is None:
+            return
+        if iid in self._cached_engines:
+            self._cached_engines.discard(iid)
+            self._rebuild_sorted_cached()
+        self._mutation_epoch += 1
+
     def _rebuild_sorted_cached(self) -> None:
         engs = self._engines
         self._sorted_cached = tuple((k, engs[k]) for k in sorted(self._cached_engines))

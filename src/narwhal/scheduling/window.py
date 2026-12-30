@@ -106,6 +106,16 @@ class DemandWindow(Generic[T]):
         row.last = max(row.last, seen)
         return row
 
+    def find(self, value: T, *, at: float) -> Cohort[T] | None:
+        """Return the cohort holding `value` in the bucket for `at`, or the overflow cohort."""
+        self.prune()
+        index = math.floor(at / self.bucket_s)
+        bucket = self._buckets.get(index)
+        if bucket is None:
+            return None
+        found = bucket.get(value)
+        return found if found is not None else self._overflow.get(index)
+
     def replace(self, row: Cohort[T] | None, value: T, *, at: float) -> Cohort[T] | None:
         """Move one observation at `at` from `row` into the cohort for `value`."""
         self.prune()
