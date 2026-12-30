@@ -60,3 +60,39 @@ def test_sync_cluster_view_maps_stage_conditions_and_activity():
     text = ANSI.sub("", buf.getvalue())
     assert "Kubernetes fleet is ready" in text
     assert "engines 1/2" in view.latest
+
+
+def test_cluster_roll_followed_renders_frameless_summary_and_notifies(tmp_path, monkeypatch):
+    class _FakeTTY(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("NARWHAL_NOTIFY", "osc9")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    tty = _FakeTTY()
+    console = Console(file=tty, width=100, force_terminal=True, color_system="standard")
+    view = progress.View(
+        console,
+        title="narwhal deploy roll",
+        refresh_per_second=0,
+        frameless=True,
+        heading=progress.Heading(fleet="ns", hosts="ns", chips=("kubernetes", "roll", "ns")),
+    )
+    view.begin(list(KUBERNETES_GRAPH.stages.values()), {}, {})
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+
+    followed = kubernetes_cli.Followed(
+        outcome="ready",
+        fleet={"status": {"stage": "router-start", "engines": "4/4"}},
+        stall=None,
+    )
+    data = {"fleet": {"namespace": "ns", "stage": "router-start", "engines": "4/4"}}
+    code = k8s_commands._followed(followed, data, tmp_path, 60.0, view=view, is_roll=True)
+    raw = tty.getvalue()
+    assert code == 0
+    assert "\x1b]9;narwhal deploy roll: done\x07" in raw
+    cleaned = ANSI.sub("", raw.replace("\x1b]9;narwhal deploy roll: done\x07", ""))
+    assert "Kubernetes rollout is ready" in cleaned
+    for border in ("╭", "╮", "╰", "╯", "┌", "┐", "└", "┘"):
+        assert border not in cleaned

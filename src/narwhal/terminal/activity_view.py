@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import statistics
+import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
@@ -17,10 +19,75 @@ from rich.text import Text
 
 from .. import command_results as results
 from ..observability.tools import ToolActivity
-from .console import interactive_console
+from .console import interactive_console, no_color_active
 
 MAX_MATRIX_ENGINES = 8
 MIN_COLUMN_WIDTH = 10
+NOTIFY_ENV = "NARWHAL_NOTIFY"
+_OSC9_TERMS = frozenset({"iterm.app", "ghostty", "wezterm", "hyper", "mintty"})
+
+
+def _sanitize_osc(text: str) -> str:
+    """Strip ASCII control characters and semicolons from an OSC notification payload."""
+    return "".join(
+        " " if ch == ";" else ch for ch in text if ord(ch) >= 0x20 and ord(ch) != 0x7F
+    ).strip()
+
+
+def _supports_osc9(environ: Mapping[str, str]) -> bool:
+    """Return True when environment variables indicate an OSC-9 capable terminal."""
+    program = environ.get("TERM_PROGRAM", "").strip().lower()
+    if program in _OSC9_TERMS:
+        return True
+    if environ.get("LC_TERMINAL", "").strip().lower() == "iterm2":
+        return True
+    return bool(environ.get("WT_SESSION") or environ.get("KITTY_WINDOW_ID"))
+
+
+def notify_completion(
+    stream: Any | None = None,
+    *,
+    title: str,
+    status: str = "done",
+    enabled: str | bool | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Emit an opt-in BEL or OSC-9 completion notification on an interactive terminal."""
+    out = sys.stdout if stream is None else stream
+    env = os.environ if environ is None else environ
+    if enabled is False:
+        return False
+    if enabled is None:
+        mode = env.get(NOTIFY_ENV, "").strip().lower()
+    elif enabled is True:
+        mode = env.get(NOTIFY_ENV, "").strip().lower() or "auto"
+    else:
+        mode = str(enabled).strip().lower()
+    if mode not in {"bell", "osc9", "1", "true", "yes", "on", "auto"}:
+        return False
+    isatty = getattr(out, "isatty", None)
+    if not callable(isatty) or not isatty():
+        return False
+    if env.get("TERM", "").strip().lower() == "dumb":
+        return False
+    if no_color_active(environ=env):
+        return False
+    use_osc9 = mode == "osc9" or (mode != "bell" and _supports_osc9(env))
+    if use_osc9:
+        clean_title = _sanitize_osc(title) or "narwhal"
+        clean_status = _sanitize_osc(status)
+        body = f"{clean_title}: {clean_status}" if clean_status else clean_title
+        payload = f"\x1b]9;{body}\x07"
+    else:
+        payload = "\a"
+    try:
+        out.write(payload)
+        flush = getattr(out, "flush", None)
+        if callable(flush):
+            flush()
+    except OSError:
+        return False
+    return True
 
 
 def _clock(seconds: float) -> str:
@@ -277,9 +344,8 @@ def render_activity_frame(
         sweeps = snapshot.get("engine_sweeps") or {}
         parts.append(_sweep_table(engines, sweeps, no_color=no_color))
     else:
-        strip = _gate_strip(
-            list(snapshot.get("gates") or []), no_color=no_color, ascii_only=ascii_only
-        )
+        gates = list(snapshot.get("gates") or [])
+        strip = _gate_strip(gates, no_color=no_color, ascii_only=ascii_only)
         if strip is not None:
             parts.append(strip)
         matrix = _kv_matrix(
@@ -291,6 +357,24 @@ def render_activity_frame(
         )
         if matrix is not None:
             parts.append(matrix)
+        active_detail = next(
+            (
+                str(gate.get("detail") or "").strip()
+                for gate in gates
+                if gate.get("status") == "running" and str(gate.get("detail") or "").strip()
+            ),
+            "",
+        )
+        if active_detail:
+            lead = "> " if ascii_only else "▸ "
+            parts.append(
+                Text.assemble(
+                    (lead, "" if no_color else "cyan"),
+                    (active_detail, "" if no_color else "dim"),
+                    no_wrap=True,
+                    overflow="ellipsis",
+                )
+            )
     parts.append(_progress_footer(snapshot, no_color=no_color))
     return Panel(
         Group(*parts),
@@ -324,13 +408,20 @@ def live_activity(
             ascii_only=active.options.ascii_only,
         )
 
-    with Live(
-        console=active,
-        get_renderable=render,
-        auto_refresh=refresh_per_second > 0,
-        refresh_per_second=max(refresh_per_second, 0.1),
-        transient=True,
-        redirect_stdout=True,
-        redirect_stderr=False,
-    ):
-        yield
+    outcome = "done"
+    try:
+        with Live(
+            console=active,
+            get_renderable=render,
+            auto_refresh=refresh_per_second > 0,
+            refresh_per_second=max(refresh_per_second, 0.1),
+            transient=True,
+            redirect_stdout=True,
+            redirect_stderr=False,
+        ):
+            yield
+    except BaseException:
+        outcome = "failed"
+        raise
+    finally:
+        notify_completion(active.file, title=title, status=outcome)

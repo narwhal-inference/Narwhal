@@ -421,6 +421,7 @@ async def drain_for_restart(
     *,
     deadline_s: float | None,
     timeout_s: float,
+    on_drain_tick: actions.DrainTickCallback | None = None,
 ) -> tuple[str, str | None, str | None, str | None]:
     """Check live router policy and drain one engine until it reaches `drained`."""
     read = time.monotonic() + min(timeout_s, actions.READ_SECONDS)
@@ -453,7 +454,13 @@ async def drain_for_restart(
                 None,
             )
     drained = await actions.drain(
-        client, [iid], restart=True, deadline_s=deadline_s, wait=True, timeout_s=timeout_s
+        client,
+        [iid],
+        restart=True,
+        deadline_s=deadline_s,
+        wait=True,
+        timeout_s=timeout_s,
+        on_drain_tick=on_drain_tick,
     )
     router = drained.get("router")
     change = (drained.get("changes") or [{}])[0]
@@ -687,6 +694,8 @@ def _ssh_restart_router(
     directory: Path,
     timeout_s: float,
     open_client: Callable[[], Any],
+    on_progress: actions.ProgressCallback | None = None,
+    emit_plain: bool = True,
 ) -> dict[str, Any]:
     """Validate peer readiness, recreate the SSH router container, and verify lease recovery."""
     role = str(args.role)
@@ -699,12 +708,22 @@ def _ssh_restart_router(
     status_cmd = f"narwhal fleet status{scope}"
     steps: list[dict[str, Any]] = []
 
-    def emit(step: dict[str, Any]) -> None:
-        if not results.json_mode():
+    def report(step_name: str, state: str, detail: str, completed: int) -> None:
+        if on_progress is not None:
+            on_progress(actions.StepProgress(step_name, role, state, detail, completed, 3))
+
+    def emit(step: dict[str, Any], completed: int = 0) -> None:
+        if not results.json_mode() and emit_plain:
             for line in format_step(step):
                 print(line, flush=True)
             step["printed"] = True
         steps.append(step)
+        report(
+            str(step["step"]),
+            str(step["outcome"]),
+            str(step.get("reason") or step.get("error") or ""),
+            completed,
+        )
 
     is_paired = len(urls) >= 2
 
@@ -716,6 +735,7 @@ def _ssh_restart_router(
                 )
 
     with run_record.locked(directory):
+        report("precheck", "running", "checking router readiness", 0)
         before_doc = (
             asyncio.run(read_before())
             if urls and (is_paired or allow_outage)
@@ -731,7 +751,7 @@ def _ssh_restart_router(
                 "outcome": actions.REFUSED,
                 "error": refusal_msg,
             }
-            emit(step)
+            emit(step, 0)
             return build_router_document(
                 role,
                 steps,
@@ -744,6 +764,7 @@ def _ssh_restart_router(
             print(OUTAGE_WARNING, file=sys.stderr, flush=True)
 
         recorded_host = _recorded_router_host(run_record.read(directory).get("stages") or {}, role)
+        report("stop", "running", f"stopping {role} container", 0)
         try:
             host_id, stop_reason = stop_ssh_router(directory, fleet_file, role)
         except Exception as error:
@@ -755,7 +776,7 @@ def _ssh_restart_router(
                 "error": str(error),
                 "continue_with": restart_cmd,
             }
-            emit(step)
+            emit(step, 1)
             return build_router_document(
                 role,
                 steps,
@@ -771,9 +792,11 @@ def _ssh_restart_router(
                 "host": host_id,
                 "outcome": actions.OK,
                 **({"reason": stop_reason} if stop_reason else {}),
-            }
+            },
+            1,
         )
 
+    report("start", "running", f"starting {role} container", 1)
     try:
         started_host = start_ssh_router(directory, fleet_file, role)
     except Exception as error:
@@ -785,7 +808,7 @@ def _ssh_restart_router(
             "error": str(error),
             "continue_with": deploy_cmd,
         }
-        emit(step)
+        emit(step, 2)
         return build_router_document(
             role,
             steps,
@@ -793,13 +816,14 @@ def _ssh_restart_router(
             error=f"restart {role} start: {error}; continue with: {deploy_cmd}",
             continue_with=deploy_cmd,
         )
-    emit({"step": "start", "role": role, "host": started_host or host_id, "outcome": actions.OK})
+    emit({"step": "start", "role": role, "host": started_host or host_id, "outcome": actions.OK}, 2)
 
     async def run_verify() -> tuple[str, dict[str, Any], str | None, str | None, str | None]:
         with open_client() as client_cm:
             async with client_cm as client:
                 return await verify_router_state(client, paired=is_paired, timeout_s=timeout_s)
 
+    report("verify", "running", "verifying lease and standby readiness", 2)
     try:
         verify_outcome, verify_doc, holder_url, shadow_url, detail = asyncio.run(run_verify())
     except Exception as error:
@@ -819,7 +843,7 @@ def _ssh_restart_router(
             "error": detail,
             "continue_with": status_cmd,
         }
-        emit(step)
+        emit(step, 3)
         return build_router_document(
             role,
             steps,
@@ -837,7 +861,8 @@ def _ssh_restart_router(
             **({"router": holder_url} if holder_url else {}),
             "outcome": actions.OK,
             **({"reason": detail} if detail else {}),
-        }
+        },
+        3,
     )
     return build_router_document(
         role,
@@ -858,6 +883,9 @@ def ssh_restart(
     timeout_s: float,
     open_client: Callable[[], Any],
     urls: Sequence[str] = (),
+    on_progress: actions.ProgressCallback | None = None,
+    on_drain_tick: actions.DrainTickCallback | None = None,
+    emit_plain: bool = True,
 ) -> dict[str, Any]:
     """Restart one engine or router across SSH hosts and check readiness."""
     if getattr(args, "role", None) is not None:
@@ -876,6 +904,8 @@ def ssh_restart(
             directory=directory,
             timeout_s=timeout_s,
             open_client=open_client,
+            on_progress=on_progress,
+            emit_plain=emit_plain,
         )
     raw_engine = getattr(args, "engine", None)
     iid = str(raw_engine if raw_engine is not None else args.engines[0])
@@ -887,14 +917,25 @@ def ssh_restart(
     readmit_cmd = f"narwhal fleet readmit {shlex.quote(iid)}{scope}"
     steps: list[dict[str, Any]] = []
 
-    def emit(step: dict[str, Any]) -> None:
-        if not results.json_mode():
+    def report(step_name: str, state: str, detail: str, completed: int) -> None:
+        if on_progress is not None:
+            on_progress(actions.StepProgress(step_name, iid, state, detail, completed, 4))
+
+    def emit(step: dict[str, Any], completed: int = 0) -> None:
+        if not results.json_mode() and emit_plain:
             for line in format_step(step):
                 print(line, flush=True)
             step["printed"] = True
         steps.append(step)
+        report(
+            str(step["step"]),
+            str(step["outcome"]),
+            str(step.get("reason") or step.get("error") or ""),
+            completed,
+        )
 
     with run_record.locked(directory):
+        report("precheck", "running", "checking restart policy", 0)
         role, refusal_message, needs_wave = precheck_run(directory, iid, loaded)
         if refusal_message:
             cont = wave_cmd if needs_wave else None
@@ -905,7 +946,7 @@ def ssh_restart(
                 "error": refusal_message,
                 **({"continue_with": cont} if cont else {}),
             }
-            emit(step)
+            emit(step, 0)
             return build_document(
                 iid,
                 steps,
@@ -922,8 +963,10 @@ def ssh_restart(
                         iid,
                         deadline_s=getattr(args, "deadline", None),
                         timeout_s=timeout_s,
+                        on_drain_tick=on_drain_tick,
                     )
 
+        report("drain", "running", "draining in-flight requests", 0)
         drain_outcome, router, drain_error, drain_reason = asyncio.run(run_drain())
         if drain_outcome == actions.REFUSED:
             cont = wave_cmd if "wave" in (drain_error or "") else None
@@ -935,7 +978,7 @@ def ssh_restart(
                 "error": drain_error,
                 **({"continue_with": cont} if cont else {}),
             }
-            emit(step)
+            emit(step, 0)
             return build_document(
                 iid,
                 steps,
@@ -953,7 +996,7 @@ def ssh_restart(
                 "error": drain_error,
                 "continue_with": restart_cmd,
             }
-            emit(step)
+            emit(step, 1)
             return build_document(
                 iid,
                 steps,
@@ -969,10 +1012,12 @@ def ssh_restart(
                 **({"router": router} if router else {}),
                 "outcome": actions.OK,
                 **({"reason": drain_reason} if drain_reason else {}),
-            }
+            },
+            1,
         )
 
         recorded_host = _recorded_host(run_record.read(directory).get("stages") or {}, role)
+        report("stop", "running", f"stopping {role} container", 1)
         try:
             host_id, stop_reason = stop_ssh_engine(directory, fleet_file, role)
         except Exception as error:
@@ -984,7 +1029,7 @@ def ssh_restart(
                 "error": str(error),
                 "continue_with": restart_cmd,
             }
-            emit(step)
+            emit(step, 2)
             return build_document(
                 iid,
                 steps,
@@ -1000,9 +1045,11 @@ def ssh_restart(
                 "host": host_id,
                 "outcome": actions.OK,
                 **({"reason": stop_reason} if stop_reason else {}),
-            }
+            },
+            2,
         )
 
+    report("start", "running", f"starting {role} container", 2)
     try:
         started_host = start_ssh_engine(directory, fleet_file, role)
     except Exception as error:
@@ -1014,7 +1061,7 @@ def ssh_restart(
             "error": str(error),
             "continue_with": deploy_cmd,
         }
-        emit(step)
+        emit(step, 3)
         return build_document(
             iid,
             steps,
@@ -1023,13 +1070,17 @@ def ssh_restart(
             error=f"restart {iid} start: {error}; continue with: {deploy_cmd}",
             continue_with=deploy_cmd,
         )
-    emit({"step": "start", "engine": iid, "host": started_host or host_id, "outcome": actions.OK})
+    emit(
+        {"step": "start", "engine": iid, "host": started_host or host_id, "outcome": actions.OK},
+        3,
+    )
 
     async def run_verify() -> tuple[str, str | None, str | None]:
         with open_client() as client_cm:
             async with client_cm as client:
                 return await verify_in_placement(client, iid, timeout_s=timeout_s)
 
+    report("readmit", "running", "verifying engine in placement", 3)
     try:
         verify_outcome, verified_router, verify_error = asyncio.run(run_verify())
     except Exception as error:
@@ -1044,7 +1095,7 @@ def ssh_restart(
             "error": verify_error,
             "continue_with": readmit_cmd,
         }
-        emit(step)
+        emit(step, 4)
         return build_document(
             iid,
             steps,
@@ -1059,6 +1110,7 @@ def ssh_restart(
             "engine": iid,
             **({"router": final_router} if final_router else {}),
             "outcome": actions.OK,
-        }
+        },
+        4,
     )
     return build_document(iid, steps, outcome=actions.OK, router=final_router)
