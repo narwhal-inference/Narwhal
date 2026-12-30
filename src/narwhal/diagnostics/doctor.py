@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.metadata
 import os
 import platform
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
@@ -91,6 +94,11 @@ def add_commands(commands: Any) -> None:
         metavar="NAME",
         help="Kubernetes namespace to check with --target kubernetes",
     )
+    doctor.add_argument(
+        "--fix",
+        action="store_true",
+        help="apply safe local file-permission and manifest remediations",
+    )
 
 
 def _default_port_free(port: int) -> bool:
@@ -112,15 +120,236 @@ def _default_run_cmd(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _local_run_directory(run_dir: Path | None, cwd: Path) -> Path:
+    """Resolve the effective local run directory relative to `cwd`."""
+    if run_dir is None:
+        return cwd / target_infer.LOCAL_RUN_DIR
+    return run_dir if run_dir.is_absolute() else (cwd / run_dir)
+
+
 def _find_manifest(target: str, fleet: Path | None, run_dir: Path | None, cwd: Path) -> Path | None:
+    """Locate the active `NarwhalFleet` manifest for `target`, or return None."""
     if fleet is not None:
         return fleet
     if target == "local":
-        base = run_dir or (cwd / target_infer.LOCAL_RUN_DIR)
+        base = _local_run_directory(run_dir, cwd)
         candidate = base / target_infer.LOCAL_FLEET_FILE
         return candidate if candidate.exists() else None
     candidate = cwd / "narwhal-fleet.yaml"
     return candidate if candidate.exists() else None
+
+
+def _has_symlink_ancestor(path: Path, stop: Path) -> bool:
+    """Return True when `path` or any ancestor below `stop` is a symbolic link."""
+    stop_abs = Path(os.path.abspath(os.fspath(stop)))
+    current = Path(os.path.abspath(os.fspath(path)))
+    while True:
+        if os.path.lexists(current) and current.is_symlink():
+            return True
+        if current == stop_abs or current.parent == current:
+            return False
+        current = current.parent
+
+
+def _remediate_local_manifest(
+    target: str,
+    fleet: Path | None,
+    run_dir: Path | None,
+    cwd: Path,
+) -> tuple[Path | None, CheckResult | None]:
+    """Initialize the default local `fleet.yaml` manifest when missing under `--fix`."""
+    if target != "local" or fleet is not None:
+        return None, None
+    local_base = _local_run_directory(run_dir, cwd)
+    candidate = local_base / target_infer.LOCAL_FLEET_FILE
+    if os.path.lexists(candidate):
+        return None, None
+    if _has_symlink_ancestor(local_base, cwd):
+        return (
+            None,
+            CheckResult(
+                "manifest",
+                "fail",
+                f"refusing to initialize manifest through symlinked directory: {local_base}",
+                fix="Replace symlinked run directory with a regular directory.",
+            ),
+        )
+    from ..dev import target as local_target
+    from ..files import write_private
+
+    template_name = local_target.default_template()
+    template_bytes = resources.files("narwhal.dev").joinpath(template_name).read_bytes()
+    sha256 = hashlib.sha256(template_bytes).hexdigest()
+    wanted = {"template": template_name, "templateSha256": sha256}
+    local_base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private(candidate, local_target.fleet_text(wanted))
+    return candidate, None
+
+
+def _discover_workspace_secret_files(
+    target: str,
+    run_dir: Path | None,
+    cwd: Path,
+) -> list[Path]:
+    """List existing workspace and run-directory secrets files without following symlinks."""
+    candidates: list[Path] = [
+        cwd / "narwhal-fleet-secrets.yaml",
+        cwd / "router-token",
+    ]
+    if run_dir is not None or target == "local":
+        candidates.append(_local_run_directory(run_dir, cwd) / "router-token")
+    if os.path.lexists(cwd) and not cwd.is_symlink() and cwd.is_dir():
+        candidates.extend(
+            path for path in sorted(cwd.glob("*-secrets.*")) if ".example." not in path.name
+        )
+    config_dir = cwd / "config"
+    if os.path.lexists(config_dir) and not config_dir.is_symlink() and config_dir.is_dir():
+        candidates.extend(
+            path for path in sorted(config_dir.glob("*-secrets.*")) if ".example." not in path.name
+        )
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for item in candidates:
+        key = os.path.abspath(os.fspath(item))
+        if key in seen or not os.path.lexists(item):
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
+def _within_allowed_roots_without_symlinks(path: Path, allowed_roots: Sequence[Path]) -> bool:
+    """Return True when `path` sits inside an allowed root with zero symlinked ancestors."""
+    target_abs = os.path.abspath(os.fspath(path))
+    parent_abs = Path(os.path.dirname(target_abs))
+    for root in allowed_roots:
+        root_str = os.path.abspath(os.fspath(root))
+        try:
+            common = os.path.commonpath([root_str, target_abs])
+        except ValueError:
+            continue
+        if common == root_str and not _has_symlink_ancestor(parent_abs, Path(root_str)):
+            return True
+    return False
+
+
+def _check_one_secret_file(
+    sec_path: Path,
+    *,
+    fix: bool,
+    allowed_roots: Sequence[Path] = (),
+) -> CheckResult:
+    """Inspect permissions on `sec_path` and apply `0600` remediation when `fix` is True."""
+    try:
+        st = os.lstat(sec_path)
+    except OSError as exc:
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"unable to stat {sec_path}: {exc}",
+            fix=f"chmod 600 {sec_path}",
+        )
+    if stat.S_ISLNK(st.st_mode):
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"{sec_path} is a symlink (secrets files must be regular files)",
+            fix=f"Replace {sec_path} with a regular file with mode 0600.",
+        )
+    if not stat.S_ISREG(st.st_mode):
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"{sec_path} is not a regular file",
+            fix=f"Replace {sec_path} with a regular file with mode 0600.",
+        )
+    mode = st.st_mode & 0o777
+    if mode & 0o077 == 0:
+        return CheckResult(
+            "secrets_permissions",
+            "pass",
+            f"{sec_path} mode {oct(mode)}",
+        )
+    if not fix:
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"{sec_path} mode {oct(mode)} allows group or world access",
+            fix=f"chmod 600 {sec_path}",
+        )
+    if allowed_roots and not _within_allowed_roots_without_symlinks(sec_path, allowed_roots):
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"refused to repair {sec_path} outside workspace or through symlinked directory",
+            fix=f"chmod 600 {sec_path}",
+        )
+    expected_uid = os.geteuid() if hasattr(os, "geteuid") else st.st_uid
+    if st.st_uid != expected_uid:
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"{sec_path} mode {oct(mode)} is not owned by the current user",
+            fix=f"chmod 600 {sec_path}",
+        )
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(sec_path, open_flags)
+    except OSError as exc:
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"refused to open {sec_path} for permission repair: {exc}",
+            fix=f"chmod 600 {sec_path}",
+        )
+    try:
+        fst = os.fstat(fd)
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or fst.st_uid != expected_uid
+            or (st.st_dev, st.st_ino) != (fst.st_dev, fst.st_ino)
+        ):
+            return CheckResult(
+                "secrets_permissions",
+                "fail",
+                f"{sec_path} failed regular-file identity or ownership verification",
+                fix=f"chmod 600 {sec_path}",
+            )
+        os.fchmod(fd, 0o600)
+    except OSError as exc:
+        return CheckResult(
+            "secrets_permissions",
+            "fail",
+            f"unable to chmod 0600 {sec_path}: {exc}",
+            fix=f"chmod 600 {sec_path}",
+        )
+    finally:
+        os.close(fd)
+    return CheckResult(
+        "secrets_permissions",
+        "pass",
+        f"fixed {sec_path} permissions from {oct(mode)} to 0600",
+    )
+
+
+def _merge_secret_checks(items: Sequence[CheckResult]) -> CheckResult:
+    """Combine per-file `secrets_permissions` results into one aggregate `CheckResult`."""
+    if len(items) == 1:
+        return items[0]
+    if any(item.status == "fail" for item in items):
+        overall: Status = "fail"
+    elif any(item.status == "warn" for item in items):
+        overall = "warn"
+    else:
+        overall = "pass"
+    detail = "\n".join(item.detail for item in items)
+    fixes = [item.fix for item in items if item.fix]
+    return CheckResult(
+        "secrets_permissions",
+        overall,
+        detail,
+        fix="; ".join(fixes) if fixes else None,
+    )
 
 
 def _check_python() -> CheckResult:
@@ -316,6 +545,9 @@ def _check_ssh(
     manifest_report: Mapping[str, Any],
     *,
     which: Callable[[str], str | None],
+    extra_secrets: Sequence[Path] = (),
+    fix: bool = False,
+    allowed_roots: Sequence[Path] = (),
 ) -> list[CheckResult]:
     checks: list[CheckResult] = []
     if which("ssh"):
@@ -358,13 +590,16 @@ def _check_ssh(
                     fix=f"ssh-keyscan -H <host> >> {kh_path}",
                 )
             )
+    secret_results: list[CheckResult] = []
+    seen_secrets: set[str] = set()
     secrets_ref = ssh_spec.get("secretsFile") or manifest_report.get("secrets_file")
     if isinstance(secrets_ref, str) and secrets_ref and secrets_ref != "[REDACTED]":
         sec_path = Path(secrets_ref)
         if not sec_path.is_absolute() and manifest_path is not None:
             sec_path = manifest_path.parent / sec_path
-        if not sec_path.exists():
-            checks.append(
+        seen_secrets.add(os.path.abspath(os.fspath(sec_path)))
+        if not os.path.lexists(sec_path):
+            secret_results.append(
                 CheckResult(
                     "secrets_permissions",
                     "warn",
@@ -373,24 +608,18 @@ def _check_ssh(
                 )
             )
         else:
-            mode = sec_path.stat().st_mode & 0o777
-            if mode & 0o077 == 0:
-                checks.append(
-                    CheckResult(
-                        "secrets_permissions",
-                        "pass",
-                        f"{sec_path} mode {oct(mode)}",
-                    )
-                )
-            else:
-                checks.append(
-                    CheckResult(
-                        "secrets_permissions",
-                        "fail",
-                        f"{sec_path} mode {oct(mode)} allows group or world access",
-                        fix=f"chmod 600 {sec_path}",
-                    )
-                )
+            secret_results.append(
+                _check_one_secret_file(sec_path, fix=fix, allowed_roots=allowed_roots)
+            )
+    for candidate in extra_secrets:
+        key = os.path.abspath(os.fspath(candidate))
+        if key not in seen_secrets:
+            seen_secrets.add(key)
+            secret_results.append(
+                _check_one_secret_file(candidate, fix=fix, allowed_roots=allowed_roots)
+            )
+    if secret_results:
+        checks.append(_merge_secret_checks(secret_results))
     return checks
 
 
@@ -474,6 +703,7 @@ def run_checks(
     run_dir: Path | None = None,
     namespace: str | None = None,
     cwd: Path | None = None,
+    fix: bool = False,
     which: Callable[[str], str | None] = shutil.which,
     run_cmd: Callable[[Sequence[str]], subprocess.CompletedProcess[str]] = _default_run_cmd,
     environ: Mapping[str, str] = os.environ,
@@ -482,23 +712,79 @@ def run_checks(
 ) -> list[CheckResult]:
     """Run diagnostic checks for `target` and return the results in order."""
     base = Path.cwd() if cwd is None else cwd
+    remediated_manifest: Path | None = None
+    remediation_failure: CheckResult | None = None
+    if fix:
+        remediated_manifest, remediation_failure = _remediate_local_manifest(
+            target, fleet, run_dir, base
+        )
     manifest_path = _find_manifest(target, fleet, run_dir, base)
-    manifest_check, report = _check_manifest(manifest_path, target)
+    report: dict[str, Any]
+    if remediation_failure is not None:
+        manifest_check, report = remediation_failure, {}
+    else:
+        manifest_check, report = _check_manifest(manifest_path, target)
+        if remediated_manifest is not None and manifest_check.status == "pass":
+            manifest_check = CheckResult(
+                "manifest",
+                "pass",
+                f"initialized valid local manifest at {remediated_manifest}",
+            )
     checks = [
         _check_python(),
-        _check_disk(run_dir or base, disk_usage),
+        _check_disk(_local_run_directory(run_dir, base) if run_dir else base, disk_usage),
         manifest_check,
         _check_credentials(environ),
     ]
+    allowed_roots: list[Path] = [base]
+    if run_dir is not None and not _has_symlink_ancestor(_local_run_directory(run_dir, base), base):
+        allowed_roots.append(_local_run_directory(run_dir, base))
+    if (
+        manifest_path is not None
+        and not manifest_path.parent.is_symlink()
+        and not _has_symlink_ancestor(manifest_path.parent, base)
+    ):
+        allowed_roots.append(manifest_path.parent)
+    workspace_secrets = _discover_workspace_secret_files(target, run_dir, base)
     if target == "local":
+        effective_local_run = _local_run_directory(run_dir, base) if run_dir else None
         checks.extend(
-            _check_local(run_dir, report, which=which, run_cmd=run_cmd, port_free=port_free)
+            _check_local(
+                effective_local_run, report, which=which, run_cmd=run_cmd, port_free=port_free
+            )
         )
+        if workspace_secrets:
+            checks.append(
+                _merge_secret_checks(
+                    [
+                        _check_one_secret_file(path, fix=fix, allowed_roots=allowed_roots)
+                        for path in workspace_secrets
+                    ]
+                )
+            )
     elif target == "ssh":
-        checks.extend(_check_ssh(manifest_path, report, which=which))
+        checks.extend(
+            _check_ssh(
+                manifest_path,
+                report,
+                which=which,
+                extra_secrets=workspace_secrets,
+                fix=fix,
+                allowed_roots=allowed_roots,
+            )
+        )
     else:
         effective_ns = namespace or (str(report["namespace"]) if report.get("namespace") else None)
         checks.extend(_check_kubernetes(namespace=effective_ns, which=which, run_cmd=run_cmd))
+        if workspace_secrets:
+            checks.append(
+                _merge_secret_checks(
+                    [
+                        _check_one_secret_file(path, fix=fix, allowed_roots=allowed_roots)
+                        for path in workspace_secrets
+                    ]
+                )
+            )
     return checks
 
 
@@ -545,6 +831,7 @@ def run(args: argparse.Namespace) -> int:
             fleet=args.fleet,
             run_dir=args.run,
             namespace=args.namespace,
+            fix=bool(getattr(args, "fix", False)),
         )
     except ValueError as error:
         if results.json_mode():

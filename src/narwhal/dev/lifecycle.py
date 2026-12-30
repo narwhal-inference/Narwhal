@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -232,32 +232,69 @@ def _engine_records(run: Path, *, every_attempt: bool) -> list[dict]:
     return records
 
 
-def _stop(root: Path, state: dict) -> None:
+def _stop(
+    root: Path,
+    state: dict,
+    *,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> None:
     """Stop all helper and fleet processes and write the teardown record."""
     from . import launch
 
     errors = []
     run = Path(state["run"])
     records = _engine_records(run, every_attempt=True) + list(state.get("processes", []))
+    helpers = _helper_records(run)
+    ordered_records = list(reversed(records))
+    if on_progress is not None:
+        seen_names: set[str] = set()
+        for _, helper in helpers:
+            hname = "helper:" + str(helper["stage"])
+            if hname not in seen_names:
+                seen_names.add(hname)
+                on_progress("plan", hname)
+        for record in ordered_records:
+            rname = str(record["name"])
+            if rname not in seen_names:
+                seen_names.add(rname)
+                on_progress("plan", rname)
     stopped = []
-    for path, helper in _helper_records(run):
+    for path, helper in helpers:
+        hname = "helper:" + str(helper["stage"])
+        if on_progress is not None:
+            on_progress("stopping", hname)
         try:
             cleanup = stages.recover(path)
             if cleanup["surviving_processes"]:
                 errors.append(
                     f"{helper['stage']}: surviving helper PIDs {cleanup['surviving_processes']}"
                 )
+                if on_progress is not None:
+                    on_progress("failed", hname)
             else:
-                stopped.append("helper:" + helper["stage"])
+                stopped.append(hname)
+                if on_progress is not None:
+                    on_progress("stopped", hname)
         except (OSError, ValueError) as error:
             errors.append(f"{helper['stage']}: {error}")
-    for record in reversed(records):
+            if on_progress is not None:
+                on_progress("failed", hname)
+    for record in ordered_records:
+        rname = str(record["name"])
+        if on_progress is not None:
+            on_progress("stopping", rname)
         try:
             group = launch.process_group(record["identity"])
-            if launch.supervisor(run, record["name"]).stop(group):
-                stopped.append(record["name"])
+            if launch.supervisor(run, rname).stop(group):
+                stopped.append(rname)
+                if on_progress is not None:
+                    on_progress("stopped", rname)
+            elif on_progress is not None:
+                on_progress("not_running", rname)
         except (OSError, ValueError) as exc:
-            errors.append(f"{record['name']}: {exc}")
+            errors.append(f"{rname}: {exc}")
+            if on_progress is not None:
+                on_progress("failed", rname)
     state.update(phase="degraded" if errors else "stopped", stopped=stopped, errors=errors)
     write(root / "lifecycle.json", state)
     write(run / "teardown.json", {"time": time.time(), "stopped": stopped, "errors": errors})
@@ -500,12 +537,16 @@ def status(root: Path) -> dict:
     }
 
 
-def down(root: Path) -> dict:
+def down(
+    root: Path,
+    *,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> dict:
     """Stop the fleet and return its status."""
     instance(root)
     with locked(root):
         if (root / "lifecycle.json").exists():
-            _stop(root, _read_state(root))
+            _stop(root, _read_state(root), on_progress=on_progress)
     return status(root)
 
 

@@ -1194,3 +1194,183 @@ def test_status_with_color_never_keeps_plain_lines(narwhal_fleet, fleet, monkeyp
     assert status == 0
     assert "\x1b[" not in out
     assert f"Router {HOLDER}: holds the lease, ready" in out
+
+
+def test_drain_wait_reports_live_drain_ticks_and_renders_rich_table_on_tty(
+    fleet, monkeypatch, capsys
+):
+    import functools
+    import io
+    import time
+
+    from rich.console import Console
+
+    from narwhal.fleet.routers import RouterClient
+
+    class _TTYBuffer(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setenv("NARWHAL_NOTIFY", "osc9")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(cli.actions, "POLL_SECONDS", 0.005)
+
+    polls = 0
+    original_handle = fleet.handle
+
+    def handle_draining(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        if request.method == "GET" and request.url.path == "/narwhal/lifecycle":
+            rec = fleet.lifecycle["engines"].get("d0") or {}
+            if rec.get("state") == "draining":
+                polls += 1
+                if polls >= 3:
+                    fleet.set(
+                        "d0",
+                        state="drained",
+                        accepts_new=False,
+                        resident={"prefill": 0, "decode": 0},
+                        pending_handoffs=0,
+                    )
+        response = original_handle(request)
+        if request.method == "POST" and request.url.path == DRAIN:
+            fleet.set(
+                "d0",
+                state="draining",
+                accepts_new=False,
+                resident={"prefill": 1, "decode": 2},
+                pending_handoffs=1,
+                deadline_at=time.time() + 95.0,
+            )
+        return response
+
+    transport = httpx.MockTransport(handle_draining)
+    monkeypatch.setattr(
+        cli, "RouterClient", functools.partial(RouterClient, transport=transport, retry_s=0)
+    )
+
+    seen_ticks: list[cli.actions.DrainTick] = []
+    tty_out = _TTYBuffer()
+    tty_console = Console(file=tty_out, force_terminal=True, color_system="truecolor", width=110)
+    monkeypatch.setattr(
+        cli,
+        "interactive_console",
+        lambda *, json=False: None if json else tty_console,
+    )
+
+    original_on_tick = cli.FleetLiveView.on_drain_tick
+
+    def capture_tick(self, tick: cli.actions.DrainTick) -> None:
+        seen_ticks.append(tick)
+        original_on_tick(self, tick)
+
+    monkeypatch.setattr(cli.FleetLiveView, "on_drain_tick", capture_tick)
+
+    code = command.main(["fleet", "drain", "d0", "--wait", "--deadline", "120", "--router", HOLDER])
+
+    raw_out, raw_err = capsys.readouterr()
+    rendered = tty_out.getvalue()
+    assert (code, raw_out, raw_err) == (0, "", "")
+    assert any(tick.in_flight == 4 and (tick.remaining_s or 0.0) > 0.0 for tick in seen_ticks)
+    assert "Action" in rendered
+    assert "Engine" in rendered
+    assert "d0" in rendered
+    assert "drained (out of placement)" in rendered
+    assert "╭" not in rendered
+    assert "╰" not in rendered
+    assert "\x1b]9;narwhal fleet drain: ok\x07" in rendered
+
+    frame_buf = io.StringIO()
+    frame_console = Console(file=frame_buf, force_terminal=True, width=110)
+    view = cli.FleetLiveView(
+        frame_console,
+        action="drain",
+        target_label="d0",
+        step_order=("drain", "wait"),
+    )
+    view.on_progress(cli.actions.StepProgress(step="drain", state="ok", target="d0"))
+    view.on_progress(cli.actions.StepProgress(step="wait", state="running", target="d0"))
+    view.on_drain_tick(seen_ticks[0])
+    frame_console.print(view.frame())
+    frame_text = frame_buf.getvalue()
+    assert "in-flight 4" in frame_text
+    assert "deadline" in frame_text
+    assert "╭" not in frame_text
+    assert "╰" not in frame_text
+
+
+def test_color_always_renders_rich_tables_for_remove_readmit_join_and_reset(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setattr(cli.actions, "POLL_SECONDS", 0.005)
+
+    fleet.set("d0", state="drained", accepts_new=False)
+    assert narwhal_fleet("--color", "always", "readmit", "d0") == 0
+    readmit_out = capsys.readouterr().out
+    assert "Action" in readmit_out
+    assert "readmit" in readmit_out
+    assert "d0" in readmit_out
+    assert "╭" not in readmit_out
+    assert "╰" not in readmit_out
+
+    entry_file = tmp_path / "d1.json"
+    entry_file.write_text(json.dumps({"iid": "d1", "url": "http://n2:8000", "role": "decode"}))
+    assert narwhal_fleet("--color", "always", "join", "--entry", str(entry_file)) == 0
+    join_out = capsys.readouterr().out
+    assert "Action" in join_out
+    assert "join" in join_out
+    assert "d1" in join_out
+    assert "╭" not in join_out
+    assert "╰" not in join_out
+
+    fleet.leave_polls = 1
+    assert narwhal_fleet("--color", "always", "remove", "d1", "--wait") == 0
+    remove_out = capsys.readouterr().out
+    assert "Action" in remove_out
+    assert "remove" in remove_out
+    assert "removed" in remove_out
+    assert "╭" not in remove_out
+    assert "╰" not in remove_out
+
+    fleet_file, run_dir = _ssh_run(
+        tmp_path,
+        [
+            {"iid": "p0", "url": "http://p0:8000", "role": "prefill"},
+            {"iid": "d0", "url": "http://d0:8000", "role": "decode"},
+            {"iid": "d2", "url": "http://d2:8000", "role": "decode"},
+        ],
+    )
+    from pathlib import Path as _Path
+
+    from narwhal.files import write_private
+
+    layout_yaml = _Path(__file__).resolve().parents[2] / "deploy/layouts/ssh/fleet.yaml"
+    fleet_file.write_text(layout_yaml.read_text(encoding="utf-8"))
+    (tmp_path / "ssh.known_hosts").write_text("host-a ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n")
+    write_private(
+        tmp_path / "narwhal-fleet-secrets.yaml",
+        f"routerToken: {TOKEN}\nattestationKey: {'b' * 64}\nengineKey: {'c' * 64}\n".encode(),
+    )
+    reset_code = command.main(
+        [
+            "--color",
+            "always",
+            "fleet",
+            "reset",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    reset_out = capsys.readouterr().out
+    assert reset_code == 0
+    assert "Action" in reset_out
+    assert "d2" in reset_out
+    assert "╭" not in reset_out
+    assert "╰" not in reset_out

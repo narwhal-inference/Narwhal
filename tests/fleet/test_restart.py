@@ -1244,3 +1244,178 @@ def test_run_ssh_deploy_clamps_recorded_until_at_least_to_router_start(tmp_path,
     fleet_restart._run_ssh_deploy(run_dir, fleet_file)
 
     assert seen_until == ["router-start"]
+
+
+def test_ssh_restart_tty_renders_live_step_strip_drain_bar_rich_table_and_notify(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    import io
+
+    from rich.console import Console
+
+    class _TTYBuffer(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    fleet.membership["engines"] = [
+        {"iid": "n1", "role": "prefill"},
+        {"iid": "n2", "role": "decode"},
+    ]
+    fleet.state["pools"] = {"prefill": ["n1"], "decode": ["n2"]}
+    from pathlib import Path as _Path
+
+    from narwhal.files import write_private
+
+    fleet_file, run_dir = _restart_run(tmp_path)
+    layout_yaml = _Path(__file__).resolve().parents[2] / "deploy/layouts/ssh/fleet.yaml"
+    fleet_file.write_text(layout_yaml.read_text(encoding="utf-8"))
+    (tmp_path / "ssh.known_hosts").write_text("host-a ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n")
+    write_private(
+        tmp_path / "narwhal-fleet-secrets.yaml",
+        f"routerToken: {TOKEN}\nattestationKey: {'b' * 64}\nengineKey: {'c' * 64}\n".encode(),
+    )
+    monkeypatch.setattr(actions, "POLL_SECONDS", 0.005)
+    monkeypatch.setenv("NARWHAL_NOTIFY", "bell")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    polls = 0
+    original_handle = fleet.handle
+
+    def handle_with_inflight(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        if request.method == "GET" and request.url.path == "/narwhal/lifecycle":
+            rec = fleet.lifecycle["engines"].get("n2") or {}
+            if rec.get("ready_to_stop") is False:
+                polls += 1
+                if polls >= 2:
+                    fleet.set("n2", state="drained", ready_to_stop=True, pending_handoffs=0)
+        response = original_handle(request)
+        if request.method == "POST" and request.url.path == "/narwhal/lifecycle/drain":
+            fleet.set("n2", state="drained", ready_to_stop=False, pending_handoffs=2)
+        return response
+
+    transport = httpx.MockTransport(handle_with_inflight)
+    monkeypatch.setattr(
+        cli, "RouterClient", functools.partial(RouterClient, transport=transport, retry_s=0)
+    )
+    monkeypatch.setattr(fleet_restart, "stop_ssh_engine", lambda d, f, r: ("host-b", None))
+
+    def fake_start(directory, fleet_path, role):
+        fleet.set("n2", state="active", accepts_new=True)
+        return "host-b"
+
+    monkeypatch.setattr(fleet_restart, "start_ssh_engine", fake_start)
+
+    tty_out = _TTYBuffer()
+    tty_console = Console(file=tty_out, force_terminal=True, color_system="truecolor", width=110)
+    monkeypatch.setattr(
+        cli,
+        "interactive_console",
+        lambda *, json=False: None if json else tty_console,
+    )
+
+    seen_steps: list[tuple[str, str]] = []
+    seen_ticks: list[int] = []
+    orig_progress = cli.FleetLiveView.on_progress
+    orig_tick = cli.FleetLiveView.on_drain_tick
+
+    def record_progress(self, step: actions.StepProgress) -> None:
+        seen_steps.append((step.step, step.state))
+        orig_progress(self, step)
+
+    def record_tick(self, tick: actions.DrainTick) -> None:
+        seen_ticks.append(tick.in_flight)
+        orig_tick(self, tick)
+
+    monkeypatch.setattr(cli.FleetLiveView, "on_progress", record_progress)
+    monkeypatch.setattr(cli.FleetLiveView, "on_drain_tick", record_tick)
+
+    code = command.main(
+        [
+            "fleet",
+            "restart",
+            "n2",
+            "--deadline",
+            "90",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+
+    raw_out, raw_err = capsys.readouterr()
+    rendered = tty_out.getvalue()
+    assert (code, raw_out, raw_err) == (0, "", "")
+    assert ("drain", "running") in seen_steps
+    assert ("drain", "ok") in seen_steps
+    assert ("stop", "ok") in seen_steps
+    assert ("start", "ok") in seen_steps
+    assert ("readmit", "ok") in seen_steps
+    assert 2 in seen_ticks
+    assert "Target" in rendered
+    assert "Step" in rendered
+    assert "Location" in rendered
+    for step_name in ("drain", "stop", "start", "readmit"):
+        assert step_name in rendered
+    assert "╭" not in rendered
+    assert "╰" not in rendered
+    assert "\a" in rendered
+
+
+def test_kubernetes_router_restart_with_color_always_renders_rich_table(monkeypatch, capsys):
+    from narwhal.deployment.kubernetes import cli as kubernetes_cli
+    from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
+
+    def fake_request(self, verb, engines, deadline_s, timeout_s, **kwargs):
+        req = kubernetes_fleet.Request(
+            "0" * 32, verb, tuple(engines), deadline_s, role=kwargs.get("role")
+        )
+        doc = {
+            "action": "restart",
+            "role": "standby-router",
+            "engines": [],
+            "router": HOLDER,
+            "outcome": "ok",
+            "steps": [
+                {"step": "stop", "role": "standby-router", "pod": "router-1", "outcome": "ok"},
+                {"step": "start", "role": "standby-router", "pod": "router-1", "outcome": "ok"},
+                {
+                    "step": "verify",
+                    "role": "standby-router",
+                    "router": HOLDER,
+                    "outcome": "ok",
+                    "reason": f"lease epoch 3, {STANDBY} shadowing",
+                },
+            ],
+            "error": None,
+        }
+        return req, doc
+
+    monkeypatch.setattr(kubernetes_cli.Session, "fleet_request", fake_request)
+    code = command.main(
+        [
+            "--color",
+            "always",
+            "fleet",
+            "restart",
+            "--role",
+            "standby-router",
+            "--target",
+            "kubernetes",
+            "--namespace",
+            "ns",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Target" in out
+    assert "standby-router" in out
+    assert "stop" in out
+    assert "start" in out
+    assert "verify" in out
+    assert "╭" not in out
+    assert "╰" not in out

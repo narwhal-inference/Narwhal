@@ -25,7 +25,7 @@ from rich.text import Text
 from ... import logo
 from ...terminal.console import interactive_console
 from ..spec import hosts
-from .graph import Stage
+from .graph import Gate, Stage
 from .run_record import PASSED, key
 from .runner.contract import Decision, Observer
 
@@ -278,9 +278,11 @@ class View(Reporter):
         refresh_per_second: float = REFRESH_PER_SECOND,
         animated: bool | None = None,
         heading: Heading | None = None,
+        frameless: bool = False,
     ) -> None:
         super().__init__(self.note)
         self.heading = heading
+        self.frameless = frameless
         self.console = console
         self.title = title
         self.concurrency = concurrency
@@ -340,6 +342,17 @@ class View(Reporter):
             row.reached = True
             for instance in instances:
                 row.instances.setdefault(instance, _Instance())
+        self.refresh()
+
+    def reset_instances(self, name: str, instances: Sequence[str], *, reached: bool = True) -> None:
+        """Replace the instance keys of stage `name` and update its reached state."""
+        with self._lock:
+            row = self.rows.get(name)
+            if row is None:
+                return
+            row.reached = reached
+            row.known = True
+            row.instances = {instance: _Instance() for instance in instances}
         self.refresh()
 
     def decided(self, decision: Decision) -> None:
@@ -737,27 +750,38 @@ class View(Reporter):
     def succeeded(
         self, title: str, facts: Sequence[tuple[str, str]], commands: Sequence[str] = ()
     ) -> None:
-        """Print the final stage summary, result panel, and suggested next commands."""
+        """Print the final stage summary, result summary or panel, and suggested next commands."""
         self._summary()
         width = self.console.size.width
         art = None
         if self.animated and self.heading is not None and not self.console.options.ascii_only:
             art = logo.LARGE if width >= 96 else logo.SMALL if width >= 80 else None
-        if art is None:
+        if self.frameless:
+            self.console.print(
+                Text.assemble(
+                    _mark(self.console, DONE),
+                    " ",
+                    (title, f"bold {_STYLES[DONE]}"),
+                )
+            )
+            if facts:
+                self.console.print(Padding(_pairs(facts), (0, 0, 0, 2)))
+        elif art is None:
             panel = Panel(_pairs(facts), title=Text(title), title_align="left", expand=False)
+            self.console.print(panel)
         else:
             body = Table.grid(padding=(0, 4))
             said = Group(Text(title, style=f"bold {_STYLES[DONE]}"), Text(""), _pairs(facts))
             body.add_row(logo.art(art), said)
             panel = Panel(body, border_style=_STYLES[DONE], padding=(1, 3), expand=False)
-        self.console.print(panel)
+            self.console.print(panel)
         for index, command in enumerate(commands):
             label = "Next" if index == 0 else ""
             line, _, purpose = command.partition("  # ")
             self.console.print(
                 Text.assemble(
                     (f"{label:<6}", "dim"),
-                    (line, _ACCENT if art else ""),
+                    (line, _ACCENT if (art or self.frameless) else ""),
                     (f"  # {purpose}" if purpose else "", "dim"),
                 ),
                 soft_wrap=True,
@@ -765,20 +789,30 @@ class View(Reporter):
         self._noted()
 
     def failed(self, failure: Failure) -> None:
-        """Print the final stage summary and the failure details panel."""
+        """Print the final stage summary and the failure details."""
         self._summary()
         cause = Text(failure.cause)
         if failure.others:
             cause.append(f"\nAlso {failure.status}: {', '.join(failure.others)}", style="dim")
-        self.console.print(
-            Panel(
-                cause,
-                title=Text(f"{failure.key} {failure.status}"),
-                title_align="left",
-                border_style="red",
-                expand=False,
+        if self.frameless:
+            self.console.print(
+                Text.assemble(
+                    _mark(self.console, STOPPED),
+                    " ",
+                    (f"{failure.key} {failure.status}", "bold red"),
+                )
             )
-        )
+            self.console.print(Padding(cause, (0, 0, 0, 2)))
+        else:
+            self.console.print(
+                Panel(
+                    cause,
+                    title=Text(f"{failure.key} {failure.status}"),
+                    title_align="left",
+                    border_style="red",
+                    expand=False,
+                )
+            )
         facts = (
             ("Log", failure.log if failure.log != failure.evidence else ""),
             ("Evidence", failure.evidence),
@@ -1139,3 +1173,68 @@ class Stopping(Reporter):
         """Show the status line."""
         with self._status:
             yield self
+
+
+def roll_stages(
+    *,
+    engine_roll: bool,
+    release_roll: bool,
+    paired_routers: bool,
+    host_ids: Sequence[str],
+    engine_ids: Sequence[str],
+    engine_roles: Sequence[str],
+) -> tuple[list[Stage], dict[str, list[str]]]:
+    """Build gated rollout `Stage` rows and initial instances for `narwhal deploy roll`."""
+    stages: list[Stage] = []
+    instances: dict[str, list[str]] = {}
+    gate_num = 1
+    prepare_gate = Gate(gate_num, "Validate and prepare")
+    last: tuple[str, ...] = ()
+
+    def add(name: str, scope: str, gate_item: Gate, insts: Sequence[str]) -> None:
+        nonlocal last
+        stages.append(Stage(name, scope, "roll", "operate/upgrade.md", after=last, gate=gate_item))
+        instances[name] = list(insts)
+        last = (name,)
+
+    add(
+        "router-precheck",
+        "router",
+        prepare_gate,
+        ["primary", "standby"] if paired_routers else ["router"],
+    )
+    if release_roll:
+        add("release-images", "host", prepare_gate, list(host_ids) or ["hosts"])
+    if engine_roll:
+        add("candidate-inspect", "engine", prepare_gate, list(engine_roles) or ["candidate"])
+        gate_num += 1
+        canary_gate = Gate(gate_num, "Canary engine upgrade")
+        add("canary-drain", "engine", canary_gate, ["prefill", "decode"])
+        add("canary-upgrade", "engine", canary_gate, ["prefill", "decode"])
+        gate_num += 1
+        cal_gate = Gate(gate_num, "Canary sweep and calibration")
+        add("canary-profile", "engine", cal_gate, ["prefill", "decode"])
+        add("canary-calibrate", "fleet", cal_gate, ["pair"])
+        if len(engine_ids) > 2:
+            gate_num += 1
+            rem_gate = Gate(gate_num, "Remaining engines")
+            add("remaining-engines", "engine", rem_gate, list(engine_ids[2:]))
+        gate_num += 1
+        promo_gate = Gate(gate_num, "SLO health and promotion")
+        add("build-promote", "fleet", promo_gate, ["router"])
+    if release_roll:
+        gate_num += 1
+        rel_gate = Gate(gate_num, "Upgrade release and routers")
+        if not engine_roll:
+            add("sidecar-upgrade", "engine", rel_gate, list(engine_roles) or ["sidecars"])
+        if paired_routers:
+            add("witness-upgrade", "fleet", rel_gate, ["witness"])
+        add(
+            "router-upgrade",
+            "router",
+            rel_gate,
+            ["standby-router", "router"] if paired_routers else ["router"],
+        )
+        if paired_routers:
+            add("load-balancer", "fleet", rel_gate, ["haproxy"])
+    return stages, instances

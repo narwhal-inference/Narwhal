@@ -225,7 +225,7 @@ Stop the monitoring stack, load balancer, routers, sidecars and engines that the
 ```text
 narwhal deploy down [-h] [--format {text,json}] [--fleet FILE] [--namespace NAME] [--run RUN]
                     [--target {ssh,kubernetes,local}] [--timeout SECONDS] [--concurrency N]
-                    [--delete]
+                    [--delete] [--yes]
 ```
 
 | Option | Type | Default | Description |
@@ -238,11 +238,13 @@ narwhal deploy down [-h] [--format {text,json}] [--fleet FILE] [--namespace NAME
 | `--timeout` | float | 900 | Time limit in seconds while down waits for the fleet to stop on `--target kubernetes`. |
 | `--concurrency` | integer | 8 | Maximum processes of one kind that down stops in parallel on SSH hosts. |
 | `--delete` | flag | | Delete the NarwhalFleet resource on `--target kubernetes`, or delete the run directory, downloads, and logs on `--target local`. |
+| `--yes`, `-y` | flag | | Skip interactive confirmation prompts for traffic-impacting actions. |
 
 - The rules of `status` apply.
 - `--concurrency` applies with `--target ssh` only and is at least 1.
 - `--timeout` applies with `--target kubernetes` only and is positive.
 - `--delete` applies with `--target kubernetes` and `--target local`.
+- On an interactive terminal, `--delete` prompts for confirmation unless `--yes` or `--format json` is set.
 - With `--target local`, `--delete` refuses a run directory whose fleet file is not a local fleet. It also refuses a run directory with no started fleet that contains a file `init` did not write.
 
 ## `narwhal deploy roll`

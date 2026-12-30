@@ -15,15 +15,22 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from rich import box
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 
 from ... import command_results as results
 from ...backends import load as load_backend
 from ...config import EngineSpec, FleetConfig
 from ...engines.engine_key import EngineKey
 from ...engines.validation import can_produce
+from ...observability.tools import ToolActivity
 from ...profiling.calibration import verify_calibration
 from ...profiling.probe.drain import router_headers
 from ...profiling.probe.engine import cache_block_tokens
+from ...terminal.activity_view import live_activity
+from ...terminal.console import active_theme, interactive_console
 from ...types import Role
 
 REQUESTS = 300
@@ -128,6 +135,59 @@ async def await_rows(journal: Path, wanted: set[str]) -> dict[str, dict[str, Any
     return rows
 
 
+@dataclass(frozen=True)
+class PhaseRow:
+    """Recorded summary row for one phase of `narwhal check output`."""
+
+    phase: str
+    status: str
+    verified: str
+    detail: str
+
+
+def render_output_summary(
+    console: Console,
+    *,
+    lengths: tuple[int, ...],
+    rows: list[PhaseRow],
+    passed: bool,
+) -> None:
+    """Print a frameless `box.SIMPLE_HEAD` summary table for `narwhal check output`."""
+    theme = active_theme()
+    ascii_only = console.options.ascii_only
+    ok_mark = "+" if ascii_only else "✓"
+    fail_mark = "x" if ascii_only else "✗"
+    sep = "  |  " if ascii_only else "  ·  "
+    head_mark = ok_mark if passed else fail_mark
+    head_style = theme.ok if passed else theme.bad
+    verdict = "passed" if passed else "failed"
+    token_list = ", ".join(map(str, lengths))
+    console.print(
+        Text.assemble(
+            (f"{head_mark} ", head_style),
+            ("Output check ", theme.strong),
+            (verdict, head_style),
+            (f"{sep}prompt tokens: {token_list}" if token_list else "", theme.muted),
+        )
+    )
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    table.add_column("Phase", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Verified", justify="right", no_wrap=True)
+    table.add_column("Detail")
+    for item in rows:
+        is_ok = item.status == "ok"
+        mark = ok_mark if is_ok else fail_mark
+        style = theme.ok if is_ok else theme.bad
+        table.add_row(
+            item.phase,
+            Text(f"{mark} {item.status}", style=style),
+            item.verified,
+            Text(item.detail, style=theme.muted if is_ok else theme.bad),
+        )
+    console.print(table)
+
+
 class OutputCheck:
     """End-to-end completion check comparing single-engine and router-split responses."""
 
@@ -139,70 +199,222 @@ class OutputCheck:
         requests: int = REQUESTS,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        activity: ToolActivity | None = None,
     ) -> None:
         self.cfg = cfg
         self.router_url = router_url.rstrip("/")
         self.journal = journal
         self.requests = requests
         self.transport = transport
+        self.activity = activity if activity is not None else ToolActivity("check-output")
         self.backend = load_backend(cfg.backend)
         self.prompts = PromptMaker(self.tokenize)
         self.engine: EngineSpec = cfg.engines[0]
+        self._summary_rows: list[PhaseRow] = []
+        self._quiet = False
+
+    @property
+    def summary_rows(self) -> list[PhaseRow]:
+        """Recorded phase summary rows from the latest output check run."""
+        return list(self._summary_rows)
 
     async def run(self) -> int:
         """Run the output check and return its exit status."""
         if not self.journal.is_file():
             raise ValueError(f"{self.journal} is not a journal file")
-        key = EngineKey(self.cfg, transport=self.transport)
-        async with (
-            key.client(
-                timeout=self.cfg.request_timeout_s, transport=self.transport
-            ) as self.engines,
-            httpx.AsyncClient(
-                timeout=self.cfg.request_timeout_s, transport=self.transport
-            ) as self.router,
-        ):
-            self.engine = await self.prefill_engine()
-            lengths = await self.lengths(key)
-            print(f"output: prompts of {', '.join(map(str, lengths))} tokens")
-            return await self.compare(lengths)
+        console = interactive_console(json=results.json_mode())
+        self._quiet = console is not None
+        self._summary_rows = []
+        engine_ids = [spec.iid for spec in self.cfg.engines]
+        self.activity.set_engines_order(engine_ids)
+        self.activity.use(engine_ids)
+        self.activity.plan(self.requests * 2)
+        self.activity.record_gate("lengths", "running", detail="probing KV block size")
+        self.activity.record_gate("baseline", "pending")
+        self.activity.record_gate("router split", "pending")
+        lengths: tuple[int, ...] = ()
+        with live_activity(self.activity, title="narwhal check output", console=console):
+            key = EngineKey(self.cfg, transport=self.transport)
+            async with (
+                key.client(
+                    timeout=self.cfg.request_timeout_s, transport=self.transport
+                ) as self.engines,
+                httpx.AsyncClient(
+                    timeout=self.cfg.request_timeout_s, transport=self.transport
+                ) as self.router,
+            ):
+                self.engine = await self.prefill_engine()
+                lengths = await self.lengths(key)
+                self.activity.record_gate(
+                    "lengths", "ok", detail=", ".join(map(str, lengths)) + " tokens"
+                )
+                if not self._quiet:
+                    print(f"output: prompts of {', '.join(map(str, lengths))} tokens")
+                status = await self.compare(lengths)
+        if console is not None:
+            render_output_summary(
+                console,
+                lengths=lengths,
+                rows=self._summary_rows,
+                passed=status == 0,
+            )
+        return status
 
     async def compare(self, lengths: tuple[int, ...]) -> int:
         """Send coded prompts to one engine and through the router, and report missing codes."""
-        alone = await self.missing(await self.make(lengths, self.requests), self.ask_engine)
+        baseline_done = 0
+
+        def on_baseline_step() -> None:
+            nonlocal baseline_done
+            baseline_done += 1
+            self.activity.advance(1)
+            self.activity.record_gate(
+                "baseline",
+                "running",
+                detail=f"{self.engine.iid} alone: {baseline_done}/{self.requests} prompts",
+            )
+
+        self.activity.record_gate(
+            "baseline", "running", detail=f"generating {self.requests} coded prompts"
+        )
+        alone = await self.missing(
+            await self.make(lengths, self.requests),
+            self.ask_engine,
+            on_step=on_baseline_step,
+        )
         if alone:
             if self.engine.iid not in await self.prefill_engines():
                 raise ValueError(f"{self.engine.iid} left the prefill role, so run the check again")
-            return self.failed(
-                "output_check_invalid",
+            self.activity.record_gate("baseline", "fail")
+            passed_alone = self.requests - len(alone)
+            problem = (
                 f"invalid run: {len(alone)} of {self.requests} prompts to {self.engine.iid} alone "
-                f"did not return their code ({alone[0]})",
+                f"did not return their code ({alone[0]})"
             )
-        print(f"  ok    {self.engine.iid} alone returned {self.requests} of {self.requests} codes")
-        counted = 0
-        for _ in range(ROUNDS):
-            prompts = await self.make(lengths, self.requests - counted)
-            served: set[str] = set()
-            if wrong := await self.missing(prompts, partial(self.ask_router, served=served)):
-                return self.failed(
-                    "output_check_failed",
-                    f"{len(wrong)} of {len(prompts)} prompts through the router did not return "
-                    f"their code ({wrong[0]})",
+            self._summary_rows.append(
+                PhaseRow(
+                    f"Single engine ({self.engine.iid})",
+                    "fail",
+                    f"{passed_alone}/{self.requests}",
+                    problem,
                 )
+            )
+            return self.failed("output_check_invalid", problem)
+        self.activity.record_gate("baseline", "ok")
+        self._summary_rows.append(
+            PhaseRow(
+                f"Single engine ({self.engine.iid})",
+                "ok",
+                f"{self.requests}/{self.requests}",
+                "all baseline prompts returned their codes",
+            )
+        )
+        if not self._quiet:
+            print(
+                f"  ok    {self.engine.iid} alone returned {self.requests} of {self.requests} codes"
+            )
+        self.activity.record_gate(
+            "router split", "running", detail=f"0/{self.requests} split requests verified"
+        )
+        counted = 0
+        split_pairs: set[str] = set()
+        for round_idx in range(ROUNDS):
+            needed = self.requests - counted
+            prompts = await self.make(lengths, needed)
+            served: set[str] = set()
+            round_done = 0
+
+            def on_router_step(
+                round_num: int = round_idx + 1,
+                round_total: int = len(prompts),
+            ) -> None:
+                nonlocal round_done
+                round_done += 1
+                self.activity.record_gate(
+                    "router split",
+                    "running",
+                    detail=f"round {round_num}: {round_done}/{round_total} prompts sent",
+                )
+
+            if wrong := await self.missing(
+                prompts,
+                partial(self.ask_router, served=served),
+                on_step=on_router_step,
+            ):
+                self.activity.record_gate("router split", "fail")
+                problem = (
+                    f"{len(wrong)} of {len(prompts)} prompts through the router did not return "
+                    f"their code ({wrong[0]})"
+                )
+                self._summary_rows.append(
+                    PhaseRow(
+                        "Router split requests",
+                        "fail",
+                        f"{counted}/{self.requests}",
+                        problem,
+                    )
+                )
+                return self.failed("output_check_failed", problem)
             rows = await await_rows(self.journal, served)
             if unknown := len(served) - len(rows):
-                return self.failed(
-                    "output_check_failed", f"{self.journal} has no row for {unknown} requests"
+                self.activity.record_gate("router split", "fail")
+                problem = f"{self.journal} has no row for {unknown} requests"
+                self._summary_rows.append(
+                    PhaseRow(
+                        "Router split requests",
+                        "fail",
+                        f"{counted}/{self.requests}",
+                        problem,
+                    )
                 )
-            counted += sum(map(split, rows.values()))
+                return self.failed("output_check_failed", problem)
+            newly_split = 0
+            for row in rows.values():
+                if split(row):
+                    newly_split += 1
+                    prefill_iid = str(row["prefill_iid"])
+                    decode_iid = str(row["decode_iid"])
+                    split_pairs.add(f"{prefill_iid}->{decode_iid}")
+                    self.activity.record_pair(prefill_iid, decode_iid, "ok")
+            advance_by = max(0, min(self.requests, counted + newly_split) - counted)
+            if advance_by:
+                self.activity.advance(advance_by)
+            counted += newly_split
+            self.activity.record_gate(
+                "router split",
+                "running",
+                detail=f"{min(counted, self.requests)}/{self.requests} split requests verified",
+            )
             if counted >= self.requests:
-                print(f"  ok    {counted} of {counted} split requests returned their codes")
+                self.activity.record_gate("router split", "ok")
+                pairs_note = (
+                    f"pairs: {', '.join(sorted(split_pairs))}"
+                    if split_pairs
+                    else "split across prefill and decode engines"
+                )
+                self._summary_rows.append(
+                    PhaseRow(
+                        "Router split requests",
+                        "ok",
+                        f"{counted}/{counted}",
+                        pairs_note,
+                    )
+                )
+                if not self._quiet:
+                    print(f"  ok    {counted} of {counted} split requests returned their codes")
                 results.set_data({"requests": counted, "prompt_tokens": list(lengths)})
                 return 0
-        return self.failed(
-            "output_check_failed",
-            f"only {counted} of {self.requests} requests used two engines without a retry",
+        self.activity.record_gate("router split", "fail")
+        problem = f"only {counted} of {self.requests} requests used two engines without a retry"
+        self._summary_rows.append(
+            PhaseRow(
+                "Router split requests",
+                "fail",
+                f"{counted}/{self.requests}",
+                problem,
+            )
         )
+        return self.failed("output_check_failed", problem)
 
     async def make(self, lengths: tuple[int, ...], count: int) -> list[Prompt]:
         """Generate `count` prompts cycling through `lengths`."""
@@ -210,7 +422,8 @@ class OutputCheck:
 
     def failed(self, code: str, problem: str) -> int:
         """Record an output-check failure and return exit status 1."""
-        print(f"  FAIL  {problem}")
+        if not self._quiet:
+            print(f"  FAIL  {problem}")
         results.record_error(code, problem, stage="output")
         return 1
 
@@ -264,19 +477,29 @@ class OutputCheck:
             raise ValueError(f"{self.engine.iid} didn't return token IDs")
         return found
 
-    async def missing(self, prompts: Iterable[Prompt], ask: Ask) -> list[str]:
+    async def missing(
+        self,
+        prompts: Iterable[Prompt],
+        ask: Ask,
+        *,
+        on_step: Callable[[], None] | None = None,
+    ) -> list[str]:
         """Run `ask` across `prompts` and return failure descriptions for missing codes."""
         slots = asyncio.Semaphore(CONCURRENCY)
 
         async def one(prompt: Prompt) -> str | None:
-            async with slots:
-                try:
-                    text = await ask(prompt)
-                except (httpx.HTTPError, ValueError) as error:
-                    return f"{len(prompt.tokens)} tokens: {type(error).__name__}: {error}"
-            if has_code(text, prompt.code):
-                return None
-            return f"{len(prompt.tokens)} tokens: expected {prompt.code}, received {text!r}"
+            try:
+                async with slots:
+                    try:
+                        text = await ask(prompt)
+                    except (httpx.HTTPError, ValueError) as error:
+                        return f"{len(prompt.tokens)} tokens: {type(error).__name__}: {error}"
+                if has_code(text, prompt.code):
+                    return None
+                return f"{len(prompt.tokens)} tokens: expected {prompt.code}, received {text!r}"
+            finally:
+                if on_step is not None:
+                    on_step()
 
         answers = await asyncio.gather(*(one(prompt) for prompt in prompts))
         return [answer for answer in answers if answer is not None]

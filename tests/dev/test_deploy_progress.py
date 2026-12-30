@@ -176,3 +176,37 @@ def test_local_init_streams_download_progress_bar_on_tty(tmp_path, monkeypatch, 
     assert "MB/s" in text
     assert "downloading model.gguf" not in captured.err
     assert f"Then: narwhal deploy plan --target local --run {tmp_path}" in captured.out
+
+
+def test_local_down_renders_frameless_teardown_progress_and_summary_on_tty(tmp_path, monkeypatch):
+    buf = io.StringIO()
+    console = Console(file=buf, width=100, force_terminal=True, color_system="standard")
+    monkeypatch.setattr(progress, "terminal", lambda json=False: None if json else console)
+    seen_frames: list[str] = []
+
+    def fake_down(directory, *, delete=False, on_progress=None):
+        assert delete is True
+        assert on_progress is not None
+        on_progress("plan", "router")
+        on_progress("plan", "engine-0")
+        on_progress("plan", "run directory")
+        on_progress("stopping", "router")
+        seen_frames.append(ANSI.sub("", buf.getvalue()))
+        on_progress("stopped", "router")
+        on_progress("stopping", "engine-0")
+        on_progress("stopped", "engine-0")
+        on_progress("deleting", "run directory")
+        on_progress("removed", "run directory")
+        return {"status": "removed", "run": str(directory), "stopped": ["router", "engine-0"]}
+
+    monkeypatch.setattr(deploy_commands.local_target, "down", fake_down)
+    args = argparse.Namespace(action="down", run=tmp_path, delete=True)
+    code = deploy_commands.local_command(args)
+    text = ANSI.sub("", buf.getvalue())
+    assert code == 0
+    assert any("stopping router" in frame for frame in seen_frames)
+    assert "Local fleet stopped and removed" in text
+    assert "router: stopped" in text
+    assert "engine-0: stopped" in text
+    for border in ("╭", "╮", "╰", "╯", "┌", "┐", "└", "┘"):
+        assert border not in text

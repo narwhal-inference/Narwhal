@@ -234,7 +234,10 @@ def _main(argv: list[str]) -> int:
     try:
         if args.check_output:
             results.set_operation("check-output")
-            return asyncio.run(OutputCheck(cfg, args.router_url, args.journal).run())
+            activity = ToolActivity("check-output")
+            return asyncio.run(
+                OutputCheck(cfg, args.router_url, args.journal, activity=activity).run()
+            )
         if args.calibrate_first_token:
             calibration_out = args.calibration_out
             input_tokens = args.input_tokens

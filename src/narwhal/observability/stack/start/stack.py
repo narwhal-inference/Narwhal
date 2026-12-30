@@ -21,11 +21,14 @@ from narwhal.observability.stack.make_targets import DEFAULT_FLEET
 from .services import (
     COMMAND_TIMEOUT_S,
     Container,
+    Service,
     StartupError,
     configured_listener,
     configured_services,
     loopback,
+    parse_prometheus_listener,
     renderer_listener,
+    stack_services,
 )
 from .services import (
     RENDERER_PORT as _RENDERER_PORT,
@@ -110,28 +113,41 @@ class ComposeStack:
         token_path: Path = RENDERER_TOKEN,
         prometheus_config: Sequence[Path] = PROMETHEUS_CONFIG,
         fleet: str = DEFAULT_FLEET,
+        *,
+        create_secrets: bool = True,
     ) -> None:
         self._runner = runner
+        self.fleet = fleet
         self.project = project_name(fleet)
         self._prometheus_config = prometheus_config
         self._compose_env = dict(os.environ if env is None else env)
         prometheus, grafana = configured_services(self._compose_env)
+        self._services: tuple[Service, ...] = stack_services((prometheus, grafana))
         self._compose_env["NARWHAL_PROMETHEUS_URL"] = prometheus.listener.url
         self._compose_env["NARWHAL_GRAFANA_URL"] = grafana.listener.url
         self._compose_env["NARWHAL_GRAFANA_ANONYMOUS"] = (
             "true" if loopback(grafana.listener.host) else "false"
         )
         self._compose_env["NARWHAL_RENDERER_ADDRESS"] = renderer_listener(grafana.listener).display
-        self._compose_env["NARWHAL_RENDERER_TOKEN"] = renderer_token(token_path)
+        if create_secrets:
+            token_value = renderer_token(token_path)
+        else:
+            token_value = (
+                token_path.read_text(encoding="utf-8").strip() if token_path.is_file() else "unused"
+            )
+            if not token_value:
+                token_value = "unused"
+        self._compose_env["NARWHAL_RENDERER_TOKEN"] = token_value
         self._password_path = token_path.parent / ADMIN_PASSWORD
         self._password_mount = token_path.parent / ADMIN_PASSWORD_MOUNT
+        project_dir = STATE.resolve() if (create_secrets or STATE.exists()) else BASE
         self._prefix = [
             "docker",
             "compose",
             "--project-name",
             self.project,
             "--project-directory",
-            str(STATE.resolve()),
+            str(project_dir),
             "-f",
             str(COMPOSE_FILE),
         ]
@@ -260,6 +276,61 @@ class ComposeStack:
             restarting=bool(state.get("Restarting", False)),
             listener=configured_listener(config, service),
         )
+
+    def status(self) -> dict[str, Any]:
+        """Inspect all monitoring services and return structured stack status data."""
+        rows: list[dict[str, Any]] = []
+        absent_count = 0
+        running_count = 0
+        for service in self._services:
+            found = self.container(service.name)
+            listener = service.listener
+            if found is not None and found.listener:
+                try:
+                    listener = parse_prometheus_listener(found.listener)
+                except StartupError:
+                    listener = service.listener
+            if found is None:
+                absent_count += 1
+                svc_state = "stopped"
+            elif found.restarting:
+                svc_state = "restarting"
+            elif found.status == "running":
+                running_count += 1
+                svc_state = "running"
+            else:
+                svc_state = found.status or "stopped"
+            rows.append(
+                {
+                    "service": service.name,
+                    "label": service.label,
+                    "state": svc_state,
+                    "container_id": None if found is None else found.cid[:12],
+                    "image": None if found is None else found.image,
+                    "restarting": False if found is None else found.restarting,
+                    "listener": listener.display,
+                    "port": listener.port,
+                    "url": listener.url,
+                }
+            )
+        total = len(self._services)
+        if running_count == total:
+            overall = "running"
+        elif absent_count == total:
+            overall = "stopped"
+        else:
+            overall = "degraded"
+        return {
+            "fleet": self.fleet,
+            "project": self.project,
+            "status": overall,
+            "services": rows,
+        }
+
+    def down(self, *, volumes: bool = False) -> None:
+        """Stop and remove the monitoring stack containers and optional named volumes."""
+        args = ("down", "--volumes") if volumes else ("down",)
+        self._run(*args, timeout_s=COMMAND_TIMEOUT_S)
 
 
 def config_digest(paths: Sequence[Path]) -> str:

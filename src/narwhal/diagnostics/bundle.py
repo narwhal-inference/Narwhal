@@ -13,7 +13,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,15 +21,22 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from rich import box
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 
 from narwhal.files import write_private
 
 from .. import redaction
 from ..contracts import DIAGNOSTIC_BUNDLE, versioned
 from ..observability.journal import journal_files
+from ..observability.tools import ToolActivity
 from ..provenance import source_digest, version
 from ..runtime.control_token import headers as token_headers
 from ..runtime.control_token import read_token
+from ..terminal.activity_view import live_activity
+from ..terminal.console import active_theme, render_console
 
 SNAPSHOTS = (
     ("health", "/health"),
@@ -225,6 +232,7 @@ async def collect(
     include_request_content: bool = False,
     transport: httpx.AsyncBaseTransport | None = None,
     token: str = "",
+    activity: ToolActivity | None = None,
 ) -> dict[str, Any]:
     """Collect router snapshots and artifacts into a private bundle and return its manifest."""
     parsed = urlsplit(router)
@@ -298,6 +306,12 @@ async def collect(
             sources.append(run)
     sources.extend(artifacts)
     sources = list(dict.fromkeys(sources))
+    if activity is not None:
+        activity.plan(len(sources) + len(SNAPSHOTS))
+        if sources:
+            activity.record_gate("artifacts", "pending")
+        for snap_name, _ in SNAPSHOTS:
+            activity.record_gate(snap_name, "pending")
     for path in sources:
         if path.suffix == ".json" and not path.is_symlink() and not _credential_file(path):
             try:
@@ -319,7 +333,13 @@ async def collect(
         else:
             row.update(file=name, bytes=len(exported), sha256=hashlib.sha256(exported).hexdigest())
 
-    for path in sources:
+    if activity is not None and sources:
+        activity.record_gate("artifacts", "running", detail=f"0/{len(sources)} files")
+    for idx, path in enumerate(sources, 1):
+        if activity is not None:
+            activity.record_gate(
+                "artifacts", "running", detail=f"{path.name} ({idx}/{len(sources)})"
+            )
         row: dict[str, Any] = {
             "source": redactor.text(str(path.absolute())),
             "kind": "artifact",
@@ -350,6 +370,13 @@ async def collect(
                     error=redactor.text(str(exc)),
                 )
         manifest["sources"].append(row)
+        if activity is not None:
+            activity.advance(1)
+    if activity is not None and sources:
+        artifacts_ok = all(
+            item["status"] == "ok" for item in manifest["sources"] if item["kind"] == "artifact"
+        )
+        activity.record_gate("artifacts", "ok" if artifacts_ok else "warn")
 
     async with httpx.AsyncClient(
         transport=transport,
@@ -358,6 +385,8 @@ async def collect(
         headers={**DIAGNOSTIC_HEADERS, **(token_headers(token) if token else {})},
     ) as client:
         for name, endpoint in SNAPSHOTS:
+            if activity is not None:
+                activity.record_gate(name, "running", detail=f"GET {endpoint}")
             url = router.rstrip("/") + endpoint
             row = {"source": redactor.text(url), "kind": "http", "collected_at": _now()}
             body = bytearray()
@@ -392,6 +421,14 @@ async def collect(
                 if body or "http_status" in row:
                     save(row, bytes(body), f"{name}.txt" if name == "metrics" else f"{name}.json")
             manifest["sources"].append(row)
+            if activity is not None:
+                gate_state = (
+                    "ok"
+                    if row["status"] == "ok"
+                    else ("warn" if row["status"] in ("http_error", "truncated") else "fail")
+                )
+                activity.record_gate(name, gate_state)
+                activity.advance(1)
     manifest.update(
         status="success"
         if all(row["status"] == "ok" for row in manifest["sources"])
@@ -480,29 +517,106 @@ def add_commands(commands: Any) -> None:
     )
 
 
+def render_bundle_summary(
+    manifest: Mapping[str, Any],
+    bundle_dir: Path,
+    *,
+    console: Console | None = None,
+) -> None:
+    """Print a frameless `box.SIMPLE_HEAD` summary table for a collected diagnostic bundle."""
+    out = render_console() if console is None else console
+    theme = active_theme()
+    ascii_only = out.options.ascii_only
+    overall = str(manifest.get("status") or "partial")
+    is_success = overall == "success"
+    ok_mark = "+" if ascii_only else "✓"
+    warn_mark = "!" if ascii_only else "⚠"
+    fail_mark = "x" if ascii_only else "✗"
+    skip_mark = "-" if ascii_only else "·"
+    head_mark = ok_mark if is_success else warn_mark
+    head_style = theme.ok if is_success else theme.warn
+    sources = list(manifest.get("sources") or [])
+    ok_count = sum(1 for row in sources if row.get("status") == "ok")
+    out.print(
+        Text.assemble(
+            (f"{head_mark} ", head_style),
+            ("Diagnostic bundle  ", theme.strong),
+            (str(bundle_dir), theme.code),
+            (f"  ({overall}, {ok_count}/{len(sources)} sources ok)", head_style),
+        ),
+        soft_wrap=True,
+    )
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    table.add_column("Source", overflow="fold")
+    table.add_column("Kind", no_wrap=True)
+    table.add_column("HTTP / State", no_wrap=True)
+    table.add_column("Bytes", justify="right", no_wrap=True)
+    table.add_column("Saved / Detail", overflow="fold")
+    for row in sources:
+        status = str(row.get("status") or "error")
+        http_status = row.get("http_status")
+        if status == "ok":
+            mark, style = ok_mark, theme.ok
+        elif status == "excluded":
+            mark, style = skip_mark, theme.muted
+        elif status in ("truncated", "http_error"):
+            mark, style = warn_mark, theme.warn
+        else:
+            mark, style = fail_mark, theme.bad
+        state_label = (
+            f"{mark} HTTP {http_status} ({status})"
+            if http_status is not None
+            else f"{mark} {status}"
+        )
+        size = row.get("bytes", row.get("source_bytes"))
+        size_label = f"{int(size):,}" if isinstance(size, int) else "-"
+        detail = str(row.get("file") or row.get("error") or "-")
+        detail_style = theme.muted if row.get("file") else style
+        table.add_row(
+            str(row.get("source") or "-"),
+            str(row.get("kind") or "-"),
+            Text(state_label, style=style),
+            size_label,
+            Text(detail, style=detail_style),
+        )
+    out.print(table)
+    policy = manifest.get("policy") or {}
+    if policy.get("include_request_content"):
+        notice = (
+            "Redacted: credentials and credential files excluded "
+            "(--include-request-content kept prompts and journal)."
+        )
+    else:
+        notice = "Redacted: credentials, credential files, and request/response content excluded."
+    out.print(Text(notice, style=theme.muted), soft_wrap=True)
+
+
 def run(args: argparse.Namespace) -> int:
     """Run `diagnostics collect` and return its exit status."""
     from .. import command_results
 
     command_results.set_operation("diagnostics collect")
     command_results.add_artifact("diagnostic_manifest", args.out / "manifest.json")
+    activity = ToolActivity("diagnostics-collect")
     try:
         token = read_token()
-        manifest = asyncio.run(
-            collect(
-                args.router,
-                args.out,
-                fleet=args.fleet,
-                instance=args.instance,
-                run=args.run,
-                artifacts=tuple(args.artifact),
-                source_timeout=args.source_timeout,
-                timeout=args.timeout,
-                max_source_bytes=args.max_source_bytes,
-                include_request_content=args.include_request_content,
-                token=token,
+        with live_activity(activity, title="narwhal diagnostics collect"):
+            manifest = asyncio.run(
+                collect(
+                    args.router,
+                    args.out,
+                    fleet=args.fleet,
+                    instance=args.instance,
+                    run=args.run,
+                    artifacts=tuple(args.artifact),
+                    source_timeout=args.source_timeout,
+                    timeout=args.timeout,
+                    max_source_bytes=args.max_source_bytes,
+                    include_request_content=args.include_request_content,
+                    token=token,
+                    activity=activity,
+                )
             )
-        )
     except (OSError, ValueError) as exc:
         if command_results.json_mode():
             raise
@@ -524,5 +638,5 @@ def run(args: argparse.Namespace) -> int:
             stage="collection",
         )
     if not command_results.json_mode():
-        print(json.dumps({"status": manifest["status"], "bundle": str(args.out)}, indent=2))
+        render_bundle_summary(manifest, args.out)
     return 3 if manifest["status"] == "partial" else 0

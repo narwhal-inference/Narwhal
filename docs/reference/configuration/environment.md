@@ -19,6 +19,7 @@ type: reference
 | `NARWHAL_ROUTER_TOKEN` | `narwhal deploy --target local` | Token written to `router-token` in the run directory | Control token for the local router. |
 | `NARWHAL_ENGINE_API_KEY` | `narwhal deploy --target local` | Unset | Engine API key for a local fleet when the fleet file omits a key variable. |
 | `NARWHAL_TOOL_METRICS_URL` | `narwhal-check`, `narwhal-profile` | Unset (disabled) | Default for `--metrics-url` (`http://host:port`), also scraped by the monitoring stack. |
+| `NARWHAL_NOTIFY` | `narwhal deploy roll`, `narwhal fleet`, `narwhal check`, `narwhal diagnostics collect` | Unset (disabled) | Terminal completion alert mode: `bell`, `osc9`, `auto`, `1`, `true`, `yes`, or `on`. Suppressed on non-TTY streams, `TERM=dumb`, or `NO_COLOR`. |
 | `NARWHAL_KUBECTL` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | `kubectl` | Path to the `kubectl` binary. |
 | `NARWHAL_KUBERNETES_CONTEXT` | `narwhal deploy` and `narwhal fleet` with `--target kubernetes` | Unset (current context) | Kubernetes context passed to `kubectl`. |
 | `NARWHAL_KUBERNETES_STATE_CLAIM` | `narwhal deploy` with `--target kubernetes` | `narwhal-state` | State PersistentVolumeClaim name assumed during workstation fleet validation. |

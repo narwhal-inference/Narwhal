@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -614,27 +615,51 @@ def _deletable(root: Path, prepared: bool) -> None:
         )
 
 
-def down(root: Path, *, delete: bool = False) -> dict[str, Any]:
+def check_deletable(root: Path) -> None:
+    """Validate that `root` is a local run directory safe for `deploy down --delete`."""
+    if (root / "instance.json").is_file():
+        _deletable(root, prepared=True)
+    elif (root / FLEET_FILE).exists():
+        _deletable(root, prepared=False)
+
+
+def down(
+    root: Path,
+    *,
+    delete: bool = False,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
     """Stop the local fleet and delete the run directory when `delete` is True."""
     if not (root / "instance.json").is_file():
         if delete and (root / FLEET_FILE).exists():
             _deletable(root, prepared=False)
+            if on_progress is not None:
+                on_progress("plan", "run directory")
+                on_progress("deleting", "run directory")
             if (root / "assets").is_dir():
                 shutil.rmtree(root / "assets")
             (root / LOCK_FILE).unlink(missing_ok=True)
             (root / FLEET_FILE).unlink()
             root.rmdir()
+            if on_progress is not None:
+                on_progress("removed", "run directory")
             return {"status": "removed", "run": str(root), "stopped": []}
         return {"status": "stopped", "run": str(root), "stopped": []}
     if delete:
         _deletable(root, prepared=True)
-    found = lifecycle.down(root)
+        if on_progress is not None:
+            on_progress("plan", "run directory")
+    found = lifecycle.down(root, on_progress=on_progress)
     stopped = (
         list(lifecycle._read_state(root).get("stopped", []))
         if (root / "lifecycle.json").is_file()
         else []
     )
     if delete:
+        if on_progress is not None:
+            on_progress("deleting", "run directory")
         lifecycle.remove(root)
+        if on_progress is not None:
+            on_progress("removed", "run directory")
         return {"status": "removed", "run": str(root), "stopped": stopped}
     return {**found, "stopped": stopped}

@@ -15,6 +15,7 @@ from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
 from ..dev import target as local_target
 from ..dev.deploy_commands import local_command
+from ..terminal.confirm import add_yes_argument
 from . import remote, target_infer
 from .capacity import fabric
 from .kubernetes import cli as kubernetes_cli
@@ -363,6 +364,7 @@ def add_commands(commands: Any) -> None:
                     help="delete the NarwhalFleet resource on --target kubernetes, or delete "
                     "the run directory, downloads, and logs on --target local",
                 )
+                add_yes_argument(action)
             if name == "plan":
                 action.add_argument(
                     "--model",

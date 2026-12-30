@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
+import threading
+import time
 from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.progress_bar import ProgressBar
 from rich.spinner import Spinner
@@ -24,6 +28,8 @@ from ..deployment.pipeline.command_rows import (
     stopped_stages,
 )
 from ..deployment.spec import inputs as deploy_inputs
+from ..terminal.confirm import confirm_blast_radius
+from ..terminal.console import active_theme
 from . import downloads
 from . import target as local_target
 
@@ -335,10 +341,200 @@ def _local_status(directory: Path) -> int:
     return 0
 
 
+class _LocalTeardownView:
+    """Frameless `Live` teardown view for `narwhal deploy down --target local`."""
+
+    def __init__(self, console: Console, directory: Path) -> None:
+        self.console = console
+        self.directory = directory
+        self.began = time.monotonic()
+        self._lock = threading.Lock()
+        self._order: list[str] = []
+        self._states: dict[str, str] = {}
+        self._latest = "inspecting local processes"
+        theme = active_theme()
+        self._spinner = Spinner(
+            "line" if console.options.ascii_only else "dots",
+            style=theme.info,
+        )
+
+    def on_progress(self, event: str, name: str) -> None:
+        """Record one teardown transition from `local_target.down`."""
+        with self._lock:
+            if name not in self._states:
+                self._order.append(name)
+                self._states[name] = "pending"
+            if event == "plan":
+                return
+            self._states[name] = event
+            if event == "stopping":
+                self._latest = f"stopping {name}"
+            elif event == "deleting":
+                self._latest = f"removing {self.directory}"
+            elif event in ("stopped", "removed"):
+                self._latest = f"{name}: {event}"
+            elif event == "not_running":
+                self._latest = f"{name}: already stopped"
+
+    def frame(self) -> RenderableType:
+        """Build the current frameless Rich renderable for local teardown."""
+        theme = active_theme()
+        ascii_only = self.console.options.ascii_only
+        ok_mark = "+" if ascii_only else "✓"
+        skip_mark = "-" if ascii_only else "·"
+        fail_mark = "x" if ascii_only else "✗"
+        lead = "> " if ascii_only else "▸ "
+        with self._lock:
+            order = list(self._order)
+            states = dict(self._states)
+            latest = self._latest
+        elapsed = progress.clock(time.monotonic() - self.began)
+        header = Text.assemble(
+            ("narwhal deploy down", theme.strong),
+            (f"  {self.directory}  {elapsed}", theme.muted),
+        )
+        parts: list[RenderableType] = [header]
+        if order:
+            settled = sum(
+                1 for n in order if states.get(n) in ("stopped", "not_running", "removed")
+            )
+            bar_row = Table.grid(padding=(0, 1), expand=True)
+            bar_row.add_column(ratio=1)
+            bar_row.add_column(no_wrap=True, justify="right")
+            bar_row.add_row(
+                ProgressBar(
+                    total=max(len(order), 1),
+                    completed=settled,
+                    complete_style=theme.info,
+                    finished_style=theme.ok,
+                ),
+                Text(f"{settled}/{len(order)}", style=theme.muted),
+            )
+            parts.append(bar_row)
+            rows = Table.grid(padding=(0, 1))
+            rows.add_column(no_wrap=True)
+            rows.add_column(no_wrap=True)
+            rows.add_column(no_wrap=True)
+            for item in order:
+                state = states.get(item, "pending")
+                if state in ("stopping", "deleting"):
+                    mark: RenderableType = self._spinner
+                    label = "removing..." if state == "deleting" else "stopping..."
+                    style = theme.info
+                elif state in ("stopped", "removed"):
+                    mark = Text(ok_mark, style=theme.ok)
+                    label = state
+                    style = theme.ok
+                elif state == "failed":
+                    mark = Text(fail_mark, style=theme.bad)
+                    label = "failed"
+                    style = theme.bad
+                elif state == "not_running":
+                    mark = Text(skip_mark, style=theme.muted)
+                    label = "not running"
+                    style = theme.muted
+                else:
+                    mark = Text(skip_mark, style=theme.muted)
+                    label = "pending"
+                    style = theme.muted
+                rows.add_row(
+                    mark,
+                    Text(item, style=theme.strong if state in ("stopping", "deleting") else ""),
+                    Text(label, style=style),
+                )
+            parts.append(rows)
+        if latest:
+            parts.append(
+                Text.assemble(
+                    (lead, theme.info),
+                    (latest, theme.muted),
+                    no_wrap=True,
+                    overflow="ellipsis",
+                )
+            )
+        return Group(*parts)
+
+
+def _print_local_down_summary(console: Console, directory: Path, found: dict[str, Any]) -> None:
+    """Print a frameless `✓` summary block after local teardown completes."""
+    theme = active_theme()
+    ascii_only = console.options.ascii_only
+    ok_mark = "+" if ascii_only else "✓"
+    skip_mark = "-" if ascii_only else "·"
+    status = str(found.get("status") or "stopped")
+    title = "Local fleet stopped and removed" if status == "removed" else "Local fleet stopped"
+    console.print(
+        Text.assemble(
+            (f"{ok_mark} ", theme.ok),
+            (title, theme.strong),
+            (f"  {directory} ({status})", theme.muted),
+        ),
+        soft_wrap=True,
+    )
+    stopped = list(found.get("stopped") or [])
+    if stopped:
+        for name in stopped:
+            console.print(
+                Text.assemble(
+                    (f"  {ok_mark} ", theme.ok),
+                    (str(name), ""),
+                    (": stopped", theme.muted),
+                )
+            )
+    else:
+        console.print(
+            Text.assemble(
+                (f"  {skip_mark} ", theme.muted),
+                ("no running processes", theme.muted),
+            )
+        )
+
+
 def _local_down(args: argparse.Namespace, directory: Path) -> int:
     """Stop the local fleet and optionally remove its run directory."""
+    if args.delete:
+        try:
+            local_target.check_deletable(directory)
+        except local_target.NotDeletable as error:
+            invalid(args.action, [str(error)])
+            results.set_data({"run": str(directory)})
+            return 2
+        if not confirm_blast_radius(
+            command="narwhal deploy",
+            action="down --delete",
+            target_summary=f"local ({directory})",
+            impact=(
+                f"Stops the local fleet and deletes {directory}, including logs and downloaded "
+                "assets."
+            ),
+            assume_yes=bool(getattr(args, "yes", False)),
+        ):
+            results.set_status("interrupted")
+            return 130
+    console = progress.terminal(results.json_mode())
     try:
-        found = local_target.down(directory, delete=args.delete)
+        if console is not None:
+            teardown_view = _LocalTeardownView(console, directory)
+            params = inspect.signature(local_target.down).parameters
+            with Live(
+                get_renderable=teardown_view.frame,
+                console=console,
+                transient=True,
+                refresh_per_second=progress.REFRESH_PER_SECOND,
+                redirect_stdout=False,
+                redirect_stderr=False,
+            ) as live:
+
+                def step(event: str, name: str) -> None:
+                    teardown_view.on_progress(event, name)
+                    live.refresh()
+
+                if "on_progress" in params:
+                    found = local_target.down(directory, delete=args.delete, on_progress=step)
+                else:
+                    found = local_target.down(directory, delete=args.delete)
+        else:
+            found = local_target.down(directory, delete=args.delete)
     except local_target.NotDeletable as error:
         invalid(args.action, [str(error)])
         results.set_data({"run": str(directory)})
@@ -349,8 +545,11 @@ def _local_down(args: argparse.Namespace, directory: Path) -> int:
         results.set_data({"run": str(directory)})
         print(f"narwhal: deploy down: {error}", file=sys.stderr)
         return 4
+    results.set_data({**found, "run": str(directory)})
+    if console is not None:
+        _print_local_down_summary(console, directory, found)
+        return 0
     for name in found["stopped"]:
         print(f"{name}: stopped")
     print(f"{directory}: {found['status']}")
-    results.set_data({**found, "run": str(directory)})
     return 0

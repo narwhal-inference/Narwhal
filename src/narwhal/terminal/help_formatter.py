@@ -38,7 +38,7 @@ SUBCOMMAND_GROUPS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
         ),
     ),
     "narwhal fleet": (
-        ("Inspect & Traffic", ("status", "watch", "explain", "logs", "ask")),
+        ("Inspect & Traffic", ("status", "watch", "console", "explain", "logs", "ask")),
         (
             "Placement & Lifecycle",
             ("drain", "readmit", "join", "remove", "restart", "reset"),
@@ -79,6 +79,10 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
             "narwhal doctor --target ssh --fleet narwhal-fleet.yaml",
             "Verify SSH manifest inputs and permissions",
         ),
+        (
+            "narwhal doctor --fix",
+            "Repair local secrets permissions and missing dev manifests",
+        ),
     ),
     "narwhal completion": (
         ("narwhal completion bash", "Print the bash completion script"),
@@ -98,6 +102,10 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     "narwhal fleet": (
         ("narwhal fleet status", "Show active router, engines, and placement state"),
         ("narwhal fleet watch", "Stream live fleet roles and request latency"),
+        (
+            "narwhal fleet console",
+            "Open the tabbed Watch, Explain, Logs, Journal, and Ask console",
+        ),
         ("narwhal fleet drain engine-1 --wait", "Drain in-flight requests from an engine"),
         ("narwhal fleet explain", "Explain recent placement and controller decisions"),
     ),
@@ -106,6 +114,8 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
             "narwhal observe up --router-url http://127.0.0.1:8000",
             "Launch Prometheus and Grafana for a router",
         ),
+        ("narwhal observe status", "Inspect Prometheus and Grafana service states"),
+        ("narwhal observe down", "Stop and remove the local monitoring stack"),
         (
             "narwhal observe targets --router-url http://127.0.0.1:8000 --output-dir targets",
             "Write Prometheus file-discovery targets",

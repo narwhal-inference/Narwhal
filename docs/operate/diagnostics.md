@@ -45,7 +45,7 @@ When you pass an SSH or Kubernetes run directory to `--run`, `collect` copies `r
 
 ### Read the result
 
-`collect` prints a JSON object with `status` and the `bundle` directory, and records each source's outcome, byte size, and SHA-256 in `manifest.json`.
+`collect` prints a summary table of the bundle path, overall `status`, and collected sources, and records outcomes, byte sizes, and SHA-256 digests in `manifest.json`. Pass `--format json` for a JSON command result.
 
 | `status` | Exit status | Meaning |
 | --- | :---: | --- |

@@ -41,6 +41,7 @@ from ...profiling.calibration import (
     write_build_evidence,
 )
 from ...runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
+from ...terminal.activity_view import notify_completion
 from ...types import Role
 from .. import engine_rollout as _engine_rollout
 from .. import remote
@@ -48,12 +49,12 @@ from ..attestation_contract.capture import PUBLISHED
 from ..capacity import cache_groups
 from ..kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..launch_engine.backend import cache_capture, launcher
-from ..pipeline import run_record, supervision, target_stages
+from ..pipeline import progress, run_record, supervision, target_stages
 from ..pipeline.command_rows import default_run, invalid
 from ..pipeline.commands import RemoteError, RemoteTimeout, stage_limit
 from ..pipeline.deploy_graph import ROUTER
 from ..pipeline.run_record import PASSED, key
-from ..pipeline.runner.contract import check_directory
+from ..pipeline.runner.contract import Decision, check_directory
 from ..provision import discovery, images
 from ..spec import fleet_spec, router_settings
 from ..spec.hosts import SSH, Host
@@ -1730,6 +1731,20 @@ async def _rejoin_current(
     return failures
 
 
+def _hold_roll_stage(view: progress.View | None, stage_name: str) -> None:
+    """Mark every remaining unrun instance of `stage_name` as held in `view`."""
+    if view is None or stage_name not in view.rows:
+        return
+    row = view.rows[stage_name]
+    row.reached = True
+    if not row.instances:
+        view.decided(Decision(f"{stage_name}[hold]", False, ()))
+        return
+    for inst_name, inst in list(row.instances.items()):
+        if inst.state == progress.PENDING:
+            view.decided(Decision(key(stage_name, inst_name), False, ()))
+
+
 async def _execute_rollout(
     client: RouterClient,
     driver: Any,
@@ -1742,7 +1757,17 @@ async def _execute_rollout(
     timeout_s: float,
     stop_after: int | None,
     announce: Any,
+    view: progress.View | None = None,
 ) -> dict[str, Any]:
+    if view is not None and "router-precheck" in view.rows:
+        pre_row = view.rows["router-precheck"]
+        if pre_row.state != progress.DONE:
+            pre_insts = list(pre_row.instances) or ["router"]
+            view.stage("router-precheck", pre_insts)
+            for inst in pre_insts:
+                if pre_row.instances[inst].state == progress.PENDING:
+                    view.started("router-precheck", inst, 1)
+        view.activity("checking router status and active engine builds")
     read_deadline = time.monotonic() + min(timeout_s, actions.READ_SECONDS)
     configured_payloads = [
         _spec_payload(specs_by_id[iid], specs_by_id[iid].role.value) for iid in configured_order
@@ -1812,8 +1837,26 @@ async def _execute_rollout(
             f"router membership ({', '.join(member_ids)}) differs from the fleet file; "
             "run narwhal fleet reset first"
         )
+    if view is not None and "router-precheck" in view.rows:
+        for inst in list(view.rows["router-precheck"].instances):
+            view.passed("router-precheck", inst)
 
-    candidate = driver.prepare_candidate(new_image)
+    if view is not None and "candidate-inspect" in view.rows:
+        cand_insts = list(view.rows["candidate-inspect"].instances) or ["candidate"]
+        view.stage("candidate-inspect", cand_insts)
+        for inst in cand_insts:
+            view.started("candidate-inspect", inst, 1)
+        view.activity(f"pulling and checking candidate image {new_image}")
+    try:
+        candidate = driver.prepare_candidate(new_image)
+    except BaseException:
+        if view is not None and "candidate-inspect" in view.rows:
+            first_inst = next(iter(view.rows["candidate-inspect"].instances), "candidate")
+            view.ended("candidate-inspect", first_inst, "failed")
+        raise
+    if view is not None and "candidate-inspect" in view.rows:
+        for inst in list(view.rows["candidate-inspect"].instances):
+            view.passed("candidate-inspect", inst)
     if next_entry is None and current_contract.image_digest == candidate.image_id:
         raise RollGateError(f"every engine already runs {new_image} ({candidate.image_id})")
     if next_entry is not None:
@@ -1864,12 +1907,21 @@ async def _execute_rollout(
 
     if plan.first_prefill is not None and plan.first_decode is not None:
         first_p, first_d = plan.first_prefill, plan.first_decode
+        if view is not None:
+            for canary_stage in ("canary-drain", "canary-upgrade", "canary-profile"):
+                view.reset_instances(canary_stage, [first_p, first_d], reached=False)
+            view.stage("canary-drain", [first_p, first_d])
         pre_pair_snapshot = driver.snapshot_router_files()
         left_for_pair: list[tuple[str, str]] = []
         accepted_on_router = False
+        active_canary: tuple[str, str] = ("canary-drain", first_p)
         try:
             for idx, iid in enumerate((first_p, first_d)):
                 prev_role = live_roles.get(iid, specs_by_id[iid].role.value)
+                active_canary = ("canary-drain", iid)
+                if view is not None:
+                    view.stage("canary-drain", [first_p, first_d])
+                    view.started("canary-drain", iid, 1)
                 if iid in current_members:
                     announce(
                         f"roll: draining and removing {iid} ({prev_role}) for the next build pair"
@@ -1884,18 +1936,31 @@ async def _execute_rollout(
                     current_members.discard(iid)
                 else:
                     announce(f"roll: relaunching absent engine {iid} ({prev_role}) for next pair")
+                if view is not None:
+                    view.passed("canary-drain", iid)
                 left_for_pair.append((iid, prev_role))
+                active_canary = ("canary-upgrade", iid)
+                if view is not None:
+                    view.stage("canary-upgrade", [first_p, first_d])
+                    view.started("canary-upgrade", iid, 1)
                 contract = driver.relaunch_engine(
                     iid,
                     candidate=candidate,
                     current_contract=current_contract,
                     expected_next=next_contract,
                 )
+                if view is not None:
+                    view.passed("canary-upgrade", iid)
                 if idx == 0:
                     next_contract = contract
                 steps.append({"engine": iid, "phase": "pair_relaunch", "outcome": "ok"})
 
             assert next_contract is not None
+            active_canary = ("canary-profile", first_p)
+            if view is not None:
+                view.stage("canary-profile", [first_p, first_d])
+                view.started("canary-profile", first_p, 1)
+                view.started("canary-profile", first_d, 1)
             announce(
                 f"roll: profiling {first_p} and {first_d} on build {next_contract.fingerprint()}"
             )
@@ -1905,6 +1970,12 @@ async def _execute_rollout(
                 copy_from=None,
                 router_url=router_url,
             )
+            if view is not None:
+                view.passed("canary-profile", first_p)
+                view.passed("canary-profile", first_d)
+                view.stage("canary-calibrate", ["pair"])
+                view.started("canary-calibrate", "pair", 1)
+            active_canary = ("canary-calibrate", "pair")
             announce(f"roll: calibrating first pair {first_p} <-> {first_d}")
             latest_next_cal, candidate_s = driver.calibrate_pair(
                 (first_p, first_d),
@@ -1934,6 +2005,8 @@ async def _execute_rollout(
                 raise RollTransportError(str(pair_doc.get("error")))
             if pair_doc["outcome"] != actions.OK:
                 raise RollGateError(f"first pair join refused: {pair_doc.get('error')}")
+            if view is not None:
+                view.passed("canary-calibrate", "pair")
 
             current_members.update((first_p, first_d))
             upgraded_iids.extend((first_p, first_d))
@@ -1947,7 +2020,11 @@ async def _execute_rollout(
                     "outcome": "ok",
                 }
             )
-        except (RollGateError, *_SSH_ERRORS) as failure:
+        except (RollGateError, RollTransportError, *_SSH_ERRORS) as failure:
+            if view is not None and active_canary[0] in view.rows:
+                view.ended(active_canary[0], active_canary[1], "failed")
+            if isinstance(failure, RollTransportError):
+                raise
             announce(f"roll: first pair failed ({failure}); rolling back to current build")
             with contextlib.suppress(*_SSH_ERRORS):
                 driver.restore_router_files(pre_pair_snapshot)
@@ -1974,10 +2051,20 @@ async def _execute_rollout(
             if all_rb_errors:
                 reason += f" (rollback errors: {'; '.join(all_rb_errors)})"
             raise RollGateError(reason) from None
+    elif view is not None:
+        for canary_stage in (
+            "canary-drain",
+            "canary-upgrade",
+            "canary-profile",
+            "canary-calibrate",
+        ):
+            _hold_roll_stage(view, canary_stage)
 
     assert next_contract is not None
 
     if stop_after is not None and len(upgraded_iids) >= stop_after:
+        _hold_roll_stage(view, "remaining-engines")
+        _hold_roll_stage(view, "build-promote")
         return {
             "previous_image": orig_image,
             "image": new_image,
@@ -2016,6 +2103,11 @@ async def _execute_rollout(
     remaining_current = list(ordered_later)
     phase2_targets = {**plan.target_roles, **refreshed_targets}
     full_order = [*upgraded_iids, *remaining_current]
+    if view is not None and "remaining-engines" in view.rows:
+        if remaining_current:
+            view.reset_instances("remaining-engines", remaining_current, reached=True)
+        else:
+            _hold_roll_stage(view, "remaining-engines")
     for index, iid in enumerate(list(remaining_current)):
         target_role = phase2_targets[iid]
         prev_role = live_roles.get(iid, specs_by_id[iid].role.value)
@@ -2023,6 +2115,8 @@ async def _execute_rollout(
         already_left = iid not in current_members
         left_router = already_left
         active_peer_drained: tuple[str, str, bool] | None = None
+        if view is not None and "remaining-engines" in view.rows:
+            view.started("remaining-engines", iid, 1)
         try:
             if not already_left:
                 announce(f"roll: draining and removing {iid} ({prev_role})")
@@ -2132,7 +2226,13 @@ async def _execute_rollout(
             upgraded_iids.append(iid)
             upgraded_roles[iid] = target_role
             steps.append({"engine": iid, "role": target_role, "phase": "join", "outcome": "ok"})
-        except (RollGateError, *_SSH_ERRORS) as failure:
+            if view is not None and "remaining-engines" in view.rows:
+                view.passed("remaining-engines", iid)
+        except (RollGateError, RollTransportError, *_SSH_ERRORS) as failure:
+            if view is not None and "remaining-engines" in view.rows:
+                view.ended("remaining-engines", iid, "failed")
+            if isinstance(failure, RollTransportError):
+                raise
             if active_peer_drained is not None:
                 peer_id, peer_role, paired_with_peer = active_peer_drained
                 if driver.engine_held and (
@@ -2182,6 +2282,8 @@ async def _execute_rollout(
             and len(upgraded_iids) >= stop_after
             and len(upgraded_iids) < len(full_order)
         ):
+            _hold_roll_stage(view, "remaining-engines")
+            _hold_roll_stage(view, "build-promote")
             return {
                 "previous_image": orig_image,
                 "image": new_image,
@@ -2196,14 +2298,24 @@ async def _execute_rollout(
                 "steps": steps,
             }
 
+    if view is not None and "build-promote" in view.rows:
+        view.stage("build-promote", ["router"])
+        view.started("build-promote", "router", 1)
     announce(f"roll: promoting build {next_contract.fingerprint()}")
-    promote_doc = await actions.promote_build(client, timeout_s=timeout_s)
-    if promote_doc["outcome"] == actions.FAILED:
-        raise RollTransportError(str(promote_doc.get("error")))
-    if promote_doc["outcome"] != actions.OK:
-        raise RollGateError(f"build promotion refused: {promote_doc.get('error')}")
-    if hasattr(driver, "promote_router_files"):
-        driver.promote_router_files(next_contract, new_image, candidate.image_id)
+    try:
+        promote_doc = await actions.promote_build(client, timeout_s=timeout_s)
+        if promote_doc["outcome"] == actions.FAILED:
+            raise RollTransportError(str(promote_doc.get("error")))
+        if promote_doc["outcome"] != actions.OK:
+            raise RollGateError(f"build promotion refused: {promote_doc.get('error')}")
+        if hasattr(driver, "promote_router_files"):
+            driver.promote_router_files(next_contract, new_image, candidate.image_id)
+    except BaseException:
+        if view is not None and "build-promote" in view.rows:
+            view.ended("build-promote", "router", "failed")
+        raise
+    if view is not None and "build-promote" in view.rows:
+        view.passed("build-promote", "router")
     steps.append({"phase": "promote", "build": next_contract.fingerprint(), "outcome": "ok"})
     return {
         "previous_image": orig_image,
@@ -2425,8 +2537,90 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
         orig_image = changes.orig_image
         results.add_artifact("action_log", action_record.path(directory))
 
+        console = progress.terminal(results.json_mode())
+        view: progress.View | None = None
+        engine_roll = bool(changes.engine_image_changed or not changes.release_changed)
+        paired_routers = len(urls) >= 2
+        host_ids = [host.id for host in deployment.hosts()]
+        if console is not None:
+            fleet_name = env.get("NARWHAL_FLEET_NAME", "")
+            chips: list[str] = [progress.counted(len(specs_list), "engine")]
+            if changes.release_changed and env.get(RELEASE[0]):
+                chips.append(f"release {env[RELEASE[0]]}")
+            if engine_roll:
+                chips.append("engine roll")
+            view = progress.View(
+                console,
+                title=f"narwhal deploy roll{'  ' + fleet_name if fleet_name else ''}",
+                frameless=True,
+                heading=progress.Heading(
+                    fleet=fleet_name or str(directory.name),
+                    release=(f"release {env[RELEASE[0]]}" if env.get(RELEASE[0]) else "ssh"),
+                    hosts=", ".join(host_ids),
+                    chips=tuple(chips),
+                    address=urls[0] if urls else "",
+                    serving="router-precheck",
+                ),
+            )
+            r_stages, r_instances = progress.roll_stages(
+                engine_roll=engine_roll,
+                release_roll=changes.release_changed,
+                paired_routers=paired_routers,
+                host_ids=host_ids,
+                engine_ids=configured_order,
+                engine_roles=engine_roles,
+            )
+            view.begin(
+                r_stages,
+                {"run_id": str(record.get("run_id", "")), "stages": {}},
+                r_instances,
+            )
+
+        def roll_announce(line: str) -> None:
+            if view is None:
+                deployment.announce(line)
+                return
+            clean = line.removeprefix("roll: ").strip()
+            view.activity(clean)
+            if "pulled " in clean and "release-images" in view.rows:
+                host_tok = clean.split()[0]
+                if host_tok in view.rows["release-images"].instances:
+                    view.passed("release-images", host_tok)
+            elif clean.startswith("upgrading ") and " attestation sidecar " in clean:
+                role_tok = clean.removeprefix("upgrading ").split()[0]
+                if (
+                    "sidecar-upgrade" in view.rows
+                    and role_tok in view.rows["sidecar-upgrade"].instances
+                ):
+                    for prev_r, inst in view.rows["sidecar-upgrade"].instances.items():
+                        if prev_r != role_tok and inst.state == progress.ACTIVE:
+                            view.passed("sidecar-upgrade", prev_r)
+                    view.started("sidecar-upgrade", role_tok, 1)
+            elif clean.startswith("upgrading standby router") and "router-upgrade" in view.rows:
+                if "standby-router" in view.rows["router-upgrade"].instances:
+                    view.started("router-upgrade", "standby-router", 1)
+            elif clean.startswith("failing over to ") and "router-upgrade" in view.rows:
+                if "standby-router" in view.rows["router-upgrade"].instances:
+                    view.passed("router-upgrade", "standby-router")
+                if "router" in view.rows["router-upgrade"].instances:
+                    view.started("router-upgrade", "router", 1)
+            elif (
+                clean.startswith("upgrading single router")
+                and "router-upgrade" in view.rows
+                and "router" in view.rows["router-upgrade"].instances
+            ):
+                view.started("router-upgrade", "router", 1)
+
+        failed_stage_key = "roll"
+
         async def _run_all(client: RouterClient) -> dict[str, Any]:
+            nonlocal failed_stage_key
             if len(urls) >= 2:
+                failed_stage_key = "router-precheck"
+                if view is not None and "router-precheck" in view.rows:
+                    view.stage("router-precheck", ["primary", "standby"])
+                    view.started("router-precheck", "primary", 1)
+                    view.started("router-precheck", "standby", 1)
                 before_doc = await actions.status(
                     client, None, timeout_s=min(timeout_s, actions.READ_SECONDS)
                 )
@@ -2437,15 +2631,42 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                     allow_outage=allow_outage,
                 )
                 if refusal:
+                    if view is not None and "router-precheck" in view.rows:
+                        view.ended("router-precheck", "standby", "failed")
                     raise RollGateError(refusal)
+                if view is not None and "router-precheck" in view.rows:
+                    view.passed("router-precheck", "primary")
+                    view.passed("router-precheck", "standby")
 
             pulled_by_host: dict[str, dict[str, Any]] = {}
             images_dirs: dict[str, Path] = {}
             if changes.release_changed:
+                failed_stage_key = "release-images"
+                if view is not None and "release-images" in view.rows:
+                    img_insts = list(view.rows["release-images"].instances)
+                    view.stage("release-images", img_insts)
+                    for h_id in img_insts:
+                        view.started("release-images", h_id, 1)
                 roll_ssh = SSH({**stage_env, **env}, roll_dir / "logs")
-                pulled_by_host = release_rollout.pull_release_images(
-                    deployment, roll_dir, roll_ssh, announce=deployment.announce
-                )
+                try:
+                    pulled_by_host = release_rollout.pull_release_images(
+                        deployment, roll_dir, roll_ssh, announce=roll_announce
+                    )
+                except BaseException:
+                    if view is not None and "release-images" in view.rows:
+                        first_unsettled = next(
+                            (
+                                h_id
+                                for h_id, inst in view.rows["release-images"].instances.items()
+                                if inst.state != progress.DONE
+                            ),
+                            host_ids[0] if host_ids else "hosts",
+                        )
+                        view.ended("release-images", first_unsettled, "failed")
+                    raise
+                if view is not None and "release-images" in view.rows:
+                    for h_id in list(view.rows["release-images"].instances):
+                        view.passed("release-images", h_id)
                 images_dirs = {
                     host_id: Path(info["directory"]) for host_id, info in pulled_by_host.items()
                 }
@@ -2455,6 +2676,7 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
             engine_summary: dict[str, Any] | None = None
             sidecar_identities: dict[str, dict[str, Any]] = {}
             if changes.engine_image_changed or not changes.release_changed:
+                failed_stage_key = "engine-roll"
                 driver = SSHHostDriver(
                     deployment,
                     record,
@@ -2476,28 +2698,84 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                     deadline_s=deadline_s,
                     timeout_s=timeout_s,
                     stop_after=stop_after,
-                    announce=deployment.announce,
+                    announce=roll_announce,
+                    view=view,
                 )
                 if not changes.release_changed or not engine_summary["promoted"]:
+                    for rel_stage in (
+                        "witness-upgrade",
+                        "router-upgrade",
+                        "load-balancer",
+                    ):
+                        _hold_roll_stage(view, rel_stage)
                     return engine_summary
             else:
-                sidecar_identities = release_rollout.roll_sidecars(
-                    deployment,
-                    record,
-                    stage_env,
-                    remote_dir,
-                    roll_dir,
-                    attempt_id,
-                    loaded_fleet,
-                    pulled_by_host,
-                    roll_ssh,
-                    announce=deployment.announce,
-                )
+                failed_stage_key = "sidecar-upgrade"
+                if view is not None and "sidecar-upgrade" in view.rows:
+                    view.stage("sidecar-upgrade", list(view.rows["sidecar-upgrade"].instances))
+                try:
+                    sidecar_identities = release_rollout.roll_sidecars(
+                        deployment,
+                        record,
+                        stage_env,
+                        remote_dir,
+                        roll_dir,
+                        attempt_id,
+                        loaded_fleet,
+                        pulled_by_host,
+                        roll_ssh,
+                        announce=roll_announce,
+                    )
+                except BaseException:
+                    if view is not None and "sidecar-upgrade" in view.rows:
+                        bad_role = next(
+                            (
+                                r
+                                for r, inst in view.rows["sidecar-upgrade"].instances.items()
+                                if inst.state != progress.DONE
+                            ),
+                            engine_roles[0] if engine_roles else "sidecars",
+                        )
+                        view.ended("sidecar-upgrade", bad_role, "failed")
+                    raise
+                if view is not None and "sidecar-upgrade" in view.rows:
+                    for r in list(view.rows["sidecar-upgrade"].instances):
+                        view.passed("sidecar-upgrade", r)
 
             witness_identity: dict[str, Any] | None = None
             witness_evidence: dict[str, Any] | None = None
             if len(urls) >= 2:
-                witness_identity, witness_evidence = release_rollout.roll_witness(
+                failed_stage_key = "witness-upgrade"
+                if view is not None and "witness-upgrade" in view.rows:
+                    view.stage("witness-upgrade", ["witness"])
+                    view.started("witness-upgrade", "witness", 1)
+                try:
+                    witness_identity, witness_evidence = release_rollout.roll_witness(
+                        deployment,
+                        record,
+                        remote_dir,
+                        roll_dir,
+                        attempt_id,
+                        loaded_fleet,
+                        pulled_by_host,
+                        roll_ssh,
+                        announce=roll_announce,
+                    )
+                except BaseException:
+                    if view is not None and "witness-upgrade" in view.rows:
+                        view.ended("witness-upgrade", "witness", "failed")
+                    raise
+                if view is not None and "witness-upgrade" in view.rows:
+                    view.passed("witness-upgrade", "witness")
+
+            failed_stage_key = "router-upgrade"
+            if view is not None and "router-upgrade" in view.rows:
+                r_insts = list(view.rows["router-upgrade"].instances)
+                view.stage("router-upgrade", r_insts)
+                view.started("router-upgrade", r_insts[0], 1)
+            try:
+                router_result = await release_rollout.roll_routers(
+                    client,
                     deployment,
                     record,
                     remote_dir,
@@ -2506,36 +2784,49 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                     loaded_fleet,
                     pulled_by_host,
                     roll_ssh,
-                    announce=deployment.announce,
+                    allow_outage=allow_outage,
+                    timeout_s=timeout_s,
+                    announce=roll_announce,
                 )
-
-            router_result = await release_rollout.roll_routers(
-                client,
-                deployment,
-                record,
-                remote_dir,
-                roll_dir,
-                attempt_id,
-                loaded_fleet,
-                pulled_by_host,
-                roll_ssh,
-                allow_outage=allow_outage,
-                timeout_s=timeout_s,
-                announce=deployment.announce,
-            )
+            except BaseException:
+                if view is not None and "router-upgrade" in view.rows:
+                    bad_r = next(
+                        (
+                            r
+                            for r, inst in view.rows["router-upgrade"].instances.items()
+                            if inst.state != progress.DONE
+                        ),
+                        "router",
+                    )
+                    view.ended("router-upgrade", bad_r, "failed")
+                raise
+            if view is not None and "router-upgrade" in view.rows:
+                for r in list(view.rows["router-upgrade"].instances):
+                    view.passed("router-upgrade", r)
 
             lb_identity: dict[str, Any] | None = None
             if len(urls) >= 2:
-                lb_identity = release_rollout.roll_load_balancer(
-                    deployment,
-                    record,
-                    remote_dir,
-                    roll_dir,
-                    attempt_id,
-                    pulled_by_host,
-                    roll_ssh,
-                    announce=deployment.announce,
-                )
+                failed_stage_key = "load-balancer"
+                if view is not None and "load-balancer" in view.rows:
+                    view.stage("load-balancer", ["haproxy"])
+                    view.started("load-balancer", "haproxy", 1)
+                try:
+                    lb_identity = release_rollout.roll_load_balancer(
+                        deployment,
+                        record,
+                        remote_dir,
+                        roll_dir,
+                        attempt_id,
+                        pulled_by_host,
+                        roll_ssh,
+                        announce=roll_announce,
+                    )
+                except BaseException:
+                    if view is not None and "load-balancer" in view.rows:
+                        view.ended("load-balancer", "haproxy", "failed")
+                    raise
+                if view is not None and "load-balancer" in view.rows:
+                    view.passed("load-balancer", "haproxy")
 
             release_rollout.adopt_release_rollout(
                 deployment,
@@ -2580,13 +2871,16 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
             }
 
         try:
-            with open_router_client(
-                {**stage_env, **env},
-                urls,
-                token,
-                timeout_s,
-                roll_dir / "logs" / "router",
-            ) as client:
+            with (
+                view.shown() if view is not None else contextlib.nullcontext(),
+                open_router_client(
+                    {**stage_env, **env},
+                    urls,
+                    token,
+                    timeout_s,
+                    roll_dir / "logs" / "router",
+                ) as client,
+            ):
                 summary = asyncio.run(_run_all(client))
         except (RollTransportError, NoController, actions.FleetError) as error:
             action_record.append(
@@ -2602,6 +2896,26 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                     "finished_at": datetime.now(UTC).isoformat(),
                 },
             )
+            if view is not None:
+                view.failed(
+                    progress.Failure(
+                        key=failed_stage_key,
+                        status="error",
+                        cause=str(error),
+                        log="",
+                        evidence=str(roll_dir),
+                        recovery=(
+                            "Check SSH and router reachability, then rerun narwhal deploy roll."
+                        ),
+                    )
+                )
+                notify_completion(view.console.file, title="narwhal deploy roll", status="failed")
+                results.set_data({"run": str(directory)})
+                results.record_error("operation_failed", str(error), stage="roll")
+                results.set_status("error")
+                if not sys.stderr.isatty():
+                    print(f"narwhal: deploy roll: {error}", file=sys.stderr)
+                return 4
             return _operation_failed(str(error), {"run": str(directory)})
         except RollGateError as error:
             action_record.append(
@@ -2617,6 +2931,24 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
                     "finished_at": datetime.now(UTC).isoformat(),
                 },
             )
+            if view is not None:
+                view.failed(
+                    progress.Failure(
+                        key=failed_stage_key,
+                        status="failed_gate",
+                        cause=str(error),
+                        log="",
+                        evidence=str(roll_dir),
+                        recovery="Repair the reported gate failure and rerun narwhal deploy roll.",
+                    )
+                )
+                notify_completion(view.console.file, title="narwhal deploy roll", status="failed")
+                results.set_data({"run": str(directory)})
+                results.record_error("gate_failed", str(error), stage="roll")
+                results.set_status("failed_gate")
+                if not sys.stderr.isatty():
+                    print(f"narwhal: deploy roll: {error}", file=sys.stderr)
+                return 1
             return _gate_failed(str(error), {"run": str(directory)})
 
         data = {"run": str(directory), **summary}
@@ -2639,6 +2971,43 @@ def roll_command(args: argparse.Namespace, env: dict[str, str]) -> int:
             },
         )
         results.set_data(data)
+        if view is not None:
+            facts: list[tuple[str, str]] = []
+            if summary.get("release"):
+                title = f"Rolled fleet to release {summary['release']}"
+                facts.append(("Release", str(summary["release"])))
+                if summary["replaced"]:
+                    facts.append(("Engines", f"{len(summary['replaced'])} upgraded"))
+                elif summary.get("sidecars"):
+                    facts.append(("Sidecars", f"{len(summary['sidecars'])} upgraded"))
+                if summary.get("routers"):
+                    facts.append(("Routers", ", ".join(str(r) for r in summary["routers"])))
+            elif summary["promoted"]:
+                title = f"Promoted build {summary['current_build']}"
+                facts.append(("Image", str(new_image)))
+                facts.append(("Build", str(summary["current_build"])))
+                facts.append(("Engines", f"{len(summary['replaced'])} upgraded"))
+            else:
+                title = (
+                    f"Rolled {len(summary['replaced'])} of {len(summary['order'])} engines "
+                    "(paused before promotion)"
+                )
+                facts.append(("Image", str(new_image)))
+                facts.append(
+                    ("Builds", f"next {summary['next_build']} alongside {summary['current_build']}")
+                )
+                facts.append(
+                    ("Upgraded", f"{len(summary['replaced'])}/{len(summary['order'])} engines")
+                )
+            facts.append(("Run", str(directory)))
+            next_cmds = (
+                (f"narwhal deploy roll --run {directory}  # resume and promote rollout",)
+                if not summary["promoted"]
+                else (f"narwhal fleet status --run {directory}  # inspect fleet membership",)
+            )
+            view.succeeded(title, facts, next_cmds)
+            notify_completion(view.console.file, title="narwhal deploy roll", status="done")
+            return 0
         if summary.get("release"):
             engines_part = (
                 f"{len(summary['replaced'])} engines and "

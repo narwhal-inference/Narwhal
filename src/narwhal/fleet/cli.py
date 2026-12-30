@@ -11,6 +11,8 @@ import os
 import re
 import shlex
 import sys
+import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -20,6 +22,10 @@ from urllib.parse import urlsplit
 
 import httpx
 from rich import box
+from rich.console import Console, Group, RenderableType
+from rich.live import Live
+from rich.progress_bar import ProgressBar
+from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
@@ -28,7 +34,9 @@ from ..cli_support import documentation, failure, positive_seconds
 from ..deployment import target_infer
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
-from ..terminal.console import chip, interactive_console
+from ..terminal.activity_view import notify_completion
+from ..terminal.confirm import add_yes_argument, confirm_blast_radius
+from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart
 from .routers import NoController, RouterClient
@@ -272,6 +280,7 @@ def add_commands(commands: Any) -> None:
                 metavar="SECONDS",
                 help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
+            add_yes_argument(verb)
         if name in ("drain", "remove"):
             wait_help = (
                 "wait until the engine is drained, the wave is ready to stop, or the drain "
@@ -302,6 +311,9 @@ def add_commands(commands: Any) -> None:
             + " and for the response of the fleet controller "
             f"(default: {TIMEOUT_SECONDS:g})",
         )
+    from . import console as fleet_console
+
+    fleet_console.add_console_parser(verbs)
 
 
 def _defaults(args: argparse.Namespace) -> None:
@@ -578,6 +590,208 @@ def _token(args: argparse.Namespace, loaded: Mapping[str, str]) -> str:
     return read_token({ROUTER_TOKEN_ENV: token})
 
 
+def _clock_mmss(seconds: float) -> str:
+    """Format `seconds` as `m:ss` or `h:mm:ss`."""
+    minutes, rest = divmod(max(int(seconds), 0), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
+
+
+class FleetLiveView:
+    """Frameless `Live` progress and in-flight drain countdown view for `narwhal fleet`."""
+
+    def __init__(
+        self,
+        console: Console,
+        *,
+        action: str,
+        target_label: str,
+        step_order: Sequence[str] = (),
+    ) -> None:
+        self.console = console
+        self.action = action
+        self.target_label = target_label
+        self.began = time.monotonic()
+        self._lock = threading.Lock()
+        self._step_order = list(step_order)
+        self._step_states: dict[str, str] = dict.fromkeys(step_order, "pending")
+        self._current: actions.StepProgress | None = None
+        self._drain_tick: actions.DrainTick | None = None
+        theme = active_theme()
+        self._spinner = Spinner(
+            "line" if console.options.ascii_only else "dots",
+            style=theme.info,
+        )
+        self._live: Live | None = None
+
+    def on_progress(self, step: actions.StepProgress) -> None:
+        """Record a step progress transition and trigger a redraw."""
+        with self._lock:
+            self._current = step
+            if step.step in self._step_states:
+                self._step_states[step.step] = step.state
+            elif step.step == "precheck" and step.state in (actions.REFUSED, actions.FAILED):
+                self._step_order.insert(0, "precheck")
+                self._step_states["precheck"] = step.state
+            if step.step != "drain" and step.step != "wait":
+                self._drain_tick = None
+        if self._live is not None:
+            self._live.refresh()
+
+    def on_drain_tick(self, tick: actions.DrainTick) -> None:
+        """Record a live in-flight drain polling snapshot and trigger a redraw."""
+        with self._lock:
+            self._drain_tick = tick
+        if self._live is not None:
+            self._live.refresh()
+
+    def frame(self) -> RenderableType:
+        """Build the current frameless Rich renderable for the active fleet action."""
+        theme = active_theme()
+        ascii_only = self.console.options.ascii_only
+        ok_mark = "+" if ascii_only else "✓"
+        warn_mark = "!" if ascii_only else "⚠"
+        fail_mark = "x" if ascii_only else "✗"
+        run_mark = ">" if ascii_only else "●"
+        wait_mark = "." if ascii_only else "·"
+        lead = "> " if ascii_only else "▸ "
+        with self._lock:
+            step_order = list(self._step_order)
+            step_states = dict(self._step_states)
+            current = self._current
+            tick = self._drain_tick
+        elapsed = _clock_mmss(time.monotonic() - self.began)
+        header = Text.assemble(
+            (f"narwhal fleet {self.action}", theme.strong),
+            (f"  {self.target_label}" if self.target_label else "", theme.code),
+            (f"  {elapsed}", theme.muted),
+        )
+        parts: list[RenderableType] = [header]
+        if step_order:
+            strip = Text()
+            for idx, name in enumerate(step_order):
+                if idx:
+                    strip.append("   ")
+                st = step_states.get(name, "pending")
+                if st == actions.OK:
+                    strip.append(f"{ok_mark} {name}", style=theme.ok)
+                elif st == actions.DEGRADED:
+                    strip.append(f"{warn_mark} {name}", style=theme.warn)
+                elif st in (actions.REFUSED, actions.FAILED):
+                    strip.append(f"{fail_mark} {name}", style=theme.bad)
+                elif st == "running":
+                    strip.append(f"{run_mark} {name}", style=theme.info)
+                else:
+                    strip.append(f"{wait_mark} {name}", style=theme.muted)
+            parts.append(strip)
+        if tick is not None:
+            budget = max(float(tick.deadline_s or 1.0), 1.0)
+            spent = min(max(tick.elapsed_s, 0.0), budget)
+            bar = ProgressBar(
+                total=budget,
+                completed=spent,
+                width=24,
+                complete_style=theme.info,
+                finished_style=theme.warn,
+            )
+            inflight_style = theme.warn if tick.in_flight > 0 else theme.ok
+            rem_label = (
+                f"deadline {_clock_mmss(tick.remaining_s)} left"
+                if tick.remaining_s is not None
+                else f"state {tick.state}"
+            )
+            countdown = Table.grid(padding=(0, 2))
+            countdown.add_column(no_wrap=True)
+            countdown.add_column(no_wrap=True)
+            countdown.add_column(no_wrap=True)
+            countdown.add_column(no_wrap=True)
+            sep = "  |  " if ascii_only else "  ·  "
+            countdown.add_row(
+                self._spinner,
+                bar,
+                Text(f"in-flight {tick.in_flight}", style=inflight_style),
+                Text(f"elapsed {_clock_mmss(tick.elapsed_s)}{sep}{rem_label}", style=theme.muted),
+            )
+            parts.append(countdown)
+        elif current is not None:
+            detail = current.detail or f"{current.step} {current.target}".strip()
+            row = Table.grid(padding=(0, 1))
+            row.add_column(no_wrap=True)
+            row.add_column(no_wrap=True)
+            row.add_row(
+                self._spinner,
+                Text.assemble((lead, theme.info), (detail, theme.muted)),
+            )
+            parts.append(row)
+        else:
+            row = Table.grid(padding=(0, 1))
+            row.add_column(no_wrap=True)
+            row.add_column(no_wrap=True)
+            row.add_row(self._spinner, Text("contacting primary router...", style=theme.muted))
+            parts.append(row)
+        return Group(*parts)
+
+    @contextlib.contextmanager
+    def shown(self) -> Iterator[FleetLiveView]:
+        """Display the transient live view while the fleet operation runs."""
+        live = Live(
+            get_renderable=self.frame,
+            console=self.console,
+            transient=True,
+            refresh_per_second=8.0,
+            redirect_stdout=False,
+            redirect_stderr=False,
+        )
+        self._live = live
+        with live:
+            try:
+                yield self
+            finally:
+                self._live = None
+
+
+def _fleet_live_context(
+    args: argparse.Namespace,
+    console: Console | None,
+) -> contextlib.AbstractContextManager[FleetLiveView | None]:
+    """Create a `FleetLiveView` context for interactive TTY actions, or a null context."""
+    if console is None or args.action == "status":
+        return contextlib.nullcontext(None)
+    if args.action == "restart":
+        if getattr(args, "role", None) is not None:
+            target_label = str(args.role)
+            steps: tuple[str, ...] = ("stop", "start", "verify")
+        else:
+            raw_eng = getattr(args, "engine", None)
+            target_label = str(
+                raw_eng
+                if raw_eng is not None
+                else (args.engines[0] if getattr(args, "engines", None) else "")
+            )
+            steps = ("drain", "stop", "start", "readmit")
+    elif args.action == "drain":
+        target_label = (
+            "wave" if getattr(args, "wave", False) else str(getattr(args, "engine", "") or "")
+        )
+        steps = ("drain", "wait") if getattr(args, "wait", False) else ("drain",)
+    elif args.action == "remove":
+        engs = getattr(args, "engines", None) or ()
+        target_label = str(engs[0]) if engs else ""
+        steps = ("remove", "wait") if getattr(args, "wait", False) else ("remove",)
+    elif args.action == "readmit":
+        target_label = ", ".join(getattr(args, "engines", None) or ())
+        steps = ("readmit",)
+    elif args.action == "join":
+        target_label = str(getattr(args, "engine", None) or getattr(args, "entry", None) or "")
+        steps = ("join",)
+    else:
+        target_label = "fleet"
+        steps = ("reset",)
+    return FleetLiveView(
+        console, action=args.action, target_label=target_label, step_order=steps
+    ).shown()
+
+
 async def _perform(
     args: argparse.Namespace,
     urls: Sequence[str],
@@ -587,6 +801,8 @@ async def _perform(
     env: Mapping[str, str],
     sockets: Mapping[str, Path] | None = None,
     entry: Mapping[str, Any] | None = None,
+    on_progress: actions.ProgressCallback | None = None,
+    on_drain_tick: actions.DrainTickCallback | None = None,
 ) -> dict[str, Any]:
     """Run the requested fleet action through a `RouterClient`."""
     engines = (
@@ -610,10 +826,17 @@ async def _perform(
             wait=bool(getattr(args, "wait", False)),
             timeout_s=timeout,
             env=env,
+            on_progress=on_progress,
+            on_drain_tick=on_drain_tick,
         )
 
 
-def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
+def _ssh(
+    args: argparse.Namespace,
+    timeout: float,
+    *,
+    console: Console | None = None,
+) -> dict[str, Any]:
     """Run the requested fleet action against routers on SSH hosts."""
     from ..deployment.pipeline import run_record
     from ..deployment.spec import fleet_spec
@@ -652,28 +875,58 @@ def _ssh(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
                     urls, timeout_s=timeout, headers=headers(token), sockets=r.sockets
                 )
 
-        return restart.ssh_restart(
-            args,
-            loaded=loaded,
-            directory=directory,
-            timeout_s=timeout,
-            open_client=open_client,
-            urls=urls,
-        )
+        with _fleet_live_context(args, console) as live_view:
+            return restart.ssh_restart(
+                args,
+                loaded=loaded,
+                directory=directory,
+                timeout_s=timeout,
+                open_client=open_client,
+                urls=urls,
+                on_progress=live_view.on_progress if live_view is not None else None,
+                on_drain_tick=live_view.on_drain_tick if live_view is not None else None,
+                emit_plain=live_view is None,
+            )
 
     def perform() -> dict[str, Any]:
         if getattr(args, "wave", False):
             print(WAVE_WARNING, file=sys.stderr)
-        if args.router:
-            return asyncio.run(_perform(args, urls, engines, token, timeout, env, entry=entry))
-        logs = _logs(directory)
-        with forwarded({**fleet_spec.workstation(os.environ), **loaded}, logs) as reach:
-            document = asyncio.run(
-                _perform(args, urls, engines, token, timeout, env, reach.sockets, entry=entry)
-            )
-            if document.get("outcome") == actions.FAILED:
-                reach.check()
-            return document
+        with _fleet_live_context(args, console) as live_view:
+            on_prog = live_view.on_progress if live_view is not None else None
+            on_tick = live_view.on_drain_tick if live_view is not None else None
+            if args.router:
+                return asyncio.run(
+                    _perform(
+                        args,
+                        urls,
+                        engines,
+                        token,
+                        timeout,
+                        env,
+                        entry=entry,
+                        on_progress=on_prog,
+                        on_drain_tick=on_tick,
+                    )
+                )
+            logs = _logs(directory)
+            with forwarded({**fleet_spec.workstation(os.environ), **loaded}, logs) as reach:
+                document = asyncio.run(
+                    _perform(
+                        args,
+                        urls,
+                        engines,
+                        token,
+                        timeout,
+                        env,
+                        reach.sockets,
+                        entry=entry,
+                        on_progress=on_prog,
+                        on_drain_tick=on_tick,
+                    )
+                )
+                if document.get("outcome") == actions.FAILED:
+                    reach.check()
+                return document
 
     if directory is None or args.action == "status":
         return perform()
@@ -721,7 +974,12 @@ def _kubernetes_session(
     return session, namespace, loaded
 
 
-def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
+def _kubernetes(
+    args: argparse.Namespace,
+    timeout: float,
+    *,
+    console: Console | None = None,
+) -> dict[str, Any]:
     """Submit the fleet action to the Kubernetes fleet controller and return its result."""
     session, namespace, _ = _kubernetes_session(args)
     entry = read_entry(args.entry, os.environ) if getattr(args, "entry", None) is not None else None
@@ -745,14 +1003,26 @@ def _kubernetes(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         extra["allow_outage"] = True
     if wait:
         extra["wait"] = True
-    request, document = session.fleet_request(
-        args.action,
-        engines,
-        getattr(args, "deadline", None),
-        timeout,
-        entry=entry,
-        **extra,
-    )
+    with _fleet_live_context(args, console) as live_view:
+        if live_view is not None:
+            live_view.on_progress(
+                actions.StepProgress(
+                    args.action,
+                    str(namespace or "cluster"),
+                    "running",
+                    f"waiting for Kubernetes fleet controller in {namespace or 'cluster'}",
+                    0,
+                    1,
+                )
+            )
+        request, document = session.fleet_request(
+            args.action,
+            engines,
+            getattr(args, "deadline", None),
+            timeout,
+            entry=entry,
+            **extra,
+        )
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
 
@@ -780,7 +1050,12 @@ def _local_state(directory: Path) -> tuple[dict[str, Any], str, list[dict[str, A
     return config, token, engines
 
 
-def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
+def _local(
+    args: argparse.Namespace,
+    timeout: float,
+    *,
+    console: Console | None = None,
+) -> dict[str, Any]:
     """Run the requested fleet action against a local fleet router."""
     config, token, engines = _local_state(args.run)
     if getattr(args, "wave", False):
@@ -796,17 +1071,20 @@ def _local(args: argparse.Namespace, timeout: float) -> dict[str, Any]:
         if args.action == "join"
         else None
     )
-    return asyncio.run(
-        _perform(
-            args,
-            [config["router_url"]],
-            engines,
-            token,
-            timeout,
-            os.environ,
-            entry=entry,
+    with _fleet_live_context(args, console) as live_view:
+        return asyncio.run(
+            _perform(
+                args,
+                [config["router_url"]],
+                engines,
+                token,
+                timeout,
+                os.environ,
+                entry=entry,
+                on_progress=live_view.on_progress if live_view is not None else None,
+                on_drain_tick=live_view.on_drain_tick if live_view is not None else None,
+            )
         )
-    )
 
 
 def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
@@ -1101,12 +1379,145 @@ def _annotate_remove(document: Mapping[str, Any], directory: Path | None) -> Non
             )
 
 
-def _print(document: Mapping[str, Any]) -> None:
+def _outcome_cell(console: Console, outcome: str) -> Text:
+    """Format a styled outcome cell with an adaptive glyph for a Rich summary table."""
+    theme = active_theme()
+    ascii_only = console.options.ascii_only
+    if outcome == actions.OK:
+        mark = "+" if ascii_only else "✓"
+        return Text(f"{mark} {outcome}", style=theme.ok)
+    if outcome == actions.DEGRADED:
+        mark = "!" if ascii_only else "⚠"
+        return Text(f"{mark} {outcome}", style=theme.warn)
+    if outcome in (actions.REFUSED, actions.FAILED):
+        mark = "x" if ascii_only else "✗"
+        return Text(f"{mark} {outcome}", style=theme.bad)
+    mark = "-" if ascii_only else "·"
+    return Text(f"{mark} {outcome}", style=theme.muted)
+
+
+def _print_restart_rich(console: Console, document: Mapping[str, Any]) -> None:
+    """Print `narwhal fleet restart` steps as a frameless `box.SIMPLE_HEAD` Rich table."""
+    theme = active_theme()
+    steps = list(document.get("steps") or [])
+    fallback_target = (
+        str(document.get("role"))
+        if document.get("role")
+        else ", ".join(str(e) for e in (document.get("engines") or [])) or "target"
+    )
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+    table.add_column("Target", no_wrap=True)
+    table.add_column("Step", no_wrap=True)
+    table.add_column("Location", no_wrap=True)
+    table.add_column("Outcome", no_wrap=True)
+    table.add_column("Detail", overflow="fold")
+    continuations: list[str] = []
+    for step in steps:
+        target = str(step.get("engine") or step.get("role") or fallback_target)
+        where = str(step.get("router") or step.get("host") or step.get("pod") or "-")
+        outcome = str(step.get("outcome") or actions.FAILED)
+        detail = str(step.get("reason") or step.get("error") or "")
+        detail_style = theme.bad if outcome in (actions.REFUSED, actions.FAILED) else theme.muted
+        table.add_row(
+            Text(target, style=theme.strong),
+            str(step.get("step") or "-"),
+            Text(where, style=theme.muted),
+            _outcome_cell(console, outcome),
+            Text(detail, style=detail_style),
+        )
+        cont = step.get("continue_with")
+        if isinstance(cont, str) and cont and cont not in continuations:
+            continuations.append(cont)
+    doc_cont = document.get("continue_with")
+    if isinstance(doc_cont, str) and doc_cont and doc_cont not in continuations:
+        continuations.append(doc_cont)
+    if steps:
+        console.print(table)
+    elif document.get("error"):
+        console.print(Text(str(document["error"]), style=theme.bad), soft_wrap=True)
+    for cont in continuations:
+        console.print(
+            Text.assemble(("Continue with: ", theme.muted), (cont, theme.command)),
+            soft_wrap=True,
+        )
+
+
+def _print_changes_rich(console: Console, document: Mapping[str, Any]) -> None:
+    """Print fleet lifecycle and membership mutations as a frameless `box.SIMPLE_HEAD` table."""
+    theme = active_theme()
+    ascii_only = console.options.ascii_only
+    warn_mark = "!" if ascii_only else "⚠"
+    changes = list(document.get("changes") or [])
+    if changes:
+        table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
+        table.add_column("Action", no_wrap=True)
+        table.add_column("Engine", no_wrap=True)
+        table.add_column("Router", no_wrap=True)
+        table.add_column("Outcome", no_wrap=True)
+        table.add_column("State", no_wrap=True)
+        table.add_column("Detail", overflow="fold")
+        for change in changes:
+            outcome = str(change.get("outcome") or actions.FAILED)
+            after = change.get("after")
+            if change.get("left") is True:
+                after_label = "removed"
+                after_style = theme.muted
+            elif isinstance(after, Mapping) and after.get("state"):
+                st = str(after["state"])
+                placed = "in placement" if after.get("accepts_new") else "out of placement"
+                after_label = f"{st} ({placed})"
+                after_style = (
+                    theme.ok if st == "active" and after.get("accepts_new") else theme.warn
+                )
+            else:
+                after_label = "-"
+                after_style = theme.muted
+            details: list[str] = []
+            if change.get("reason"):
+                details.append(str(change["reason"]))
+            waited = change.get("waited")
+            if isinstance(waited, Mapping) and waited.get("waited_s") is not None:
+                details.append(f"waited {float(waited['waited_s']):.1f}s")
+            if change.get("error"):
+                details.append(str(change["error"]))
+            detail_style = (
+                theme.bad
+                if outcome in (actions.REFUSED, actions.FAILED)
+                else (theme.warn if outcome == actions.DEGRADED else theme.muted)
+            )
+            table.add_row(
+                str(change.get("action") or document.get("action") or "-"),
+                Text(str(change.get("engine") or "-"), style=theme.strong),
+                Text(str(change.get("router") or document.get("router") or "-"), style=theme.muted),
+                _outcome_cell(console, outcome),
+                Text(after_label, style=after_style),
+                Text("; ".join(details), style=detail_style),
+            )
+        console.print(table)
+    elif document.get("error"):
+        console.print(Text(str(document["error"]), style=theme.bad), soft_wrap=True)
+    for change in changes:
+        if change.get("stop_hint"):
+            console.print(Text(f"  {change['stop_hint']}", style=theme.muted), soft_wrap=True)
+        if change.get("warning"):
+            console.print(Text(f"  {change['warning']}", style=theme.warn), soft_wrap=True)
+    for row in document.get("differences") or []:
+        console.print(
+            Text(
+                f"  {warn_mark} {row['engine']} still differs from the fleet file: "
+                f"{row['difference']}",
+                style=theme.warn,
+            ),
+            soft_wrap=True,
+        )
+
+
+def _print(document: Mapping[str, Any], *, console: Console | None = None) -> None:
     """Print an action document as Rich tables on terminals or plain text on pipes."""
+    active = interactive_console(json=results.json_mode()) if console is None else console
     if document["action"] == "status":
-        console = interactive_console(json=results.json_mode())
-        if console is not None:
-            _print_status_rich(console, document)
+        if active is not None:
+            _print_status_rich(active, document)
             return
         for router in document.get("routers") or []:
             state = "ready" if router["ready"] else f"not ready ({router['reason'] or 'no reason'})"
@@ -1146,10 +1557,16 @@ def _print(document: Mapping[str, Any]) -> None:
             print("Every engine matches the fleet file.")
         return
     if document["action"] == "restart":
+        if active is not None:
+            _print_restart_rich(active, document)
+            return
         for step in document.get("steps") or []:
             if not step.get("printed"):
                 for line in restart.format_step(step):
                     print(line)
+        return
+    if active is not None:
+        _print_changes_rich(active, document)
         return
     for change in document.get("changes") or []:
         where = f" at {change['router']}" if change.get("router") else ""
@@ -1772,6 +2189,60 @@ def _ask_action(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _fleet_target_summary(args: argparse.Namespace) -> str:
+    """Format a concise target label for blast-radius confirmation prompts."""
+    where = (
+        str(args.fleet)
+        if args.fleet is not None
+        else str(args.namespace)
+        if getattr(args, "namespace", None)
+        else str(args.run)
+        if args.run is not None
+        else ", ".join(args.router)
+        if getattr(args, "router", None)
+        else "default"
+    )
+    return f"{args.target} ({where})"
+
+
+def _confirm_fleet_action(args: argparse.Namespace) -> bool:
+    """Prompt for confirmation on traffic-impacting fleet actions unless `--yes` is set."""
+    assume_yes = bool(getattr(args, "yes", False))
+    if args.action == "drain" and bool(getattr(args, "wave", False)):
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action="drain --wave",
+            target_summary=_fleet_target_summary(args),
+            impact=(
+                "Drains every member engine together. The router returns HTTP 503 until every "
+                "engine rejoins placement."
+            ),
+            assume_yes=assume_yes,
+        )
+    if args.action == "remove":
+        engine_id = str((getattr(args, "engines", None) or [""])[0])
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action=f"remove {engine_id}".strip(),
+            target_summary=_fleet_target_summary(args),
+            impact=f"Drains {engine_id} and removes it from router membership.",
+            assume_yes=assume_yes,
+        )
+    if args.action == "restart" and bool(getattr(args, "allow_outage", False)):
+        role_name = str(getattr(args, "role", None) or "router")
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action=f"restart --role {role_name} --allow-outage",
+            target_summary=_fleet_target_summary(args),
+            impact=(
+                f"Restarts {role_name} without a ready standby router and interrupts serving "
+                "traffic."
+            ),
+            assume_yes=assume_yes,
+        )
+    return True
+
+
 def run(args: argparse.Namespace) -> int:
     """Dispatch the selected `narwhal fleet` subcommand, log it, and return its exit code."""
     results.set_operation("fleet " + args.action)
@@ -1783,6 +2254,10 @@ def run(args: argparse.Namespace) -> int:
         return _logs_action(args)
     if args.action == "ask":
         return _ask_action(args)
+    if args.action == "console":
+        from . import console as fleet_console
+
+        return fleet_console.run_console(args)
     context = f"fleet {args.action}"
     default_timeout = (
         max(TIMEOUT_SECONDS, float(args.deadline) + 120.0)
@@ -1795,16 +2270,20 @@ def run(args: argparse.Namespace) -> int:
     from ..deployment.kubernetes.target import deployment as kubernetes_target
     from ..deployment.pipeline.run_record import RunLocked
 
+    tty_console = None if args.action == "status" else interactive_console(json=results.json_mode())
     try:
         _check(args)
+        if not _confirm_fleet_action(args):
+            results.set_status("interrupted")
+            return 130
         if args.run is not None and args.action != "status":
             results.add_artifact("action_log", record.path(args.run.resolve()))
         if args.target == "kubernetes":
-            document = _kubernetes(args, timeout)
+            document = _kubernetes(args, timeout, console=tty_console)
         elif args.target == "local":
-            document = _local(args, timeout)
+            document = _local(args, timeout, console=tty_console)
         else:
-            document = _ssh(args, timeout)
+            document = _ssh(args, timeout, console=tty_console)
     except (RunLocked, Unreachable) as error:
         results.record_error("operation_failed", str(error), stage=args.action)
         results.set_status("error")
@@ -1837,7 +2316,16 @@ def run(args: argparse.Namespace) -> int:
         "finished_at": datetime.now(UTC).isoformat(),
     }
     _annotate_remove(document, None if args.run is None else args.run.resolve())
-    _print(document)
+    _print(document, console=tty_console)
+    if tty_console is not None and (
+        args.action == "restart"
+        or (args.action in ("drain", "remove") and bool(getattr(args, "wait", False)))
+    ):
+        notify_completion(
+            tty_console.file,
+            title=f"narwhal fleet {args.action}",
+            status=str(document.get("outcome") or "done"),
+        )
     if args.action == "restart" and isinstance(document.get("steps"), list):
         document["steps"] = [
             {k: v for k, v in step.items() if k != "printed"} for step in document["steps"]

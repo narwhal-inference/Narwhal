@@ -211,3 +211,158 @@ def test_doctor_kubernetes_uses_manifest_namespace_and_redacts_stderr(tmp_path: 
     assert "cluster_namespace" in by_name
     assert "superpass" not in by_name["cluster_namespace"].detail
     assert "token=abc" not in by_name["cluster_namespace"].detail
+
+
+def test_doctor_fix_repairs_world_readable_secrets_to_0600_in_text_and_json(
+    tmp_path: Path, monkeypatch, capsys
+):
+    secrets_file = tmp_path / "narwhal-fleet-secrets.yaml"
+    canary = "rt_never_disclose_fix_secret_444"
+    secrets_file.write_text(f"routerToken: {canary}\n", encoding="utf-8")
+    secrets_file.chmod(0o644)
+
+    token_file = tmp_path / "router-token"
+    token_file.write_text(f"{canary}\n", encoding="utf-8")
+    token_file.chmod(0o640)
+
+    fleet = tmp_path / "narwhal-fleet.yaml"
+    fleet.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n  name: demo\n"
+        "spec:\n  ssh:\n    secretsFile: narwhal-fleet-secrets.yaml\n",
+        encoding="utf-8",
+    )
+
+    checks = doctor.run_checks(
+        target="ssh",
+        fleet=fleet,
+        cwd=tmp_path,
+        fix=True,
+        which=lambda name: f"/usr/bin/{name}",
+        run_cmd=_fake_ok,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    by_name = {item.name: item for item in checks}
+    assert by_name["secrets_permissions"].status == "pass"
+    assert "0600" in by_name["secrets_permissions"].detail
+    assert canary not in by_name["secrets_permissions"].detail
+    assert (secrets_file.stat().st_mode & 0o777) == 0o600
+    assert (token_file.stat().st_mode & 0o777) == 0o600
+
+    secrets_file.chmod(0o644)
+    monkeypatch.chdir(tmp_path)
+    code_json = command.main(
+        ["doctor", "--target", "ssh", "--fleet", str(fleet), "--fix", "--format", "json"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert code_json in (0, 1, 3)
+    sec_entry = next(
+        item for item in payload["data"]["checks"] if item["name"] == "secrets_permissions"
+    )
+    assert sec_entry["status"] == "pass"
+    assert "0600" in sec_entry["detail"]
+    assert (secrets_file.stat().st_mode & 0o777) == 0o600
+
+
+def test_doctor_fix_refuses_symlinked_secrets_file(tmp_path: Path):
+    real_target = tmp_path / "outside.txt"
+    real_target.write_text("do not chmod via symlink\n", encoding="utf-8")
+    real_target.chmod(0o644)
+
+    symlink_secret = tmp_path / "narwhal-fleet-secrets.yaml"
+    symlink_secret.symlink_to(real_target)
+
+    checks = doctor.run_checks(
+        target="ssh",
+        cwd=tmp_path,
+        fix=True,
+        which=lambda name: f"/usr/bin/{name}",
+        run_cmd=_fake_ok,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    by_name = {item.name: item for item in checks}
+    assert by_name["secrets_permissions"].status == "fail"
+    assert "symlink" in by_name["secrets_permissions"].detail
+    assert (real_target.stat().st_mode & 0o777) == 0o644
+
+
+def test_doctor_fix_refuses_symlinked_parent_dir_and_outside_workspace_secrets(tmp_path: Path):
+    work = tmp_path / "workspace"
+    work.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    outside_token = outside / "router-token"
+    outside_token.write_text("do not chmod via parent symlink\n", encoding="utf-8")
+    outside_token.chmod(0o644)
+    (work / "runs").mkdir()
+    (work / "runs" / "dev").symlink_to(outside)
+
+    local_checks = doctor.run_checks(
+        target="local",
+        cwd=work,
+        fix=True,
+        which=lambda name: f"/usr/bin/{name}",
+        run_cmd=_fake_ok,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    local_by_name = {item.name: item for item in local_checks}
+    assert local_by_name["secrets_permissions"].status == "fail"
+    assert (outside_token.stat().st_mode & 0o777) == 0o644
+
+    escaped_secret = outside / "victim-secrets.yaml"
+    escaped_secret.write_text("routerToken: " + "a" * 64 + "\n", encoding="utf-8")
+    escaped_secret.chmod(0o644)
+    ssh_fleet = work / "narwhal-fleet.yaml"
+    ssh_fleet.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "spec:\n"
+        "  ssh:\n"
+        "    secretsFile: ../outside/victim-secrets.yaml\n",
+        encoding="utf-8",
+    )
+    ssh_checks = doctor.run_checks(
+        target="ssh",
+        fleet=ssh_fleet,
+        cwd=work,
+        fix=True,
+        which=lambda name: f"/usr/bin/{name}",
+        run_cmd=_fake_ok,
+        environ={},
+        disk_usage=lambda path: (100 * 1024**3, 0, 50 * 1024**3),
+    )
+    ssh_by_name = {item.name: item for item in ssh_checks}
+    assert ssh_by_name["secrets_permissions"].status == "fail"
+    assert "outside workspace" in ssh_by_name["secrets_permissions"].detail
+    assert (escaped_secret.stat().st_mode & 0o777) == 0o644
+
+
+def test_doctor_fix_initializes_missing_local_manifest_in_text_and_json(
+    tmp_path: Path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    draft_path = tmp_path / "runs" / "dev" / "fleet.yaml"
+    assert not draft_path.exists()
+
+    code_text = command.main(["doctor", "--target", "local", "--fix"])
+    out_text = capsys.readouterr().out
+    assert code_text in (0, 3)
+    assert draft_path.is_file()
+    assert (draft_path.stat().st_mode & 0o777) == 0o600
+    assert "initialized valid local manifest" in out_text
+
+    draft_path.unlink()
+    code_json = command.main(["doctor", "--target", "local", "--fix", "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code_json in (0, 3)
+    assert draft_path.is_file()
+    manifest_entry = next(item for item in payload["data"]["checks"] if item["name"] == "manifest")
+    assert manifest_entry["status"] == "pass"
+    assert "initialized valid local manifest" in manifest_entry["detail"]

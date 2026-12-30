@@ -212,3 +212,116 @@ async def test_check_requires_journal_file(check, fake):
 
     with pytest.raises(ValueError, match="is not a journal file"):
         await check.run()
+
+
+@pytest.mark.anyio
+async def test_output_check_populates_tool_activity_and_renders_rich_summary_on_tty(
+    load_fleet, fleet, fake, monkeypatch, capsys
+):
+    import io
+
+    from rich.console import Console
+
+    from narwhal.observability.tools import ToolActivity
+
+    async def calibrated(*args, **kwargs):
+        return CalibrationCheck("measured", longest_input_tokens=1000)
+
+    monkeypatch.setattr(output, "verify_calibration", calibrated)
+    monkeypatch.setattr(output, "JOURNAL_WAIT_S", 0.0)
+    monkeypatch.setattr(output, "REFUSAL_WAIT_S", 0.0)
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "a" * 64)
+
+    tty_buf = io.StringIO()
+    tty_console = Console(file=tty_buf, force_terminal=True, width=100)
+    monkeypatch.setattr(
+        output,
+        "interactive_console",
+        lambda *, json=False: None if json else tty_console,
+    )
+
+    activity = ToolActivity("check-output")
+    runner = OutputCheck(
+        load_fleet(fleet),
+        ROUTER,
+        fake.journal,
+        8,
+        transport=httpx.MockTransport(fake),
+        activity=activity,
+    )
+
+    assert await runner.run() == 0
+
+    assert capsys.readouterr().out == ""
+    snap = activity.snapshot()
+    assert snap["operation"] == "check-output"
+    assert snap["total"] == 16
+    assert snap["completed"] == 16
+    assert [(g["name"], g["status"]) for g in snap["gates"]] == [
+        ("lengths", "ok"),
+        ("baseline", "ok"),
+        ("router split", "ok"),
+    ]
+    assert [(p["producer"], p["consumer"], p["status"]) for p in snap["pairs"]] == [
+        ("p0", "d0", "ok")
+    ]
+    rendered = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", tty_buf.getvalue())
+    assert "Output check passed" in rendered
+    assert "Single engine (p0)" in rendered
+    assert "Router split requests" in rendered
+    assert "pairs: p0->d0" in rendered
+
+    summary_buf = io.StringIO()
+    summary_console = Console(file=summary_buf, force_terminal=True, width=100)
+    output.render_output_summary(
+        summary_console,
+        lengths=(255, 256, 257, 938),
+        rows=runner.summary_rows,
+        passed=True,
+    )
+    summary_text = summary_buf.getvalue()
+    assert "╭" not in summary_text
+    assert "╰" not in summary_text
+
+
+def test_check_cli_check_output_preserves_json_command_result(
+    tmp_path, fleet, fake, monkeypatch, capsys
+):
+    from narwhal.diagnostics.check import cli as check_cli
+
+    async def calibrated(*args, **kwargs):
+        return CalibrationCheck("measured", longest_input_tokens=1000)
+
+    monkeypatch.setattr(output, "verify_calibration", calibrated)
+    monkeypatch.setattr(output, "JOURNAL_WAIT_S", 0.0)
+    monkeypatch.setattr(output, "REFUSAL_WAIT_S", 0.0)
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "a" * 64)
+
+    fleet_path = tmp_path / "fleet.json"
+    fleet_path.write_text(json.dumps(fleet))
+    real_async_client = httpx.AsyncClient
+    mock_transport = httpx.MockTransport(fake)
+
+    def make_client(*args, **kwargs):
+        kwargs["transport"] = mock_transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(output.httpx, "AsyncClient", make_client)
+
+    code = check_cli.main(
+        [
+            "--fleet",
+            str(fleet_path),
+            "--check-output",
+            "--router-url",
+            ROUTER,
+            "--journal",
+            str(fake.journal),
+            "--format",
+            "json",
+        ]
+    )
+
+    doc = json.loads(capsys.readouterr().out)
+    assert (code, doc["status"], doc["operation"]) == (0, "success", "check-output")
+    assert doc["data"] == {"requests": output.REQUESTS, "prompt_tokens": [255, 256, 257, 938]}

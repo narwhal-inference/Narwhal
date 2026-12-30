@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -44,6 +46,89 @@ class FleetError(Exception):
     """Exception raised when a router control read fails or returns unusable JSON."""
 
     pass
+
+
+@dataclass(frozen=True)
+class DrainTick:
+    """Live drain polling snapshot with in-flight request count and deadline countdown."""
+
+    engines: tuple[str, ...]
+    state: str
+    in_flight: int
+    elapsed_s: float
+    remaining_s: float | None
+    deadline_s: float | None
+
+
+@dataclass(frozen=True)
+class StepProgress:
+    """Live step state for a running `narwhal fleet` lifecycle or restart operation."""
+
+    step: str
+    target: str
+    state: str
+    detail: str = ""
+    completed: int = 0
+    total: int = 0
+
+
+DrainTickCallback = Callable[[DrainTick], None]
+ProgressCallback = Callable[[StepProgress], None]
+
+
+def _build_drain_tick(
+    lifecycle_doc: Mapping[str, Any],
+    engines: Sequence[str],
+    *,
+    started: float,
+    deadline_s: float | None,
+    timeout_s: float,
+    default_state: str = "draining",
+) -> DrainTick:
+    """Extract `in_flight` request count, elapsed seconds, and remaining deadline from lifecycle."""
+    elapsed_s = max(0.0, time.monotonic() - started)
+    wall_now = time.time()
+    in_flight = 0
+    deadlines: list[float] = []
+    states: list[str] = []
+    by_engine = lifecycle_doc.get("engines") or {}
+    for iid in engines:
+        record = by_engine.get(iid)
+        if not isinstance(record, Mapping):
+            continue
+        resident = record.get("resident")
+        if isinstance(resident, Mapping):
+            in_flight += int(resident.get("prefill") or 0) + int(resident.get("decode") or 0)
+        in_flight += int(record.get("pending_handoffs") or 0)
+        raw_deadline = record.get("deadline_at")
+        if (
+            isinstance(raw_deadline, int | float)
+            and not isinstance(raw_deadline, bool)
+            and math.isfinite(float(raw_deadline))
+        ):
+            deadlines.append(float(raw_deadline))
+        if record.get("state"):
+            states.append(str(record["state"]))
+    budget_s = float(deadline_s) if deadline_s is not None else min(timeout_s, 300.0)
+    if deadlines:
+        remaining = max(0.0, max(deadlines) - wall_now)
+        total_deadline = (
+            float(deadline_s) if deadline_s is not None else max(budget_s, elapsed_s + remaining)
+        )
+    else:
+        total_deadline = budget_s
+        remaining = max(0.0, budget_s - elapsed_s)
+    active_state = states[0] if states else default_state
+    if "draining" in states:
+        active_state = "draining"
+    return DrainTick(
+        engines=tuple(engines),
+        state=active_state,
+        in_flight=in_flight,
+        elapsed_s=round(elapsed_s, 3),
+        remaining_s=round(remaining, 3),
+        deadline_s=round(total_deadline, 3),
+    )
 
 
 def _document(response: httpx.Response) -> dict[str, Any]:
@@ -354,6 +439,8 @@ async def drain(
     wait: bool,
     timeout_s: float,
     poll_s: float | None = None,
+    on_progress: ProgressCallback | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> dict[str, Any]:
     """Drain the named engines or the entire wave from placement."""
     if wave and engines:
@@ -368,6 +455,20 @@ async def drain(
             wait=wait,
             timeout_s=timeout_s,
             poll_s=interval_s,
+            on_progress=on_progress,
+            on_drain_tick=on_drain_tick,
+        )
+    target_label = ", ".join(engines)
+    if on_progress is not None:
+        on_progress(
+            StepProgress(
+                "drain",
+                target_label,
+                "running",
+                "sending drain request",
+                0,
+                2 if wait else 1,
+            )
         )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
@@ -473,8 +574,19 @@ async def drain(
         c["engine"] for c in changes if c["outcome"] == OK and c["engine"] not in blocked_wait
     ]
     if wait and blocked_wait:
+        if on_progress is not None:
+            on_progress(
+                StepProgress("wait", target_label, "running", "waiting for resident work", 1, 2)
+            )
         wait_limit = min(timeout_s, deadline_s if deadline_s is not None else 300.0)
-        quiesced = await _wait_quiescent(client, blocked_wait, wait_limit, interval_s)
+        quiesced = await _wait_quiescent(
+            client,
+            blocked_wait,
+            wait_limit,
+            interval_s,
+            deadline_s=deadline_s,
+            on_drain_tick=on_drain_tick,
+        )
         for change in changes:
             last = quiesced.get(change["engine"])
             if last is None:
@@ -487,6 +599,10 @@ async def drain(
                     f"after {wait_limit:g} s" + (f": {last['error']}" if last.get("error") else "")
                 )
     if wait and drained:
+        if on_progress is not None:
+            on_progress(
+                StepProgress("wait", target_label, "running", "draining in-flight requests", 1, 2)
+            )
         retry_window = (
             min(timeout_s, deadline_s if deadline_s is not None else 300.0)
             if retry_deadline_engines
@@ -499,6 +615,8 @@ async def drain(
             interval_s,
             ready_to_stop=restart,
             retry_deadline_s=retry_window,
+            deadline_s=deadline_s,
+            on_drain_tick=on_drain_tick,
         )
         for change in changes:
             last = waited.get(change["engine"])
@@ -520,6 +638,18 @@ async def drain(
                     + (f": {last['error']}" if last["error"] else "")
                 )
     document, _ = await _finish(client, "drain", engines, changes, timeout_s)
+    if on_progress is not None:
+        total_steps = 2 if wait else 1
+        on_progress(
+            StepProgress(
+                "drain",
+                target_label,
+                str(document["outcome"]),
+                "",
+                total_steps,
+                total_steps,
+            )
+        )
     return document
 
 
@@ -530,8 +660,16 @@ async def _drain_wave(
     wait: bool,
     timeout_s: float,
     poll_s: float,
+    on_progress: ProgressCallback | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> dict[str, Any]:
     """Drain every member engine together as one whole-wave restart."""
+    if on_progress is not None:
+        on_progress(
+            StepProgress(
+                "drain", "wave", "running", "starting whole-wave drain", 0, 2 if wait else 1
+            )
+        )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
     members = sorted(row["engine"] for row in engine_rows(before)) if before is not None else []
@@ -563,7 +701,16 @@ async def _drain_wave(
                 record["error"] = None
             changes.append(record)
     if wait and all(item["outcome"] == OK for item in changes):
-        ready, waited = await _wait_wave(client, members, timeout_s, poll_s)
+        if on_progress is not None:
+            on_progress(StepProgress("wait", "wave", "running", "waiting for wave to drain", 1, 2))
+        ready, waited = await _wait_wave(
+            client,
+            members,
+            timeout_s,
+            poll_s,
+            deadline_s=deadline_s,
+            on_drain_tick=on_drain_tick,
+        )
         if not members:
             real = sorted(iid for iid in waited if iid != "wave")
             if real:
@@ -602,6 +749,11 @@ async def _drain_wave(
                         f"{timeout_s:g} s{detail}"
                     )
     document, _ = await _finish(client, "drain", members, changes, timeout_s)
+    if on_progress is not None:
+        total_steps = 2 if wait else 1
+        on_progress(
+            StepProgress("drain", "wave", str(document["outcome"]), "", total_steps, total_steps)
+        )
     return {**document, "wave": True}
 
 
@@ -610,6 +762,9 @@ async def _wait_wave(
     engines: Sequence[str],
     timeout_s: float,
     poll_s: float,
+    *,
+    deadline_s: float | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> tuple[bool, dict[str, dict[str, Any]]]:
     """Poll lifecycle state until the wave is ready to stop, hits a blocker, or times out."""
     started = time.monotonic()
@@ -625,6 +780,16 @@ async def _wait_wave(
         else:
             ready = bool((current.get("wave") or {}).get("ready_to_stop"))
         targets = list(engines) or wave_members(current) or ["wave"]
+        if on_drain_tick is not None:
+            on_drain_tick(
+                _build_drain_tick(
+                    current,
+                    targets,
+                    started=started,
+                    deadline_s=deadline_s,
+                    timeout_s=timeout_s,
+                )
+            )
         for iid in targets:
             record = (current.get("engines") or {}).get(iid) or {}
             last[iid] = {
@@ -646,6 +811,9 @@ async def _wait_quiescent(
     engines: Sequence[str],
     timeout_s: float,
     poll_s: float = POLL_SECONDS,
+    *,
+    deadline_s: float | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Poll lifecycle state until blocked engines finish active work and handoffs or time out."""
     started = time.monotonic()
@@ -659,6 +827,17 @@ async def _wait_quiescent(
             )
         except FleetError as error:
             lifecycle, reason = {}, str(error)
+        if on_drain_tick is not None:
+            on_drain_tick(
+                _build_drain_tick(
+                    lifecycle,
+                    engines,
+                    started=started,
+                    deadline_s=deadline_s,
+                    timeout_s=timeout_s,
+                    default_state="blocked",
+                )
+            )
         for iid in engines:
             record = (lifecycle.get("engines") or {}).get(iid) or {}
             resident = record.get("resident") or {}
@@ -683,6 +862,8 @@ async def _wait_drained(
     *,
     ready_to_stop: bool = False,
     retry_deadline_s: float | None = None,
+    deadline_s: float | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Poll lifecycle state until `engines` finish draining, fail a deadline, or time out."""
     started = time.monotonic()
@@ -697,6 +878,16 @@ async def _wait_drained(
             )
         except FleetError as error:
             lifecycle, reason = {}, str(error)
+        if on_drain_tick is not None:
+            on_drain_tick(
+                _build_drain_tick(
+                    lifecycle,
+                    engines,
+                    started=started,
+                    deadline_s=deadline_s,
+                    timeout_s=timeout_s,
+                )
+            )
         for iid in engines:
             record = (lifecycle.get("engines") or {}).get(iid) or {}
             last[iid] = {
@@ -950,6 +1141,8 @@ async def remove(
     wait: bool = False,
     timeout_s: float,
     poll_s: float | None = None,
+    on_progress: ProgressCallback | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> dict[str, Any]:
     """Drain one engine and remove it from membership on the primary router."""
     if len(engines) != 1:
@@ -957,6 +1150,10 @@ async def remove(
     iid = engines[0]
     if not iid or not IID.fullmatch(iid) or iid in (".", ".."):
         raise ValueError("engine ID must hold only letters, digits, '.', '_' and '-'")
+    if on_progress is not None:
+        on_progress(
+            StepProgress("remove", iid, "running", "removing from membership", 0, 2 if wait else 1)
+        )
     interval_s = POLL_SECONDS if poll_s is None else poll_s
     configured = (
         None if fleet_engines is None else {str(entry.get("iid")) for entry in fleet_engines}
@@ -1023,9 +1220,25 @@ async def remove(
     if left:
         change["waited"] = {"state": "left", "waited_s": 0.0, "error": None}
         document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+        if on_progress is not None:
+            on_progress(StepProgress("remove", iid, str(document["outcome"]), "", 2, 2))
         return document
-    await _wait_removed(client, iid, change, timeout_s=timeout_s, poll_s=interval_s)
+    if on_progress is not None:
+        on_progress(
+            StepProgress("wait", iid, "running", "waiting to drain and leave membership", 1, 2)
+        )
+    await _wait_removed(
+        client,
+        iid,
+        change,
+        timeout_s=timeout_s,
+        poll_s=interval_s,
+        deadline_s=deadline_s,
+        on_drain_tick=on_drain_tick,
+    )
     document, _ = await _finish(client, "remove", [iid], [change], timeout_s)
+    if on_progress is not None:
+        on_progress(StepProgress("remove", iid, str(document["outcome"]), "", 2, 2))
     return document
 
 
@@ -1036,6 +1249,8 @@ async def _wait_removed(
     *,
     timeout_s: float,
     poll_s: float,
+    deadline_s: float | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> None:
     """Poll membership and lifecycle until the engine leaves or reaches a terminal state."""
     started = time.monotonic()
@@ -1043,6 +1258,7 @@ async def _wait_removed(
     last: dict[str, Any] = {"state": "leaving", "waited_s": 0.0, "error": None}
     while True:
         step_end = min(end, time.monotonic() + READ_SECONDS)
+        current: dict[str, Any] = {}
         try:
             membership = await _read(client, MEMBERSHIP_PATH, step_end)
             current = await _read(client, LIFECYCLE_PATH, step_end)
@@ -1057,6 +1273,17 @@ async def _wait_removed(
             if _left_membership(membership, iid):
                 change["left"] = True
                 change["waited"] = {"state": "left", "waited_s": waited_s, "error": None}
+                if on_drain_tick is not None:
+                    on_drain_tick(
+                        DrainTick(
+                            engines=(iid,),
+                            state="left",
+                            in_flight=0,
+                            elapsed_s=waited_s,
+                            remaining_s=None,
+                            deadline_s=deadline_s,
+                        )
+                    )
                 return
             record = (current.get("engines") or {}).get(iid) or {}
             state = record.get("state")
@@ -1073,6 +1300,17 @@ async def _wait_removed(
                 change["outcome"] = REFUSED
                 change["error"] = str(reason or f"{iid} blocked while leaving")
                 return
+        if on_drain_tick is not None:
+            on_drain_tick(
+                _build_drain_tick(
+                    current,
+                    (iid,),
+                    started=started,
+                    deadline_s=deadline_s,
+                    timeout_s=timeout_s,
+                    default_state="leaving",
+                )
+            )
         if time.monotonic() >= end:
             change["waited"] = last
             change["outcome"] = FAILED
@@ -1112,9 +1350,20 @@ async def _readmit_wave(
 
 
 async def readmit(
-    client: RouterClient, engines: Sequence[str], *, timeout_s: float
+    client: RouterClient,
+    engines: Sequence[str],
+    *,
+    timeout_s: float,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Readmit the named engines to placement and send any active wave as one request."""
+    total = max(len(engines), 1)
+    if on_progress is not None:
+        on_progress(
+            StepProgress(
+                "readmit", ", ".join(engines), "running", "checking router state", 0, total
+            )
+        )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
     if before is not None:
@@ -1149,7 +1398,11 @@ async def readmit(
         else:
             changes += await _readmit_wave(client, members, before, timeout_s)
     if all(change["outcome"] == OK for change in changes):
-        for iid in [iid for iid in engines if iid not in members]:
+        for idx, iid in enumerate([iid for iid in engines if iid not in members], len(changes) + 1):
+            if on_progress is not None:
+                on_progress(
+                    StepProgress("readmit", iid, "running", f"readmitting {iid}", idx - 1, total)
+                )
             change = await _send(
                 client, "POST", READMIT_PATH, {"engines": [iid]}, timeout_s=timeout_s, iid=iid
             )
@@ -1167,6 +1420,10 @@ async def readmit(
         if iid not in sent
     ]
     document, _ = await _finish(client, "readmit", engines, changes, timeout_s)
+    if on_progress is not None:
+        on_progress(
+            StepProgress("readmit", ", ".join(engines), str(document["outcome"]), "", total, total)
+        )
     return document
 
 
@@ -1255,15 +1512,20 @@ async def join(
     *,
     timeout_s: float,
     env: Mapping[str, str] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Validate `entry` and add the engine to membership on the primary router."""
     body = validate_entry(entry, {} if env is None else env)
     iid = str(body["iid"])
+    if on_progress is not None:
+        on_progress(StepProgress("join", iid, "running", f"validating and joining {iid}", 0, 1))
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
     change = await _send(client, "POST", MEMBERSHIP_PATH, body, timeout_s=timeout_s, iid=iid)
     changes = [{"action": "join", **change, "before": _engine_state(before, iid)}]
     document, _ = await _finish(client, "join", [iid], changes, timeout_s)
+    if on_progress is not None:
+        on_progress(StepProgress("join", iid, str(document["outcome"]), "", 1, 1))
     return document
 
 
@@ -1273,8 +1535,14 @@ async def reset(
     *,
     timeout_s: float,
     env: Mapping[str, str],
+    on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Readmit drained or blocked engines and join missing fleet-file engines."""
+    total = max(len(fleet_engines), 1)
+    if on_progress is not None:
+        on_progress(
+            StepProgress("reset", "fleet", "running", "reading router membership", 0, total)
+        )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     found = await view(client, read)
     rows = {row["engine"]: row for row in engine_rows(found)}
@@ -1312,6 +1580,12 @@ async def reset(
                 }
             )
         elif row["state"] in READMITTABLE:
+            if on_progress is not None:
+                on_progress(
+                    StepProgress(
+                        "readmit", iid, "running", f"readmitting {iid}", len(changes), total
+                    )
+                )
             change = await _send(
                 client, "POST", READMIT_PATH, {"engines": [iid]}, timeout_s=timeout_s, iid=iid
             )
@@ -1343,6 +1617,10 @@ async def reset(
                 {"action": "join", "engine": iid, "outcome": REFUSED, "error": str(error)}
             )
             continue
+        if on_progress is not None:
+            on_progress(
+                StepProgress("join", iid, "running", f"joining missing {iid}", len(changes), total)
+            )
         change = await _send(client, "POST", MEMBERSHIP_PATH, body, timeout_s=timeout_s, iid=iid)
         changes.append({"action": "join", **change})
     document, after = await _finish(client, "reset", sorted(configured), changes, timeout_s)
@@ -1355,6 +1633,8 @@ async def reset(
         document["differences"] = left
         if left and document["outcome"] == OK:
             document["outcome"] = DEGRADED
+    if on_progress is not None:
+        on_progress(StepProgress("reset", "fleet", str(document["outcome"]), "", total, total))
     return document
 
 
@@ -1397,6 +1677,8 @@ async def perform(
     wait: bool = False,
     timeout_s: float,
     env: Mapping[str, str],
+    on_progress: ProgressCallback | None = None,
+    on_drain_tick: DrainTickCallback | None = None,
 ) -> dict[str, Any]:
     """Run one `narwhal fleet` verb against the primary router and return its result."""
     try:
@@ -1411,14 +1693,18 @@ async def perform(
                 deadline_s=deadline_s,
                 wait=wait,
                 timeout_s=timeout_s,
+                on_progress=on_progress,
+                on_drain_tick=on_drain_tick,
             )
         elif verb == "readmit":
-            document = await readmit(client, engines, timeout_s=timeout_s)
+            document = await readmit(client, engines, timeout_s=timeout_s, on_progress=on_progress)
         elif verb == "join":
             selected = join_entry(
                 engines=engines, fleet_engines=fleet_engines, entry=entry, env=env
             )
-            document = await join(client, selected, timeout_s=timeout_s, env=env)
+            document = await join(
+                client, selected, timeout_s=timeout_s, env=env, on_progress=on_progress
+            )
         elif verb == "remove":
             document = await remove(
                 client,
@@ -1427,11 +1713,15 @@ async def perform(
                 deadline_s=deadline_s,
                 wait=wait,
                 timeout_s=timeout_s,
+                on_progress=on_progress,
+                on_drain_tick=on_drain_tick,
             )
         elif verb == "reset":
             if fleet_engines is None:
                 raise ValueError("reset needs the fleet file")
-            document = await reset(client, fleet_engines, timeout_s=timeout_s, env=env)
+            document = await reset(
+                client, fleet_engines, timeout_s=timeout_s, env=env, on_progress=on_progress
+            )
         else:
             raise ValueError(f"narwhal fleet has no verb {verb!r}")
     except FleetError as error:
