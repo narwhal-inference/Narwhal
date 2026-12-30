@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from narwhal.files import digest as file_digest
+from narwhal.files import replace_private
 
 from ..contracts import (
     CONTRACTS,
@@ -19,7 +20,7 @@ from ..contracts import (
 )
 from ..provenance import stamp
 from ..types import Role
-from .model import _FIELD_NAMES, _REQUIRED_FIELDS, Profile, profile_row
+from .model import _FIELD_NAMES, _REQUIRED_FIELDS, Profile, evidence_matches, profile_row
 
 # Increment when `narwhal-profile` measurements change so deployments reprofile.
 METHOD_VERSION = 3
@@ -40,6 +41,37 @@ def measured_evidence(
     else:
         _read_evidence(samples, found, problems)
     return found, problems
+
+
+def flatten_samples(profiles_path: Path, samples_path: Path) -> None:
+    """Rewrite a merged measurement sidecar into one self-contained `engines` mapping."""
+    store = ProfileStore(profiles_path)
+    evidence, problems = measured_evidence(samples_path)
+    if problems:
+        raise problems[0]
+    engines: dict[str, dict[str, object]] = {}
+    for row in store.all_profiles():
+        if row.colocated_group is not None:
+            return
+        matched = next(
+            (
+                saved
+                for saved in reversed(evidence.get(row.iid, ()))
+                if evidence_matches(saved.get("profile"), row)
+            ),
+            None,
+        )
+        if matched is None:
+            raise ValueError(
+                f"{samples_path}: profile {row.iid} has no matching measurement evidence"
+            )
+        engines[row.iid] = matched
+    replace_private(
+        samples_path,
+        (
+            json.dumps({"method_version": METHOD_VERSION, "engines": engines}, indent=2) + "\n"
+        ).encode(),
+    )
 
 
 def _read_evidence(

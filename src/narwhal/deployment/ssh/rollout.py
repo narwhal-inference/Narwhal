@@ -1191,20 +1191,25 @@ class SSHHostDriver:
                 write_private(
                     copy_src_local, (json.dumps(filtered_profiles, indent=2) + "\n").encode()
                 )
-                copy_samples_doc = {
-                    "method_version": profile_store.METHOD_VERSION,
-                    "sources": [
-                        {
-                            "profiles": "../profiles.json",
-                            "profiles_sha256": file_digest(cur_profiles),
-                            "samples": "../profiles.samples.json",
-                            "samples_sha256": file_digest(cur_samples),
-                        }
-                    ],
-                }
-                write_private(
-                    copy_samples_local, (json.dumps(copy_samples_doc, indent=2) + "\n").encode()
-                )
+                raw_samples = stage_run.read_json(cur_samples)
+                if isinstance(raw_samples, dict) and isinstance(raw_samples.get("engines"), dict):
+                    write_private(copy_samples_local, cur_samples.read_bytes())
+                else:
+                    copy_samples_doc = {
+                        "method_version": profile_store.METHOD_VERSION,
+                        "sources": [
+                            {
+                                "profiles": "../profiles.json",
+                                "profiles_sha256": file_digest(cur_profiles),
+                                "samples": "../profiles.samples.json",
+                                "samples_sha256": file_digest(cur_samples),
+                            }
+                        ],
+                    }
+                    write_private(
+                        copy_samples_local,
+                        (json.dumps(copy_samples_doc, indent=2) + "\n").encode(),
+                    )
                 remote_copy_src = f"{base_dir}/copy-source-{tag}.json"
                 remote_copy_samples = f"{base_dir}/copy-source-{tag}.samples.json"
                 copy_fleet_doc = self._subset_fleet_doc(
@@ -1338,8 +1343,17 @@ class SSHHostDriver:
             merge_args += ["--out", merged_tmp]
             live_profiles = shlex.quote(f"{self.remote_limits}/profiles.json")
             live_samples = shlex.quote(f"{self.remote_limits}/profiles.samples.json")
+            flatten_cmd = (
+                "python -c "
+                + shlex.quote(
+                    "import sys; from pathlib import Path; "
+                    "from narwhal.profiling.store import flatten_samples; "
+                    "flatten_samples(Path(sys.argv[1]), Path(sys.argv[2]))"
+                )
+                + f" {shlex.quote(merged_tmp)} {shlex.quote(merged_samples_tmp)}"
+            )
             combined = (
-                f"{profile_cmd} && {shlex.join(merge_args)} && "
+                f"{profile_cmd} && {shlex.join(merge_args)} && {flatten_cmd} && "
                 f"mv -f {shlex.quote(merged_tmp)} {live_profiles} && "
                 f"mv -f {shlex.quote(merged_samples_tmp)} {live_samples}"
             )

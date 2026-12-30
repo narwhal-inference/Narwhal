@@ -695,6 +695,9 @@ def test_dead_rolled_container_is_detected_by_plan_and_repaired_by_run(
         iids=["n1", "n2", "n3", "n4", "n5"],
         promote=True,
     )
+    engines_after_roll = dict(cluster.engine_containers)
+    sidecars_after_roll = dict(cluster.sidecar_containers)
+    router_after_roll = dict(cluster.router_containers)
     del cluster.engine_containers["engine-3"]
 
     plan_code, plan_data = _deploy_run(monkeypatch, cluster, run_dir, env_v2, action="plan")
@@ -702,8 +705,78 @@ def test_dead_rolled_container_is_detected_by_plan_and_repaired_by_run(
     stage_by_name = {row["stage"]: row for row in plan_data["stages"]}
     assert stage_by_name["engine-start[engine-3]"]["runs"] is True
     assert stage_by_name["engine-start[engine-1]"]["runs"] is False
+    assert stage_by_name["discover"]["runs"] is False
 
     run_code, run_data = _deploy_run(monkeypatch, cluster, run_dir, env_v2, action="run")
     assert run_code == 0
     assert "engine-start[engine-3]" in run_data["ran"]
+    assert "discover" not in run_data["ran"]
+    assert "engine-start[engine-1]" not in run_data["ran"]
     assert not (run_dir / "roll" / "promoted.json").exists()
+    for healthy in ("engine-1", "engine-2", "engine-4", "engine-5"):
+        assert cluster.engine_containers[healthy] == engines_after_roll[healthy]
+        assert cluster.sidecar_containers[healthy] == sidecars_after_roll[healthy]
+    assert cluster.router_containers == router_after_roll
+
+
+def test_adopt_flattens_merged_profile_samples_sidecar(
+    tmp_path: Path, env: Mapping[str, str], manifest: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from narwhal.profiling.probe.offline import merge_profiles
+    from narwhal.profiling.store import measured_evidence
+
+    run_dir = tmp_path / "run"
+    env_v1 = _pinned_five_env(env, image=IMAGE)
+    cluster = FakeSSHCluster(tmp_path, manifest)
+
+    assert _deploy_run(monkeypatch, cluster, run_dir, env_v1)[0] == 0
+
+    env_v2 = _pinned_five_env(env, image=NEXT_IMAGE)
+    _run_driver_roll(
+        monkeypatch,
+        cluster,
+        run_dir,
+        env_v2,
+        iids=["n1", "n2", "n3", "n4", "n5"],
+        promote=True,
+    )
+    record = run_record.read(run_dir)
+    limits_dir = run_dir / record["stages"]["fleet-limits"]["directory"]
+    src_a = limits_dir / "roll-src-a"
+    src_b = limits_dir / "roll-src-b"
+    src_a.mkdir(parents=True, exist_ok=True)
+    src_b.mkdir(parents=True, exist_ok=True)
+    cluster._write_profiles_and_samples(src_a, ["n1", "n2", "n3"], "sha256:" + "8" * 64)
+    cluster._write_profiles_and_samples(src_b, ["n4", "n5"], "sha256:" + "8" * 64)
+    (limits_dir / "profiles.json").unlink()
+    (limits_dir / "profiles.samples.json").unlink()
+    assert (
+        merge_profiles(
+            [src_a / "profiles.json", src_b / "profiles.json"],
+            limits_dir / "profiles.json",
+            {"n1", "n2", "n3", "n4", "n5"},
+        )
+        == 0
+    )
+    merged_raw = json.loads((limits_dir / "profiles.samples.json").read_text())
+    assert "sources" in merged_raw
+
+    run_code, run_data = _deploy_run(monkeypatch, cluster, run_dir, env_v2, action="run")
+    assert run_code == 0
+    assert run_data["ran"] == []
+
+    updated = run_record.read(run_dir)
+    adopted_samples = (
+        run_dir / updated["stages"]["profile"]["directory"] / "host" / "profiles.samples.json"
+    )
+    flattened = json.loads(adopted_samples.read_text())
+    assert "engines" in flattened
+    assert "sources" not in flattened
+    assert sorted(flattened["engines"]) == ["n1", "n2", "n3", "n4", "n5"]
+    evidence, problems = measured_evidence(adopted_samples)
+    assert not problems
+    assert sorted(evidence) == ["n1", "n2", "n3", "n4", "n5"]
+    # Unprobed LIVE facts such as fabric-edge link must not receive artificial observed_at stamps.
+    for skey, entry in updated["stages"].items():
+        if skey.startswith("fabric-edge["):
+            assert entry.get("observed_at") == {}
