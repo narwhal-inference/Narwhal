@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from ...types import Instance, Phase, Role
+from ..capacity import profile_shape
 from ..control import Flip
 from ..costs import Cost
 from ..prefill import resident_prefill_seconds
@@ -205,6 +206,58 @@ class RoleChanges:
                 )
             pool = idle
         return min(pool, key=self.flip_cost), ""
+
+    def candidate_donors(self, target: Role) -> list[Instance]:
+        """Return one least-busy eligible donor per profile shape for switching into `target`."""
+        source = Role.DECODE if target is Role.PREFILL else Role.PREFILL
+        unpinned = [
+            inst
+            for inst in self.scheduler.live_instances(source)
+            if inst.iid not in self.scheduler.pinned
+        ]
+        if not unpinned:
+            return []
+        pool = unpinned
+        if self.scheduler.th.dwell_s > 0.0:
+            now = self.scheduler._clock()
+            elapsed = [
+                inst
+                for inst in pool
+                if now - self._last_flip.get(inst.iid, float("-inf")) >= self.scheduler.th.dwell_s
+            ]
+            if elapsed:
+                pool = elapsed
+        if any(profile.colocated_group for profile in self.scheduler.profiles.all_profiles()):
+            roles = {iid: inst.role for iid, inst in self.scheduler.monitor.instances.items()}
+            prefill = sum(role is Role.PREFILL for role in roles.values())
+            prefill += 1 if target is Role.PREFILL else -1
+            pool = [
+                inst
+                for inst in pool
+                if self.scheduler.profiles.profiles_for_split(
+                    roles, prefill, len(roles) - prefill, roles | {inst.iid: target}
+                )
+            ]
+            if not pool:
+                return []
+        groups: dict[object, list[Instance]] = {}
+        for inst in pool:
+            profile = self.scheduler.profiles.get(inst.iid)
+            key: object = profile_shape(profile) if profile is not None else None
+            groups.setdefault(key, []).append(inst)
+        held = self.scheduler.held_for_switch() if self.scheduler.switch_requires_idle else set()
+        donors: list[Instance] = []
+        for group in groups.values():
+            if self.scheduler.switch_requires_idle:
+                idle = [inst for inst in group if not inst.prefill and not inst.decode]
+                if idle:
+                    donors.append(min(idle, key=self.flip_cost))
+                else:
+                    held_group = [inst for inst in group if inst.iid in held]
+                    donors.append(held_group[0] if held_group else min(group, key=self.flip_cost))
+            else:
+                donors.append(min(group, key=self.flip_cost))
+        return donors
 
     def flip(
         self,

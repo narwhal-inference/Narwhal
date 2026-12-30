@@ -26,7 +26,7 @@ When a router starts or takes over without a [state handoff](../reference/files/
 - When `controller.opening_prefill` is above `0`, the router uses that prefill engine count.
 - When `controller.opening_prefill` is `0`, the router evaluates 256-token outputs across three prompt lengths. It uses the shortest, geometric mean, and longest lengths in all profiles' overlapping range (or 1,024 tokens without measured ranges). Using the profiles and TPOT target, it picks the split that maximizes worst-case throughput share relative to each prompt length's optimal split.
 
-Before applying the opening split, the router waits for engine verification and any active restart wave. It includes unavailable engines in the split count and obeys `min_prefill` and `min_decode`. The router picks decode engines from the node (`engines[].node`, or the `url` host when `node` is empty) with the fewest prefill engines first. This spreads prefill and decode across nodes on Kubernetes and SSH hosts alike. If unavailable engines or [guards](#guards-on-the-move) leave the opening split short, later evaluations adjust it. In advisory mode, the router records only the first move.
+Before applying the opening split, the router waits for engine verification and any active restart wave. It includes unavailable engines in the split count and obeys `min_prefill` and `min_decode`. The router picks decode engines from the node (`engines[].node`, or the `url` host when `node` is empty) with the fewest prefill engines first. This spreads prefill and decode across nodes on Kubernetes and SSH hosts alike. On a mixed-capacity fleet, the router chooses which engine shapes move to prefill based on profiled prefill and decode rates. Within each chosen shape, it picks engines from the node with the fewest prefill engines first. If unavailable engines or [guards](#guards-on-the-move) leave the opening split short, later evaluations adjust it. In advisory mode, the router records only the first move.
 
 The router keeps the fleet file's initial roles when any of these conditions holds:
 
@@ -89,6 +89,15 @@ For example, ignoring lower bounds and decode wait, suppose four engines run at 
 | 3:1 | 0.3 / (3 * 0.8) = 0.13 | 2.0 / (1 * 0.8) = 2.50 | 2.50 |
 
 At 2:2, decode exceeds target (`1.25`). Moving to 1:3 drops the objective by `0.42` to `0.83`, so the controller proposes 1:3 if it passes [eligibility rules](#rules-that-admit-a-move).
+
+### Mixed-capacity fleets
+
+When engine profiles differ across a fleet, the controller evaluates role moves by profiled capacity instead of engine count.
+
+- Prefill demand uses the harmonic mean of profiled prefill rates across the fleet. Resident decode sampling weights each engine by its profiled token headroom.
+- Observed pool load weights each engine by its profiled prefill or decode capacity.
+- For each move direction, the controller scores one lowest-cost eligible donor per distinct engine profile shape. Each candidate uses the resulting pools' profiled capacity, KV headroom, and decode slot count.
+- When candidate scores in the same direction differ by at most 1 percent, the controller picks the donor with the least resident work. Confirmations continue across consecutive proposals in the same direction whose candidate capacity differs by at most 10 percent.
 
 ## Rules that admit a move
 
@@ -179,7 +188,7 @@ When scoring a move to prefill on window demand, the controller uses the larger 
 
 ## Guards on the move
 
-After admitting a move, the controller chooses an engine to switch. It prefers an engine already carrying work from the target phase, and otherwise chooses the engine with the least resident work. If any guard blocks the move, the controller records `blocked`:
+After admitting a move, the controller chooses an engine to switch. On a mixed-capacity fleet, scoring selects the donor shape before guards run. Otherwise, it prefers an engine carrying work from the target phase or the least resident work. If any guard blocks the move, the controller records `blocked`:
 
 | Guard | Behavior |
 | --- | --- |
@@ -220,7 +229,7 @@ When a request arrives, the controller projects TTFT starting from the oldest wa
 
 During that evaluation, the controller re-projects the worst waiting request and stops if it now fits within `slo.ttft_s`. Otherwise, the controller admits a move of one decode engine to prefill after one evaluation (inside or outside a [departure](#recent-demand)) when all four conditions hold:
 
-- Adding a prefill engine lowers projected TTFT regardless of which decode engine switches.
+- Adding a prefill engine lowers projected TTFT (across every decode donor on uniform fleets, or for the scored donor on mixed-capacity fleets).
 - Either the resulting decode ratio stays at or below `controller.thresholds.shrink`, or the objective improves.
 - Role floors hold, decode profiles cover the split, and remaining decode engines fit within KV capacity.
 - No gate in [demand evidence](#demand-evidence) blocks the move.

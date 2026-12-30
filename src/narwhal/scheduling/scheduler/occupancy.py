@@ -222,7 +222,7 @@ def decode_occupancy(
     if not engines:
         return None
     estimate = expected_output or (lambda r: r.wanted_len)
-    slots, tokens, steps, held = 0, 0.0, {}, {}
+    slots, tokens, steps, limits, held = 0, 0.0, {}, {}, {}
     seated: dict[str, list[Request]] = {}
     unseated: dict[str, list[Request]] = {}
     for inst in engines:
@@ -234,6 +234,7 @@ def decode_occupancy(
         limit = min(limit, seat) if seat > 0 else limit
         token_limit = profile.decode_token_limit
         slots += limit
+        limits[inst.iid] = limit
         tokens += float("inf") if token_limit is None else token_limit
         held[inst.iid] = inst.decode_tokens()
         seated[inst.iid], unseated[inst.iid] = scheduler.monitor.seat_legs(
@@ -245,7 +246,11 @@ def decode_occupancy(
         steps[inst.iid] = profile.token_interval(
             batch, limit
         ) * scheduler.monitor.decode_correction(inst.iid)
-    step = math.fsum(steps.values()) / len(steps)
+    step = (
+        math.fsum(steps[iid] * limits[iid] for iid in steps) / slots
+        if slots > 0
+        else math.fsum(steps.values()) / len(steps)
+    )
     handoff = scheduler.monitor.mean_handoff_delay(inst.iid for inst in engines)
     handoffs = {inst.iid: scheduler.monitor.handoff_delay(inst.iid) or handoff for inst in engines}
     gated = {r.rid for legs in unseated.values() for r in legs}
