@@ -31,6 +31,7 @@ from . import target as local_target
 def local_command(args: argparse.Namespace) -> int:
     """Run a `narwhal deploy` action on the local target and return its exit status."""
     directory = (args.run or local_target.DEFAULT_RUN).expanduser().absolute()
+    path: Path | None = None
     try:
         if args.action == "init":
             return _local_init(args, directory)
@@ -43,7 +44,7 @@ def local_command(args: argparse.Namespace) -> int:
             return _local_status(directory)
         return _local_down(args, directory)
     except deploy_inputs.InputError as error:
-        invalid(args.action, error.problems)
+        invalid(args.action, error.problems, source_path=path)
         return 2
     except metadata.PackageNotFoundError as error:
         results.record_error("runtime_package_missing", str(error), stage="runtime-package")
@@ -81,6 +82,7 @@ def _init_download_row(name: str, done: int, total: int, rate_bps: float) -> Tab
 
 
 def _local_init(args: argparse.Namespace, directory: Path) -> int:
+    """Write or reuse the local `fleet.yaml` manifest and fetch pinned assets."""
     refused = [
         f"--{option.replace('_', '-')} does not apply to --target local"
         for option in (
@@ -151,6 +153,7 @@ def _local_init(args: argparse.Namespace, directory: Path) -> int:
 
 
 def _local_plan(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
+    """Print the dry-run stage plan for the local workstation fleet."""
     planned = local_target.plan(fleet, directory)
     notes: list[str] = []
     if planned.result is not None:
@@ -193,6 +196,7 @@ def _local_plan(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
 
 
 def _local_run(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
+    """Prepare and start the local workstation fleet and report its readiness."""
     console = progress.terminal(results.json_mode())
     view: progress.View | None = None
     if console is not None:
@@ -299,6 +303,7 @@ def _local_run(args: argparse.Namespace, fleet: Any, directory: Path) -> int:
 
 
 def _local_status(directory: Path) -> int:
+    """Print recorded stage states and live process checks for the local fleet."""
     found = local_target.status(directory)
     record = found.pop("record")
     checks = found.pop("checks")
@@ -331,6 +336,7 @@ def _local_status(directory: Path) -> int:
 
 
 def _local_down(args: argparse.Namespace, directory: Path) -> int:
+    """Stop the local fleet and optionally remove its run directory."""
     try:
         found = local_target.down(directory, delete=args.delete)
     except local_target.NotDeletable as error:

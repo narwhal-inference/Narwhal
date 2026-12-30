@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,18 @@ from .model import FleetConfig
 
 ROUTER_KIND = "router_fleet_json"
 MANIFEST_KIND = "narwhal_fleet_yaml"
+
+
+class ManifestValidationError(ValueError):
+    """Validation failure for a `NarwhalFleet` YAML manifest carrying source context."""
+
+    def __init__(self, problems: Sequence[str], *, source_path: Path | None = None) -> None:
+        """Store individual `problems` and `source_path` alongside the joined message."""
+        self.problems = tuple(problems)
+        self.source_path = source_path
+        super().__init__("; ".join(problems))
+
+
 _SECRET_REFERENCE_KEYS = frozenset(
     {
         "secretsFile",
@@ -174,7 +186,7 @@ def inspect_manifest(path: Path, *, model: str | None = None) -> dict[str, Any]:
     try:
         document = fleet_spec.read_document(path)
     except InputError as error:
-        raise ValueError("; ".join(error.problems)) from None
+        raise ManifestValidationError(error.problems, source_path=path) from None
 
     target = _manifest_target(document)
     spec = _mapping(document.get("spec"))
@@ -184,7 +196,7 @@ def inspect_manifest(path: Path, *, model: str | None = None) -> dict[str, Any]:
         try:
             loaded = local_target.load(path)
         except InputError as error:
-            raise ValueError("; ".join(error.problems)) from None
+            raise ManifestValidationError(error.problems, source_path=path) from None
         local = loaded.local
         template_model = (loaded.template.get("model") or {}).get("served_name") or "-"
         allocation = loaded.template.get("allocation") or {}
@@ -203,11 +215,13 @@ def inspect_manifest(path: Path, *, model: str | None = None) -> dict[str, Any]:
         if _has_path(document, "spec.local"):
             problems.append("remove spec.local, which applies only to the local target")
         if problems:
-            raise ValueError("; ".join(fleet_spec.terms(p) for p in problems))
+            raise ManifestValidationError([fleet_spec.terms(p) for p in problems], source_path=path)
         try:
             env = fleet_spec.ssh_env(document, {})
         except InputError as error:
-            raise ValueError("; ".join(fleet_spec.terms(p) for p in error.problems)) from None
+            raise ManifestValidationError(
+                [fleet_spec.terms(p) for p in error.problems], source_path=path
+            ) from None
         engine_count = _engine_count(target, document, env)
         engines = _mapping(spec.get("engines"))
         model_block = _mapping(engines.get("model"))
@@ -232,13 +246,17 @@ def inspect_manifest(path: Path, *, model: str | None = None) -> dict[str, Any]:
             if only == "SSH" and _has_path(document, field)
         )
         if problems:
-            raise ValueError("; ".join(fleet_spec.terms(p) for p in problems))
+            raise ManifestValidationError([fleet_spec.terms(p) for p in problems], source_path=path)
         try:
             env = kubernetes_cli.fleet_env(document, {}, kubernetes_cli.permissive([document]))
         except (InputError, ValueError) as error:
             if isinstance(error, InputError):
-                raise ValueError("; ".join(fleet_spec.terms(p) for p in error.problems)) from None
-            raise ValueError(fleet_spec.terms(str(error))) from None
+                raise ManifestValidationError(
+                    [fleet_spec.terms(p) for p in error.problems], source_path=path
+                ) from None
+            raise ManifestValidationError(
+                [fleet_spec.terms(str(error))], source_path=path
+            ) from None
         engine_count = _engine_count(target, document, env)
         engines = _mapping(spec.get("engines"))
         model_block = _mapping(engines.get("model"))

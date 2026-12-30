@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from ... import command_results as results
+from ...redaction import Redactor
+from ...terminal.console import color_mode
+from ...terminal.diagnostics import has_source_diagnostic, render_diagnostic
 from ..spec import deploy_init, fleet_spec
 from ..spec.inputs import recovery_url
 from . import deployment_status, progress, run_record
@@ -21,12 +24,42 @@ def access_logs() -> Path:
     return Path("runs") / f"access-{uuid.uuid4().hex}"
 
 
-def invalid(action: str, problems: Sequence[str]) -> None:
+def invalid(
+    action: str,
+    problems: Sequence[str],
+    *,
+    source_path: Path | None = None,
+) -> None:
     """Report deploy input errors and set the command status to `invalid_input`."""
     for problem in problems:
         results.record_error("invalid_input", problem, stage="inputs")
-        print(f"narwhal: deploy {action}: {problem}", file=sys.stderr)
     results.set_status("invalid_input")
+    if results.json_mode():
+        for problem in problems:
+            print(f"narwhal: deploy {action}: {problem}", file=sys.stderr)
+        return
+    joined = "; ".join(problems)
+    if (
+        has_source_diagnostic(
+            detail=joined,
+            operation=f"deploy {action}",
+            source_path=source_path,
+        )
+        or sys.stderr.isatty()
+        or color_mode() == "always"
+    ):
+        render_diagnostic(
+            command="narwhal",
+            operation=f"deploy {action}",
+            detail=joined,
+            problems=problems,
+            source_path=source_path,
+            file=sys.stderr,
+        )
+        return
+    redactor = Redactor()
+    for problem in problems:
+        print(f"narwhal: deploy {action}: {redactor.text(problem)}", file=sys.stderr)
 
 
 def reuse_row(check: Any) -> tuple[dict[str, Any], str]:

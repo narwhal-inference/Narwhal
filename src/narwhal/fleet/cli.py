@@ -29,6 +29,7 @@ from ..deployment import target_infer
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
 from ..terminal.console import chip, interactive_console
+from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart
 from .routers import NoController, RouterClient
 from .watch import READ_SECONDS, Reader
@@ -85,7 +86,7 @@ def _router(value: str) -> str:
     return value.rstrip("/")
 
 
-class _ActionParser(argparse.ArgumentParser):
+class _ActionParser(NarwhalArgumentParser):
     """Argument parser that requires either a positional argument or a paired option."""
 
     _one_of: tuple[tuple[str, str], tuple[str, str]] | None = None

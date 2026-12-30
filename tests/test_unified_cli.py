@@ -328,3 +328,242 @@ def test_trial_ssh_autowire_uses_ready_socket_and_api_key_without_unforwarded_st
     assert state_socket is None
     assert api_headers == {"authorization": "Bearer ssh_api_key_secret"}
     assert router_headers == {"authorization": "Bearer ssh_router_tok_secret"}
+
+
+def test_zero_arg_interactive_tty_renders_welcome_and_workspace_summary(
+    tmp_path, monkeypatch, capsys
+):
+    import argparse
+    import os
+
+    import narwhal
+    from narwhal import logo
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    assert command.main([]) == 0
+    empty_out, empty_err = capsys.readouterr()
+    assert empty_err == ""
+    assert "Narwhal" in empty_out
+    assert f"v{narwhal.__version__}" in empty_out
+    assert logo.SMALL[0][0] in empty_out
+    assert "no fleet manifest in current directory" in empty_out
+    for category in ("Setup", "Deploy", "Operate", "Measure", "Diagnose"):
+        assert category in empty_out
+    for starter in ("narwhal dev demo", "narwhal deploy init", "narwhal doctor", "narwhal --help"):
+        assert starter in empty_out
+
+    (tmp_path / "fleet-secrets.yaml").write_text(
+        "routerToken: ultra-secret-welcome-token\n", encoding="utf-8"
+    )
+    (tmp_path / "narwhal-fleet.yaml").write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "spec:\n"
+        "  ssh:\n"
+        "    secretsFile: fleet-secrets.yaml\n",
+        encoding="utf-8",
+    )
+    runs_dev = tmp_path / "runs" / "dev"
+    runs_dev.mkdir(parents=True)
+    (runs_dev / "instance.json").write_text(
+        json.dumps({"engine_count": 2, "router_url": "http://127.0.0.1:18000"}),
+        encoding="utf-8",
+    )
+    (runs_dev / "lifecycle.json").write_text(
+        json.dumps(
+            {
+                "run": str(runs_dev / "run-1"),
+                "phase": "ready",
+                "processes": [
+                    {
+                        "name": "router",
+                        "identity": {"pid": os.getpid(), "boot_id": "b", "start_ticks": 1},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert command.main(["--theme", "light", "--color", "always"]) == 0
+    ws_out = capsys.readouterr().out
+    import re
+
+    ws_plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", ws_out).split())
+    assert "narwhal-fleet.yaml (target: ssh)" in ws_plain
+    assert "runs/dev ready (2 engines)" in ws_plain
+    assert "ultra-secret-welcome-token" not in ws_out
+    assert "\x1b[" in ws_out
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert command.main([]) == 0
+    plain_out = capsys.readouterr().out
+    assert "\x1b[" not in plain_out
+    assert "narwhal-fleet.yaml (target: ssh)" in plain_out
+    assert not any(ch in plain_out for ch in ("┌", "┐", "└", "┘"))
+    _ = argparse
+
+
+def test_zero_arg_non_tty_and_json_preserve_exit_code_2(monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    with pytest.raises(SystemExit) as excinfo:
+        command.main([])
+    assert excinfo.value.code == 2
+    assert "usage:" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert command.main(["--format", "json"]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "invalid_input"
+    assert payload["exit_code"] == 2
+    assert payload["errors"][0]["code"] == "invalid_arguments"
+
+
+def test_root_and_subcommand_help_group_all_commands_across_themes(monkeypatch, capsys):
+    import argparse
+
+    parser = command.build_parser()
+    subparsers_action = next(
+        action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    all_root_commands = list(subparsers_action.choices)
+    assert len(all_root_commands) == 14
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    with pytest.raises(SystemExit) as excinfo:
+        command.main(["--color", "always", "--theme", "dark", "--help"])
+    assert excinfo.value.code == 0
+    dark_help = capsys.readouterr().out
+    assert "usage:" in dark_help
+    assert "\x1b[" in dark_help
+    assert "\x1b]8;" in dark_help
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    with pytest.raises(SystemExit) as excinfo:
+        command.main(["--help"])
+    assert excinfo.value.code == 0
+    plain_help = capsys.readouterr().out
+    assert "\x1b[" not in plain_help
+    assert "\x1b]8;" not in plain_help
+    assert "{config,completion," not in plain_help
+    positions = [
+        plain_help.index(f"\n{cat}\n")
+        for cat in ("Setup", "Deploy", "Operate", "Measure", "Diagnose")
+    ]
+    assert positions == sorted(positions)
+    for sub in all_root_commands:
+        assert f"  {sub} " in plain_help
+    assert "compare adaptive vs. fixed fleet" in " ".join(plain_help.split())
+    assert "Examples" in plain_help
+    assert "Documentation: https://docs.narwhal-inference.com/reference/cli/narwhal/" in plain_help
+
+    for sub_argv, expected_heading in (
+        (["deploy", "--help"], "SSH & Fabric"),
+        (["fleet", "--help"], "Placement & Lifecycle"),
+        (["fleet", "drain", "--help"], "Options"),
+        (["config", "--help"], "Commands"),
+        (["config", "validate", "--help"], "Required options"),
+    ):
+        with pytest.raises(SystemExit) as sub_exc:
+            command.main(["--theme", "light", *sub_argv])
+        assert sub_exc.value.code == 0
+        sub_out = capsys.readouterr().out
+        assert "usage:" in sub_out
+        assert expected_heading in sub_out
+        assert "Examples" in sub_out
+
+
+def test_every_help_and_welcome_example_command_parses_cleanly():
+    import shlex
+
+    from narwhal.terminal.help_formatter import HELP_EXAMPLES
+    from narwhal.terminal.welcome import STARTER_COMMANDS
+
+    parser = command.build_parser()
+    examples = [cmd for group in HELP_EXAMPLES.values() for cmd, _ in group] + [
+        cmd for cmd, _ in STARTER_COMMANDS
+    ]
+    for raw_cmd in examples:
+        tokens = shlex.split(raw_cmd)
+        assert tokens[0] == "narwhal"
+        argv = tokens[1:]
+        if "--help" in argv or "-h" in argv:
+            continue
+        parsed = parser.parse_args(argv)
+        assert parsed.command is not None
+
+
+def test_root_help_preserves_installed_commands_on_pipes_and_folds_at_80_columns(
+    monkeypatch, capsys
+):
+    import io
+
+    from narwhal.terminal.help_formatter import render_parser_help
+
+    expected_entries = {
+        "narwhal",
+        "narwhal-attest",
+        "narwhal-check",
+        "narwhal-engine",
+        "narwhal-profile",
+        "narwhal-serve",
+        "narwhal-witness",
+    }
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "60")
+    with pytest.raises(SystemExit) as excinfo:
+        command.main(["--help"])
+    assert excinfo.value.code == 0
+    piped_help = capsys.readouterr().out
+    inventory = piped_help.split("Installed commands:\n", 1)[1]
+    purposes = dict(line.strip().split(maxsplit=1) for line in inventory.splitlines())
+    assert set(purposes) == expected_entries
+    assert all(purposes.values())
+
+    buf = io.StringIO()
+    render_parser_help(command.build_parser(), file=buf, width=80)
+    narrow_help = buf.getvalue()
+    assert all(len(line) <= 80 for line in narrow_help.splitlines())
+    assert "profiles.path of the fleet config" in " ".join(narrow_help.split())
+
+
+def test_deploy_manifest_error_renders_frameless_left_gutter_snippet_and_json_parity(
+    tmp_path, monkeypatch, capsys
+):
+    bad_yaml = tmp_path / "narwhal-fleet.yaml"
+    bad_yaml.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "spec:\n"
+        "  apiKey: deploy-secret-value-123\n"
+        "  unknownDeployField: 42\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NO_COLOR", "1")
+    code = command.main(["deploy", "plan", "--target", "kubernetes", "--fleet", str(bad_yaml)])
+    out, err = capsys.readouterr()
+    assert (code, out) == (2, "")
+    assert "deploy plan" in err
+    assert "spec.unknownDeployField" in err
+    assert f"{bad_yaml}:7:" in err
+    assert "│" in err
+    assert "^" in err
+    assert "Fix:" in err
+    assert "Docs:" in err
+    assert "deploy-secret-value-123" not in err
+    assert "[REDACTED]" in err
+    assert not any(border in err for border in ("┐", "┘", "┤"))
+
+    json_code = command.main(
+        ["--format", "json", "deploy", "plan", "--target", "kubernetes", "--fleet", str(bad_yaml)]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert json_code == 2
+    assert payload["status"] == "invalid_input"
+    assert any("unknownDeployField" in item["message"] for item in payload["errors"])
