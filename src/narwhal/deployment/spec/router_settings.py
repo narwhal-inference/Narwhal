@@ -242,51 +242,51 @@ SETTINGS: tuple[Setting, ...] = (
         "serving.priority_header",
         "header",
         "",
-        "Lowercase HTTP header name for request priority tags (P0, P1, or P2); empty disables "
+        "Lowercase HTTP header name for request priority tags (P0, P1, or P2). Empty disables "
         "header tagging",
     ),
     _s(
         "serving.priority_auth_env",
         "env",
         "",
-        "Environment variable holding a Bearer token secret or JSON token-to-priority map; "
-        "empty skips credential checks",
+        "Environment variable holding a Bearer token secret or JSON token-to-priority map. "
+        "Empty skips credential checks",
     ),
     _s(
         "serving.p1_queue_capacity",
         "int",
         0,
-        "Queued P1 requests permitted without consuming P0 queue slots; 0 disables P1 queueing",
+        "Queued P1 requests permitted without consuming P0 queue slots. Zero disables P1 queueing",
     ),
     _s(
         "serving.p1_queue_timeout_s",
         "decimal",
         "0.0",
-        "Seconds a P1 request may wait in queues; 0 falls back to queue_timeout_s",
+        "Seconds a P1 request may wait in queues. Zero falls back to queue_timeout_s",
     ),
     _s(
         "serving.p1_max_pressure",
         "decimal",
         "0.0",
-        "Maximum pool load ratio allowing P1 admission; 0 disables the pressure ceiling",
+        "Maximum pool load ratio allowing P1 admission. Zero disables the pressure ceiling",
     ),
     _s(
         "serving.p2_queue_capacity",
         "int",
         0,
-        "Queued P2 requests permitted without consuming P0 queue slots; 0 disables P2 queueing",
+        "Queued P2 requests permitted without consuming P0 queue slots. Zero disables P2 queueing",
     ),
     _s(
         "serving.p2_queue_timeout_s",
         "decimal",
         "0.0",
-        "Seconds a P2 request may wait in queues; 0 falls back to queue_timeout_s",
+        "Seconds a P2 request may wait in queues. Zero falls back to queue_timeout_s",
     ),
     _s(
         "serving.p2_max_pressure",
         "decimal",
         "0.0",
-        "Maximum pool load ratio allowing P2 admission; 0 disables the pressure ceiling",
+        "Maximum pool load ratio allowing P2 admission. Zero disables the pressure ceiling",
     ),
     _s(
         "serving.max_attempts", "int", 2, "Complete prefill and decode attempts per request, 1 to 3"
