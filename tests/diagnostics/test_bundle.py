@@ -419,3 +419,80 @@ def test_the_command_exits_2_without_the_control_token(tmp_path, monkeypatch, ca
     assert status == 2
     assert "NARWHAL_ROUTER_TOKEN" in capsys.readouterr().err
     assert not (tmp_path / "b").exists()
+
+
+@pytest.mark.anyio
+async def test_collect_updates_tool_activity_across_artifacts_and_router_snapshots(tmp_path):
+    from narwhal.observability.tools import ToolActivity
+
+    log_path = tmp_path / "router.log"
+    log_path.write_text("ready\n")
+    activity = ToolActivity("diagnostics-collect")
+
+    manifest = await collect(
+        ROUTER,
+        tmp_path / "b",
+        artifacts=(log_path,),
+        transport=router({"/ready": httpx.Response(503, json={"detail": "standby"})}),
+        token=TOKEN,
+        activity=activity,
+    )
+
+    snap = activity.snapshot()
+    assert manifest["status"] == "partial"
+    assert snap["total"] == 1 + len(SNAPSHOTS)
+    assert snap["completed"] == 1 + len(SNAPSHOTS)
+    assert [(g["name"], g["status"]) for g in snap["gates"]] == [
+        ("artifacts", "ok"),
+        ("health", "ok"),
+        ("ready", "warn"),
+        ("state", "ok"),
+        ("lifecycle", "ok"),
+        ("metrics", "ok"),
+    ]
+
+
+def test_diagnostics_collect_text_mode_renders_frameless_summary_table_with_http_states(
+    tmp_path, monkeypatch, capsys
+):
+    from narwhal.diagnostics import bundle as bundle_mod
+
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    log_path = tmp_path / "router.log"
+    log_path.write_text("router started\n")
+    out_dir = tmp_path / "bundle-out"
+    orig_collect = bundle_mod.collect
+
+    async def fake_collect(*args, **kwargs):
+        kwargs["transport"] = router({"/ready": httpx.Response(503, json={"detail": "standby"})})
+        return await orig_collect(*args, **kwargs)
+
+    monkeypatch.setattr(bundle_mod, "collect", fake_collect)
+
+    code = command.main(
+        [
+            "diagnostics",
+            "collect",
+            "--router",
+            ROUTER,
+            "--out",
+            str(out_dir),
+            "--artifact",
+            str(log_path),
+        ]
+    )
+
+    stdout = capsys.readouterr().out
+    assert code == 3
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(stdout)
+    assert "Diagnostic bundle" in stdout
+    assert str(out_dir) in stdout
+    assert "HTTP / State" in stdout
+    assert "HTTP 200 (ok)" in stdout
+    assert "HTTP 503 (http_error)" in stdout
+    assert (
+        "Redacted: credentials, credential files, and request/response content excluded." in stdout
+    )
+    assert "╭" not in stdout
+    assert "╰" not in stdout
