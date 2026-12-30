@@ -1,4 +1,4 @@
-"""Adopt a promoted SSH engine rollout into the deployment run record."""
+"""Adoption of a promoted SSH engine rollout into the deployment run record."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from narwhal.contracts import canonical_digest
 from narwhal.files import digest as file_digest
 from narwhal.files import replace_private, write_private
 
+from ...profiling import store as profile_store
 from ..capacity import cache_groups
 from ..pipeline import run_record
 from ..pipeline.deploy_graph import DEPLOY_GRAPH, ENGINE, HOST, ROUTER
@@ -168,30 +169,33 @@ def _artifacts_present(
     return True
 
 
-def _live_processes_match(
+def _observed_live_facts(
     deployment: stage_run.Deployment,
     record: Mapping[str, Any],
     engine_roles: list[str],
     router_hosts: list[str],
     engines_meta: Mapping[str, Any],
-) -> bool:
+) -> set[tuple[str, str]]:
+    """Probe recorded engine, sidecar, and router identities and return matching `(stage, fact)`."""
     probes = deployment.runner().probes
     stages = record.get("stages") or {}
+    observed: set[tuple[str, str]] = set()
     for role in engine_roles:
         meta = engines_meta[role]
-        if probes["engine_identity"](role, meta["engine_identity"]) is None:
-            return False
+        if probes["engine_identity"](role, meta["engine_identity"]) is not None:
+            observed.add((key("engine-start", role), "engine_identity"))
         sidecar = meta.get("sidecar_identity")
-        if sidecar is not None and probes["sidecar_identity"](role, sidecar) is None:
-            return False
+        if sidecar is not None and probes["sidecar_identity"](role, sidecar) is not None:
+            observed.add((key("sidecar-start", role), "sidecar_identity"))
     for router_host in router_hosts:
         entry = stages.get(key("router-start", router_host))
         recorded_router = (entry or {}).get("products", {}).get("router_identity")
-        if recorded_router is None:
-            return False
-        if probes["router_identity"](router_host, recorded_router) is None:
-            return False
-    return True
+        if (
+            recorded_router is not None
+            and probes["router_identity"](router_host, recorded_router) is not None
+        ):
+            observed.add((key("router-start", router_host), "router_identity"))
+    return observed
 
 
 def _recompute_digests(
@@ -258,10 +262,11 @@ def adopt_promoted_rollout(
     if not _artifacts_present(directory, promoted, engine_roles, record):
         return False
     engines_meta = promoted["engines"]
-    if live_check and not _live_processes_match(
-        deployment, record, engine_roles, router_hosts, engines_meta
-    ):
-        return False
+    observed_live = (
+        _observed_live_facts(deployment, record, engine_roles, router_hosts, engines_meta)
+        if live_check
+        else set()
+    )
 
     salt = run_record.salt(directory)
     now = time.time()
@@ -490,6 +495,11 @@ def adopt_promoted_rollout(
             host_dir / "fleet.json", (json.dumps(profile_fleet_doc, indent=2) + "\n").encode()
         )
         _copy_file_private(limits_dir / "profiles.json", host_dir / "profiles.json")
+        raw_samples = stage_run.read_json(limits_dir / "profiles.samples.json")
+        if isinstance(raw_samples, dict) and isinstance(raw_samples.get("sources"), list):
+            profile_store.flatten_samples(
+                limits_dir / "profiles.json", limits_dir / "profiles.samples.json"
+            )
         _copy_file_private(limits_dir / "profiles.samples.json", host_dir / "profiles.samples.json")
         _advance_entry(profile_entry, attempt, rel, now=now)
 
@@ -562,7 +572,7 @@ def adopt_promoted_rollout(
                 entry["observed_at"] = {
                     fact: runner.clock()
                     for fact in spec.produces
-                    if DEPLOY_GRAPH.facts[fact].kind == LIVE
+                    if DEPLOY_GRAPH.facts[fact].kind == LIVE and (stage_key, fact) in observed_live
                 }
             else:
                 entry["observed_at"] = {}
