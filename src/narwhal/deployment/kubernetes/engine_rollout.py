@@ -311,10 +311,21 @@ def _recorded_release_images(
                 if not isinstance(objects, list):
                     continue
                 for obj in objects:
+                    obj_name = (
+                        str((obj.get("metadata") or {}).get("name") or "")
+                        if isinstance(obj, Mapping)
+                        else ""
+                    )
                     if (
                         isinstance(obj, Mapping)
                         and obj.get("kind") == "StatefulSet"
-                        and (obj.get("metadata") or {}).get("name") == kind_name
+                        and (
+                            obj_name == kind_name
+                            or (
+                                stage == "install"
+                                and obj_name.startswith(f"{engine_set.STATEFULSET}-")
+                            )
+                        )
                     ):
                         containers = ((obj.get("spec") or {}).get("template") or {}).get(
                             "spec", {}
@@ -559,9 +570,11 @@ def _eligible(
         ):
             return None
     cluster = deployment.cluster()
-    engine_sts = cluster.get(STATEFUL_SET, engine_set.STATEFULSET)
-    if engine_sts is None or not kubernetes_objects.controlled(deployment.owner(), engine_sts):
-        return None
+    sts_names = sorted({deployment.engine_stages.statefulset_name(role) for role in roles})
+    for sts_name in sts_names:
+        engine_sts = cluster.get(STATEFUL_SET, sts_name)
+        if engine_sts is None or not kubernetes_objects.controlled(deployment.owner(), engine_sts):
+            return None
     if deployment.routers._routers(cluster) is None:
         return None
     return record, changes
@@ -1032,7 +1045,7 @@ class _KubernetesRollDriver:
                 "manifests_sha256": file_digest(launch_dir / "kubernetes.json"),
             }
 
-        values = engine_set.statefulset_values(launch_dirs)
+        values = engine_set.engine_sets(launch_dirs)
         desired_objects = kubernetes_objects.engines(
             self.deployment.fleet(), values, self.deployment.placement(roles)
         )
@@ -1182,7 +1195,7 @@ class _KubernetesRollDriver:
                 "manifests_sha256": file_digest(launch_dir / "kubernetes.json"),
             }
 
-        values = engine_set.statefulset_values(launch_dirs)
+        values = engine_set.engine_sets(launch_dirs)
         desired_objects = kubernetes_objects.engines(
             self.deployment.fleet(), values, self.deployment.placement(roles)
         )
@@ -1288,9 +1301,10 @@ class _KubernetesRollDriver:
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, bytes], Path]:
         """Replace, pin, check, and await engine and sidecar readiness for `role`."""
         node = self.deployment.node(role)
+        pod_name = self.deployment.engine_stages.pod_name(role)
         ctx = self._context(f"{tag_prefix}-{role}")
         cluster = self.deployment.cluster(ctx)
-        pod = cluster.get(POD, role)
+        pod = cluster.get(POD, pod_name)
         if pod is not None:
             labels = (pod.get("metadata") or {}).get("labels") or {}
             current_rev = labels.get("controller-revision-hash")
@@ -1298,23 +1312,23 @@ class _KubernetesRollDriver:
             ready_now = bool((rollout.container(pod, ENGINE_CONTAINER) or {}).get("ready"))
             if current_rev != revision or running_now is None or not ready_now:
                 self.deployment.announce(
-                    f"roll: replacing pod {role} (revision {current_rev} -> {revision})"
+                    f"roll: replacing pod {pod_name} (revision {current_rev} -> {revision})"
                 )
                 old_uid = pod["metadata"].get("uid")
-                self.deployment.remove(cluster, POD, role)
+                self.deployment.remove(cluster, POD, pod_name)
                 pod = self.deployment.engine_stages._wait_pod(
-                    ctx, role, functools.partial(jobs.other_pod, old_uid)
+                    ctx, pod_name, functools.partial(jobs.other_pod, old_uid)
                 )
         else:
-            pod = self.deployment.engine_stages._wait_pod(ctx, role, lambda p: True)
-        self.deployment.engine_stages._pin(cluster, pod, role)
+            pod = self.deployment.engine_stages._wait_pod(ctx, pod_name, lambda p: True)
+        self.deployment.engine_stages._pin(cluster, pod, role, pod_name)
 
         seconds = self.deployment.limited(START_SECONDS)
         deadline = self.deployment.clock() + seconds
         engine_id: dict[str, Any] | None = None
         while engine_id is None:
             self._check_cancelled()
-            pod = cluster.get(POD, role)
+            pod = cluster.get(POD, pod_name)
             if pod is not None:
                 running = rollout.container_identity(pod, ENGINE_CONTAINER)
                 status = rollout.container(pod, ENGINE_CONTAINER) or {}
@@ -1329,11 +1343,11 @@ class _KubernetesRollDriver:
                     )
                 if ended := jobs.disrupted(pod):
                     self.deployment.announce(f"roll[{role}]: {ended}; pinning replacement")
-                    self.deployment.remove(cluster, POD, role)
+                    self.deployment.remove(cluster, POD, pod_name)
                     pod = self.deployment.engine_stages._wait_pod(
-                        ctx, role, functools.partial(jobs.other_pod, pod["metadata"]["uid"])
+                        ctx, pod_name, functools.partial(jobs.other_pod, pod["metadata"]["uid"])
                     )
-                    self.deployment.engine_stages._pin(cluster, pod, role)
+                    self.deployment.engine_stages._pin(cluster, pod, role, pod_name)
                     continue
                 cause = jobs.never_runs(pod, scheduled=True) or jobs.refused_check(pod)
                 if cause is None and waiting.get("reason") in IMAGE_FAILURES:
@@ -1391,16 +1405,20 @@ class _KubernetesRollDriver:
                 f"not to pod {pod_uid}",
                 check_res.log,
             )
-        self.deployment.engine_stages._give_check(cluster, role, pod_uid, checked_text)
+        self.deployment.engine_stages._give_check(cluster, role, pod_uid, checked_text, pod_name)
 
         sidecar_id: dict[str, Any] | None = None
         sidecar_deadline = self.deployment.clock() + self.deployment.limited(START_SECONDS)
         while sidecar_id is None:
             self._check_cancelled()
-            pod = cluster.get(POD, role) or {}
+            pod = cluster.get(POD, pod_name) or {}
             if pod.get("metadata", {}).get("uid") != pod_uid:
                 raise jobs.GateFailed(
-                    node, f"{role} sidecar", 4, f"pod {role} changed during rollout", ctx.directory
+                    node,
+                    f"{role} sidecar",
+                    4,
+                    f"pod {pod_name} changed during rollout",
+                    ctx.directory,
                 )
             sid = rollout.container_identity(pod, SIDECAR_CONTAINER)
             if sid is not None and (rollout.container(pod, SIDECAR_CONTAINER) or {}).get("ready"):
@@ -1415,7 +1433,7 @@ class _KubernetesRollDriver:
                     ctx.directory / "logs",
                 )
             self.deployment.pause(jobs.POLL_SECONDS)
-        sidecar_identity = {"pod": role, "pod_uid": pod_uid, "node": node, **sidecar_id}
+        sidecar_identity = {"pod": pod_name, "pod_uid": pod_uid, "node": node, **sidecar_id}
         return pod, engine_id, sidecar_identity, launch_files, check_ctx.directory
 
     def restore_original_pods(
@@ -1424,12 +1442,12 @@ class _KubernetesRollDriver:
         specs_by_id: Mapping[str, EngineSpec],
         current_contract: EngineContract,
     ) -> None:
-        """Restore `StatefulSet/engine` to the recorded image and rejoin any removed pods."""
+        """Restore engine StatefulSets to the recorded image and rejoin any removed pods."""
         roles = self.deployment.engines()
         launch_dirs = [
             self.deployment.recorded("engine-prepare", role) / "launch" for role in roles
         ]
-        values = engine_set.statefulset_values(launch_dirs)
+        values = engine_set.engine_sets(launch_dirs)
         original_objects = kubernetes_objects.engines(
             self.deployment.fleet(), values, self.deployment.placement(roles)
         )
@@ -1438,15 +1456,20 @@ class _KubernetesRollDriver:
             self.deployment.apply(cluster, document)
         if missing_members:
             ctx = self._context("revert-sts")
-            statefulset = self.deployment.engine_stages._observed_engines(ctx)
-            revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
+            revisions: dict[str, str] = {}
             for iid in missing_members:
                 role = _role_of(iid)
+                sts_name = self.deployment.engine_stages.statefulset_name(role)
+                if sts_name not in revisions:
+                    statefulset = self.deployment.engine_stages._observed_engines(ctx, sts_name)
+                    revisions[sts_name] = str(
+                        (statefulset.get("status") or {}).get("updateRevision") or ""
+                    )
                 launch_dir = self.deployment.recorded("engine-prepare", role) / "launch"
                 self._boot_and_verify_pod(
                     role=role,
                     launch_dir=launch_dir,
-                    revision=revision,
+                    revision=revisions[sts_name],
                     tag_prefix="revert",
                 )
                 join_doc = self._builds_gate(
@@ -1477,7 +1500,8 @@ class _KubernetesRollDriver:
         node = self.deployment.node(role)
         self._apply_candidate_engine_objects(candidate)
         sts_ctx = self._context(f"relaunch-sts-{role}")
-        statefulset = self.deployment.engine_stages._observed_engines(sts_ctx)
+        sts_name = self.deployment.engine_stages.statefulset_name(role)
+        statefulset = self.deployment.engine_stages._observed_engines(sts_ctx, sts_name)
         revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
         launch_dir = candidate.prepare_dir / role / "launch"
         pod, engine_id, sidecar_identity, launch_files, check_dir = self._boot_and_verify_pod(
@@ -1494,7 +1518,7 @@ class _KubernetesRollDriver:
             {"metadata": pod["metadata"], "status": pod.get("status", {})},
         )
         engine_identity = {
-            "pod": role,
+            "pod": str(pod["metadata"]["name"]),
             "pod_uid": pod_uid,
             "node": node,
             "plan_sha256": candidate.launch_products[role]["plan_sha256"],
@@ -2265,8 +2289,20 @@ def _adopt_promoted_into_run_record(
     if install_entry is not None and install_entry.get("status") == PASSED:
         attempt, rel, dest = _next_attempt_dir(directory, install_entry)
         write_json(dest / "objects.json", kubernetes_target.redacted(candidate.desired_objects))
-        sts = deployment.cluster().get(STATEFUL_SET, engine_set.STATEFULSET) or {}
-        write_json(dest / "statefulset.json", sts.get("status", {}))
+        set_names = [
+            str((doc.get("metadata") or {}).get("name") or "")
+            for doc in candidate.desired_objects
+            if doc.get("kind") == "StatefulSet"
+        ]
+        if len(set_names) == 1:
+            sts = deployment.cluster().get(STATEFUL_SET, set_names[0]) or {}
+            write_json(dest / "statefulset.json", sts.get("status", {}))
+        else:
+            statuses = {
+                name: (deployment.cluster().get(STATEFUL_SET, name) or {}).get("status", {})
+                for name in sorted(set_names)
+            }
+            write_json(dest / "statefulset.json", statuses)
         _advance_entry(install_entry, attempt, rel, now=now)
 
     _advance_cache_groups_and_transfers(
@@ -3214,8 +3250,20 @@ def _adopt_release_into_run_record(
         if install_entry is not None and install_entry.get("status") == PASSED:
             attempt, rel, dest = _next_attempt_dir(directory, install_entry)
             write_json(dest / "objects.json", kubernetes_target.redacted(candidate.desired_objects))
-            sts = deployment.cluster().get(STATEFUL_SET, engine_set.STATEFULSET) or {}
-            write_json(dest / "statefulset.json", sts.get("status", {}))
+            set_names = [
+                str((doc.get("metadata") or {}).get("name") or "")
+                for doc in candidate.desired_objects
+                if doc.get("kind") == "StatefulSet"
+            ]
+            if len(set_names) == 1:
+                sts = deployment.cluster().get(STATEFUL_SET, set_names[0]) or {}
+                write_json(dest / "statefulset.json", sts.get("status", {}))
+            else:
+                statuses = {
+                    name: (deployment.cluster().get(STATEFUL_SET, name) or {}).get("status", {})
+                    for name in sorted(set_names)
+                }
+                write_json(dest / "statefulset.json", statuses)
             _advance_entry(install_entry, attempt, rel, now=now)
             install_entry["reasons"] = ["rolled Narwhal release"]
 
@@ -3446,21 +3494,33 @@ def _execute_release_rollout(
     candidate = driver.prepare_release_candidate()
     driver._apply_candidate_engine_objects(candidate)
     sts_ctx = driver._context("release-sts")
-    statefulset = deployment.engine_stages._observed_engines(sts_ctx)
-    revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
+    sts_names = sorted(
+        {deployment.engine_stages.statefulset_name(_role_of(iid)) for iid in configured_order}
+    )
+    revisions = {
+        sts_name: str(
+            (deployment.engine_stages._observed_engines(sts_ctx, sts_name).get("status") or {}).get(
+                "updateRevision"
+            )
+            or ""
+        )
+        for sts_name in sts_names
+    }
     cluster = deployment.cluster()
 
     def _pod_updated(iid: str) -> bool:
         role = _role_of(iid)
         if role not in driver._role_artifacts:
             return False
-        pod = cluster.get(POD, role)
+        pod_name = deployment.engine_stages.pod_name(role)
+        sts_name = deployment.engine_stages.statefulset_name(role)
+        pod = cluster.get(POD, pod_name)
         if pod is None:
             return False
         held_rev = (pod.get("metadata") or {}).get("labels", {}).get("controller-revision-hash")
         sidecar_ok = (rollout.container(pod, SIDECAR_CONTAINER) or {}).get("ready")
         engine_ok = (rollout.container(pod, ENGINE_CONTAINER) or {}).get("ready")
-        return bool(held_rev == revision and sidecar_ok and engine_ok)
+        return bool(held_rev == revisions[sts_name] and sidecar_ok and engine_ok)
 
     if missing_members:
         absent = missing_members[0]

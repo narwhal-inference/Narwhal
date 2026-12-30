@@ -363,21 +363,56 @@ def check_router_margin(fleet: Mapping[str, Any], picker_margin: float) -> None:
 
 
 def gpu_ids_problems(engines: Mapping[str, Any]) -> list[str]:
-    """Check `GPU_IDS` launch entries for counts that disagree with `gpusPerEngine`."""
-    per = engines.get("gpusPerEngine")
-    if per is None:
-        return []
+    """Check `GPU_IDS` launch entries for counts that disagree with configured GPU counts."""
+    default_per = engines.get("gpusPerEngine")
+    nodes = engines.get("nodes") or []
     problems = []
     for item in engines.get("launch") or []:
         name = str(item.get("name", ""))
         ids = [part for part in str(item.get("value", "")).split(",") if part.strip()]
-        if re.fullmatch(GPU_IDS_ENTRY, name) and len(ids) != per:
+        if not re.fullmatch(GPU_IDS_ENTRY, name):
+            continue
+        match = re.fullmatch(r"NARWHAL_NODE_([1-9][0-9]*)_GPU_IDS", name)
+        per = default_per
+        source = "spec.engines.gpusPerEngine"
+        if match is not None:
+            idx = int(match[1]) - 1
+            if 0 <= idx < len(nodes) and nodes[idx].get("gpus") is not None:
+                per = nodes[idx]["gpus"]
+                source = f"spec.engines.nodes[{idx}].gpus"
+        if per is not None and len(ids) != per:
             problems.append(
                 f"the spec.engines.launch entry {name} names {len(ids)} "
-                f"{'GPU' if len(ids) == 1 else 'GPUs'} and spec.engines.gpusPerEngine is {per}: "
+                f"{'GPU' if len(ids) == 1 else 'GPUs'} and {source} is {per}: "
                 f"give the entry {per} GPU IDs, or leave it out"
             )
     return problems
+
+
+def _configured_pod_names(engines: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, str]:
+    """Compute Kubernetes pod names from explicit per-engine GPU counts when present."""
+    from ..launch_engine import engine_set
+
+    nodes = engines.get("nodes") or []
+    if not nodes:
+        return {}
+    default_per = engines.get("gpusPerEngine")
+    counts: dict[str, int] = {}
+    for n, node in enumerate(nodes, start=1):
+        role = f"engine-{n}"
+        explicit = node.get("gpus")
+        if explicit is not None:
+            counts[role] = int(explicit)
+            continue
+        raw_ids = env.get(f"NARWHAL_NODE_{n}_GPU_IDS", "")
+        ids = [part for part in raw_ids.split(",") if part.strip()]
+        if ids:
+            counts[role] = len(ids)
+        elif default_per is not None:
+            counts[role] = int(default_per)
+    if len(counts) == len(nodes) and len(set(counts.values())) >= 2:
+        return engine_set.pod_names(counts)
+    return {f"engine-{n}": f"engine-{n}" for n in range(1, len(nodes) + 1)}
 
 
 def spec_env(
@@ -452,10 +487,13 @@ def spec_env(
     if problems := gpu_ids_problems(engines):
         raise ValueError("; ".join(problems))
     _set(env, GPUS_PER_ENGINE_ENV, engines, "gpusPerEngine")
+    pod_map = _configured_pod_names(engines, env)
     for n, node in enumerate(engines.get("nodes") or [], start=1):
         role = f"engine-{n}"
+        pod_name = pod_map.get(role, role)
         prefix = f"NARWHAL_NODE_{n}_"
         _set(env, prefix + "KUBERNETES_NODE", node, "node")
+        _set(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
         _set(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         rdma = block(node, "rdma")
         _set(env, prefix + "RDMA_GID_INDEX", rdma, "gidIndex")
@@ -467,7 +505,7 @@ def spec_env(
         for field, name in PORT_FIELDS:
             if field not in own and field not in ports:
                 env[prefix + name] = _text(resolved[field])
-        host = f"{role}.{ENGINE_SERVICE}.{namespace}.svc"
+        host = f"{pod_name}.{ENGINE_SERVICE}.{namespace}.svc"
         if resolved.get("engine") is not None:
             env[prefix + "URL"] = f"http://{host}:{resolved['engine']}"
         if resolved.get("attestation") is not None:
@@ -560,6 +598,7 @@ def variable_fact(name: str) -> str | None:
 
 NODE_FIELDS = {
     "KUBERNETES_NODE": "node",
+    "GPUS_PER_ENGINE": "gpus",
     "FABRIC_INTERFACE": "fabricInterface",
     "RDMA_GID_INDEX": "rdma.gidIndex",
     "RDMA_ROCE_MODE": "rdma.roceMode",
@@ -573,6 +612,7 @@ SHARED_FIELDS = {
         for name, field in FETCH_FIELDS.items()
     },
     "ENGINE_IMAGE": "spec.engines.image",
+    "GPUS_PER_ENGINE": "spec.engines.gpusPerEngine",
     "ENGINE_MODEL_NAME": "spec.engines.model.name",
     "MODEL_TREE_SHA256": "spec.engines.model.treeSha256",
     "FABRIC_INTERFACE": "spec.engines.fabricInterface",

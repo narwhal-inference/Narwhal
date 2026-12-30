@@ -77,6 +77,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.ports.ucxTcpPortRange` | | `LOW-HIGH` port range | LOW-HIGH, the ports UCX TCP listeners take. |
 | `engines.nodes` | | List of 2 to 64 | Explicit engine entries, replacing what `discover` derives from hosts or cluster nodes. When omitted, each host or selected node runs the fewest engines needed for at least two engines (splitting GPUs evenly, or packing by `gpusPerEngine` on Kubernetes). |
 | `engines.nodes[].node` | | DNS subdomain name, at most 253 characters | Host name in `spec.ssh.hosts` on SSH deployments, or Kubernetes node name on cluster deployments. Required. |
+| `engines.nodes[].gpus` | | 1 to 64 | GPUs for this engine, overriding `engines.gpusPerEngine` and default even splits. |
 | `engines.nodes[].fabricInterface` | | Network interface name, 1 to 15 characters | The network interface that carries this engine's KV transfers, in place of `engines.fabricInterface` and the one discover derives. |
 | `engines.nodes[].rdma` | | Object | This engine's RDMA port settings, in place of `engines.rdma` and those discover derives. |
 | `engines.nodes[].rdma.gidIndex` | | 0 to 255 | The global identifier (GID) index of the HCA port. By default, discover selects the GID for RDMA over Converged Ethernet (RoCE) v2 that matches the fabric address, or GID 0 of an InfiniBand port. |
@@ -101,6 +102,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.apiKeySecret.key` | | Secret key name, at most 253 characters | The key in the Secret. Required. |
 
 - `engines`: `nodes` places every engine explicitly, so omit `nodeCount` and `nodeSelector`.
+- `engines`: set `engines.nodes[].gpus` on every entry, or set `engines.gpusPerEngine` as the default.
 - `engines.resources`: `gpu` and `rdma` must name two resources.
 - `engines.resources.gpu`: the `kubernetes.io` and `k8s.io` domains are reserved.
 - `engines.resources.rdma`: the `kubernetes.io` and `k8s.io` domains are reserved.

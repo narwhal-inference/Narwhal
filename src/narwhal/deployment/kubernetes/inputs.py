@@ -79,7 +79,9 @@ POD_INPUTS = (
     RUN_AS_GROUP,
 )
 NODE_NAME = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_KUBERNETES_NODE")
-SIZE_ENTRY = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_(?:GPU_IDS|TENSOR_PARALLEL_SIZE)")
+SIZE_ENTRY = re.compile(
+    r"NARWHAL_NODE_([1-9][0-9]*)_(?:GPU_IDS|TENSOR_PARALLEL_SIZE|GPUS_PER_ENGINE)"
+)
 FILE_KEY = re.compile(r"[-._A-Za-z0-9]{1,253}")
 STATE = "/narwhal-state"
 MODEL = "/model"

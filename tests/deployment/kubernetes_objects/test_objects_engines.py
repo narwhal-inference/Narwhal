@@ -169,3 +169,80 @@ def test_the_credential_check_finds_an_env_from_secret_and_a_credential_value():
 
     assert secret_variables(spec) == ["envFrom keys", "VLLM_API_KEY"]
     assert {"NARWHAL_SGLANG_API_KEY", "NARWHAL_TRTLLM_API_KEY"} <= CREDENTIAL_VARIABLES
+
+
+def test_engines_builds_per_shape_statefulsets_and_shared_headless_service(fleet, engine_values):
+    import copy
+
+    tp4 = copy.deepcopy(engine_values)
+    tp4.update(
+        statefulSet="engine-gpu4",
+        group="gpu4",
+        ordinalStart=1,
+        count=1,
+        gpus=4,
+        roles=["engine-1"],
+        configMaps=[
+            {"metadata": {"name": "narwhal-hooks-tp4"}, "immutable": True, "data": {"a": "4"}}
+        ],
+    )
+    tp2 = copy.deepcopy(engine_values)
+    tp2.update(
+        statefulSet="engine-gpu2",
+        group="gpu2",
+        ordinalStart=2,
+        count=2,
+        gpus=2,
+        roles=["engine-2", "engine-3"],
+        configMaps=[
+            {"metadata": {"name": "narwhal-hooks-tp2"}, "immutable": True, "data": {"a": "2"}}
+        ],
+    )
+    mixed = {
+        "schema": "narwhal.engine-set",
+        "schemaVersion": 1,
+        "count": 3,
+        "serviceName": "engines",
+        "namespace": fleet.owner.namespace,
+        "sidecarImage": fleet.narwhal_image,
+        "sets": [tp4, tp2],
+    }
+    placement = {"engine-1": "gpu-a", "engine-2": "gpu-b", "engine-3": "gpu-b"}
+
+    documents = objects.engines(fleet, mixed, placement)
+
+    assert [(d["kind"], d["metadata"]["name"]) for d in documents] == [
+        ("ConfigMap", "narwhal-hooks-tp2"),
+        ("ConfigMap", "narwhal-hooks-tp4"),
+        ("Service", "engines"),
+        ("StatefulSet", "engine-gpu4"),
+        ("StatefulSet", "engine-gpu2"),
+    ]
+    service = next(d for d in documents if d["kind"] == "Service")
+    assert service["spec"]["clusterIP"] == "None"
+    assert service["spec"]["selector"] == objects.labels(objects.ENGINE)
+
+    sets = {d["metadata"]["name"]: d for d in documents if d["kind"] == "StatefulSet"}
+    assert sets["engine-gpu4"]["spec"]["replicas"] == 1
+    assert sets["engine-gpu4"]["spec"]["ordinals"] == {"start": 1}
+    assert sets["engine-gpu4"]["spec"]["serviceName"] == "engines"
+    assert sets["engine-gpu4"]["spec"]["selector"]["matchLabels"] == objects.labels(
+        objects.ENGINE, **{"engine-group": "gpu4"}
+    )
+    assert sets["engine-gpu4"]["spec"]["template"]["spec"]["containers"][0]["resources"] == {
+        "limits": {"nvidia.com/gpu": "4", "rdma/hca": "1"}
+    }
+    assert sets["engine-gpu4"]["spec"]["template"]["spec"]["schedulingGates"] == [
+        {"name": "narwhal-inference.com/placement"}
+    ]
+
+    assert sets["engine-gpu2"]["spec"]["replicas"] == 2
+    assert sets["engine-gpu2"]["spec"]["ordinals"] == {"start": 2}
+    assert sets["engine-gpu2"]["spec"]["serviceName"] == "engines"
+    assert sets["engine-gpu2"]["spec"]["selector"]["matchLabels"] == objects.labels(
+        objects.ENGINE, **{"engine-group": "gpu2"}
+    )
+    assert sets["engine-gpu2"]["spec"]["template"]["spec"]["containers"][0]["resources"] == {
+        "limits": {"nvidia.com/gpu": "2", "rdma/hca": "1"}
+    }
+    assert all(objects.controlled(fleet.owner, d) for d in documents)

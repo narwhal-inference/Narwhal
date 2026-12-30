@@ -540,15 +540,25 @@ class FleetRequests:
             }
         )
 
-        delete_cmd = f"kubectl delete pod {shlex.quote(role)} --namespace {shlex.quote(ns)}"
+        pod_name = deployment.engine_stages.pod_name(role)
+        recorded_start = (
+            run_record.read(directory)
+            .get("stages", {})
+            .get(run_record.key("engine-start", role), {})
+        )
+        recorded_pod = (recorded_start.get("products") or {}).get("engine_identity", {}).get("pod")
+        if isinstance(recorded_pod, str) and recorded_pod:
+            pod_name = recorded_pod
+
+        delete_cmd = f"kubectl delete pod {shlex.quote(pod_name)} --namespace {shlex.quote(ns)}"
         try:
-            stop_reason = self._delete_controlled_pod(deployment, role)
+            stop_reason = self._delete_controlled_pod(deployment, pod_name)
         except (KubernetesError, OSError, ValueError) as exc:
             steps.append(
                 {
                     "step": "stop",
                     "engine": iid,
-                    "pod": role,
+                    "pod": pod_name,
                     "outcome": fleet_actions.FAILED,
                     "error": str(exc),
                     "continue_with": delete_cmd,
@@ -566,7 +576,7 @@ class FleetRequests:
             {
                 "step": "stop",
                 "engine": iid,
-                "pod": role,
+                "pod": pod_name,
                 "outcome": fleet_actions.OK,
                 **({"reason": stop_reason} if stop_reason else {}),
             }
@@ -578,7 +588,7 @@ class FleetRequests:
                 {
                     "step": "start",
                     "engine": iid,
-                    "pod": role,
+                    "pod": pod_name,
                     "outcome": fleet_actions.FAILED,
                     "error": reconcile_error,
                     "continue_with": status_cmd,
@@ -592,7 +602,7 @@ class FleetRequests:
                 error=f"restart {iid} start: {reconcile_error}; continue with: {status_cmd}",
                 continue_with=status_cmd,
             )
-        steps.append({"step": "start", "engine": iid, "pod": role, "outcome": fleet_actions.OK})
+        steps.append({"step": "start", "engine": iid, "pod": pod_name, "outcome": fleet_actions.OK})
 
         status_doc: dict[str, Any] = {}
         final_router = router

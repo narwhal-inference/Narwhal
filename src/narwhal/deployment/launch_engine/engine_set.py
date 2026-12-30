@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -71,15 +72,85 @@ def _load(run: Path) -> tuple[str, dict, dict]:
     return plan["role"], plan, manifests
 
 
-def _service(role: str, plan: dict) -> tuple[str, str]:
+def _service(pod_name: str, plan: dict) -> tuple[str, str]:
     host = plan["endpoint"].split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0]
     labels = host.split(".")
-    if len(labels) < 4 or labels[0] != role or labels[3] != "svc":
+    if len(labels) < 4 or labels[0] != pod_name or labels[3] != "svc":
         raise ValueError(
-            f"{role}: the engine URL must name the pod in the engines' headless Service, "
-            f"http://{role}.<service>.<namespace>.svc:<port>, not {plan['endpoint']}"
+            f"{plan['role']}: the engine URL must name the pod in the engines' headless Service, "
+            f"http://{pod_name}.<service>.<namespace>.svc:<port>, not {plan['endpoint']}"
         )
     return labels[1], labels[2]
+
+
+@dataclass(frozen=True)
+class EnginePod:
+    """StatefulSet assignment and pod name for one engine role."""
+
+    role: str
+    statefulset: str
+    group: str | None
+    ordinal: int
+    pod_name: str
+    gpus: int
+
+
+def statefulset_name_for_pod(pod_name: str) -> str:
+    """Extract the owning StatefulSet name from an engine pod name."""
+    return pod_name.rsplit("-", 1)[0]
+
+
+def engine_pods(gpus_by_role: Mapping[str, int]) -> dict[str, EnginePod]:
+    """Assign homogeneous or per-shape StatefulSets and pod names for engine roles."""
+    ordered = sorted(gpus_by_role.items(), key=lambda item: int(item[0].split("-")[1]))
+    roles = [role for role, _ in ordered]
+    if roles != [f"engine-{n}" for n in range(1, len(roles) + 1)]:
+        raise ValueError(
+            f"the StatefulSet names its pods engine-1 onwards; the plans name {', '.join(roles)}"
+        )
+    distinct = {int(gpus) for _, gpus in ordered}
+    if len(distinct) <= 1:
+        return {
+            role: EnginePod(
+                role=role,
+                statefulset=STATEFULSET,
+                group=None,
+                ordinal=n,
+                pod_name=role,
+                gpus=int(gpus),
+            )
+            for n, (role, gpus) in enumerate(ordered, start=1)
+        }
+    runs: list[tuple[int, int, list[str]]] = []
+    for n, (role, gpus) in enumerate(ordered, start=1):
+        count = int(gpus)
+        if runs and runs[-1][0] == count:
+            runs[-1][2].append(role)
+        else:
+            runs.append((count, n, [role]))
+    seen_groups: set[str] = set()
+    assigned: dict[str, EnginePod] = {}
+    for gpus, start_n, group_roles in runs:
+        base_group = f"gpu{gpus}"
+        group = base_group if base_group not in seen_groups else f"{base_group}-s{start_n}"
+        seen_groups.add(group)
+        sts = f"{STATEFULSET}-{group}"
+        for offset, role in enumerate(group_roles):
+            ordinal = start_n + offset
+            assigned[role] = EnginePod(
+                role=role,
+                statefulset=sts,
+                group=group,
+                ordinal=ordinal,
+                pod_name=f"{sts}-{ordinal}",
+                gpus=gpus,
+            )
+    return assigned
+
+
+def pod_names(gpus_by_role: Mapping[str, int]) -> dict[str, str]:
+    """Map each `engine-<n>` role to its Kubernetes pod name."""
+    return {role: pod.pod_name for role, pod in engine_pods(gpus_by_role).items()}
 
 
 def _neutral(role: str, spec: dict, configs: dict[str, dict]) -> tuple[dict, dict, dict]:
@@ -218,14 +289,15 @@ def check(
                 )
 
 
-def statefulset_values(runs: Sequence[Path]) -> dict:
-    """Combine per-engine Kubernetes launch directories into one StatefulSet values dict."""
-    loaded = sorted((_load(run) for run in runs), key=lambda item: int(item[0].split("-")[1]))
-    roles = [role for role, _, _ in loaded]
-    if roles != [f"engine-{n}" for n in range(1, len(roles) + 1)]:
-        raise ValueError(
-            f"the StatefulSet names its pods engine-1 onwards; the plans name {', '.join(roles)}"
-        )
+def _group_values(
+    loaded: Sequence[tuple[str, dict, dict]],
+    pods: Mapping[str, EnginePod],
+    *,
+    statefulset: str,
+    group: str | None,
+    ordinal_start: int,
+) -> dict:
+    """Combine one contiguous same-shape group of launch directories into StatefulSet values."""
     template: dict | None = None
     shapes: dict[str, set[str]] = {"image": set(), "resources": set(), "model": set()}
     services, accesses = set(), set()
@@ -234,8 +306,11 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
     spec_sources: list[tuple[str, str, list[str]]] = []
     pins: dict[str, dict[str, str]] = {}
     sidecars = []
+    roles = [role for role, _, _ in loaded]
+    first_role = roles[0] if roles else "engine-1"
     for role, plan, manifests in loaded:
-        services.add(_service(role, plan))
+        pod_name = pods[role].pod_name
+        services.add(_service(pod_name, plan))
         sidecars.append(urlsplit(plan["attestation_url"]).netloc)
         maps = {item["metadata"]["name"]: item for item in manifests["configMaps"]}
         configs: dict[str, dict] = {}
@@ -248,7 +323,7 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
         )
         if template is not None and json_digest(neutral) != json_digest(template):
             raise ValueError(
-                f"{role}'s pod differs from engine-1's beyond its role; one StatefulSet runs "
+                f"{role}'s pod differs from {first_role}'s beyond its role; one StatefulSet runs "
                 "every engine, so their plans may differ only in role, ports and engine flags"
             )
         template = neutral
@@ -257,12 +332,12 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
             config_maps.setdefault(name, maps[name])
             if config_maps[name] != maps[name]:
                 raise ValueError(f"two plans render ConfigMap {name} with different data")
-            sources[volume].append((role, name, list(maps[name]["data"])))
+            sources[volume].append((pod_name, name, list(maps[name]["data"])))
         data = {
             f"{container}.json": json.dumps(file, indent=2, sort_keys=True) + "\n"
             for container, file in files.items()
         }
-        pins[role] = {
+        pins[pod_name] = {
             name.removesuffix(".json"): hashlib.sha256(text.encode()).hexdigest()
             for name, text in data.items()
         }
@@ -274,7 +349,7 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
             "immutable": True,
             "data": data,
         }
-        spec_sources.append((role, name, list(data)))
+        spec_sources.append((pod_name, name, list(data)))
     if template is None:
         raise ValueError("name the launch directory of at least one engine")
     resources = json.loads(_one(shapes["resources"], "resource limits"))["limits"]
@@ -308,7 +383,7 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
             volume["projected"] = _projected(sources[volume["name"]])
         elif volume["name"] == SPEC_VOLUME:
             volume["projected"] = _projected(spec_sources)
-    return {
+    result: dict[str, Any] = {
         "schema": SCHEMA,
         "schemaVersion": SCHEMA_VERSION,
         "count": len(roles),
@@ -324,4 +399,82 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
         "configMaps": [config_maps[name] for name in sorted(config_maps)],
         "access": access,
         "podTemplate": template,
+    }
+    if group is not None:
+        result["statefulSet"] = statefulset
+        result["group"] = group
+        result["ordinalStart"] = ordinal_start
+        result["roles"] = roles
+        result["pods"] = {role: pods[role].pod_name for role in roles}
+    return result
+
+
+def statefulset_values(runs: Sequence[Path]) -> dict:
+    """Combine per-engine Kubernetes launch directories into one StatefulSet values dict."""
+    loaded = sorted((_load(run) for run in runs), key=lambda item: int(item[0].split("-")[1]))
+    roles = [role for role, _, _ in loaded]
+    if roles != [f"engine-{n}" for n in range(1, len(roles) + 1)]:
+        raise ValueError(
+            f"the StatefulSet names its pods engine-1 onwards; the plans name {', '.join(roles)}"
+        )
+    if not loaded:
+        raise ValueError("name the launch directory of at least one engine")
+    pods = {
+        role: EnginePod(
+            role=role,
+            statefulset=STATEFULSET,
+            group=None,
+            ordinal=n,
+            pod_name=role,
+            gpus=int(plan["kubernetes"]["gpus"]),
+        )
+        for n, (role, plan, _) in enumerate(loaded, start=1)
+    }
+    return _group_values(loaded, pods, statefulset=STATEFULSET, group=None, ordinal_start=1)
+
+
+def engine_sets(runs: Sequence[Path]) -> dict[str, Any]:
+    """Build single-StatefulSet values for uniform fleets or per-shape sets for mixed fleets."""
+    loaded = sorted((_load(run) for run in runs), key=lambda item: int(item[0].split("-")[1]))
+    if not loaded:
+        raise ValueError("name the launch directory of at least one engine")
+    roles = [role for role, _, _ in loaded]
+    if roles != [f"engine-{n}" for n in range(1, len(roles) + 1)]:
+        raise ValueError(
+            f"the StatefulSet names its pods engine-1 onwards; the plans name {', '.join(roles)}"
+        )
+    gpus_by_role = {role: int(plan["kubernetes"]["gpus"]) for role, plan, _ in loaded}
+    if len(set(gpus_by_role.values())) <= 1:
+        return statefulset_values(runs)
+    pods = engine_pods(gpus_by_role)
+    grouped: list[tuple[str, str, int, list[tuple[str, dict, dict]]]] = []
+    for item in loaded:
+        pod = pods[item[0]]
+        if pod.group is None:
+            raise ValueError(f"{item[0]} has no engine group in mixed-shape fleet")
+        if grouped and grouped[-1][0] == pod.statefulset:
+            grouped[-1][3].append(item)
+        else:
+            grouped.append((pod.statefulset, pod.group, pod.ordinal, [item]))
+    sets = [
+        _group_values(items, pods, statefulset=sts, group=group, ordinal_start=start_n)
+        for sts, group, start_n, items in grouped
+    ]
+    services = {(s["serviceName"], s["namespace"]) for s in sets}
+    if len(services) != 1:
+        raise ValueError("the engine URLs name more than one headless Service or namespace")
+    [(service, namespace)] = services
+    sidecar_images = {s["sidecarImage"] for s in sets}
+    if len(sidecar_images) != 1:
+        raise ValueError("the engines' attestation sidecars differ in Narwhal image")
+    sidecars = [urlsplit(plan["attestation_url"]).netloc for _, plan, _ in loaded]
+    return {
+        "schema": SCHEMA,
+        "schemaVersion": SCHEMA_VERSION,
+        "count": len(roles),
+        "serviceName": service,
+        "namespace": namespace,
+        "sidecarImage": next(iter(sidecar_images)),
+        "sidecars": sidecars,
+        "sets": sets,
     }

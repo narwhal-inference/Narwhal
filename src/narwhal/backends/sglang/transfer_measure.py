@@ -95,9 +95,15 @@ def measure(args: argparse.Namespace) -> dict:
         raise ValueError(
             f"--decode must select an engine serving the prefill or decode role, not {found!r}"
         )
-    memory = state.get("decode_cuda_graph_memory_gb") or json.loads(args.launch_config.read_text())[
-        "runtime"
-    ].get("decode_cuda_graph_memory_gb")
+    override = getattr(args, "decode_cuda_graph_memory_gb", None)
+    if state.get("decode_cuda_graph_memory_gb"):
+        memory = state.get("decode_cuda_graph_memory_gb")
+    elif override is not None:
+        memory = override if override > 0 else None
+    else:
+        memory = json.loads(args.launch_config.read_text())["runtime"].get(
+            "decode_cuda_graph_memory_gb"
+        )
     decode_memory = float(memory) if memory else None
 
     def restore() -> str | None:
@@ -185,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--prompt-tokens", type=int, required=True)
     parser.add_argument("--handoffs", type=int, default=8)
+    parser.add_argument("--decode-cuda-graph-memory-gb", type=float, default=None)
     parser.add_argument("--api-key-env", default="NARWHAL_ENGINE_API_KEY")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args(argv)

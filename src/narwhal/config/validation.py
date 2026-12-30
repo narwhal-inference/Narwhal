@@ -7,8 +7,9 @@ import re
 from typing import TYPE_CHECKING
 
 from ..backends import load as load_backend
-from ..types import RoleModel
-from .model import CONTRACT_INT_FIELDS, checks_handshake
+from ..engines.connector import EngineShape, transfer_pair_problems
+from ..types import Role, RoleModel
+from .model import CONTRACT_INT_FIELDS, HardwareSpec, checks_handshake
 
 if TYPE_CHECKING:
     from .model import EngineContract, FleetConfig, SharedDeviceAllocation
@@ -372,18 +373,61 @@ def contract_problems(
     return problems
 
 
+def _check_hardware_spec(hardware: HardwareSpec, prefix: str, problems: list[str]) -> bool:
+    start = len(problems)
+    if not hardware.accelerator:
+        problems.append(f"{prefix}.accelerator is required")
+    if hardware.accelerators_per_engine < 1:
+        problems.append(f"{prefix}.accelerators_per_engine must be at least 1")
+    if hardware.tensor_parallel < 1:
+        problems.append(f"{prefix}.tensor_parallel must be at least 1")
+    elif hardware.tensor_parallel > hardware.accelerators_per_engine:
+        problems.append(f"{prefix}.tensor_parallel cannot exceed {prefix}.accelerators_per_engine")
+    return len(problems) == start
+
+
 def _check_hardware(config: FleetConfig, problems: list[str]) -> None:
+    valid = True
     if config.hardware is not None:
-        if not config.hardware.accelerator:
-            problems.append("hardware.accelerator is required")
-        if config.hardware.accelerators_per_engine < 1:
-            problems.append("hardware.accelerators_per_engine must be at least 1")
-        if config.hardware.tensor_parallel < 1:
-            problems.append("hardware.tensor_parallel must be at least 1")
-        elif config.hardware.tensor_parallel > config.hardware.accelerators_per_engine:
-            problems.append(
-                "hardware.tensor_parallel cannot exceed hardware.accelerators_per_engine"
-            )
+        valid = _check_hardware_spec(config.hardware, "hardware", problems) and valid
+    with_own = [
+        (engine.iid, engine.hardware) for engine in config.engines if engine.hardware is not None
+    ]
+    for iid, hardware in with_own:
+        valid = _check_hardware_spec(hardware, f"{iid}.hardware", problems) and valid
+    if config.hardware is None and with_own and len(with_own) != len(config.engines):
+        missing = ", ".join(engine.iid for engine in config.engines if engine.hardware is None)
+        problems.append(
+            f"{missing}: per-engine hardware is required on every engine when fleet hardware is "
+            "omitted"
+        )
+        return
+    if not valid:
+        return
+    resolved = {
+        engine.iid: hw
+        for engine in config.engines
+        if (hw := config.engine_hardware(engine)) is not None
+    }
+    if len(resolved) < 2:
+        return
+    accelerators = {hw.accelerator for hw in resolved.values()}
+    if len(accelerators) > 1:
+        problems.append("engines must share one hardware.accelerator")
+    try:
+        kv = load_backend(config.backend).connector(config.connector)
+    except ValueError:
+        return
+    producers = [e.iid for e in config.engines if not (e.pin and e.role is Role.DECODE)]
+    consumers = [e.iid for e in config.engines if not (e.pin and e.role is Role.PREFILL)]
+    pairs = [(a, b) for a in producers for b in consumers if a != b]
+    shapes = {iid: EngineShape(hw.tensor_parallel) for iid, hw in resolved.items()}
+    kv_heads = (
+        config.engine_contract.kv_heads
+        if config.engine_contract is not None and config.engine_contract.kv_heads > 0
+        else None
+    )
+    problems.extend(transfer_pair_problems(kv, shapes, pairs=pairs, kv_heads=kv_heads))
 
 
 def _check_shared_devices(config: FleetConfig, problems: list[str]) -> None:

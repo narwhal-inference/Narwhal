@@ -84,7 +84,7 @@ spec:
           sourceLabels: [__meta_kubernetes_pod_container_name]
           regex: attestation
         - sourceLabels: [__meta_kubernetes_pod_name, {{ $port }}]
-          regex: "(engine-[0-9]+);([0-9]+)"
+          regex: "(engine-(?:[a-z0-9-]+-)?[0-9]+);([0-9]+)"
           targetLabel: __address__
           replacement: {{ printf "${1}.engines.%s.svc:${2}" $namespace | quote }}
         {{- /* A pod the controller has not pinned yet has no sidecar to scrape. */}}
@@ -153,9 +153,9 @@ spec:
           targetLabel: namespace
         - action: keep
           sourceLabels: [namespace, pod]
-          regex: {{ printf "%s;engine-([0-9]+)" $namespace | quote }}
+          regex: {{ printf "%s;engine-(?:[a-z0-9-]+-)?([0-9]+)" $namespace | quote }}
         - sourceLabels: [pod]
-          regex: "engine-([0-9]+)"
+          regex: "engine-(?:[a-z0-9-]+-)?([0-9]+)"
           targetLabel: iid
           replacement: "n${1}"
 {{- end }}

@@ -14,6 +14,7 @@ from ...profiling.store import ProfileStore
 from ...types import LEG_CONNECTION, Instance, Phase, Request, Role
 from .. import costs
 from ..availability import EngineAvailability
+from ..capacity import decode_weights, prefill_weights
 from ..control import SLO, PrefillFloor, Thresholds
 from ..costs import Cost
 from ..health import DriftTracker
@@ -477,26 +478,41 @@ class GlobalScheduler:
         return False
 
     def pool_load(self, role: Role) -> float:
-        """Return mean phase load across live engines in `role`, including prefill lenders."""
+        """Return capacity-weighted phase load across live engines in `role`, including lenders."""
+        live = self.live_instances()
         doing = [
             instance
-            for instance in self.live_instances()
+            for instance in live
             if instance.role is role or (role is Role.PREFILL and instance.prefill)
         ]
+        if not doing:
+            return 0.0
         phase_load = self.prefill_load if role is Role.PREFILL else self.decode_load
-        engines = (
-            sum(
-                not (
+        profiles = tuple(
+            profile for instance in live if (profile := self.profiles.get(instance.iid)) is not None
+        )
+        weights = (
+            prefill_weights(profiles)
+            if role is Role.PREFILL
+            else decode_weights(profiles, self.slo.tpot_s)
+        )
+        denom = (
+            math.fsum(
+                weights.get(instance.iid, 1.0)
+                for instance in doing
+                if not (
                     instance.role is Role.DECODE
                     and all(leg.borrowed for leg in instance.prefill.values())
                 )
-                for instance in doing
             )
             if role is Role.PREFILL
-            else len(doing)
+            else math.fsum(weights.get(instance.iid, 1.0) for instance in doing)
         )
-        load = math.fsum(phase_load(instance) for instance in doing)
-        return load / (engines or len(doing)) if doing else 0.0
+        total_weight = math.fsum(weights.get(instance.iid, 1.0) for instance in doing)
+        load = math.fsum(
+            phase_load(instance) * weights.get(instance.iid, 1.0) for instance in doing
+        )
+        return load / (denom or total_weight)
 
     def decode_exclusion(self, request: Request, exclude: Collection[str] = ()) -> set[str]:
         """Return engine IDs excluded from decode placement for `request`."""

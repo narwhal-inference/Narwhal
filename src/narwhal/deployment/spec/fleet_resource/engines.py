@@ -316,6 +316,11 @@ _NODE = object_field(
             253,
             pattern=DNS_SUBDOMAIN,
         ),
+        "gpus": integer_field(
+            "GPUs for this engine, overriding engines.gpusPerEngine and default even splits",
+            1,
+            MAX_GPUS_PER_ENGINE,
+        ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -540,6 +545,11 @@ ENGINES = object_field(
         cel_rule(
             "!has(self.nodes) || !(has(self.nodeCount) || has(self.nodeSelector))",
             "nodes places every engine explicitly, so omit nodeCount and nodeSelector",
-        )
+        ),
+        cel_rule(
+            "!has(self.nodes) || !self.nodes.exists(n, has(n.gpus)) "
+            "|| has(self.gpusPerEngine) || self.nodes.all(n, has(n.gpus))",
+            "set engines.nodes[].gpus on every entry, or set engines.gpusPerEngine as the default",
+        ),
     ],
 )

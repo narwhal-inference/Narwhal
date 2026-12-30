@@ -143,6 +143,8 @@ FIELDS: tuple[tuple[str, str], ...] = (
     ("NARWHAL_RDMA_ROCE_MODE", "spec.engines.rdma.roceMode"),
     (_node("RDMA_GID_INDEX"), "spec.engines.nodes[<n-1>].rdma.gidIndex"),
     (_node("RDMA_ROCE_MODE"), "spec.engines.nodes[<n-1>].rdma.roceMode"),
+    ("NARWHAL_GPUS_PER_ENGINE", "spec.engines.gpusPerEngine"),
+    (_node("GPUS_PER_ENGINE"), "spec.engines.nodes[<n-1>].gpus"),
     (_node("KUBERNETES_NODE"), "spec.engines.nodes[<n-1>].node"),
     ("NARWHAL_KUBERNETES_NAMESPACE", "metadata.namespace"),
     (fleet_resource.HAPROXY_IMAGE_ENV, "spec.images.haproxy"),
@@ -277,6 +279,18 @@ def check_document(document: Mapping[str, Any], *, target: str) -> list[str]:
             "every step from its narwhal-host image"
         )
     engines = spec.get("engines") if isinstance(spec, dict) else None
+    if isinstance(engines, dict):
+        nodes_list = engines.get("nodes")
+        if (
+            isinstance(nodes_list, list)
+            and any(isinstance(entry, dict) and "gpus" in entry for entry in nodes_list)
+            and "gpusPerEngine" not in engines
+            and not all(isinstance(entry, dict) and "gpus" in entry for entry in nodes_list)
+        ):
+            problems.append(
+                "set spec.engines.nodes[].gpus on every entry, or set spec.engines.gpusPerEngine "
+                "as the default"
+            )
     if target == "ssh" and isinstance(engines, dict):
         model = engines.get("model")
         if "image" not in engines:
@@ -647,6 +661,7 @@ def ssh_env(
     problems.extend(fleet_env.gpu_ids_problems(engines))
     for n, node in enumerate(nodes, start=1):
         prefix = f"NARWHAL_NODE_{n}_"
+        _put(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
         _put(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         node_rdma = _block(node, "rdma")
         _put(env, prefix + "RDMA_GID_INDEX", node_rdma, "gidIndex")

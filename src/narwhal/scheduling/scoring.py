@@ -8,9 +8,15 @@ from dataclasses import dataclass, replace
 
 from ..profiling.model import Profile
 from ..types import Instance, Phase, Request, Role
+from .capacity import (
+    decode_token_weights,
+    decode_weights,
+    prefill_weights,
+    profiles_homogeneous,
+)
 from .demand import Demand, DemandModel, OutputEstimates, rounded
 from .prefill import prefill_terms, queue_seconds, resident_prefill_seconds
-from .scheduler.occupancy import decode_occupancy, decode_span
+from .scheduler.occupancy import DecodeOccupancy, decode_occupancy, decode_span
 
 CACHE_RECHECK_S = 0.25
 
@@ -24,7 +30,24 @@ def queue_prefill(
     corrections: Mapping[str, float] | None = None,
 ) -> list[tuple[float, float]]:
     """Assign waiting prefill requests to the engine that finishes each earliest."""
-    queued: list[tuple[float, float]] = []
+    return [
+        (completion, added)
+        for completion, added, _ in _queue_prefill_assigned(
+            rows, profiles, loads, constants, prompts, corrections
+        )
+    ]
+
+
+def _queue_prefill_assigned(
+    rows: Iterable[Request],
+    profiles: Mapping[str, Profile],
+    loads: dict[str, float],
+    constants: dict[str, float],
+    prompts: dict[str, int],
+    corrections: Mapping[str, float] | None = None,
+) -> list[tuple[float, float, str]]:
+    """Assign waiting prefill requests and return `(completion_s, added_s, iid)` per request."""
+    queued: list[tuple[float, float, str]] = []
     for row in rows:
         choices = []
         for iid, profile in profiles.items():
@@ -39,8 +62,26 @@ def queue_prefill(
         constants[iid] = max(constants[iid], constant)
         loads[iid] += added
         prompts[iid] = prompts.get(iid, 0) + 1
-        queued.append((completion, added))
+        queued.append((completion, added, iid))
     return queued
+
+
+@dataclass(frozen=True)
+class CandidateSplit:
+    """Capacity-weighted profiles, weights, and loads for one candidate role split."""
+
+    prefill: int
+    donor: str | None
+    prefill_profiles: tuple[Profile, ...]
+    decode_profiles: tuple[Profile, ...]
+    prefill_capacity: float
+    decode_capacity: float
+    decode_token_capacity: float
+    decode_token_weights: tuple[float, ...]
+    prefill_load: float | None = None
+    decode_load: float | None = None
+    demand_complete: bool = True
+    decode_wait_ratio: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -62,6 +103,10 @@ class SplitScore:
     pending_decode_tokens: float = 0.0
     decode_profile_covered: bool = True
     decode_correction: float = 1.0
+    donor: str | None = None
+    prefill_capacity: float | None = None
+    decode_capacity: float | None = None
+    decode_kv_capacity_safe: bool = True
 
 
 @dataclass(frozen=True)
@@ -128,21 +173,58 @@ class SplitSnapshot:
     demand_options: tuple[tuple[int, Demand], ...] = ()
     offered_outputs: tuple[int, ...] = ()
     decode_wait_ratios: tuple[tuple[int, float], ...] = ()
+    candidates: tuple[CandidateSplit, ...] = ()
+    current_candidate: CandidateSplit | None = None
+    weighted_resident_prefill_s: float | None = None
+    active_decode_token_capacity: float | None = None
 
     @property
     def prefill_recovery_ratio(self) -> float:
         """Prefill pressure ratio including queued prefill work."""
         if self.queued_prefill_s <= 0 or self.current_prefill <= 0:
             return self.prefill_pressure
+        if (
+            self.current_candidate is not None
+            and self.weighted_resident_prefill_s is not None
+            and self.current_candidate.prefill_capacity > 0.0
+        ):
+            return max(
+                self.prefill_pressure,
+                self.weighted_resident_prefill_s
+                / (self.current_candidate.prefill_capacity * self.ttft_slo),
+            )
         return max(
             self.prefill_pressure,
             self.resident_prefill_s / (self.current_prefill * self.ttft_slo),
         )
 
+    def candidate_for(self, prefill: int, donor: str | None = None) -> CandidateSplit | None:
+        """Return the `CandidateSplit` matching `(prefill, donor)`, or None."""
+        if donor is None and prefill == self.current_prefill and self.current_candidate is not None:
+            return self.current_candidate
+        for cand in self.candidates:
+            if cand.prefill == prefill and (donor is None or cand.donor == donor):
+                return cand
+        return None
+
     def score(
-        self, prefill: int, demand: Demand | None = None, *, include_resident: bool = True
+        self,
+        prefill: int,
+        demand: Demand | None = None,
+        *,
+        include_resident: bool = True,
+        donor: str | None = None,
+        min_decode_load: float | None = None,
     ) -> SplitScore:
-        """Score the candidate split with `prefill` prefill engines."""
+        """Score the candidate split with `prefill` prefill engines and optional `donor`."""
+        cand = self.candidate_for(prefill, donor)
+        if cand is not None:
+            return self._score_candidate(
+                cand,
+                demand=demand,
+                include_resident=include_resident,
+                min_decode_load=min_decode_load,
+            )
         decode = self.current_prefill + self.current_decode - prefill
         priced = next(
             (row for candidate_prefill, row in self.demand_options if candidate_prefill == prefill),
@@ -255,6 +337,7 @@ class SplitSnapshot:
                     else max(0.0, interval - floor) / (self.tpot_slo - floor)
                 )
                 tpot_ratio = max(tpot_ratio, modeled)
+        kv_safe = kv_capacity is None or tokens <= kv_capacity
         return SplitScore(
             prefill=prefill,
             decode=decode,
@@ -273,6 +356,213 @@ class SplitSnapshot:
             pending_decode_tokens=self.pending_decode_tokens,
             decode_profile_covered=covered,
             decode_correction=correction,
+            decode_kv_capacity_safe=kv_safe,
+        )
+
+    def _score_candidate(
+        self,
+        cand: CandidateSplit,
+        *,
+        demand: Demand | None,
+        include_resident: bool,
+        min_decode_load: float | None,
+    ) -> SplitScore:
+        """Score a capacity-weighted `CandidateSplit`."""
+        prefill = cand.prefill
+        decode = self.current_prefill + self.current_decode - prefill
+        if (
+            prefill <= 0
+            or decode <= 0
+            or cand.prefill_capacity <= 0.0
+            or cand.decode_capacity <= 0.0
+        ):
+            return SplitScore(
+                prefill,
+                decode,
+                float("inf"),
+                float("inf"),
+                float("inf"),
+                donor=cand.donor,
+            )
+        base_demand = self.demand if demand is None else demand
+        current = self.current_candidate
+        current_p_cap = (
+            current.prefill_capacity if current is not None else float(self.current_prefill)
+        )
+        current_d_cap = (
+            current.decode_capacity if current is not None else float(self.current_decode)
+        )
+        current_tok_cap = (
+            current.decode_token_capacity if current is not None else float(self.current_decode)
+        )
+
+        if cand.prefill_load is not None:
+            ttft_ratio = cand.prefill_load / self.utilization
+        else:
+            ttft_ratio = base_demand.prefill_engines / (cand.prefill_capacity * self.utilization)
+        if include_resident:
+            resident_work = (
+                self.weighted_resident_prefill_s
+                if self.weighted_resident_prefill_s is not None
+                else self.resident_prefill_s
+            )
+            ttft_ratio = max(
+                ttft_ratio,
+                self.prefill_pressure * current_p_cap / cand.prefill_capacity,
+                resident_work / (cand.prefill_capacity * self.ttft_slo),
+            )
+
+        if cand.decode_load is not None:
+            decode_load = cand.decode_load
+            if min_decode_load is not None:
+                decode_load = max(decode_load, min_decode_load)
+            elif demand is not None and demand.decode_engines > self.demand.decode_engines:
+                if self.demand.decode_engines > 0.0:
+                    decode_load = max(
+                        decode_load,
+                        decode_load * (demand.decode_engines / self.demand.decode_engines),
+                    )
+                else:
+                    decode_load = max(decode_load, demand.decode_engines / cand.decode_capacity)
+            tpot_ratio = decode_load / self.utilization
+        else:
+            tpot_ratio = base_demand.decode_engines / (cand.decode_capacity * self.utilization)
+
+        decode_profiles = cand.decode_profiles
+        tok_weights = cand.decode_token_weights
+        resident_cap = max(
+            cand.decode_token_capacity,
+            self.active_decode_token_capacity or current_tok_cap,
+        )
+        per_tokens = [
+            self.resident_decode_tokens * (w / resident_cap) if resident_cap > 0.0 else 0.0
+            for w in tok_weights
+        ]
+        per_requests = [
+            self.resident_decode_requests * (w / resident_cap) if resident_cap > 0.0 else 0.0
+            for w in tok_weights
+        ]
+        mean_tokens = math.fsum(per_tokens) / len(decode_profiles) if decode_profiles else 0.0
+        mean_requests = math.fsum(per_requests) / len(decode_profiles) if decode_profiles else 0.0
+        active_pairs = [
+            (
+                1.0 if 0 < req_p < 1 else req_p,
+                tok_p / req_p if 0 < req_p < 1 else tok_p,
+            )
+            for tok_p, req_p in zip(per_tokens, per_requests, strict=True)
+        ]
+
+        correction = self.decode_correction
+        pending_covered = bool(decode_profiles)
+        if include_resident:
+            for input_len, output_len in self.pending_decode_shapes:
+                context = input_len + output_len / 2.0
+                if not any(
+                    p.decode_rps(
+                        self.tpot_slo,
+                        context,
+                        output_len,
+                        correction=correction,
+                    )
+                    and p.covers_decode(1, context)
+                    for p in decode_profiles
+                ):
+                    pending_covered = False
+
+        capacity = (
+            math.fsum(
+                p.max_tokens(self.tpot_slo / correction, active_req)
+                for p, (active_req, _) in zip(decode_profiles, active_pairs, strict=True)
+            )
+            / len(decode_profiles)
+            if decode_profiles
+            else None
+        )
+        kv = [p.kv_capacity_tokens for p in decode_profiles]
+        kv_capacity = (
+            float(min(value for value in kv if value is not None))
+            if kv and all(value is not None for value in kv)
+            else None
+        )
+        steady_tokens = [
+            self.resident_decode_tokens * (w / cand.decode_token_capacity)
+            if cand.decode_token_capacity > 0.0
+            else (float("inf") if self.resident_decode_tokens > 0.0 else 0.0)
+            for w in tok_weights
+        ]
+        kv_safe = all(
+            p.kv_capacity_tokens is None or tok_p <= p.kv_capacity_tokens
+            for p, tok_p in zip(decode_profiles, steady_tokens, strict=True)
+        )
+        mean_context = (
+            self.resident_decode_tokens / self.resident_decode_requests
+            if self.resident_decode_requests > 0
+            else 0.0
+        )
+        request_limit = (
+            min(p.decode_request_limit(mean_context) for p in decode_profiles)
+            if mean_requests > 0 and decode_profiles
+            else None
+        )
+        covered = not include_resident or (
+            bool(decode_profiles)
+            and pending_covered
+            and all(
+                profile.covers_output(length)
+                for profile in decode_profiles
+                for length in self.offered_outputs
+            )
+            and all(
+                p.covers_decode(active_req, active_tok)
+                for p, (active_req, active_tok) in zip(decode_profiles, active_pairs, strict=True)
+            )
+        )
+        if include_resident and prefill > self.current_prefill:
+            covered = covered and self.resident_profile_covered
+        if not covered:
+            tpot_ratio = float("inf")
+        decode_queue_ratio = cand.decode_wait_ratio if include_resident else 0.0
+        if include_resident:
+            tpot_ratio = max(
+                tpot_ratio,
+                self.decode_pressure * current_d_cap / cand.decode_capacity,
+            )
+            if decode_profiles and cand.decode_token_capacity > 0.0:
+                weighted_modeled = 0.0
+                for p, w, (active_req, active_tok) in zip(
+                    decode_profiles, tok_weights, active_pairs, strict=True
+                ):
+                    interval = p.token_interval(math.ceil(active_tok), active_req) * correction
+                    floor = p.token_interval(0) * correction
+                    modeled_p = (
+                        interval / self.tpot_slo
+                        if floor >= self.tpot_slo
+                        else max(0.0, interval - floor) / (self.tpot_slo - floor)
+                    )
+                    weighted_modeled += w * modeled_p
+                tpot_ratio = max(tpot_ratio, weighted_modeled / cand.decode_token_capacity)
+        return SplitScore(
+            prefill=prefill,
+            decode=decode,
+            ttft_ratio=ttft_ratio,
+            tpot_ratio=tpot_ratio,
+            objective=max(ttft_ratio, tpot_ratio, decode_queue_ratio),
+            decode_queue_ratio=decode_queue_ratio,
+            decode_tokens_per_engine=mean_tokens,
+            decode_slo_capacity_tokens=(
+                capacity if capacity is not None and math.isfinite(capacity) else None
+            ),
+            decode_kv_capacity_tokens=kv_capacity,
+            decode_request_limit=request_limit,
+            decode_requests_per_engine=mean_requests,
+            pending_decode_requests=self.pending_decode_requests,
+            pending_decode_tokens=self.pending_decode_tokens,
+            decode_profile_covered=covered,
+            decode_correction=correction,
+            donor=cand.donor,
+            prefill_capacity=cand.prefill_capacity,
+            decode_capacity=cand.decode_capacity,
+            decode_kv_capacity_safe=kv_safe,
         )
 
 
@@ -289,12 +579,9 @@ class SplitScorer:
         for row in waiting:
             self.scheduler.recheck_evidence(row, CACHE_RECHECK_S)
 
-    def decode_wait_ratios(
-        self, decodes: Iterable[int], refused_s: float = 0.0, refused_span_s: float = 0.0
-    ) -> tuple[tuple[int, float], ...]:
-        """Project decode slot-wait ratios for each candidate decode engine count."""
-        current = len(self.monitor.pool(Role.DECODE))
-        handoff = self.scheduler.handoff_s() * current / self.scheduler.slo.ttft_s
+    def _occupancy_inputs(
+        self, refused_s: float = 0.0, refused_span_s: float = 0.0
+    ) -> tuple[DecodeOccupancy | None, tuple[tuple[float, float, int], ...], float]:
         queued = [r for inst in self.monitor.instances.values() for r in inst.prefill.values()]
         estimate = self.demand.output_estimator()
         occupancy = decode_occupancy(
@@ -308,33 +595,64 @@ class SplitScorer:
             else []
         )
         last = max((first for first, _, _ in occupancy.queued), default=0.0) if occupancy else 0.0
+        refused_spans = (
+            tuple(
+                decode_span(r, last, occupancy.step, estimate, handoff_s=occupancy.handoff_s)
+                for r in refused
+            )
+            if occupancy is not None
+            else ()
+        )
+        return occupancy, refused_spans, last
+
+    def _wait_ratio_for_slots(
+        self,
+        occupancy: DecodeOccupancy | None,
+        refused_spans: tuple[tuple[float, float, int], ...],
+        last: float,
+        *,
+        base_ratio: float,
+        slots: int,
+    ) -> float:
+        ratio = base_ratio
+        if occupancy is not None:
+            started, joined = occupancy.schedule(slots, refused_spans)
+            ratio = max(
+                [
+                    ratio,
+                    *((start - last) / self.scheduler.slo.ttft_s for start, _, _ in joined),
+                    *(
+                        (start - ready) / (deadline - ready)
+                        for (ready, _, _), (start, _, _), deadline in zip(
+                            occupancy.queued, started, occupancy.deadlines, strict=True
+                        )
+                        if start > ready and deadline > ready
+                    ),
+                ]
+            )
+        return ratio
+
+    def decode_wait_ratios(
+        self, decodes: Iterable[int], refused_s: float = 0.0, refused_span_s: float = 0.0
+    ) -> tuple[tuple[int, float], ...]:
+        """Project decode slot-wait ratios for each candidate decode engine count."""
+        current = len(self.monitor.pool(Role.DECODE))
+        handoff = self.scheduler.handoff_s() * current / self.scheduler.slo.ttft_s
+        occupancy, refused_spans, last = self._occupancy_inputs(refused_s, refused_span_s)
         rows = []
         for decode in decodes:
-            ratio = handoff / decode if decode > 0 else 0.0
-            if occupancy is not None:
-                started, joined = occupancy.schedule(
-                    occupancy.slots * decode // len(occupancy.engines),
-                    tuple(
-                        decode_span(
-                            r, last, occupancy.step, estimate, handoff_s=occupancy.handoff_s
-                        )
-                        for r in refused
+            base = handoff / decode if decode > 0 else 0.0
+            slots = (
+                occupancy.slots * decode // len(occupancy.engines) if occupancy is not None else 0
+            )
+            rows.append(
+                (
+                    decode,
+                    self._wait_ratio_for_slots(
+                        occupancy, refused_spans, last, base_ratio=base, slots=slots
                     ),
                 )
-                ratio = max(
-                    [
-                        ratio,
-                        *((start - last) / self.scheduler.slo.ttft_s for start, _, _ in joined),
-                        *(
-                            (start - ready) / (deadline - ready)
-                            for (ready, _, _), (start, _, _), deadline in zip(
-                                occupancy.queued, started, occupancy.deadlines, strict=True
-                            )
-                            if start > ready and deadline > ready
-                        ),
-                    ]
-                )
-            rows.append((decode, ratio))
+            )
         return tuple(rows)
 
     def project_prefill(
@@ -413,6 +731,112 @@ class SplitScorer:
             waiting_prefill=len(waiting),
         )
 
+    def _build_mixed_candidates(
+        self,
+        now: float,
+        instances: tuple[Instance, ...],
+        profiles: tuple[Profile, ...],
+        *,
+        current_prefill: int,
+        estimates: OutputEstimates,
+        correction: float,
+        window_s: float | None,
+        step_s: float | None,
+        resident_s: float | None,
+        prefills: Collection[int] | None,
+        refused_span_s: float,
+    ) -> tuple[CandidateSplit, tuple[CandidateSplit, ...], dict[str, float], float]:
+        """Build current and adjacent `CandidateSplit` records for a mixed-capacity fleet."""
+        by_id = {profile.iid: profile for profile in profiles}
+        p_weights = prefill_weights(profiles)
+        d_weights = decode_weights(profiles, self.scheduler.slo.tpot_s, correction=correction)
+        tok_weights = decode_token_weights(
+            profiles, self.scheduler.slo.tpot_s, correction=correction
+        )
+        base_roles = {inst.iid: inst.role for inst in instances}
+        current_d_cap = math.fsum(
+            d_weights.get(inst.iid, 1.0) for inst in instances if inst.role is Role.DECODE
+        )
+        active_tok_cap = math.fsum(
+            tok_weights.get(inst.iid, 1.0) for inst in instances if inst.decode
+        )
+        handoff_base = self.scheduler.handoff_s() * current_d_cap / self.scheduler.slo.ttft_s
+        occupancy, refused_spans, last = self._occupancy_inputs(step_s or 0.0, refused_span_s)
+        resident = (
+            self.demand.resident_demand(now, window_s if resident_s is None else resident_s)
+            if window_s is not None
+            else 0.0
+        )
+
+        def make_candidate(
+            prefill_count: int, donor_iid: str | None, roles_map: Mapping[str, Role]
+        ) -> CandidateSplit:
+            p_rows = tuple(by_id[iid] for iid, r in roles_map.items() if r is Role.PREFILL)
+            d_rows = tuple(by_id[iid] for iid, r in roles_map.items() if r is Role.DECODE)
+            p_cap = math.fsum(p_weights.get(p.iid, 1.0) for p in p_rows)
+            d_cap = math.fsum(d_weights.get(p.iid, 1.0) for p in d_rows)
+            d_tok_weights = tuple(tok_weights.get(p.iid, 1.0) for p in d_rows)
+            d_tok_cap = math.fsum(d_tok_weights)
+            p_load: float | None = None
+            d_load: float | None = None
+            complete = True
+            if window_s is not None and step_s is not None:
+                p_load, exp_d_load, complete = self.demand.price_pool_loads(
+                    now,
+                    window_s=window_s,
+                    step_s=step_s,
+                    prefill_profiles=p_rows,
+                    decode_profiles=d_rows,
+                    estimates=estimates,
+                    correction=correction,
+                )
+                res_load = resident / d_tok_cap if d_tok_cap > 0.0 else 0.0
+                d_load = max(res_load, exp_d_load)
+            base_wait = handoff_base / d_cap if d_cap > 0.0 else 0.0
+            if occupancy is not None:
+                if d_rows and all(p.decode_max_requests is not None for p in d_rows):
+                    slots = sum(
+                        p.decode_max_requests for p in d_rows if p.decode_max_requests is not None
+                    )
+                else:
+                    slots = occupancy.slots * len(d_rows) // len(occupancy.engines)
+            else:
+                slots = 0
+            wait_ratio = self._wait_ratio_for_slots(
+                occupancy, refused_spans, last, base_ratio=base_wait, slots=slots
+            )
+            return CandidateSplit(
+                prefill=prefill_count,
+                donor=donor_iid,
+                prefill_profiles=p_rows,
+                decode_profiles=d_rows,
+                prefill_capacity=p_cap,
+                decode_capacity=d_cap,
+                decode_token_capacity=d_tok_cap,
+                decode_token_weights=d_tok_weights,
+                prefill_load=p_load,
+                decode_load=d_load,
+                demand_complete=complete,
+                decode_wait_ratio=wait_ratio,
+            )
+
+        current_cand = make_candidate(current_prefill, None, base_roles)
+        adjacent_cands: list[CandidateSplit] = []
+        for target_prefill in (current_prefill - 1, current_prefill + 1):
+            if not (0 < target_prefill < len(instances)):
+                continue
+            if prefills is not None and target_prefill not in prefills:
+                continue
+            target = Role.PREFILL if target_prefill > current_prefill else Role.DECODE
+            donors = self.scheduler.roles.candidate_donors(target)
+            if not donors:
+                continue
+            for donor in donors:
+                roles_map = dict(base_roles)
+                roles_map[donor.iid] = target
+                adjacent_cands.append(make_candidate(target_prefill, donor.iid, roles_map))
+        return current_cand, tuple(adjacent_cands), p_weights, active_tok_cap
+
     def capture(
         self,
         now: float,
@@ -435,6 +859,11 @@ class SplitScorer:
             for inst in instances
             if (profile := self.scheduler.profiles.get(inst.iid)) is not None
         )
+        profiles_complete = len(profiles) == len(instances)
+        colocated = any(profile.colocated_group for profile in profiles)
+        mixed = profiles_complete and not colocated and not profiles_homogeneous(profiles)
+        p_weights = prefill_weights(profiles) if mixed else {}
+
         prefill_profiles = {
             inst.iid: profile
             for inst in instances
@@ -443,6 +872,7 @@ class SplitScorer:
         }
         waiting = tuple(self.monitor.waiting.values())
         resident_prefill = 0.0
+        weighted_resident_prefill = 0.0
         resident_covered = True
         seat_waiting = self.monitor.seat_waiting()
         seated_requests, seated_tokens = 0, 0
@@ -455,6 +885,8 @@ class SplitScorer:
             profile = self.scheduler.profiles.get(inst.iid)
             running = self.monitor.running_prefill_seconds(inst.iid, seat_waiting)
             resident_prefill += running
+            if mixed:
+                weighted_resident_prefill += running * p_weights.get(inst.iid, 1.0)
             penalty = health.penalty_s if health is not None and inst.iid in probation else 0.0
             loads[inst.iid] = running + penalty
             prompts[inst.iid] = sum(1 for r in inst.prefill.values() if r.rid not in seat_waiting)
@@ -484,11 +916,15 @@ class SplitScorer:
                 key=lambda r: r.arrived_at if r.arrived_at is not None else now,
             )
             corrections = {iid: self.monitor.prefill_correction(iid) for iid in prefill_profiles}
-            queue = queue_prefill(
+            queue = _queue_prefill_assigned(
                 arrivals, prefill_profiles, loads, constants, prompts, corrections
             )
-            queued_prefill = math.fsum(added for _, added in queue)
+            queued_prefill = math.fsum(added for _, added, _ in queue)
             resident_prefill += queued_prefill
+            if mixed:
+                weighted_resident_prefill += math.fsum(
+                    added * p_weights.get(iid, 1.0) for _, added, iid in queue
+                )
         pending = [r for inst in instances for r in inst.prefill.values()] + list(waiting)
         estimates = self.demand._output_estimates() if estimates is None else estimates
         pending_shapes = tuple(
@@ -496,54 +932,84 @@ class SplitScorer:
             for r in pending
         )
         current_prefill = sum(inst.role is Role.PREFILL for inst in instances)
-        profile_options_list: list[tuple[int, tuple[Profile, ...]]] = []
-        prefill_iids: dict[int, set[str]] = {}
-        for prefill in range(1, len(instances)):
-            if prefills is not None and prefill not in prefills:
-                continue
-            roles = {inst.iid: inst.role for inst in instances}
-            rows: tuple[Profile, ...]
-            if abs(prefill - current_prefill) > 1:
-                rows = ()
-            else:
-                if prefill != current_prefill:
-                    target = Role.PREFILL if prefill > current_prefill else Role.DECODE
-                    donor, _ = self.scheduler.roles.planned_donor(target)
-                    if donor is not None:
-                        roles[donor.iid] = target
-                rows = self.scheduler.profiles.profiles_for_split(
-                    roles, prefill, len(instances) - prefill, roles
-                )
-            profile_options_list.append((prefill, rows))
-            prefill_iids[prefill] = {iid for iid, role in roles.items() if role is Role.PREFILL}
-        profile_options = tuple(profile_options_list)
-        demand_options = (
-            tuple(
-                (
-                    prefill,
-                    self.demand.price_profiles(
-                        now,
-                        window_s=window_s,
-                        step_s=step_s,
-                        profiles=rows,
-                        estimates=estimates,
-                        correction=correction,
-                        prefill_iids=prefill_iids[prefill],
-                        resident_s=resident_s,
-                    ),
-                )
-                for prefill, rows in profile_options
+        eff_correction = self.demand._decode_correction() if correction is None else correction
+
+        current_cand: CandidateSplit | None = None
+        mixed_cands: tuple[CandidateSplit, ...] = ()
+        active_tok_cap: float | None = None
+        profile_options: tuple[tuple[int, tuple[Profile, ...]], ...] = ()
+        demand_options: tuple[tuple[int, Demand], ...] = ()
+        wait_ratios: tuple[tuple[int, float], ...] = ()
+
+        if mixed:
+            current_cand, mixed_cands, _, active_tok_cap = self._build_mixed_candidates(
+                now,
+                instances,
+                profiles,
+                current_prefill=current_prefill,
+                estimates=estimates,
+                correction=eff_correction,
+                window_s=window_s,
+                step_s=step_s,
+                resident_s=resident_s,
+                prefills=prefills,
+                refused_span_s=refused_span_s,
             )
-            if window_s is not None and step_s is not None
-            else ()
-        )
+        else:
+            profile_options_list: list[tuple[int, tuple[Profile, ...]]] = []
+            prefill_iids: dict[int, set[str]] = {}
+            for prefill in range(1, len(instances)):
+                if prefills is not None and prefill not in prefills:
+                    continue
+                roles = {inst.iid: inst.role for inst in instances}
+                rows: tuple[Profile, ...]
+                if abs(prefill - current_prefill) > 1:
+                    rows = ()
+                else:
+                    if prefill != current_prefill:
+                        target = Role.PREFILL if prefill > current_prefill else Role.DECODE
+                        donor, _ = self.scheduler.roles.planned_donor(target)
+                        if donor is not None:
+                            roles[donor.iid] = target
+                    rows = self.scheduler.profiles.profiles_for_split(
+                        roles, prefill, len(instances) - prefill, roles
+                    )
+                profile_options_list.append((prefill, rows))
+                prefill_iids[prefill] = {iid for iid, role in roles.items() if role is Role.PREFILL}
+            profile_options = tuple(profile_options_list)
+            demand_options = (
+                tuple(
+                    (
+                        prefill,
+                        self.demand.price_profiles(
+                            now,
+                            window_s=window_s,
+                            step_s=step_s,
+                            profiles=rows,
+                            estimates=estimates,
+                            correction=correction,
+                            prefill_iids=prefill_iids[prefill],
+                            resident_s=resident_s,
+                        ),
+                    )
+                    for prefill, rows in profile_options
+                )
+                if window_s is not None and step_s is not None
+                else ()
+            )
+            wait_ratios = self.decode_wait_ratios(
+                (len(instances) - prefill for prefill, _ in profile_options),
+                refused_s=step_s or 0.0,
+                refused_span_s=refused_span_s,
+            )
+
         return SplitSnapshot(
             at=now,
             demand=demand,
-            current_prefill=sum(inst.role is Role.PREFILL for inst in instances),
+            current_prefill=current_prefill,
             current_decode=sum(inst.role is Role.DECODE for inst in instances),
             profiles=profiles,
-            profiles_complete=len(profiles) == len(instances),
+            profiles_complete=profiles_complete,
             ttft_slo=self.scheduler.slo.ttft_s,
             tpot_slo=self.scheduler.slo.tpot_s,
             utilization=utilization,
@@ -552,19 +1018,13 @@ class SplitScorer:
             resident_prefill_s=resident_prefill,
             resident_decode_tokens=seated_tokens,
             resident_decode_requests=seated_requests,
-            decode_wait_ratios=self.decode_wait_ratios(
-                (len(instances) - prefill for prefill, _ in profile_options),
-                refused_s=step_s or 0.0,
-                refused_span_s=refused_span_s,
-            ),
+            decode_wait_ratios=wait_ratios,
             pending_decode_tokens=math.fsum(
                 input_len + output / 2.0 for input_len, output in pending_shapes
             ),
             pending_decode_requests=len(pending),
             pending_decode_shapes=pending_shapes,
-            decode_correction=(
-                self.demand._decode_correction() if correction is None else correction
-            ),
+            decode_correction=eff_correction,
             resident_profile_covered=resident_covered,
             queued_prefill_s=queued_prefill,
             active_decode_instances=sum(bool(inst.decode) for inst in instances),
@@ -581,6 +1041,10 @@ class SplitScorer:
                 )
                 if row.value[1] > 0
             ),
+            candidates=mixed_cands,
+            current_candidate=current_cand,
+            weighted_resident_prefill_s=weighted_resident_prefill if mixed else None,
+            active_decode_token_capacity=active_tok_cap,
         )
 
 

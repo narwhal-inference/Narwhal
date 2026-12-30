@@ -194,23 +194,27 @@ def _read_serving(problems: list[str], raw: dict) -> ServingPolicy:
     return serving
 
 
-def _read_hardware(problems: list[str], raw: object) -> HardwareSpec | None:
+def _read_hardware(
+    problems: list[str], raw: object, prefix: str = "hardware"
+) -> HardwareSpec | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        problems.append("hardware must be an object")
+        problems.append(f"{prefix} must be an object")
         return None
-    _check_unknown(problems, "hardware", raw, _HARDWARE_KEYS)
+    _check_unknown(problems, prefix, raw, _HARDWARE_KEYS)
     accelerator = raw.get("accelerator")
     if not isinstance(accelerator, str):
-        problems.append("hardware.accelerator must be a string")
+        problems.append(f"{prefix}.accelerator must be a string")
         accelerator = ""
     return HardwareSpec(
         accelerator=accelerator,
         accelerators_per_engine=_read_int(
-            problems, "hardware.accelerators_per_engine", raw.get("accelerators_per_engine")
+            problems, f"{prefix}.accelerators_per_engine", raw.get("accelerators_per_engine")
         ),
-        tensor_parallel=_read_int(problems, "hardware.tensor_parallel", raw.get("tensor_parallel")),
+        tensor_parallel=_read_int(
+            problems, f"{prefix}.tensor_parallel", raw.get("tensor_parallel")
+        ),
     )
 
 
@@ -286,7 +290,16 @@ _KNOWN_KEYS = {
 }
 
 _SLO_KEYS = {"ttft_s", "tpot_s", "router_overhead_s", "origin"}
-_ENGINE_SPEC_KEYS = {"iid", "url", "role", "pin", "attestation_url", "shared_device", "node"}
+_ENGINE_SPEC_KEYS = {
+    "iid",
+    "url",
+    "role",
+    "pin",
+    "attestation_url",
+    "shared_device",
+    "node",
+    "hardware",
+}
 _SHARED_DEVICE_KEYS = {"group", "gpu_uuid", "device_allowance", "gpu_memory_utilization"}
 
 
@@ -341,6 +354,7 @@ def _read_engine(
         ),
         shared_device=_read_shared_device(problems, label, e.get("shared_device")),
         node=node,
+        hardware=_read_hardware(problems, e.get("hardware"), f"{label}.hardware"),
     )
 
 
@@ -648,6 +662,7 @@ def section_keys() -> dict[str, frozenset[str]]:
         "": frozenset(_KNOWN_KEYS),
         "engines[]": frozenset(_ENGINE_SPEC_KEYS),
         "engines[].shared_device": frozenset(_SHARED_DEVICE_KEYS),
+        "engines[].hardware": frozenset(_HARDWARE_KEYS),
         "slo": frozenset(_SLO_KEYS),
         **{name: frozenset(keys) for name, keys in _SECTION_KEYS.items()},
         "controller.thresholds": frozenset(_THRESHOLD_KEYS),

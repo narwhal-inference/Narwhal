@@ -79,7 +79,13 @@ into a numeric `runtime.context_length` on every engine:
 | `TRANSFER_DEVICES` | `[]`, or discovered HCA verbs device for `ucx_rdma` | All | JSON array written to `transfer.devices`. |
 | `MODEL_CONFIG_SHA256` | Unset | All | Expected SHA-256 digest of the checkpoint's `config.json`. Discovery fails on mismatch. |
 
-When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list that exact number of IDs. All GPUs assigned to one engine must be the same GPU product, and engines on the same host cannot share a GPU. `narwhal deploy plan` rejects fleets whose engines differ in GPU count or tensor-parallel size.
+When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list that exact number of IDs. All GPUs assigned to one engine must be the same GPU product, and engines on the same host cannot share a GPU. `narwhal deploy plan` validates mixed tensor-parallel sizes against the backend connector's rules before starting engines:
+
+- vLLM NIXL requires one size to divide the other and the larger size to stay within the model's KV heads. When the prefill engine is larger, block sizes must match. Role switching applies both directions.
+- SGLang Mooncake requires one size to divide the other.
+- TensorRT-LLM requires each size in a mixed pair to be a power of two.
+
+On Kubernetes, `spec.engines.nodes[].gpus` selects per-engine GPU counts and tensor-parallel sizes, and the controller groups matching sizes into per-shape StatefulSets.
 
 Discovery also adds model- and version-specific flags automatically:
 
@@ -107,7 +113,7 @@ On SSH hosts, the `discover` stage writes the launch document to `engine-launch.
 
 | Field | Required | Values | Meaning |
 | --- | --- | --- | --- |
-| `accelerator` | Yes | Nonempty string | GPU product name. Must equal `hardware.accelerator` in the router fleet file. |
+| `accelerator` | Yes | Nonempty string | GPU product name. Must equal `hardware.accelerator` or the engine's `engines[].hardware.accelerator` in the router fleet file. |
 | `gpu_ids` | Yes | One or more distinct GPU indices or UUIDs | GPUs assigned to the engine. |
 | `tensor_parallel_size` | Yes | Integer from 1 to the length of `gpu_ids` | Tensor-parallel size. |
 | `gpu_visibility_env` | Yes | `CUDA_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` | Environment variable that selects the GPUs and determines CUDA vs. ROCm rules in [Transfer](#transfer). |
@@ -119,7 +125,7 @@ On SSH hosts, the `discover` stage writes the launch document to `engine-launch.
 | `nvlink_peers` | No | GPU indices and UUIDs | GPUs reachable over NVLink from every GPU of this engine. Populated by discovery. |
 | `shared_device` | No | Object | Memory budget when multiple engines share one GPU. See [Shared device](#shared-device). |
 
-In the router fleet file, `hardware.accelerators_per_engine` must equal the length of `gpu_ids`, and `hardware.tensor_parallel` must equal `tensor_parallel_size`.
+In the router fleet file, each engine's `engines[].hardware` (or top-level `hardware` in a homogeneous fleet) must match the `gpu_ids` count and `tensor_parallel_size`.
 
 ### Transfer
 

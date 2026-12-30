@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from typing import Any, ClassVar
 
-from ...engines.connector import KvConnector, PrefillResult
+from ...engines.connector import EngineShape, KvConnector, PrefillResult
 
 PARAMS = "disaggregated_params"
 PROMPT_IDS = "prompt_token_ids"
@@ -14,6 +14,10 @@ RECOMPUTE = "recompute"
 
 def _ints(values: object) -> bool:
     return isinstance(values, list) and all(type(value) is int and value >= 0 for value in values)
+
+
+def _power_of_two(value: int) -> bool:
+    return value > 0 and (value & (value - 1)) == 0
 
 
 class TransceiverConnector(KvConnector):
@@ -108,3 +112,24 @@ class TransceiverConnector(KvConnector):
             if result.producer_url != url:
                 self.attach(leg, self.extract({PARAMS: result.parameters()}))
         return leg
+
+    def transfer_pair_problem(
+        self,
+        prefill: EngineShape,
+        decode: EngineShape,
+        *,
+        kv_heads: int | None = None,
+    ) -> str | None:
+        """Return why `prefill` cannot send KV to `decode` via cache transceiver, or None."""
+        prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
+        if prefill_tp < 1 or decode_tp < 1:
+            return "tensor-parallel sizes must be at least 1"
+        if prefill_tp == decode_tp:
+            return None
+        smaller, larger = min(prefill_tp, decode_tp), max(prefill_tp, decode_tp)
+        if not (_power_of_two(prefill_tp) and _power_of_two(decode_tp)):
+            return (
+                f"TensorRT-LLM cache transceiver requires power-of-two tensor-parallel sizes "
+                f"for mixed-size pairs (got {smaller} and {larger})"
+            )
+        return None

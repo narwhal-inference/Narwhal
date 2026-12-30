@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "c9f404933bcf4ea84fd3644d2b2fe26a96cdf9aa975f0f9b0680b8c238595cce"
+    "narwhal-inference.com/schema-sha256": "2abac7e981af4a99576c8c77bb36ba976da690027d033b10f985c70984a4be82"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -367,6 +367,11 @@ spec:
                             description: "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster deployments"
                             maxLength: 253
                             pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+                          gpus:
+                            type: "integer"
+                            description: "GPUs for this engine, overriding engines.gpusPerEngine and default even splits"
+                            minimum: 1
+                            maximum: 64
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -544,6 +549,8 @@ spec:
                   x-kubernetes-validations:
                     - rule: "!has(self.nodes) || !(has(self.nodeCount) || has(self.nodeSelector))"
                       message: "nodes places every engine explicitly, so omit nodeCount and nodeSelector"
+                    - rule: "!has(self.nodes) || !self.nodes.exists(n, has(n.gpus)) || has(self.gpusPerEngine) || self.nodes.all(n, has(n.gpus))"
+                      message: "set engines.nodes[].gpus on every entry, or set engines.gpusPerEngine as the default"
                 slo:
                   type: "object"
                   description: "The fleet's service-level objective, in seconds. Without ttftS and tpotS, fleet-limits derives both from the profiles and calibration and marks them derived"

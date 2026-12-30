@@ -44,6 +44,7 @@ class VllmLauncher(
     managed_environment = frozenset(policy.MANAGED_ENV)
     launch_settings = policy.SETTINGS
     kv_cache_dtypes = policy.KV_CACHE_DTYPES
+    default_block_size = discovery.DEFAULT_BLOCK_SIZE
     check_summary = "Runtime identity, package pins, connector import and tokenizer passed."
     prefix_cache_name = "Prefix caching"
     launch_varying_flags = attestation.LAUNCH_VARYING_FLAGS

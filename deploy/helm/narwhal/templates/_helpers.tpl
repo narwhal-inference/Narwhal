@@ -92,10 +92,10 @@ app.kubernetes.io/version: {{ .root.Chart.AppVersion | quote }}
         replacement: {{ .fleet | toJson }}
     metric_relabel_configs:
       - source_labels: [namespace, pod]
-        regex: {{ printf "%s;engine-([0-9]+)" .namespace | toJson }}
+        regex: {{ printf "%s;engine-(?:[a-z0-9-]+-)?([0-9]+)" .namespace | toJson }}
         action: keep
       - source_labels: [pod]
-        regex: "engine-([0-9]+)"
+        regex: "engine-(?:[a-z0-9-]+-)?([0-9]+)"
         target_label: iid
         replacement: "n${1}"
 {{- end -}}

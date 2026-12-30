@@ -21,7 +21,8 @@ from narwhal.contracts import canonical_digest
 from narwhal.files import digest as file_digest
 from narwhal.files import write_private
 
-from ..launch_engine.backend import cache_capture, launcher, transfer_measurement
+from ...engines.connector import EngineShape
+from ..launch_engine.backend import cache_capture, engine_backend, launcher, transfer_measurement
 from ..pipeline import deployment_status
 from ..pipeline.commands import Shell
 from ..remote import source_env
@@ -425,8 +426,37 @@ def load(
     return fabric
 
 
+def _compatible_transfer_peer(source: Engine, peer: Engine) -> bool:
+    """Return True when `peer` can receive a measured KV handoff from `source`."""
+    if peer.role == source.role:
+        return False
+    for key in ("image", "model_config_sha256", "accelerator", "gpu_visibility_env", "transport"):
+        if source.cache_inputs.get(key) != peer.cache_inputs.get(key):
+            return False
+    src_runtime = source.cache_inputs.get("runtime") or {}
+    dst_runtime = peer.cache_inputs.get("runtime") or {}
+    for key in ("backend", "connector", "model_dtype", "kv_cache_dtype"):
+        if src_runtime.get(key) != dst_runtime.get(key):
+            return False
+    try:
+        backend = engine_backend(src_runtime.get("backend"))
+        connector = src_runtime.get("connector") or backend.default_connector
+        kv = backend.connector(connector)
+    except ValueError:
+        return False
+    src_block = src_runtime.get("block_size")
+    dst_block = dst_runtime.get("block_size")
+    return (
+        kv.transfer_pair_problem(
+            EngineShape(source.tensor_parallel, src_block if type(src_block) is int else None),
+            EngineShape(peer.tensor_parallel, dst_block if type(dst_block) is int else None),
+        )
+        is None
+    )
+
+
 def decode_peers(engines: Mapping[str, Engine]) -> dict[str, str]:
-    """Assign a matching idle decode peer to each engine that measures KV handoffs."""
+    """Assign a compatible idle decode peer to each engine that measures KV handoffs."""
     measuring = sorted(
         (engine for engine in engines.values() if engine.measures_transfer),
         key=lambda engine: node_number(engine.role),
@@ -434,13 +464,17 @@ def decode_peers(engines: Mapping[str, Engine]) -> dict[str, str]:
     peers = {}
     for engine in measuring:
         alike = [other.role for other in measuring if other.cache_inputs == engine.cache_inputs]
-        if len(alike) == 1:
+        if len(alike) > 1:
+            peers[engine.role] = alike[(alike.index(engine.role) + 1) % len(alike)]
+            continue
+        compatible = [other.role for other in measuring if _compatible_transfer_peer(engine, other)]
+        if not compatible:
             raise ValueError(
                 f"{engine.role}: its backend sizes the fabric budget from handoffs to another "
-                "idle engine with the same image, model configuration, accelerator, TP size, "
+                "idle engine with compatible image, model configuration, accelerator, TP size, "
                 "GPU visibility, runtime and transport, and no other engine matches it"
             )
-        peers[engine.role] = alike[(alike.index(engine.role) + 1) % len(alike)]
+        peers[engine.role] = compatible[0]
     return peers
 
 
@@ -489,20 +523,23 @@ def measure_transfer(
             f"{role}: the role environments lack the engine URL of {role} or {peer.role}"
         )
     scratch = f"runs/fabric/{uuid.uuid4().hex}"
-    command = shlex.join(
-        [
-            "--prefill",
-            prefill,
-            "--decode",
-            decode,
-            "--bootstrap-host",
-            engine.endpoint.address,
-            "--prompt-tokens",
-            str(prompt_tokens),
-            "--out-dir",
-            scratch,
-        ]
-    )
+    args = [
+        "--prefill",
+        prefill,
+        "--decode",
+        decode,
+        "--bootstrap-host",
+        engine.endpoint.address,
+        "--prompt-tokens",
+        str(prompt_tokens),
+        "--out-dir",
+        scratch,
+    ]
+    src_mem = (engine.cache_inputs.get("runtime") or {}).get("decode_cuda_graph_memory_gb")
+    peer_mem = (peer.cache_inputs.get("runtime") or {}).get("decode_cuda_graph_memory_gb")
+    if peer_mem != src_mem:
+        args.extend(["--decode-cuda-graph-memory-gb", str(peer_mem if peer_mem is not None else 0)])
+    command = shlex.join(args)
     script = (
         _prelude(remote_dir)
         + f"""{source_env(role)}

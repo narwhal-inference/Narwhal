@@ -57,6 +57,7 @@ NEVER_COPIED: tuple[str | tuple[str, str], ...] = (
 )
 
 ENGINE = "engine"
+ENGINE_GROUP_LABEL = "engine-group"
 GATE = "gate"
 HAPROXY = "haproxy"
 ROUTER_SERVICE = "routers"
@@ -422,10 +423,8 @@ def engine_pod(values: Mapping[str, Any]) -> dict[str, Any]:
     return spec
 
 
-def engines(
-    fleet: Fleet, values: Mapping[str, Any], placement: Mapping[str, str] | None = None
-) -> list[dict[str, Any]]:
-    """Build the ConfigMap, headless Service, and StatefulSet manifests for the engines."""
+def _validate_engine_values(fleet: Fleet, values: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate one engine StatefulSet values block and return its materialized pod spec."""
     owner = fleet.owner
     engine_set.check(
         values,
@@ -448,7 +447,6 @@ def engines(
             "the engine pods mount another model volume than the fleet names; prepare the "
             "engines with the fleet's model volume"
         )
-    service = ENGINE_SERVICE
     spec = engine_pod(values)
     if claimed := [
         volume["name"]
@@ -462,58 +460,135 @@ def engines(
             f"the engine pods run as ServiceAccount {account} and the fleet's engines run as "
             f"{fleet.engine_account}; prepare the engines with the fleet's ServiceAccount"
         )
-    count = int(values["count"])
+    return spec
+
+
+def _config_map_document(owner: Owner, item: Mapping[str, Any]) -> dict[str, Any]:
+    """Build one fleet-owned engine ConfigMap manifest from a rendered `item`."""
+    name = _name(item["metadata"]["name"], "an engine ConfigMap")
+    document: dict[str, Any] = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": metadata(owner, name, ENGINE),
+    }
+    document.update({k: item[k] for k in ("immutable", "data", "binaryData") if k in item})
+    return document
+
+
+def _engine_service(owner: Owner, service: str, selector: Mapping[str, str]) -> dict[str, Any]:
+    """Build the headless Service manifest selecting all engine pods."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": metadata(owner, service, ENGINE),
+        "spec": {
+            "clusterIP": "None",
+            "publishNotReadyAddresses": True,
+            "selector": dict(selector),
+        },
+    }
+
+
+def engines(
+    fleet: Fleet, values: Mapping[str, Any], placement: Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """Build the ConfigMap, headless Service, and StatefulSet manifests for the engines."""
+    owner = fleet.owner
+    service = ENGINE_SERVICE
+    selector = labels(ENGINE)
+    if "sets" not in values:
+        spec = _validate_engine_values(fleet, values)
+        count = int(values["count"])
+        if placement:
+            roles = [f"engine-{n}" for n in range(1, count + 1)]
+            for role in roles:
+                if role not in placement:
+                    raise ValueError(
+                        f"placement names no node for {role}; every engine pod runs on the node "
+                        "discovery measured it on"
+                    )
+                _name(placement[role], f"{role}'s node")
+            spec["schedulingGates"] = [{"name": PLACEMENT_GATE}]
+        if fleet.tolerations:
+            spec["tolerations"] = [*spec.get("tolerations", []), *map(dict, fleet.tolerations)]
+        documents: list[dict[str, Any]] = [
+            _config_map_document(owner, item) for item in values["configMaps"]
+        ]
+        documents.append(_engine_service(owner, service, selector))
+        documents.append(
+            {
+                "apiVersion": "apps/v1",
+                "kind": "StatefulSet",
+                "metadata": metadata(owner, engine_set.STATEFULSET, ENGINE),
+                "spec": {
+                    "serviceName": service,
+                    "replicas": count,
+                    "ordinals": {"start": 1},
+                    "podManagementPolicy": "Parallel",
+                    "updateStrategy": {"type": "OnDelete"},
+                    "selector": {"matchLabels": selector},
+                    "template": {"metadata": {"labels": dict(selector)}, "spec": spec},
+                },
+            }
+        )
+        return [_finished(document) for document in documents]
+
+    raw_sets = values["sets"]
+    if not isinstance(raw_sets, Sequence) or not raw_sets:
+        raise ValueError("mixed-shape engine values must include at least one StatefulSet group")
+    all_roles = [f"engine-{n}" for n in range(1, int(values["count"]) + 1)]
     if placement:
-        roles = [f"engine-{n}" for n in range(1, count + 1)]
-        for role in roles:
+        for role in all_roles:
             if role not in placement:
                 raise ValueError(
                     f"placement names no node for {role}; every engine pod runs on the node "
                     "discovery measured it on"
                 )
             _name(placement[role], f"{role}'s node")
-        spec["schedulingGates"] = [{"name": PLACEMENT_GATE}]
-    if fleet.tolerations:
-        spec["tolerations"] = [*spec.get("tolerations", []), *map(dict, fleet.tolerations)]
-    documents: list[dict[str, Any]] = []
-    for item in values["configMaps"]:
-        name = _name(item["metadata"]["name"], "an engine ConfigMap")
-        document: dict[str, Any] = {
-            "apiVersion": "v1",
-            "kind": "ConfigMap",
-            "metadata": metadata(owner, name, ENGINE),
-        }
-        document.update({k: item[k] for k in ("immutable", "data", "binaryData") if k in item})
-        documents.append(document)
-    selector = labels(ENGINE)
-    documents.append(
-        {
-            "apiVersion": "v1",
-            "kind": "Service",
-            "metadata": metadata(owner, service, ENGINE),
-            "spec": {
-                "clusterIP": "None",
-                "publishNotReadyAddresses": True,
-                "selector": selector,
-            },
-        }
-    )
-    documents.append(
-        {
-            "apiVersion": "apps/v1",
-            "kind": "StatefulSet",
-            "metadata": metadata(owner, engine_set.STATEFULSET, ENGINE),
-            "spec": {
-                "serviceName": service,
-                "replicas": count,
-                "ordinals": {"start": 1},
-                "podManagementPolicy": "Parallel",
-                "updateStrategy": {"type": "OnDelete"},
-                "selector": {"matchLabels": selector},
-                "template": {"metadata": {"labels": dict(selector)}, "spec": spec},
-            },
-        }
-    )
+    config_maps: dict[str, dict[str, Any]] = {}
+    statefulsets: list[dict[str, Any]] = []
+    seen_groups: set[str] = set()
+    for item in raw_sets:
+        spec = _validate_engine_values(fleet, item)
+        if placement:
+            spec["schedulingGates"] = [{"name": PLACEMENT_GATE}]
+        if fleet.tolerations:
+            spec["tolerations"] = [*spec.get("tolerations", []), *map(dict, fleet.tolerations)]
+        for cm in item["configMaps"]:
+            doc = _config_map_document(owner, cm)
+            cm_name = doc["metadata"]["name"]
+            if cm_name in config_maps and config_maps[cm_name] != doc:
+                raise ValueError(
+                    f"two engine groups render ConfigMap {cm_name} with different data"
+                )
+            config_maps[cm_name] = doc
+        sts_name = _name(item["statefulSet"], "an engine StatefulSet", DNS_LABEL)
+        group = str(item["group"])
+        if not group or not LABEL_VALUE.fullmatch(group) or group in seen_groups:
+            raise ValueError(f"engine group label {group!r} must be unique and valid")
+        seen_groups.add(group)
+        set_selector = labels(ENGINE, **{ENGINE_GROUP_LABEL: group})
+        statefulsets.append(
+            {
+                "apiVersion": "apps/v1",
+                "kind": "StatefulSet",
+                "metadata": metadata(owner, sts_name, ENGINE, extra={ENGINE_GROUP_LABEL: group}),
+                "spec": {
+                    "serviceName": service,
+                    "replicas": int(item["count"]),
+                    "ordinals": {"start": int(item["ordinalStart"])},
+                    "podManagementPolicy": "Parallel",
+                    "updateStrategy": {"type": "OnDelete"},
+                    "selector": {"matchLabels": set_selector},
+                    "template": {"metadata": {"labels": dict(set_selector)}, "spec": spec},
+                },
+            }
+        )
+    documents = [
+        *[config_maps[name] for name in sorted(config_maps)],
+        _engine_service(owner, service, selector),
+        *statefulsets,
+    ]
     return [_finished(document) for document in documents]
 
 

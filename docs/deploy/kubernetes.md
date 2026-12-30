@@ -56,12 +56,30 @@ Set these fields under `spec.engines` to control placement:
 | `nodeCount` | Selects this many eligible nodes in name order. |
 | `tolerations` | Lets engine pods and gate Jobs schedule on tainted nodes. Other scheduling constraints still apply. |
 | `gpusPerEngine` | Sets each engine pod's GPU request. Each node runs as many engines as its GPUs fit. |
-| `nodes` | Assigns a specific node to each engine instead of selecting nodes in `discover`. |
+| `nodes` | Assigns a specific node (and optional per-engine `gpus` count) to each engine instead of selecting nodes in `discover`. |
 | `resources.gpu` | Selects the GPU device plugin resource when nodes advertise more than one `<domain>/gpu` resource. |
 | `resources.rdma` | Selects the remote direct memory access (RDMA) device plugin resource required by `ucx_rdma` engines. |
 | `resources.runtimeClassName` | Selects the RuntimeClass when the default container runtime does not expose GPUs. |
 
 For field types and validation rules, see [Engines and model](../reference/configuration/engines.md).
+
+### Run mixed-size engine groups
+
+To mix engine GPU counts on Kubernetes, set `gpus` on each entry of `spec.engines.nodes` (or set `spec.engines.gpusPerEngine` as the default).
+
+```yaml
+spec:
+  engines:
+    nodes:
+      - node: gpu-a
+        gpus: 4
+      - node: gpu-b
+        gpus: 2
+      - node: gpu-b
+        gpus: 2
+```
+
+When all engines request the same GPU count, the controller creates one `StatefulSet` named `engine` with pods `engine-1` onward. When GPU counts differ, the controller creates one `StatefulSet` per contiguous GPU-count group (`engine-gpu4`, `engine-gpu2`). Each group uses a distinct `narwhal-inference.com/engine-group` selector label and matching `ordinals.start`, so every pod name ends with its engine number (`engine-gpu4-1`, `engine-gpu2-2`). All engine pods share the `engines` headless Service, the namespace admission policy, and controller RBAC.
 
 ### Pin the release
 

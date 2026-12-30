@@ -211,9 +211,18 @@ def profiling_limits(launches: dict[str, dict], fleet: dict) -> dict:
 
 
 def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
-    """Verify that `fleet['hardware']` matches every engine launch record."""
-    hardware = fleet.get("hardware") or {}
+    """Verify that fleet or per-engine hardware metadata matches every launch record."""
+    shared = fleet.get("hardware") or {}
+    by_iid = {
+        entry["iid"]: entry
+        for entry in fleet.get("engines") or ()
+        if isinstance(entry, dict) and isinstance(entry.get("iid"), str)
+    }
     for role, record in launches.items():
+        iid = f"n{role.removeprefix('engine-')}"
+        own = (by_iid.get(iid) or {}).get("hardware")
+        hardware = own if isinstance(own, dict) else shared
+        prefix = f"{iid}.hardware" if isinstance(own, dict) else "hardware"
         declared = {
             "accelerator": record["accelerator"],
             "accelerators_per_engine": len(record["gpu_ids"]),
@@ -222,6 +231,6 @@ def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
         for field, value in declared.items():
             if hardware.get(field) != value:
                 raise ValueError(
-                    f"{role}: the fleet's hardware.{field} is {hardware.get(field)!r}, but the "
+                    f"{role}: the fleet's {prefix}.{field} is {hardware.get(field)!r}, but the "
                     f"launch record gives {value!r}; correct the fleet or rerun discovery"
                 )

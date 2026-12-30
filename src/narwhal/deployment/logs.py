@@ -210,8 +210,10 @@ def discover_local_logs(
 def _matches_target(role: str, source: str, wanted: set[str]) -> bool:
     role_l = role.lower()
     source_l = source.lower()
+    pod_match = re.fullmatch(r"engine-(?:[a-z0-9-]+-)?([1-9][0-9]*)", source_l)
+    aliases = (f"engine-{pod_match[1]}", f"n{pod_match[1]}") if pod_match else ()
     for target in wanted:
-        if target in (role_l, source_l):
+        if target in (role_l, source_l) or target in aliases:
             return True
         if target in ("engine", "engines") and role_l.startswith("engine"):
             return True
@@ -419,7 +421,11 @@ def resolve_k8s_targets(
         component = str(labels.get("app.kubernetes.io/component") or _infer_local_role(Path(name)))
         if stage is not None and stage.lower() not in name.lower():
             continue
-        if role is not None and role.lower() not in name.lower() and role.lower() != component:
+        if role is not None and not (
+            role.lower() in name.lower()
+            or role.lower() == component
+            or _matches_target(component, name, {role.lower()})
+        ):
             continue
         if wanted and "all" not in wanted and not _matches_target(component, name, wanted):
             continue

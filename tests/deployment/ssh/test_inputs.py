@@ -151,27 +151,32 @@ def test_inputs_refuse_a_missing_or_malformed_input_by_name(env, settings, named
     ("settings", "named"),
     [
         (
-            {"NARWHAL_NODE_1_GPU_IDS": "0,1", "NARWHAL_NODE_2_GPU_IDS": "0,1,2,3"},
-            "engine-1 has 2 GPUs at tensor-parallel size 2, and engine-2 has 4 GPUs at "
-            "tensor-parallel size 4: Narwhal deploys engines of one size",
+            {"NARWHAL_NODE_1_GPU_IDS": "0,1", "NARWHAL_NODE_2_GPU_IDS": "0,1,2"},
+            "engine-1 and engine-2: vLLM NIXL requires one tensor-parallel size to divide",
         ),
         (
             {
-                "NARWHAL_TENSOR_PARALLEL_SIZE": "2",
-                "NARWHAL_NODE_1_GPU_IDS": "0,1",
-                "NARWHAL_NODE_2_GPU_IDS": "0,1,2,3",
+                "NARWHAL_NODE_1_GPU_IDS": "0,1,2,3",
+                "NARWHAL_NODE_2_GPU_IDS": "0,1",
+                "NARWHAL_NODE_1_BLOCK_SIZE": "64",
             },
-            "engine-1 has 2 GPUs at tensor-parallel size 2, and engine-2 has 4 GPUs at "
-            "tensor-parallel size 2",
+            "engine-1 -> engine-2: vLLM NIXL requires equal block sizes",
         ),
         (
-            {"NARWHAL_TENSOR_PARALLEL_SIZE": "2", "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "4"},
-            "engine-1 has tensor-parallel size 2, and engine-2 has tensor-parallel size 4",
+            {
+                "NARWHAL_ENGINE_BACKEND": "sglang",
+                "NARWHAL_NODE_1_GPU_IDS": "0,1",
+                "NARWHAL_NODE_2_GPU_IDS": "0,1,2",
+            },
+            "engine-1 and engine-2: SGLang Mooncake requires one tensor-parallel size to divide",
         ),
         (
-            {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "1"},
-            "engine-1 has 2 GPUs at tensor-parallel size 1, and engine-2 has 2 GPUs at "
-            "tensor-parallel size 2",
+            {
+                "NARWHAL_ENGINE_BACKEND": "trtllm",
+                "NARWHAL_NODE_1_GPU_IDS": "0,1",
+                "NARWHAL_NODE_2_GPU_IDS": "0,1,2,3,4,5",
+            },
+            "engine-1 and engine-2: TensorRT-LLM cache transceiver requires power-of-two",
         ),
         (
             {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "two"},
@@ -192,10 +197,10 @@ def test_inputs_refuse_a_missing_or_malformed_input_by_name(env, settings, named
         ),
     ],
     ids=[
-        "gpus",
-        "gpus-at-one-size",
-        "sizes",
-        "size-of-shared-gpus",
+        "vllm-indivisible",
+        "vllm-block-size",
+        "sglang-indivisible",
+        "trtllm-non-power-of-two",
         "non-decimal-tp",
         "zero-tp",
         "empty-tp",
@@ -215,8 +220,32 @@ def test_inputs_refuse_engines_of_different_sizes(env, settings, named):
         {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_TENSOR_PARALLEL_SIZE": "2"},
         {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "2"},
         {"NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "2", "NARWHAL_NODE_2_GPU_IDS": "0,1"},
+        {"NARWHAL_NODE_1_GPU_IDS": "0,1", "NARWHAL_NODE_2_GPU_IDS": "0,1,2,3"},
+        {"NARWHAL_TENSOR_PARALLEL_SIZE": "2", "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "4"},
+        {"NARWHAL_GPUS_PER_ENGINE": "2", "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "1"},
+        {
+            "NARWHAL_ENGINE_BACKEND": "sglang",
+            "NARWHAL_NODE_1_GPU_IDS": "0,1",
+            "NARWHAL_NODE_2_GPU_IDS": "0,1,2,3",
+        },
+        {
+            "NARWHAL_ENGINE_BACKEND": "trtllm",
+            "NARWHAL_NODE_1_GPU_IDS": "0,1",
+            "NARWHAL_NODE_2_GPU_IDS": "0,1,2,3",
+        },
     ],
-    ids=["same-gpus", "one-engine-named", "shared", "entry-at-the-shared-size", "size-and-gpus"],
+    ids=[
+        "same-gpus",
+        "one-engine-named",
+        "shared",
+        "entry-at-the-shared-size",
+        "size-and-gpus",
+        "vllm-mixed-gpus",
+        "vllm-mixed-tp",
+        "vllm-mixed-shared-gpus",
+        "sglang-mixed-gpus",
+        "trtllm-mixed-gpus",
+    ],
 )
 def test_inputs_accept_engines_of_one_size_or_unknown_size(env, settings):
     inputs(env | settings)
