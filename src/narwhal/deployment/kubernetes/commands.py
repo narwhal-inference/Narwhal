@@ -17,6 +17,7 @@ from ..pipeline import progress, run_record
 from ..pipeline.command_rows import (
     access_logs,
     decision_rows,
+    default_run,
     degraded,
     invalid,
     live_rows,
@@ -693,9 +694,78 @@ def _cluster_down(args: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
+def _only_roll_spec_changed(live: Mapping[str, Any], wanted: Mapping[str, Any]) -> str:
+    """Verify only `spec.engines.image` or `spec.release` differs between `live` and `wanted`."""
+    live_spec = dict(live.get("spec") or {})
+    wanted_spec = dict(wanted.get("spec") or {})
+    if live_spec.get("stopped"):
+        return "cannot roll a stopped fleet; start it with narwhal deploy run --target kubernetes"
+    live_spec.pop("stopped", None)
+    wanted_spec.pop("stopped", None)
+    live_spec.pop("until", None)
+    wanted_spec.pop("until", None)
+    live_spec.pop("release", None)
+    wanted_spec.pop("release", None)
+    live_engines = dict(live_spec.get("engines") or {})
+    wanted_engines = dict(wanted_spec.get("engines") or {})
+    live_engines.pop("image", None)
+    wanted_engines.pop("image", None)
+    live_spec["engines"] = live_engines
+    wanted_spec["engines"] = wanted_engines
+    if live_spec != wanted_spec:
+        return (
+            "only spec.engines.image or spec.release may change for narwhal deploy roll; "
+            "run narwhal deploy run --target kubernetes for other fleet changes"
+        )
+    return ""
+
+
+def _cluster_roll(args: argparse.Namespace, env: dict[str, str]) -> int:
+    """Roll `spec.engines.image` or `spec.release` on a Kubernetes fleet and follow until ready."""
+    refused: list[str] = []
+    if getattr(args, "stop_after", None) is not None:
+        refused.append("--stop-after applies on SSH hosts only")
+    if getattr(args, "allow_outage", False):
+        refused.append("--allow-outage applies on single-router SSH fleets only")
+    if refused:
+        invalid("roll", refused)
+        return 2
+    args.until = None
+    built = _cluster_fleet(args, env)
+    if built is None:
+        return 2
+    if args.run is None:
+        args.run = default_run(args)
+    directory = args.run.resolve()
+    directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    check_directory(directory)
+    session = kubernetes_cli.Session(directory, env)
+    session.check_target()
+    live = session.live()
+    if live is None:
+        invalid(
+            "roll",
+            [
+                f"{env.get(cluster_client.NAMESPACE)} holds no {fleet_resource.KIND}; "
+                "deploy the fleet first with narwhal deploy run --target kubernetes"
+            ],
+        )
+        return 2
+    managers = kubernetes_cli.spec_managers(live)
+    if not managers and (problem := _only_roll_spec_changed(live, built.fleet)):
+        results.record_error("gate_failed", problem, stage="roll")
+        results.set_status("failed_gate")
+        print(f"narwhal: deploy roll: {problem}", file=sys.stderr)
+        return 1
+    args.until = None
+    return _cluster_run(args, env)
+
+
 CLUSTER_COMMANDS: dict[str, Any] = {
     "plan": _cluster_plan,
     "run": _cluster_run,
+    "roll": _cluster_roll,
     "status": _cluster_status,
     "down": _cluster_down,
 }

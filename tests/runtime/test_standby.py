@@ -354,6 +354,51 @@ async def test_a_standby_takes_over_from_a_primary_of_the_earlier_release_and_wa
     assert "the primary router-a:1 runs an earlier release" in caplog.text
 
 
+@pytest.mark.anyio
+async def test_standby_takeover_from_earlier_release_preserves_accepted_builds(
+    make_router,
+    write_profiles,
+    lease_path,
+    lease,
+    token,
+    earlier,
+    contract,
+    upgrade,
+    two_builds,
+    monkeypatch,
+):
+    from narwhal.runtime.lifecycle import identity as identity_module
+
+    write_profiles(["p0", "d0", "d1"])
+    holder = FileLease(lease_path, "router-a:1", 5.0)
+    assert holder.claim()
+    primary = make_router(engine_contract=contract)
+    primary.lease_epoch = holder.epoch
+    primary.lease_holder = holder.holder
+    two_builds(primary, ["d1"], upgrade)
+    primary.lifecycle.process_starts.update(dict.fromkeys(primary.membership.ids, 1.0))
+
+    doc = state.answer(primary, None)
+    doc["builds"].pop("origin", None)
+
+    standby = make_router(engine_contract=contract)
+    standby.standby = True
+
+    async def fake_check(router, engines=None):
+        router.lifecycle.identities_ready = True
+        return []
+
+    monkeypatch.setattr(identity_module, "check_process_identities", fake_check)
+
+    await shadow(standby, lease, Primary(READY, earlier(doc)), token)
+
+    assert (standby.standby, standby.failover_blocked) == (False, "")
+    assert (standby.builds.current, standby.builds.next) == (contract, upgrade)
+    assert standby.builds.bound == ("d1",)
+    assert standby.builds.on_next == {"d1"}
+    assert standby.scheduler.builds == {"p0": "current", "d0": "current", "d1": "next"}
+
+
 @pytest.mark.parametrize(
     ("change", "lease_age_s"),
     [

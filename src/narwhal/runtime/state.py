@@ -495,7 +495,12 @@ def _resolve_builds(
         return None, None, None
     saved = EngineBuilds.restore(raw)
     origin = router.builds.origin
-    if origin not in (saved.origin, saved.current and saved.current.fingerprint()):
+    known = (
+        saved.origin,
+        saved.current and saved.current.fingerprint(),
+        saved.next and saved.next.fingerprint(),
+    )
+    if origin not in known:
         log.info("handoff engine builds dropped: the fleet file sets another engine_contract")
         return None, None, None
     fleet = router.cfg.engine_contract

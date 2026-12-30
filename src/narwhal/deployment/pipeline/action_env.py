@@ -69,7 +69,13 @@ def environment(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[st
                 )
                 return None
         try:
-            planned = args.action in ("plan", "run")
+            planned = args.action in ("plan", "run") or (
+                args.action == "roll"
+                and (
+                    getattr(args, "release", None) is not None
+                    or getattr(args, "release_manifest", None) is not None
+                )
+            )
             skipped = bool(getattr(args, "skip_signature_check", False))
             written = bool(getattr(args, "fleet_written", None))
             loaded = fleet_spec.load(

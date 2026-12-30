@@ -545,3 +545,41 @@ def test_apply_keeps_changed_fleet_file_contract(upgrading, make_router, contrac
 
     assert replacement.cfg.engine_contract == changed
     assert replacement.builds.next is None
+
+
+def test_apply_decodes_v2_handoff_carrying_accepted_builds_without_origin(
+    upgrading, make_router, contract, upgrade, token, earlier_signature
+):
+    doc = copy.deepcopy(state.snapshot(upgrading))
+    doc["schema_version"] = 2
+    doc.pop("nonce", None)
+    doc.pop("demand_risk", None)
+    doc["builds"].pop("origin", None)
+    body = body_of(doc)
+
+    verified = state.verified(body, earlier_signature(doc, body, token), token, NONCE)
+    assert state.earlier_release(verified)
+
+    replacement = make_router(engine_contract=contract)
+    report = state.apply(replacement, verified)
+
+    assert report.applied
+    assert (replacement.builds.current, replacement.builds.next) == (contract, upgrade)
+    assert replacement.builds.bound == ("d1",)
+    assert replacement.builds.on_next == {"d1"}
+    assert replacement.builds.origin == contract.fingerprint()
+    assert replacement.scheduler.builds == {"p0": "current", "d0": "current", "d1": "next"}
+
+
+def test_apply_preserves_mid_roll_builds_when_standby_fleet_matches_next_contract(
+    upgrading, make_router, contract, upgrade
+):
+    replacement = make_router(engine_contract=upgrade)
+
+    report = state.apply(replacement, state.snapshot(upgrading))
+
+    assert report.applied
+    assert (replacement.builds.current, replacement.builds.next) == (contract, upgrade)
+    assert replacement.builds.bound == ("d1",)
+    assert replacement.builds.on_next == {"d1"}
+    assert replacement.scheduler.builds == {"p0": "current", "d0": "current", "d1": "next"}

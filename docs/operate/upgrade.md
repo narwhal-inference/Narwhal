@@ -1,11 +1,11 @@
 ---
-description: Upgrade an SSH or Kubernetes fleet to a new release, roll an engine image on SSH hosts or Kubernetes, and roll manually started routers.
+description: Upgrade an SSH or Kubernetes fleet across Narwhal releases, roll an engine image or release while serving, and roll manually started routers.
 type: guide
 ---
 
 # Upgrading a fleet
 
-On SSH hosts, pin the new release in the fleet file and rerun the deployment, or [roll an engine image](#roll-an-engine-image-on-ssh-hosts) in place. On Kubernetes, apply the new CustomResourceDefinition (CRD), upgrade the Helm release, and update the NarwhalFleet. You can also [roll an engine image](#roll-an-engine-image-on-kubernetes) in place on Kubernetes.
+On SSH hosts, use `narwhal deploy roll` to [roll an engine image or release](#roll-an-engine-image-or-release-on-ssh-hosts), or run `narwhal deploy run` during a maintenance window. On Kubernetes, apply the new CustomResourceDefinition (CRD), upgrade the Helm release, and update the NarwhalFleet with `narwhal deploy roll --target kubernetes` or GitOps. You can [roll an engine image or release on Kubernetes](#roll-an-engine-image-or-release-on-kubernetes) while serving.
 
 To verify a release and read its manifest digest, see [Verifying a release](../deploy/release.md). For chart setup details, see [Helm chart installation](../deploy/helm-chart.md).
 
@@ -14,7 +14,7 @@ To verify a release and read its manifest digest, see [Verifying a release](../d
 - [Verify the new release](../deploy/release.md) and record its version and release manifest SHA-256.
 - For SSH hosts, install `cosign` v3 on the management workstation.
 - For Kubernetes, use an identity with permission to update the CRD and the Helm release.
-- Schedule a maintenance window for a full release upgrade.
+- Schedule a maintenance window if you run a full `narwhal deploy run` instead of a rolling upgrade.
 
 ## Upgrade a fleet on SSH hosts
 
@@ -81,27 +81,32 @@ narwhal fleet status
 
 `narwhal deploy status` reports `passed` for every stage, and `narwhal fleet status` prints `Every engine matches the fleet file.`
 
-## Roll an engine image on SSH hosts
+<a id="roll-an-engine-image-on-ssh-hosts"></a>
 
-`narwhal deploy roll` updates `spec.engines.image` on a running SSH fleet one engine at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds).
+## Roll an engine image or release on SSH hosts
+
+`narwhal deploy roll` updates `spec.engines.image`, `spec.release`, or both on a running SSH fleet while serving. When `spec.engines.image` changes, it replaces engines one at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds). When `spec.release` changes, it pulls new release images, upgrades sidecars and the witness, rolls routers standby-first, and updates HAProxy.
 
 Requirements:
 
-- At least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
-- `spec.ssh.standby` is unset, `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
+- For an engine-image roll, at least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
+- For a release-only roll with no engine-image change, any fleet with at least two engines qualifies.
+- For a paired router fleet (`spec.ssh.standby` set), both routers must be healthy and the standby must report `shadowing` before rolling.
+- For a single-router fleet (`spec.ssh.standby` unset), pass `--allow-outage` to accept the brief outage while the sole router restarts. Without `--allow-outage`, `roll` refuses a release upgrade before changing any host.
+- For an engine-image roll, `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
 - On multi-engine hosts, `NARWHAL_ENGINE_ENV` sets `UCX_CUDA_IPC_CACHE=n` for CUDA IPC (UCX 1.22+ on vLLM), or `MOONCAKE_PROTOCOL` to `tcp` or `rdma` on SGLang.
 - Every engine shows `active` and `in placement` in `narwhal fleet status`.
-- Only `spec.engines.image` changed since `narwhal deploy run`, and the new image keeps the same model and KV cache layout.
+- Only `spec.engines.image` or `spec.release` changed since `narwhal deploy run`. Any new engine image must keep the same model and KV cache layout.
 
-Set the new digest in `spec.engines.image` and run:
+Update `spec.release`, `spec.engines.image`, or both in the fleet file and run:
 
 ```bash
 narwhal deploy roll
 ```
 
-Pass `--stop-after N` (`N >= 2`) to pause after `N` engines, then rerun `narwhal deploy roll` to finish. If the first pair fails validation, `roll` restores the previous image. On a later failure or interrupt, fix the cause and rerun `narwhal deploy roll` to resume.
+Pass `--release-manifest FILE` when the workstation cannot reach GitHub. Pass `--stop-after N` (`N >= 2`) during an engine-image roll to pause after `N` engines, then rerun `narwhal deploy roll` to finish. If the first pair fails validation, `roll` restores the previous image. On a later failure or interrupt, fix the cause and rerun `narwhal deploy roll` to resume.
 
-After a promoted `narwhal deploy roll`, `narwhal deploy plan` and `narwhal deploy run` adopt the rolled containers and limits into the run record. Unchanged fleets hold every stage with zero restarts. If you also change another fleet setting such as `spec.slo`, `run` executes only the stages affected by that change. Neither `plan` nor `run` adopts an incomplete `--stop-after` roll or a failed later roll.
+Routers accept handoff snapshots from the preceding release and keep accepted engine builds across failover. Upgrade one release compatibility window at a time. After routers and sidecars finish upgrading, `narwhal deploy roll` updates the run record. The next `narwhal deploy plan` and `narwhal deploy run` hold every stage with zero restarts. If you also change another fleet setting such as `spec.slo`, `run` executes only the stages affected by that change. Neither `plan` nor `run` adopts an incomplete `--stop-after` roll or a failed later roll.
 
 ## Upgrade a fleet on Kubernetes
 
@@ -153,21 +158,30 @@ narwhal deploy status --target kubernetes
 
 `status` prints the NarwhalFleet conditions. The upgrade is complete when `Ready` is `True` with no `Stalled:` line.
 
-## Roll an engine image on Kubernetes
+<a id="roll-an-engine-image-on-kubernetes"></a>
 
-Changing only `spec.engines.image` on a running Kubernetes fleet rolls the engine pods one at a time using [engine builds](../concepts/engine-lifecycle.md#engine-builds).
+## Roll an engine image or release on Kubernetes
+
+Changing only `spec.engines.image`, `spec.release`, or chart Narwhal images rolls a running Kubernetes fleet while serving. The router `StatefulSet` uses `OnDelete`. The controller checks peer health, replaces the standby pod first, checks `shadowing`, and then replaces the primary pod.
 
 Requirements:
 
-- At least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
-- `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
+- For an engine-image roll, at least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
+- For a release-only roll with sidecar pod replacement, at least three engines with at least two able to prefill and two able to decode. On a two-engine fleet, the controller keeps the running engine pods in place and rolls the router pair and HAProxy.
+- For engine pod replacement, `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
 - On multi-engine nodes, `spec.engines.launch` sets `UCX_CUDA_IPC_CACHE=n` for CUDA IPC on vLLM (UCX 1.22+), or `MOONCAKE_PROTOCOL` to `tcp` or `rdma` on SGLang.
-- Every engine shows `active` and `in placement` in `narwhal fleet status`.
-- Only `spec.engines.image` changed since the last passed reconciliation, and the new image keeps the same model and KV cache layout.
+- Every engine shows `active` and `in placement` in `narwhal fleet status`, and both router pods are healthy.
+- Only `spec.engines.image` or `spec.release` changed since the last passed reconciliation. Any new engine image must keep the same model and KV cache layout.
 
-Update `spec.engines.image` to the new digest and apply the NarwhalFleet. The controller inspects the candidate image with zero-GPU Jobs, replaces an initial prefill-decode pair, and then rolls the remaining pods one by one. After promoting the build, the controller rolls the router pair to the new fleet file and leaves all stages held on the next pass.
+For a Narwhal release upgrade, first apply the new CRD and upgrade the Helm chart. Then update `spec.release` or `spec.engines.image` in the fleet file and run:
 
-If a check fails before promotion, the controller sets `Stalled` to `True` (`"reason": "StageFailed"`) while the remaining engines keep serving. Fix the image or node issue, then trigger another reconciliation. If another field changed or the fleet has too few engines, the controller falls back to a full `discover` pass.
+```bash
+narwhal deploy roll --target kubernetes
+```
+
+`narwhal deploy roll --target kubernetes` refuses changes outside `spec.engines.image` and `spec.release`, applies the NarwhalFleet, and follows reconciliation until ready. You can also apply the NarwhalFleet through GitOps. For an engine-image change, the controller inspects the candidate image with zero-GPU Jobs and replaces an initial prefill-decode pair. It then rolls the remaining pods one by one, promotes the build, and rolls the router pair standby-first.
+
+If a check fails before promotion, or if the standby is not shadowing, the controller sets `Stalled` to `True` (`"reason": "StageFailed"`). The remaining engines and primary router keep serving. Fix the reported cause, then trigger another reconciliation. If another field changed or an engine-image roll has too few engines, the controller falls back to a full `discover` pass.
 
 ## Upgrade across the control token on read routes
 

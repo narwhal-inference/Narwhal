@@ -82,9 +82,9 @@ DESCRIPTIONS = {
     "down": "Stop the monitoring stack, load balancer, routers, sidecars and engines that the "
     "run started. On SSH hosts, stop each one only while its recorded identity still "
     "matches, and print each as stopped or not running.",
-    "roll": "Upgrade a running SSH fleet to spec.engines.image one engine at a time while "
-    "traffic continues. Drain, relaunch, profile, and calibrate a prefill and decode pair first, "
-    "then replace the remaining members and promote the build.",
+    "roll": "Upgrade a running SSH or Kubernetes fleet across spec.engines.image or spec.release "
+    "changes while serving. Rolls engines or sidecars one at a time, then upgrades any router pair "
+    "standby-first and updates HAProxy.",
     "discover": "Inspect GPUs, the engine image, and the checkpoint on every host in the "
     "fleet file using each host's pinned host key. Writes the host inventory, launch records, "
     "fleet.json, and deployment.env.",
@@ -288,8 +288,8 @@ def add_commands(commands: Any) -> None:
                     "--timeout",
                     type=positive_seconds,
                     metavar="SECONDS",
-                    help="timeout in seconds for each router request or drain wait "
-                    f"(default: {ssh_rollout.DEFAULT_TIMEOUT_S:g})",
+                    help="timeout in seconds for each router request, drain wait, or Kubernetes "
+                    f"reconciliation follow (default: {ssh_rollout.DEFAULT_TIMEOUT_S:g})",
                 )
                 action.add_argument(
                     "--stop-after",
@@ -297,6 +297,38 @@ def add_commands(commands: Any) -> None:
                     metavar="N",
                     help="number of engines to upgrade before pausing without promotion, "
                     "at least 2",
+                )
+                action.add_argument(
+                    "--allow-outage",
+                    action="store_true",
+                    help="accept the serving outage when upgrading the sole router of a "
+                    "single-router SSH fleet",
+                )
+                action.add_argument(
+                    "--namespace",
+                    metavar="NAME",
+                    help="Kubernetes namespace for the fleet with --target kubernetes",
+                )
+                roll_release = action.add_mutually_exclusive_group()
+                roll_release.add_argument(
+                    "--release",
+                    metavar="VERSION",
+                    help="Narwhal version whose release manifest to fetch from GitHub over "
+                    "HTTPS, matching spec.release.version (default: spec.release.version)",
+                )
+                roll_release.add_argument(
+                    "--release-manifest",
+                    type=Path,
+                    metavar="FILE",
+                    help=f"local {release_manifest.FILE_NAME} file matching "
+                    "spec.release.manifestSha256. On SSH hosts, cosign checks its signature "
+                    "against FILE.sigstore.json",
+                )
+                action.add_argument(
+                    "--skip-signature-check",
+                    action="store_true",
+                    help="skip the cosign signature check on --release-manifest for SSH hosts "
+                    "and print a warning",
                 )
                 continue
             if name == "run":
@@ -1013,8 +1045,13 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.action == "roll":
         if args.target is None:
             args.target = target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
-        if args.target != "ssh":
-            invalid("roll", ["--target: deploy roll replaces engines on SSH hosts only"])
+        if args.target not in ("ssh", "kubernetes"):
+            invalid("roll", ["--target: deploy roll supports ssh and kubernetes targets only"])
+            return 2
+        try:
+            check_signature(args)
+        except ValueError as error:
+            invalid("roll", [str(error)])
             return 2
     found = action_env.environment(args, environ)
     if found is None:
@@ -1022,6 +1059,8 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     env = found
     if args.action == "roll":
         try:
+            if args.target == "kubernetes":
+                return CLUSTER_COMMANDS["roll"](args, env)
             return ssh_rollout.roll_command(args, env)
         except RunLocked as error:
             found_lock = getattr(error, "stale_lock", None)
