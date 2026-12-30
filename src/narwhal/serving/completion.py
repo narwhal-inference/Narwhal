@@ -6,12 +6,15 @@ import base64
 import binascii
 import re
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..engines.stream import SseEvent
 from .media import DECODED_PIXELS, image_size, part_media, part_types
 
-_INTEGER_FIELDS = ("n", "best_of", "max_tokens", "max_completion_tokens")
+if TYPE_CHECKING:
+    from ..engines.dialect import EngineDialect
+
+_INTEGER_FIELDS = ("n", "best_of", "max_tokens", "max_completion_tokens", "truncate_prompt_tokens")
 _STREAM_OPTION_FLAGS = ("include_usage", "continuous_usage_stats")
 MAX_INTEGER = 2**63 - 1
 MAX_TOKEN_ID = 2**64 - 1
@@ -20,7 +23,7 @@ INLINE_AUDIO = "WAV, FLAC, Ogg or MP3 audio in base64"
 VIDEO_SOURCE = "video_url in messages must be a web URL from a host in serving.media_domains"
 # Match stricter syntax than standard URL parsers so engines cannot parse a different host.
 _WEB_URL = re.compile(r"https?://([a-z0-9.-]+)(?::[0-9]+)?(?:[/?#][^\s\\]*)?", re.ASCII | re.I)
-UNCOUNTED_RENDER_FIELDS = ("truncate_prompt_tokens", "documents", "reasoning_effort")
+RENDER_FIELDS = ("truncate_prompt_tokens", "documents", "reasoning_effort")
 
 
 def output_cap(body: dict[str, Any]) -> int:
@@ -42,11 +45,18 @@ def _multimodal(body: dict[str, Any]) -> bool:
     return False
 
 
-def cacheable_render(body: dict[str, Any]) -> bool:
+def cacheable_render(
+    body: dict[str, Any], dialect: EngineDialect | None = None, *, architecture: str = ""
+) -> bool:
     """Return True when prefix-cache lookup can match the tokenized prompt."""
-    return not _multimodal(body) and all(
-        body.get(field) is None for field in UNCOUNTED_RENDER_FIELDS
+    if _multimodal(body):
+        return False
+    supported = (
+        dialect.render_fields_cacheable(body, architecture=architecture)
+        if dialect is not None
+        else ()
     )
+    return all(body.get(field) is None or field in supported for field in RENDER_FIELDS)
 
 
 def one_prompt(prompt: list[Any]) -> bool:
@@ -235,6 +245,14 @@ def completion_body_error(
             return "tools must be an array of objects", "tools"
         if any(tool.get("type", "function") != "function" for tool in tools):
             return "tools must have type function", "tools"
+    documents = body.get("documents")
+    if documents is not None and (
+        not isinstance(documents, list) or any(not isinstance(doc, dict) for doc in documents)
+    ):
+        return "documents must be an array of objects", "documents"
+    effort = body.get("reasoning_effort")
+    if effort is not None and not isinstance(effort, str):
+        return "reasoning_effort must be a string", "reasoning_effort"
     return None
 
 

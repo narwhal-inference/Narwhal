@@ -41,6 +41,8 @@ class EngineDialect(ABC):
     decode_reserved_tokens: ClassVar[int] = 0
     kv_reserved_blocks: ClassVar[int] = 0
     render_passthrough: ClassVar[tuple[str, ...]] = ()
+    # Render fields verified to tokenize identically to completions on this backend.
+    cacheable_render_fields: ClassVar[tuple[str, ...]] = ()
     # Chat media types tested with Narwhal on this backend.
     media_types: ClassVar[tuple[str, ...]] = ()
     transfer_report_headers: ClassVar[Mapping[str, str]] = {}
@@ -79,6 +81,12 @@ class EngineDialect(ABC):
         """Return True when the engine streams token IDs on the given endpoint."""
         return self.token_ids
 
+    def render_fields_cacheable(
+        self, body: dict[str, Any], *, architecture: str = ""
+    ) -> tuple[str, ...]:
+        """Return render fields that this backend tokenizes identically to completions."""
+        return self.cacheable_render_fields
+
     def tokenize_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:
         """Build a tokenize request payload from a completion or chat request body."""
         payload: dict[str, Any] = {"model": model}
@@ -91,6 +99,11 @@ class EngineDialect(ABC):
             payload["prompt"] = body.get("prompt", "")
             if "add_special_tokens" in body:
                 payload["add_special_tokens"] = body["add_special_tokens"]
+            if (
+                "truncate_prompt_tokens" in self.tokenize_passthrough
+                and "truncate_prompt_tokens" in body
+            ):
+                payload["truncate_prompt_tokens"] = body["truncate_prompt_tokens"]
         return payload
 
     def render_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:

@@ -25,8 +25,42 @@ class VllmDialect(EngineDialect):
         "add_generation_prompt",
         "add_special_tokens",
     )
+    cacheable_render_fields = ("documents", "reasoning_effort")
     kv_reserved_blocks = 1
     media_types = ("image",)
+
+    def render_fields_cacheable(
+        self, body: dict[str, Any], *, architecture: str = ""
+    ) -> tuple[str, ...]:
+        """Return render fields whose `/tokenize` output matches `/v1/chat/completions`."""
+        kwargs = body.get("chat_template_kwargs")
+        if "messages" in body and kwargs is not None and not isinstance(kwargs, dict):
+            return ()
+        if architecture == "GptOssForCausalLM":
+            return ("documents",)
+        return self.cacheable_render_fields
+
+    def tokenize_request(self, model: str | None, body: dict[str, Any]) -> dict[str, Any]:
+        """Build a vLLM `/tokenize` payload with chat-template render fields merged."""
+        payload = super().tokenize_request(model, body)
+        if "messages" not in body:
+            return payload
+        documents = body.get("documents")
+        effort = body.get("reasoning_effort")
+        if documents is None and effort is None:
+            return payload
+        existing = payload.get("chat_template_kwargs")
+        if existing is not None and not isinstance(existing, dict):
+            return payload
+        merged = dict(existing) if isinstance(existing, dict) else {}
+        if documents is not None:
+            merged["documents"] = documents
+        if isinstance(effort, str):
+            merged["reasoning_effort"] = effort
+            if "enable_thinking" not in (existing or {}):
+                merged["enable_thinking"] = effort != "none"
+        payload["chat_template_kwargs"] = merged
+        return payload
 
     def request_id(self, rid: str) -> tuple[dict[str, str], dict[str, Any]]:
         """Return the headers and body fields that attach `rid` to an engine request."""

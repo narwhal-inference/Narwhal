@@ -229,14 +229,18 @@ class RequestSizer:
     def _build_inputs(
         self, body: dict[str, Any], token_ids: Sequence[int]
     ) -> list[tuple[str, CacheNamespace, set[int], list[str] | None]]:
-        if len(token_ids) < 2 or not cacheable_render(body):
+        if len(token_ids) < 2:
             return []
+        dialect = self.router.engines.dialect
         builds = self.router.builds
         if builds.next is None or not builds.on_next:
+            contract = self.router.cfg.engine_contract
             sizes = self.router.residency.block_sizes()
             if (
                 not sizes
-                or (namespace := self._namespace(body, self.router.cfg.engine_contract)) is None
+                or contract is None
+                or (namespace := self._namespace(body, contract)) is None
+                or not cacheable_render(body, dialect, architecture=contract.model_architecture)
             ):
                 return []
             return [(namespace.tokenizer, namespace, sizes, None)]
@@ -253,7 +257,12 @@ class RequestSizer:
                 for iid in iids
                 if (view := views.get(iid)) is not None and view.known and view.block_size
             }
-            if sizes and (namespace := self._namespace(body, contract)) is not None:
+            if (
+                sizes
+                and contract is not None
+                and (namespace := self._namespace(body, contract)) is not None
+                and cacheable_render(body, dialect, architecture=contract.model_architecture)
+            ):
                 inputs.append((namespace.tokenizer, namespace, sizes, iids))
         return inputs
 
