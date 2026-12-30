@@ -81,6 +81,7 @@ class GlobalScheduler:
         self.switch_hold_s = 15.0
         self.stale_handoff: Callable[[str, str], bool] | None = None
         self.recheck_cache_evidence: Callable[[Request, float], None] | None = None
+        self.unbacked_gpu_locality: Callable[[str], int] | None = None
         self.roles = RoleChanges(self, flip_history)
         self.unserved = 0
         self.outcomes = OutcomeWindow(clock, outcome_bucket_s, outcome_retained_s)
@@ -461,7 +462,12 @@ class GlobalScheduler:
         return min(floors) if floors else None
 
     def fleet_may_prefill_within(
-        self, request: Request, budget_s: float, unknown_caches: Collection[str] = ()
+        self,
+        request: Request,
+        budget_s: float,
+        unknown_caches: Collection[str] = (),
+        *,
+        unknown_host_caches: Collection[str] = (),
     ) -> bool:
         """Return True when any eligible engine can prefill `request` within `budget_s`."""
         for iid, inst in self.monitor.instances.items():
@@ -472,6 +478,7 @@ class GlobalScheduler:
             if not profiles or any(
                 prefill_seconds(profile, request) * correction <= budget_s
                 or (iid in unknown_caches and profile.cached_ttft_a is not None)
+                or (iid in unknown_host_caches and profile.host_cached_ttft_a is not None)
                 for profile in profiles
             ):
                 return True
@@ -796,7 +803,7 @@ class GlobalScheduler:
             request.borrowed = chosen.iid in borrowed
         if not served:
             self.unserved += 1
-        if request.phase is Phase.PREFILL and request.cached_tokens:
+        if request.phase is Phase.PREFILL and (request.cached_tokens or request.host_cached_tokens):
             request.cache_placement = self._cache_placement(
                 request, chosen, candidates, prices, probation, borrowed
             )
@@ -826,7 +833,7 @@ class GlobalScheduler:
         """Refresh prefix-cache evidence for a prefill request."""
         if (
             request.phase is Phase.PREFILL
-            and request.cached_tokens
+            and (request.cached_tokens or request.host_cached_tokens)
             and self.recheck_cache_evidence is not None
         ):
             self.recheck_cache_evidence(request, fresh_s)
@@ -890,7 +897,7 @@ class GlobalScheduler:
         if profile is None:
             return None
         correction = self.monitor.prefill_correction(chosen.iid)
-        return {
+        summary: dict[str, Any] = {
             "placed_iid": chosen.iid,
             "placed_cached_tokens": request.cached_tokens.get(chosen.iid, 0),
             "evidence_sequence": request.cache_sequences.get(chosen.iid),
@@ -899,6 +906,9 @@ class GlobalScheduler:
             "prefill_correction": correction,
             "cold_choice_iid": self._cold_choice(request, candidates, prices, probation, borrowed),
         }
+        if request.host_cached_tokens:
+            summary["placed_host_cached_tokens"] = request.host_cached_tokens.get(chosen.iid, 0)
+        return summary
 
     def _cold_choice(
         self,
@@ -966,6 +976,11 @@ class GlobalScheduler:
 
 
 def _cached_on(iid: str, request: Request, residents: Iterable[Request]) -> bool:
-    return request.cached_tokens.get(iid, 0) > 0 or any(
-        r.cached_tokens.get(iid, 0) > 0 for r in residents
+    return (
+        request.cached_tokens.get(iid, 0) > 0
+        or request.host_cached_tokens.get(iid, 0) > 0
+        or any(
+            r.cached_tokens.get(iid, 0) > 0 or r.host_cached_tokens.get(iid, 0) > 0
+            for r in residents
+        )
     )

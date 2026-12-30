@@ -688,7 +688,12 @@ Router prefix-cache residency view for one engine.
 | `epoch` | string or null | Epoch of the sidecar's residency index, which changes when the sidecar restarts. Null before the first snapshot, and after the router drops the view on a failed refresh, a missing attestation sidecar or an engine with no cache events. |
 | `sequence` | integer or null | Sequence number of the latest cache event batch in the view. Null before the first snapshot, after the router drops the view, and while the sidecar has applied no batch. |
 | `block_size` | integer or null | Tokens in one cache block of the engine. Null until the router reads it from a sidecar that has seen a stored block. |
-| `resident_blocks` | map of integers | Resident block identities, counted by cache group. |
+| `resident_blocks` | map of integers | Resident GPU block identities, counted by cache group. |
+| `host_known` | boolean | True when the engine's host-RAM prefix cache view is known. |
+| `host_reason` | string | Reason the sidecar or router gives for the host-RAM cache view state. |
+| `host_block_size` | integer or null | Tokens in one host-RAM cache block, or null until a host block is stored. |
+| `host_pool` | string or null | Shared host or rack KV pool identifier reported by the sidecar, or null. |
+| `host_resident_blocks` | map of integers | Resident host-RAM block identities, counted by cache group. |
 | `resyncs` | integer | Full snapshots read from the sidecar. |
 
 #### `decode_floor`

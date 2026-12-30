@@ -29,6 +29,9 @@ TOKENIZE_BACKOFF_MAX_S = 30.0
 ESTIMATE_LOG_S = 60.0
 
 Sizing = tuple[int, dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]], str]
+TieredSizing = tuple[
+    int, dict[str, int], dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]], str
+]
 
 
 def _slow(exc: EngineError) -> bool:
@@ -64,7 +67,12 @@ class RequestSizer:
         self._estimates_logged = (0, float("-inf"))
 
     async def size(self, body: dict[str, Any]) -> Sizing:
-        """Count or estimate prompt tokens and match prefix-cache blocks across engines."""
+        """Count or estimate prompt tokens and match GPU prefix-cache blocks across engines."""
+        count, cached, _, sequences, identities, source = await self.size_tiered(body)
+        return count, cached, sequences, identities, source
+
+    async def size_tiered(self, body: dict[str, Any]) -> TieredSizing:
+        """Count or estimate prompt tokens and match GPU and host prefix-cache blocks."""
         prompt = body.get("prompt")
         if (
             "messages" not in body
@@ -72,7 +80,7 @@ class RequestSizer:
             and prompt
             and non_negative_ints(prompt)
         ):
-            return len(prompt), *(await self._cache_evidence(body, prompt)), "prompt"
+            return len(prompt), *(await self._cache_evidence_tiered(body, prompt)), "prompt"
         parts = prompt_parts(body) if "messages" in body else None
         media = parts is not None and bool(parts.pixels)
         if self.router.cfg.tokenize:
@@ -126,9 +134,13 @@ class RequestSizer:
                     text = len(parts.text) / self.router.cfg.chars_per_token
                     self.media.learn(parts, got.count - text)
                 if got.token_ids is None:
-                    return got.count, {}, {}, {}, "engine"
-                return got.count, *(await self._cache_evidence(body, got.token_ids)), "engine"
-        return self.estimate_length(body), {}, {}, {}, "estimate"
+                    return got.count, {}, {}, {}, {}, "engine"
+                return (
+                    got.count,
+                    *(await self._cache_evidence_tiered(body, got.token_ids)),
+                    "engine",
+                )
+        return self.estimate_length(body), {}, {}, {}, {}, "estimate"
 
     def _estimated(self, reason: object) -> None:
         self.media_estimates += 1
@@ -179,6 +191,33 @@ class RequestSizer:
             if matched:
                 identities[fingerprint] = matched
         return cached, sequences, identities
+
+    async def _cache_evidence_tiered(
+        self, body: dict[str, Any], token_ids: Sequence[int]
+    ) -> tuple[dict[str, int], dict[str, int], dict[str, int], dict[str, dict[int, list[bytes]]]]:
+        if not self.router.residency.has_host_cache():
+            gpu_only, seqs_only, ids_only = await self._cache_evidence(body, token_ids)
+            return gpu_only, {}, seqs_only, ids_only
+        cached: dict[str, int] = {}
+        host_cached: dict[str, int] = {}
+        sequences: dict[str, int] = {}
+        identities: dict[str, dict[int, list[bytes]]] = {}
+        offload = len(token_ids) > HASH_THREAD_TOKENS
+        for fingerprint, namespace, sizes, engines in self._build_inputs(body, token_ids):
+            if offload:
+                by_size = await asyncio.to_thread(_hash_prompt, namespace, token_ids, sizes)
+            else:
+                by_size = _hash_prompt(namespace, token_ids, sizes)
+            found, seqs, matched = self.router.residency.match(by_size, engines=engines, tiers=True)
+            for iid, (gpu_tokens, host_tokens) in found.items():
+                if gpu_tokens > 0:
+                    cached[iid] = gpu_tokens
+                if host_tokens > 0:
+                    host_cached[iid] = host_tokens
+            sequences.update(seqs)
+            if matched:
+                identities[fingerprint] = matched
+        return cached, host_cached, sequences, identities
 
     async def _cache_evidence(
         self, body: dict[str, Any], token_ids: Sequence[int]
@@ -274,6 +313,9 @@ class RequestSizer:
         """Refresh `request` prefix-cache hits unless its last check is within `fresh_s`."""
         now = self.router._clock()
         checked = request.cache_checked_at
+        use_tiers = bool(request.host_cached_tokens) or (
+            bool(request.cached_tokens) and self.router.residency.has_host_cache()
+        )
         if (
             checked is not None
             and 0.0 <= now - checked < fresh_s
@@ -281,39 +323,98 @@ class RequestSizer:
                 (view := self.router.residency.views.get(iid)) is not None and view.known
                 for iid in request.cached_tokens
             )
+            and (
+                not use_tiers
+                or all(
+                    (view := self.router.residency.views.get(iid)) is not None
+                    and view.known
+                    and view.host_known
+                    and (
+                        not view.shared_pools()
+                        or all(
+                            peer.known and peer.host_known
+                            for peer in self.router.residency.views.values()
+                            if peer is not view and peer.supported
+                        )
+                    )
+                    for iid in request.host_cached_tokens
+                )
+            )
         ):
             return
         request.cache_checked_at = now
         before = dict(request.cached_tokens)
         builds = self.router.builds
+        if not use_tiers:
+            if builds.next is None:
+                fingerprint = self._fingerprint_of(self.router.cfg.engine_contract)
+                cached, sequences, _ = self.router.residency.match(
+                    request.cache_identities.get(fingerprint, {}),
+                    engines=request.cached_tokens.keys(),
+                )
+            else:
+                groups: dict[str, list[str]] = {}
+                for iid in request.cached_tokens:
+                    contract = builds.contract(builds.build(iid)) or self.router.cfg.engine_contract
+                    groups.setdefault(self._fingerprint_of(contract), []).append(iid)
+                cached, sequences = {}, {}
+                for fingerprint, iids in groups.items():
+                    found, seqs, _ = self.router.residency.match(
+                        request.cache_identities.get(fingerprint, {}),
+                        engines=iids,
+                    )
+                    cached.update(found)
+                    sequences.update(seqs)
+            for iid in list(request.cached_tokens):
+                if iid in cached:
+                    request.cached_tokens[iid] = cached[iid]
+                    if iid in sequences:
+                        request.cache_sequences[iid] = sequences[iid]
+                else:
+                    del request.cached_tokens[iid]
+                    request.cache_sequences.pop(iid, None)
+            if request.cached_tokens != before:
+                self.router.controller.demand.reprice_arrival(request)
+            return
+        before_host = dict(request.host_cached_tokens)
+        tracked = set(request.cached_tokens) | set(request.host_cached_tokens)
         if builds.next is None:
             fingerprint = self._fingerprint_of(self.router.cfg.engine_contract)
-            cached, sequences, _ = self.router.residency.match(
+            tiered, sequences, _ = self.router.residency.match(
                 request.cache_identities.get(fingerprint, {}),
-                engines=request.cached_tokens.keys(),
+                engines=tracked,
+                tiers=True,
             )
         else:
-            groups: dict[str, list[str]] = {}
-            for iid in request.cached_tokens:
+            groups = {}
+            for iid in tracked:
                 contract = builds.contract(builds.build(iid)) or self.router.cfg.engine_contract
                 groups.setdefault(self._fingerprint_of(contract), []).append(iid)
-            cached, sequences = {}, {}
+            tiered, sequences = {}, {}
             for fingerprint, iids in groups.items():
-                found, seqs, _ = self.router.residency.match(
+                found_tiered, seqs, _ = self.router.residency.match(
                     request.cache_identities.get(fingerprint, {}),
                     engines=iids,
+                    tiers=True,
                 )
-                cached.update(found)
+                tiered.update(found_tiered)
                 sequences.update(seqs)
-        for iid in list(request.cached_tokens):
-            if iid in cached:
-                request.cached_tokens[iid] = cached[iid]
+        for iid in tracked:
+            gpu_tokens, host_tokens = tiered.get(iid, (0, 0))
+            if gpu_tokens > 0:
+                request.cached_tokens[iid] = gpu_tokens
+            else:
+                request.cached_tokens.pop(iid, None)
+            if host_tokens > 0:
+                request.host_cached_tokens[iid] = host_tokens
+            else:
+                request.host_cached_tokens.pop(iid, None)
+            if gpu_tokens > 0 or host_tokens > 0:
                 if iid in sequences:
                     request.cache_sequences[iid] = sequences[iid]
             else:
-                del request.cached_tokens[iid]
                 request.cache_sequences.pop(iid, None)
-        if request.cached_tokens != before:
+        if request.cached_tokens != before or request.host_cached_tokens != before_host:
             self.router.controller.demand.reprice_arrival(request)
 
     def estimate_length(self, body: dict[str, Any]) -> int:

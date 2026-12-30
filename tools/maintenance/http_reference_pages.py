@@ -966,8 +966,34 @@ SIDECAR = Page(
                 (
                     "`groups`",
                     "list of objects",
-                    "Each cache group with its `group`, `kind`, `sliding_window`, `block_size`, "
-                    "resident block `identities` and count of `unnamed` blocks.",
+                    "Each GPU cache group with its `group`, `kind`, `sliding_window`, "
+                    "`block_size`, resident block `identities` and count of `unnamed` blocks.",
+                ),
+                (
+                    "`host_known`",
+                    "boolean",
+                    "True when the sidecar has the full host-RAM cache state.",
+                ),
+                (
+                    "`host_reason`",
+                    "string",
+                    "Why the host-RAM cache state is known or unknown.",
+                ),
+                (
+                    "`host_block_size`",
+                    "integer or null",
+                    "Tokens in one host-RAM cache block.",
+                ),
+                (
+                    "`host_pool`",
+                    "string or null",
+                    "Shared host or rack KV pool identifier from `--host-kv-pool`, or null.",
+                ),
+                (
+                    "`host_groups`",
+                    "list of objects",
+                    "Each host-RAM cache group with its `group`, `kind`, `sliding_window`, "
+                    "`block_size`, `pool`, resident block `identities` and `unnamed` count.",
                 ),
                 ("`epoch`", "string", "ID of this sidecar process."),
                 (
@@ -989,9 +1015,11 @@ SIDECAR = Page(
             "GET",
             "/v1/residency/events",
             "Returns the cache changes after the sequence number `after`, with `epoch`, "
-            "`sequence`, `block_size`, `reason` and the list of `changes`. Each change has its "
-            "`sequence`, whether it `cleared` the cache, and the identities `stored` and "
-            "`removed` in each group. The sidecar keeps the changes of the latest "
+            "`sequence`, `block_size`, `reason`, host-tier status (`host_known`, "
+            "`host_block_size`, `host_reason`, `host_pool`) and the list of `changes`. Each "
+            "change has its `sequence`, whether it `cleared` GPU or `host_cleared` host blocks, "
+            "and the identities `stored` and `removed` in `groups` and `host_groups`. The "
+            "sidecar keeps the changes of the latest "
             f"{MAX_RETAINED_CHANGES:,} cache-event batches, up to "
             f"{MAX_RETAINED_CHANGE_BLOCKS:,} stored and removed identities in total. Past that "
             "total, the sidecar drops the oldest batches and always keeps the latest one.",

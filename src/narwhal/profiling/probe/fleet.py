@@ -23,7 +23,7 @@ import httpx
 from ... import command_results as results
 from ...backends import load as load_backend
 from ...config import EngineSpec, FleetConfig
-from ...engines.attestation import EngineIdentityReader
+from ...engines.attestation import ATTESTATION_PATH, RESIDENCY_PATH, EngineIdentityReader
 from ...engines.dialect import EngineDialect
 from ...engines.engine_key import EngineKey
 from ...engines.role_switch import RoleSwitcher, current_roles, restore_roles
@@ -47,6 +47,7 @@ from .sweep import (
     load_sequence_limits,
     sweep_record,
 )
+from .warm import has_host_kv_tier
 
 
 class _Unhealthy(Exception): ...
@@ -496,10 +497,18 @@ async def run(
             event_hooks=None if pairing is not None else key.hooks(),
             transport=pairing,
         ) as client,
+        httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                observation_timeout_s or 300.0,
+                connect=min(10.0, observation_timeout_s or 300.0),
+            ),
+            limits=pool,
+        ) as residency_client,
     ):
         profiler = _Profiler(
             cfg=cfg,
             client=client,
+            residency_client=residency_client,
             key=key,
             dialect=backend.dialect,
             metrics=backend.metrics,
@@ -692,6 +701,7 @@ class _Profiler:
 
     cfg: FleetConfig
     client: httpx.AsyncClient
+    residency_client: httpx.AsyncClient
     key: EngineKey
     dialect: EngineDialect
     metrics: Any
@@ -875,6 +885,17 @@ class _Profiler:
                 switched=self.kept.switched,
                 key=self.key,
             )
+        host_residency_url: str | None = None
+        host_tokenizer: str | None = None
+        host_tier_enabled = False
+        if (
+            spec.attestation_url.endswith(ATTESTATION_PATH)
+            and cfg.engine_contract is not None
+            and has_host_kv_tier(generation.document, None)
+        ):
+            host_residency_url = spec.attestation_url[: -len(ATTESTATION_PATH)] + RESIDENCY_PATH
+            host_tokenizer = cfg.engine_contract.fingerprint()
+            host_tier_enabled = True
         profile, samples_taken = await profile_instance(
             self.client,
             spec.iid,
@@ -891,6 +912,10 @@ class _Profiler:
             prefill_on_decode=cfg.serving.prefill_on_decode,
             kept=samples,
             max_num_seqs=self.limits.get(spec.iid),
+            host_residency_url=host_residency_url,
+            host_residency_client=self.residency_client,
+            host_tokenizer=host_tokenizer,
+            host_tier_enabled=host_tier_enabled,
         )
         if load is not None:
             measured = await load.stop(drain=colocation.peerless)

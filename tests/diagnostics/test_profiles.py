@@ -24,6 +24,22 @@ LIVE = identity_generation(EngineIdentity("1.0.0", 100.0)).digest
         pytest.param({"nominal": True}, False, None, id="nominal"),
         pytest.param({"nominal": True}, True, "p0 has a nominal profile", id="nominal-contract"),
         pytest.param({"decode_fit_mape": 0.5}, False, "p0 decode_fit_mape", id="fit-error"),
+        pytest.param(
+            {
+                "host_cached_ttft_a": 1e-9,
+                "host_cached_ttft_b": 2e-5,
+                "host_cached_ttft_c": 0.015,
+                "host_cached_ttft_d": 2e-5,
+                "host_cached_cv_mape": 0.35,
+                "host_cached_min_prefix_tokens": 100,
+                "host_cached_max_prefix_tokens": 4000,
+                "host_cached_min_suffix_tokens": 50,
+                "host_cached_max_suffix_tokens": 1000,
+            },
+            False,
+            "p0 host_cached_cv_mape",
+            id="host-cv-error",
+        ),
     ],
 )
 def test_the_profile_gate_checks_each_profile_against_the_validation_limits(

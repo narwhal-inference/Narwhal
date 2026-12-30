@@ -12,6 +12,18 @@ import msgpack  # type: ignore[import-untyped]
 from .prefix import CacheNamespace, block_identities
 
 GPU_MEDIUM = "GPU"
+CPU_MEDIUM = "CPU"
+HOST_MEDIUMS = frozenset({CPU_MEDIUM, "CPU_PINNED", "EXTERNAL"})
+
+
+def is_gpu_medium(medium: str | None) -> bool:
+    """Return True when `medium` refers to GPU HBM cache blocks."""
+    return medium is None or medium == GPU_MEDIUM
+
+
+def is_host_medium(medium: str | None) -> bool:
+    """Return True when `medium` refers to host-RAM or shared DRAM cache blocks."""
+    return medium in HOST_MEDIUMS
 
 
 @dataclass(frozen=True)
@@ -28,6 +40,7 @@ class StoredBlocks:
     kind: str | None = None
     medium: str | None = None
     sliding_window: int | None = None
+    pool: str | None = None
 
     @property
     def block_count(self) -> int:
@@ -51,6 +64,7 @@ class RemovedBlocks:
     block_hashes: tuple[Hashable, ...]
     group: int | None = None
     medium: str | None = None
+    pool: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +161,11 @@ class MsgpackKvEvents(KvEventDecoder):
         """Extract the cache group ID from a BlockRemoved event item, if present."""
         return None
 
+    def removed_pool(self, item: dict[str, Any]) -> str | None:
+        """Extract the shared host KV pool identifier from a BlockRemoved item, if present."""
+        pool = item.get("pool")
+        return pool if isinstance(pool, str) and pool else None
+
     def stored_tokens(self, tokens: Any) -> list[int]:
         """Validate and extract prompt token IDs from a BlockStored event payload."""
         if not isinstance(tokens, list) or any(type(t) is not int for t in tokens):
@@ -171,7 +190,9 @@ class MsgpackKvEvents(KvEventDecoder):
             return CacheCleared()
         if kind == "BlockRemoved":
             hashes = block_hashes(item["block_hashes"])
-            return RemovedBlocks(hashes, self.removed_group(item), item.get("medium"))
+            return RemovedBlocks(
+                hashes, self.removed_group(item), item.get("medium"), self.removed_pool(item)
+            )
         if kind != "BlockStored":
             return None
         parent = item.get("parent_block_hash")

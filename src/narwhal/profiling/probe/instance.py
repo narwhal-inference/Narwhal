@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -29,7 +29,12 @@ from .engine import cache_block_tokens, kv_capacity, prefix_cache_hits
 from .prefill import probe_prefill, probe_prefill_queue
 from .prime import prime_engine
 from .sweep import Sweep, queue_lengths, warm_cases
-from .warm import apply_cached_fit, probe_cached_prefill
+from .warm import (
+    apply_cached_fit,
+    apply_host_cached_fit,
+    probe_cached_prefill,
+    probe_host_cached_prefill,
+)
 
 
 def prefill_fields(
@@ -76,6 +81,8 @@ class KeptPrefill:
     cached: list[dict[str, Any]]
     cached_reason: str | None
     queue: list[tuple[float, float, float]] | None = None
+    host_cached: list[dict[str, Any]] = field(default_factory=list)
+    host_cached_reason: str | None = None
 
 
 def covered_decode_requests(decode: list[tuple[float, float, float]]) -> float:
@@ -171,6 +178,10 @@ async def profile_instance(
     prefill_on_decode: bool = False,
     kept: KeptPrefill | None = None,
     max_num_seqs: int | None = None,
+    host_residency_url: str | None = None,
+    host_residency_client: httpx.AsyncClient | None = None,
+    host_tokenizer: str | None = None,
+    host_tier_enabled: bool = False,
 ) -> tuple[Profile, KeptPrefill]:
     """Run cold-prefill, decode, and warm-prefill sweeps on `url` and fit a `Profile`."""
     seconds: dict[str, float] = {}
@@ -334,6 +345,34 @@ async def profile_instance(
             block_tokens=block_tokens,
         )
         lap("cached_prefill")
+    host_cached: list[dict[str, Any]] = []
+    host_reason: str | None = None
+    if kept is not None:
+        host_cached, host_reason = list(kept.host_cached), kept.host_cached_reason
+    elif host_tier_enabled and host_residency_url and host_tokenizer:
+        if not cached_fit_possible(cases):
+            host_reason = (
+                f"the host-warm sweep has {len(cases)} cases within the engine context; a host "
+                f"warm fit needs two prefix lengths, two suffix lengths and "
+                f"{CACHED_FIT_MIN_CASES} cases"
+            )
+        else:
+            await serve_as(Role.PREFILL)
+            host_cached, host_reason = await probe_host_cached_prefill(
+                client,
+                url,
+                host_residency_url,
+                model,
+                host_tokenizer,
+                s,
+                dialect,
+                residency_client=host_residency_client,
+                observation_timeout_s=observation_timeout_s,
+                max_model_len=max_model_len,
+                block_tokens=block_tokens,
+                kv_capacity_tokens=capacity,
+            )
+            lap("host_cached_prefill")
     slope, request_slope, intercept = fit_decode_plane(decode)
     coefficients = (slope, request_slope, intercept)
     if capacity is None:
@@ -393,7 +432,7 @@ async def profile_instance(
             )
         lap("prefill_share")
     print("    seconds: " + ", ".join(f"{phase} {value:.1f}" for phase, value in seconds.items()))
-    measured = KeptPrefill(prefill, block_tokens, cached, reason, queue)
+    measured = KeptPrefill(prefill, block_tokens, cached, reason, queue, host_cached, host_reason)
     try:
         if reason is not None:
             raise ValueError(reason)
@@ -402,11 +441,24 @@ async def profile_instance(
         print(f"    cached prefill kept cold: {exc}")
         if evidence is not None:
             evidence["cached_prefill"] = {"samples": cached, "reason": str(exc)}
-        return profile, measured
-    if evidence is not None:
-        evidence["cached_prefill"] = {"samples": cached, **fit}
-    print(
-        f"    cached prefill held-out MAPE {fit['cv_mape']:.1%}; "
-        f"suffix-on-cold-curve MAPE {fit['suffix_on_cold_curve_mape']:.1%}"
-    )
+    else:
+        if evidence is not None:
+            evidence["cached_prefill"] = {"samples": cached, **fit}
+        print(
+            f"    cached prefill held-out MAPE {fit['cv_mape']:.1%}; "
+            f"suffix-on-cold-curve MAPE {fit['suffix_on_cold_curve_mape']:.1%}"
+        )
+    if host_tier_enabled or host_cached or host_reason is not None:
+        try:
+            if host_reason is not None:
+                raise ValueError(host_reason)
+            profile, host_fit = apply_host_cached_fit(profile, host_cached)
+        except ValueError as exc:
+            print(f"    host-cached prefill omitted: {exc}")
+            if evidence is not None:
+                evidence["host_cached_prefill"] = {"samples": host_cached, "reason": str(exc)}
+        else:
+            if evidence is not None:
+                evidence["host_cached_prefill"] = {"samples": host_cached, **host_fit}
+            print(f"    host-cached prefill held-out MAPE {host_fit['cv_mape']:.1%}")
     return profile, measured

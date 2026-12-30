@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, overload
 
 import httpx
 
 from ..config import EngineSpec
 from ..engines.attestation import ATTESTATION_PATH, RESIDENCY_PATH
-from ..engines.residency import cached_prefix_blocks, cached_prefix_tokens
+from ..engines.residency import (
+    cached_prefix_blocks,
+    cached_prefix_tokens,
+    tiered_cached_prefix_tokens,
+)
 
 
 @dataclass
@@ -28,10 +32,17 @@ class EngineResidency:
     block_size: int | None = None
     groups: dict[str, tuple[str | None, int | None, set[bytes]]] = field(default_factory=dict)
     group_block_sizes: dict[str, int] = field(default_factory=dict)
+    host_known: bool = False
+    host_reason: str = "not yet synchronized"
+    host_block_size: int | None = None
+    host_pool: str | None = None
+    host_groups: dict[str, tuple[str | None, int | None, set[bytes]]] = field(default_factory=dict)
+    host_group_block_sizes: dict[str, int] = field(default_factory=dict)
+    host_group_pools: dict[str, str] = field(default_factory=dict)
     resyncs: int = 0
 
-    def block_sizes(self) -> set[int]:
-        """Return all positive block sizes reported by this engine's cache groups."""
+    def gpu_block_sizes(self) -> set[int]:
+        """Return all positive block sizes reported by this engine's GPU cache groups."""
         if not self.known:
             return set()
         sizes = {
@@ -43,14 +54,41 @@ class EngineResidency:
             sizes.add(self.block_size)
         return sizes
 
+    def host_block_sizes(self) -> set[int]:
+        """Return all positive block sizes reported by this engine's host cache groups."""
+        if not self.known or not self.host_known:
+            return set()
+        sizes = {
+            size
+            for key in self.host_groups
+            if (size := self.host_group_block_sizes.get(key) or self.host_block_size) is not None
+            and size > 0
+        }
+        if not sizes and self.host_block_size is not None and self.host_block_size > 0:
+            sizes.add(self.host_block_size)
+        return sizes
+
+    def block_sizes(self) -> set[int]:
+        """Return all positive block sizes reported by this engine's GPU and host cache groups."""
+        return self.gpu_block_sizes() | self.host_block_sizes()
+
+    def shared_pools(self) -> set[str]:
+        """Return non-empty shared host KV pool identifiers attached to this engine."""
+        if not self.known or not self.host_known:
+            return set()
+        pools = {pool for pool in self.host_group_pools.values() if pool}
+        if self.host_pool:
+            pools.add(self.host_pool)
+        return pools
+
     def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
-        """Count leading prompt blocks currently resident in the engine cache."""
+        """Count leading prompt blocks currently resident in the engine GPU cache."""
         if not self.known:
             return 0
         return cached_prefix_blocks(self.groups.values(), identities, self.block_size)
 
     def cached_prefix_tokens(self, identities_by_size: dict[int, list[bytes]]) -> int:
-        """Count leading prompt tokens resident across all cache groups of this engine."""
+        """Count leading prompt tokens resident across all GPU cache groups of this engine."""
         if not self.known:
             return 0
         groups = [
@@ -68,6 +106,13 @@ class EngineResidency:
         self.sequence = None
         self.groups.clear()
         self.group_block_sizes.clear()
+        self.host_known = False
+        self.host_reason = reason
+        self.host_block_size = None
+        self.host_pool = None
+        self.host_groups.clear()
+        self.host_group_block_sizes.clear()
+        self.host_group_pools.clear()
 
 
 def _sidecar_base(spec: EngineSpec) -> str | None:
@@ -107,11 +152,126 @@ class ResidencySubscriptions:
             sizes.update(view.block_sizes())
         return sizes
 
+    def has_host_cache(self) -> bool:
+        """Return True when any known engine view tracks host-RAM cache blocks or a shared pool."""
+        return any(
+            view.known and view.host_known and (view.host_groups or view.host_pool)
+            for view in self.views.values()
+        )
+
+    def unbacked_gpu_blocks(self, iid: str, prefill_peers: Collection[str] | None = None) -> int:
+        """Count GPU block identities unique to `iid` and not backed in a reachable pool."""
+        view = self.views.get(iid)
+        if view is None or not view.known or not view.groups:
+            return 0
+        own_gpu: set[bytes] = set()
+        for _, _, blocks in view.groups.values():
+            own_gpu.update(blocks)
+        if not own_gpu:
+            return 0
+        other_prefill = {
+            peer_iid: peer
+            for peer_iid, peer in self.views.items()
+            if peer_iid != iid
+            and peer.known
+            and (prefill_peers is None or peer_iid in prefill_peers)
+        }
+        backed: set[bytes] = set()
+        for peer in other_prefill.values():
+            for _, _, blocks in peer.groups.values():
+                backed.update(blocks)
+        shared_pools = view.shared_pools()
+        reachable_pools = (
+            shared_pools
+            & {
+                pool
+                for peer in other_prefill.values()
+                if peer.host_known
+                for pool in peer.shared_pools()
+            }
+            if shared_pools
+            else set()
+        )
+        if reachable_pools:
+            for peer in self.views.values():
+                if not peer.known or not peer.host_known:
+                    continue
+                for key, (_, _, blocks) in peer.host_groups.items():
+                    pool = peer.host_group_pools.get(key) or peer.host_pool
+                    if pool in reachable_pools:
+                        backed.update(blocks)
+        return len(own_gpu - backed)
+
+    def _accessible_host_groups(
+        self, view: EngineResidency
+    ) -> dict[str, tuple[str | None, int | None, int | None, set[bytes]]]:
+        if not view.known or not view.host_known:
+            return {}
+        pools = view.shared_pools()
+        if not view.host_groups and not pools:
+            return {}
+        merged: dict[str, tuple[str | None, int | None, int | None, set[bytes]]] = {
+            key: (
+                kind,
+                window,
+                view.host_group_block_sizes.get(key) or view.host_block_size,
+                set(blocks),
+            )
+            for key, (kind, window, blocks) in view.host_groups.items()
+        }
+        if not pools:
+            return merged
+        for peer in self.views.values():
+            if peer is view or not peer.known or not peer.host_known:
+                continue
+            for key, (kind, window, blocks) in peer.host_groups.items():
+                peer_pool = peer.host_group_pools.get(key) or peer.host_pool
+                if peer_pool not in pools:
+                    continue
+                peer_size = peer.host_group_block_sizes.get(key) or peer.host_block_size
+                existing = merged.get(key)
+                if existing is None:
+                    merged[key] = (kind, window, peer_size, set(blocks))
+                    continue
+                e_kind, e_window, e_size, e_blocks = existing
+                if (e_size and peer_size and e_size != peer_size) or (
+                    e_kind is not None and kind is not None and e_kind != kind
+                ):
+                    continue
+                e_blocks.update(blocks)
+                merged[key] = (
+                    e_kind if e_kind is not None else kind,
+                    e_window if e_window is not None else window,
+                    e_size or peer_size,
+                    e_blocks,
+                )
+        return merged
+
+    @overload
     def match(
         self,
         identities_by_size: dict[int, list[bytes]],
         engines: Iterable[str] | None = None,
-    ) -> tuple[dict[str, int], dict[str, int], dict[int, list[bytes]]]:
+        *,
+        tiers: Literal[False] = False,
+    ) -> tuple[dict[str, int], dict[str, int], dict[int, list[bytes]]]: ...
+
+    @overload
+    def match(
+        self,
+        identities_by_size: dict[int, list[bytes]],
+        engines: Iterable[str] | None = None,
+        *,
+        tiers: Literal[True],
+    ) -> tuple[dict[str, tuple[int, int]], dict[str, int], dict[int, list[bytes]]]: ...
+
+    def match(
+        self,
+        identities_by_size: dict[int, list[bytes]],
+        engines: Iterable[str] | None = None,
+        *,
+        tiers: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, int], dict[int, list[bytes]]]:
         """Match prompt block identities and return cached tokens, sequences, and prefixes."""
         views = (
             self.views.items()
@@ -119,17 +279,46 @@ class ResidencySubscriptions:
             else [(iid, self.views[iid]) for iid in engines if iid in self.views]
         )
         matched: dict[int, int] = {}
-        cached: dict[str, int] = {}
+        cached: dict[str, Any] = {}
         sequences: dict[str, int] = {}
         for iid, view in views:
-            view_sizes = view.block_sizes()
-            if not view.known or not view_sizes or not view_sizes.issubset(identities_by_size):
+            if not view.known:
                 continue
-            tokens = view.cached_prefix_tokens(identities_by_size)
-            if tokens > 0:
-                cached[iid] = tokens
-                for size in view_sizes:
-                    matched[size] = max(matched.get(size, 0), tokens // size)
+            gpu_sizes = view.gpu_block_sizes()
+            gpu_tokens = (
+                view.cached_prefix_tokens(identities_by_size)
+                if gpu_sizes and gpu_sizes.issubset(identities_by_size)
+                else 0
+            )
+            if not tiers:
+                if gpu_tokens > 0:
+                    cached[iid] = gpu_tokens
+                    for size in gpu_sizes:
+                        matched[size] = max(matched.get(size, 0), gpu_tokens // size)
+                    if view.sequence is not None:
+                        sequences[iid] = view.sequence
+                continue
+            host_map = self._accessible_host_groups(view)
+            host_sizes = {size for _, _, size, _ in host_map.values() if size and size > 0}
+            if view.host_known and view.host_block_size and view.host_block_size > 0:
+                host_sizes.add(view.host_block_size)
+            used_sizes = set(gpu_sizes)
+            host_tokens = 0
+            if host_map and (gpu_sizes | host_sizes).issubset(identities_by_size):
+                gpu_map = {
+                    key: (kind, window, view.group_block_sizes.get(key) or view.block_size, blocks)
+                    for key, (kind, window, blocks) in view.groups.items()
+                }
+                total_tokens = tiered_cached_prefix_tokens(gpu_map, host_map, identities_by_size)
+                host_tokens = max(0, total_tokens - gpu_tokens)
+            if host_tokens > 0 or (view.host_known and host_sizes):
+                used_sizes |= host_sizes
+            total = gpu_tokens + host_tokens
+            if total > 0:
+                cached[iid] = (gpu_tokens, host_tokens)
+                for size in used_sizes:
+                    if size in identities_by_size:
+                        matched[size] = max(matched.get(size, 0), total // size)
                 if view.sequence is not None:
                     sequences[iid] = view.sequence
         return (
@@ -148,6 +337,13 @@ class ResidencySubscriptions:
                 "sequence": view.sequence,
                 "block_size": view.block_size,
                 "resident_blocks": {key: len(group[2]) for key, group in view.groups.items()},
+                "host_known": view.host_known,
+                "host_reason": view.host_reason,
+                "host_block_size": view.host_block_size,
+                "host_pool": view.host_pool,
+                "host_resident_blocks": {
+                    key: len(group[2]) for key, group in view.host_groups.items()
+                },
                 "resyncs": view.resyncs,
             }
             for iid, view in self.views.items()
@@ -189,6 +385,14 @@ class ResidencySubscriptions:
             return False
         view.block_size = body["block_size"]
         view.reason = body.get("reason", view.reason)
+        if "host_known" in body:
+            view.host_known = bool(body["host_known"])
+        if "host_reason" in body:
+            view.host_reason = str(body["host_reason"])
+        if "host_block_size" in body:
+            view.host_block_size = body["host_block_size"]
+        if "host_pool" in body:
+            view.host_pool = body["host_pool"]
         for change in body["changes"]:
             if view.sequence is None or change["sequence"] != view.sequence + 1:
                 return False
@@ -224,6 +428,29 @@ class ResidencySubscriptions:
             for group in snapshot["groups"]
             if (size := group.get("block_size")) is not None
         }
+        view.host_known = bool(snapshot.get("host_known", False))
+        view.host_reason = str(
+            snapshot.get("host_reason", "host cache not reported" if view.known else view.reason)
+        )
+        view.host_block_size = snapshot.get("host_block_size")
+        view.host_pool = snapshot.get("host_pool")
+        host_rows = snapshot.get("host_groups") or []
+        view.host_groups = {
+            str(group["group"]): (
+                group["kind"],
+                group.get("sliding_window"),
+                {bytes.fromhex(i) for i in group["identities"]},
+            )
+            for group in host_rows
+        }
+        view.host_group_block_sizes = {
+            str(group["group"]): int(size)
+            for group in host_rows
+            if (size := group.get("block_size")) is not None
+        }
+        view.host_group_pools = {
+            str(group["group"]): str(pool) for group in host_rows if (pool := group.get("pool"))
+        }
 
     @staticmethod
     def _apply(view: EngineResidency, change: dict[str, Any]) -> None:
@@ -243,3 +470,22 @@ class ResidencySubscriptions:
             size = delta.get("block_size")
             if size is not None:
                 view.group_block_sizes[key] = int(size)
+        if change.get("host_cleared"):
+            view.host_groups.clear()
+            view.host_group_block_sizes.clear()
+            view.host_group_pools.clear()
+        for key, delta in (change.get("host_groups") or {}).items():
+            kind, window, blocks = view.host_groups.get(key, (None, None, set()))
+            blocks.difference_update(bytes.fromhex(i) for i in delta["removed"])
+            blocks.update(bytes.fromhex(i) for i in delta["stored"])
+            view.host_groups[key] = (
+                delta.get("kind", kind),
+                delta.get("sliding_window", window),
+                blocks,
+            )
+            size = delta.get("block_size")
+            if size is not None:
+                view.host_group_block_sizes[key] = int(size)
+            pool = delta.get("pool")
+            if isinstance(pool, str) and pool:
+                view.host_group_pools[key] = pool

@@ -324,6 +324,10 @@ def build_app(
             "sequence": result.sequence,
             "block_size": result.block_size,
             "reason": result.reason,
+            "host_known": result.host_known,
+            "host_block_size": result.host_block_size,
+            "host_reason": result.host_reason,
+            "host_pool": result.host_pool,
             "changes": result.changes,
         }
 
@@ -535,6 +539,12 @@ def build_parser() -> argparse.ArgumentParser:
         "the same engine process reloads this file. Requires --kv-events",
     )
     parser.add_argument(
+        "--host-kv-pool",
+        metavar="ID",
+        help="shared host or rack KV cache pool identifier reported on host-tier residency routes. "
+        "Requires --kv-events",
+    )
+    parser.add_argument(
         "--hca",
         metavar="DEVICE:PORT",
         help="HCA port used for KV transfers, such as mlx5_0:1. The HCA counter "
@@ -592,6 +602,11 @@ def main(
         parser.error("--kv-events requires --model")
     if args.residency_state is not None and args.kv_events is None:
         parser.error("--residency-state requires --kv-events")
+    if args.host_kv_pool is not None:
+        if args.kv_events is None:
+            parser.error("--host-kv-pool requires --kv-events")
+        if not args.host_kv_pool.strip():
+            parser.error("--host-kv-pool must be non-empty")
     if urlsplit(args.attestation_url).path != ATTESTATION_PATH:
         parser.error(f"--attestation-url must name the {ATTESTATION_PATH} route")
     headers = dict(engine_headers or {})
@@ -662,6 +677,7 @@ def main(
             args.model,
             document.contract.fingerprint(),
             min_block_tokens=backend.kv_events.min_block_tokens,
+            host_pool=args.host_kv_pool.strip() if args.host_kv_pool else None,
         )
         state = None
         if args.residency_state is not None:

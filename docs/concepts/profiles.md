@@ -44,6 +44,8 @@ cached_prefill_time = cached_ttft_a * (2 * prefix * suffix + suffix^2)
 
 The scheduler adds `ttft_split` whenever the suffix ends mid-block. If a request falls outside the measured prefix or suffix range (or the profile has no warm fit), the scheduler uses the cold curve. See [Prefix residency](prefix-residency.md).
 
+When an engine enables host-RAM KV tiering, `narwhal-profile` primes prefixes into host memory and verifies residency through `/v1/residency`. It fits `host_cached_ttft_*` with the same four-feature model and 20% cross-validation limit. On untiered engines, `narwhal-profile` skips extra probing and omits all `host_cached_*` fields. `narwhal-check` validates `host_cached_cv_mape`, domain span, and monotonicity between GPU-warm and cold predictions whenever those fields are present.
+
 ### Queue time
 
 Single-prompt sweeps miss the batching overhead added when prompts queue on a busy engine. After the cold sweep, `narwhal-profile` runs concurrent bursts:

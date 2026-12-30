@@ -21,7 +21,8 @@ narwhal-attest [-h] [--version] --document DOCUMENT --engine-base ENGINE_BASE --
                --attestation-url ATTESTATION_URL [--engine-url ENGINE_URL]
                [--backend {llamacpp,sglang,trtllm,vllm}] [--host HOST] [--port PORT]
                [--timeout-s TIMEOUT_S] [--engine-key-env NAME] [--kv-events KV_EVENTS]
-               [--model MODEL] [--residency-state FILE] [--hca DEVICE:PORT] [--hca-host HCA_HOST]
+               [--model MODEL] [--residency-state FILE] [--host-kv-pool ID] [--hca DEVICE:PORT]
+               [--hca-host HCA_HOST]
                [--engine-container ENGINE_CONTAINER | --engine-pid ENGINE_PID | --engine-pod-container ENGINE_POD_CONTAINER]
                [--pod NAMESPACE/NAME] [--fence-state FILE]
 ```
@@ -42,6 +43,7 @@ narwhal-attest [-h] [--version] --document DOCUMENT --engine-base ENGINE_BASE --
 | `--kv-events` | path | | Directory of the engine's cache-event sockets, events.sock and replay.sock. The residency routes respond only when it is set. |
 | `--model` | string | | Served model name of the residency routes. Required with `--kv-events`. |
 | `--residency-state` | path | | File where the sidecar saves its residency index. On restart, a sidecar attached to the same engine process reloads this file. Requires `--kv-events`. |
+| `--host-kv-pool` | string | | Shared host or rack KV cache pool identifier reported on host-tier residency routes. Requires `--kv-events`. |
 | `--hca` | string | | HCA port used for KV transfers, such as mlx5_0:1. The HCA counter route responds only when it is set. |
 | `--hca-host` | string | | Name of the engine's host, such as its Kubernetes node. The HCA counter route reports it. |
 | `--engine-container` | string | | Engine container whose start time identifies the engine process. |

@@ -114,6 +114,7 @@ The router adds these fields when they apply:
 
 | Field | Type | Condition |
 | --- | --- | --- |
+| `host_cached_tokens` | object | Host-RAM prefix tokens accessible per engine. Present when any engine reports a host-tier hit. |
 | `refused`, `rejected`, or `expired` | `true` | `terminal` has the matching value. |
 | `cancelled` | `true` | `terminal` is `cancelled`. |
 | `cancelled_phase` | string | `terminal` is `cancelled`. Request phase when the client disconnected. |
@@ -176,7 +177,8 @@ For retry eligibility rules, see [Admission and retries](../../concepts/admissio
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `placed_iid` | string | Engine chosen for prefill placement. |
-| `placed_cached_tokens` | integer | Prompt tokens resident on `placed_iid`. |
+| `placed_cached_tokens` | integer | Prompt tokens resident in GPU memory on `placed_iid`. |
+| `placed_host_cached_tokens` | integer | Prompt tokens resident in host RAM accessible to `placed_iid`. Present when any engine reports a host-tier hit. |
 | `evidence_sequence` | integer or null | Residency evidence sequence number used for placement. |
 | `predicted_prefill_s` | float | Predicted prefill time with the resident prefix, multiplied by `prefill_correction`. |
 | `cold_prefill_s` | float | Predicted prefill time without the resident prefix, multiplied by `prefill_correction`. |

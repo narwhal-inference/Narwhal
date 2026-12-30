@@ -238,8 +238,14 @@ def test_hca_port_rejects_a_malformed_value(value):
 
 
 async def test_the_residency_routes_serve_the_snapshot_and_its_changes(sidecar):
-    index = ResidencyIndex("m", "tokenizer")
-    index.apply(0, [StoredBlocks((1,), None, (5, 6), 2)])
+    index = ResidencyIndex("m", "tokenizer", host_pool="rack-a")
+    index.apply(
+        0,
+        [
+            StoredBlocks((1,), None, (5, 6), 2, medium="GPU"),
+            StoredBlocks((1,), None, (5, 6), 2, medium="CPU"),
+        ],
+    )
     client = sidecar(residency=index)
 
     snapshot = (await client.get("/v1/residency")).json()
@@ -247,8 +253,15 @@ async def test_the_residency_routes_serve_the_snapshot_and_its_changes(sidecar):
     ahead = await client.get("/v1/residency/events", params={"after": 5})
 
     assert (snapshot["known"], snapshot["sequence"], snapshot["block_size"]) == (True, 0, 2)
+    assert (snapshot["host_known"], snapshot["host_pool"], snapshot["host_block_size"]) == (
+        True,
+        "rack-a",
+        2,
+    )
+    assert len(snapshot["host_groups"]) == 1
     assert snapshot["process_start_time_seconds"] == STARTED
     assert current["epoch"] == snapshot["epoch"]
+    assert (current["host_known"], current["host_pool"]) == (True, "rack-a")
     assert current["changes"] == []
     assert ahead.status_code == 410
 
@@ -467,3 +480,15 @@ def test_main_fails_with_status_1_when_the_engine_process_is_unreadable(
 
     assert status == 1
     assert "http://e0:8000" in capsys.readouterr().err
+
+
+def test_main_rejects_host_kv_pool_without_kv_events(document, tmp_path, attestation_key, capsys):
+    argv = [
+        *base_argv(written_document(document, tmp_path), attestation_key),
+        "--host-kv-pool",
+        "rack-a",
+    ]
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+    assert "--host-kv-pool requires --kv-events" in capsys.readouterr().err

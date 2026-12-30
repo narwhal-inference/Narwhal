@@ -95,7 +95,12 @@ Returns the prefix blocks resident in the engine cache, from the cache events of
 | `reason` | string | Reason the cache state is not known. |
 | `sequence` | integer or null | Sequence number of the latest cache event. |
 | `block_size` | integer or null | Tokens in one cache block. |
-| `groups` | list of objects | Each cache group with its `group`, `kind`, `sliding_window`, `block_size`, resident block `identities` and count of `unnamed` blocks. |
+| `groups` | list of objects | Each GPU cache group with its `group`, `kind`, `sliding_window`, `block_size`, resident block `identities` and count of `unnamed` blocks. |
+| `host_known` | boolean | True when the sidecar has the full host-RAM cache state. |
+| `host_reason` | string | Why the host-RAM cache state is known or unknown. |
+| `host_block_size` | integer or null | Tokens in one host-RAM cache block. |
+| `host_pool` | string or null | Shared host or rack KV pool identifier from `--host-kv-pool`, or null. |
+| `host_groups` | list of objects | Each host-RAM cache group with its `group`, `kind`, `sliding_window`, `block_size`, `pool`, resident block `identities` and `unnamed` count. |
 | `epoch` | string | ID of this sidecar process. |
 | `process_start_time_seconds` | number | Start time of the engine process. |
 
@@ -107,7 +112,7 @@ Returns the prefix blocks resident in the engine cache, from the cache events of
 
 ## `GET /v1/residency/events`
 
-Returns the cache changes after the sequence number `after`, with `epoch`, `sequence`, `block_size`, `reason` and the list of `changes`. Each change has its `sequence`, whether it `cleared` the cache, and the identities `stored` and `removed` in each group. The sidecar keeps the changes of the latest 1,000 cache-event batches, up to 100,000 stored and removed identities in total. Past that total, the sidecar drops the oldest batches and always keeps the latest one.
+Returns the cache changes after the sequence number `after`, with `epoch`, `sequence`, `block_size`, `reason`, host-tier status (`host_known`, `host_block_size`, `host_reason`, `host_pool`) and the list of `changes`. Each change has its `sequence`, whether it `cleared` GPU or `host_cleared` host blocks, and the identities `stored` and `removed` in `groups` and `host_groups`. The sidecar keeps the changes of the latest 1,000 cache-event batches, up to 100,000 stored and removed identities in total. Past that total, the sidecar drops the oldest batches and always keeps the latest one.
 
 | Parameter | In | Type | Default | Description |
 | --- | --- | --- | --- | --- |

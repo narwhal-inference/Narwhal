@@ -88,6 +88,11 @@ def test_a_new_engine_starts_cold(views):
         "sequence": None,
         "block_size": None,
         "resident_blocks": {},
+        "host_known": False,
+        "host_reason": "not yet synchronized",
+        "host_block_size": None,
+        "host_pool": None,
+        "host_resident_blocks": {},
         "resyncs": 0,
     }
     assert views.view("e0").cached_prefix_blocks([A]) == 0
@@ -261,3 +266,146 @@ async def test_refresh_tracks_per_group_block_sizes_and_draft_evictions(
     cached2, sequences2, matched2 = views.match({16: [A, B, C, D, E], 32: [X, Y, F]})
     assert (cached2, sequences2) == ({"e0": 32}, {"e0": 11})
     assert matched2 == {16: [A, B], 32: [X]}
+
+
+@pytest.mark.anyio
+async def test_shared_host_pool_shares_blocks_across_engines_and_role_switches():
+    D = bytes([4]) * 4
+    s0, s1 = Sidecar(), Sidecar()
+    e0_snap = {
+        "epoch": "ep-e0",
+        "process_start_time_seconds": 1500.0,
+        "sequence": 4,
+        "block_size": 16,
+        "known": True,
+        "reason": "complete event history",
+        "groups": [],
+        "host_known": True,
+        "host_reason": "complete event history",
+        "host_block_size": 16,
+        "host_pool": "rack-c2c",
+        "host_groups": [
+            {
+                "group": 0,
+                "kind": "full_attention",
+                "sliding_window": None,
+                "block_size": 16,
+                "pool": "rack-c2c",
+                "identities": [b.hex() for b in (A, B, C)],
+            }
+        ],
+    }
+    e1_snap = {
+        "epoch": "ep-e1",
+        "process_start_time_seconds": 1501.0,
+        "sequence": 2,
+        "block_size": 16,
+        "known": True,
+        "reason": "complete event history",
+        "groups": [
+            {
+                "group": 0,
+                "kind": "full_attention",
+                "sliding_window": None,
+                "block_size": 16,
+                "identities": [A.hex()],
+            }
+        ],
+        "host_known": True,
+        "host_reason": "complete event history",
+        "host_block_size": 16,
+        "host_pool": "rack-c2c",
+        "host_groups": [],
+    }
+    e0_evict = {
+        "epoch": "ep-e0",
+        "block_size": 16,
+        "host_known": True,
+        "host_reason": "complete event history",
+        "host_block_size": 16,
+        "changes": [
+            {
+                "sequence": 5,
+                "cleared": False,
+                "groups": {},
+                "host_cleared": False,
+                "host_groups": {
+                    "0": {
+                        "kind": "full_attention",
+                        "sliding_window": None,
+                        "block_size": 16,
+                        "pool": "rack-c2c",
+                        "stored": [],
+                        "removed": [C.hex()],
+                    }
+                },
+            }
+        ],
+    }
+    e1_noop = {
+        "epoch": "ep-e1",
+        "block_size": 16,
+        "host_known": True,
+        "host_reason": "complete event history",
+        "host_block_size": 16,
+        "changes": [],
+    }
+    s0.answers += [httpx.Response(200, json=e0_snap), httpx.Response(200, json=e0_evict)]
+    s1.answers += [httpx.Response(200, json=e1_snap), httpx.Response(200, json=e1_noop)]
+
+    def dispatch(request: httpx.Request) -> httpx.Response:
+        return s0(request) if request.url.host == "e0" else s1(request)
+
+    specs = [
+        EngineSpec("e0", "http://e0:8000", attestation_url="http://e0:8010/v1/attestation"),
+        EngineSpec("e1", "http://e1:8000", attestation_url="http://e1:8010/v1/attestation"),
+    ]
+    views = ResidencySubscriptions(specs)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(dispatch))
+
+    await views.refresh(client)
+    tiered, seqs, matched = views.match({16: [A, B, C, D]}, engines=["e1"], tiers=True)
+    assert tiered == {"e1": (16, 32)}
+    assert seqs == {"e1": 2}
+    assert matched == {16: [A, B, C]}
+    assert views.snapshot()["e0"]["host_resident_blocks"] == {"0": 3}
+    assert views.snapshot()["e0"]["host_pool"] == "rack-c2c"
+
+    await views.refresh(client)
+    tiered2, _, matched2 = views.match({16: [A, B, C, D]}, engines=["e1"], tiers=True)
+    assert tiered2 == {"e1": (16, 16)}
+    assert matched2 == {16: [A, B]}
+
+
+def test_match_tiers_retains_distinct_host_block_size_and_isolates_pools():
+    specs = [
+        EngineSpec("e0", "http://e0:8000", attestation_url="http://e0:8010/v1/attestation"),
+        EngineSpec("e1", "http://e1:8000", attestation_url="http://e1:8010/v1/attestation"),
+        EngineSpec("e2", "http://e2:8000", attestation_url="http://e2:8010/v1/attestation"),
+    ]
+    views = ResidencySubscriptions(specs)
+    v0, v1, v2 = views.view("e0"), views.view("e1"), views.view("e2")
+    for v in (v0, v1, v2):
+        v.known = True
+        v.host_known = True
+        v.block_size = 16
+        v.host_block_size = 32
+        v.sequence = 1
+    v0.host_pool = "rack-a"
+    v1.host_pool = "rack-b"
+    v2.host_pool = None
+    v0.groups = {"0": ("full_attention", None, {A, B})}
+    v0.group_block_sizes = {"0": 16}
+
+    ids = {16: [A, B], 32: [C]}
+    tiered, _, matched = views.match(ids, engines=["e0"], tiers=True)
+    assert tiered == {"e0": (32, 0)}
+    assert 32 in matched
+    assert matched[32] == [C]
+
+    v0.groups = {"0": ("full_attention", None, set())}
+    v0.host_groups = {"0": ("full_attention", None, {C})}
+    v0.host_group_block_sizes = {"0": 32}
+    v0.host_group_pools = {"0": "rack-a"}
+    rechecked, _, _ = views.match(matched, engines=["e0", "e1", "e2"], tiers=True)
+    assert rechecked == {"e0": (0, 32)}

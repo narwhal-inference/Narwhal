@@ -48,7 +48,7 @@ From this history, the controller expresses each phase's demand in engine equiva
 
 | Phase | Engine-equivalent demand |
 | --- | --- |
-| Prefill work | Predicted prefill seconds for window arrivals divided by `window_s`, multiplied by the median [prefill correction](placement.md#prefill-correction) across prefill engines. Cached prefixes lower predicted prefill time. |
+| Prefill work | Predicted prefill seconds for window arrivals divided by `window_s`, multiplied by the median [prefill correction](placement.md#prefill-correction) across prefill engines. Cached GPU and host-RAM prefixes lower predicted prefill time. |
 | Decode work | Expected decode requests per second divided by the per-engine [request rate](profiles.md#decode-plane) that meets `slo.tpot_s` (using prompt length, expected output length, and slot time). The controller clamps decode work to at least the fleet's mean resident decode load over the window. |
 
 When the window includes unsized arrivals, the controller scales both estimates by total arrivals divided by sized arrivals.
@@ -188,7 +188,7 @@ When scoring a move to prefill on window demand, the controller uses the larger 
 
 ## Guards on the move
 
-After admitting a move, the controller chooses an engine to switch. On a mixed-capacity fleet, the controller selects the donor shape during scoring before guards run. Otherwise, it prefers an engine carrying work from the target phase or the least resident work. If any guard blocks the move, the controller records `blocked`:
+After admitting a move, the controller picks an engine to switch. On mixed-capacity fleets, scoring selects the donor shape before guards run. Within that pool, it prefers an engine carrying target-phase work or the least resident work. When prefill candidates tie on active work, it picks the one with fewer unbacked GPU prefix blocks. If a guard blocks the move, the controller records `blocked`:
 
 | Guard | Behavior |
 | --- | --- |

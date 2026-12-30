@@ -153,3 +153,42 @@ def test_sglang_decode_batch_rejects_malformed_bigram_token_ids(token_ids):
 
     with pytest.raises(ValueError, match="token IDs"):
         SglangKvEvents().decode_batch(batch(bad))
+
+
+def test_vllm_decode_batch_extracts_remote_ownership_pool():
+    remote_store = STORED | {"medium": "CPU", "locality": "REMOTE", "ownership": "rack-a-dram"}
+    local_store = STORED | {"medium": "CPU", "locality": "LOCAL", "ownership": "local-offload"}
+    remote_remove = {
+        "type": "BlockRemoved",
+        "block_hashes": [11],
+        "group_idx": 1,
+        "medium": "CPU",
+        "locality": "REMOTE",
+        "ownership": "rack-a-dram",
+    }
+
+    events = VllmKvEvents().decode_batch(batch(remote_store, local_store, remote_remove))
+
+    assert events == [
+        StoredBlocks(
+            (11, 12),
+            None,
+            (1, 2, 3, 4),
+            2,
+            group=1,
+            kind="full_attention",
+            medium="CPU",
+            pool="rack-a-dram",
+        ),
+        StoredBlocks(
+            (11, 12),
+            None,
+            (1, 2, 3, 4),
+            2,
+            group=1,
+            kind="full_attention",
+            medium="CPU",
+            pool=None,
+        ),
+        RemovedBlocks((11,), 1, "CPU", pool="rack-a-dram"),
+    ]

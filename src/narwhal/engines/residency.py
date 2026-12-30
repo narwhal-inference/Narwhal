@@ -5,21 +5,33 @@ from __future__ import annotations
 import math
 import threading
 from collections import Counter, deque
-from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Hashable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from .kv_events import (
     GPU_MEDIUM,
+    HOST_MEDIUMS,
     CacheCleared,
     CacheEvent,
     RemovedBlocks,
     StoredBlocks,
+    is_gpu_medium,
+    is_host_medium,
     matched_identities,
     stored_identities,
 )
 
 MAX_RESIDENT_BLOCKS = 1_000_000
+MAX_HOST_RESIDENT_BLOCKS = 1_000_000
 MAX_TRACKED_PAGES = 4_000_000
 # Each retained block identity costs about 50 bytes in the sidecar. A router that falls behind
 # this change window resynchronizes from a full snapshot.
@@ -98,6 +110,7 @@ class _Group:
     kind: str | None
     window: int | None = None
     block_size: int | None = None
+    pool: str | None = None
     blocks: dict[Hashable, list[Any]] = field(default_factory=dict)
     names: Counter[bytes] = field(default_factory=Counter)
 
@@ -141,8 +154,9 @@ def _page_record(key: Hashable, page: _Page) -> list[Any]:
 class PageRuns:
     """Accumulator that coalesces sub-block cache pages into minimum-token runs."""
 
-    def __init__(self, min_tokens: int) -> None:
+    def __init__(self, min_tokens: int, *, mediums: Collection[str | None] | None = None) -> None:
         self.min_tokens = min_tokens
+        self._mediums = frozenset((None, GPU_MEDIUM) if mediums is None else mediums)
         self._pages: dict[Hashable, _Page] = {}
 
     def __len__(self) -> int:
@@ -189,7 +203,7 @@ class PageRuns:
 
     def _store(self, event: StoredBlocks) -> list[CacheEvent]:
         size = event.block_size
-        if not event.complete or size >= self.min_tokens or event.medium not in (None, GPU_MEDIUM):
+        if not event.complete or size >= self.min_tokens or event.medium not in self._mediums:
             return [event]
         pages = -(-self.min_tokens // size)
         if event.parent_hash is None:
@@ -228,6 +242,7 @@ class PageRuns:
                         event.kind,
                         event.medium,
                         event.sliding_window,
+                        event.pool,
                     )
                 )
             offset, run_parent = 0, block_hash
@@ -248,7 +263,7 @@ class PageRuns:
         return tuple(t for chunk in reversed(chunks) for t in chunk), extras
 
     def _remove(self, event: RemovedBlocks) -> list[CacheEvent]:
-        if event.medium not in (None, GPU_MEDIUM):
+        if event.medium not in self._mediums:
             return [event]
         ends: list[Hashable] = []
         for block_hash in event.block_hashes:
@@ -262,7 +277,7 @@ class PageRuns:
                 del self._pages[block_hash]
             if page.offset == -(-self.min_tokens // len(page.tokens)):
                 ends.append(block_hash)
-        return [RemovedBlocks(tuple(ends), event.group, event.medium)] if ends else []
+        return [RemovedBlocks(tuple(ends), event.group, event.medium, event.pool)] if ends else []
 
 
 def _block_record(block_hash: Hashable, entry: list[Any]) -> list[Any]:
@@ -281,6 +296,10 @@ class ResidencyChanges:
     block_size: int | None
     reason: str
     changes: list[dict[str, Any]]
+    host_known: bool = False
+    host_block_size: int | None = None
+    host_reason: str = ""
+    host_pool: str | None = None
 
 
 class ResidencyIndex:
@@ -292,28 +311,45 @@ class ResidencyIndex:
         tokenizer: str,
         *,
         max_blocks: int = MAX_RESIDENT_BLOCKS,
+        max_gpu_blocks: int | None = None,
+        max_host_blocks: int = MAX_HOST_RESIDENT_BLOCKS,
         max_changes: int = MAX_RETAINED_CHANGES,
         max_change_blocks: int = MAX_RETAINED_CHANGE_BLOCKS,
         min_block_tokens: int | None = None,
         max_pages: int = MAX_TRACKED_PAGES,
+        max_host_pages: int | None = None,
+        host_pool: str | None = None,
     ) -> None:
         self.model = model
         self.tokenizer = tokenizer
-        self.max_blocks = max_blocks
+        gpu_limit = max_blocks if max_gpu_blocks is None else max_gpu_blocks
+        self.max_blocks = gpu_limit
+        self.max_gpu_blocks = gpu_limit
+        self.max_host_blocks = max_host_blocks
         self._runs = None if min_block_tokens is None else PageRuns(min_block_tokens)
+        self._host_runs = (
+            None if min_block_tokens is None else PageRuns(min_block_tokens, mediums=HOST_MEDIUMS)
+        )
         self.max_pages = max_pages
+        self.max_host_pages = max_pages if max_host_pages is None else max_host_pages
+        self.host_pool = host_pool
         self._lock = threading.Lock()
         self._groups: dict[int | None, _Group] = {}
         self._named: dict[Hashable, bytes] = {}
+        self._host_groups: dict[int | None, _Group] = {}
         self._changes: deque[dict[str, Any]] = deque()
         self.max_changes = max_changes
         self.max_change_blocks = max_change_blocks
         self._change_blocks = 0
         self._touched: dict[int | None, dict[bytes, bool]] = {}
+        self._host_touched: dict[int | None, dict[bytes, bool]] = {}
         self.known = False
         self.reason = "no cache events observed"
+        self.host_known = False
+        self.host_reason = "no cache events observed"
         self.sequence: int | None = None
         self.block_size: int | None = None
+        self.host_block_size: int | None = None
         self.current = True
 
     def set_current(self, current: bool) -> None:
@@ -333,62 +369,151 @@ class ResidencyIndex:
             elif self.sequence is None:
                 self.known = True
                 self.reason = "complete event history"
+                self.host_known = True
+                self.host_reason = "complete event history"
             elif self.sequence == -1 and self.known:
                 self.reason = "complete event history"
+                if self.host_known:
+                    self.host_reason = "complete event history"
             self.sequence = sequence
             if events is None or any(event is None for event in events):
                 self._lose(f"unreadable cache event in sequence {sequence}")
                 return
+            host_cleared = False
+            host_page_overflow = False
             if self._runs is not None:
                 events = self._runs.coarsen(cast(Sequence[CacheEvent], events))
                 if len(self._runs) > self.max_pages:
                     self._lose(f"index tracks more than {self.max_pages} cache pages")
                     return
+            if self._host_runs is not None:
+                if self.host_known:
+                    events = self._host_runs.coarsen(cast(Sequence[CacheEvent], events))
+                else:
+                    clear_positions = [
+                        i for i, e in enumerate(events) if isinstance(e, CacheCleared)
+                    ]
+                    if clear_positions:
+                        cut = clear_positions[-1] + 1
+                        self._host_runs.clear()
+                        events = [
+                            *cast(Sequence[CacheEvent], events[:cut]),
+                            *self._host_runs.coarsen(cast(Sequence[CacheEvent], events[cut:])),
+                        ]
+                if len(self._host_runs) > self.max_host_pages:
+                    host_page_overflow = True
+                    self._lose_host(
+                        f"host index tracks more than {self.max_host_pages} cache pages"
+                    )
+                    host_cleared = True
             cleared = False
             self._touched = {}
-            deferred: list[StoredBlocks] = []
+            self._host_touched = {}
+            deferred_gpu: list[StoredBlocks] = []
+            deferred_host: list[StoredBlocks] = []
             for event in events:
                 if isinstance(event, StoredBlocks) and not event.complete:
-                    deferred.append(event)
+                    if is_gpu_medium(event.medium):
+                        deferred_gpu.append(event)
+                    elif is_host_medium(event.medium):
+                        deferred_host.append(event)
                     continue
                 if not isinstance(event, StoredBlocks):
-                    for partial in deferred if self.known else ():
+                    for partial in deferred_gpu if self.known else ():
                         self._store(partial)
-                    deferred.clear()
+                    deferred_gpu.clear()
+                    for partial in deferred_host if self.known and self.host_known else ():
+                        if not self._store_host(partial):
+                            host_cleared = True
+                    deferred_host.clear()
                 if isinstance(event, CacheCleared):
                     self._reset("cache reset")
+                    if host_page_overflow:
+                        self._lose_host(
+                            f"host index tracks more than {self.max_host_pages} cache pages"
+                        )
                     cleared = True
+                    host_cleared = True
                     self._touched = {}
+                    self._host_touched = {}
                 elif self.known and isinstance(event, StoredBlocks):
-                    self._store(event)
+                    if is_gpu_medium(event.medium):
+                        self._store(event)
+                    elif (
+                        is_host_medium(event.medium)
+                        and self.host_known
+                        and not self._store_host(event)
+                    ):
+                        host_cleared = True
                 elif self.known and isinstance(event, RemovedBlocks):
-                    self._remove(event)
-            for partial in deferred if self.known else ():
+                    if is_gpu_medium(event.medium):
+                        self._remove(event)
+                    elif is_host_medium(event.medium) and self.host_known:
+                        self._remove_host(event)
+            for partial in deferred_gpu if self.known else ():
                 self._store(partial)
-            if self.known and sum(len(g.blocks) for g in self._groups.values()) > self.max_blocks:
-                self._lose(f"index exceeds {self.max_blocks} resident blocks")
+            for partial in deferred_host if self.known and self.host_known else ():
+                if not self._store_host(partial):
+                    host_cleared = True
+            if (
+                self.known
+                and sum(len(g.blocks) for g in self._groups.values()) > self.max_gpu_blocks
+            ):
+                self._lose(f"index exceeds {self.max_gpu_blocks} resident blocks")
+            if (
+                self.known
+                and self.host_known
+                and sum(len(g.blocks) for g in self._host_groups.values()) > self.max_host_blocks
+            ):
+                self._lose_host(f"host index exceeds {self.max_host_blocks} resident blocks")
+                host_cleared = True
             if self.known:
-                self._record(sequence, cleared)
+                self._record(sequence, cleared, host_cleared)
 
-    def _record(self, sequence: int, cleared: bool) -> None:
+    def _record_tier(
+        self,
+        touched_map: dict[int | None, dict[bytes, bool]],
+        groups_map: dict[int | None, _Group],
+        *,
+        include_pool: bool = False,
+    ) -> tuple[dict[str, dict[str, Any]], int]:
         groups: dict[str, dict[str, Any]] = {}
         size = 0
-        for key, touched in self._touched.items():
-            group = self._groups.get(key)
+        for key, touched in touched_map.items():
+            group = groups_map.get(key)
             names = group.names if group is not None else Counter()
             stored = [i for i, before in touched.items() if not before and names[i] > 0]
             removed = [i for i, before in touched.items() if before and names[i] == 0]
             size += len(stored) + len(removed)
-            groups[str(key)] = {
+            entry: dict[str, Any] = {
                 "kind": None if group is None else group.kind,
                 "sliding_window": None if group is None else group.window,
                 "block_size": None if group is None else group.block_size,
                 "stored": stored,
                 "removed": removed,
             }
+            if include_pool:
+                entry["pool"] = None if group is None else group.pool
+            groups[str(key)] = entry
+        return groups, size
+
+    def _record(self, sequence: int, cleared: bool, host_cleared: bool = False) -> None:
+        groups, gpu_size = self._record_tier(self._touched, self._groups)
+        host_groups, host_size = self._record_tier(
+            self._host_touched, self._host_groups, include_pool=True
+        )
+        size = gpu_size + host_size
         self._touched = {}
+        self._host_touched = {}
         self._changes.append(
-            {"sequence": sequence, "cleared": cleared, "groups": groups, "size": size}
+            {
+                "sequence": sequence,
+                "cleared": cleared,
+                "groups": groups,
+                "host_cleared": host_cleared,
+                "host_groups": host_groups,
+                "size": size,
+            }
         )
         self._change_blocks += size
         while len(self._changes) > 1 and (
@@ -421,12 +546,66 @@ class ResidencyIndex:
                 ],
                 "named": Records(self._named, _named_record),
                 "pages": None if self._runs is None else self._runs.records(),
+                "host_known": self.host_known,
+                "host_reason": self.host_reason,
+                "host_block_size": self.host_block_size,
+                "host_pool": self.host_pool,
+                "host_groups": [
+                    [
+                        key,
+                        g.kind,
+                        g.window,
+                        Records(g.blocks, _block_record),
+                        g.block_size,
+                        g.pool,
+                    ]
+                    for key, g in self._host_groups.items()
+                ],
+                "host_pages": None if self._host_runs is None else self._host_runs.records(),
             }
 
     def state(self) -> dict[str, Any] | None:
         """Export the current index state as plain lists and dicts for `restore`, or None."""
         contents = self.contents()
         return None if contents is None else _plain(contents)
+
+    def _restore_groups(
+        self,
+        raw_groups: Any,
+        default_block_size: int | None,
+        shared: dict[Any, Any],
+        *,
+        allow_pool: bool = False,
+    ) -> dict[int | None, _Group]:
+        widths = (4, 5, 6) if allow_pool else (4, 5)
+        if not isinstance(raw_groups, list) or not all(
+            isinstance(item, list) and len(item) in widths for item in raw_groups
+        ):
+            label = "4- to 6-item" if allow_pool else "4- or 5-item"
+            raise ValueError(f"saved groups must be a list of {label} lists")
+        groups: dict[int | None, _Group] = {}
+        for row in raw_groups:
+            key, kind, window, blocks = row[:4]
+            group_size = row[4] if len(row) >= 5 else default_block_size
+            pool = row[5] if len(row) == 6 else None
+            if group_size is not None:
+                _count(group_size, "group block size")
+            group = _Group(
+                _typed(kind, str, "group kind", optional=True),
+                _typed(window, int, "sliding window", optional=True),
+                group_size,
+                _typed(pool, str, "group pool", optional=True),
+            )
+            for block_hash, identity, copies in _records(blocks, 3, "blocks"):
+                identity = _shared(shared, _typed(identity, bytes, "identity", optional=True))
+                group.blocks[_shared(shared, _typed(block_hash, (bytes, int), "block hash"))] = [
+                    identity,
+                    _count(copies, "block copies"),
+                ]
+                if identity is not None:
+                    group.names[identity] += copies
+            groups[_typed(key, int, "group", optional=True)] = group
+        return groups
 
     def restore(self, state: Any) -> None:
         """Populate an empty index from saved `state` data before any events arrive."""
@@ -444,49 +623,72 @@ class ResidencyIndex:
             _count(block_size, "block size")
         # Unpacking allocates a new object per hash occurrence. Intern hashes to save memory.
         shared: dict[Any, Any] = {}
-        groups: dict[int | None, _Group] = {}
-        raw_groups = state.get("groups")
-        if not isinstance(raw_groups, list) or not all(
-            isinstance(item, list) and len(item) in (4, 5) for item in raw_groups
-        ):
-            raise ValueError("saved groups must be a list of 4- or 5-item lists")
-        for row in raw_groups:
-            key, kind, window, blocks = row[:4]
-            group_size = row[4] if len(row) == 5 else block_size
-            if group_size is not None:
-                _count(group_size, "group block size")
-            group = _Group(
-                _typed(kind, str, "group kind", optional=True),
-                _typed(window, int, "sliding window", optional=True),
-                group_size,
-            )
-            for block_hash, identity, copies in _records(blocks, 3, "blocks"):
-                identity = _shared(shared, _typed(identity, bytes, "identity", optional=True))
-                group.blocks[_shared(shared, _typed(block_hash, (bytes, int), "block hash"))] = [
-                    identity,
-                    _count(copies, "block copies"),
-                ]
-                if identity is not None:
-                    group.names[identity] += copies
-            groups[_typed(key, int, "group", optional=True)] = group
-        if sum(len(group.blocks) for group in groups.values()) > self.max_blocks:
-            raise ValueError(f"saved index has more than {self.max_blocks} resident blocks")
+        groups = self._restore_groups(state.get("groups"), block_size, shared)
+        if sum(len(group.blocks) for group in groups.values()) > self.max_gpu_blocks:
+            raise ValueError(f"saved index has more than {self.max_gpu_blocks} resident blocks")
         named = {
             _shared(shared, _typed(block_hash, (bytes, int), "block hash")): _shared(
                 shared, _typed(identity, bytes, "identity")
             )
             for block_hash, identity in _records(state.get("named"), 2, "names")
         }
+        has_host = "host_groups" in state
+        host_block_size = state.get("host_block_size") if has_host else None
+        if host_block_size is not None:
+            _count(host_block_size, "host block size")
+        host_groups: dict[int | None, _Group] = (
+            self._restore_groups(state["host_groups"], host_block_size, shared, allow_pool=True)
+            if has_host
+            else {}
+        )
+        if sum(len(group.blocks) for group in host_groups.values()) > self.max_host_blocks:
+            raise ValueError(
+                f"saved host index has more than {self.max_host_blocks} resident blocks"
+            )
+        raw_host_known = state.get("host_known", True) if has_host else True
+        if not isinstance(raw_host_known, bool):
+            raise ValueError("saved host_known must be a boolean")
+        host_known = raw_host_known
+        host_reason = (
+            _typed(state.get("host_reason"), str, "host reason")
+            if has_host and state.get("host_reason") is not None
+            else f"restored at sequence {sequence}"
+        )
+        saved_pool = (
+            _typed(state.get("host_pool"), str, "host pool", optional=True)
+            if has_host
+            else self.host_pool
+        )
+        restored_runs: PageRuns | None = None
+        if self._runs is not None:
+            restored_runs = PageRuns(self._runs.min_tokens, mediums=self._runs._mediums)
+            restored_runs.restore(state["pages"], shared)
+            if len(restored_runs) > self.max_pages:
+                raise ValueError(f"saved index tracks more than {self.max_pages} cache pages")
+        restored_host_runs: PageRuns | None = None
+        if self._host_runs is not None:
+            restored_host_runs = PageRuns(
+                self._host_runs.min_tokens, mediums=self._host_runs._mediums
+            )
+            if has_host and state.get("host_pages") is not None:
+                restored_host_runs.restore(state["host_pages"], shared)
+                if len(restored_host_runs) > self.max_host_pages:
+                    raise ValueError(
+                        f"saved host index tracks more than {self.max_host_pages} cache pages"
+                    )
         with self._lock:
             if self.sequence is not None:
                 raise ValueError("the index has applied cache events")
-            if self._runs is not None:
-                self._runs.restore(state["pages"], shared)
-                if len(self._runs) > self.max_pages:
-                    self._runs.clear()
-                    raise ValueError(f"saved index tracks more than {self.max_pages} cache pages")
+            self._runs = restored_runs
+            self._host_runs = restored_host_runs
             self._groups, self._named = groups, named
+            self._host_groups = host_groups
             self.sequence, self.block_size = sequence, block_size
+            self.host_block_size = host_block_size
+            self.host_known = host_known
+            self.host_reason = host_reason
+            if self.host_pool is None:
+                self.host_pool = saved_pool
             self.known = True
             self.reason = f"restored at sequence {sequence}"
 
@@ -499,37 +701,79 @@ class ResidencyIndex:
         self._clear()
         if self._runs is not None:
             self._runs.clear()
+        if self._host_runs is not None:
+            self._host_runs.clear()
         self.known = False
         self.reason = f"{reason}; waiting for a cache reset"
+        self.host_known = False
+        self.host_reason = self.reason
+
+    def _lose_host(self, reason: str) -> None:
+        self._host_groups.clear()
+        self._host_touched = {}
+        self.host_block_size = None
+        if self._host_runs is not None:
+            self._host_runs.clear()
+        self.host_known = False
+        self.host_reason = f"{reason}; waiting for a cache reset"
 
     def _reset(self, reason: str) -> None:
         self._clear()
         self.known = True
         self.reason = reason
+        self.host_known = True
+        self.host_reason = reason
 
     def _clear(self) -> None:
         self._groups.clear()
         self._named.clear()
+        self._host_groups.clear()
         self._changes.clear()
         self._change_blocks = 0
+        self.host_block_size = None
 
-    def _touch(self, key: int | None, group: _Group, identity: bytes | None) -> None:
-        touched = self._touched.setdefault(key, {})
+    def _touch(
+        self,
+        touched_map: dict[int | None, dict[bytes, bool]],
+        key: int | None,
+        group: _Group,
+        identity: bytes | None,
+    ) -> None:
+        touched = touched_map.setdefault(key, {})
         if identity is not None and identity not in touched:
             touched[identity] = group.names[identity] > 0
 
-    @staticmethod
-    def _gpu(medium: str | None) -> bool:
-        return medium is None or medium == GPU_MEDIUM
-
     def _named_for_size(
-        self, block_hash: Hashable, block_size: int, preferred: _Group
+        self,
+        block_hash: Hashable,
+        block_size: int,
+        preferred: _Group,
+        *,
+        include_host: bool = False,
+        gpu_preferred: _Group | None = None,
     ) -> bytes | None:
         if (entry := preferred.blocks.get(block_hash)) is not None and entry[0] is not None:
             return entry[0]
+        if include_host:
+            for other in self._host_groups.values():
+                if (
+                    other is not preferred
+                    and (other.block_size or self.host_block_size) == block_size
+                    and (entry := other.blocks.get(block_hash)) is not None
+                    and entry[0] is not None
+                ):
+                    return entry[0]
+            if (
+                gpu_preferred is not None
+                and (gpu_preferred.block_size or self.block_size) == block_size
+                and (entry := gpu_preferred.blocks.get(block_hash)) is not None
+                and entry[0] is not None
+            ):
+                return entry[0]
         for other in self._groups.values():
             if (
                 other is not preferred
+                and other is not gpu_preferred
                 and (other.block_size or self.block_size) == block_size
                 and (entry := other.blocks.get(block_hash)) is not None
                 and entry[0] is not None
@@ -538,7 +782,7 @@ class ResidencyIndex:
         return None
 
     def _store(self, event: StoredBlocks) -> None:
-        if not self._gpu(event.medium):
+        if not is_gpu_medium(event.medium):
             return
         group = self._groups.get(event.group)
         if group is None:
@@ -559,7 +803,9 @@ class ResidencyIndex:
             parent = (
                 None
                 if event.parent_hash is None
-                else self._named_for_size(event.parent_hash, event.block_size, group)
+                else self._named_for_size(
+                    event.parent_hash, event.block_size, group, include_host=self.host_known
+                )
             )
             identities: Sequence[bytes | None] | None = stored_identities(
                 event, self.model, self.tokenizer, parent
@@ -570,48 +816,127 @@ class ResidencyIndex:
             same_size: dict[Hashable, bytes] = {}
             for block_hash in event.block_hashes:
                 if (
-                    identity := self._named_for_size(block_hash, event.block_size, group)
+                    identity := self._named_for_size(
+                        block_hash, event.block_size, group, include_host=self.host_known
+                    )
                 ) is not None:
                     same_size[block_hash] = identity
             identities = matched_identities(event, same_size)
         for block_hash, identity in zip(event.block_hashes, identities, strict=True):
-            self._touch(event.group, group, identity)
+            self._touch(self._touched, event.group, group, identity)
             group.add(block_hash, identity)
             if identity is not None:
                 self._named[block_hash] = identity
 
+    def _store_host(self, event: StoredBlocks) -> bool:
+        if not is_host_medium(event.medium):
+            return True
+        pool = event.pool if event.pool is not None else self.host_pool
+        group = self._host_groups.get(event.group)
+        if group is None:
+            group = _Group(event.kind, event.sliding_window, event.block_size, pool)
+            self._host_groups[event.group] = group
+        elif group.block_size is None:
+            group.block_size = event.block_size
+        elif event.block_size != group.block_size:
+            self._lose_host(
+                f"host cache group {event.group} reports block size {event.block_size}, "
+                f"expected {group.block_size}"
+            )
+            return False
+        if group.pool != pool:
+            self._lose_host(
+                f"host cache group {event.group} reports pool {pool!r}, expected {group.pool!r}"
+            )
+            return False
+        sizes = [g.block_size for g in self._host_groups.values() if g.block_size is not None]
+        self.host_block_size = min(sizes) if sizes else None
+        self._host_touched.setdefault(event.group, {})
+        if event.complete:
+            parent = (
+                None
+                if event.parent_hash is None
+                else self._named_for_size(
+                    event.parent_hash,
+                    event.block_size,
+                    group,
+                    include_host=True,
+                    gpu_preferred=self._groups.get(event.group),
+                )
+            )
+            identities: Sequence[bytes | None] | None = stored_identities(
+                event, self.model, self.tokenizer, parent
+            )
+            if identities is None:
+                identities = [None] * len(event.block_hashes)
+        else:
+            same_size: dict[Hashable, bytes] = {}
+            gpu_preferred = self._groups.get(event.group)
+            for block_hash in event.block_hashes:
+                if (
+                    identity := self._named_for_size(
+                        block_hash,
+                        event.block_size,
+                        group,
+                        include_host=True,
+                        gpu_preferred=gpu_preferred,
+                    )
+                ) is not None:
+                    same_size[block_hash] = identity
+            identities = matched_identities(event, same_size)
+        for block_hash, identity in zip(event.block_hashes, identities, strict=True):
+            self._touch(self._host_touched, event.group, group, identity)
+            group.add(block_hash, identity)
+        return True
+
     def _remove(self, event: RemovedBlocks) -> None:
-        if not self._gpu(event.medium):
+        if not is_gpu_medium(event.medium):
             return
+        self._remove_from_tier(event, self._groups, self._named, self._touched)
+
+    def _remove_host(self, event: RemovedBlocks) -> None:
+        if not is_host_medium(event.medium):
+            return
+        self._remove_from_tier(event, self._host_groups, None, self._host_touched)
+
+    def _remove_from_tier(
+        self,
+        event: RemovedBlocks,
+        groups_map: dict[int | None, _Group],
+        named_map: dict[Hashable, bytes] | None,
+        touched_map: dict[int | None, dict[bytes, bool]],
+    ) -> None:
         groups = (
-            list(self._groups.items())
+            list(groups_map.items())
             if event.group is None
-            else [(event.group, self._groups[event.group])]
-            if event.group in self._groups
+            else [(event.group, groups_map[event.group])]
+            if event.group in groups_map
             else []
         )
         for block_hash in event.block_hashes:
             for key, group in groups:
                 if block_hash in group.blocks:
-                    self._touch(key, group, group.blocks[block_hash][0])
+                    self._touch(touched_map, key, group, group.blocks[block_hash][0])
                     group.discard(block_hash)
-            survivor = next(
-                (
-                    entry[0]
-                    for g in self._groups.values()
-                    if (entry := g.blocks.get(block_hash)) is not None and entry[0] is not None
-                ),
-                None,
-            )
-            if survivor is None:
-                self._named.pop(block_hash, None)
-            else:
-                self._named[block_hash] = survivor
+            if named_map is not None:
+                survivor = next(
+                    (
+                        entry[0]
+                        for g in groups_map.values()
+                        if (entry := g.blocks.get(block_hash)) is not None and entry[0] is not None
+                    ),
+                    None,
+                )
+                if survivor is None:
+                    named_map.pop(block_hash, None)
+                else:
+                    named_map[block_hash] = survivor
 
     def snapshot(self) -> dict[str, Any]:
         """Return resident block identities per cache group with the latest sequence number."""
         with self._lock:
             groups = []
+            host_groups = []
             if self.known:
                 for key, group in sorted(self._groups.items(), key=lambda item: str(item[0])):
                     groups.append(
@@ -626,6 +951,23 @@ class ResidencyIndex:
                             ),
                         }
                     )
+                if self.host_known:
+                    for key, group in sorted(
+                        self._host_groups.items(), key=lambda item: str(item[0])
+                    ):
+                        host_groups.append(
+                            {
+                                "group": key,
+                                "kind": group.kind,
+                                "sliding_window": group.window,
+                                "block_size": group.block_size,
+                                "pool": group.pool,
+                                "identities": [i.hex() for i in group.names],
+                                "unnamed": sum(
+                                    1 for entry in group.blocks.values() if entry[0] is None
+                                ),
+                            }
+                        )
             if not self.current and self.known:
                 return {
                     "known": False,
@@ -633,6 +975,11 @@ class ResidencyIndex:
                     "sequence": self.sequence,
                     "block_size": self.block_size,
                     "groups": [],
+                    "host_known": False,
+                    "host_reason": "replaying buffered history",
+                    "host_block_size": self.host_block_size,
+                    "host_pool": self.host_pool,
+                    "host_groups": [],
                 }
             return {
                 "known": self.known,
@@ -640,6 +987,11 @@ class ResidencyIndex:
                 "sequence": self.sequence,
                 "block_size": self.block_size,
                 "groups": groups,
+                "host_known": self.known and self.host_known,
+                "host_reason": self.host_reason if self.known else self.reason,
+                "host_block_size": self.host_block_size,
+                "host_pool": self.host_pool,
+                "host_groups": host_groups,
             }
 
     def changes_after(self, sequence: int) -> ResidencyChanges | None:
@@ -650,7 +1002,16 @@ class ResidencyIndex:
             if sequence > self.sequence:
                 return None
             if sequence == self.sequence:
-                return ResidencyChanges(self.sequence, self.block_size, self.reason, [])
+                return ResidencyChanges(
+                    self.sequence,
+                    self.block_size,
+                    self.reason,
+                    [],
+                    host_known=self.host_known,
+                    host_block_size=self.host_block_size,
+                    host_reason=self.host_reason,
+                    host_pool=self.host_pool,
+                )
             retained = list(self._changes)
             if not retained or retained[0]["sequence"] > sequence + 1:
                 return None
@@ -666,11 +1027,29 @@ class ResidencyIndex:
                         }
                         for key, delta in c["groups"].items()
                     },
+                    "host_cleared": c["host_cleared"],
+                    "host_groups": {
+                        key: {
+                            **delta,
+                            "stored": [i.hex() for i in delta["stored"]],
+                            "removed": [i.hex() for i in delta["removed"]],
+                        }
+                        for key, delta in c["host_groups"].items()
+                    },
                 }
                 for c in retained
                 if c["sequence"] > sequence
             ]
-            return ResidencyChanges(self.sequence, self.block_size, self.reason, changes)
+            return ResidencyChanges(
+                self.sequence,
+                self.block_size,
+                self.reason,
+                changes,
+                host_known=self.host_known,
+                host_block_size=self.host_block_size,
+                host_reason=self.host_reason,
+                host_pool=self.host_pool,
+            )
 
     def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
         """Count leading prefix blocks currently resident across all cache groups."""
@@ -691,6 +1070,147 @@ class ResidencyIndex:
                 for g in self._groups.values()
             ]
         return cached_prefix_tokens(groups, identities_by_size)
+
+    def cached_prefix_tiers(self, identities_by_size: dict[int, list[bytes]]) -> tuple[int, int]:
+        """Count leading GPU-resident and additional host-resident prefix tokens."""
+        with self._lock:
+            if not self.known or not self.current:
+                return 0, 0
+            gpu_map = {
+                str(key): (g.kind, g.window, g.block_size or self.block_size, set(g.names))
+                for key, g in self._groups.items()
+            }
+            host_map = (
+                {
+                    str(key): (
+                        g.kind,
+                        g.window,
+                        g.block_size or self.host_block_size,
+                        set(g.names),
+                    )
+                    for key, g in self._host_groups.items()
+                }
+                if self.host_known and self._host_groups
+                else {}
+            )
+        gpu_tokens = cached_prefix_tokens(gpu_map.values(), identities_by_size)
+        if not host_map:
+            return gpu_tokens, 0
+        total_tokens = tiered_cached_prefix_tokens(gpu_map, host_map, identities_by_size)
+        return gpu_tokens, max(0, total_tokens - gpu_tokens)
+
+
+def merge_tier_groups(
+    gpu_groups: Mapping[str, tuple[str | None, int | None, int | None, Collection[bytes]]],
+    host_groups: Mapping[str, tuple[str | None, int | None, int | None, Collection[bytes]]],
+) -> list[tuple[str | None, int | None, int | None, set[bytes]]]:
+    """Combine GPU and host cache groups per key so tiered prefixes can span both mediums."""
+    merged: list[tuple[str | None, int | None, int | None, set[bytes]]] = []
+    for key in set(gpu_groups) | set(host_groups):
+        gpu = gpu_groups.get(key)
+        host = host_groups.get(key)
+        if gpu is None:
+            if host is not None:
+                kind, window, block_size, blocks = host
+                merged.append((kind, window, block_size, set(blocks)))
+        elif host is None:
+            kind, window, block_size, blocks = gpu
+            merged.append((kind, window, block_size, set(blocks)))
+        else:
+            g_kind, g_window, g_size, g_blocks = gpu
+            h_kind, h_window, h_size, h_blocks = host
+            if (g_size and h_size and g_size != h_size) or (
+                g_kind is not None and h_kind is not None and g_kind != h_kind
+            ):
+                if not g_blocks and h_blocks:
+                    merged.append((h_kind, h_window, h_size, set(h_blocks)))
+                else:
+                    merged.append((g_kind, g_window, g_size, set(g_blocks)))
+            else:
+                merged.append(
+                    (
+                        g_kind if g_kind is not None else h_kind,
+                        g_window if g_window is not None else h_window,
+                        g_size or h_size,
+                        set(g_blocks) | set(h_blocks),
+                    )
+                )
+    return merged
+
+
+def _span_distinct_tier_tokens(
+    gpu: tuple[str | None, int | None, int | None, Collection[bytes]],
+    host: tuple[str | None, int | None, int | None, Collection[bytes]],
+    identities_by_size: dict[int, list[bytes]],
+) -> int:
+    g_kind, _, g_size, g_blocks = gpu
+    h_kind, _, h_size, h_blocks = host
+    full_kinds = FULL_KINDS | DRAFT_KINDS
+    g_tokens = cached_prefix_tokens([gpu], identities_by_size)
+    h_tokens = cached_prefix_tokens([host], identities_by_size)
+    if (
+        g_kind not in full_kinds
+        or h_kind not in full_kinds
+        or not g_size
+        or not h_size
+        or g_size not in identities_by_size
+        or h_size not in identities_by_size
+    ):
+        return max(g_tokens, h_tokens)
+    g_ids = identities_by_size[g_size]
+    h_ids = identities_by_size[h_size]
+    pos = 0
+    while True:
+        next_pos = pos
+        if pos % g_size == 0:
+            gi = pos // g_size
+            if gi < len(g_ids) and g_ids[gi] in g_blocks:
+                next_pos = max(next_pos, pos + g_size)
+        if pos % h_size == 0:
+            hi = pos // h_size
+            if hi < len(h_ids) and h_ids[hi] in h_blocks:
+                next_pos = max(next_pos, pos + h_size)
+        if next_pos == pos:
+            break
+        pos = next_pos
+    return max(g_tokens, h_tokens, pos)
+
+
+def tiered_cached_prefix_tokens(
+    gpu_groups: Mapping[str, tuple[str | None, int | None, int | None, Collection[bytes]]],
+    host_groups: Mapping[str, tuple[str | None, int | None, int | None, Collection[bytes]]],
+    identities_by_size: dict[int, list[bytes]],
+) -> int:
+    """Count leading prefix tokens resident across GPU and host cache tiers."""
+    keys = set(gpu_groups) | set(host_groups)
+    if not keys:
+        return 0
+    split_keys = [
+        key
+        for key in keys
+        if (gpu := gpu_groups.get(key)) is not None
+        and (host := host_groups.get(key)) is not None
+        and gpu[2]
+        and host[2]
+        and gpu[2] != host[2]
+        and gpu[3]
+        and host[3]
+    ]
+    if not split_keys:
+        return cached_prefix_tokens(merge_tier_groups(gpu_groups, host_groups), identities_by_size)
+    same_keys = keys - set(split_keys)
+    limits: list[int] = []
+    if same_keys:
+        same_gpu = {k: gpu_groups[k] for k in same_keys if k in gpu_groups}
+        same_host = {k: host_groups[k] for k in same_keys if k in host_groups}
+        limits.append(
+            cached_prefix_tokens(merge_tier_groups(same_gpu, same_host), identities_by_size)
+        )
+    limits.extend(
+        _span_distinct_tier_tokens(gpu_groups[key], host_groups[key], identities_by_size)
+        for key in split_keys
+    )
+    return min(limits) if limits else 0
 
 
 def cached_prefix_blocks(

@@ -205,10 +205,17 @@ def refuse_request(state: RequestLifecycle, exc: PlacementRefused) -> JSONRespon
         unknown_caches = {
             iid for iid, view in router.residency.views.items() if view.supported and not view.known
         }
+        unknown_host_caches = {
+            iid
+            for iid, view in router.residency.views.items()
+            if view.supported and not (view.known and view.host_known)
+        }
         if req.cache_checked_at is None:
             advice = "retry after the router measures the prompt"
             headers = {"retry-after": "1"}
-        elif router.scheduler.fleet_may_prefill_within(req, budget, unknown_caches):
+        elif router.scheduler.fleet_may_prefill_within(
+            req, budget, unknown_caches, unknown_host_caches=unknown_host_caches
+        ):
             advice = "retry when another engine is available"
             headers = {"retry-after": "1"}
         else:

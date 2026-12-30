@@ -23,6 +23,7 @@ from ..fitting import fit_prefill_samples
 from ..generation import binding_digest, read_generation
 from ..model import (
     CACHED_PROFILE_FIELDS,
+    HOST_CACHED_PROFILE_FIELDS,
     PREFILL_SHARE_FIELDS,
     QUEUE_FIELDS,
     Profile,
@@ -32,13 +33,13 @@ from ..model import (
 from ..store import METHOD_VERSION, ProfileStore, measured_evidence
 from .engine import kv_capacity
 from .instance import prefill_fields, queue_terms
-from .warm import apply_cached_fit
+from .warm import apply_cached_fit, apply_host_cached_fit
 
 
-def _valid_cached_samples(samples: Any) -> bool:
+def _valid_cached_samples(samples: Any, states: tuple[str, ...] = ("warm", "cold")) -> bool:
     return isinstance(samples, list) and all(
         isinstance(sample, dict)
-        and sample.get("state") in ("warm", "cold")
+        and sample.get("state") in states
         and all(
             type(sample.get(key)) in (int, float)
             for key in ("prefix_tokens", "suffix_tokens", "seconds")
@@ -100,6 +101,7 @@ def refit_saved_prefill(samples_path: Path, output_path: Path, engine_ids: set[s
                 **asdict(old),
                 **cold,
                 **dict.fromkeys(CACHED_PROFILE_FIELDS),
+                **dict.fromkeys(HOST_CACHED_PROFILE_FIELDS),
                 **(dict.fromkeys(PREFILL_SHARE_FIELDS) if stale else {}),
                 **(dict.fromkeys(QUEUE_FIELDS) if stale else {}),
             }
@@ -129,6 +131,27 @@ def refit_saved_prefill(samples_path: Path, output_path: Path, engine_ids: set[s
             else:
                 updated = refit
                 row["cached_prefill"] = {"samples": cached["samples"], **fit}
+        host_cached = row.get("host_cached_prefill") or {}
+        if host_cached.get("reason") is not None and host_cached.get("cv_mape") is None:
+            row["host_cached_prefill"] = {
+                "samples": host_cached.get("samples", []),
+                "reason": host_cached["reason"],
+            }
+        elif host_cached.get("samples"):
+            if not _valid_cached_samples(host_cached["samples"], states=("host_warm", "cold")):
+                raise ValueError(f"{iid}: saved host cached prefill samples are invalid")
+            try:
+                host_refit, host_fit = apply_host_cached_fit(updated, host_cached["samples"])
+            except (KeyError, TypeError) as exc:
+                raise ValueError(f"{iid}: saved host cached prefill samples are invalid") from exc
+            except ValueError as exc:
+                row["host_cached_prefill"] = {
+                    "samples": host_cached["samples"],
+                    "reason": str(exc),
+                }
+            else:
+                updated = host_refit
+                row["host_cached_prefill"] = {"samples": host_cached["samples"], **host_fit}
         row.update(
             prefill_fit_points=representatives,
             prefill_fit_mape=error,

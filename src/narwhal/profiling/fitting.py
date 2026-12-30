@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 MAX_PREFILL_FIT_MAPE = 0.20
 MAX_PREFILL_POINT_ERROR = 0.50
 MAX_CACHED_CV_MAPE = 0.20
+MAX_HOST_CACHED_CV_MAPE = MAX_CACHED_CV_MAPE
 SPLIT_REGIME_LENGTHS = 2
 SPLIT_MIN_LENGTHS = 6
 SPLIT_ERROR_RATIO = 0.5
@@ -287,23 +288,25 @@ def _fit_cached_groups(
     return a, b, c, d
 
 
-def fit_cached_prefill(
+def _fit_warm_prefill(
     samples: list[tuple[float, float, float]],
-    split: float | None = None,
-    block_tokens: int | None = None,
+    split: float | None,
+    block_tokens: int | None,
+    *,
+    label: str,
+    max_cv_mape: float,
 ) -> tuple[tuple[float, float, float, float], list[tuple[float, float, float]], float]:
-    """Fit a warm-prefill model to per-case medians and return weights, medians, and LOO MAPE."""
     if any(not math.isfinite(v) or v < 0 for sample in samples for v in sample):
-        raise ValueError("cached prefill samples must be finite and nonnegative")
+        raise ValueError(f"{label} prefill samples must be finite and nonnegative")
     grouped: dict[tuple[float, float], list[float]] = {}
     for prefix, suffix, elapsed in samples:
         if prefix <= 0 or suffix <= 0:
-            raise ValueError("cached prefill samples need a cached prefix and an uncached suffix")
+            raise ValueError(f"{label} prefill samples need a cached prefix and an uncached suffix")
         grouped.setdefault((prefix, suffix), []).append(elapsed)
     groups = [(p, s, statistics.median(times)) for (p, s), times in sorted(grouped.items())]
     if not cached_fit_possible([(p, s) for p, s, _ in groups]):
         raise ValueError(
-            "a cached prefill fit needs two prefix lengths, two suffix lengths and five cases"
+            f"a {label} prefill fit needs two prefix lengths, two suffix lengths and five cases"
         )
     stepless = [(p, s, y - split_step(s, split, block_tokens)) for p, s, y in groups]
     coefficients = _fit_cached_groups(stepless)
@@ -315,8 +318,32 @@ def fit_cached_prefill(
         )
         errors.append(relative_error(predicted, observed))
     cv_mape = sum(errors) / len(errors)
-    if cv_mape > MAX_CACHED_CV_MAPE:
+    if cv_mape > max_cv_mape:
         raise ValueError(
-            f"warm prefill held-out error {cv_mape:.1%} exceeds {MAX_CACHED_CV_MAPE:.0%}"
+            f"{label} warm prefill held-out error {cv_mape:.1%} exceeds {max_cv_mape:.0%}"
         )
     return coefficients, groups, cv_mape
+
+
+def fit_cached_prefill(
+    samples: list[tuple[float, float, float]],
+    split: float | None = None,
+    block_tokens: int | None = None,
+) -> tuple[tuple[float, float, float, float], list[tuple[float, float, float]], float]:
+    """Fit a warm-prefill model to per-case medians and return weights, medians, and LOO MAPE."""
+    return _fit_warm_prefill(
+        samples, split, block_tokens, label="cached", max_cv_mape=MAX_CACHED_CV_MAPE
+    )
+
+
+def fit_host_cached_prefill(
+    samples: list[tuple[float, float, float]],
+    split: float | None = None,
+    block_tokens: int | None = None,
+    *,
+    max_cv_mape: float = MAX_HOST_CACHED_CV_MAPE,
+) -> tuple[tuple[float, float, float, float], list[tuple[float, float, float]], float]:
+    """Fit a host-RAM warm-prefill model and return weights, medians, and LOO MAPE."""
+    return _fit_warm_prefill(
+        samples, split, block_tokens, label="host cached", max_cv_mape=max_cv_mape
+    )

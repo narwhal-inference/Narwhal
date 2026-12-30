@@ -52,6 +52,7 @@ class SglangKvEvents(MsgpackKvEvents):
             named + ((salt,) if salt is not None and index == 0 and parent is None else ())
             for index in range(len(hashes))
         )
+        pool = item.get("pool")
         return StoredBlocks(
             hashes,
             parent,
@@ -60,4 +61,5 @@ class SglangKvEvents(MsgpackKvEvents):
             None if adapter is None else str(adapter),
             extras if any(extras) else None,
             medium=item.get("medium"),
+            pool=pool if isinstance(pool, str) and pool else None,
         )

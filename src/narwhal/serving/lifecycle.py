@@ -413,6 +413,8 @@ class RequestLifecycle:
             "reason": reason,
             "terminal": terminal,
         }
+        if req.host_cached_tokens:
+            row["host_cached_tokens"] = dict(req.host_cached_tokens)
         if terminal == "cancelled":
             row.update(cancelled=True, cancelled_phase=self.phase)
         elif terminal in ("refused", "rejected", "expired"):

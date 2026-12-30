@@ -491,3 +491,178 @@ def test_restore_accepts_legacy_four_item_group_records():
     assert restored.snapshot()["known"] is True
     assert restored.snapshot()["groups"][0]["block_size"] == 2
     assert restored.cached_prefix_blocks(IDS) == 2
+
+
+@pytest.mark.parametrize("medium", ["CPU", "CPU_PINNED", "EXTERNAL"])
+def test_gpu_to_host_eviction_and_host_removal_track_tiers_independently(medium):
+    tokens = (1, 2, 3, 4, 5, 6)
+    ids = block_identities(NAMESPACE, tokens, 2)
+    found = index(
+        [store((11, 12), tokens[:4], size=2, group=0, kind="full_attention", medium="GPU")],
+        [
+            store(
+                (11, 12),
+                tokens[:4],
+                size=2,
+                group=0,
+                kind="full_attention",
+                medium=medium,
+                pool="rack-0",
+            ),
+            store(
+                (13,),
+                tokens[4:],
+                size=2,
+                parent=12,
+                group=0,
+                kind="full_attention",
+                medium=medium,
+                pool="rack-0",
+            ),
+            RemovedBlocks((12,), group=0, medium="GPU"),
+        ],
+    )
+
+    snap = found.snapshot()
+    assert (snap["known"], snap["host_known"]) == (True, True)
+    assert snap["groups"][0]["identities"] == [ids[0].hex()]
+    assert snap["host_groups"][0]["identities"] == [i.hex() for i in ids]
+    assert snap["host_groups"][0]["pool"] == "rack-0"
+    assert found.cached_prefix_tiers({2: ids}) == (2, 4)
+
+    found.apply(2, [RemovedBlocks((11, 12, 13), group=0, medium=medium)])
+    assert found.cached_prefix_tiers({2: ids}) == (2, 0)
+    assert found.snapshot()["groups"][0]["identities"] == [ids[0].hex()]
+    assert found.snapshot()["host_groups"][0]["identities"] == []
+
+    found.apply(
+        3,
+        [
+            store((14,), tokens[4:], size=2, group=0, medium="DISK"),
+            store((15,), tokens[4:], size=2, group=0, medium="STORAGE"),
+        ],
+    )
+    assert found.snapshot()["host_groups"][0]["identities"] == []
+
+
+def test_host_block_overflow_invalidates_only_host_tier_without_losing_gpu_residency():
+    found = ResidencyIndex("m", "t", max_gpu_blocks=10, max_host_blocks=1)
+    found.apply(0, [store((11, 12), TOKENS, size=2, group=0, medium="GPU")])
+    found.apply(1, [store((21, 22), TOKENS, size=2, group=0, medium="CPU")])
+
+    snap = found.snapshot()
+    assert snap["known"] is True
+    assert snap["groups"][0]["identities"] == [i.hex() for i in IDS]
+    assert snap["host_known"] is False
+    assert "1 resident blocks" in snap["host_reason"]
+    assert snap["host_groups"] == []
+    assert found.cached_prefix_tiers({2: IDS}) == (4, 0)
+
+    delta = found.changes_after(0)
+    assert delta is not None
+    assert delta.host_known is False
+    assert delta.changes[0]["host_cleared"] is True
+
+    more = (1, 2, 3, 4, 5, 6)
+    more_ids = block_identities(NAMESPACE, more, 2)
+    found.apply(2, [store((13,), (5, 6), size=2, parent=12, group=0, medium="GPU")])
+    assert found.cached_prefix_tiers({2: more_ids}) == (6, 0)
+
+
+def test_host_page_runs_coalesce_sub_block_pages_and_roundtrip_restore():
+    tokens = (1, 2, 3, 4, 5, 6, 7, 8)
+    ids_4 = block_identities(NAMESPACE, tokens, 4)
+    found = index(
+        [store((1, 2, 3, 4), tokens, size=2, medium="CPU_PINNED")],
+        min_block_tokens=4,
+        host_pool="c2c-rack-1",
+    )
+
+    assert found.snapshot()["host_pool"] == "c2c-rack-1"
+    assert found.cached_prefix_tiers({4: ids_4}) == (0, 8)
+
+    restored = ResidencyIndex("m", "t", min_block_tokens=4, host_pool="c2c-rack-1")
+    restored.restore(found.state())
+    assert restored.cached_prefix_tiers({4: ids_4}) == (0, 8)
+
+    restored.apply(1, [RemovedBlocks((4,), medium="CPU_PINNED")])
+    assert restored.cached_prefix_tiers({4: ids_4}) == (0, 4)
+
+
+def test_host_page_runs_coarsen_after_cache_cleared_when_host_unknown():
+    tokens = (1, 2, 3, 4, 5, 6, 7, 8)
+    ids_4 = block_identities(NAMESPACE, tokens, 4)
+    found = ResidencyIndex("m", "t", min_block_tokens=4, max_host_pages=1)
+    found.apply(0, [store((1, 2), tokens[:4], size=2, medium="CPU")])
+    assert found.snapshot()["host_known"] is False
+
+    found.max_host_pages = 10
+    found.apply(1, [CacheCleared(), store((10, 11), tokens[:4], size=2, medium="CPU")])
+    found.apply(2, [store((12, 13), tokens[4:], size=2, parent=11, medium="CPU")])
+    snap = found.snapshot()
+    assert snap["host_known"] is True
+    assert snap["host_block_size"] == 4
+    assert found.cached_prefix_tiers({4: ids_4}) == (0, 8)
+
+
+def test_restore_rejects_corrupt_host_pages_atomically_and_validates_host_known():
+    tokens = (1, 2, 3, 4)
+    source = index([store((1, 2), tokens, size=2, medium="GPU")], min_block_tokens=4)
+    saved = source.state()
+    assert saved is not None
+
+    legacy = {k: v for k, v in saved.items() if not k.startswith("host_")}
+    legacy_restored = ResidencyIndex("m", "t", min_block_tokens=4)
+    legacy_restored.restore(legacy)
+    assert legacy_restored.snapshot()["known"] is True
+    assert legacy_restored.snapshot()["host_known"] is True
+
+    bad_known = {**saved, "host_known": "false"}
+    with pytest.raises(ValueError, match="host_known"):
+        ResidencyIndex("m", "t", min_block_tokens=4).restore(bad_known)
+
+    bad_pages = {**saved, "host_pages": [["corrupt"]]}
+    target = ResidencyIndex("m", "t", min_block_tokens=4)
+    with pytest.raises(ValueError, match="pages"):
+        target.restore(bad_pages)
+    assert target.sequence is None
+    assert target._runs is not None
+    assert len(target._runs) == 0
+
+
+def test_host_group_pool_mismatch_and_cross_block_size_isolation():
+    found = ResidencyIndex("m", "t")
+    found.apply(0, [store((11,), (1, 2), size=2, group=0, medium="CPU", pool=None)])
+    found.apply(1, [store((12,), (3, 4), size=2, group=0, medium="EXTERNAL", pool="rack-a")])
+    assert found.snapshot()["known"] is True
+    assert found.snapshot()["host_known"] is False
+    assert "pool" in found.snapshot()["host_reason"]
+
+    isolated = ResidencyIndex("m", "t")
+    isolated.apply(
+        0,
+        [
+            store((100, 101), (1, 2, 3, 4), size=2, group=0, medium="CPU"),
+            store((100,), (1, 2, 3, 4), size=4, group=1, medium="CPU"),
+        ],
+    )
+    isolated.apply(
+        1,
+        [
+            store(
+                (200,),
+                (5, 6, 7, 8),
+                size=4,
+                parent=100,
+                group=1,
+                medium="CPU",
+            )
+        ],
+    )
+    ids_4 = block_identities(NAMESPACE, (1, 2, 3, 4, 5, 6, 7, 8), 4)
+    ids_2 = block_identities(NAMESPACE, (1, 2, 3, 4), 2)
+    assert isolated.cached_prefix_tiers({2: ids_2, 4: ids_4}) == (0, 4)
+    snap = isolated.snapshot()
+    by_group = {row["group"]: set(row["identities"]) for row in snap["host_groups"]}
+    assert ids_4[1].hex() in by_group[1]
+    assert ids_2[0].hex() in by_group[0]

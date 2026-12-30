@@ -223,3 +223,34 @@ def render_requests(requests: Mapping[str, int]) -> Iterator[Metric]:
         ),
         [({"iid": iid}, count) for iid, count in sorted(requests.items())],
     )
+
+
+def render_residency(state: dict) -> Iterator[Metric]:
+    """Yield Prometheus metrics for GPU and host prefix-cache residency views per engine."""
+    residency = state.get("residency") or {}
+    known_samples: list[tuple[Mapping[str, str], int]] = []
+    block_samples: list[tuple[Mapping[str, str], int]] = []
+    resync_samples: list[tuple[Mapping[str, str], int]] = []
+    for iid, entry in sorted(residency.items()):
+        known_samples.append(({"iid": iid, "tier": "gpu"}, 1 if entry.get("known") else 0))
+        known_samples.append(({"iid": iid, "tier": "host"}, 1 if entry.get("host_known") else 0))
+        gpu_blocks = sum((entry.get("resident_blocks") or {}).values())
+        host_blocks = sum((entry.get("host_resident_blocks") or {}).values())
+        block_samples.append(({"iid": iid, "tier": "gpu"}, gpu_blocks))
+        block_samples.append(({"iid": iid, "tier": "host"}, host_blocks))
+        resync_samples.append(({"iid": iid}, int(entry.get("resyncs", 0))))
+    yield gauge(
+        "narwhal_engine_residency_known",
+        "1 while the router has a known prefix-cache residency view for an engine tier",
+        known_samples,
+    )
+    yield gauge(
+        "narwhal_engine_residency_blocks",
+        "Resident prefix-cache block identities tracked for each engine tier",
+        block_samples,
+    )
+    yield counter(
+        "narwhal_engine_residency_resyncs_total",
+        "Full residency snapshots read from each engine sidecar",
+        resync_samples,
+    )

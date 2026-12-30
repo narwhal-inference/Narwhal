@@ -8,12 +8,26 @@ from typing import Any
 from ...engines.kv_events import MsgpackKvEvents, StoredBlocks, block_hashes
 
 
+def _event_pool(item: dict[str, Any]) -> str | None:
+    pool = item.get("pool")
+    if isinstance(pool, str) and pool:
+        return pool
+    ownership = item.get("ownership")
+    if item.get("locality") == "REMOTE" and isinstance(ownership, str) and ownership:
+        return ownership
+    return None
+
+
 class VllmKvEvents(MsgpackKvEvents):
     """Decoder for vLLM msgpack KV cache event batches."""
 
     def removed_group(self, item: dict[str, Any]) -> int | None:
         """Extract the cache group index from a removed-blocks payload."""
         return item.get("group_idx")
+
+    def removed_pool(self, item: dict[str, Any]) -> str | None:
+        """Extract the shared host KV pool identifier from a removed-blocks payload."""
+        return _event_pool(item)
 
     def stored(
         self, item: dict[str, Any], parent: Hashable | None, tokens: list[int]
@@ -36,4 +50,5 @@ class VllmKvEvents(MsgpackKvEvents):
             item.get("kv_cache_spec_kind"),
             item.get("medium"),
             item.get("kv_cache_spec_sliding_window"),
+            pool=_event_pool(item),
         )

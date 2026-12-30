@@ -11,6 +11,7 @@ The router serves these metrics in Prometheus text format at `/metrics`. Start f
 | --- | --- |
 | The role of an engine, the size and load of a pool | [Roles and pools](#roles-and-pools) |
 | An engine on probation, ejected or held out of placement | [Health, ejections and holds](#health-ejections-and-holds) |
+| GPU and host-RAM prefix-cache residency views and snapshot resyncs | [Prefix residency](#prefix-residency) |
 | Which router is active, standby or fenced, and whether it admits traffic | [Router lease](#router-lease) |
 | Failing monitoring passes and event-loop delay of a router | [Monitoring loop](#monitoring-loop) |
 | A drain, a removal or a join of an engine | [Lifecycle and membership](#lifecycle-and-membership) |
@@ -29,6 +30,14 @@ For how the router excludes and readmits engines, see [Engine health](../../conc
 | `narwhal_pool_load` | gauge | `role` | Pool load as a ratio against its own SLO target. |
 | `narwhal_resident_requests` | gauge | `iid`, `phase` | Requests resident on each instance. |
 | `narwhal_engine_requests_total` | counter | `iid` | Requests the router has sent to each engine since it started or the engine joined, including its probes. |
+
+## Prefix residency
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `narwhal_engine_residency_known` | gauge | `iid`, `tier` | 1 while the router has a known prefix-cache residency view for an engine tier. |
+| `narwhal_engine_residency_blocks` | gauge | `iid`, `tier` | Resident prefix-cache block identities tracked for each engine tier. |
+| `narwhal_engine_residency_resyncs_total` | counter | `iid` | Full residency snapshots read from each engine sidecar. |
 
 ## Health, ejections and holds
 
