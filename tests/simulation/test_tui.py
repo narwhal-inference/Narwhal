@@ -392,7 +392,7 @@ def test_whatif_studio_exits_cleanly_on_key_stream_eof_inside_command_prompt():
         num_engines=4,
         slo=SLO(ttft_s=2.0, tpot_s=0.045, router_overhead_s=0.05),
         console=console,
-        key_reader=KeyStream([":", "h", "e"]),
+        key_reader=KeyStream(["/", "h", "e"]),
         use_alt_screen=False,
     )
     report = studio.run()
