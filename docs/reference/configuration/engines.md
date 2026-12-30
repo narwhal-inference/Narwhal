@@ -102,7 +102,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.apiKeySecret.key` | | Secret key name, at most 253 characters | The key in the Secret. Required. |
 
 - `engines`: `nodes` places every engine explicitly, so omit `nodeCount` and `nodeSelector`.
-- `engines`: set gpus on every entry of `engines.nodes`, or set `engines.gpusPerEngine` as the default.
+- `engines`: set `engines.nodes[].gpus` on every entry, or set `engines.gpusPerEngine` as the default.
 - `engines.resources`: `gpu` and `rdma` must name two resources.
 - `engines.resources.gpu`: the `kubernetes.io` and `k8s.io` domains are reserved.
 - `engines.resources.rdma`: the `kubernetes.io` and `k8s.io` domains are reserved.

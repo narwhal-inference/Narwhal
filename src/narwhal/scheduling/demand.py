@@ -190,12 +190,27 @@ class DemandModel:
 
     def sample(self) -> None:
         """Sample resident decode load across the fleet as a fraction of TPOT capacity."""
-        profiles = tuple(
+        live = tuple(self.scheduler.live_instances())
+        live_profiles = tuple(
             profile
-            for inst in self.monitor.instances.values()
+            for inst in live
             if (profile := self.scheduler.profiles.get(inst.iid)) is not None
         )
-        weights = decode_token_weights(profiles, self.scheduler.slo.tpot_s)
+        eff_correction = self._decode_correction()
+        weights = decode_token_weights(
+            live_profiles, self.scheduler.slo.tpot_s, correction=eff_correction
+        )
+        budget = (
+            self.scheduler.slo.tpot_s / eff_correction
+            if eff_correction > 0.0
+            else self.scheduler.slo.tpot_s
+        )
+        live_caps = [p.max_tokens(budget, 1) for p in live_profiles]
+        mean_live_cap = (
+            math.fsum(live_caps) / len(live_caps)
+            if live_caps and all(0.0 < cap < math.inf for cap in live_caps)
+            else 0.0
+        )
         resident = 0.0
         for inst in self.monitor.instances.values():
             profile = self.scheduler.profiles.get(inst.iid)
@@ -207,7 +222,14 @@ class DemandModel:
                 len(inst.decode),
             )
             if ceiling > 0:
-                resident += (inst.decode_tokens() / ceiling) * weights.get(inst.iid, 1.0)
+                if inst.iid in weights:
+                    weight = weights[inst.iid]
+                elif mean_live_cap > 0.0:
+                    cap = profile.max_tokens(budget, 1)
+                    weight = cap / mean_live_cap if 0.0 < cap < math.inf else 1.0
+                else:
+                    weight = 1.0
+                resident += (inst.decode_tokens() / ceiling) * weight
         self.residency.add(resident)
 
     def _decode_correction(self) -> float:
@@ -241,8 +263,8 @@ class DemandModel:
         window = horizon_s if horizon_s is not None else window_s
         profiles = tuple(
             row
-            for iid in self.monitor.instances
-            if (row := self.scheduler.profiles.get(iid)) is not None
+            for inst in self.scheduler.live_instances()
+            if (row := self.scheduler.profiles.get(inst.iid)) is not None
         )
         priced = self.price_profiles(
             now,

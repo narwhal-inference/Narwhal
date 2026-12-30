@@ -188,7 +188,7 @@ When scoring a move to prefill on window demand, the controller uses the larger 
 
 ## Guards on the move
 
-After admitting a move, the controller chooses an engine to switch. On a mixed-capacity fleet, scoring selects the donor shape before guards run. Otherwise, it prefers an engine carrying work from the target phase or the least resident work. If any guard blocks the move, the controller records `blocked`:
+After admitting a move, the controller chooses an engine to switch. On a mixed-capacity fleet, the controller selects the donor shape during scoring before guards run. Otherwise, it prefers an engine carrying work from the target phase or the least resident work. If any guard blocks the move, the controller records `blocked`:
 
 | Guard | Behavior |
 | --- | --- |

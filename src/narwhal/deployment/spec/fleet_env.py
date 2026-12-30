@@ -598,6 +598,7 @@ def variable_fact(name: str) -> str | None:
 
 NODE_FIELDS = {
     "KUBERNETES_NODE": "node",
+    "GPUS_PER_ENGINE": "gpus",
     "FABRIC_INTERFACE": "fabricInterface",
     "RDMA_GID_INDEX": "rdma.gidIndex",
     "RDMA_ROCE_MODE": "rdma.roceMode",
@@ -611,6 +612,7 @@ SHARED_FIELDS = {
         for name, field in FETCH_FIELDS.items()
     },
     "ENGINE_IMAGE": "spec.engines.image",
+    "GPUS_PER_ENGINE": "spec.engines.gpusPerEngine",
     "ENGINE_MODEL_NAME": "spec.engines.model.name",
     "MODEL_TREE_SHA256": "spec.engines.model.treeSha256",
     "FABRIC_INTERFACE": "spec.engines.fabricInterface",

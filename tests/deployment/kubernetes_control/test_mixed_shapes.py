@@ -602,3 +602,151 @@ def test_envtest_crd_and_admission_policy_for_mixed_shape_statefulsets(tmp_path)
                 ctrl_api.close()
         finally:
             admin.close()
+
+
+def test_heterogeneous_nodes_without_explicit_gpus_override_default_pod_urls_and_write_records(
+    make_deployment, tmp_path, settings
+):
+    from narwhal.deployment.provision import discovery
+
+    spec = {
+        "apiVersion": "narwhal-inference.com/v1alpha1",
+        "kind": "NarwhalFleet",
+        "metadata": {"name": "fleet", "namespace": NAMESPACE},
+        "spec": {
+            "engines": {
+                "image": ENGINE_IMAGE,
+                "model": {"name": "m", "treeSha256": TREE},
+                "modelVolume": {"persistentVolumeClaim": {"claimName": "models", "readOnly": True}},
+                "nodes": [
+                    {"node": "gpu-a"},
+                    {
+                        "node": "gpu-b",
+                        "ports": {
+                            "engine": 8001,
+                            "attestation": 8011,
+                            "kvSideChannel": 5601,
+                            "ucxTcp": "20101-20200",
+                        },
+                    },
+                    {
+                        "node": "gpu-b",
+                        "ports": {
+                            "engine": 8002,
+                            "attestation": 8012,
+                            "kvSideChannel": 5602,
+                            "ucxTcp": "20201-20300",
+                        },
+                    },
+                ],
+                "launch": [
+                    {"name": "NARWHAL_ENGINE_BACKEND", "value": "vllm"},
+                ],
+            }
+        },
+    }
+    env = fleet_env.spec_env(spec, state_claim="narwhal-state", policy=settings.policy)
+    env["NARWHAL_KUBERNETES_SIDECAR_IMAGE"] = NARWHAL_IMAGE
+    env["NARWHAL_FABRIC_IMAGE"] = NARWHAL_IMAGE
+    env["NARWHAL_FABRIC_INTERFACE"] = "eth0"
+    assert env["NARWHAL_NODE_1_URL"].startswith(f"http://engine-1.engines.{NAMESPACE}.svc:")
+
+    machines = [
+        topology.Machine("gpu-a", "gpu-a", ["0", "1", "2", "3"]),
+        topology.Machine("gpu-b", "gpu-b", ["0", "1", "2", "3"]),
+    ]
+    engines = topology.assign(machines, [0, 1, 1], None, per_node=[4, 2, 2])
+    observed = {
+        "gpu-a": {
+            "routes": [{"dst": "default", "dev": "eth0"}],
+            "interfaces": [
+                {"ifname": "eth0", "addr_info": [{"local": "10.0.0.1", "scope": "global"}]}
+            ],
+            "hcas": [],
+        },
+        "gpu-b": {
+            "routes": [{"dst": "default", "dev": "eth0"}],
+            "interfaces": [
+                {"ifname": "eth0", "addr_info": [{"local": "10.0.0.2", "scope": "global"}]}
+            ],
+            "hcas": [],
+        },
+    }
+    deployment = make_deployment(env=env)
+    derived, _ = deployment.nodes._derive(machines, engines, observed)
+    assert derived.values["NARWHAL_NODE_1_URL"].startswith(
+        f"http://engine-gpu4-1.engines.{NAMESPACE}.svc:"
+    )
+    assert derived.values["NARWHAL_NODE_2_URL"].startswith(
+        f"http://engine-gpu2-2.engines.{NAMESPACE}.svc:"
+    )
+    assert derived.values["NARWHAL_NODE_3_URL"].startswith(
+        f"http://engine-gpu2-3.engines.{NAMESPACE}.svc:"
+    )
+    assert derived.values["NARWHAL_NODE_1_ATTESTATION_URL"].startswith(
+        f"http://engine-gpu4-1.engines.{NAMESPACE}.svc:"
+    )
+
+    from tests.deployment.provision.test_discovery import inspected
+
+    deployment.derived_topology = derived.written()
+    observations = {
+        "engine-1": {
+            **inspected("10.0.0.1", ("0", "1", "2", "3"), name="NVIDIA B200"),
+            "num_key_value_heads": 8,
+        },
+        "engine-2": {
+            **inspected("10.0.0.2", ("0", "1"), name="NVIDIA B200"),
+            "num_key_value_heads": 8,
+        },
+        "engine-3": {
+            **inspected("10.0.0.2", ("2", "3"), name="NVIDIA B200"),
+            "num_key_value_heads": 8,
+        },
+    }
+    stage_dir = tmp_path / "discover"
+    (stage_dir / "inspection").mkdir(parents=True)
+    deployment.nodes._write_records(SimpleNamespace(directory=stage_dir), observations)  # type: ignore[arg-type]
+    fleet_doc = json.loads((stage_dir / "config" / "fleet.json").read_text())
+    hws = {e["iid"]: e["hardware"]["tensor_parallel"] for e in fleet_doc["engines"]}
+    assert hws == {"n1": 4, "n2": 2, "n3": 2}
+    assert (
+        discovery.build_records(
+            deployment.nodes.hosts(),
+            deployment.topology_env(),
+            observations,
+            stage_dir / "inspection",
+        )[0]["engines"][0]["hardware"]["tensor_parallel"]
+        == 4
+    )
+
+
+def test_resolve_k8s_targets_role_matches_per_shape_engine_pod():
+    from narwhal.deployment import logs as deploy_logs
+
+    payload = {
+        "items": [
+            {
+                "metadata": {
+                    "name": "engine-gpu4-1",
+                    "labels": {"app.kubernetes.io/component": "engine"},
+                },
+                "spec": {"containers": [{"name": "engine"}]},
+            },
+            {
+                "metadata": {
+                    "name": "engine-gpu2-2",
+                    "labels": {"app.kubernetes.io/component": "engine"},
+                },
+                "spec": {"containers": [{"name": "engine"}]},
+            },
+        ]
+    }
+    matched = deploy_logs.resolve_k8s_targets(
+        NAMESPACE,
+        role="engine-1",
+        run_cmd=lambda *a, **kw: SimpleNamespace(
+            returncode=0, stdout=json.dumps(payload), stderr=""
+        ),
+    )
+    assert [name for name, _, _ in matched] == ["engine-gpu4-1"]

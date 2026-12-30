@@ -421,7 +421,11 @@ def resolve_k8s_targets(
         component = str(labels.get("app.kubernetes.io/component") or _infer_local_role(Path(name)))
         if stage is not None and stage.lower() not in name.lower():
             continue
-        if role is not None and role.lower() not in name.lower() and role.lower() != component:
+        if role is not None and not (
+            role.lower() in name.lower()
+            or role.lower() == component
+            or _matches_target(component, name, {role.lower()})
+        ):
             continue
         if wanted and "all" not in wanted and not _matches_target(component, name, wanted):
             continue

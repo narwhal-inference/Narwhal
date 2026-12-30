@@ -95,11 +95,15 @@ def measure(args: argparse.Namespace) -> dict:
         raise ValueError(
             f"--decode must select an engine serving the prefill or decode role, not {found!r}"
         )
-    memory = (
-        state.get("decode_cuda_graph_memory_gb")
-        or getattr(args, "decode_cuda_graph_memory_gb", None)
-        or json.loads(args.launch_config.read_text())["runtime"].get("decode_cuda_graph_memory_gb")
-    )
+    override = getattr(args, "decode_cuda_graph_memory_gb", None)
+    if state.get("decode_cuda_graph_memory_gb"):
+        memory = state.get("decode_cuda_graph_memory_gb")
+    elif override is not None:
+        memory = override if override > 0 else None
+    else:
+        memory = json.loads(args.launch_config.read_text())["runtime"].get(
+            "decode_cuda_graph_memory_gb"
+        )
     decode_memory = float(memory) if memory else None
 
     def restore() -> str | None:

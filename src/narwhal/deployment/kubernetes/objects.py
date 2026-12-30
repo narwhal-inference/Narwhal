@@ -535,7 +535,7 @@ def engines(
 
     raw_sets = values["sets"]
     if not isinstance(raw_sets, Sequence) or not raw_sets:
-        raise ValueError("mixed-shape engine values must hold at least one StatefulSet group")
+        raise ValueError("mixed-shape engine values must include at least one StatefulSet group")
     all_roles = [f"engine-{n}" for n in range(1, int(values["count"]) + 1)]
     if placement:
         for role in all_roles:

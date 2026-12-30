@@ -131,7 +131,7 @@ def _joined(items: Sequence[str], conjunction: str = " and ") -> str:
 
 
 def size_problems(
-    env: Mapping[str, str], numbers: Sequence[int], *, allow_mixed: bool = False
+    env: Mapping[str, str], numbers: Sequence[int], *, allow_mixed: bool = True
 ) -> list[str]:
     """Return validation errors for invalid or unsupported engine GPU counts and TP sizes."""
     try:
@@ -144,7 +144,24 @@ def size_problems(
     engine_sizes: dict[int, int] = {}
     for n in numbers:
         ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
-        count = len(ids) or shared
+        own_gpu_name = f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE"
+        raw_own_gpus = env.get(own_gpu_name, "").strip()
+        own_gpus: int | None = None
+        if own_gpu_name in env:
+            if not (raw_own_gpus.isascii() and raw_own_gpus.isdecimal()) or int(raw_own_gpus) < 1:
+                problems.append(
+                    f"engine-{n}: {own_gpu_name} {env[own_gpu_name]!r} "
+                    "must be a whole number of at least 1"
+                )
+                continue
+            own_gpus = int(raw_own_gpus)
+            if ids and len(ids) != own_gpus:
+                problems.append(
+                    f"engine-{n}: NARWHAL_NODE_{n}_GPU_IDS lists {len(ids)} "
+                    f"{'GPU' if len(ids) == 1 else 'GPUs'}, not {own_gpu_name} ({own_gpus})"
+                )
+                continue
+        count = len(ids) or own_gpus or shared
         own = f"NARWHAL_NODE_{n}_TENSOR_PARALLEL_SIZE"
         present = own in env or "NARWHAL_TENSOR_PARALLEL_SIZE" in env
         name = own if own in env else "NARWHAL_TENSOR_PARALLEL_SIZE"
@@ -482,7 +499,7 @@ def build_records(
     observations: dict,
     out: Path,
     *,
-    allow_mixed: bool = False,
+    allow_mixed: bool = True,
 ) -> tuple[dict, dict, dict, dict[str, str]]:
     """Build the fleet config, launch config, source map, and derived environment."""
     launches: dict[str, dict] = {}
@@ -616,12 +633,12 @@ def build_records(
     if len(model_files) > 1:
         raise ValueError("Every engine must serve the same model file")
     if len(engines) < 2:
+        raise ValueError("This fleet requires at least two engines")
+    if len(products_all) != 1:
+        raise ValueError("Every engine in a fleet must run on the same GPU product")
+    if not allow_mixed and len(shapes) != 1:
         raise ValueError(
-            "This fleet requires at least two replicas with matching GPU and TP shapes"
-        )
-    if len(products_all) != 1 or (not allow_mixed and len(shapes) != 1):
-        raise ValueError(
-            "This fleet requires at least two replicas with matching GPU and TP shapes"
+            "Every engine in a fleet must share one GPU count and tensor-parallel size"
         )
     started = start_roles(
         [
@@ -729,7 +746,10 @@ def derive_topology(env: Mapping[str, str], hosts: Sequence[Host], ssh: Shell) -
     if sorted(places) != list(range(1, len(places) + 1)):
         raise ValueError("number the engines' NARWHAL_NODE_<n>_SSH from 1, with no gap")
     per_engine = topology.gpus_per_engine(env)
-    engines = topology.assign(machines, [places[n] for n in sorted(places)], per_engine)
+    per_node = topology.engine_gpu_counts(env, len(places))
+    engines = topology.assign(
+        machines, [places[n] for n in sorted(places)], per_engine, per_node=per_node
+    )
     topology.check_distinct_gpus(
         machines,
         engines,

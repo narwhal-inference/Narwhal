@@ -378,16 +378,39 @@ class Nodes:
             n = engine.n
             pod_name = pod_map[f"engine-{n}"]
             host = f"{pod_name}.{fleet_resource.ENGINE_SERVICE}.{namespace}.svc"
+            default_host = f"engine-{n}.{fleet_resource.ENGINE_SERVICE}.{namespace}.svc"
             port = discovery.value(merged, n, "ENGINE_PORT")
             attest = discovery.value(merged, n, "ATTEST_PORT")
-            derived.put(env, n, "URL", f"http://{host}:{port}", "the engine's Service and port")
-            derived.put(
-                env,
-                n,
-                "ATTESTATION_URL",
-                f"http://{host}:{attest}{fleet_resource.ATTESTATION_PATH}",
-                "the engine's Service and attestation port",
-            )
+            url_val = f"http://{host}:{port}"
+            attest_val = f"http://{host}:{attest}{fleet_resource.ATTESTATION_PATH}"
+            default_url = f"http://{default_host}:{port}"
+            default_attest = f"http://{default_host}:{attest}{fleet_resource.ATTESTATION_PATH}"
+            if pod_name != f"engine-{n}" and env.get(f"NARWHAL_NODE_{n}_URL") in (
+                None,
+                "",
+                default_url,
+            ):
+                derived.values[f"NARWHAL_NODE_{n}_URL"] = url_val
+                derived.sources[f"NARWHAL_NODE_{n}_URL"] = "the engine's Service and port"
+            else:
+                derived.put(env, n, "URL", url_val, "the engine's Service and port")
+            if pod_name != f"engine-{n}" and env.get(f"NARWHAL_NODE_{n}_ATTESTATION_URL") in (
+                None,
+                "",
+                default_attest,
+            ):
+                derived.values[f"NARWHAL_NODE_{n}_ATTESTATION_URL"] = attest_val
+                derived.sources[f"NARWHAL_NODE_{n}_ATTESTATION_URL"] = (
+                    "the engine's Service and attestation port"
+                )
+            else:
+                derived.put(
+                    env,
+                    n,
+                    "ATTESTATION_URL",
+                    attest_val,
+                    "the engine's Service and attestation port",
+                )
         merged = {**env, **derived.values}
         nodes = engine_nodes(merged)
         problems = [

@@ -830,7 +830,6 @@ class SplitScorer:
             target = Role.PREFILL if target_prefill > current_prefill else Role.DECODE
             donors = self.scheduler.roles.candidate_donors(target)
             if not donors:
-                adjacent_cands.append(make_candidate(target_prefill, None, base_roles))
                 continue
             for donor in donors:
                 roles_map = dict(base_roles)

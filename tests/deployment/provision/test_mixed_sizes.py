@@ -405,3 +405,84 @@ async def test_gate_pace_groups_median_by_engine_hardware(monkeypatch):
     assert slow == set()
     assert not report.failed
     assert any("missing evidence for n4" in item for item in report.skipped)
+
+
+def test_size_problems_reads_per_node_gpus_per_engine():
+    env = {
+        "NARWHAL_ENGINE_BACKEND": "vllm",
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "3",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "2",
+    }
+    problems = size_problems(env, [1, 2])
+    assert any("divide" in p for p in problems), problems
+
+    bad_tp = {
+        "NARWHAL_ENGINE_BACKEND": "vllm",
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "2",
+        "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "2",
+    }
+    assert any("exceeds" in p for p in size_problems(bad_tp, [1, 2]))
+
+    ok = {
+        "NARWHAL_ENGINE_BACKEND": "vllm",
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "4",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "2",
+    }
+    assert size_problems(ok, [1, 2]) == []
+
+
+def test_ssh_derive_topology_uses_per_node_gpus_and_fleet_spec_rejects_partial_gpus():
+    from narwhal.deployment.provision.discovery import derive_topology
+    from narwhal.deployment.spec import fleet_spec
+
+    class FakeShell:
+        def run(self, host, stage, operation, script, **kwargs):
+            return json.dumps(
+                {
+                    "gpus": [
+                        {
+                            "id": str(i),
+                            "name": "NVIDIA B200",
+                            "uuid": f"GPU-{i}",
+                            "nvlink": [str(j) for j in range(6) if j != i],
+                        }
+                        for i in range(6)
+                    ],
+                    "default_interface": "eth0",
+                    "interfaces": {"eth0": "10.0.0.1"},
+                    "hcas": [],
+                }
+            )
+
+    env = {
+        "NARWHAL_NODE_1_SSH": "root@host-a",
+        "NARWHAL_NODE_2_SSH": "root@host-a",
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "4",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "2",
+        "NARWHAL_ENGINE_BACKEND": "vllm",
+    }
+    derived = derive_topology(env, derive_hosts(env), FakeShell())
+    assert derived.values["NARWHAL_NODE_1_GPU_IDS"] == "0,1,2,3"
+    assert derived.values["NARWHAL_NODE_2_GPU_IDS"] == "4,5"
+
+    partial_doc = {
+        "apiVersion": "narwhal-inference.com/v1alpha1",
+        "kind": "NarwhalFleet",
+        "metadata": {"name": "fleet"},
+        "spec": {
+            "engines": {
+                "image": "vllm/vllm-openai@sha256:" + "a" * 64,
+                "model": {"name": "m", "treeSha256": "b" * 64},
+                "nodes": [{"node": "h1", "gpus": 4}, {"node": "h1"}],
+            },
+            "ssh": {
+                "hosts": [{"name": "h1", "destination": "root@10.0.0.1"}],
+                "modelDir": "/models",
+                "router": {"host": "h1", "url": "http://10.0.0.1:8000"},
+            },
+            "release": {"version": "0.66.0", "manifestSha256": "c" * 64},
+        },
+    }
+    doc_problems = fleet_spec.check_document(partial_doc, target="ssh")
+    assert any("spec.engines.nodes[].gpus" in p for p in doc_problems), doc_problems

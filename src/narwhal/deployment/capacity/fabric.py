@@ -537,8 +537,8 @@ def measure_transfer(
     ]
     src_mem = (engine.cache_inputs.get("runtime") or {}).get("decode_cuda_graph_memory_gb")
     peer_mem = (peer.cache_inputs.get("runtime") or {}).get("decode_cuda_graph_memory_gb")
-    if peer_mem is not None and peer_mem != src_mem:
-        args.extend(["--decode-cuda-graph-memory-gb", str(peer_mem)])
+    if peer_mem != src_mem:
+        args.extend(["--decode-cuda-graph-memory-gb", str(peer_mem if peer_mem is not None else 0)])
     command = shlex.join(args)
     script = (
         _prelude(remote_dir)

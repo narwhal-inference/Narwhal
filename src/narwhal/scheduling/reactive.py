@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from ..types import Instance, Role
+from .capacity import decode_token_weights
 from .demand import Demand, OutputEstimates, rounded
 from .scoring import PrefillProjection, SplitScore, SplitSnapshot, decision_details
 
@@ -1124,6 +1126,18 @@ class _Choice:
                 u = self.controller.utilization
                 near_obj = max(cand.prefill_load / u, cand.decode_load / u)
                 moving_to_prefill = further > nearer
+                eff_correction = (
+                    self.controller.demand._decode_correction()
+                    if self.correction is None
+                    else self.correction
+                )
+                all_profiles = (*cand.prefill_profiles, *cand.decode_profiles)
+                tok_weights = decode_token_weights(
+                    all_profiles,
+                    self.controller.scheduler.slo.tpot_s,
+                    correction=eff_correction,
+                )
+                resident = self.controller.demand.resident_demand(self.now, self.controller.step_s)
                 source_profiles = (
                     cand.decode_profiles if moving_to_prefill else cand.prefill_profiles
                 )
@@ -1148,6 +1162,9 @@ class _Choice:
                         estimates=self.estimates,
                         correction=self.correction,
                     )
+                    d_tok_cap = math.fsum(tok_weights.get(p.iid, 1.0) for p in d_next)
+                    if d_tok_cap > 0.0:
+                        d_load = max(d_load, resident / d_tok_cap)
                     ttft_r, tpot_r = p_load / u, d_load / u
                     losing = tpot_r if moving_to_prefill else ttft_r
                     if near_obj - max(ttft_r, tpot_r) >= self.controller.movement_margin and (

@@ -162,7 +162,10 @@ def nvidia_smi_topology(
         if sorted(places) != list(range(1, len(places) + 1)):
             return found
         per_engine = topology.gpus_per_engine(env)
-        engines = topology.assign(machines, [places[n] for n in sorted(places)], per_engine)
+        per_node = topology.engine_gpu_counts(env, len(places))
+        engines = topology.assign(
+            machines, [places[n] for n in sorted(places)], per_engine, per_node=per_node
+        )
         for engine in engines:
             machine, gpu_ids = machines[engine.machine], ",".join(engine.gpu_ids)
             share = f"nvidia-smi: share {engine.slot + 1} of the GPUs of {machine.label}"

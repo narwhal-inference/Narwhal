@@ -471,3 +471,150 @@ def test_homogeneous_fleet_uses_fast_path_and_matches_equal_weight_scores(
     moved = ctrl.step()
     assert moved is not None
     assert (moved.iid, moved.role) == ("d1", Role.PREFILL)
+
+
+def test_sample_resident_decode_unbiased_after_ejection(mixed_fleet, clock, request_for):
+    scheduler, ctrl = mixed_fleet(
+        [
+            ("n1", Role.PREFILL, BIG_ENGINE),
+            ("n2", Role.DECODE, SMALL_ENGINE),
+            ("n3", Role.DECODE, SMALL_ENGINE),
+        ]
+    )
+    # Eject the large engine so live engines [n2, n3] are uniform SMALL_ENGINE.
+    scheduler.eject("n1", "drift")
+    scheduler.monitor.dispatched("n2", request_for("r1", 1000, "decode"))
+    ctrl.demand.sample()
+    profile_n2 = scheduler.profiles.get("n2")
+    assert profile_n2 is not None
+    ceiling = profile_n2.max_tokens(scheduler.slo.tpot_s, 1)
+    assert ctrl.demand.resident_demand(clock(), 10.0) == pytest.approx(1000.0 / ceiling)
+
+
+def test_sample_resident_decode_reweights_after_small_ejection(mixed_fleet, clock, request_for):
+    scheduler, ctrl = mixed_fleet(
+        [
+            ("n1", Role.DECODE, BIG_ENGINE),
+            ("n2", Role.PREFILL, SMALL_ENGINE),
+            ("n3", Role.DECODE, SMALL_ENGINE),
+        ]
+    )
+    # Eject small n3 so live engines are [n1 (2x), n2 (1x)]: live mean is 1.5x, so n1 weight is 4/3.
+    scheduler.eject("n3", "drift")
+    scheduler.monitor.dispatched("n1", request_for("r1", 1000, "decode"))
+    ctrl.demand.sample()
+    profile_n1 = scheduler.profiles.get("n1")
+    assert profile_n1 is not None
+    ceiling_big = profile_n1.max_tokens(scheduler.slo.tpot_s, 1)
+    assert ctrl.demand.resident_demand(clock(), 10.0) == pytest.approx(
+        (1000.0 / ceiling_big) * (4.0 / 3.0)
+    )
+
+
+def test_onward_move_respects_resident_decode_load_on_mixed_fleet(mixed_fleet, clock, request_for):
+    from narwhal.scheduling.consolidation import ConsolidationEvidence
+    from narwhal.scheduling.reactive import Departure, _Choice
+
+    scheduler, ctrl = mixed_fleet(
+        [
+            ("p0", Role.PREFILL, SMALL_ENGINE),
+            ("d1", Role.DECODE, SMALL_ENGINE),
+            ("d2", Role.DECODE, BIG_ENGINE),
+            ("d3", Role.DECODE, SMALL_ENGINE),
+        ],
+        thresholds=Thresholds(cooldown_s=0.0, sustained_intervals=1, expand=1.0),
+        controller={"confirmations": 3},
+    )
+    # Heavy resident decode load on d1..d3 with tiny recent arrivals (prefill surge only).
+    profile_d1 = scheduler.profiles.get("d1")
+    assert profile_d1 is not None
+    ceiling_small = profile_d1.max_tokens(scheduler.slo.tpot_s, 1)
+    for idx, iid in enumerate(("d1", "d2", "d3")):
+        scheduler.monitor.dispatched(
+            iid, request_for(f"res-{idx}", int(ceiling_small * 0.9), "decode")
+        )
+    for _ in range(5):
+        ctrl.demand.sample()
+        clock.advance(1.0)
+    offer_evenly(ctrl, clock, 35, 1000, 10)
+    now = clock()
+    demand = ctrl.demand.estimate(now, window_s=60.0, step_s=1.0)
+    snap = ctrl.scorer.capture(
+        now,
+        ctrl.last_demand,
+        utilization=ctrl.utilization,
+        observed_load=(0.0, 0.0),
+        window_s=60.0,
+        step_s=1.0,
+    )
+    short_snap = ctrl.scorer.capture(
+        now,
+        ctrl.last_demand,
+        utilization=ctrl.utilization,
+        observed_load=(0.0, 0.0),
+        window_s=3 * ctrl.step_s,
+        step_s=ctrl.step_s,
+    )
+    cand = snap.score(2, donor="d1")
+    current_score = snap.score(1)
+    short_current = short_snap.score(1)
+    choice = _Choice(
+        controller=ctrl,
+        now=now,
+        current=current_score,
+        short_current=short_current,
+        demand=ctrl.last_demand,
+        envelope_demand=ctrl.last_demand,
+        short_demand=ctrl.last_demand,
+        snapshot=snap,
+        evidence=ConsolidationEvidence(
+            0.0, 0, 0.0, 0, 0.0, False, None, None, 0.0, 0.0, "none", ""
+        ),
+        departure=Departure(heading=1, started_at=now - 10.0, moved=True, leading=True),
+        held_reverse=set(),
+        horizons={},
+        short_ttft={},
+        decode_need=demand[1],
+        observed_load=(0.0, 0.0),
+        recovery=False,
+        steady=False,
+        prefill_relief=False,
+        prefill_surge=False,
+        decode_surge=False,
+        urgent_rule="none",
+        urgent_ready=False,
+        decode_ready=False,
+        prefill_recovery=None,
+        decode_recovery=None,
+        urgent_candidate=None,
+        reverses_prefill_move=False,
+        early_decode_recent=False,
+        confirmation_s=3 * ctrl.step_s,
+        short_snapshot=short_snap,
+    )
+    row = choice.evaluate(cand, current_score)
+    assert choice.onward_move(row) is False
+
+
+def test_all_decode_engines_pinned_holds_cleanly_on_mixed_fleet(mixed_fleet, clock):
+    _scheduler, ctrl = mixed_fleet(
+        [
+            ("p0", Role.PREFILL, SMALL_ENGINE),
+            ("d1", Role.DECODE, BIG_ENGINE),
+            ("d2", Role.DECODE, SMALL_ENGINE),
+        ],
+        thresholds=Thresholds(cooldown_s=0.0, sustained_intervals=1),
+        pinned={"d1", "d2"},
+    )
+    offer_evenly(ctrl, clock, 60, 1000, 10)
+    ctrl.demand.estimate(clock(), window_s=60.0, step_s=1.0)
+    snapshot = ctrl.scorer.capture(
+        clock(),
+        ctrl.last_demand,
+        utilization=0.8,
+        observed_load=(0.0, 0.0),
+        window_s=60.0,
+        step_s=1.0,
+    )
+    assert all(c.prefill <= 1 for c in snapshot.candidates)
+    assert ctrl.step() is None

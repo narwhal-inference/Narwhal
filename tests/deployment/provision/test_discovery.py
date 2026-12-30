@@ -315,8 +315,11 @@ def observing(role, **changes):
         pytest.param({"NARWHAL_NODE_2_GPU_IDS": "7"}, OBSERVED, "engine-2: GPU_IDS", id="gpu-ids"),
         pytest.param(
             {},
-            observing("engine-2", gpus=inspected("", ("0", "1"))["gpus"]),
-            "matching GPU",
+            observing(
+                "engine-2",
+                gpus=[{**inspected("", ("0",))["gpus"][0], "name": "NVIDIA A100"}],
+            ),
+            "same GPU product",
             id="shapes",
         ),
         pytest.param(

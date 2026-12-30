@@ -79,7 +79,7 @@ into a numeric `runtime.context_length` on every engine:
 | `TRANSFER_DEVICES` | `[]`, or discovered HCA verbs device for `ucx_rdma` | All | JSON array written to `transfer.devices`. |
 | `MODEL_CONFIG_SHA256` | Unset | All | Expected SHA-256 digest of the checkpoint's `config.json`. Discovery fails on mismatch. |
 
-When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list that exact number of IDs. All GPUs assigned to one engine must be the same GPU product, and engines on the same host cannot share a GPU. On SSH hosts, `narwhal deploy plan` validates mixed tensor-parallel sizes against the backend connector's rules before starting engines:
+When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list that exact number of IDs. All GPUs assigned to one engine must be the same GPU product, and engines on the same host cannot share a GPU. `narwhal deploy plan` validates mixed tensor-parallel sizes against the backend connector's rules before starting engines:
 
 - vLLM NIXL requires one size to divide the other and the larger size to stay within the model's KV heads. When the prefill engine is larger, block sizes must match. Role switching applies both directions.
 - SGLang Mooncake requires one size to divide the other.

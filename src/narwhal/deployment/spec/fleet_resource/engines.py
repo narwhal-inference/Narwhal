@@ -317,7 +317,7 @@ _NODE = object_field(
             pattern=DNS_SUBDOMAIN,
         ),
         "gpus": integer_field(
-            "GPUs for this engine, overriding `engines.gpusPerEngine` and default even splits",
+            "GPUs for this engine, overriding engines.gpusPerEngine and default even splits",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
@@ -549,7 +549,7 @@ ENGINES = object_field(
         cel_rule(
             "!has(self.nodes) || !self.nodes.exists(n, has(n.gpus)) "
             "|| has(self.gpusPerEngine) || self.nodes.all(n, has(n.gpus))",
-            "set gpus on every entry of engines.nodes, or set engines.gpusPerEngine as the default",
+            "set engines.nodes[].gpus on every entry, or set engines.gpusPerEngine as the default",
         ),
     ],
 )

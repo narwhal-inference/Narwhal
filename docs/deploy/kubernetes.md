@@ -65,7 +65,7 @@ For field types and validation rules, see [Engines and model](../reference/confi
 
 ### Run mixed-size engine groups
 
-To mix engine GPU counts on Kubernetes, set `gpus` on each entry of `spec.engines.nodes` (or set `gpusPerEngine` as the default).
+To mix engine GPU counts on Kubernetes, set `gpus` on each entry of `spec.engines.nodes` (or set `spec.engines.gpusPerEngine` as the default).
 
 ```yaml
 spec:

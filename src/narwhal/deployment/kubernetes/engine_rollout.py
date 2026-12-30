@@ -1518,7 +1518,7 @@ class _KubernetesRollDriver:
             {"metadata": pod["metadata"], "status": pod.get("status", {})},
         )
         engine_identity = {
-            "pod": role,
+            "pod": str(pod["metadata"]["name"]),
             "pod_uid": pod_uid,
             "node": node,
             "plan_sha256": candidate.launch_products[role]["plan_sha256"],

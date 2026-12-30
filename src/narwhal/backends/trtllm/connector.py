@@ -120,7 +120,7 @@ class TransceiverConnector(KvConnector):
         *,
         kv_heads: int | None = None,
     ) -> str | None:
-        """Return why `prefill` cannot transfer KV cache to `decode` via cache transceiver."""
+        """Return why `prefill` cannot send KV to `decode` via cache transceiver, or None."""
         prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
         if prefill_tp < 1 or decode_tp < 1:
             return "tensor-parallel sizes must be at least 1"
