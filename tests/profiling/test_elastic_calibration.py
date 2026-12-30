@@ -82,6 +82,74 @@ def test_clone_homogeneous_rejects_heterogeneous_nominal_or_colocated_stores(tmp
     assert not colocated.is_homogeneous()
     assert colocated.clone_homogeneous("e1") is None
 
+    diff_kv = _measured_store(
+        tmp_path / "kv", engines, "e0", "e1", overrides={"e1": {"kv_capacity_tokens": 250000}}
+    )
+    assert not diff_kv.is_homogeneous()
+    assert diff_kv.clone_homogeneous("e2") is None
+
+    diff_unbounded_kv = _measured_store(
+        tmp_path / "no-kv-cap",
+        engines,
+        "e0",
+        "e1",
+        overrides={
+            "e0": {"kv_capacity_tokens": None, "decode_max_kv_tokens": 64000},
+            "e1": {"kv_capacity_tokens": None, "decode_max_kv_tokens": 320000},
+        },
+    )
+    assert not diff_unbounded_kv.is_homogeneous()
+    assert diff_unbounded_kv.clone_homogeneous("e2") is None
+
+
+def test_clone_homogeneous_single_engine_store(tmp_path, engines):
+    store = _measured_store(tmp_path / "single", engines, "e0")
+    assert store.is_homogeneous()
+    first_clone = store.clone_homogeneous("e1", generation="sha256:" + "11" * 32)
+    second_clone = store.clone_homogeneous("e2", generation="sha256:" + "22" * 32)
+    assert first_clone is not None
+    assert first_clone.iid == "e1"
+    assert second_clone is not None
+    assert second_clone.iid == "e2"
+
+
+def test_clone_homogeneous_accepts_measured_multi_gpu_fit_jitter_and_picks_conservative(
+    tmp_path, engines
+):
+    store = _measured_store(
+        tmp_path,
+        engines,
+        "e0",
+        "e1",
+        "e2",
+        overrides={
+            "e0": {
+                "kv_capacity_tokens": 5764992,
+                "ttft_b": 7.34e-6,
+                "tpot_intercept": 0.00446,
+                "decode_max_kv_tokens": 2110336,
+            },
+            "e1": {
+                "kv_capacity_tokens": 5764992,
+                "ttft_b": 7.60e-6,
+                "tpot_intercept": 0.00458,
+                "decode_max_kv_tokens": 2109769,
+            },
+            "e2": {
+                "kv_capacity_tokens": 5764992,
+                "ttft_b": 7.47e-6,
+                "tpot_intercept": 0.00450,
+                "decode_max_kv_tokens": 2110272,
+            },
+        },
+    )
+    assert store.is_homogeneous()
+    cloned = store.clone_homogeneous("e3", generation="sha256:" + "cd" * 32)
+    assert cloned is not None
+    assert cloned.iid == "e3"
+    assert cloned.ttft_b == pytest.approx(7.60e-6)
+    assert cloned.tpot_intercept == pytest.approx(0.00458)
+
 
 def test_evidence_problems_exempts_incremental_join_under_contract_and_keeps_base_bounds(
     tmp_path, engines

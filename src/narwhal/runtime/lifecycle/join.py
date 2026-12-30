@@ -283,6 +283,10 @@ async def _validate_and_join(
         and router.cfg.engine_contract is not None
         and specs[0].shared_device is None
         and router.builds.build(specs[0].iid) != NEXT
+        and all(
+            router.cfg.engine_hardware(member) == router.cfg.engine_hardware(specs[0])
+            for member in current
+        )
         and router.profiles.is_homogeneous()
     )
     joining_iids = (

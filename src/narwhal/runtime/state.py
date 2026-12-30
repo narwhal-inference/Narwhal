@@ -373,7 +373,11 @@ def _adoption_problem(
     if router.cfg.engine_contract is not None and store.is_homogeneous():
         missing, _ = store.engine_set_diff(saved.ids)
         for iid in missing:
-            if saved.spec(iid).shared_device is None:
+            spec = saved.spec(iid)
+            if spec.shared_device is None and all(
+                router.cfg.engine_hardware(member) == router.cfg.engine_hardware(spec)
+                for member in current
+            ):
                 store.clone_homogeneous(iid)
     problem = engine_set_problem(store, saved.ids, "saved", exact=False)
     if problem:
