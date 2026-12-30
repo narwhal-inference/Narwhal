@@ -80,7 +80,6 @@ class AdmissionQueue(Generic[T]):
         self._passing = False
         self._again = False
         self.high_water = 0
-        self.high_water_by_priority: dict[str, int] = dict.fromkeys(PRIORITIES, 0)
 
     def __len__(self) -> int:
         return len(self._pending) + len(self._by_priority["P1"]) + len(self._by_priority["P2"])
@@ -171,9 +170,6 @@ class AdmissionQueue(Generic[T]):
         waiter = _Waiter(reserve)
         queue[waiter] = None
         self.high_water = max(self.high_water, len(self))
-        self.high_water_by_priority[priority] = max(
-            self.high_water_by_priority[priority], len(queue)
-        )
         try:
             while True:
                 if waiter.error is not None:

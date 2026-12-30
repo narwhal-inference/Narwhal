@@ -55,7 +55,7 @@ Versioned router and scheduler state snapshot.
 | `lifecycle` | object | Lifecycle state of the router, the active wave and every engine. |
 | `membership` | object | Membership generation and counts of join and leave outcomes. |
 | `admission` | object | Admission seats, queue depths, saturation and refusal counts. |
-| `outcome_reasons` | map of maps of integers | Requests counted by outcome, `failed`, `rejected`, `expired` or `refused`, and reason. Every reason the router defines appears, with 0 when it has not occurred. |
+| `outcome_reasons` | map of maps of integers | Requests counted by outcome, `failed`, `rejected`, `expired`, `refused`, or `preempted`, and reason. Every reason the router defines appears, with 0 when it has not occurred. |
 | `seats` | object | Mean prompt length and seat limits of each engine. |
 | `handoff` | map of objects | KV lease, renewal margin and handoff bound of each engine, by engine ID. |
 | `serving` | object | Requests held by the HTTP layer, attempt and retry counts, and token totals. |

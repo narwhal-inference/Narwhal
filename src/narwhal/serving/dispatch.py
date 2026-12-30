@@ -135,8 +135,14 @@ class Dispatcher:
                 candidates = seated(pool)
                 if not candidates and request.priority == "P0" and router.preemptible_decodes:
                     eligible = {inst.iid for inst in pool} - unusable
-                    if router.preempt_p2_decodes(1, engines=eligible, reason="p0_slot_wait"):
-                        candidates = seated(pool)
+                    with router.defer_capacity_notify():
+                        if router.preempt_p2_decodes(1, engines=eligible, reason="p0_slot_wait"):
+                            candidates = seated(pool)
+                            if candidates:
+                                excluded = set(router.monitor.instances) - candidates
+                                inst = scheduler.schedule(request, exclude=excluded)
+                                claim(inst)
+                                return inst
             else:
                 candidates = seated(scheduler.prefill_pool(request, live)[0])
             if not candidates:

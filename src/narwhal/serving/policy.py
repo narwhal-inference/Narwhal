@@ -124,17 +124,6 @@ class ServingPolicy:
                 f"serving.media_min_pixels {self.media_min_pixels}"
             )
 
-    def priority_enabled(self) -> bool:
-        """Return True when any multi-priority tagging, queue, or pressure gate is configured."""
-        return bool(
-            self.priority_header
-            or self.priority_auth_env
-            or self.p1_queue_capacity
-            or self.p2_queue_capacity
-            or self.p1_max_pressure
-            or self.p2_max_pressure
-        )
-
     def total_queue_capacity(self) -> int:
         """Return total admission queue slots across P0, P1, and P2 classes."""
         return self.queue_capacity + self.p1_queue_capacity + self.p2_queue_capacity

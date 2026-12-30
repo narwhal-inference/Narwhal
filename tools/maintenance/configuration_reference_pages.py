@@ -904,7 +904,7 @@ PAGES: tuple[Page, ...] = (
                 "p1_queue_timeout_s,p1_max_pressure,p2_queue_capacity,p2_queue_timeout_s,"
                 "p2_max_pressure",
                 after="Untagged requests default to `P0`. `P1` and `P2` queues never consume "
-                "`P0` queue capacity, and `P2` waits whenever `P0` waiters are queued or pool "
+                "`P0` queue capacity. `P2` waits whenever `P0` waiters are queued or pool "
                 "load exceeds `p2_max_pressure`.",
             ),
             Section(

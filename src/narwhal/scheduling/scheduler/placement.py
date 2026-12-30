@@ -455,9 +455,12 @@ class GlobalScheduler:
 
     def cheapest_own_prefill(self, request: Request) -> float | None:
         """Return the shortest standalone prefill time for `request` across prefill candidates."""
+        candidates = self._prefill_candidates()
+        if request.priority == "P2" and self.backfill_engines:
+            candidates = [inst for inst in candidates if inst.iid in self.backfill_engines]
         floors = [
             prefill_seconds(profile, request) * self.monitor.prefill_correction(inst.iid)
-            for inst in self._prefill_candidates()
+            for inst in candidates
             if (profile := self.profiles.get(inst.iid)) is not None
         ]
         return min(floors) if floors else None
@@ -473,6 +476,12 @@ class GlobalScheduler:
         """Return True when any eligible engine can prefill `request` within `budget_s`."""
         for iid, inst in self.monitor.instances.items():
             if iid in self.pinned and inst.role is not Role.PREFILL:
+                continue
+            if (
+                request.priority == "P2"
+                and self.backfill_engines
+                and iid not in self.backfill_engines
+            ):
                 continue
             profiles = self.profiles.profiles_for_engine(iid)
             correction = self.monitor.prefill_correction(iid)
@@ -557,6 +566,8 @@ class GlobalScheduler:
         live = self.live_instances(exclude=set(exclude))
         if self.builds is not None:
             live = self.decodable(live)
+        if request.priority == "P2" and self.backfill_engines:
+            live = [inst for inst in live if inst.iid in self.backfill_engines]
         pool = self.role_pool(Role.PREFILL, live)
         fresh = {inst.iid for inst in self._fresh_producers(pool)}
         return {inst.iid for inst in pool} - fresh

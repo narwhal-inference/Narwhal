@@ -48,7 +48,8 @@ class SglangDialect(EngineDialect):
 
     def backfill_cache_fields(self, body: dict[str, Any]) -> dict[str, Any]:
         """Return a `cache_salt` isolating background `P2` prefixes from `P0` radix entries."""
-        return {} if "cache_salt" in body else {"cache_salt": "narwhal-p2-backfill"}
+        salt = body.get("cache_salt")
+        return {} if isinstance(salt, str) and salt else {"cache_salt": "narwhal-p2-backfill"}
 
     def stream_refused_fields(self, endpoint: str) -> tuple[str, ...]:
         """Return request fields that SGLang rejects on streaming chat completions."""

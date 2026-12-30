@@ -95,10 +95,18 @@ class ServingIngress:
         state = RequestLifecycle.offered(router, dict(Headers(scope=scope)))
         scope[LIFECYCLE] = state
         priority = state.request.priority
+        p0_queue = router.cfg.serving.queue_capacity
         limit = router.max_concurrent + router.cfg.serving.total_queue_capacity()
         class_limit = router.max_concurrent + router.cfg.serving.queue_capacity_for(priority)
+        reserved_p0 = max(
+            0, p0_queue - max(0, router.ingress_by_priority["P0"] - router.max_concurrent)
+        )
         if router.ingress_inflight >= limit or (
-            priority != "P0" and router.ingress_by_priority[priority] >= class_limit
+            priority != "P0"
+            and (
+                router.ingress_by_priority[priority] >= class_limit
+                or router.ingress_inflight + reserved_p0 >= limit
+            )
         ):
             await _overloaded(state, INFLIGHT_LIMIT_MESSAGE, "inflight_limit", scope, receive, send)
             return

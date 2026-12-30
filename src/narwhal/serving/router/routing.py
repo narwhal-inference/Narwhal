@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -328,7 +329,9 @@ class NarwhalRouter:
         )
         self.control_wakeup = asyncio.Event()
         self.dispatcher = Dispatcher(self)
-        self.monitor.on_capacity_change = self.dispatcher.notify
+        self._defer_notify = 0
+        self._notify_pending = False
+        self.monitor.on_capacity_change = self._notify_capacity
         self.scheduler.on_availability_change = self.dispatcher.notify
         self.retry_budget = RetryBudget(cfg.serving.retry_budget, cfg.serving.retry_replenish)
         wait_scale = cfg.serving.queue_timeout_s or cfg.slo.ttft_s
@@ -723,6 +726,25 @@ class NarwhalRouter:
         """Remove `rid` from the registry of preemptible in-flight `P2` decode streams."""
         self.preemptible_decodes.pop(rid, None)
 
+    def _notify_capacity(self) -> None:
+        if self._defer_notify > 0:
+            self._notify_pending = True
+            return
+        self.dispatcher.notify()
+        self.admission_queue.notify()
+
+    @contextlib.contextmanager
+    def defer_capacity_notify(self) -> Iterator[None]:
+        """Defer capacity notifications until an atomic preemption and claim finishes."""
+        self._defer_notify += 1
+        try:
+            yield
+        finally:
+            self._defer_notify -= 1
+            if self._defer_notify == 0 and self._notify_pending:
+                self._notify_pending = False
+                self._notify_capacity()
+
     def preempt_p2_decodes(
         self,
         needed: int = 1,
@@ -745,7 +767,7 @@ class NarwhalRouter:
         preempted: list[str] = []
         for _, _, rid, _, event, state in candidates[:needed]:
             self.preemptible_decodes.pop(rid, None)
-            state.preempted_reason = reason
+            state.pending_preempt_reason = reason
             state.release()
             event.set()
             preempted.append(rid)
@@ -789,7 +811,7 @@ class NarwhalRouter:
         rid, arrived = state.rid, state.arrived
         req = state.request
         if "narwhal_priority" in body:
-            req.priority = classify_priority(headers, self.cfg.serving, body)
+            req.priority = classify_priority(state.auth_headers | headers, self.cfg.serving, body)
         req.input_len = state.input_estimate = self.sizer.estimate_length(body)
         req.wanted_len = output_cap(body)
         state.sized = True

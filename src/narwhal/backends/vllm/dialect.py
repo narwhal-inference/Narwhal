@@ -78,4 +78,5 @@ class VllmDialect(EngineDialect):
 
     def backfill_cache_fields(self, body: dict[str, Any]) -> dict[str, Any]:
         """Return a `cache_salt` isolating background `P2` prefixes from `P0` cache blocks."""
-        return {} if "cache_salt" in body else {"cache_salt": "narwhal-p2-backfill"}
+        salt = body.get("cache_salt")
+        return {} if isinstance(salt, str) and salt else {"cache_salt": "narwhal-p2-backfill"}

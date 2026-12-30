@@ -38,6 +38,12 @@ def test_vllm_and_sglang_dialects_attach_isolated_cache_salt_for_p2():
         assert dialect.backfill_cache_fields({"prompt": "hi"}) == {
             "cache_salt": "narwhal-p2-backfill"
         }
+        assert dialect.backfill_cache_fields({"prompt": "hi", "cache_salt": None}) == {
+            "cache_salt": "narwhal-p2-backfill"
+        }
+        assert dialect.backfill_cache_fields({"prompt": "hi", "cache_salt": ""}) == {
+            "cache_salt": "narwhal-p2-backfill"
+        }
         assert dialect.backfill_cache_fields({"prompt": "hi", "cache_salt": "custom"}) == {}
 
 
@@ -85,7 +91,6 @@ async def test_p0_burst_preempts_in_flight_p2_decode_under_500ms_without_health_
         ),
         failure_quarantine_s=30.0,
     )
-    # Cap decode seats at 1 so a single long P2 decode saturates d0's decode capacity.
     ProfileStore(cfg.profiles_path).put(dataclasses.replace(profile("d0"), decode_max_requests=1))
     app = build(cfg)
     router = app.state.router
@@ -140,7 +145,6 @@ async def test_p0_burst_preempts_in_flight_p2_decode_under_500ms_without_health_
     }
     assert p2_lines[-1] == "data: [DONE]"
 
-    # Intentional preemption must leave health, breakers, quarantine, and first_token_timeout clean.
     assert router.scheduler.ejected == {}
     assert router.scheduler.quarantined == {}
     assert router.attempt_failures == {}
@@ -209,3 +213,112 @@ async def test_urgent_p0_demand_preempts_active_p2_decode_stream(
         "reason": "p0_urgent_demand",
     }
     assert journal()[0]["outcome"] == "preempted"
+
+
+async def test_p0_preemption_does_not_lose_seat_to_queued_p1_and_works_on_chat_and_early_close(
+    build, connect, make_config, engines, journal
+):
+    from narwhal.runtime.state import HANDOFF_COUNTERS
+
+    assert "preempted" in HANDOFF_COUNTERS
+
+    cfg = make_config(
+        [("p0", Role.PREFILL), ("d0", Role.DECODE)],
+        admission="predictive",
+        serving=ServingPolicy(
+            priority_header="x-narwhal-priority",
+            queue_capacity=4,
+            queue_timeout_s=5.0,
+            p1_queue_capacity=2,
+            p2_queue_capacity=2,
+        ),
+    )
+    ProfileStore(cfg.profiles_path).put(dataclasses.replace(profile("d0"), decode_max_requests=1))
+    app = build(cfg)
+    router = app.state.router
+    client = await connect(app)
+
+    engines.queue("d0", (200, [HANG]))
+
+    async def read_chat_until_done() -> tuple[int, list[str]]:
+        async with client.stream(
+            "POST",
+            "/v1/chat/completions",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 16,
+                "stream": True,
+            },
+            headers={"x-narwhal-priority": "P2"},
+        ) as resp:
+            lines: list[str] = []
+            async for line in resp.aiter_lines():
+                if line:
+                    lines.append(line)
+                if line == "data: [DONE]":
+                    break
+            return resp.status_code, lines
+
+    p2_task = asyncio.create_task(read_chat_until_done())
+    await _wait_until(lambda: len(router.preemptible_decodes) == 1)
+
+    p1_waiting = asyncio.create_task(
+        client.post("/v1/completions", json=PROMPT, headers={"x-narwhal-priority": "P1"})
+    )
+    await _wait_until(lambda: len(router.monitor.instances["d0"].decode) == 1)
+
+    p0_resp = await client.post("/v1/completions", json=PROMPT)
+    p2_status, p2_lines = await p2_task
+    p1_resp = await p1_waiting
+
+    assert p0_resp.status_code == 200
+    assert p2_status == 200
+    assert p1_resp.status_code in (200, 429)
+    payloads = [
+        json.loads(line.removeprefix("data: "))
+        for line in p2_lines
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    assert payloads[-1]["object"] == "chat.completion.chunk"
+    assert payloads[-1]["choices"][0]["finish_reason"] == "preempted"
+    assert payloads[-1]["narwhal_resume"]["generated_tokens"] == 0
+    rows = {row["priority"]: row for row in journal() if row["priority"] in ("P0", "P2")}
+    assert rows["P2"]["terminal"] == "preempted"
+    assert rows["P0"]["terminal"] == "completed"
+
+
+async def test_p0_preempts_p2_with_default_zero_queue_capacity_and_backfill_ejected_fails_fast(
+    build, connect, make_config, engines
+):
+    cfg = make_config(
+        [("p0", Role.PREFILL), ("p_backfill", Role.PREFILL), ("d0", Role.DECODE)],
+        admission="open",
+        serving=ServingPolicy(priority_header="x-narwhal-priority", queue_capacity=0),
+    )
+    cfg.engines = [
+        EngineSpec("p0", "http://p0:8000", role=Role.PREFILL),
+        EngineSpec("p_backfill", "http://p_backfill:8000", role=Role.PREFILL, backfill=True),
+        EngineSpec("d0", "http://d0:8000", role=Role.DECODE),
+    ]
+    ProfileStore(cfg.profiles_path).put(dataclasses.replace(profile("d0"), decode_max_requests=1))
+    app = build(cfg)
+    router = app.state.router
+    client = await connect(app)
+
+    engines.queue("d0", (200, [HANG]))
+    p2_task = asyncio.create_task(
+        client.post("/v1/completions", json=PROMPT, headers={"x-narwhal-priority": "P2"})
+    )
+    await _wait_until(lambda: len(router.preemptible_decodes) == 1)
+
+    p0_resp = await client.post("/v1/completions", json=PROMPT)
+    p2_resp = await p2_task
+    assert p0_resp.status_code == 200
+    assert p2_resp.status_code == 200
+    assert p2_resp.json()["choices"][0]["finish_reason"] == "preempted"
+
+    router.scheduler.eject("p_backfill", "down")
+    fast_fail = await client.post(
+        "/v1/completions", json=PROMPT, headers={"x-narwhal-priority": "P2"}
+    )
+    assert fast_fail.status_code == 503

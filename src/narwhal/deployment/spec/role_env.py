@@ -97,9 +97,9 @@ def attestation_key(router_token: str, own: str = "") -> str:
 def credential_names(fleet: Mapping[str, Any]) -> frozenset[str]:
     """Collect credential environment variable names configured for `fleet`."""
     key_name = fleet.get("engine", {}).get("engine_api_key_env")
-    return frozenset(
-        {ROUTER_TOKEN_ENV, ENGINE_KEY_COPY, ATTESTATION_KEY_ENV, *([key_name] if key_name else [])}
-    )
+    priority_auth = fleet.get("serving", {}).get("priority_auth_env")
+    extras = [name for name in (key_name, priority_auth) if name]
+    return frozenset({ROUTER_TOKEN_ENV, ENGINE_KEY_COPY, ATTESTATION_KEY_ENV, *extras})
 
 
 def select_values(
@@ -131,14 +131,22 @@ def select_values(
             values[ENGINE_KEY_COPY] = values[key_name]
 
     if role == "router":
+        priority_auth = fleet.get("serving", {}).get("priority_auth_env")
         if by_reference:
             if env.get(ROUTER_TOKEN_ENV):
                 raise ValueError(
                     f"{ROUTER_TOKEN_ENV} holds the router control token; the routers read it "
                     "from their Secret, so unset it"
                 )
+            if priority_auth and env.get(priority_auth):
+                raise ValueError(
+                    f"{priority_auth} holds priority auth credentials; the routers read it "
+                    "from their Secret, so unset it"
+                )
         else:
             include(ROUTER_TOKEN_ENV)
+            if priority_auth:
+                include(priority_auth)
         values["NARWHAL_FLEET"] = "runs/deployment/fleet.json"
         for field in ROUTER_OPTIONAL:
             include(f"NARWHAL_{field}", required=False)

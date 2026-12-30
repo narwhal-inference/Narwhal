@@ -212,7 +212,12 @@ async def _place(
     def excluded() -> set[str]:
         return (failed | _stranded(state)) if prefill else set(failed)
 
-    if router.cfg.serving.queue_capacity:
+    use_queue = (
+        router.cfg.serving.queue_capacity_for(req.priority) > 0
+        if prefill
+        else router.cfg.serving.total_queue_capacity() > 0
+    )
+    if use_queue:
         state.phase = "queue"
         began = router._clock()
         deadline, wait_s = state.deadline, None
@@ -247,6 +252,31 @@ async def _place(
     if not prefill:
         _check_build_decode(state)
         exclude |= router.scheduler.stale_decode_engines(req, exclude)
+        if req.priority == "P0" and router.preemptible_decodes:
+            builds = router.scheduler.builds
+            build = (
+                None
+                if builds is None or req.prefill_instance is None
+                else builds.get(req.prefill_instance)
+            )
+            pool = router.scheduler.live_instances(Role.DECODE, exclude=exclude)
+            if build is not None and builds is not None:
+                pool = [inst for inst in pool if builds.get(inst.iid) == build]
+            if pool and all(
+                (limit := decode_seats(router, inst.iid)) and len(inst.decode) >= limit
+                for inst in pool
+            ):
+                with router.defer_capacity_notify():
+                    if router.preempt_p2_decodes(
+                        1, engines={inst.iid for inst in pool}, reason="p0_slot_wait"
+                    ):
+                        seated_exclude = _seated_decode_engines(router, req, exclude)
+                        try:
+                            inst = router.scheduler.schedule(req, exclude=exclude | seated_exclude)
+                        except RuntimeError as exc:
+                            raise NoEngine("no schedulable engines after prefill") from exc
+                        claim(inst)
+                        return inst
         exclude |= _seated_decode_engines(router, req, exclude)
     try:
         inst = router.scheduler.schedule(req, exclude=exclude)
@@ -384,29 +414,30 @@ def _decode_slot_check(
     leg = replace(req, phase=Phase.DECODE, prefill_instance=prefill.iid)
     stale = router.scheduler.stale_decode_engines(leg, state.failed_engines["decode"])
     build = None if builds is None else builds.get(prefill.iid)
-    while True:
-        check = decode_check(
-            router.scheduler,
-            req,
-            ready_s=ready_s,
-            ttft_s=priced,
-            ttft_margin=router.cfg.admission_margin,
-            seats=decode_seat_map(router),
-            expected_output=router.controller.demand.output_estimator(),
-            post_seat_s=own if own is not None and router.engines.kv.concurrent else 0.0,
-            slot_headroom_s=headroom,
-            build=build,
-            exclude=stale,
-        )
-        if check.refusal in ("slot_wait", "kv_capacity", "tpot") and _preempt_for_p0_decode(
-            router,
-            req,
-            exclude=stale | state.failed_engines["decode"],
-            build=build,
-            reason="p0_slot_wait",
-        ):
-            continue
-        break
+    with router.defer_capacity_notify():
+        while True:
+            check = decode_check(
+                router.scheduler,
+                req,
+                ready_s=ready_s,
+                ttft_s=priced,
+                ttft_margin=router.cfg.admission_margin,
+                seats=decode_seat_map(router),
+                expected_output=router.controller.demand.output_estimator(),
+                post_seat_s=own if own is not None and router.engines.kv.concurrent else 0.0,
+                slot_headroom_s=headroom,
+                build=build,
+                exclude=stale,
+            )
+            if check.refusal in ("slot_wait", "kv_capacity", "tpot") and _preempt_for_p0_decode(
+                router,
+                req,
+                exclude=stale | state.failed_engines["decode"],
+                build=build,
+                reason="p0_slot_wait",
+            ):
+                continue
+            break
     if state.admission_price is not None:
         state.admission_price["slot_wait_s"] = check.slot_wait_s
         state.admission_price["slot_headroom_s"] = headroom if check.slot_wait_s > 0 else 0.0
@@ -518,7 +549,7 @@ async def _await_switch(
     began = router._clock()
     queue_deadline = (
         began + state.queue_budget_s
-        if phase is Phase.PREFILL and router.cfg.serving.queue_capacity
+        if phase is Phase.PREFILL and router.cfg.serving.queue_capacity_for(req.priority) > 0
         else None
     )
     router.monitor.waiting[req.rid] = req
@@ -576,8 +607,25 @@ async def _prepare_once(
             failed_decode=state.failed_engines["decode"],
         ),
     )
-    queued = bool(router.cfg.serving.queue_capacity)
+    queued = router.cfg.serving.queue_capacity_for(req.priority) > 0
     for role in (Role.PREFILL,) if req.single_leg else (Role.PREFILL, Role.DECODE):
+        if role is Role.PREFILL:
+            available = router.scheduler.prefill_pool(
+                req, router.scheduler.live_instances(switching=queued), switching=queued
+            )[0]
+            if not available:
+                raise NoEngine(f"no schedulable engines for the {role.value} role")
+            failed = state.failed_engines[role.value]
+            if (
+                failed
+                and not router.scheduler.prefill_pool(
+                    req,
+                    router.scheduler.live_instances(exclude=failed, switching=queued),
+                    switching=queued,
+                )[0]
+            ):
+                raise NoEngine(f"no {role.value} engine remains after failed attempts")
+            continue
         if not router.scheduler.role_placeable(role, switching=queued):
             raise NoEngine(f"no schedulable engines for the {role.value} role")
         failed = state.failed_engines[role.value]
@@ -933,7 +981,7 @@ async def _next_or_preempt(
     engine: str | None,
 ) -> list[SseEvent]:
     if preempt_event.is_set():
-        raise StreamPreempted(state.preempted_reason or "p0_slot_wait")
+        raise StreamPreempted(state.pending_preempt_reason or "p0_slot_wait")
     read_task = asyncio.create_task(anext(upstream))
     preempt_task = asyncio.create_task(preempt_event.wait())
     try:
@@ -945,7 +993,7 @@ async def _next_or_preempt(
             read_task.cancel()
             with contextlib.suppress(BaseException):
                 await read_task
-            raise StreamPreempted(state.preempted_reason or "p0_slot_wait")
+            raise StreamPreempted(state.pending_preempt_reason or "p0_slot_wait")
         preempt_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await preempt_task
@@ -1069,6 +1117,9 @@ async def _decode_attempt(
             events: list[SseEvent] = []
             try:
                 for event in batch:
+                    if preempt_event is not None and (event.done or sse_finished(event)):
+                        router.unregister_preemptible_decode(state.rid)
+                        preempt_event = None
                     ids = sse_token_ids(event) if streams_ids else None
                     if streams_ids and (
                         ids is None
@@ -1148,6 +1199,9 @@ async def _decode_attempt(
                 raise
             if frames:
                 yield RelayBatch("".join(frames), events)
+        if preempt_event is not None:
+            router.unregister_preemptible_decode(state.rid)
+            preempt_event = None
         await handoff.settle(cancel=False)
         router.scheduler.record_answer(prepared.decode.iid, "decode")
     except StreamPreempted:
@@ -1210,13 +1264,13 @@ async def run_decode(
                 state.preempted_reason = exc.reason
                 if streaming:
                     state.output_started = True
+                    state.finish("preempted", status=200, reason=exc.reason)
                     yield _preempted_sse_frame(
                         state,
                         endpoint,
                         str(body.get("model") or state.router.cfg.model),
                         exc.reason,
                     )
-                    state.finish("preempted", status=200, reason=exc.reason)
                 else:
                     for batch in buffered:
                         yield batch

@@ -177,4 +177,4 @@ While `/ready` returns HTTP 503, completion routes also return HTTP 503 (see [Co
 
 ### Priority queues and outcomes
 
-On fleets using `P0`, `P1`, and `P2` [priority admission](../concepts/admission.md#priority-classes), `GET /narwhal/state` exposes per-class queue depth in `admission.queued_by_priority` and per-class terminal counts in `admission.priority_outcomes`. Scrape `/metrics` for `narwhal_priority_queued`, `narwhal_priority_requests_total`, and `narwhal_priority_admission_wait_seconds`.
+On fleets using `P0`, `P1`, and `P2` [priority admission](../concepts/admission.md#priority-classes), `GET /narwhal/state` exposes top-level `preempted`, per-class queue depth in `admission.queued_by_priority`, and per-class terminal counts in `admission.priority_outcomes`. Scrape `/metrics` for `narwhal_priority_queued`, `narwhal_priority_requests_total`, `narwhal_priority_admission_wait_seconds`, and `narwhal_preempted_total`.

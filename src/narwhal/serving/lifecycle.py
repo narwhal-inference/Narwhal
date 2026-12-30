@@ -78,7 +78,9 @@ class RequestLifecycle:
         self.decode_tokens_observed = 0
         self.upstream_seconds = {"prefill": 0.0, "decode": 0.0}
         self.counted = False
+        self.pending_preempt_reason: str | None = None
         self.preempted_reason: str | None = None
+        self.auth_headers: dict[str, str] = {}
 
     @classmethod
     def offered(
@@ -98,6 +100,12 @@ class RequestLifecycle:
             seen,
             client_rid=headers.get("x-request-id"),
         )
+        priority_header = router.cfg.serving.priority_header.lower()
+        state.auth_headers = {
+            k: v
+            for k, v in headers.items()
+            if k.lower() == "authorization" or (priority_header and k.lower() == priority_header)
+        }
         if not refusals_retried(router):
             state.counted = True
             router.offered += 1

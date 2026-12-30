@@ -40,7 +40,7 @@ A positive `queue_capacity` requires a positive `queue_timeout_s`.
 | `serving.p2QueueTimeoutS` | `serving.p2_queue_timeout_s` | `0.0` | 0 or greater, and greater than 0 when queueing P2 without `queue_timeout_s` | Seconds a P2 request may wait in queues. Zero falls back to `queue_timeout_s`. |
 | `serving.p2MaxPressure` | `serving.p2_max_pressure` | `0.0` | 0 or greater, and at most `p1_max_pressure` when both are positive | Maximum pool load ratio allowing P2 admission. Zero disables the pressure ceiling. |
 
-Untagged requests default to `P0`. `P1` and `P2` queues never consume `P0` queue capacity, and `P2` waits whenever `P0` waiters are queued or pool load exceeds `p2_max_pressure`.
+Untagged requests default to `P0`. `P1` and `P2` queues never consume `P0` queue capacity. `P2` waits whenever `P0` waiters are queued or pool load exceeds `p2_max_pressure`.
 
 ## Retries
 

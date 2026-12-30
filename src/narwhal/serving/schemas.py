@@ -1747,8 +1747,8 @@ class StateOut(BaseModel):
     )
     outcome_reasons: dict[str, dict[str, int]] = Field(
         default_factory=dict,
-        description="Requests counted by outcome, `failed`, `rejected`, `expired` or `refused`,"
-        " and reason. Every reason the router defines appears, with 0 when it has "
+        description="Requests counted by outcome, `failed`, `rejected`, `expired`, `refused`, "
+        "or `preempted`, and reason. Every reason the router defines appears, with 0 when it has "
         "not occurred",
     )
     seats: SeatsOut = Field(
