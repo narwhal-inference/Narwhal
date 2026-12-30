@@ -548,9 +548,53 @@ def survives(engines: Sequence[Engine]) -> bool:
 
 
 def assign(
-    machines: Sequence[Machine], places: Sequence[int], per_engine: int | None = None
+    machines: Sequence[Machine],
+    places: Sequence[int],
+    per_engine: int | None = None,
+    per_node: Sequence[int | None] | None = None,
 ) -> list[Engine]:
-    """Assign `Engine` placements across `machines` with equal GPU shares per machine."""
+    """Assign `Engine` placements across `machines` with equal or per-engine GPU counts."""
+    if per_node is not None and len(per_node) != len(places):
+        raise ValueError("per_node GPU counts must match the number of placed engines")
+    resolved_per_node = (
+        [count if count is not None else per_engine for count in per_node]
+        if per_node is not None
+        else None
+    )
+    if resolved_per_node is not None and any(count is not None for count in resolved_per_node):
+        if not all(count is not None for count in resolved_per_node):
+            raise ValueError(
+                "set gpus on every entry of spec.engines.nodes, or set "
+                "spec.engines.gpusPerEngine as the default"
+            )
+        counts = [int(count) for count in resolved_per_node if count is not None]
+        if any(count < 1 for count in counts):
+            raise ValueError("each engine takes at least one GPU")
+        requested = [0] * len(machines)
+        held = [0] * len(machines)
+        for index, count in zip(places, counts, strict=True):
+            requested[index] += count
+            held[index] += 1
+        short = [
+            f"{machine.label} has {len(machine.gpus)} "
+            f"{'GPU' if len(machine.gpus) == 1 else 'GPUs'}, and spec.engines.nodes places "
+            f"{n_eng} {'engine' if n_eng == 1 else 'engines'} there requesting {need} GPUs"
+            for machine, n_eng, need in zip(machines, held, requested, strict=True)
+            if need > len(machine.gpus)
+        ]
+        if short:
+            raise ValueError("; ".join(short))
+        engines: list[Engine] = []
+        slots = [0] * len(machines)
+        cursors = [0] * len(machines)
+        for n, (index, count) in enumerate(zip(places, counts, strict=True), start=1):
+            slot = slots[index]
+            start = cursors[index]
+            slots[index] += 1
+            cursors[index] = start + count
+            ids = tuple(machines[index].gpus[start : start + count])
+            engines.append(Engine(n, index, slot, ids))
+        return engines
     held = [places.count(index) for index in range(len(machines))]
     if per_engine is not None:
         short = [
@@ -573,7 +617,7 @@ def assign(
     share = per_engine or min(
         len(m.gpus) // count for m, count in zip(machines, held, strict=True) if count
     )
-    engines: list[Engine] = []
+    engines = []
     slots = [0] * len(machines)
     for n, index in enumerate(places, start=1):
         slot = slots[index]
@@ -643,6 +687,23 @@ def gpus_per_engine(env: Mapping[str, str]) -> int | None:
     if not value.isdecimal() or int(value) < 1:
         raise ValueError("spec.engines.gpusPerEngine must be a whole number of at least 1")
     return int(value)
+
+
+def engine_gpu_counts(env: Mapping[str, str], count: int) -> list[int | None]:
+    """Parse per-engine `NARWHAL_NODE_<n>_GPUS_PER_ENGINE` overrides, falling back to default."""
+    default = gpus_per_engine(env)
+    found: list[int | None] = []
+    for n in range(1, count + 1):
+        raw = env.get(f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE")
+        if raw is None:
+            found.append(default)
+            continue
+        if not raw.isdecimal() or int(raw) < 1:
+            raise ValueError(
+                f"spec.engines.nodes[{n - 1}].gpus must be a whole number of at least 1"
+            )
+        found.append(int(raw))
+    return found
 
 
 def default_ports(n: int) -> dict[str, str]:

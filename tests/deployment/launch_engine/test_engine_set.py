@@ -250,3 +250,113 @@ def test_check_refuses_values_for_another_fleet(engine_run, namespace, image, se
 
     with pytest.raises(ValueError, match=cause):
         check(values, namespace=namespace, narwhal_image=image, api_key_secret=secret)
+
+
+def test_engine_pods_preserves_single_statefulset_for_homogeneous_fleets():
+    from narwhal.deployment.launch_engine.engine_set import engine_pods, pod_names
+
+    pods = engine_pods({"engine-1": 2, "engine-2": 2, "engine-3": 2})
+
+    assert pod_names({"engine-1": 2, "engine-2": 2, "engine-3": 2}) == {
+        "engine-1": "engine-1",
+        "engine-2": "engine-2",
+        "engine-3": "engine-3",
+    }
+    assert all(p.statefulset == "engine" and p.group is None for p in pods.values())
+
+
+def test_engine_pods_groups_mixed_shapes_with_role_matching_ordinals():
+    from narwhal.deployment.launch_engine.engine_set import engine_pods
+
+    pods = engine_pods({"engine-1": 4, "engine-2": 2, "engine-3": 2})
+
+    assert (pods["engine-1"].statefulset, pods["engine-1"].group, pods["engine-1"].pod_name) == (
+        "engine-gpu4",
+        "gpu4",
+        "engine-gpu4-1",
+    )
+    assert (pods["engine-2"].statefulset, pods["engine-2"].group, pods["engine-2"].pod_name) == (
+        "engine-gpu2",
+        "gpu2",
+        "engine-gpu2-2",
+    )
+    assert (pods["engine-3"].statefulset, pods["engine-3"].group, pods["engine-3"].pod_name) == (
+        "engine-gpu2",
+        "gpu2",
+        "engine-gpu2-3",
+    )
+
+    interleaved = engine_pods({"engine-1": 4, "engine-2": 2, "engine-3": 4, "engine-4": 2})
+    assert [interleaved[f"engine-{n}"].pod_name for n in range(1, 5)] == [
+        "engine-gpu4-1",
+        "engine-gpu2-2",
+        "engine-gpu4-s3-3",
+        "engine-gpu2-s4-4",
+    ]
+
+
+def test_engine_sets_builds_per_shape_values_for_mixed_tp_fleet(engine_run, tmp_path):
+    from narwhal.deployment.launch_engine.engine_set import engine_sets
+
+    run1 = engine_run(
+        1,
+        record_settings={"gpu_ids": ["0", "1", "2", "3"], "tensor_parallel_size": 4},
+        env_settings={
+            "NARWHAL_NODE_1_URL": "http://engine-gpu4-1.engines.serving.svc:8000",
+            "NARWHAL_NODE_1_ATTESTATION_URL": (
+                "http://engine-gpu4-1.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+    run2 = engine_run(
+        2,
+        record_settings={"gpu_ids": ["0", "1"], "tensor_parallel_size": 2},
+        env_settings={
+            "NARWHAL_NODE_2_URL": "http://engine-gpu2-2.engines.serving.svc:8000",
+            "NARWHAL_NODE_2_ATTESTATION_URL": (
+                "http://engine-gpu2-2.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+    run3 = engine_run(
+        3,
+        record_settings={"gpu_ids": ["2", "3"], "tensor_parallel_size": 2},
+        env_settings={
+            "NARWHAL_NODE_3_URL": "http://engine-gpu2-3.engines.serving.svc:8000",
+            "NARWHAL_NODE_3_ATTESTATION_URL": (
+                "http://engine-gpu2-3.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+
+    values = engine_sets([run3, run1, run2])
+
+    assert values["count"] == 3
+    assert [group["statefulSet"] for group in values["sets"]] == ["engine-gpu4", "engine-gpu2"]
+    assert [group["group"] for group in values["sets"]] == ["gpu4", "gpu2"]
+    assert [group["gpus"] for group in values["sets"]] == [4, 2]
+    assert [group["count"] for group in values["sets"]] == [1, 2]
+    assert [group["ordinalStart"] for group in values["sets"]] == [1, 2]
+    assert values["sidecars"] == [
+        "engine-gpu4-1.engines.serving.svc:8010",
+        "engine-gpu2-2.engines.serving.svc:8010",
+        "engine-gpu2-3.engines.serving.svc:8010",
+    ]
+    tp2_set = values["sets"][1]
+    spec_vol = next(v for v in tp2_set["podTemplate"]["volumes"] if v["name"] == "narwhal-spec")
+    paths = [
+        item["path"] for s in spec_vol["projected"]["sources"] for item in s["configMap"]["items"]
+    ]
+    assert "engine-gpu2-2/engine.json" in paths
+    assert "engine-gpu2-3/engine.json" in paths
+    engine_c = next(c for c in tp2_set["podTemplate"]["containers"] if c["name"] == "engine")
+    pins = json.loads(engine_c["command"][-2].replace("$$", "$"))
+    assert sorted(pins) == ["engine-gpu2-2", "engine-gpu2-3"]
+
+
+def test_engine_sets_preserves_single_set_schema_for_homogeneous_fleet(engine_run):
+    from narwhal.deployment.launch_engine.engine_set import engine_sets
+
+    runs = [engine_run(1), engine_run(2)]
+
+    assert engine_sets(runs) == statefulset_values(runs)

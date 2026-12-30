@@ -357,6 +357,43 @@ def admitted(
         found["an engine pod with a non-root sidecar"] = made_by(
             hardened(pod_of(statefulset, "engine-2")), "StatefulSet", "engine"
         )
+        # Also verify per-shape StatefulSets and their pods for mixed-size fleets.
+        mixed_tp4 = copy.deepcopy(values)
+        mixed_tp4.update(
+            statefulSet="engine-gpu4",
+            group="gpu4",
+            ordinalStart=1,
+            count=1,
+            gpus=4,
+            roles=["engine-1"],
+        )
+        mixed_tp2 = copy.deepcopy(values)
+        mixed_tp2.update(
+            statefulSet="engine-gpu2",
+            group="gpu2",
+            ordinalStart=2,
+            count=1,
+            gpus=2,
+            roles=["engine-2"],
+        )
+        mixed_values = {
+            "schema": "narwhal.engine-set",
+            "schemaVersion": 1,
+            "count": 2,
+            "serviceName": values["serviceName"],
+            "namespace": values["namespace"],
+            "sidecarImage": NARWHAL,
+            "sets": [_without_key(mixed_tp4), _without_key(mixed_tp2)],
+        }
+        for doc in objects.engines(engine_fleet, mixed_values):
+            if doc["kind"] != "StatefulSet":
+                continue
+            sts_name = doc["metadata"]["name"]
+            ordinal = doc["spec"]["ordinals"]["start"]
+            found[f"statefulset/{sts_name}"] = Case(doc, user=sender)
+            found[f"pod of statefulset/{sts_name}"] = made_by(
+                hardened(pod_of(doc, f"{sts_name}-{ordinal}")), "StatefulSet", sts_name
+            )
     router = _workload(
         "StatefulSet",
         "chart-live-router",
