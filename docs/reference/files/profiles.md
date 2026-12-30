@@ -62,6 +62,10 @@ Every row requires `iid`, `ttft_a`, `ttft_b`, `ttft_c`, `tpot_slope`, `tpot_inte
 | `cached_cv_mape` | float | Cross-validated MAPE of the cached prefill fit. |
 | `cached_min_prefix_tokens`, `cached_max_prefix_tokens` | integer | Shortest and longest measured cached prefixes. |
 | `cached_min_suffix_tokens`, `cached_max_suffix_tokens` | integer | Shortest and longest measured uncached suffixes. |
+| `host_cached_ttft_a`, `host_cached_ttft_b`, `host_cached_ttft_c`, `host_cached_ttft_d` | float | Host-RAM or C2C warm prefill time coefficients. Omitted on engines without host KV tiering. |
+| `host_cached_cv_mape` | float | Cross-validated MAPE of the host-RAM warm prefill fit. |
+| `host_cached_min_prefix_tokens`, `host_cached_max_prefix_tokens` | integer | Shortest and longest measured host-cached prefixes. |
+| `host_cached_min_suffix_tokens`, `host_cached_max_suffix_tokens` | integer | Shortest and longest measured suffixes for host-warm prefills. |
 | `decode_prefill_slowdown` | float | Decode slowdown factor while the engine also runs prefill. Written only when measured, together with `decode_prefill_max_share`. |
 | `decode_prefill_max_share` | float | Largest prefill share measured for `decode_prefill_slowdown` (above `0` and below `1`). |
 | `colocated_group` | string | Shared-device group name. |
@@ -69,7 +73,7 @@ Every row requires `iid`, `ttft_a`, `ttft_b`, `ttft_c`, `tpot_slope`, `tpot_inte
 | `colocated_prefill_engines`, `colocated_decode_engines` | integer | Prefill and decode engine counts in the shared-device group (sum is at least `2`). |
 | `colocated_prefill_rps`, `colocated_decode_rps` | float | Neighbor prefill and decode request rates during measurement. |
 
-Writers set all nine `cached_*` fields together and all six `colocated_*` fields together.
+Writers set all nine `cached_*` fields together, all nine `host_cached_*` fields together when host-RAM KV tiering is measured, and all six `colocated_*` fields together.
 
 The router predicts prefill and decode times from each row, clamping any negative result to zero. Below, `x` is prompt tokens (raised to at least `prefill_min_tokens`), `p` is cached prefix tokens, and `s` is uncached suffix tokens:
 
@@ -112,6 +116,7 @@ Each entry under `engines` contains:
 | `prefill_share` | object | `samples` with `slowdown` and `max_share`, or `reason` when left unfitted. |
 | `prefill_queue` | object | Burst `samples` (`[count, mean_length, seconds]`), fitted `queue_b` and `queue_c` (or `reason` if unfitted), KV-fitting `lengths`, and reported `kv_capacity_tokens` (`null` if unknown). `seconds.prefill` includes burst measurements. |
 | `cached_prefill` | object | `samples` with the cached fit, or `reason` when the engine kept a cold fit. |
+| `host_cached_prefill` | object | `samples` with the host-RAM warm fit, or `reason` when omitted. Present only on engines with host KV tiering. |
 | `colocated_load` | object | Neighbor load parameters during a shared-device measurement. |
 | `kept_prefill` | boolean | True when prefill and cached-prefill samples were reused from the immediately preceding rejected measurement. |
 | `rejected_measurements` | list of strings | Rejection messages from earlier attempts on this engine during the same run. Written after a decode fit rejection. |

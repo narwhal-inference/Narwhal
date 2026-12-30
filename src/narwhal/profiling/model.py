@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import MISSING, asdict, dataclass, fields
 from typing import Any
 
-from .fitting import cached_features, split_step
+from .fitting import MAX_HOST_CACHED_CV_MAPE, cached_features, split_step
 
 _FLOAT_FIELDS = (
     "ttft_a",
@@ -27,6 +27,11 @@ _FLOAT_FIELDS = (
     "cached_ttft_c",
     "cached_ttft_d",
     "cached_cv_mape",
+    "host_cached_ttft_a",
+    "host_cached_ttft_b",
+    "host_cached_ttft_c",
+    "host_cached_ttft_d",
+    "host_cached_cv_mape",
     "decode_prefill_slowdown",
     "decode_prefill_max_share",
     "ttft_queue_b",
@@ -51,6 +56,10 @@ _INT_FIELDS = (
     "cached_max_prefix_tokens",
     "cached_min_suffix_tokens",
     "cached_max_suffix_tokens",
+    "host_cached_min_prefix_tokens",
+    "host_cached_max_prefix_tokens",
+    "host_cached_min_suffix_tokens",
+    "host_cached_max_suffix_tokens",
 )
 
 
@@ -67,6 +76,19 @@ CACHED_PROFILE_FIELDS = (
     "cached_max_prefix_tokens",
     "cached_min_suffix_tokens",
     "cached_max_suffix_tokens",
+)
+
+
+HOST_CACHED_PROFILE_FIELDS = (
+    "host_cached_ttft_a",
+    "host_cached_ttft_b",
+    "host_cached_ttft_c",
+    "host_cached_ttft_d",
+    "host_cached_cv_mape",
+    "host_cached_min_prefix_tokens",
+    "host_cached_max_prefix_tokens",
+    "host_cached_min_suffix_tokens",
+    "host_cached_max_suffix_tokens",
 )
 
 
@@ -138,6 +160,8 @@ def _check(raw: Mapping[str, Any], label: str) -> None:
         ("decode_min_output_tokens", "decode_max_output_tokens"),
         ("cached_min_prefix_tokens", "cached_max_prefix_tokens"),
         ("cached_min_suffix_tokens", "cached_max_suffix_tokens"),
+        ("host_cached_min_prefix_tokens", "host_cached_max_prefix_tokens"),
+        ("host_cached_min_suffix_tokens", "host_cached_max_suffix_tokens"),
     ):
         if lo in values and hi in values and values[lo] > values[hi]:
             raise ValueError(f"{where}: {lo} must not exceed {hi}")
@@ -164,6 +188,10 @@ def _check(raw: Mapping[str, Any], label: str) -> None:
     if cached and len(cached) != len(CACHED_PROFILE_FIELDS):
         missing = sorted(set(CACHED_PROFILE_FIELDS) - set(cached))
         raise ValueError(f"{where}: a cached prefill fit requires {', '.join(missing)}")
+    host_cached = [name for name in HOST_CACHED_PROFILE_FIELDS if name in values]
+    if host_cached and len(host_cached) != len(HOST_CACHED_PROFILE_FIELDS):
+        missing = sorted(set(HOST_CACHED_PROFILE_FIELDS) - set(host_cached))
+        raise ValueError(f"{where}: a host cached prefill fit requires {', '.join(missing)}")
     group = raw.get("colocated_group")
     role = raw.get("colocated_target_role")
     mix = (raw.get("colocated_prefill_engines"), raw.get("colocated_decode_engines"))
@@ -221,6 +249,15 @@ class Profile:
     cached_max_prefix_tokens: int | None = None
     cached_min_suffix_tokens: int | None = None
     cached_max_suffix_tokens: int | None = None
+    host_cached_ttft_a: float | None = None
+    host_cached_ttft_b: float | None = None
+    host_cached_ttft_c: float | None = None
+    host_cached_ttft_d: float | None = None
+    host_cached_cv_mape: float | None = None
+    host_cached_min_prefix_tokens: int | None = None
+    host_cached_max_prefix_tokens: int | None = None
+    host_cached_min_suffix_tokens: int | None = None
+    host_cached_max_suffix_tokens: int | None = None
     decode_prefill_slowdown: float | None = None
     decode_prefill_max_share: float | None = None
     ttft_queue_b: float | None = None
@@ -270,6 +307,52 @@ class Profile:
             + self.cached_ttft_b * suffix
             + self.cached_ttft_d * prefix
             + self.cached_ttft_c
+            + self._split_step(suffix_tokens),
+        )
+
+    def host_cached_prefill_time(
+        self, host_prefix_tokens: int, gpu_prefix_tokens: int, suffix_tokens: int
+    ) -> float | None:
+        """Predict tiered prefill latency in seconds, or return None outside the fitted domain."""
+        if host_prefix_tokens < 0 or gpu_prefix_tokens < 0 or suffix_tokens < 0:
+            return None
+        if host_prefix_tokens == 0:
+            return self.cached_prefill_time(gpu_prefix_tokens, suffix_tokens)
+        total_prefix = host_prefix_tokens + gpu_prefix_tokens
+        if (
+            self.host_cached_ttft_a is None
+            or self.host_cached_ttft_b is None
+            or self.host_cached_ttft_c is None
+            or self.host_cached_ttft_d is None
+            or self.host_cached_min_prefix_tokens is None
+            or self.host_cached_max_prefix_tokens is None
+            or self.host_cached_min_suffix_tokens is None
+            or self.host_cached_max_suffix_tokens is None
+            or not (
+                self.host_cached_min_prefix_tokens
+                <= total_prefix
+                <= self.host_cached_max_prefix_tokens
+            )
+            or not (
+                self.host_cached_min_suffix_tokens
+                <= suffix_tokens
+                <= self.host_cached_max_suffix_tokens
+            )
+        ):
+            return None
+        attention, suffix, _, _ = cached_features(float(total_prefix), float(suffix_tokens))
+        gpu_linear = (
+            min(self.cached_ttft_d, self.host_cached_ttft_d)
+            if self.cached_ttft_d is not None
+            else 0.0
+        )
+        return max(
+            0.0,
+            self.host_cached_ttft_a * attention
+            + self.host_cached_ttft_b * suffix
+            + self.host_cached_ttft_d * float(host_prefix_tokens)
+            + gpu_linear * float(gpu_prefix_tokens)
+            + self.host_cached_ttft_c
             + self._split_step(suffix_tokens),
         )
 
@@ -420,6 +503,9 @@ def profile_row(profile: Profile) -> dict[str, Any]:
     if profile.ttft_queue_c is None:
         for name in QUEUE_FIELDS:
             del row[name]
+    if profile.host_cached_ttft_a is None:
+        for name in HOST_CACHED_PROFILE_FIELDS:
+            del row[name]
     return row
 
 
@@ -475,4 +561,51 @@ def decode_evidence_problems(
             f"{iid} decode_cv_mape {profile.decode_cv_mape:.4f} exceeds the "
             f"profile-validation limit {max_cv_mape:g}"
         )
+    return problems
+
+
+def host_cached_evidence_problems(
+    profile: Profile, *, max_cv_mape: float = MAX_HOST_CACHED_CV_MAPE
+) -> list[str]:
+    """Check `profile`'s host-cached domain, CV error, and monotonicity when present."""
+    if profile.host_cached_ttft_a is None:
+        return []
+    iid = profile.iid
+    problems: list[str] = []
+    if profile.host_cached_min_prefix_tokens == profile.host_cached_max_prefix_tokens:
+        problems.append(
+            f"{iid} host-cached prefix domain is a single point "
+            f"({profile.host_cached_min_prefix_tokens}); the sweep must span multiple prefixes"
+        )
+    if profile.host_cached_min_suffix_tokens == profile.host_cached_max_suffix_tokens:
+        problems.append(
+            f"{iid} host-cached suffix domain is a single point "
+            f"({profile.host_cached_min_suffix_tokens}); the sweep must span multiple suffixes"
+        )
+    if profile.host_cached_cv_mape is None:
+        problems.append(f"{iid} carries no host_cached_cv_mape evidence")
+    elif profile.host_cached_cv_mape > max_cv_mape:
+        problems.append(
+            f"{iid} host_cached_cv_mape {profile.host_cached_cv_mape:.4f} exceeds the "
+            f"profile-validation limit {max_cv_mape:g}"
+        )
+    prefix = profile.host_cached_max_prefix_tokens
+    suffix = profile.host_cached_min_suffix_tokens
+    if prefix is not None and suffix is not None:
+        host_s = profile.host_cached_prefill_time(prefix, 0, suffix)
+        cold_s = profile.prefill_time(prefix + suffix)
+        if host_s is None or not math.isfinite(host_s):
+            problems.append(f"{iid} host-cached prefill prediction is unreadable")
+        else:
+            if host_s > cold_s:
+                problems.append(
+                    f"{iid} host-cached prefill {host_s:.4f}s exceeds cold prefill {cold_s:.4f}s "
+                    f"at prefix {prefix}, suffix {suffix}"
+                )
+            gpu_s = profile.cached_prefill_time(prefix, suffix)
+            if gpu_s is not None and host_s < gpu_s:
+                problems.append(
+                    f"{iid} host-cached prefill {host_s:.4f}s is faster than GPU-cached prefill "
+                    f"{gpu_s:.4f}s at prefix {prefix}, suffix {suffix}"
+                )
     return problems

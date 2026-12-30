@@ -16,7 +16,12 @@ from ...profiling.generation import (
     nominal_problem,
     read_generation,
 )
-from ...profiling.model import Profile, decode_evidence_problems, evidence_matches
+from ...profiling.model import (
+    Profile,
+    decode_evidence_problems,
+    evidence_matches,
+    host_cached_evidence_problems,
+)
 from ...profiling.store import ProfileStore, measured_evidence
 from ...types import Role
 from .report import Report
@@ -139,7 +144,7 @@ def gate_profile(cfg: FleetConfig, rep: Report) -> ProfileStore:
             p,
             max_fit_mape=policy.max_decode_fit_mape,
             max_cv_mape=policy.max_decode_cv_mape,
-        )
+        ) + host_cached_evidence_problems(p)
         for problem in problems:
             rep.fail(problem)
         if problems:

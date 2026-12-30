@@ -106,6 +106,20 @@ async def count_tokens(
     return count
 
 
+async def tokenize_prompt(
+    client: httpx.AsyncClient,
+    url: str,
+    model: str,
+    prompt: str,
+    dialect: EngineDialect,
+    timeout_s: float = 30.0,
+) -> list[int] | None:
+    """Return token IDs for `prompt` from the engine tokenizer, or None if unavailable."""
+    body = await _tokenize_response(client, url, model, prompt, dialect, timeout_s)
+    tokens = dialect.tokenize_token_ids(body)
+    return list(tokens) if tokens else None
+
+
 async def engine_context_limit(
     client: httpx.AsyncClient,
     url: str,
