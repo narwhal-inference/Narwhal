@@ -335,14 +335,17 @@ def build_welcome(
         )
     info_block = Group(*meta_rows)
 
-    emblem = logo.art(logo.SMALL, theme=resolved)
-    if width >= 72 and not ascii_only:
+    if ascii_only:
+        header: RenderableType = info_block
+    elif width >= 72:
+        emblem = logo.art(logo.SMALL, theme=resolved)
         header_grid = Table.grid(padding=(0, 3))
         header_grid.add_column(no_wrap=True)
         header_grid.add_column(ratio=1, vertical="middle")
         header_grid.add_row(emblem, info_block)
-        header: RenderableType = header_grid
+        header = header_grid
     else:
+        emblem = logo.art(logo.SMALL, theme=resolved)
         header = Group(emblem, Text(""), info_block)
 
     families = Table.grid(padding=(0, 2))

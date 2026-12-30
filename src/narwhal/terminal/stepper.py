@@ -354,10 +354,11 @@ class FramelessStepper:
                     (f"{fail} {self._error}", theme.bad),
                 )
             )
+        dot = "*" if self.console.options.ascii_only else "·"
         hints = (
-            "Enter confirm  ·  Esc cancel"
+            f"Enter confirm  {dot}  Esc cancel"
             if index == 0
-            else "Enter confirm  ·  Shift+Tab back  ·  Esc cancel"
+            else f"Enter confirm  {dot}  Shift+Tab back  {dot}  Esc cancel"
         )
         lines.append(Text.assemble((f"{bar} ", theme.rule), (hints, theme.muted)))
         return Group(*lines)

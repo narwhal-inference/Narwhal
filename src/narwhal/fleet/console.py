@@ -20,7 +20,14 @@ from typing import Any, TextIO
 import httpx
 from rich import box
 from rich.cells import cell_len
-from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
+from rich.console import (
+    Console,
+    ConsoleOptions,
+    Group,
+    OverflowMethod,
+    RenderableType,
+    RenderResult,
+)
 from rich.live import Live
 from rich.measure import Measurement
 from rich.panel import Panel
@@ -1362,7 +1369,7 @@ class FleetConsole:
         pills = split_pills(prefill_n, decode_n, no_color=muted, theme=palette)
         win_label = dev_watch._window_label(dev_watch.WINDOW_CHOICES[self.window_index])
 
-        summary = Text(no_wrap=True, overflow="ellipsis")
+        summary = Text(no_wrap=True, overflow="crop" if ascii_only else "ellipsis")
         if not with_emblem:
             summary.append("Narwhal  ", style="" if muted else palette.brand)
         if self.session.model:
@@ -1531,6 +1538,7 @@ class FleetConsole:
                         frame_roles,
                         states=frame_states,
                         no_color=muted,
+                        ascii_only=ascii_only,
                         theme=palette,
                     ),
                     empty_hist,
@@ -1576,6 +1584,7 @@ class FleetConsole:
                         slo=slo_target,
                         theme=palette,
                         no_color=muted,
+                        ascii_only=ascii_only,
                     ),
                     empty_spark,
                 ),
@@ -1599,6 +1608,7 @@ class FleetConsole:
                         base_style=base_st,
                         theme=palette,
                         no_color=muted,
+                        ascii_only=ascii_only,
                     ),
                     empty_spark,
                 ),
@@ -1627,7 +1637,11 @@ class FleetConsole:
             totals_parts.extend(
                 ["   lease ", (f"epoch {ha['epoch']}", "" if muted else palette.muted)]
             )
-        totals = Text.assemble(*totals_parts, no_wrap=True, overflow="ellipsis")
+        totals = Text.assemble(
+            *totals_parts,
+            no_wrap=True,
+            overflow="crop" if ascii_only else "ellipsis",
+        )
 
         switches = dev_watch.SwitchLine(
             int(self.shown.get("role_switches") or 0),
@@ -1684,7 +1698,8 @@ class FleetConsole:
                 f"{f.get('iid') or '-'} {arrow} {f.get('to') or '-'}" for f in flips
             )
             summary_parts.append((f"   flips: {joined_flips}", "" if muted else palette.muted))
-        summary = Text.assemble(*summary_parts, no_wrap=True, overflow="ellipsis")
+        overflow_mode: OverflowMethod = "crop" if ascii_only else "ellipsis"
+        summary = Text.assemble(*summary_parts, no_wrap=True, overflow=overflow_mode)
         sections: list[RenderableType] = [summary]
 
         sep = " | " if ascii_only else " · "
@@ -1697,7 +1712,7 @@ class FleetConsole:
             decision_tbl = Table(box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False, expand=True)
             decision_tbl.add_column("Split Decision", no_wrap=True)
             decision_tbl.add_column(
-                "Value", no_wrap=compact, overflow="ellipsis" if compact else "fold"
+                "Value", no_wrap=compact, overflow=overflow_mode if compact else "fold"
             )
             result_label = str(scoring.get("result") or "unknown").upper()
             result_color = (
@@ -1737,7 +1752,7 @@ class FleetConsole:
         guards = doc["guards"]
         gate_tbl = Table(box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False, expand=True)
         gate_tbl.add_column("Admission & Guard Gate", no_wrap=True)
-        gate_tbl.add_column("State", no_wrap=True, overflow="ellipsis")
+        gate_tbl.add_column("State", no_wrap=True, overflow=overflow_mode)
         gate_tbl.add_row("Demand evidence", fleet_explain._fmt_demand_evidence(ev, rich=True))
         if compact:
             summary_gates = "  ".join(
@@ -1784,7 +1799,7 @@ class FleetConsole:
                     ("Recent flips  ", "" if muted else palette.muted),
                     (joined, ""),
                     no_wrap=True,
-                    overflow="ellipsis",
+                    overflow=overflow_mode,
                 )
             )
         return Group(*sections)
@@ -1821,12 +1836,13 @@ class FleetConsole:
         end_idx = max(1, min(len(matching), self.log_scroll + 1))
         start_idx = max(0, end_idx - max_rows)
         visible = matching[start_idx:end_idx]
+        overflow_mode: OverflowMethod = "crop" if ascii_only else "ellipsis"
         hint_suffix = "| Up/Down scroll | r refresh" if ascii_only else "· ↑/↓ scroll · r refresh"
         header = Text(
             f"Redacted logs ({start_idx + 1}-{end_idx} of {len(matching)} {hint_suffix})",
             style="" if muted else palette.muted,
             no_wrap=True,
-            overflow="ellipsis",
+            overflow=overflow_mode,
         )
         rows: list[RenderableType] = [header]
         for entry in visible:
@@ -1838,7 +1854,7 @@ class FleetConsole:
             )
             formatted = deploy_logs.format_line(safe_entry, no_color=muted)
             formatted.no_wrap = True
-            formatted.overflow = "ellipsis"
+            formatted.overflow = overflow_mode
             rows.append(formatted)
         return Group(*rows)
 
@@ -1847,9 +1863,11 @@ class FleetConsole:
         *,
         palette: NarwhalTheme,
         muted: bool,
+        ascii_only: bool = False,
         body_budget: int,
     ) -> RenderableType:
         """Render Tab 4 (`Journal`) from `journal.jsonl` or router telemetry fallback."""
+        overflow_mode: OverflowMethod = "crop" if ascii_only else "ellipsis"
         data = self.journal_data or read_local_journal_snapshot(self.session.instance, self.tail)
         sections: list[RenderableType] = []
 
@@ -1864,7 +1882,7 @@ class FleetConsole:
                 f"cache {_fmt_pct_ratio(cache.get('hit_rate'))}",
                 style="" if muted else palette.strong,
                 no_wrap=True,
-                overflow="ellipsis",
+                overflow=overflow_mode,
             )
             sections.append(head)
 
@@ -1900,7 +1918,7 @@ class FleetConsole:
                 for row in raw_rows[start_idx:end_idx]:
                     tail_txt = journal_cli._format_tail_row(row, no_color=muted)
                     tail_txt.no_wrap = True
-                    tail_txt.overflow = "ellipsis"
+                    tail_txt.overflow = overflow_mode
                     sections.append(tail_txt)
             else:
                 sections.append(
@@ -2023,7 +2041,11 @@ class FleetConsole:
                             ]
                         )
                     rendered_lines.append(
-                        Text.assemble(*attr_parts, no_wrap=True, overflow="ellipsis")
+                        Text.assemble(
+                            *attr_parts,
+                            no_wrap=True,
+                            overflow="crop" if ascii_only else "ellipsis",
+                        )
                     )
 
         visible_transcript = rendered_lines[-transcript_budget:]
@@ -2057,7 +2079,7 @@ class FleetConsole:
         cursor_glyph = ">" if (ascii_only or muted) else "▸"
         selected = self._sync_selected_engine()
 
-        line1 = Text(no_wrap=True, overflow="ellipsis")
+        line1 = Text(no_wrap=True, overflow="crop" if ascii_only else "ellipsis")
         if selected is None:
             line1.append("Engine: none reported", style="" if muted else palette.muted)
             line1.append(
@@ -2183,6 +2205,7 @@ class FleetConsole:
             tab_body = self._build_journal_body(
                 palette=palette,
                 muted=muted,
+                ascii_only=ascii_only,
                 body_budget=body_budget,
             )
         else:

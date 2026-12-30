@@ -249,6 +249,12 @@ PAGES: tuple[Page, ...] = (
                     "print as `[REDACTED]`.",
                 ),
                 (
+                    "completion",
+                    "`--shell`, `--path`, and `--dry-run` apply to `narwhal completion install` "
+                    "only. `install` writes to `--path` or the default user completion directory "
+                    "and refuses symbolic links.",
+                ),
+                (
                     "diagnostics collect",
                     "`--router` is an absolute `http` or `https` URL without credentials, a query "
                     "or a fragment, and its port is from 1 to 65535. `--instance` and `--run` "
@@ -277,7 +283,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal completion`",
-                        "Print shell completion scripts for bash, zsh, or fish.",
+                        "Print or install shell completion scripts for bash, zsh, fish, or "
+                        "PowerShell.",
                         "[`narwhal completion`](#narwhal-completion)",
                     ),
                     (

@@ -18,7 +18,7 @@ from typing import Any, TextIO
 import httpx
 from rich import box
 from rich.cells import cell_len
-from rich.console import Console, ConsoleOptions, Group, RenderResult
+from rich.console import Console, ConsoleOptions, Group, OverflowMethod, RenderResult
 from rich.live import Live
 from rich.measure import Measurement
 from rich.panel import Panel
@@ -67,6 +67,7 @@ UNSERVED = ("narwhal_refused_total", "narwhal_rejected_total", "narwhal_expired_
 COUNTERS = (SERVED, TOKENS, FAILED, SLO_MET, OFFERED, *UNSERVED)
 TREND_FRAMES = 240
 TICKS = "▁▂▃▄▅▆▇█"
+ASCII_TICKS = ".,:-=+*#"
 ROLE_STYLES = {"prefill": "cyan", "decode": "magenta"}
 STATE_STYLES = {"live": "green", "draining": "yellow", "ejected": "red", "quarantined": "red"}
 Fetch = Callable[[str], tuple[dict[str, Any], str]]
@@ -409,7 +410,12 @@ def _robust_upper(ordered: list[float], *, slo: float | None = None) -> float:
     return max(p85, inliers[-1] if inliers else p85)
 
 
-def trend(values: list[float | None], *, slo: float | None = None) -> str:
+def trend(
+    values: list[float | None],
+    *,
+    slo: float | None = None,
+    ascii_only: bool = False,
+) -> str:
     """Render `values` as an outlier-resilient sparkline string with spaces for missing entries."""
     read = [float(value) for value in values if value is not None and math.isfinite(value)]
     if not read:
@@ -428,7 +434,8 @@ def trend(values: list[float | None], *, slo: float | None = None) -> str:
                 high = ordered[0] * 2.0
             else:
                 high = ordered[-1]
-    middle = TICKS[len(TICKS) // 2 - 1]
+    glyph_set = ASCII_TICKS if ascii_only else TICKS
+    middle = glyph_set[len(glyph_set) // 2 - 1]
     out: list[str] = []
     for value in values:
         if value is None or not math.isfinite(value):
@@ -437,7 +444,7 @@ def trend(values: list[float | None], *, slo: float | None = None) -> str:
             out.append(middle)
         else:
             clamped = max(0.0, min(1.0, (float(value) - low) / (high - low)))
-            out.append(TICKS[int(clamped * (len(TICKS) - 1) + 0.5)])
+            out.append(glyph_set[int(clamped * (len(glyph_set) - 1) + 0.5)])
     return "".join(out)
 
 
@@ -459,13 +466,14 @@ def sparkline_cells(
     base_style: str = "",
     theme: NarwhalTheme | None = None,
     no_color: bool | None = None,
+    ascii_only: bool = False,
 ) -> list[tuple[str, str]]:
     """Build `(glyph, style)` sparkline cells with SLO breach coloring and outlier resilience."""
     resolved = active_theme() if theme is None else theme
     muted = resolved.no_color if no_color is None else no_color
     palette = DARK_THEME if (resolved.no_color and not muted) else resolved
     target = _positive_float(slo)
-    glyphs = trend(values, slo=target)
+    glyphs = trend(values, slo=target, ascii_only=ascii_only)
     fallback = "" if muted else (base_style or palette.ok)
     cells: list[tuple[str, str]] = []
     for value, glyph in zip(values, glyphs, strict=False):
@@ -739,6 +747,7 @@ def history_cells(
     *,
     states: list[str | None] | None = None,
     no_color: bool = False,
+    ascii_only: bool = False,
     theme: NarwhalTheme | None = None,
 ) -> list[tuple[str, str]]:
     """Build styled character cells for an engine's role history and role switches."""
@@ -751,7 +760,7 @@ def history_cells(
     for at, role in enumerate(roles):
         before = roles[at - 1] if at else None
         eng_state = states[at] if (states is not None and at < len(states)) else None
-        if no_color:
+        if no_color or ascii_only:
             if role is None and eng_state is None:
                 cells.append((" ", ""))
             elif before is not None and role is not None and before != role:
@@ -966,6 +975,7 @@ class _WatchPanel(Panel):
         muted: bool,
         max_height: int | None,
         measure_console: Console | None,
+        ascii_only: bool = False,
     ) -> tuple[Group, Text | None, str]:
         """Compose the inner `Group`, subtitle, and border style within `max_height`."""
         spec = self._spec
@@ -1016,8 +1026,9 @@ class _WatchPanel(Panel):
                 else ()
             ),
         )
+        overflow_mode: OverflowMethod = "crop" if ascii_only else "ellipsis"
         pills = split_pills(counts["prefill"], counts["decode"], no_color=muted, theme=palette)
-        split = Text(no_wrap=True, overflow="ellipsis")
+        split = Text(no_wrap=True, overflow=overflow_mode)
         split.append_text(pills)
         if paused:
             split.append(" ")
@@ -1033,7 +1044,7 @@ class _WatchPanel(Panel):
                 f"   figures cover the last {window:.0f} s",
                 style="" if muted else palette.muted,
             )
-        heading.no_wrap, heading.overflow = True, "ellipsis"
+        heading.no_wrap, heading.overflow = True, overflow_mode
 
         frames = [*history, shown]
         ttft_slo, tpot_slo = _resolve_frame_slo(frames, context)
@@ -1046,7 +1057,7 @@ class _WatchPanel(Panel):
             or show_help
             or (show_controller and max_height is not None)
         )
-        table_edges = not compact_edges
+        table_edges = not compact_edges and not ascii_only
 
         figures = Table(box=box.SIMPLE_HEAD, show_edge=table_edges, pad_edge=False, expand=True)
         figures.add_column("", no_wrap=True)
@@ -1054,7 +1065,11 @@ class _WatchPanel(Panel):
         figures.add_column("95th percentile", justify="right", no_wrap=True)
         figures.add_column("trend", ratio=1, no_wrap=True)
 
-        empty_spark = ("·", "") if muted else ("▁", palette.rule)
+        empty_spark = (
+            (".", "" if muted else palette.rule)
+            if ascii_only
+            else (("·", "") if muted else ("▁", palette.rule))
+        )
         for label, key, slo_target in (
             ("time to first token", "ttft_s", ttft_slo),
             ("time per output token", "tpot_s", tpot_slo),
@@ -1083,6 +1098,7 @@ class _WatchPanel(Panel):
                         slo=slo_target,
                         theme=palette,
                         no_color=muted,
+                        ascii_only=ascii_only,
                     ),
                     empty_spark,
                 ),
@@ -1104,6 +1120,7 @@ class _WatchPanel(Panel):
                         base_style=t_style,
                         theme=palette,
                         no_color=muted,
+                        ascii_only=ascii_only,
                     ),
                     empty_spark,
                 ),
@@ -1138,7 +1155,7 @@ class _WatchPanel(Panel):
             totals_parts.extend(
                 ["   lease ", (f"epoch {ha['epoch']}", "" if muted else palette.muted)]
             )
-        totals = Text.assemble(*totals_parts, no_wrap=True, overflow="ellipsis")
+        totals = Text.assemble(*totals_parts, no_wrap=True, overflow=overflow_mode)
 
         recent = list(shown["recent_switches"])
         resolved_ages: list[float | None] = (
@@ -1170,7 +1187,7 @@ class _WatchPanel(Panel):
                         ("controller  ", "" if muted else palette.muted),
                         decision,
                         no_wrap=True,
-                        overflow="ellipsis",
+                        overflow=overflow_mode,
                     )
                 )
         if workload is not None:
@@ -1188,13 +1205,13 @@ class _WatchPanel(Panel):
                     ("load        ", "" if muted else palette.muted),
                     (note, "" if muted else f"bold {palette.warn}"),
                     no_wrap=True,
-                    overflow="ellipsis",
+                    overflow=overflow_mode,
                 )
             )
         if show_help:
             tail_blocks.append(_help_section(palette=palette, no_color=muted))
 
-        use_emblem = want_emblem and (max_height is None or max_height >= 28)
+        use_emblem = want_emblem and not ascii_only and (max_height is None or max_height >= 28)
 
         def build_top(with_emblem: bool) -> Any:
             """Build the heading and split-pill header block with or without the ASCII emblem."""
@@ -1224,7 +1241,7 @@ class _WatchPanel(Panel):
                 filter_active or bool(filter_query.strip()) or len(visible_slice) < len(filtered)
             )
             if need_bar:
-                bar = Text(no_wrap=True, overflow="ellipsis")
+                bar = Text(no_wrap=True, overflow=overflow_mode)
                 if filtered:
                     end_idx = start_idx + len(visible_slice)
                     bar.append(
@@ -1242,9 +1259,10 @@ class _WatchPanel(Panel):
                         style="" if muted else palette.warn,
                     )
                 if filter_active:
+                    cursor_mark = "_" if ascii_only else "█"
                     bar.append("   ")
                     bar.append(
-                        f"filter: /{filter_query}█",
+                        f"filter: /{filter_query}{cursor_mark}",
                         style="" if muted else f"bold {palette.warn}",
                     )
                     bar.append(
@@ -1259,7 +1277,8 @@ class _WatchPanel(Panel):
                     )
                     bar.append(" (Esc clear)", style="" if muted else palette.muted)
                 elif len(visible_slice) < len(filtered):
-                    bar.append("   ↑/↓ scroll", style="" if muted else palette.muted)
+                    scroll_hint = "   Up/Down scroll" if ascii_only else "   ↑/↓ scroll"
+                    bar.append(scroll_hint, style="" if muted else palette.muted)
                 blocks.append(bar)
 
             eng_tbl = Table(box=box.SIMPLE_HEAD, show_edge=edges, pad_edge=False, expand=True)
@@ -1273,7 +1292,8 @@ class _WatchPanel(Panel):
                 HistoryHeading(context.interval, no_color=muted), ratio=1, no_wrap=True
             )
 
-            empty_hist = ("─", "") if muted else ("─", palette.rule)
+            hist_glyph = "-" if ascii_only else "─"
+            empty_hist = (hist_glyph, "") if muted else (hist_glyph, palette.rule)
             if not visible_slice and filter_query.strip():
                 empty_cells: list[Any] = [
                     Text(
@@ -1341,6 +1361,7 @@ class _WatchPanel(Panel):
                             frame_roles,
                             states=frame_states,
                             no_color=muted,
+                            ascii_only=ascii_only,
                             theme=palette,
                         ),
                         empty_hist,
@@ -1448,6 +1469,7 @@ class _WatchPanel(Panel):
             muted=effective_muted,
             max_height=effective_height,
             measure_console=console if effective_height is not None else None,
+            ascii_only=bool(console.options.ascii_only),
         )
         self.renderable = body
         self.subtitle = subtitle

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import yaml
+from rich.console import Group, RenderableType
 from rich.text import Text
 
 from ..redaction import REDACTED, Redactor, credential_field
@@ -533,10 +534,13 @@ def _window_code_line(
     col1: int,
     length: int,
     max_width: int = _MAX_DISPLAY_LINE,
+    *,
+    ascii_only: bool = False,
 ) -> tuple[str, int, int]:
     """Crop ultra-long single-line JSON/YAML around `col1` while keeping `^` carets aligned."""
     if len(safe_line) <= max_width:
         return safe_line, col1, length
+    marker = "." if ascii_only else "…"
     col0 = max(0, col1 - 1)
     half = max_width // 2
     start = max(0, min(col0 - half // 2, len(safe_line) - max_width))
@@ -544,10 +548,10 @@ def _window_code_line(
     window = safe_line[start:end]
     shifted_col0 = col0 - start
     if start > 0:
-        window = "…" + window[1:]
+        window = marker + window[1:]
         shifted_col0 = max(1, shifted_col0)
     if end < len(safe_line):
-        window = window[:-1] + "…"
+        window = window[:-1] + marker
     clamped_len = max(1, min(length, max(1, len(window) - shifted_col0)))
     return window, shifted_col0 + 1, clamped_len
 
@@ -638,14 +642,25 @@ def _build_snippet_lines(
     spans: Sequence[SourceSpan],
     redactor: Redactor,
     theme: NarwhalTheme,
+    *,
+    max_width: int | None = None,
+    ascii_only: bool = False,
 ) -> list[Text]:
     """Render frameless left-gutter (`│`) source snippet lines with `^` caret spans."""
     raw_lines = raw_text.splitlines()
     if not raw_lines or not spans:
         return []
+    bar = "|" if ascii_only else "│"
+    ellipsis = "..." if ascii_only else "…"
     max_line_no = min(len(raw_lines), max(span.line + 1 for span in spans))
     num_width = max(2, len(str(max_line_no)))
     pad_gutter = " " * num_width
+    gutter_cols = num_width + 4
+    code_limit = (
+        max(20, min(_MAX_DISPLAY_LINE, max_width - gutter_cols))
+        if max_width is not None
+        else _MAX_DISPLAY_LINE
+    )
     gutter_style = theme.rule if not theme.no_color else ""
     caret_style = theme.bad if not theme.no_color else ""
     loc_style = theme.muted if not theme.no_color else ""
@@ -653,14 +668,14 @@ def _build_snippet_lines(
     rendered: list[Text] = []
     for index, span in enumerate(spans):
         if index > 0:
-            rendered.append(Text(f" {pad_gutter} │", style=gutter_style))
-        rendered.append(
-            Text.assemble(
-                (f" {pad_gutter}--> ", gutter_style),
-                (f"{span.path}:{span.line}:{span.column}", loc_style),
-            )
+            rendered.append(Text(f" {pad_gutter} {bar}", style=gutter_style))
+        loc_row = Text.assemble(
+            (f" {pad_gutter}--> ", gutter_style),
+            (f"{span.path}:{span.line}:{span.column}", loc_style),
         )
-        rendered.append(Text(f" {pad_gutter} │", style=gutter_style))
+        loc_row.overflow = "fold"
+        rendered.append(loc_row)
+        rendered.append(Text(f" {pad_gutter} {bar}", style=gutter_style))
         start_line = max(1, span.line - 1)
         end_line = min(len(raw_lines), span.line + 1)
         for line_no in range(start_line, end_line + 1):
@@ -681,17 +696,28 @@ def _build_snippet_lines(
                     safe_code,
                     safe_col1,
                     safe_len,
+                    max_width=code_limit,
+                    ascii_only=ascii_only,
                 )
                 rendered.append(
                     Text.assemble(
-                        (f" {line_no:>{num_width}} │ ", theme.strong if not theme.no_color else ""),
+                        (
+                            f" {line_no:>{num_width}} {bar} ",
+                            theme.strong if not theme.no_color else "",
+                        ),
                         (shown_code, ""),
                     )
                 )
                 carets = " " * max(0, shown_col1 - 1) + "^" * max(1, shown_len)
                 safe_label = redactor.text(span.label)
+                if max_width is not None and safe_label:
+                    avail_label = max_width - gutter_cols - len(carets) - 1
+                    if avail_label <= len(ellipsis):
+                        safe_label = ""
+                    elif len(safe_label) > avail_label:
+                        safe_label = safe_label[: avail_label - len(ellipsis)] + ellipsis
                 caret_row = Text.assemble(
-                    (f" {pad_gutter} │ ", gutter_style),
+                    (f" {pad_gutter} {bar} ", gutter_style),
                     (carets, caret_style),
                 )
                 if safe_label:
@@ -699,15 +725,15 @@ def _build_snippet_lines(
                 rendered.append(caret_row)
             else:
                 safe_context = redactor.text(raw_code)
-                if len(safe_context) > _MAX_DISPLAY_LINE:
-                    safe_context = safe_context[: _MAX_DISPLAY_LINE - 1] + "…"
+                if len(safe_context) > code_limit:
+                    safe_context = safe_context[: code_limit - len(ellipsis)] + ellipsis
                 rendered.append(
                     Text.assemble(
-                        (f" {line_no:>{num_width}} │ ", gutter_style),
+                        (f" {line_no:>{num_width}} {bar} ", gutter_style),
                         (safe_context, theme.muted if not theme.no_color else ""),
                     )
                 )
-    rendered.append(Text(f" {pad_gutter} │", style=gutter_style))
+    rendered.append(Text(f" {pad_gutter} {bar}", style=gutter_style))
     return rendered
 
 
@@ -727,19 +753,20 @@ def has_source_diagnostic(
     return bool(locate_spans(resolved, problems, error=error, text=raw_text))
 
 
-def render_diagnostic(
+def _compose_diagnostic_rows(
     *,
     command: str,
     operation: str,
     detail: str,
-    error: BaseException | None = None,
-    source_path: Path | None = None,
-    problems: Sequence[str] | None = None,
-    file: TextIO | None = None,
-    include_hints: bool = True,
-) -> None:
-    """Render a frameless left-gutter (`│`) diagnostic with redacted source snippets to `file`."""
-    stream = sys.stderr if file is None else file
+    error: BaseException | None,
+    source_path: Path | None,
+    problems: Sequence[str] | None,
+    theme: NarwhalTheme,
+    include_hints: bool,
+    max_width: int | None,
+    ascii_only: bool,
+) -> list[Text]:
+    """Assemble redacted headline, source snippet, and remediation `Text` rows."""
     resolved_path = source_path if source_path is not None else infer_source_path(detail, operation)
     if resolved_path is not None and _is_secret_file(resolved_path):
         resolved_path = None
@@ -757,32 +784,35 @@ def render_diagnostic(
         else []
     )
 
-    console = render_console(file=stream)
-    theme = active_theme()
-    if not console.is_terminal and color_mode() != "always":
-        from .console import NO_COLOR_THEME
-
-        theme = NO_COLOR_THEME
-
+    rows: list[Text] = []
     safe_command = redactor.text(command)
     safe_operation = redactor.text(operation)
     headlines = [redactor.text(item) for item in (problems if problems else [detail])]
     for headline in headlines:
-        line = Text()
+        line = Text(overflow="fold")
         prefix = f"{safe_command}: {safe_operation}: " if safe_operation else f"{safe_command}: "
         line.append(prefix, style=theme.bad if not theme.no_color else "")
         line.append(headline)
-        console.print(line, soft_wrap=True)
+        rows.append(line)
 
-    snippet_lines = _build_snippet_lines(raw_text, spans, redactor, theme) if spans else []
-    for row in snippet_lines:
-        console.print(row, soft_wrap=True)
+    if spans:
+        rows.extend(
+            _build_snippet_lines(
+                raw_text,
+                spans,
+                redactor,
+                theme,
+                max_width=max_width,
+                ascii_only=ascii_only,
+            )
+        )
 
     if include_hints:
+        bar = "|" if ascii_only else "│"
         gutter_pad = (
             " " * max(2, len(str(max((s.line + 1 for s in spans), default=1)))) if spans else " "
         )
-        gutter_prefix = f" {gutter_pad} │ " if spans else "  │ "
+        gutter_prefix = f" {gutter_pad} {bar} " if spans else f"  {bar} "
         gutter_style = theme.rule if not theme.no_color else ""
         fix_text = redactor.text(_fix_hint_for(command, operation, detail, resolved_path, error))
         doc_url = _doc_url_for(command, operation, resolved_path, detail)
@@ -790,11 +820,80 @@ def render_diagnostic(
             (gutter_prefix, gutter_style),
             ("Fix:  ", theme.strong if not theme.no_color else ""),
             (fix_text, theme.command if not theme.no_color else ""),
+            overflow="fold",
         )
         docs_row = Text.assemble(
             (gutter_prefix, gutter_style),
             ("Docs: ", theme.strong if not theme.no_color else ""),
             osc8_link(doc_url, doc_url, theme=theme, no_color=theme.no_color),
+            overflow="fold",
         )
-        console.print(fix_row, soft_wrap=True)
-        console.print(docs_row, soft_wrap=True)
+        rows.extend([fix_row, docs_row])
+    return rows
+
+
+def build_diagnostic_renderable(
+    *,
+    command: str,
+    operation: str,
+    detail: str,
+    error: BaseException | None = None,
+    source_path: Path | None = None,
+    problems: Sequence[str] | None = None,
+    theme: NarwhalTheme | None = None,
+    width: int | None = None,
+    ascii_only: bool = False,
+    include_hints: bool = True,
+) -> RenderableType:
+    """Build a frameless left-gutter diagnostic renderable with redacted source snippets."""
+    resolved = active_theme() if theme is None else theme
+    rows = _compose_diagnostic_rows(
+        command=command,
+        operation=operation,
+        detail=detail,
+        error=error,
+        source_path=source_path,
+        problems=problems,
+        theme=resolved,
+        include_hints=include_hints,
+        max_width=width,
+        ascii_only=ascii_only,
+    )
+    return Group(*rows)
+
+
+def render_diagnostic(
+    *,
+    command: str,
+    operation: str,
+    detail: str,
+    error: BaseException | None = None,
+    source_path: Path | None = None,
+    problems: Sequence[str] | None = None,
+    file: TextIO | None = None,
+    width: int | None = None,
+    include_hints: bool = True,
+) -> None:
+    """Render a frameless left-gutter (`│`) diagnostic with redacted source snippets to `file`."""
+    stream = sys.stderr if file is None else file
+    console = render_console(file=stream, width=width)
+    theme = active_theme()
+    if not console.is_terminal and color_mode() != "always":
+        from .console import NO_COLOR_THEME
+
+        theme = NO_COLOR_THEME
+    rows = _compose_diagnostic_rows(
+        command=command,
+        operation=operation,
+        detail=detail,
+        error=error,
+        source_path=source_path,
+        problems=problems,
+        theme=theme,
+        include_hints=include_hints,
+        max_width=width,
+        ascii_only=bool(console.options.ascii_only),
+    )
+    soft_wrap = width is None
+    for row in rows:
+        console.print(row, soft_wrap=soft_wrap)

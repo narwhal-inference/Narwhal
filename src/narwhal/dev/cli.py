@@ -29,7 +29,7 @@ from ..terminal.ask_stream import (
     repl_available,
     run_chat_repl,
 )
-from ..terminal.console import chip, interactive_console, render_console
+from ..terminal.console import active_theme, chip, interactive_console, render_console
 from . import ask, demo, lifecycle, watch
 from . import target as local_target
 
@@ -363,9 +363,10 @@ def print_ask_footer(
     *,
     raw: bool = False,
     file: TextIO | None = None,
+    console: Console | None = None,
 ) -> None:
     """Print the footer with engine IDs, latency, and prefix-cache share after a reply."""
-    _print_ask_footer(result, streamed, raw=raw, file=file)
+    _print_ask_footer(result, streamed, raw=raw, file=file, console=console)
 
 
 def print_repeat_summary(result: dict[str, Any]) -> None:
@@ -379,6 +380,7 @@ def _print_ask_footer(
     *,
     raw: bool = False,
     file: TextIO | None = None,
+    console: Console | None = None,
 ) -> None:
     """Print the footer with engine IDs, latency, and prefix-cache share after a reply."""
     out = sys.stdout if file is None else file
@@ -389,24 +391,33 @@ def _print_ask_footer(
         streamed["ended_nl"] = reply.endswith("\n")
     if streamed["wrote"] and not streamed["ended_nl"]:
         out.write("\n")
-    out.write("\n")
-    out.flush()
-    console = (
-        Console(
-            file=out,
-            highlight=False,
-            markup=False,
-            no_color=True,
-            color_system=None,
-            force_terminal=False,
+    if console is None:
+        out.write("\n")
+        out.flush()
+        target_console = (
+            Console(
+                file=out,
+                highlight=False,
+                markup=False,
+                no_color=True,
+                color_system=None,
+                force_terminal=False,
+            )
+            if raw
+            else render_console(file=out)
         )
-        if raw
-        else render_console(file=out)
-    )
-    muted = bool(console.no_color)
-    arrow = "->" if console.options.ascii_only else "→"
-    mark = "[ok]" if console.options.ascii_only else "✓"
-    dot = "*" if console.options.ascii_only else "·"
+    else:
+        target_console = console
+    muted = bool(target_console.no_color)
+    theme = active_theme()
+    ok_style = f"bold {theme.ok}".strip() if not theme.no_color else "bold green"
+    prefill_style = f"bold {theme.prefill}".strip() if not theme.no_color else "bold cyan"
+    decode_style = f"bold {theme.decode}".strip() if not theme.no_color else "bold magenta"
+    muted_style = theme.muted if not theme.no_color else "dim"
+    strong_style = theme.strong if not theme.no_color else "bold"
+    arrow = "->" if target_console.options.ascii_only else "→"
+    mark = "[ok]" if target_console.options.ascii_only else "✓"
+    dot = "*" if target_console.options.ascii_only else "·"
     engines = result.get("engines") or {}
     prefill = str(engines.get("prefill") or "-")
     decode = str(engines.get("decode") or "-")
@@ -414,27 +425,27 @@ def _print_ask_footer(
     tokens = result.get("output_tokens")
     tok_label = "-" if tokens is None else f"{tokens} output tokens"
     parts: list[tuple[str, str] | str] = [
-        (f"{mark} ", "" if muted else "bold green"),
-        ("prefill ", "" if muted else "dim"),
-        (prefill, "" if muted else "bold cyan"),
-        (f"  {arrow}  ", "" if muted else "dim"),
-        ("decode ", "" if muted else "dim"),
-        (decode, "" if muted else "bold magenta"),
-        (f"  {dot}  TTFT ", "" if muted else "dim"),
-        (_format_ms(result.get("ttft_s")), "" if muted else "bold"),
-        (f"  {dot}  ", "" if muted else "dim"),
-        (tps, "" if muted else "bold"),
-        (f"  {dot}  {tok_label}", "" if muted else "dim"),
+        (f"{mark} ", "" if muted else ok_style),
+        ("prefill ", "" if muted else muted_style),
+        (prefill, "" if muted else prefill_style),
+        (f"  {arrow}  ", "" if muted else muted_style),
+        ("decode ", "" if muted else muted_style),
+        (decode, "" if muted else decode_style),
+        (f"  {dot}  TTFT ", "" if muted else muted_style),
+        (_format_ms(result.get("ttft_s")), "" if muted else strong_style),
+        (f"  {dot}  ", "" if muted else muted_style),
+        (tps, "" if muted else strong_style),
+        (f"  {dot}  {tok_label}", "" if muted else muted_style),
     ]
     cache_share = format_cache_share(result.get("prefix_cache"))
     if cache_share is not None:
         parts.extend(
             [
-                (f"  {dot}  cache ", "" if muted else "dim"),
-                (cache_share, "" if muted else "bold"),
+                (f"  {dot}  cache ", "" if muted else muted_style),
+                (cache_share, "" if muted else strong_style),
             ]
         )
-    console.print(Text.assemble(*parts))
+    target_console.print(Text.assemble(*parts))
 
 
 def _print_repeat_summary(result: dict[str, Any]) -> None:
