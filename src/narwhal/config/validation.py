@@ -373,7 +373,9 @@ def contract_problems(
     return problems
 
 
-def _check_hardware_spec(hardware: HardwareSpec, prefix: str, problems: list[str]) -> bool:
+def _check_hardware_spec(
+    hardware: HardwareSpec, prefix: str, problems: list[str], *, kv_heads: int | None = None
+) -> bool:
     start = len(problems)
     if not hardware.accelerator:
         problems.append(f"{prefix}.accelerator is required")
@@ -381,20 +383,77 @@ def _check_hardware_spec(hardware: HardwareSpec, prefix: str, problems: list[str
         problems.append(f"{prefix}.accelerators_per_engine must be at least 1")
     if hardware.tensor_parallel < 1:
         problems.append(f"{prefix}.tensor_parallel must be at least 1")
-    elif hardware.tensor_parallel > hardware.accelerators_per_engine:
-        problems.append(f"{prefix}.tensor_parallel cannot exceed {prefix}.accelerators_per_engine")
+    if hardware.data_parallel < 1:
+        problems.append(f"{prefix}.data_parallel must be at least 1")
+    if hardware.dcp_size < 1:
+        problems.append(f"{prefix}.dcp_size must be at least 1")
+    elif hardware.tensor_parallel >= 1 and (
+        hardware.dcp_size > hardware.tensor_parallel
+        or hardware.tensor_parallel % hardware.dcp_size != 0
+    ):
+        problems.append(
+            f"{prefix}.dcp_size ({hardware.dcp_size}) must divide {prefix}.tensor_parallel "
+            f"({hardware.tensor_parallel})"
+        )
+    if hardware.dwdp and not hardware.expert_parallel:
+        problems.append(f"{prefix}.dwdp requires {prefix}.expert_parallel to be true")
+    if (
+        hardware.accelerators_per_engine >= 1
+        and hardware.tensor_parallel >= 1
+        and hardware.data_parallel >= 1
+    ):
+        wide = (
+            hardware.data_parallel > 1
+            or hardware.expert_parallel
+            or hardware.dwdp
+            or hardware.dcp_size > 1
+        )
+        ranks = hardware.parallel_ranks
+        if wide:
+            if ranks != hardware.accelerators_per_engine:
+                problems.append(
+                    f"{prefix}.data_parallel ({hardware.data_parallel}) * "
+                    f"{prefix}.tensor_parallel ({hardware.tensor_parallel}) must equal "
+                    f"{prefix}.accelerators_per_engine ({hardware.accelerators_per_engine})"
+                )
+        elif hardware.tensor_parallel > hardware.accelerators_per_engine:
+            problems.append(
+                f"{prefix}.tensor_parallel cannot exceed {prefix}.accelerators_per_engine"
+            )
+    if (
+        kv_heads is not None
+        and kv_heads > 0
+        and hardware.tensor_parallel >= 1
+        and hardware.dcp_size >= 1
+        and hardware.tensor_parallel % hardware.dcp_size == 0
+    ):
+        kv_shards = hardware.tensor_parallel // hardware.dcp_size
+        if kv_shards > 1 and kv_heads % kv_shards != 0 and kv_shards % kv_heads != 0:
+            problems.append(
+                f"engine_contract.kv_heads ({kv_heads}) is not divisible "
+                f"by {prefix}.tensor_parallel / {prefix}.dcp_size ({kv_shards})"
+            )
     return len(problems) == start
 
 
 def _check_hardware(config: FleetConfig, problems: list[str]) -> None:
+    kv_heads = (
+        config.engine_contract.kv_heads
+        if config.engine_contract is not None and config.engine_contract.kv_heads > 0
+        else None
+    )
     valid = True
     if config.hardware is not None:
-        valid = _check_hardware_spec(config.hardware, "hardware", problems) and valid
+        valid = (
+            _check_hardware_spec(config.hardware, "hardware", problems, kv_heads=kv_heads) and valid
+        )
     with_own = [
         (engine.iid, engine.hardware) for engine in config.engines if engine.hardware is not None
     ]
     for iid, hardware in with_own:
-        valid = _check_hardware_spec(hardware, f"{iid}.hardware", problems) and valid
+        valid = (
+            _check_hardware_spec(hardware, f"{iid}.hardware", problems, kv_heads=kv_heads) and valid
+        )
     if config.hardware is None and with_own and len(with_own) != len(config.engines):
         missing = ", ".join(engine.iid for engine in config.engines if engine.hardware is None)
         problems.append(
@@ -422,11 +481,6 @@ def _check_hardware(config: FleetConfig, problems: list[str]) -> None:
     consumers = [e.iid for e in config.engines if not (e.pin and e.role is Role.PREFILL)]
     pairs = [(a, b) for a in producers for b in consumers if a != b]
     shapes = {iid: EngineShape(hw.tensor_parallel) for iid, hw in resolved.items()}
-    kv_heads = (
-        config.engine_contract.kv_heads
-        if config.engine_contract is not None and config.engine_contract.kv_heads > 0
-        else None
-    )
     problems.extend(transfer_pair_problems(kv, shapes, pairs=pairs, kv_heads=kv_heads))
 
 

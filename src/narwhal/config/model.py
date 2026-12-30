@@ -126,19 +126,37 @@ def checks_handshake(attested: Collection[str] | None) -> bool:
 
 @dataclass(frozen=True)
 class HardwareSpec:
-    """Accelerator model, per-engine accelerator count, and tensor-parallel degree."""
+    """Accelerator model, per-engine accelerator count, and parallel layout degrees."""
 
     accelerator: str
     accelerators_per_engine: int
     tensor_parallel: int
+    data_parallel: int = 1
+    expert_parallel: bool = False
+    dwdp: bool = False
+    dcp_size: int = 1
 
-    def fields(self) -> dict[str, str | int]:
+    @property
+    def parallel_ranks(self) -> int:
+        """Total parallel ranks per engine (`data_parallel * tensor_parallel`)."""
+        return self.data_parallel * self.tensor_parallel
+
+    def fields(self) -> dict[str, str | int | bool]:
         """Return hardware specification fields as a dictionary."""
-        return {
+        out: dict[str, str | int | bool] = {
             "accelerator": self.accelerator,
             "accelerators_per_engine": self.accelerators_per_engine,
             "tensor_parallel": self.tensor_parallel,
         }
+        if self.data_parallel != 1:
+            out["data_parallel"] = self.data_parallel
+        if self.expert_parallel:
+            out["expert_parallel"] = True
+        if self.dwdp:
+            out["dwdp"] = True
+        if self.dcp_size != 1:
+            out["dcp_size"] = self.dcp_size
+        return out
 
 
 @dataclass(frozen=True)

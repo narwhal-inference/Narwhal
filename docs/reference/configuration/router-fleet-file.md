@@ -131,6 +131,10 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `hardware.accelerator` | | Text, not empty | Accelerator product of each engine. Required. |
 | `hardware.accelerators_per_engine` | | 1 or greater | Accelerators of each engine. Required. |
 | `hardware.tensor_parallel` | | 1 to `accelerators_per_engine` | Tensor-parallel size of each engine. Required. |
+| `hardware.data_parallel` | 1 | 1 or greater | Data-parallel attention replicas per engine. Multiplies `tensor_parallel` to equal `accelerators_per_engine`. |
+| `hardware.expert_parallel` | `false` | `true` or `false` | Enable expert-parallel sharding across all `data_parallel * tensor_parallel` ranks. |
+| `hardware.dwdp` | `false` | `true` or `false` | Enable distributed weight data parallelism alongside `expert_parallel`. |
+| `hardware.dcp_size` | 1 | Positive divisor of `tensor_parallel` | Decode context-parallel degree shared across each engine's tensor-parallel ranks. |
 
 ## `engine_contract`
 

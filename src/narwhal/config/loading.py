@@ -215,6 +215,12 @@ def _read_hardware(
         tensor_parallel=_read_int(
             problems, f"{prefix}.tensor_parallel", raw.get("tensor_parallel")
         ),
+        data_parallel=_read_int(problems, f"{prefix}.data_parallel", raw.get("data_parallel", 1)),
+        expert_parallel=_read_bool(
+            problems, f"{prefix}.expert_parallel", raw.get("expert_parallel", False)
+        ),
+        dwdp=_read_bool(problems, f"{prefix}.dwdp", raw.get("dwdp", False)),
+        dcp_size=_read_int(problems, f"{prefix}.dcp_size", raw.get("dcp_size", 1)),
     )
 
 
@@ -460,7 +466,15 @@ _PROFILE_KEYS = {"path", "max_decode_fit_mape", "max_decode_cv_mape"}
 _ENGINE_CONTRACT_KEYS = {f.name for f in fields(EngineContract)}
 
 
-_HARDWARE_KEYS = {"accelerator", "accelerators_per_engine", "tensor_parallel"}
+_HARDWARE_KEYS = {
+    "accelerator",
+    "accelerators_per_engine",
+    "tensor_parallel",
+    "data_parallel",
+    "expert_parallel",
+    "dwdp",
+    "dcp_size",
+}
 
 
 def _contract_connector(engine_raw: dict[str, Any]) -> str:

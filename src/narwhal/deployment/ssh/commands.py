@@ -507,6 +507,12 @@ def _dtype_refusal(env: Mapping[str, str], config: Mapping[str, Any] | None) -> 
     return ""
 
 
+def _parallel_refusal(env: Mapping[str, str], config: Mapping[str, Any] | None) -> str:
+    if problems := discovery.parallel_config_problems(env, config):
+        return f"discover would refuse the fleet: {fleet_spec.terms('; '.join(problems))}"
+    return ""
+
+
 def _kv_cache_refusal(env: Mapping[str, str]) -> str:
     backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
     try:
@@ -707,6 +713,8 @@ def _host_checks(
     if refusal := _dtype_refusal(env, config):
         refused.append(refusal)
     if refusal := _kv_cache_refusal(env):
+        refused.append(refusal)
+    if refusal := _parallel_refusal(priced, config):
         refused.append(refusal)
     if estimated is None:
         estimated = estimate(

@@ -35,6 +35,27 @@ def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
     tp = entry.get("tensor_parallel_size")
     if type(tp) is not int or not 1 <= tp <= len(devices):
         raise ValueError(f"{role}: tensor_parallel_size must fit the declared GPU allocation")
+    dp = entry.get("data_parallel_size", 1)
+    if type(dp) is not int or dp < 1:
+        raise ValueError(f"{role}: data_parallel_size must be a positive integer")
+    ep = entry.get("expert_parallel", False)
+    if type(ep) is not bool:
+        raise ValueError(f"{role}: expert_parallel must be a boolean")
+    dwdp = entry.get("dwdp", False)
+    if type(dwdp) is not bool:
+        raise ValueError(f"{role}: dwdp must be a boolean")
+    if dwdp and not ep:
+        raise ValueError(f"{role}: dwdp requires expert_parallel to be true")
+    dcp = entry.get("dcp_size", 1)
+    if type(dcp) is not int or dcp < 1 or dcp > tp or tp % dcp != 0:
+        raise ValueError(
+            f"{role}: dcp_size must be a positive integer that divides tensor_parallel_size"
+        )
+    if (dp > 1 or ep or dwdp or dcp > 1) and dp * tp != len(devices):
+        raise ValueError(
+            f"{role}: data_parallel_size ({dp}) * tensor_parallel_size ({tp}) must equal "
+            f"the declared {len(devices)} GPU allocation"
+        )
     visibility = entry.get("gpu_visibility_env")
     if visibility not in {"ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"}:
         raise ValueError(f"{role}: select the ROCm or CUDA GPU visibility variable")
@@ -92,7 +113,15 @@ def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
             "gpu_memory_utilization",
         }:
             raise ValueError(f"{role}: shared_device requires group, GPU UUID and memory limits")
-        if visibility != "CUDA_VISIBLE_DEVICES" or len(devices) != 1 or tp != 1:
+        if (
+            visibility != "CUDA_VISIBLE_DEVICES"
+            or len(devices) != 1
+            or tp != 1
+            or dp != 1
+            or ep
+            or dwdp
+            or dcp != 1
+        ):
             raise ValueError(f"{role}: shared_device requires one CUDA GPU and TP=1")
         if not all(
             isinstance(shared[name], str) and shared[name] for name in ("group", "gpu_uuid")
@@ -223,7 +252,7 @@ def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
         own = (by_iid.get(iid) or {}).get("hardware")
         hardware = own if isinstance(own, dict) else shared
         prefix = f"{iid}.hardware" if isinstance(own, dict) else "hardware"
-        declared = {
+        declared: dict[str, object] = {
             "accelerator": record["accelerator"],
             "accelerators_per_engine": len(record["gpu_ids"]),
             "tensor_parallel": record["tensor_parallel_size"],
@@ -233,4 +262,17 @@ def check_hardware(fleet: dict, launches: dict[str, dict]) -> None:
                 raise ValueError(
                     f"{role}: the fleet's {prefix}.{field} is {hardware.get(field)!r}, but the "
                     f"launch record gives {value!r}; correct the fleet or rerun discovery"
+                )
+        for hw_field, launch_field, default in (
+            ("data_parallel", "data_parallel_size", 1),
+            ("expert_parallel", "expert_parallel", False),
+            ("dwdp", "dwdp", False),
+            ("dcp_size", "dcp_size", 1),
+        ):
+            expected = record.get(launch_field, default)
+            actual = hardware.get(hw_field, default)
+            if actual != expected:
+                raise ValueError(
+                    f"{role}: the fleet's {prefix}.{hw_field} is {actual!r}, but the "
+                    f"launch record gives {expected!r}; correct the fleet or rerun discovery"
                 )

@@ -430,7 +430,10 @@ class _Inspection:
         if bounds is None or not 1 <= int(bounds[1]) <= int(bounds[2]) <= 65535:
             return [f"NARWHAL_UCX_TCP_PORT_RANGE {value!r} is not a port range LOW-HIGH"]
         devices = [d for d in str(self.record["transfer"]["net_devices"]).split(",") if d.strip()]
-        needed = int(self.record["tensor_parallel_size"]) * max(1, len(devices))
+        ranks = int(self.record["tensor_parallel_size"]) * int(
+            self.record.get("data_parallel_size", 1)
+        )
+        needed = ranks * max(1, len(devices))
         busy = []
         ports = range(int(bounds[1]), int(bounds[2]) + 1)
         for port in ports:
