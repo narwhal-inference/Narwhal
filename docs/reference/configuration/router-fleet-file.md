@@ -55,7 +55,7 @@ The `discover` stage writes [`engines`](#engines) and [`hardware`](#hardware) fr
 | `recovery` | | Object | Ejection and readmission: [Engine recovery](recovery.md). |
 | `profiles` | | Object | Profile store and permitted fit errors. |
 | `engine_contract` | | Object | Engine build and model layout that every engine must attest. Optional. |
-| `hardware` | | Object | Accelerator of each engine. Optional. |
+| `hardware` | | Object | Accelerator shape shared by every engine in a homogeneous fleet. Optional. |
 
 The reader rejects an unknown key at every level, so that a typo cannot fall back to a default. A key that starts with `_` is ignored.
 
@@ -70,6 +70,7 @@ The reader rejects an unknown key at every level, so that a typo cannot fall bac
 | `engines[].attestation_url` | `""` | URL | Attestation endpoint of the engine's sidecar. Empty when the engine has none. |
 | `engines[].node` | `""` | Text | Node or host that runs the engine. When empty, the router uses the `url` host to spread the opening split. |
 | `engines[].shared_device` | | Object | Share of one GPU the engine uses in a group of engines on that GPU. |
+| `engines[].hardware` | | Object | Accelerator shape of this engine in a mixed-size fleet. Overrides top-level `hardware`. |
 
 ## `engines[].shared_device`
 
@@ -81,6 +82,16 @@ The reader rejects an unknown key at every level, so that a typo cannot fall bac
 | `engines[].shared_device.gpu_memory_utilization` | | Greater than 0, at most 1 | Fraction of the GPU's memory that this engine takes. |
 
 A group has 2 to 8 engines with the same `gpu_uuid` and `device_allowance`, whose `gpu_memory_utilization` adds up to at most the allowance.
+
+## `engines[].hardware`
+
+| Key | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `engines[].hardware.accelerator` | | Text, not empty | Accelerator product of this engine. Required. |
+| `engines[].hardware.accelerators_per_engine` | | 1 or greater | Accelerators assigned to this engine. Required. |
+| `engines[].hardware.tensor_parallel` | | 1 to `accelerators_per_engine` | Tensor-parallel size of this engine. Required. |
+
+When top-level `hardware` is omitted on a mixed-size fleet, every engine must set `hardware` with the same `accelerator` product. Each role-permitted pair must satisfy the backend connector's tensor-parallel rules.
 
 ## `engine`
 

@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
-from ...engines.connector import PrefillResult, RendezvousConnector
+from ...engines.connector import EngineShape, PrefillResult, RendezvousConnector
 
 BOOTSTRAP_FIELDS = ("bootstrap_host", "bootstrap_port", "bootstrap_room")
 FAKE_BOOTSTRAP_HOST = "2.2.2.2"
@@ -63,3 +63,24 @@ class MooncakeConnector(SglangRendezvous):
 
     name = "mooncake"
     contract_name = "mooncake"
+
+    def transfer_pair_problem(
+        self,
+        prefill: EngineShape,
+        decode: EngineShape,
+        *,
+        kv_heads: int | None = None,
+    ) -> str | None:
+        """Return why `prefill` cannot transfer KV cache to `decode` over Mooncake, or None."""
+        prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
+        if prefill_tp < 1 or decode_tp < 1:
+            return "tensor-parallel sizes must be at least 1"
+        if prefill_tp == decode_tp:
+            return None
+        smaller, larger = min(prefill_tp, decode_tp), max(prefill_tp, decode_tp)
+        if larger % smaller != 0:
+            return (
+                f"SGLang Mooncake requires one tensor-parallel size to divide the other "
+                f"(got {smaller} and {larger})"
+            )
+        return None

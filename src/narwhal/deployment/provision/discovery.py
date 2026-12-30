@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from narwhal.files import digest as file_digest
 from narwhal.files import write_private
 
+from ...engines.connector import EngineShape, transfer_pair_problems
 from ...types import RoleModel
 from ..launch_engine import checkpoint as checkpoint_manifest
 from ..launch_engine.accelerators import HCA_COUNTERS_MISSING, hca_counter_errors
@@ -129,8 +130,10 @@ def _joined(items: Sequence[str], conjunction: str = " and ") -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + conjunction + items[-1]
 
 
-def size_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
-    """Return validation errors for invalid or mismatched engine GPU counts and TP sizes."""
+def size_problems(
+    env: Mapping[str, str], numbers: Sequence[int], *, allow_mixed: bool = False
+) -> list[str]:
+    """Return validation errors for invalid or unsupported engine GPU counts and TP sizes."""
     try:
         shared = topology.gpus_per_engine(env)
     except ValueError as error:
@@ -138,6 +141,7 @@ def size_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
     problems: list[str] = []
     groups: dict[str, list[str]] = {}
     counts, sizes = set(), set()
+    engine_sizes: dict[int, int] = {}
     for n in numbers:
         ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
         count = len(ids) or shared
@@ -160,21 +164,52 @@ def size_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
             continue
         counts |= {count} - {None}
         sizes.add(size)
+        engine_sizes[n] = size
         shape = f"tensor-parallel size {size}"
         if count is not None:
             shape = f"{count} {'GPU' if count == 1 else 'GPUs'} at {shape}"
         groups.setdefault(shape, []).append(f"engine-{n}")
     if len(counts) < 2 and len(sizes) < 2:
         return problems
-    found = [
-        f"{_joined(names)} {'have' if len(names) > 1 else 'has'} {shape}"
-        for shape, names in groups.items()
-    ]
-    return [
-        *problems,
-        f"{_joined(found, ', and ')}: Narwhal deploys engines of one size, so give every engine "
-        "the same number of GPU IDs and the same tensor-parallel size",
-    ]
+    if not allow_mixed:
+        found = [
+            f"{_joined(names)} {'have' if len(names) > 1 else 'has'} {shape}"
+            for shape, names in groups.items()
+        ]
+        return [
+            *problems,
+            f"{_joined(found, ', and ')}: Narwhal deploys engines of one size, so give every "
+            "engine the same number of GPU IDs and the same tensor-parallel size",
+        ]
+    try:
+        backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
+        connector_name = env.get("NARWHAL_ENGINE_CONNECTOR") or backend.default_connector
+        kv = backend.connector(connector_name)
+    except ValueError:
+        return problems
+    try:
+        default_block = backend.engine_launcher().default_block_size
+    except ValueError:
+        default_block = None
+    shapes: dict[str, EngineShape] = {}
+    for n, size in engine_sizes.items():
+        own_block = f"NARWHAL_NODE_{n}_BLOCK_SIZE"
+        block_present = own_block in env or "NARWHAL_BLOCK_SIZE" in env
+        block_name = own_block if own_block in env else "NARWHAL_BLOCK_SIZE"
+        raw_block = value(env, n, "BLOCK_SIZE")
+        block_text = raw_block.strip()
+        if block_present:
+            if not (block_text.isascii() and block_text.isdecimal()) or int(block_text) < 1:
+                problems.append(
+                    f"engine-{n}: {block_name} {raw_block!r} must be a whole number of at least 1"
+                )
+                continue
+            block_size: int | None = int(block_text)
+        else:
+            block_size = default_block
+        shapes[f"engine-{n}"] = EngineShape(size, block_size)
+    problems.extend(transfer_pair_problems(kv, shapes))
+    return problems
 
 
 def model_dtype_problems(env: Mapping[str, str], numbers: Sequence[int]) -> list[str]:
@@ -442,7 +477,12 @@ def check_fleet_settings(env: Mapping[str, str], engine: EngineLauncher) -> None
 
 
 def build_records(
-    hosts: list[Host], env: Mapping[str, str], observations: dict, out: Path
+    hosts: list[Host],
+    env: Mapping[str, str],
+    observations: dict,
+    out: Path,
+    *,
+    allow_mixed: bool = False,
 ) -> tuple[dict, dict, dict, dict[str, str]]:
     """Build the fleet config, launch config, source map, and derived environment."""
     launches: dict[str, dict] = {}
@@ -450,10 +490,15 @@ def build_records(
     sources: dict[str, dict] = {}
     derived: dict[str, str] = {}
     shapes: set[tuple[str, int, int]] = set()
+    products_all: set[str] = set()
+    engine_hardware: dict[str, dict[str, str | int]] = {}
+    engine_shapes: dict[str, EngineShape] = {}
+    role_iids: dict[str, str] = {}
+    kv_heads_seen: set[int] = set()
     model_files: set[str | None] = set()
     backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
     connector = env.get("NARWHAL_ENGINE_CONNECTOR") or backend.default_connector
-    backend.connector(connector)
+    kv = backend.connector(connector)
     engine = backend.engine_launcher()
     pin = backend.role_switcher(connector).model is RoleModel.FIXED
     check_fleet_settings(env, engine)
@@ -488,6 +533,7 @@ def build_records(
             if len(products) != 1:
                 raise ValueError(f"{role}: allocated GPUs must share one product")
             product = products.pop()
+            products_all.add(product)
             shapes.add((product, len(selected), tp))
             try:
                 # Scope observed GPUs to this engine's allocation. All engines share one GPU model.
@@ -500,6 +546,11 @@ def build_records(
             if domains := env.get(router_settings.MEDIA_ENV):
                 runtime["media_domains"] = json.loads(domains)
             engine.validate_runtime(runtime)
+            block_size = runtime.get("block_size")
+            engine_shapes[role] = EngineShape(tp, block_size if type(block_size) is int else None)
+            observed_heads = observed.get("kv_heads")
+            if type(observed_heads) is int and observed_heads > 0:
+                kv_heads_seen.add(observed_heads)
             transport = value(env, node, "TRANSFER_TRANSPORT", "ucx_tcp")
             net = value(env, node, "TRANSFER_NET_DEVICES", value(env, node, "FABRIC_INTERFACE"))
             devices = json.loads(value(env, node, "TRANSFER_DEVICES", "[]"))
@@ -545,9 +596,16 @@ def build_records(
                 derived[f"NARWHAL_NODE_{node}_{field}"] = service_url(
                     {**env, **derived}, node, field
                 )
+            iid = f"n{node}"
+            role_iids[role] = iid
+            engine_hardware[iid] = {
+                "accelerator": product,
+                "accelerators_per_engine": len(selected),
+                "tensor_parallel": tp,
+            }
             engines.append(
                 {
-                    "iid": f"n{node}",
+                    "iid": iid,
                     "url": "${NARWHAL_NODE_" + str(node) + "_URL}",
                     "attestation_url": "${NARWHAL_NODE_" + str(node) + "_ATTESTATION_URL}",
                     "role": "decode",
@@ -557,7 +615,11 @@ def build_records(
             )
     if len(model_files) > 1:
         raise ValueError("Every engine must serve the same model file")
-    if len(shapes) != 1 or len(engines) < 2:
+    if len(engines) < 2:
+        raise ValueError(
+            "This fleet requires at least two replicas with matching GPU and TP shapes"
+        )
+    if len(products_all) != 1 or (not allow_mixed and len(shapes) != 1):
         raise ValueError(
             "This fleet requires at least two replicas with matching GPU and TP shapes"
         )
@@ -569,19 +631,29 @@ def build_records(
     )
     for entry in engines:
         entry["role"] = started[entry["iid"]]
-    product, count, tp = shapes.pop()
+    if len(shapes) > 1:
+        pairs = (
+            [
+                (src, dst)
+                for src in engine_shapes
+                for dst in engine_shapes
+                if started[role_iids[src]] == "prefill" and started[role_iids[dst]] == "decode"
+            ]
+            if pin
+            else None
+        )
+        kv_heads = min(kv_heads_seen) if kv_heads_seen else None
+        if pair_problems := transfer_pair_problems(
+            kv, engine_shapes, pairs=pairs, kv_heads=kv_heads
+        ):
+            raise ValueError("; ".join(pair_problems))
     model = env.get("NARWHAL_ENGINE_MODEL_NAME")
     if not model:
         raise ValueError("set spec.engines.model.name")
-    fleet = {
+    fleet: dict[str, Any] = {
         "schema": "narwhal.fleet",
         "schema_version": 2,
         "model": model,
-        "hardware": {
-            "accelerator": product,
-            "accelerators_per_engine": count,
-            "tensor_parallel": tp,
-        },
         "engines": engines,
         "slo": {
             "ttft_s": float(env.get("NARWHAL_TTFT_S", "10")),
@@ -594,6 +666,16 @@ def build_records(
         },
         "profiles": {"path": "runs/profiles.json"},
     }
+    if len(shapes) == 1:
+        product, count, tp = shapes.pop()
+        fleet["hardware"] = {
+            "accelerator": product,
+            "accelerators_per_engine": count,
+            "tensor_parallel": tp,
+        }
+    else:
+        for entry in engines:
+            entry["hardware"] = engine_hardware[entry["iid"]]
     section = {
         field: env[name]
         for field, name in (
@@ -867,7 +949,9 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
             )
     for line in check_hca_counters(hosts, env, observations):
         print(line, flush=True)
-    fleet, launches, sources, derived = build_records(hosts, env, observations, out)
+    fleet, launches, sources, derived = build_records(
+        hosts, env, observations, out, allow_mixed=True
+    )
     fleet.setdefault("engine", {})["attestation_key_path"] = ATTESTATION_KEY_PATH
     derived.update(found.values)
     derived.update({name: str(path) for name, path in paths.items()})

@@ -480,7 +480,12 @@ def test_measure_handoffs_pairs_each_engine_with_the_next_alike_engine(make_pack
 @pytest.mark.parametrize(
     ("options", "env", "match"),
     [
-        pytest.param({"tp": {"engine-3": 2}}, {}, "engine-3: its backend", id="no-peer"),
+        pytest.param(
+            {"tp": {"engine-1": 2, "engine-2": 2, "engine-3": 3}},
+            {},
+            "engine-3: its backend",
+            id="no-peer",
+        ),
         pytest.param({"backend": "vllm"}, {}, "capture-cache", id="no-measuring-engine"),
         pytest.param({}, {"NARWHAL_FABRIC_PROMPT_TOKENS": "0"}, "PROMPT_TOKENS", id="no-tokens"),
     ],
@@ -490,6 +495,18 @@ def test_measure_handoffs_refuses_a_package_it_cannot_measure(make_package, opti
 
     with pytest.raises(ValueError, match=match):
         measure_handoffs(package.hosts, MANIFEST, package.run, package.env | env)
+
+
+def test_measure_handoffs_pairs_sole_mixed_shape_sglang_engine(make_package):
+    package = make_package(
+        {"node-1": ["engine-1", "engine-2", "engine-3"]},
+        backend="sglang",
+        tp={"engine-1": 4, "engine-2": 2, "engine-3": 2},
+    )
+
+    _, peers, _ = measure_handoffs(package.hosts, MANIFEST, package.run, package.env)
+
+    assert peers == {"engine-1": "engine-2", "engine-2": "engine-3", "engine-3": "engine-2"}
 
 
 def measured(**changes):

@@ -367,6 +367,9 @@ def model_facts(model_dir: str) -> dict:
             return any(custom_code(item) for item in value)
         return False
 
+    text_model = model.get("text_config", model)
+    heads = text_model.get("num_attention_heads")
+    kv_heads = text_model.get("num_key_value_heads", heads)
     return {
         "model_sha256": hashlib.sha256(model_bytes).hexdigest(),
         "requires_trust_remote_code": custom_code(model) or custom_code(tokenizer),
@@ -374,6 +377,7 @@ def model_facts(model_dir: str) -> dict:
         "multimodal": any(key in model for key in ("vision_config", "audio_config")),
         "model_dtype": checkpoint_dtype(model),
         "max_model_len": model_context_length(model),
+        **({"kv_heads": kv_heads} if type(kv_heads) is int and kv_heads > 0 else {}),
     }
 
 

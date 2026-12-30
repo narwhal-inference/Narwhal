@@ -12,7 +12,13 @@ from narwhal.config.serialization import document
 
 OMITTED_AT_DEFAULT = (
     *("hardware", "engine_contract", "slo.router_overhead_s", "slo.origin"),
-    *("engines.*.pin", "engines.*.attestation_url", "engines.*.shared_device", "engines.*.node"),
+    *(
+        "engines.*.pin",
+        "engines.*.attestation_url",
+        "engines.*.shared_device",
+        "engines.*.node",
+        "engines.*.hardware",
+    ),
 )
 DERIVED_LIMITS = (
     *("engine_count", "control_connections", "data_keepalive_connections"),
@@ -95,7 +101,7 @@ def test_inspect_config_settings_spell_out_omitted_optional_values(fleet, write_
     config = load(write_fleet(fleet))
     expected = document(config) | {"engine_contract": None, "hardware": None}
     for row in expected["engines"]:
-        row.update(pin=False, attestation_url="", shared_device=None, node="")
+        row.update(pin=False, attestation_url="", shared_device=None, node="", hardware=None)
 
     assert inspect_config(config, "fleet.json")["settings"] == expected
 

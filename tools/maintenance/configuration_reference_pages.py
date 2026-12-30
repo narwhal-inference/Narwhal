@@ -228,7 +228,10 @@ FILE_KEYS: dict[str, Key] = {
     "engine_contract": Key(
         "Object", "Engine build and model layout that every engine must attest. Optional."
     ),
-    "hardware": Key("Object", "Accelerator of each engine. Optional."),
+    "hardware": Key(
+        "Object",
+        "Accelerator shape shared by every engine in a homogeneous fleet. Optional.",
+    ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
         "`http://HOST:PORT`, or an endpoint that the environment resolves",
@@ -260,6 +263,19 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engines[].shared_device.gpu_memory_utilization": Key(
         "Greater than 0, at most 1", "Fraction of the GPU's memory that this engine takes."
+    ),
+    "engines[].hardware": Key(
+        "Object",
+        "Accelerator shape of this engine in a mixed-size fleet. Overrides top-level `hardware`.",
+    ),
+    "engines[].hardware.accelerator": Key(
+        "Text, not empty", "Accelerator product of this engine. Required."
+    ),
+    "engines[].hardware.accelerators_per_engine": Key(
+        "1 or greater", "Accelerators assigned to this engine. Required."
+    ),
+    "engines[].hardware.tensor_parallel": Key(
+        "1 to `accelerators_per_engine`", "Tensor-parallel size of this engine. Required."
     ),
     "slo.origin": Key(
         "`configured` or `derived`",
@@ -1030,6 +1046,13 @@ PAGES: tuple[Page, ...] = (
                 after="A group has 2 to 8 engines with the same `gpu_uuid` and "
                 "`device_allowance`, whose `gpu_memory_utilization` adds up to at most the "
                 "allowance.",
+            ),
+            Section(
+                "`engines[].hardware`",
+                "file:engines[].hardware",
+                after="When top-level `hardware` is omitted on a mixed-size fleet, every engine "
+                "must set `hardware` with the same `accelerator` product. Each role-permitted "
+                "pair must satisfy the backend connector's tensor-parallel rules.",
             ),
             Section(
                 "`engine`",

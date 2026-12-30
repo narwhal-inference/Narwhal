@@ -47,6 +47,7 @@ class EngineLauncher(ABC):
         {"ENGINE_BACKEND", "ENGINE_CONNECTOR", "KV_CACHE_DTYPE"}
     )
     kv_cache_dtypes: ClassVar[tuple[str, ...]]
+    default_block_size: ClassVar[int | None] = None
     intra_host_environment: ClassVar[Mapping[str, str]] = {}
     # CLI flag for the NCCL rendezvous port, or None when the backend lacks one.
     nccl_port_flag: ClassVar[str | None] = None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal, Protocol
 
@@ -41,6 +41,14 @@ class EngineCalls(Protocol):
 
 
 HandoffPhase = Literal["prefill", "decode"]
+
+
+@dataclass(frozen=True)
+class EngineShape:
+    """Tensor-parallel size and optional KV block size for one engine."""
+
+    tensor_parallel: int
+    block_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,62 @@ class KvHandoff(ABC):
             raise ValueError("decode requires the typed result returned by prefill")
         if result.connector != self.name or result.endpoint != endpoint:
             raise ValueError("handoff connector or endpoint does not match decode")
+
+    def transfer_pair_problem(
+        self,
+        prefill: EngineShape,
+        decode: EngineShape,
+        *,
+        kv_heads: int | None = None,
+    ) -> str | None:
+        """Return why `prefill` cannot transfer KV cache to `decode`, or None if supported."""
+        if prefill.tensor_parallel < 1 or decode.tensor_parallel < 1:
+            return "tensor-parallel sizes must be at least 1"
+        if prefill.tensor_parallel != decode.tensor_parallel:
+            smaller = min(prefill.tensor_parallel, decode.tensor_parallel)
+            larger = max(prefill.tensor_parallel, decode.tensor_parallel)
+            return f"{self.name} requires equal tensor-parallel sizes (got {smaller} and {larger})"
+        return None
+
+
+def transfer_pair_problems(
+    connector: KvHandoff,
+    shapes: Mapping[str, EngineShape],
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+    kv_heads: int | None = None,
+) -> list[str]:
+    """Validate every permitted `(prefill, decode)` engine pair against `connector`."""
+    ids = sorted(shapes)
+    checked = list(pairs) if pairs is not None else [(a, b) for a in ids for b in ids if a != b]
+    checked_set = set(checked)
+    failures: dict[tuple[str, str], str] = {}
+    for src, dst in checked:
+        if src == dst or src not in shapes or dst not in shapes:
+            continue
+        problem = connector.transfer_pair_problem(shapes[src], shapes[dst], kv_heads=kv_heads)
+        if problem is not None:
+            failures[(src, dst)] = problem
+    problems: list[str] = []
+    seen_symmetric: set[tuple[frozenset[str], str]] = set()
+    seen_messages: set[str] = set()
+    for src, dst in checked:
+        problem = failures.get((src, dst))
+        if problem is None:
+            continue
+        if (dst, src) in checked_set and failures.get((dst, src)) == problem:
+            key = (frozenset((src, dst)), problem)
+            if key in seen_symmetric:
+                continue
+            seen_symmetric.add(key)
+            first, second = sorted((src, dst))
+            message = f"{first} and {second}: {problem}"
+        else:
+            message = f"{src} -> {dst}: {problem}"
+        if message not in seen_messages:
+            seen_messages.add(message)
+            problems.append(message)
+    return problems
 
 
 class KvConnector(KvHandoff):
