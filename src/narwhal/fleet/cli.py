@@ -185,6 +185,11 @@ def add_commands(commands: Any) -> None:
                 metavar="N",
                 help="maximum output tokens per request (default: %(default)s)",
             )
+            verb.add_argument(
+                "--raw",
+                action="store_true",
+                help="print unformatted model output without Markdown styling",
+            )
         if name == "logs":
             verb.add_argument(
                 "targets",
@@ -1424,15 +1429,198 @@ def _logs_action(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_fleet_ask_repl(args: argparse.Namespace, *, timeout: float, raw: bool) -> int:
+    """Launch the interactive multi-turn chat REPL for `narwhal fleet ask`."""
+    from ..deployment.kubernetes.target import deployment as kubernetes_target
+    from ..deployment.spec import fleet_spec
+    from ..dev import ask as dev_ask
+    from ..dev import cli as dev_cli
+    from ..terminal.ask_stream import run_chat_repl
+    from . import ask as fleet_ask
+    from . import explain as fleet_explain
+
+    run_label = None if args.run is None else str(args.run.resolve())
+
+    def build_exp(state_doc: Any, router_url: str) -> dict[str, Any]:
+        return fleet_explain.build_explanation(
+            state_doc, router=router_url, target=args.target, run=run_label
+        )
+
+    if args.target == "local":
+        config, token, _ = _local_state(args.run)
+        root = args.run.resolve()
+        router_url = str(config["router_url"])
+
+        def send_local(
+            messages: list[dict[str, str]],
+            max_tokens: int,
+            on_text: Any,
+            on_reasoning: Any,
+        ) -> dict[str, Any]:
+            kw: dict[str, Any] = {"messages": messages}
+            if on_reasoning is not None:
+                kw["on_reasoning"] = on_reasoning
+            return dev_ask.run(root, max_tokens=max_tokens, on_text=on_text, **kw)
+
+        def fetch_local_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
+            try:
+                resolved, payload = asyncio.run(
+                    fleet_explain.fetch_state([router_url], token, min(timeout, READ_SECONDS))
+                )
+                return resolved, payload, None
+            except (OSError, ValueError, httpx.HTTPError) as exc:
+                return router_url, None, str(exc)
+
+        return run_chat_repl(
+            send_turn=send_local,
+            print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
+            fetch_state=fetch_local_state,
+            explain_builder=build_exp,
+            max_tokens=args.max_tokens,
+            raw=raw,
+            title="narwhal fleet ask",
+        )
+
+    if args.target == "kubernetes":
+        namespace = _explain_namespace(args)
+        loaded_k8s = _loaded(args)
+        merged_k8s = {**os.environ, **loaded_k8s}
+        api_map = fleet_ask.api_headers_from(merged_k8s)
+        control_k8s: dict[str, str] | None = None
+        with contextlib.suppress(ValueError):
+            control_k8s = headers(_token(args, loaded_k8s))
+
+        def send_k8s(
+            messages: list[dict[str, str]],
+            max_tokens: int,
+            on_text: Any,
+            on_reasoning: Any,
+        ) -> dict[str, Any]:
+            kw: dict[str, Any] = {"messages": messages}
+            if control_k8s is not None:
+                kw["control_headers"] = control_k8s
+            if on_reasoning is not None:
+                kw["on_reasoning"] = on_reasoning
+            return fleet_ask.ask_kubernetes(
+                namespace,
+                max_tokens=max_tokens,
+                timeout_s=timeout,
+                api_headers=api_map,
+                on_text=on_text,
+                **kw,
+            )
+
+        def fetch_k8s_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
+            try:
+                router_pod, payload = fleet_explain.fetch_kubernetes_state(
+                    namespace, min(timeout, READ_SECONDS)
+                )
+                return router_pod, payload, None
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                httpx.HTTPError,
+                kubernetes_target.ClusterError,
+            ) as exc:
+                return f"namespace/{namespace}", None, str(exc)
+
+        return run_chat_repl(
+            send_turn=send_k8s,
+            print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
+            fetch_state=fetch_k8s_state,
+            explain_builder=build_exp,
+            max_tokens=args.max_tokens,
+            raw=raw,
+            title="narwhal fleet ask",
+        )
+
+    loaded = _loaded(args)
+    merged = {**os.environ, **loaded}
+    urls = _urls(args, loaded)
+    cached_model: list[str | None] = [loaded.get("NARWHAL_ENGINE_MODEL_NAME")]
+    headers_map = fleet_ask.api_headers_from(merged)
+    token_str = ""
+    with contextlib.suppress(ValueError):
+        token_str = _token(args, loaded)
+    control_map = headers(token_str) if token_str else {}
+    directory = None if args.run is None else args.run.resolve()
+    with contextlib.ExitStack() as stack:
+        sockets: Mapping[str, Path] | None = None
+        if not args.router:
+            env = {**fleet_spec.workstation(os.environ), **loaded}
+            reach = stack.enter_context(forwarded(env, _logs(directory)))
+            sockets = reach.sockets
+
+        def send_ssh(
+            messages: list[dict[str, str]],
+            max_tokens: int,
+            on_text: Any,
+            on_reasoning: Any,
+        ) -> dict[str, Any]:
+            kw: dict[str, Any] = {"messages": messages}
+            if sockets is not None:
+                kw["sockets"] = sockets
+            if on_reasoning is not None:
+                kw["on_reasoning"] = on_reasoning
+            res = asyncio.run(
+                fleet_ask.ask_remote(
+                    urls,
+                    max_tokens=max_tokens,
+                    model=cached_model[0],
+                    timeout_s=timeout,
+                    api_headers=headers_map,
+                    control_headers=control_map,
+                    on_text=on_text,
+                    **kw,
+                )
+            )
+            if isinstance(res.get("model"), str) and res["model"]:
+                cached_model[0] = str(res["model"])
+            return res
+
+        def fetch_ssh_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
+            if not token_str:
+                return (
+                    urls[0] if urls else None,
+                    None,
+                    "set NARWHAL_ROUTER_TOKEN to read /narwhal/state",
+                )
+            try:
+                resolved, payload = asyncio.run(
+                    fleet_explain.fetch_state(
+                        urls,
+                        token_str,
+                        min(timeout, READ_SECONDS),
+                        sockets=sockets,
+                    )
+                )
+                return resolved, payload, None
+            except (OSError, ValueError, httpx.HTTPError) as exc:
+                return urls[0] if urls else None, None, str(exc)
+
+        return run_chat_repl(
+            send_turn=send_ssh,
+            print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
+            fetch_state=fetch_ssh_state,
+            explain_builder=build_exp,
+            max_tokens=args.max_tokens,
+            raw=raw,
+            title="narwhal fleet ask",
+        )
+
+
 def _ask_action(args: argparse.Namespace) -> int:
     """Run `narwhal fleet ask` and return its exit code."""
     from ..deployment.kubernetes.target import deployment as kubernetes_target
     from ..deployment.spec import fleet_spec
     from ..dev import ask as dev_ask
     from ..dev import cli as dev_cli
+    from ..terminal.ask_stream import TurnStreamRenderer, repl_available
     from . import ask as fleet_ask
 
     context = "fleet ask"
+    raw = bool(getattr(args, "raw", False))
     streamed = {"wrote": False, "ended_nl": False}
 
     def emit_piece(piece: str) -> None:
@@ -1441,64 +1629,75 @@ def _ask_action(args: argparse.Namespace) -> int:
         sys.stdout.write(piece)
         sys.stdout.flush()
 
-    callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
     try:
-        if args.prompt is None and args.repeat is None:
+        if (
+            args.prompt is None
+            and args.repeat is None
+            and not repl_available(json_mode=results.json_mode())
+        ):
             raise ValueError("fleet ask takes a prompt, --repeat for the built-in prompts, or both")
         if min(1 if args.repeat is None else args.repeat, args.concurrency, args.max_tokens) < 1:
             raise ValueError("--repeat, --concurrency and --max-tokens must be positive")
         _check(args)
         timeout = args.timeout or fleet_ask.DEFAULT_TIMEOUT_S
-        if args.target == "local":
-            _local_state(args.run)
-            result = dev_ask.run(
-                args.run.resolve(),
-                prompt=args.prompt,
-                repeat=args.repeat,
-                concurrency=args.concurrency,
-                max_tokens=args.max_tokens,
-                on_text=callback,
-            )
-        elif args.target == "kubernetes":
-            namespace = _explain_namespace(args)
-            result = fleet_ask.ask_kubernetes(
-                namespace,
-                prompt=args.prompt,
-                repeat=args.repeat,
-                concurrency=args.concurrency,
-                max_tokens=args.max_tokens,
-                timeout_s=timeout,
-                api_headers=fleet_ask.api_headers_from(os.environ),
-                on_text=callback,
-            )
-        else:
-            loaded = _loaded(args)
-            merged = {**os.environ, **loaded}
-            urls = _urls(args, loaded)
-            model = loaded.get("NARWHAL_ENGINE_MODEL_NAME")
-            headers_map = fleet_ask.api_headers_from(merged)
-            control_map: dict[str, str] = {}
-            with contextlib.suppress(ValueError):
-                control_map = headers(_token(args, loaded))
-            if args.router:
-                result = asyncio.run(
-                    fleet_ask.ask_remote(
-                        urls,
-                        prompt=args.prompt,
-                        repeat=args.repeat,
-                        concurrency=args.concurrency,
-                        max_tokens=args.max_tokens,
-                        model=model,
-                        timeout_s=timeout,
-                        api_headers=headers_map,
-                        control_headers=control_map,
-                        on_text=callback,
-                    )
+        if args.prompt is None and args.repeat is None:
+            return _run_fleet_ask_repl(args, timeout=timeout, raw=raw)
+        tty_console = (
+            None
+            if (raw or args.repeat is not None)
+            else interactive_console(json=results.json_mode())
+        )
+        renderer_cm: contextlib.AbstractContextManager[TurnStreamRenderer | None] = (
+            TurnStreamRenderer(tty_console, manage_raw_terminal=True)
+            if tty_console is not None
+            else contextlib.nullcontext(None)
+        )
+        with renderer_cm as renderer:
+            if renderer is not None:
+                callback: Any = renderer.on_text
+                extra_cb: dict[str, Any] = {"on_reasoning": renderer.on_reasoning}
+            else:
+                callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
+                extra_cb = {}
+            if args.target == "local":
+                _local_state(args.run)
+                result = dev_ask.run(
+                    args.run.resolve(),
+                    prompt=args.prompt,
+                    repeat=args.repeat,
+                    concurrency=args.concurrency,
+                    max_tokens=args.max_tokens,
+                    on_text=callback,
+                    **extra_cb,
+                )
+            elif args.target == "kubernetes":
+                namespace = _explain_namespace(args)
+                loaded_k8s = _loaded(args)
+                merged_k8s = {**os.environ, **loaded_k8s}
+                k8s_extra = dict(extra_cb)
+                with contextlib.suppress(ValueError):
+                    k8s_extra["control_headers"] = headers(_token(args, loaded_k8s))
+                result = fleet_ask.ask_kubernetes(
+                    namespace,
+                    prompt=args.prompt,
+                    repeat=args.repeat,
+                    concurrency=args.concurrency,
+                    max_tokens=args.max_tokens,
+                    timeout_s=timeout,
+                    api_headers=fleet_ask.api_headers_from(merged_k8s),
+                    on_text=callback,
+                    **k8s_extra,
                 )
             else:
-                env = {**fleet_spec.workstation(os.environ), **loaded}
-                directory = None if args.run is None else args.run.resolve()
-                with forwarded(env, _logs(directory)) as reach:
+                loaded = _loaded(args)
+                merged = {**os.environ, **loaded}
+                urls = _urls(args, loaded)
+                model = loaded.get("NARWHAL_ENGINE_MODEL_NAME")
+                headers_map = fleet_ask.api_headers_from(merged)
+                control_map: dict[str, str] = {}
+                with contextlib.suppress(ValueError):
+                    control_map = headers(_token(args, loaded))
+                if args.router:
                     result = asyncio.run(
                         fleet_ask.ask_remote(
                             urls,
@@ -1510,10 +1709,37 @@ def _ask_action(args: argparse.Namespace) -> int:
                             timeout_s=timeout,
                             api_headers=headers_map,
                             control_headers=control_map,
-                            sockets=reach.sockets,
                             on_text=callback,
+                            **extra_cb,
                         )
                     )
+                else:
+                    env = {**fleet_spec.workstation(os.environ), **loaded}
+                    directory = None if args.run is None else args.run.resolve()
+                    with forwarded(env, _logs(directory)) as reach:
+                        result = asyncio.run(
+                            fleet_ask.ask_remote(
+                                urls,
+                                prompt=args.prompt,
+                                repeat=args.repeat,
+                                concurrency=args.concurrency,
+                                max_tokens=args.max_tokens,
+                                model=model,
+                                timeout_s=timeout,
+                                api_headers=headers_map,
+                                control_headers=control_map,
+                                sockets=reach.sockets,
+                                on_text=callback,
+                                **extra_cb,
+                            )
+                        )
+            if renderer is not None:
+                renderer.finish(result)
+                streamed = {"wrote": True, "ended_nl": True}
+    except KeyboardInterrupt:
+        if results.json_mode():
+            raise
+        return 130
     except Unreachable as error:
         results.record_error("operation_failed", str(error), stage="ask")
         results.set_status("error")
@@ -1540,7 +1766,7 @@ def _ask_action(args: argparse.Namespace) -> int:
         results.set_status("success")
     if not results.json_mode():
         if args.repeat is None:
-            dev_cli.print_ask_footer(result, streamed)
+            dev_cli.print_ask_footer(result, streamed, raw=raw)
         else:
             dev_cli.print_repeat_summary(result)
     return 1 if failed else 0

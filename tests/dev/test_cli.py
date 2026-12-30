@@ -222,3 +222,189 @@ def test_invalid_color_argument_exits_2(capsys):
 
     assert exited.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
+
+
+def test_dev_ask_tty_renders_reasoning_and_markdown_and_ctrl_o_expands_left_gutter(
+    launched, monkeypatch, capsys
+):
+    from rich.console import Console
+
+    from narwhal.terminal.ask_stream import TurnStreamRenderer
+    from narwhal.terminal.keys import KeyStream
+
+    from .conftest import Terminal
+
+    root = launched()
+    code_reply = "Use **this**:\n\n```python\nx = 6 * 7\n```"
+
+    def fake_run(
+        run_root, *, prompt, repeat, concurrency, max_tokens, on_text=None, on_reasoning=None
+    ):
+        assert on_reasoning is not None
+        assert on_text is not None
+        on_reasoning("Factor 6 and 7.\n")
+        on_reasoning("Multiply to 42.")
+        on_text(code_reply)
+        return {
+            "status": "answered",
+            "reply": code_reply,
+            "reasoning": "Factor 6 and 7.\nMultiply to 42.",
+            "reasoning_tokens": 8,
+            "reasoning_seconds": 1.6,
+            "ttft_s": 0.042,
+            "output_tokens": 9,
+            "tokens_per_second": 90.0,
+            "engines": {"prefill": "engine-1", "decode": "engine-2"},
+            "prefix_cache": {"cached_tokens": 24, "prompt_tokens": 48, "hit_rate": 0.5},
+        }
+
+    monkeypatch.setattr("narwhal.dev.ask.run", fake_run)
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    import re
+
+    status = main(["--color", "always", "dev", "ask", "--run", str(root), "Compute?"])
+    out = capsys.readouterr().out
+    plain_out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
+    assert status == 0
+    assert "⎿" in plain_out
+    assert "Thought for 1.6 s (8 tokens)" in plain_out
+    assert "x = 6 * 7" in plain_out
+    assert "24/48 (50%)" in plain_out
+    assert "\x1b[" in out
+    assert not any(ch in plain_out for ch in ("┐", "┘", "┤", "╮", "╯"))
+
+    buf = Terminal()
+    console = Console(file=buf, width=80, no_color=True, color_system=None)
+    ticks = iter([1.0, 1.5, 2.8, 2.8]).__next__
+    with TurnStreamRenderer(console, keys=KeyStream(["\x0f"]), clock=ticks) as renderer:
+        renderer.on_reasoning("Line one of trace.\nLine two of trace.")
+        renderer.on_text("Final answer.")
+        record = renderer.finish()
+    expanded_out = buf.getvalue()
+    assert record.expanded is True
+    assert "⎿ Thought for 1.8 s (1 token) · Ctrl+O to collapse" in expanded_out
+    assert "  │ Line one of trace." in expanded_out
+    assert "  │ Line two of trace." in expanded_out
+    assert not any(ch in expanded_out for ch in ("┐", "┘", "┤", "╮", "╯"))
+
+
+def test_dev_ask_raw_prints_unformatted_markdown_without_escape_sequences(
+    launched, monkeypatch, capsys
+):
+    root = launched()
+    raw_md = "# Heading\n\n**bold** and `code`"
+
+    def fake_run(run_root, *, prompt, repeat, concurrency, max_tokens, on_text=None):
+        assert on_text is not None
+        on_text(raw_md)
+        return {
+            "status": "answered",
+            "reply": raw_md,
+            "ttft_s": 0.02,
+            "output_tokens": 5,
+            "tokens_per_second": 100.0,
+            "engines": {"prefill": "engine-1", "decode": "engine-2"},
+        }
+
+    monkeypatch.setattr("narwhal.dev.ask.run", fake_run)
+
+    status = main(["--color", "always", "dev", "ask", "--raw", "--run", str(root), "Give markdown"])
+    out = capsys.readouterr().out
+    assert status == 0
+    assert "# Heading\n\n**bold** and `code`" in out
+    assert "\x1b[" not in out
+
+
+def test_dev_ask_zero_prompt_launches_repl_on_tty_and_exits_2_for_json_or_pipe(
+    launched, monkeypatch, capsys
+):
+    import sys
+
+    from narwhal.terminal.keys import KeyStream
+
+    from .conftest import Terminal
+
+    root = launched()
+    fake_in = Terminal()
+    fake_out = Terminal()
+    monkeypatch.setattr(sys, "stdin", fake_in)
+    monkeypatch.setattr(sys, "stdout", fake_out)
+
+    json_status = main(["--format", "json", "dev", "ask", "--run", str(root)])
+    assert json_status == 2
+
+    recorded_messages: list[list[dict[str, str]]] = []
+
+    def fake_run(
+        run_root,
+        *,
+        prompt=None,
+        messages=None,
+        repeat=None,
+        concurrency=1,
+        max_tokens=128,
+        on_text=None,
+        on_reasoning=None,
+    ):
+        assert messages is not None
+        recorded_messages.append([dict(m) for m in messages])
+        if on_reasoning is not None:
+            on_reasoning("Private chain of thought")
+        reply = f"Turn {len(recorded_messages)} (cap={max_tokens})"
+        if on_text is not None:
+            on_text(reply)
+        return {
+            "status": "answered",
+            "reply": reply,
+            "reasoning": "Private chain of thought",
+            "reasoning_tokens": 4,
+            "reasoning_seconds": 0.9,
+            "ttft_s": 0.03,
+            "output_tokens": 3,
+            "tokens_per_second": 60.0,
+            "engines": {"prefill": "n1", "decode": "n2"},
+        }
+
+    monkeypatch.setattr("narwhal.dev.ask.run", fake_run)
+    script = KeyStream(
+        [
+            *list("Helxo"),
+            "LEFT",
+            "BACKSPACE",
+            "l",
+            "ENTER",
+            *list("/max-tokens 96"),
+            "ENTER",
+            *list("Second turn"),
+            "ENTER",
+            "\x04",
+        ]
+    )
+    monkeypatch.setattr(
+        "narwhal.terminal.ask_stream.PosixKeyReader",
+        lambda stream=None: script,
+    )
+    monkeypatch.setattr(
+        "narwhal.terminal.ask_stream.RawTerminal.__enter__",
+        lambda self: self,
+    )
+    monkeypatch.setattr(
+        "narwhal.terminal.ask_stream.RawTerminal.__exit__",
+        lambda self, *exc: None,
+    )
+
+    repl_status = main(["--color", "never", "dev", "ask", "--run", str(root)])
+    assert repl_status == 0
+    assert recorded_messages == [
+        [{"role": "user", "content": "Hello"}],
+        [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Turn 1 (cap=128)"},
+            {"role": "user", "content": "Second turn"},
+        ],
+    ]
+    rendered = fake_out.getvalue()
+    assert "Turn 1 (cap=128)" in rendered
+    assert "Turn 2 (cap=96)" in rendered
+    assert not any(ch in rendered for ch in ("┐", "┘", "┤", "╮", "╯"))

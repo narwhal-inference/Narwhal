@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import math
 import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import httpx
 from rich import box
-from rich.console import Group, RenderableType
+from rich.console import Console, Group, RenderableType
 from rich.padding import Padding
 from rich.panel import Panel
 from rich.table import Table
@@ -22,7 +23,13 @@ from .. import command_results as results
 from ..cli_support import documentation, failure
 from ..deployment.spec.inputs import InputError
 from ..logo import SMALL, art
-from ..terminal.console import chip, render_console
+from ..terminal.ask_stream import (
+    TurnStreamRenderer,
+    format_cache_share,
+    repl_available,
+    run_chat_repl,
+)
+from ..terminal.console import chip, interactive_console, render_console
 from . import ask, demo, lifecycle, watch
 from . import target as local_target
 
@@ -127,6 +134,11 @@ def add_commands(commands: Any) -> None:
                 default=128,
                 help="maximum output tokens per request (default: %(default)s)",
             )
+            action.add_argument(
+                "--raw",
+                action="store_true",
+                help="print unformatted model output without Markdown styling",
+            )
 
 
 def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -140,7 +152,11 @@ def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -
     ):
         parser.error("--concurrency and --phase-seconds must be positive")
     if args.action == "ask":
-        if args.prompt is None and args.repeat is None:
+        if (
+            args.prompt is None
+            and args.repeat is None
+            and not repl_available(json_mode=results.json_mode())
+        ):
             parser.error("dev ask takes a prompt, --repeat for the built-in prompts, or both")
         if min(1 if args.repeat is None else args.repeat, args.concurrency, args.max_tokens) < 1:
             parser.error("--repeat, --concurrency and --max-tokens must be positive")
@@ -182,23 +198,50 @@ def run(args: argparse.Namespace) -> int:
                 )
             return 0
         if args.action == "ask":
+            raw = bool(getattr(args, "raw", False))
+            if args.prompt is None and args.repeat is None:
+                return _run_ask_repl(root, args, raw=raw)
             streamed = {"wrote": False, "ended_nl": False}
-
-            def emit_piece(piece: str) -> None:
-                streamed["wrote"] = True
-                streamed["ended_nl"] = piece.endswith("\n")
-                sys.stdout.write(piece)
-                sys.stdout.flush()
-
-            callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
-            result = ask.run(
-                root,
-                prompt=args.prompt,
-                repeat=args.repeat,
-                concurrency=args.concurrency,
-                max_tokens=args.max_tokens,
-                on_text=callback,
+            tty_console = (
+                None
+                if (raw or args.repeat is not None)
+                else interactive_console(json=results.json_mode())
             )
+            if tty_console is not None:
+                try:
+                    with TurnStreamRenderer(tty_console, manage_raw_terminal=True) as renderer:
+                        result = ask.run(
+                            root,
+                            prompt=args.prompt,
+                            repeat=args.repeat,
+                            concurrency=args.concurrency,
+                            max_tokens=args.max_tokens,
+                            on_text=renderer.on_text,
+                            on_reasoning=renderer.on_reasoning,
+                        )
+                        renderer.finish(result)
+                except KeyboardInterrupt:
+                    if results.json_mode():
+                        raise
+                    return 130
+                streamed = {"wrote": True, "ended_nl": True}
+            else:
+
+                def emit_piece(piece: str) -> None:
+                    streamed["wrote"] = True
+                    streamed["ended_nl"] = piece.endswith("\n")
+                    sys.stdout.write(piece)
+                    sys.stdout.flush()
+
+                callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
+                result = ask.run(
+                    root,
+                    prompt=args.prompt,
+                    repeat=args.repeat,
+                    concurrency=args.concurrency,
+                    max_tokens=args.max_tokens,
+                    on_text=callback,
+                )
             results.set_data(result)
             failed = result.get("failed")
             if failed:
@@ -208,7 +251,7 @@ def run(args: argparse.Namespace) -> int:
                 )
             if not results.json_mode():
                 if args.repeat is None:
-                    _print_ask_footer(result, streamed)
+                    _print_ask_footer(result, streamed, raw=raw)
                 else:
                     _print_repeat_summary(result)
             return 1 if failed else 0
@@ -250,6 +293,62 @@ def run(args: argparse.Namespace) -> int:
         return failure("narwhal", context, exc, 1)
 
 
+def _run_ask_repl(root: Path, args: argparse.Namespace, *, raw: bool = False) -> int:
+    """Launch the interactive multi-turn chat REPL for a local workstation fleet."""
+    from ..fleet import explain as fleet_explain
+    from . import launch as dev_launch
+
+    state = lifecycle._read_state(root) if (root / "lifecycle.json").exists() else {}
+    if state.get("phase") not in ask.PHASES:
+        raise ValueError(
+            f"dev ask requires a launched instance; this one is {state.get('phase', 'stopped')}"
+        )
+
+    def send_turn(
+        messages: list[dict[str, str]],
+        max_tokens: int,
+        on_text: Any,
+        on_reasoning: Any,
+    ) -> dict[str, Any]:
+        extra_kw: dict[str, Any] = {"messages": messages}
+        if on_reasoning is not None:
+            extra_kw["on_reasoning"] = on_reasoning
+        return ask.run(
+            root,
+            max_tokens=max_tokens,
+            on_text=on_text,
+            **extra_kw,
+        )
+
+    def fetch_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
+        cfg = lifecycle.instance(root)
+        router_url = str(cfg["router_url"])
+        try:
+            token = dev_launch.router_token(root)
+        except (OSError, ValueError) as exc:
+            return router_url, None, str(exc)
+        try:
+            resolved_url, payload = asyncio.run(fleet_explain.fetch_state([router_url], token, 5.0))
+            return resolved_url, payload, None
+        except (OSError, ValueError, httpx.HTTPError) as exc:
+            return router_url, None, str(exc)
+
+    def build_exp(state_doc: Any, router_url: str) -> dict[str, Any]:
+        return fleet_explain.build_explanation(
+            state_doc, router=router_url, target="local", run=str(root)
+        )
+
+    return run_chat_repl(
+        send_turn=send_turn,
+        print_footer=lambda res, st: _print_ask_footer(res, st, raw=raw),
+        fetch_state=fetch_state,
+        explain_builder=build_exp,
+        max_tokens=args.max_tokens,
+        raw=raw,
+        title="narwhal dev ask",
+    )
+
+
 def _format_ms(value: float | None) -> str:
     if value is None:
         return "-"
@@ -258,9 +357,15 @@ def _format_ms(value: float | None) -> str:
     return f"{value:.2f} s"
 
 
-def print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
-    """Print the footer with engine IDs and latency after a streamed reply."""
-    _print_ask_footer(result, streamed)
+def print_ask_footer(
+    result: dict[str, Any],
+    streamed: dict[str, bool],
+    *,
+    raw: bool = False,
+    file: TextIO | None = None,
+) -> None:
+    """Print the footer with engine IDs, latency, and prefix-cache share after a reply."""
+    _print_ask_footer(result, streamed, raw=raw, file=file)
 
 
 def print_repeat_summary(result: dict[str, Any]) -> None:
@@ -268,41 +373,68 @@ def print_repeat_summary(result: dict[str, Any]) -> None:
     _print_repeat_summary(result)
 
 
-def _print_ask_footer(result: dict[str, Any], streamed: dict[str, bool]) -> None:
-    """Print the footer with engine IDs and latency after a streamed reply."""
+def _print_ask_footer(
+    result: dict[str, Any],
+    streamed: dict[str, bool],
+    *,
+    raw: bool = False,
+    file: TextIO | None = None,
+) -> None:
+    """Print the footer with engine IDs, latency, and prefix-cache share after a reply."""
+    out = sys.stdout if file is None else file
     if not streamed["wrote"] and result.get("reply"):
         reply = str(result["reply"])
-        sys.stdout.write(reply)
+        out.write(reply)
         streamed["wrote"] = True
         streamed["ended_nl"] = reply.endswith("\n")
     if streamed["wrote"] and not streamed["ended_nl"]:
-        sys.stdout.write("\n")
-    sys.stdout.write("\n")
-    sys.stdout.flush()
-    console = render_console()
+        out.write("\n")
+    out.write("\n")
+    out.flush()
+    console = (
+        Console(
+            file=out,
+            highlight=False,
+            markup=False,
+            no_color=True,
+            color_system=None,
+            force_terminal=False,
+        )
+        if raw
+        else render_console(file=out)
+    )
     muted = bool(console.no_color)
     arrow = "->" if console.options.ascii_only else "→"
     mark = "[ok]" if console.options.ascii_only else "✓"
+    dot = "*" if console.options.ascii_only else "·"
     engines = result.get("engines") or {}
     prefill = str(engines.get("prefill") or "-")
     decode = str(engines.get("decode") or "-")
     tps = "-" if result.get("tokens_per_second") is None else f"{result['tokens_per_second']} tok/s"
     tokens = result.get("output_tokens")
     tok_label = "-" if tokens is None else f"{tokens} output tokens"
-    footer = Text.assemble(
+    parts: list[tuple[str, str] | str] = [
         (f"{mark} ", "" if muted else "bold green"),
         ("prefill ", "" if muted else "dim"),
         (prefill, "" if muted else "bold cyan"),
         (f"  {arrow}  ", "" if muted else "dim"),
         ("decode ", "" if muted else "dim"),
         (decode, "" if muted else "bold magenta"),
-        ("  ·  TTFT ", "" if muted else "dim"),
+        (f"  {dot}  TTFT ", "" if muted else "dim"),
         (_format_ms(result.get("ttft_s")), "" if muted else "bold"),
-        ("  ·  ", "" if muted else "dim"),
+        (f"  {dot}  ", "" if muted else "dim"),
         (tps, "" if muted else "bold"),
-        (f"  ·  {tok_label}", "" if muted else "dim"),
-    )
-    console.print(footer)
+        (f"  {dot}  {tok_label}", "" if muted else "dim"),
+    ]
+    cache_share = format_cache_share(result.get("prefix_cache"))
+    if cache_share is not None:
+        parts.extend(
+            [
+                (f"  {dot}  cache ", "" if muted else "dim"),
+                (cache_share, "" if muted else "bold"),
+            ]
+        )
+    console.print(Text.assemble(*parts))
 
 
 def _print_repeat_summary(result: dict[str, Any]) -> None:
