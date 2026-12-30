@@ -90,6 +90,8 @@ from .conftest import (
 from .test_apiserver import RBAC, helm, put_node
 from .test_reconcile import reconcile_once
 
+pytestmark = pytest.mark.timeout(30)
+
 NEXT_ENGINE_IMAGE = "registry.example.com/engine@sha256:" + "9" * 64
 NODES_5 = ("gpu-a", "gpu-b", "gpu-c", "gpu-d", "gpu-e")
 
