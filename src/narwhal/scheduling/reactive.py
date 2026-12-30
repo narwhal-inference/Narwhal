@@ -16,6 +16,19 @@ if TYPE_CHECKING:
 # Candidate score, pressure ratio of the source role, objective improvement, KV capacity safe,
 # decode profile covered, mixed pressure, role floors kept.
 Evaluation = tuple[SplitScore, float, float, bool, bool, bool, bool]
+SplitKey = tuple[int, str | None]
+_DONOR_NOISE_TOLERANCE = 0.01
+_CONFIRM_CAPACITY_TOLERANCE = 0.10
+
+
+def _split_key(score: SplitScore) -> SplitKey:
+    return (score.prefill, score.donor)
+
+
+def _capacities_close(a: float | None, b: float | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    return abs(a - b) <= _CONFIRM_CAPACITY_TOLERANCE * max(a, b, 1.0)
 
 
 def outside_tolerance(recent: float, window: float, tolerance: float) -> bool:
@@ -29,7 +42,8 @@ class ShortView:
 
     demand: Demand
     current: SplitScore
-    adjacent: dict[int, SplitScore]
+    adjacent: dict[SplitKey, SplitScore]
+    snapshot: SplitSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -58,7 +72,7 @@ class ReactivePolicy:
     """Policy that scores adjacent splits and switches one engine after confirmation."""
 
     def __init__(self) -> None:
-        self.proposal: tuple[int, bool, str] | None = None
+        self.proposal: tuple[int, bool, str, float | None, float | None] | None = None
         self.confirmations = 0
         self.settled_since: float | None = None
         self.balanced_since: float | None = None
@@ -189,20 +203,60 @@ class ReactivePolicy:
         candidate_prefills = (
             (current_p + urgent_heading,) if urgent is not None else (current_p - 1, current_p + 1)
         )
-        adjacent = [
-            snapshot.score(
-                candidate_p,
-                envelope_demand if candidate_p > current_p else None,
-            )
-            for candidate_p in candidate_prefills
-            if 0 < candidate_p < n
-            and (
-                urgent is not None
-                or not recovery
-                or (recovery_prefill if candidate_p > current_p else snapshot.decode_pressure)
-                >= controller.scheduler.th.expand
-            )
-        ]
+        if snapshot.candidates:
+            adjacent = []
+            for cand in snapshot.candidates:
+                if cand.prefill not in candidate_prefills or not (0 < cand.prefill < n):
+                    continue
+                if not (
+                    urgent is not None
+                    or not recovery
+                    or (recovery_prefill if cand.prefill > current_p else snapshot.decode_pressure)
+                    >= controller.scheduler.th.expand
+                ):
+                    continue
+                short_decode_load: float | None = None
+                if cand.prefill > current_p:
+                    short_decode_load, _ = controller.demand.price_decode_pool_load(
+                        now,
+                        window_s=controller.window_s,
+                        step_s=controller.step_s,
+                        decode_profiles=cand.decode_profiles,
+                        horizon_s=controller.safety.evidence_span_s,
+                        estimates=estimates,
+                        correction=correction,
+                    )
+                    if cand.decode_token_capacity > 0.0:
+                        short_res = (
+                            controller.demand.resident_demand(
+                                now, controller.safety.evidence_span_s
+                            )
+                            / cand.decode_token_capacity
+                        )
+                        short_decode_load = max(short_decode_load, short_res)
+                adjacent.append(
+                    snapshot.score(
+                        cand.prefill,
+                        envelope_demand if cand.prefill > current_p else None,
+                        donor=cand.donor,
+                        min_decode_load=short_decode_load,
+                    )
+                )
+        else:
+            adjacent = [
+                snapshot.score(
+                    candidate_p,
+                    envelope_demand if candidate_p > current_p else None,
+                )
+                for candidate_p in candidate_prefills
+                if 0 < candidate_p < n
+                and (
+                    urgent is not None
+                    or not recovery
+                    or (recovery_prefill if candidate_p > current_p else snapshot.decode_pressure)
+                    >= controller.scheduler.th.expand
+                )
+            ]
         short = (
             None
             if urgent is not None or recovery
@@ -262,8 +316,24 @@ class ReactivePolicy:
             if urgent_ready and recovery_projection is not None
             else None
         )
+        urgent_by_donor: dict[str, PrefillProjection] = {}
+        if urgent_ready and recovery_projection is not None and snapshot.candidates:
+            focus = controller.monitor.waiting.get(recovery_projection.rid)
+            for score in adjacent:
+                if score.donor is None:
+                    continue
+                donor_inst = controller.monitor.instances.get(score.donor)
+                if donor_inst is None:
+                    continue
+                proj = controller.scorer.project_prefill(
+                    now, focus, additional_prefill=(donor_inst,)
+                )
+                if proj is not None:
+                    urgent_by_donor[score.donor] = proj
 
-        short_ttft = {p: score.ttft_ratio for p, score in (short.adjacent if short else {}).items()}
+        short_ttft = {
+            key: score.ttft_ratio for key, score in (short.adjacent if short else {}).items()
+        }
         prefill_relief = (
             not urgent_ready
             and max(current.ttft_ratio, short_current.ttft_ratio) > th.shrink
@@ -313,6 +383,10 @@ class ReactivePolicy:
             prefill_recovery=prefill_recovery,
             decode_recovery=decode_recovery,
             urgent_candidate=urgent_candidate,
+            urgent_by_donor=urgent_by_donor,
+            short_snapshot=short.snapshot if short is not None else None,
+            estimates=estimates,
+            correction=correction,
             reverses_prefill_move=reverses_prefill_move,
             early_decode_recent=early_decode_recent,
             confirmation_s=confirmation_s,
@@ -326,7 +400,12 @@ class ReactivePolicy:
             else self._standing_drain(controller, now, current_p, evaluations, eligible)
         )
         if drain is not None:
-            eligible = [row for row in evaluations if row[0].prefill == drain.prefill]
+            eligible = [
+                row
+                for row in evaluations
+                if row[0].prefill == drain.prefill
+                and (row[0].donor is None or row[0].donor == drain.donor)
+            ]
         if not eligible:
             self._hold_ineligible(controller, choice, evaluations, approved, decode_urgent)
             return None
@@ -529,7 +608,26 @@ class ReactivePolicy:
         now, th, current, current_p = choice.now, choice.th, choice.current, choice.current_p
         recovery, departure = choice.recovery, choice.departure
         departure_moves, held_reverse = choice.departure_moves, choice.held_reverse
-        chosen = min(eligible, key=lambda row: (row[0].objective, row[0].prefill))
+        best_row = min(eligible, key=lambda row: (row[0].objective, row[0].prefill))
+        best_obj = best_row[0].objective
+        best_prefill = best_row[0].prefill
+        near = [
+            row
+            for row in eligible
+            if row[0].prefill == best_prefill
+            and row[0].objective <= best_obj + _DONOR_NOISE_TOLERANCE * max(1.0, best_obj)
+        ]
+        chosen = min(
+            near,
+            key=lambda row: (
+                controller.scheduler.roles.flip_cost(controller.monitor.instances[row[0].donor])
+                if row[0].donor is not None and row[0].donor in controller.monitor.instances
+                else (0.0, 0.0),
+                row[0].objective,
+                row[0].prefill,
+                row[0].donor or "",
+            ),
+        )
         candidate = chosen[0]
         eligibility_rule = choice.rule(chosen) if drain is None else drain.rule
         candidate_p = candidate.prefill
@@ -557,7 +655,13 @@ class ReactivePolicy:
                 controller.scheduler.th.sustained_intervals,
             )
         )
-        proposal = candidate_p, recovery, eligibility_rule
+        proposal = (
+            candidate_p,
+            recovery,
+            eligibility_rule,
+            candidate.prefill_capacity,
+            candidate.decode_capacity,
+        )
         if decode_urgent:
             count = confirmations
         elif drain is not None:
@@ -582,7 +686,14 @@ class ReactivePolicy:
             self.proposal, self.confirmations = None, 0
         self.settled_since = None
         target = Role.PREFILL if direction > 0 else Role.DECODE
-        moved = controller.scheduler.roles.flip(target, "reactive", decision_details=details)
+        donor_inst = (
+            controller.monitor.instances.get(candidate.donor)
+            if candidate.donor is not None
+            else None
+        )
+        moved = controller.scheduler.roles.flip(
+            target, "reactive", candidate=donor_inst, decision_details=details
+        )
         if moved is None and not decode_urgent and controller.scheduler.held_for_switch():
             self.proposal, self.confirmations = proposal, confirmations
         donor = controller.scheduler.roles.held_donor
@@ -596,7 +707,7 @@ class ReactivePolicy:
         if approved is not None and approved.donor != donor:
             self._release(controller, approved)
         if moved is not None and departure is not None and not decode_urgent:
-            if candidate_p in departure_moves:
+            if _split_key(candidate) in departure_moves:
                 self.departure = replace(departure, moved=True)
             elif candidate_p in held_reverse or (
                 departure.moved and direction == departure.heading
@@ -608,8 +719,13 @@ class ReactivePolicy:
             controller.safety.note_risk_event("p_to_d_recovery", at=now)
         return moved
 
-    def _confirm(self, proposal: tuple[int, bool, str]) -> int:
-        if self.proposal is not None and proposal[:2] == self.proposal[:2]:
+    def _confirm(self, proposal: tuple[int, bool, str, float | None, float | None]) -> int:
+        if (
+            self.proposal is not None
+            and proposal[:2] == self.proposal[:2]
+            and _capacities_close(proposal[3], self.proposal[3])
+            and _capacities_close(proposal[4], self.proposal[4])
+        ):
             self.confirmations += 1
         else:
             self.confirmations = 1
@@ -631,7 +747,15 @@ class ReactivePolicy:
         scheduler = controller.scheduler
         if drain.prefill != current_p - 1 or drain.donor not in scheduler.held_for_switch():
             return None
-        row = next((row for row in evaluations if row[0].prefill == drain.prefill), None)
+        row = next(
+            (
+                row
+                for row in evaluations
+                if row[0].prefill == drain.prefill
+                and (row[0].donor is None or row[0].donor == drain.donor)
+            ),
+            None,
+        )
         if row is not None and row in eligible:
             drain = replace(drain, approved_at=now)
         elif now - drain.approved_at > scheduler.switch_hold_s:
@@ -703,14 +827,23 @@ class ReactivePolicy:
             prefills=range(current_p - 1, current_p + 2),
         )
         n = snapshot.current_prefill + snapshot.current_decode
+        if snapshot.candidates:
+            adjacent_short = {
+                (cand.prefill, cand.donor): snapshot.score(cand.prefill, donor=cand.donor)
+                for cand in snapshot.candidates
+                if 0 < cand.prefill < n and controller.within_floors(cand.prefill)
+            }
+        else:
+            adjacent_short = {
+                (p, None): snapshot.score(p)
+                for p in (current_p - 1, current_p + 1)
+                if 0 < p < n and controller.within_floors(p)
+            }
         return ShortView(
             demand,
             snapshot.score(current_p),
-            {
-                p: snapshot.score(p)
-                for p in (current_p - 1, current_p + 1)
-                if 0 < p < n and controller.within_floors(p)
-            },
+            adjacent_short,
+            snapshot=snapshot,
         )
 
     @staticmethod
@@ -845,7 +978,7 @@ class _Choice:
     departure: Departure | None
     held_reverse: set[int]
     horizons: dict[str, object]
-    short_ttft: dict[int, float]
+    short_ttft: dict[SplitKey, float]
     decode_need: float
     observed_load: tuple[float, float]
     recovery: bool
@@ -862,7 +995,11 @@ class _Choice:
     reverses_prefill_move: bool
     early_decode_recent: bool
     confirmation_s: float
-    departure_moves: dict[int, SplitScore] = field(default_factory=dict)
+    urgent_by_donor: dict[str, PrefillProjection] = field(default_factory=dict)
+    short_snapshot: SplitSnapshot | None = None
+    estimates: OutputEstimates | None = None
+    correction: float | None = None
+    departure_moves: dict[SplitKey, SplitScore] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.th = self.controller.scheduler.th
@@ -872,13 +1009,18 @@ class _Choice:
             self.prefill_recovery.projection if self.prefill_recovery is not None else None
         )
 
+    def _urgent_for(self, candidate: SplitScore) -> PrefillProjection | None:
+        if candidate.donor is not None and candidate.donor in self.urgent_by_donor:
+            return self.urgent_by_donor[candidate.donor]
+        return self.urgent_candidate
+
     def price(self, adjacent: list[SplitScore], short: ShortView | None) -> list[Evaluation]:
         """Evaluate adjacent splits with short-horizon scores wherever a departure leads."""
         current_p, departure = self.current_p, self.departure
-        window_rows = {c.prefill: self.evaluate(c, self.current) for c in adjacent}
+        window_rows = {_split_key(c): self.evaluate(c, self.current) for c in adjacent}
         self.departure_moves = {
-            p: score
-            for p, score in (short.adjacent.items() if short is not None else ())
+            key: score
+            for key, score in (short.adjacent.items() if short is not None else ())
             if departure is not None
             and departure.leading
             and (
@@ -886,15 +1028,15 @@ class _Choice:
                 or departure.reverses
                 or self.now - departure.started_at >= self.confirmation_s
             )
-            and p - current_p == departure.heading
-            and p in window_rows
-            and not window_rows[p][5]
+            and key[0] - current_p == departure.heading
+            and key in window_rows
+            and not window_rows[key][5]
         }
         return [
-            self.evaluate(self.departure_moves[p], self.short_current)
-            if p in self.departure_moves
+            self.evaluate(self.departure_moves[key], self.short_current)
+            if key in self.departure_moves
             else row
-            for p, row in window_rows.items()
+            for key, row in window_rows.items()
         ]
 
     def surge_move(self, row: Evaluation) -> bool:
@@ -925,7 +1067,7 @@ class _Choice:
         return (
             self.departure is not None
             and self.departure.moved
-            and row[0].prefill in self.departure_moves
+            and _split_key(row[0]) in self.departure_moves
             and row[1] <= self.th.expand
         )
 
@@ -934,7 +1076,7 @@ class _Choice:
         return (
             self.departure is not None
             and self.departure.moved
-            and row[0].prefill in self.departure_moves
+            and _split_key(row[0]) in self.departure_moves
             and row[2] > 0.0
             and self.snapshot.profiles_complete
             and self.mixed_pressure(row[0])
@@ -949,7 +1091,7 @@ class _Choice:
             )
         return (
             candidate.ttft_ratio > th.shrink
-            or th.shrink < self.short_ttft.get(candidate.prefill, 0.0) <= th.expand
+            or th.shrink < self.short_ttft.get(_split_key(candidate), 0.0) <= th.expand
         ) and (self.decode_need >= th.expand or self.decode_ready)
 
     def demand_ratios(self, prefill: int) -> tuple[float, float]:
@@ -963,7 +1105,8 @@ class _Choice:
 
     def onward_move(self, row: Evaluation) -> bool:
         """Return True when a follow-on departure move qualifies for single-step confirmation."""
-        nearer = row[0].prefill
+        candidate = row[0]
+        nearer = candidate.prefill
         further = 2 * nearer - self.current_p
         live = self.snapshot.current_prefill + self.snapshot.current_decode
         departure = self.departure
@@ -971,10 +1114,47 @@ class _Choice:
             departure is not None
             and self.later_departure_move(row)
             and self.now - departure.started_at >= self.confirmation_s + self.controller.step_s
-            and further < live
+            and 0 < further < live
             and self.controller.within_floors(further)
         ):
             return False
+        if candidate.donor is not None and self.short_snapshot is not None:
+            cand = self.short_snapshot.candidate_for(nearer, candidate.donor)
+            if cand is not None and cand.prefill_load is not None and cand.decode_load is not None:
+                u = self.controller.utilization
+                near_obj = max(cand.prefill_load / u, cand.decode_load / u)
+                moving_to_prefill = further > nearer
+                source_profiles = (
+                    cand.decode_profiles if moving_to_prefill else cand.prefill_profiles
+                )
+                for extra in source_profiles:
+                    if extra.iid in self.controller.scheduler.pinned:
+                        continue
+                    if moving_to_prefill:
+                        p_next = (*cand.prefill_profiles, extra)
+                        d_next = tuple(p for p in cand.decode_profiles if p.iid != extra.iid)
+                    else:
+                        p_next = tuple(p for p in cand.prefill_profiles if p.iid != extra.iid)
+                        d_next = (*cand.decode_profiles, extra)
+                    if not p_next or not d_next:
+                        continue
+                    p_load, d_load, _ = self.controller.demand.price_pool_loads(
+                        self.now,
+                        window_s=self.confirmation_s,
+                        step_s=self.controller.step_s,
+                        prefill_profiles=p_next,
+                        decode_profiles=d_next,
+                        horizon_s=self.confirmation_s,
+                        estimates=self.estimates,
+                        correction=self.correction,
+                    )
+                    ttft_r, tpot_r = p_load / u, d_load / u
+                    losing = tpot_r if moving_to_prefill else ttft_r
+                    if near_obj - max(ttft_r, tpot_r) >= self.controller.movement_margin and (
+                        losing <= self.th.expand
+                    ):
+                        return True
+                return False
         ttft_ratio, tpot_ratio = self.demand_ratios(further)
         losing = tpot_ratio if further > nearer else ttft_ratio
         gain = max(self.demand_ratios(nearer)) - max(ttft_ratio, tpot_ratio)
@@ -988,14 +1168,18 @@ class _Choice:
             (
                 max(candidate.tpot_ratio, candidate.decode_queue_ratio)
                 if candidate.prefill > current_p
-                else max(candidate.ttft_ratio, self.short_ttft.get(candidate.prefill, 0.0))
+                else max(candidate.ttft_ratio, self.short_ttft.get(_split_key(candidate), 0.0))
             ),
             base.objective - candidate.objective,
             (
-                candidate.decode_kv_capacity_tokens is None
-                or candidate.decode_tokens_per_engine <= candidate.decode_kv_capacity_tokens
-                or candidate.prefill < current_p
-            ),
+                candidate.decode_kv_capacity_safe
+                if candidate.donor is not None
+                else (
+                    candidate.decode_kv_capacity_tokens is None
+                    or candidate.decode_tokens_per_engine <= candidate.decode_kv_capacity_tokens
+                )
+            )
+            or candidate.prefill < current_p,
             candidate.decode_profile_covered,
             base is self.current
             and (
@@ -1014,7 +1198,7 @@ class _Choice:
             return self.urgent_rule
         if mixed:
             return "mixed_pressure"
-        if candidate.prefill in self.departure_moves:
+        if _split_key(candidate) in self.departure_moves:
             return (
                 "source_shrink"
                 if self.departure is not None and self.departure.moved
@@ -1058,9 +1242,10 @@ class _Choice:
         ):
             return False
         if self.urgent_ready and self.recovery_projection is not None:
+            urgent_cand = self._urgent_for(candidate)
             ttft_improvement = (
-                self.recovery_projection.projected_ttft_s - self.urgent_candidate.projected_ttft_s
-                if self.urgent_candidate is not None
+                self.recovery_projection.projected_ttft_s - urgent_cand.projected_ttft_s
+                if urgent_cand is not None
                 else 0.0
             )
             return ttft_improvement > 0.0 and (
@@ -1082,7 +1267,7 @@ class _Choice:
         """Build decision record fields for `row`."""
         candidate, _, _, capacity_safe, _, _, floors_safe = row
         current, current_p, now = self.current, self.current_p, self.now
-        departure_move = candidate.prefill in self.departure_moves
+        departure_move = _split_key(candidate) in self.departure_moves
         details = (
             decision_details(self.short_current, candidate, self.short_demand)
             if departure_move
@@ -1107,7 +1292,7 @@ class _Choice:
         details["decode_capacity_safe"] = capacity_safe
         details["role_floors_safe"] = floors_safe
         details["source_pressure_safe"] = self.source_safe(row)
-        prefill_recovery, urgent_candidate = self.prefill_recovery, self.urgent_candidate
+        prefill_recovery, urgent_candidate = self.prefill_recovery, self._urgent_for(candidate)
         if prefill_recovery is not None:
             details.update(prefill_recovery.details(now))
             details["decision_basis"] = "projected_ttft_recovery"
@@ -1140,10 +1325,10 @@ class _Choice:
             self.prefill_recovery.projection if self.prefill_recovery is not None else None
         )
         urgent_ready, decode_ready = self.urgent_ready, self.decode_ready
-        urgent_candidate = self.urgent_candidate
         candidate, _, improvement, capacity_safe, profile_covered, mixed_pressure, floors_safe = (
             held
         )
+        urgent_candidate = self._urgent_for(candidate)
         if not floors_safe:
             floor = "min_decode" if candidate.prefill > current_p else "min_prefill"
             reason = f"{floor} blocks the adjacent split"

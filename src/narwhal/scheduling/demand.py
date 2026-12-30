@@ -10,6 +10,7 @@ from statistics import median
 
 from ..profiling.model import Profile
 from ..types import Request, Role
+from .capacity import decode_token_weights, profiles_homogeneous
 from .monitor import InstanceMonitor
 from .prefill import batched_prefill_seconds, warm_prefill_time
 from .scheduler.placement import GlobalScheduler
@@ -84,6 +85,13 @@ class DemandModel:
             tuple[
                 tuple[Profile, ...],
                 dict[tuple[int, tuple[tuple[str, int], ...]], tuple[float, bool]],
+            ],
+        ] = {}
+        self._pool_arrival_prices: dict[
+            tuple[int, ...],
+            tuple[
+                tuple[Profile, ...],
+                dict[tuple[int, tuple[tuple[str, int], ...]], float],
             ],
         ] = {}
         self._capacities: dict[
@@ -182,6 +190,12 @@ class DemandModel:
 
     def sample(self) -> None:
         """Sample resident decode load across the fleet as a fraction of TPOT capacity."""
+        profiles = tuple(
+            profile
+            for inst in self.monitor.instances.values()
+            if (profile := self.scheduler.profiles.get(inst.iid)) is not None
+        )
+        weights = decode_token_weights(profiles, self.scheduler.slo.tpot_s)
         resident = 0.0
         for inst in self.monitor.instances.values():
             profile = self.scheduler.profiles.get(inst.iid)
@@ -193,7 +207,7 @@ class DemandModel:
                 len(inst.decode),
             )
             if ceiling > 0:
-                resident += inst.decode_tokens() / ceiling
+                resident += (inst.decode_tokens() / ceiling) * weights.get(inst.iid, 1.0)
         self.residency.add(resident)
 
     def _decode_correction(self) -> float:
@@ -411,6 +425,146 @@ class DemandModel:
         ]
         return math.fsum(values) / len(values) if values else None
 
+    def _pool_prices_for(
+        self, prefill_profiles: tuple[Profile, ...]
+    ) -> dict[tuple[int, tuple[tuple[str, int], ...]], float]:
+        key = tuple(id(p) for p in prefill_profiles)
+        if (
+            key not in self._pool_arrival_prices
+            and len(self._pool_arrival_prices) >= _PRICE_MEMO_SETS
+        ):
+            self._pool_arrival_prices.clear()
+        prices = self._pool_arrival_prices.setdefault(key, (prefill_profiles, {}))[1]
+        if len(prices) > _PRICE_MEMO_LIMIT:
+            prices.clear()
+        return prices
+
+    @staticmethod
+    def _pool_arrival_price(
+        prefill_profiles: tuple[Profile, ...],
+        length: int,
+        cached: tuple[tuple[str, int], ...],
+    ) -> float:
+        times = [batched_prefill_seconds(p, length) for p in prefill_profiles]
+        if any(t <= 0.0 for t in times):
+            return 0.0
+        cold = 1.0 / math.fsum(1.0 / t for t in times)
+        if not cached:
+            return cold
+        tokens = dict(cached)
+        warm = (
+            cold * (batched_prefill_seconds(p, length, tokens[p.iid]) / t_cold)
+            for p, t_cold in zip(prefill_profiles, times, strict=True)
+            if warm_prefill_time(p, length, tokens.get(p.iid, 0)) is not None
+        )
+        return min((cold, *warm))
+
+    def price_decode_pool_load(
+        self,
+        now: float,
+        *,
+        window_s: float,
+        step_s: float,
+        decode_profiles: tuple[Profile, ...],
+        horizon_s: float | None = None,
+        estimates: OutputEstimates | None = None,
+        correction: float | None = None,
+    ) -> tuple[float, bool]:
+        """Compute arrival decode load as a fraction of `decode_profiles`' combined capacity."""
+        if not decode_profiles:
+            return 0.0, False
+        window = horizon_s if horizon_s is not None else window_s
+        span = min(window, max(step_s, now - self.started_at))
+        h0 = now - window
+        parsed = self.arrivals.count(h0)
+        unsized = self.unsized.count(h0) + self.unsized_pending
+        complete = parsed > 0 or not unsized
+        estimates = self._output_estimates() if estimates is None else estimates
+        correction = self._decode_correction() if correction is None else correction
+        first_token_wait = round(self.scheduler.slot_lead_s() + self.scheduler.handoff_s(), 3)
+        capacities = self._capacities_for(decode_profiles, correction, first_token_wait)
+        buckets = self._shapes_for(estimates)
+        expected_decode = 0.0
+        pool_size = len(decode_profiles)
+        for expected_row in self.expected_decode.rows(h0):
+            input_len, wanted_len = expected_row.value
+            expected_shape = (input_len, wanted_len, expected_row.overflow)
+            if expected_shape not in buckets:
+                output_len = (
+                    wanted_len
+                    if expected_row.overflow
+                    else self._expected_output(input_len, wanted_len, estimates)
+                )
+                buckets[expected_shape] = (
+                    (
+                        (self._capacity_bucket(input_len), self._capacity_bucket(output_len)),
+                        (input_len, output_len),
+                    )
+                    if output_len
+                    else None
+                )
+            shapes = buckets[expected_shape]
+            if shapes is None:
+                complete = False
+                continue
+            key, exact = shapes
+            if key not in capacities:
+                capacities[key] = self._shape_capacity(
+                    decode_profiles, key, correction, first_token_wait
+                )
+            capacity = capacities[key]
+            if not capacity:
+                if exact not in capacities:
+                    capacities[exact] = self._shape_capacity(
+                        decode_profiles, exact, correction, first_token_wait
+                    )
+                capacity = capacities[exact]
+            if not capacity:
+                complete = False
+                continue
+            expected_decode += expected_row.count / (span * capacity * pool_size)
+        scale = (parsed + unsized) / parsed if parsed else 1.0
+        return expected_decode * scale, complete
+
+    def price_pool_loads(
+        self,
+        now: float,
+        *,
+        window_s: float,
+        step_s: float,
+        prefill_profiles: tuple[Profile, ...],
+        decode_profiles: tuple[Profile, ...],
+        horizon_s: float | None = None,
+        estimates: OutputEstimates | None = None,
+        correction: float | None = None,
+    ) -> tuple[float, float, bool]:
+        """Compute arrival prefill and decode loads as fractions of each pool's capacity."""
+        window = horizon_s if horizon_s is not None else window_s
+        span = min(window, max(step_s, now - self.started_at))
+        h0 = now - window
+        parsed = self.arrivals.count(h0)
+        unsized = self.unsized.count(h0) + self.unsized_pending
+        scale = (parsed + unsized) / parsed if parsed else 1.0
+        prefill = 0.0
+        if prefill_profiles:
+            prices = self._pool_prices_for(prefill_profiles)
+            for row in self.arrivals.rows(h0):
+                shape = (row.value.input_len, row.value.cached)
+                if shape not in prices:
+                    prices[shape] = self._pool_arrival_price(prefill_profiles, *shape)
+                prefill += prices[shape] * row.count / span
+        decode_load, complete = self.price_decode_pool_load(
+            now,
+            window_s=window_s,
+            step_s=step_s,
+            decode_profiles=decode_profiles,
+            horizon_s=horizon_s,
+            estimates=estimates,
+            correction=correction,
+        )
+        complete = complete and bool(prefill_profiles)
+        return prefill * scale * self._prefill_correction(), decode_load, complete
+
     @staticmethod
     def _arrival_price(
         profiles: tuple[Profile, ...],
@@ -418,11 +572,24 @@ class DemandModel:
         cached: tuple[tuple[str, int], ...],
         prefill_iids: Collection[str] | None,
     ) -> float:
-        cold = math.fsum(batched_prefill_seconds(p, length) for p in profiles) / len(profiles)
+        if profiles_homogeneous(profiles):
+            cold = batched_prefill_seconds(profiles[0], length)
+            tokens = dict(cached)
+            warm = (
+                batched_prefill_seconds(p, length, tokens[p.iid])
+                for p in profiles
+                if (prefill_iids is None or p.iid in prefill_iids)
+                and warm_prefill_time(p, length, tokens.get(p.iid, 0)) is not None
+            )
+            return min((cold, *warm))
+        times = [batched_prefill_seconds(p, length) for p in profiles]
+        if any(t <= 0.0 for t in times):
+            return 0.0
+        cold = len(profiles) / math.fsum(1.0 / t for t in times)
         tokens = dict(cached)
         warm = (
-            batched_prefill_seconds(p, length, tokens[p.iid])
-            for p in profiles
+            cold * (batched_prefill_seconds(p, length, tokens[p.iid]) / t_cold)
+            for p, t_cold in zip(profiles, times, strict=True)
             if (prefill_iids is None or p.iid in prefill_iids)
             and warm_prefill_time(p, length, tokens.get(p.iid, 0)) is not None
         )
