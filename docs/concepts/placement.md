@@ -16,9 +16,9 @@ prefill price = (resident prefill seconds + prefill seconds of the request) * pr
                 + probation penalty
 ```
 
-Each engine's profile predicts prefill duration from prompt length. When an engine already caches a leading prefix in GPU memory or an accessible host-RAM pool, the scheduler uses the matching warm-prefill curve instead (see [Prefix residency](prefix-residency.md) and [Profiles and cost models](profiles.md)).
+Each engine's profile predicts prefill duration from prompt length. When an engine caches a leading prefix in GPU memory or a host-RAM pool, the scheduler uses the matching warm-prefill curve. See [Prefix residency](prefix-residency.md) and [Profiles and cost models](profiles.md).
 
-Engines prefill resident prompts in shared batches. To estimate their combined time, the scheduler subtracts each prompt's constant (`host_cached_ttft_c` for host-warm prefills, `cached_ttft_c` for GPU-warm prefills, `ttft_c` otherwise), sums the remainders, and adds the largest constant back once. It then adds the incoming request's full predicted time. Decode-slot projection, role control, and [prefill on decode engines](#prefill-on-decode-engines) reuse this calculation.
+Engines prefill resident prompts in shared batches. The scheduler subtracts each prompt's constant (`host_cached_ttft_c`, `cached_ttft_c`, or `ttft_c`), sums the remainders, and adds the largest constant back once. It then adds the incoming request's full predicted time. Decode-slot projection, role control, and [prefill on decode engines](#prefill-on-decode-engines) reuse this calculation.
 
 Suppose two resident prompts take 0.25 s and 0.20 s, each with a 0.05 s constant. Together they take `(0.25 - 0.05) + (0.20 - 0.05) + 0.05 = 0.40 s`. Adding an incoming 0.30 s prompt brings the base estimate to 0.70 s (at [prefill correction](#prefill-correction) `1.0` and zero probation penalty).
 
