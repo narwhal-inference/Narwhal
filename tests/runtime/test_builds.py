@@ -54,13 +54,13 @@ def test_accept_build_names_unset_field(contract_router, contract):
     [("standby_peer", "http://peer:8000"), ("lease", object())],
     ids=["standby-peer", "lease"],
 )
-def test_accept_build_refuses_router_pair(contract_router, upgrade, name, value):
+def test_accept_build_allows_router_pair(contract_router, upgrade, name, value):
     setattr(contract_router, name, value)
 
-    with pytest.raises(LifecycleError, match=r"without a lease .* or a standby peer"):
-        accept_build(contract_router, upgrade, ["d1"])
+    accept_build(contract_router, upgrade, ["d1"])
 
-    assert contract_router.builds.next is None
+    assert contract_router.builds.next == upgrade
+    assert contract_router.builds.bound == ("d1",)
 
 
 def test_accept_build_refuses_whole_wave_policy(make_router, contract, upgrade):

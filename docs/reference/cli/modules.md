@@ -433,6 +433,21 @@ python -m narwhal.deployment.host_http fleet [-h] --request REQUEST BASE [BASE .
 | `--request` | string | | Fleet action payload in JSON. Required. |
 | `BASE` | list of strings | | Base URL for each router. |
 
+### `python -m narwhal.deployment.host_http builds`
+
+Run one engine-builds action against the routers and return result.json.
+
+```text
+python -m narwhal.deployment.host_http builds [-h] --request REQUEST [--evidence-dir EVIDENCE_DIR]
+                                              BASE [BASE ...]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--request` | string | | Engine-builds action payload in JSON. Required. |
+| `--evidence-dir` | string | | Directory containing profiles.json, profiles.samples.json, and optional calibration. |
+| `BASE` | list of strings | | Base URL for each router. |
+
 ### `python -m narwhal.deployment.host_http watch`
 
 Stream compact router state and metrics samples as narwhal-watch lines.

@@ -511,7 +511,8 @@ CONTROL = Page(
             "`NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it "
             "the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of "
             "type `unauthenticated` and code `router_token_required`. Non-read requests "
-            "(`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB, returning "
+            "(`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB (16 MiB on "
+            "`PUT /narwhal/engine-builds/evidence`), returning "
             "HTTP 413 for larger payloads. For token setup, see "
             "[Security model](../../concepts/security.md).\n\n"
             "`POST /v1/completions` and `POST /v1/chat/completions` accept requests without a "
@@ -733,6 +734,25 @@ CONTROL = Page(
                     "409",
                 ),
                 ("The router does not control the fleet", "503"),
+            ),
+            group="Engine builds",
+        ),
+        Route(
+            "PUT",
+            "/narwhal/engine-builds/evidence",
+            "Replaces the router's profiles, measurement sidecar, and calibration evidence for "
+            "engine builds. Both primary and standby routers accept this route up to 16 MiB. "
+            + f"Responses return the {BUILDS_DOCUMENT}, with `error` set on a refusal.",
+            "The router validates the profile store, sidecar, and calibration schema before "
+            "writing files. When the configured fleet directory is read-only, the router stores "
+            "validated evidence under its writable state directory and clears cached takeover "
+            "checks.\n\n"
+            + table(
+                STATUS,
+                ("The router stored and loaded the evidence", "200"),
+                ("No control token", "401"),
+                ("Body exceeds 16 MiB", "413"),
+                ("The profile store, sidecar, or calibration document failed validation", "422"),
             ),
             group="Engine builds",
         ),

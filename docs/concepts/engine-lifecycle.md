@@ -142,7 +142,9 @@ The router rejects `PUT /narwhal/engine-builds` when:
 
 - `recovery.engine_restart_policy` is `whole_wave`.
 - Another next build is already registered.
-- The router uses a lease (`--lease-path`, `--kubernetes-lease`, or `--lease-url`) or a standby peer (`--standby-of`).
+- The router is a standby or fenced router (returns HTTP 503).
+
+With a router pair, the primary router replicates accepted build state in its handoff to the standby router. Call `PUT /narwhal/engine-builds/evidence` on every router in the pair to update next-build profiles and calibration before joins or promotion.
 
 While two builds are active:
 

@@ -495,15 +495,25 @@ def _adopt_builds(router: NarwhalRouter, raw: Any) -> None:
         if fleet is not None and build is not None and (change := fixed_change(fleet, build)):
             log.info("handoff engine builds dropped: %s", change)
             return
-    if saved.next is not None and (router.standby_peer or router.lease is not None):
-        log.warning(
-            "handoff next engine build dropped: a router with a lease or a standby peer accepts "
-            "only the current build"
-        )
-        saved.withdraw()
     saved.origin = origin
+    changed = saved != router.builds
     router.builds = saved
     router.cfg.engine_contract = saved.current
+    if changed:
+        router.checked_engines = ()
+        router.checked_exact = False
+    if saved.next is not None and router.cfg.state_path is not None:
+        evidence_dir = router.cfg.state_path.parent / "engine-build-evidence"
+        ev_profiles = evidence_dir / "profiles.json"
+        if ev_profiles.is_file():
+            try:
+                router.profiles = ProfileStore(ev_profiles)
+                router.cfg.profiles_path = ev_profiles
+                ev_cal = evidence_dir / "first-token-calibration.json"
+                if ev_cal.is_file():
+                    router.cfg.first_token_calibration_path = ev_cal
+            except (OSError, ValueError):
+                log.warning("ignoring unreadable engine build evidence in %s", evidence_dir)
     router.sync_builds()
 
 

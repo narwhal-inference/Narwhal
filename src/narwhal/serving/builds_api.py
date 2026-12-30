@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import errno
+import json
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 
+from narwhal.files import replace_private
+
 from ..config import EngineSpec
 from ..engines.attestation import read_contract
+from ..profiling import calibration as calibration_module
+from ..profiling.store import ProfileStore, measured_evidence
 from ..runtime import state as handoff_state
 from ..runtime.lifecycle.builds import (
     accept_build,
@@ -22,7 +30,14 @@ from ..runtime.lifecycle.join import JoinOutcome, join_pair
 from ..runtime.lifecycle.records import LifecycleError
 from ..runtime.standby import controls_fleet
 from .engines_api import candidate_spec, membership_document
-from .schemas import EngineBuildIn, EngineBuildsOut, EnginePairIn, EngineSpecIn, MembershipOut
+from .schemas import (
+    EngineBuildEvidenceIn,
+    EngineBuildIn,
+    EngineBuildsOut,
+    EnginePairIn,
+    EngineSpecIn,
+    MembershipOut,
+)
 
 if TYPE_CHECKING:
     from .router.routing import NarwhalRouter
@@ -51,6 +66,69 @@ def _pair_entry(entry: EngineSpecIn, role: str) -> EngineSpec | str:
     if raw.get("role", role) != role:
         return f"{role}.role is {raw['role']}; leave it unset or set it to {role}"
     return candidate_spec({**raw, "role": role}, role)
+
+
+def _samples_path(profiles_path: Path) -> Path:
+    """Return the companion `.samples.json` path for `profiles_path`."""
+    return profiles_path.with_suffix(".samples.json")
+
+
+def _validate_calibration_payload(doc: dict[str, Any]) -> None:
+    """Validate calibration document schema, version, and build entries."""
+    if doc.get("schema") != calibration_module.SCHEMA or doc.get("schema_version") != 1:
+        raise ValueError("calibration has an unknown schema or version")
+    if doc.get("status") != "complete":
+        raise ValueError("calibration status must be complete")
+    builds = doc.get(calibration_module.BUILDS)
+    if builds is not None:
+        if not isinstance(builds, dict):
+            raise ValueError("calibration builds must be a JSON object")
+        for fp, entry in builds.items():
+            if not isinstance(entry, dict):
+                raise ValueError(f"calibration builds.{fp} must be a JSON object")
+            if entry.get("schema") != calibration_module.SCHEMA or entry.get("schema_version") != 1:
+                raise ValueError(f"calibration builds.{fp} has an unknown schema or version")
+            if entry.get("status") != "complete":
+                raise ValueError(f"calibration builds.{fp} status must be complete")
+
+
+def _write_evidence_files(
+    router: NarwhalRouter,
+    profiles_bytes: bytes,
+    samples_bytes: bytes,
+    cal_bytes: bytes | None,
+) -> Path:
+    """Write validated build evidence to disk, falling back to the router state dir if read-only."""
+    cfg = router.cfg
+    target_profiles = cfg.profiles_path
+    target_cal = cfg.first_token_calibration_path
+    if target_profiles is not None:
+        try:
+            replace_private(target_profiles, profiles_bytes)
+            replace_private(_samples_path(target_profiles), samples_bytes)
+            if cal_bytes is not None and target_cal is not None:
+                replace_private(target_cal, cal_bytes)
+            return target_profiles
+        except OSError as exc:
+            if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise
+    base = (
+        cfg.state_path.parent if cfg.state_path is not None else Path(tempfile.gettempdir())
+    ) / "engine-build-evidence"
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    written_profiles = base / "profiles.json"
+    replace_private(written_profiles, profiles_bytes)
+    replace_private(_samples_path(written_profiles), samples_bytes)
+    cfg.profiles_path = written_profiles
+    if cal_bytes is not None:
+        written_cal = base / "first-token-calibration.json"
+        replace_private(written_cal, cal_bytes)
+        cfg.first_token_calibration_path = written_cal
+    elif target_cal is not None and target_cal.is_file():
+        written_cal = base / "first-token-calibration.json"
+        replace_private(written_cal, target_cal.read_bytes())
+        cfg.first_token_calibration_path = written_cal
+    return written_profiles
 
 
 def add_build_routes(
@@ -147,3 +225,42 @@ def add_build_routes(
         status = 503 if not controls_fleet(router) else 409
         error = "; ".join(dict.fromkeys(outcome.error for outcome in outcomes if outcome.error))
         return _pair_reply(router, status, error, outcomes)
+
+    @app.put(
+        "/narwhal/engine-builds/evidence",
+        response_model=EngineBuildsOut,
+        summary="Update profile and calibration evidence for engine builds",
+        dependencies=authenticated["dependencies"],
+        responses={**authenticated["responses"], 422: {"model": EngineBuildsOut}},
+    )
+    async def evidence(body: EngineBuildEvidenceIn) -> Response:
+        """Validate and install updated profile and calibration evidence on this router."""
+        try:
+            profiles_bytes = (json.dumps(body.profiles, indent=2, allow_nan=False) + "\n").encode()
+            samples_bytes = (
+                json.dumps(body.profiles_samples, indent=2, allow_nan=False) + "\n"
+            ).encode()
+            cal_bytes = (
+                (json.dumps(body.calibration, indent=2, allow_nan=False) + "\n").encode()
+                if body.calibration is not None
+                else None
+            )
+            if body.calibration is not None:
+                _validate_calibration_payload(body.calibration)
+            with tempfile.TemporaryDirectory(prefix="narwhal-evidence-") as temp:
+                tmp_profiles = Path(temp) / "profiles.json"
+                tmp_samples = _samples_path(tmp_profiles)
+                tmp_profiles.write_bytes(profiles_bytes)
+                tmp_samples.write_bytes(samples_bytes)
+                ProfileStore(tmp_profiles)
+                _, problems = measured_evidence(tmp_samples)
+                if problems:
+                    raise ValueError("; ".join(str(problem) for problem in problems))
+        except (ValueError, TypeError, OSError) as exc:
+            return _reply(router, 422, str(exc))
+        async with router.lifecycle.lock:
+            written = _write_evidence_files(router, profiles_bytes, samples_bytes, cal_bytes)
+            router.profiles = ProfileStore(written)
+            router.checked_engines = ()
+            router.checked_exact = False
+        return _reply(router, 200)
