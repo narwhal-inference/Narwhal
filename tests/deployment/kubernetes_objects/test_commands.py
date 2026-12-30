@@ -7,6 +7,7 @@ import json
 import pytest
 
 from narwhal import command
+from narwhal.deployment.spec.fleet_resource.crd import with_defaults
 
 from .conftest import UID, condition, stored, write_record
 from .test_rollout import manifest, pinned
@@ -31,8 +32,8 @@ def deploy(tmp_path, monkeypatch, capsys, fleet_document):
 
 
 def live(fleet_document: dict, *conditions: dict, managers: tuple = (), **status) -> dict:
-    """Stored fleet with conditions, status fields and managed fields."""
-    found = stored(fleet_document, conditions=list(conditions), **status)
+    """Stored fleet with API-server defaults, conditions, status fields and managed fields."""
+    found = stored(with_defaults(fleet_document), conditions=list(conditions), **status)
     found["metadata"]["managedFields"] = list(managers)
     return found
 
@@ -113,6 +114,38 @@ def test_plan_refuses_a_malformed_reuse_uid_before_reaching_the_cluster(deploy, 
     assert status == 2
     assert "--reuse-from run-1" in result["errors"][0]["message"]
     assert kubectl.applied == []
+
+
+def test_roll_applies_only_image_or_release_changes_and_refuses_other_edits(
+    deploy, kubectl, fleet_document, tmp_path
+):
+    kubectl.fleet = live(fleet_document, condition("Ready"), stage="router-start", engines="2/2")
+    bind(tmp_path)
+
+    status_flag, result_flag, _ = deploy("roll", "--fleet", "fleet.yaml", "--stop-after", "2")
+    assert status_flag == 2
+    assert "--stop-after" in result_flag["errors"][0]["message"]
+
+    status_outage, result_outage, _ = deploy("roll", "--fleet", "fleet.yaml", "--allow-outage")
+    assert status_outage == 2
+    assert "--allow-outage" in result_outage["errors"][0]["message"]
+
+    changed_slo = json.loads((tmp_path / "fleet.yaml").read_text())
+    changed_slo["spec"].setdefault("slo", {})["routerOverheadS"] = "0.09"
+    (tmp_path / "fleet.yaml").write_text(json.dumps(changed_slo))
+    status_refused, result_refused, _ = deploy("roll", "--fleet", "fleet.yaml")
+    assert (status_refused, result_refused["status"]) == (1, "failed_gate")
+    assert "spec.engines.image or spec.release" in result_refused["errors"][0]["message"]
+    assert kubectl.applied == []
+
+    data = manifest()
+    (tmp_path / "manifest.json").write_bytes(data)
+    (tmp_path / "fleet.yaml").write_text(json.dumps(pinned(fleet_document, data)))
+    status_ok, result_ok, _ = deploy(
+        "roll", "--fleet", "fleet.yaml", "--release-manifest", "manifest.json"
+    )
+    assert (status_ok, result_ok["status"]) == (0, "success"), result_ok
+    assert kubectl.applied[0]["spec"]["release"]["version"] == "1.2.3"
 
 
 def test_run_applies_the_fleet_and_ends_once_it_is_ready(deploy, kubectl, fleet_document, tmp_path):

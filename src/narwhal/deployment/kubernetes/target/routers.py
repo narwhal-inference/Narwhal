@@ -19,7 +19,9 @@ from narwhal.runtime.kubernetes_api import (
     POD,
     STATEFUL_SET,
 )
+from narwhal.runtime.lease import holder_router
 
+from ....fleet import restart as fleet_restart
 from ... import remote
 from ...capacity import fabric
 from ...launch_engine.evidence import write_json
@@ -166,6 +168,7 @@ class Routers:
             self.deployment.apply(cluster, document)
         seconds = self.deployment.limited(ROUTER_SECONDS)
         deadline = self.deployment.clock() + seconds
+        self._roll_router_pair(context, cluster, deadline, seconds)
         waiting: dict[str, float] = {}
         while True:
             routers, pending = self._rolled_routers(cluster)
@@ -206,6 +209,229 @@ class Routers:
             {"router_identity": routers},
             tuple({"name": name, "host": "cluster", **value} for name, value in routers.items()),
         )
+
+    def _router_pair_status(self, context: StageContext, tag: str) -> dict[str, Any]:
+        """Query both router pods via a gate Job and return the combined status document."""
+        tool = "python -m narwhal.deployment.host_http"
+        urls = shlex.join(self.router_urls())
+        request = json.dumps({"verb": "status", "timeout_s": float(CONTROL_SECONDS)})
+        script = f"exec {tool} fleet --request {shlex.quote(request)} {urls}\n"
+        result = self.deployment.gates.gate(
+            context,
+            jobs.Gate("router-check", f"router-status-{tag}", ["sh", "-c", script], plain=True),
+        )
+        found = remote.files(result.output).get("result.json")
+        if found is None:
+            raise jobs.GateOutputError(
+                f"Job {result.name} returned no router status; its last lines: "
+                f"{jobs.output_tail(result.output)}"
+            )
+        document = jobs.gate_json(result, found, "result")
+        if not isinstance(document, dict):
+            raise jobs.GateOutputError(f"Job {result.name} returned a non-object router status")
+        return document
+
+    def _wait_router_pod_revision(
+        self,
+        context: StageContext,
+        cluster: Cluster,
+        name: str,
+        revision: str,
+        deadline: float,
+        seconds: float,
+    ) -> None:
+        """Wait until router pod `name` runs `revision` and reports `Ready=True`."""
+        waiting: dict[str, float] = {}
+        while True:
+            pod = cluster.get(POD, name)
+            if pod is not None:
+                held = (pod.get("metadata") or {}).get("labels", {}).get("controller-revision-hash")
+                if (
+                    held == revision
+                    and not (pod.get("metadata") or {}).get("deletionTimestamp")
+                    and rollout.pod_ready(pod)
+                    and rollout.container_identity(pod, kubernetes_objects.ROUTER) is not None
+                    and (rollout.container(pod, kubernetes_objects.ROUTER) or {}).get("ready")
+                ):
+                    return
+                cause = jobs.never_runs(pod, scheduled=False)
+                if cause is None and (unplaced := jobs.unschedulable(pod)):
+                    since = waiting.setdefault(pod["metadata"]["uid"], self.deployment.clock())
+                    if self.deployment.clock() - since > ROUTER_UNSCHEDULABLE_SECONDS:
+                        cause = f"{unplaced}, for {ROUTER_UNSCHEDULABLE_SECONDS}s"
+                if cause:
+                    raise jobs.GateFailed(
+                        "cluster", f"router {name}", 4, cause, context.directory / "logs"
+                    )
+            if self.deployment.clock() > deadline:
+                raise jobs.GateFailed(
+                    "cluster",
+                    f"router {name}",
+                    124,
+                    f"router pod {name} did not reach revision {revision} within {seconds:g}s",
+                    context.directory / "logs",
+                )
+            self.deployment.pause(jobs.POLL_SECONDS)
+
+    def _wait_router_pair_verified(
+        self,
+        context: StageContext,
+        deadline: float,
+        seconds: float,
+        *,
+        expected_holder: str | None = None,
+        expected_shadow: str | None = None,
+        require_shadow: bool = True,
+        tag: str,
+    ) -> dict[str, Any]:
+        """Poll router status until the expected lease holder and optional standby are verified."""
+        attempt = 0
+        last_detail = "no router holds the lease"
+        while True:
+            attempt += 1
+            doc = self._router_pair_status(context, f"{tag}-{attempt}")
+            ok, holder, shadow, detail = fleet_restart.check_router_verified(
+                doc, paired=require_shadow
+            )
+            if ok and holder is not None:
+                holder_ok = expected_holder is None or holder.rstrip("/") == expected_holder.rstrip(
+                    "/"
+                )
+                shadow_ok = (
+                    expected_shadow is None
+                    or not require_shadow
+                    or (shadow is not None and shadow.rstrip("/") == expected_shadow.rstrip("/"))
+                )
+                if holder_ok and shadow_ok:
+                    return doc
+                last_detail = (
+                    f"router holder is {holder}, shadowing {shadow or 'none'} "
+                    f"(expected holder {expected_holder or 'any'}, "
+                    f"shadow {expected_shadow or 'any'})"
+                )
+            else:
+                last_detail = detail or "router pair not ready"
+            if self.deployment.clock() > deadline:
+                raise jobs.GateFailed(
+                    "cluster",
+                    "router pair",
+                    124,
+                    f"the router pair did not verify within {seconds:g}s: {last_detail}",
+                    context.directory / "logs",
+                )
+            self.deployment.pause(jobs.POLL_SECONDS)
+
+    def _roll_router_pair(
+        self,
+        context: StageContext,
+        cluster: Cluster,
+        deadline: float,
+        seconds: float,
+    ) -> None:
+        """Replace outdated router pods standby-first after verifying peer health."""
+        while True:
+            sts = cluster.get(STATEFUL_SET, kubernetes_objects.ROUTER_SET)
+            revision = str((sts or {}).get("status", {}).get("updateRevision") or "")
+            if sts is not None and not rollout.observed(sts) and revision:
+                break
+            if self.deployment.clock() > deadline:
+                return
+            self.deployment.pause(jobs.POLL_SECONDS)
+        pods = {name: cluster.get(POD, name) for name in ROUTERS}
+        if not all(pods.values()):
+            return
+        outdated = [
+            name
+            for name, pod in pods.items()
+            if pod is not None
+            and (pod.get("metadata") or {}).get("labels", {}).get("controller-revision-hash")
+            != revision
+        ]
+        if not outdated:
+            return
+        urls = dict(zip(ROUTERS, self.router_urls(), strict=True))
+        status_doc = self._router_pair_status(context, "precheck")
+        ok, holder_url, _shadow_url, detail = fleet_restart.check_router_verified(
+            status_doc, paired=True
+        )
+        if not ok or holder_url is None:
+            raise jobs.GateFailed(
+                "cluster",
+                "router pair",
+                4,
+                f"cannot roll router pair while peer is not healthy: {detail}",
+                context.directory / "logs",
+            )
+        lease = cluster.get(LEASE, kubernetes_objects.ROUTER_LEASE)
+        lease_pod = holder_router(str((lease or {}).get("spec", {}).get("holderIdentity") or ""))
+        primary_pod = next(
+            (name for name, url in urls.items() if url.rstrip("/") == holder_url.rstrip("/")),
+            lease_pod if lease_pod in ROUTERS else ROUTERS[0],
+        )
+        standby_pod = next(name for name in ROUTERS if name != primary_pod)
+        primary_url = urls[primary_pod]
+        standby_url = urls[standby_pod]
+
+        if standby_pod in outdated:
+            self.deployment.announce(
+                f"router-start: replacing standby pod {standby_pod} (revision {revision})"
+            )
+            self.deployment.remove(cluster, POD, standby_pod)
+            self._wait_router_pod_revision(
+                context, cluster, standby_pod, revision, deadline, seconds
+            )
+            self._wait_router_pair_verified(
+                context,
+                deadline,
+                seconds,
+                expected_holder=primary_url,
+                expected_shadow=standby_url,
+                require_shadow=True,
+                tag="standby",
+            )
+
+        if primary_pod in outdated:
+            recheck = self._router_pair_status(context, "pre-failover")
+            re_ok, re_holder, re_shadow, re_detail = fleet_restart.check_router_verified(
+                recheck, paired=True
+            )
+            if (
+                not re_ok
+                or (re_holder or "").rstrip("/") != primary_url.rstrip("/")
+                or (re_shadow or "").rstrip("/") != standby_url.rstrip("/")
+            ):
+                raise jobs.GateFailed(
+                    "cluster",
+                    "router pair",
+                    4,
+                    f"standby pod {standby_pod} stopped shadowing before failover: {re_detail}",
+                    context.directory / "logs",
+                )
+            self.deployment.announce(
+                f"router-start: failing over to {standby_pod} and replacing {primary_pod} "
+                f"(revision {revision})"
+            )
+            self.deployment.remove(cluster, POD, primary_pod)
+            self._wait_router_pair_verified(
+                context,
+                deadline,
+                seconds,
+                expected_holder=standby_url,
+                require_shadow=False,
+                tag="failover",
+            )
+            self._wait_router_pod_revision(
+                context, cluster, primary_pod, revision, deadline, seconds
+            )
+            self._wait_router_pair_verified(
+                context,
+                deadline,
+                seconds,
+                expected_holder=standby_url,
+                expected_shadow=primary_url,
+                require_shadow=True,
+                tag="final",
+            )
 
     def _prune_router_files(self, cluster: Cluster, objects: Sequence[Mapping[str, Any]]) -> None:
         """Delete obsolete router ConfigMaps that no live router pod mounts."""

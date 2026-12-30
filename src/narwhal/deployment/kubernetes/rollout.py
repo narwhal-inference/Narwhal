@@ -190,7 +190,8 @@ def statefulset_rolled(
     assert statefulset is not None
     status = statefulset.get("status") or {}
     revision = status.get("updateRevision") or ""
-    if not revision or status.get("currentRevision") != revision:
+    strategy = ((statefulset.get("spec") or {}).get("updateStrategy") or {}).get("type")
+    if not revision or (strategy != "OnDelete" and status.get("currentRevision") != revision):
         return f"it is rolling its pods to revision {revision or 'unknown'}"
     for name, pod in pods.items():
         if pod is None:

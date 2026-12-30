@@ -915,9 +915,9 @@ def test_roll_keeps_serving_pair_across_prefill_heavy_and_pinned_five_engine_spl
 @pytest.mark.parametrize(
     ("case", "expected_code", "expected_text"),
     [
-        ("kubernetes", 2, "SSH hosts only"),
+        ("kubernetes_stop_after", 2, "--stop-after"),
         ("stop_after_1", 2, "--stop-after"),
-        ("standby", 1, "spec.ssh.standby"),
+        ("unrecorded_standby", 2, "router-start[node-3] has not passed"),
         ("whole_wave", 1, "whole_wave"),
         ("unchanged_image", 1, "already runs"),
         ("non_image_change", 1, "only spec.engines.image"),
@@ -962,19 +962,24 @@ def test_roll_refuses_incompatible_fleets_and_non_image_changes_before_draining(
         harness.set_next_image(NEXT_IMAGE, extra_launch=[("NARWHAL_KV_CACHE_DTYPE", "fp8")])
     else:
         harness.set_next_image(NEXT_IMAGE)
-    if case == "standby":
+    if case == "unrecorded_standby":
         text = fleet_file.read_text().replace(
             "    router:\n",
             "      - name: node-3\n        destination: deploy@host-c\n    router:\n",
         )
         fleet_file.write_text(text.replace("    runDir:", PAIR + "    runDir:"))
+    if case == "kubernetes_stop_after":
+        text = fleet_file.read_text().replace(
+            "  name: fleet\n", "  name: fleet\n  namespace: narwhal\n"
+        )
+        fleet_file.write_text(text)
     if case == "precheck_fails":
         harness.fail_precheck = "engine-1: runtime check failed: missing connector package"
     _install_harness(monkeypatch, harness)
 
     extra_args: tuple[str, ...] = ()
-    if case == "kubernetes":
-        extra_args = ("--target", "kubernetes")
+    if case == "kubernetes_stop_after":
+        extra_args = ("--target", "kubernetes", "--stop-after", "2")
     elif case == "stop_after_1":
         extra_args = ("--stop-after", "1")
 
