@@ -21,13 +21,14 @@ Every route on this page requires the control token. See [Authentication](#authe
 | Engine builds | `PUT /narwhal/engine-builds` | Accept the next engine build. |
 | Engine builds | `POST /narwhal/engine-builds/promote` | Make the next engine build the current one. |
 | Engine builds | `DELETE /narwhal/engine-builds` | Withdraw the next engine build. |
+| Engine builds | `PUT /narwhal/engine-builds/evidence` | Update profile and calibration evidence for engine builds. |
 | Engine builds | `POST /narwhal/engine-builds/pair` | Validate a prefill and a decode engine of the next build and add both. |
 | Monitoring | `GET /narwhal/targets` | Engine scrape targets for Prometheus HTTP discovery. |
 | Router pair | `GET /narwhal/handoff` | The live control-plane handoff document. |
 
 ## Authentication
 
-A request to the router needs the router control token, the value of `NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of type `unauthenticated` and code `router_token_required`. Non-read requests (`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB, returning HTTP 413 for larger payloads. For token setup, see [Security model](../../concepts/security.md).
+A request to the router needs the router control token, the value of `NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of type `unauthenticated` and code `router_token_required`. Non-read requests (`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB (16 MiB on `PUT /narwhal/engine-builds/evidence`), returning HTTP 413 for larger payloads. For token setup, see [Security model](../../concepts/security.md).
 
 `POST /v1/completions` and `POST /v1/chat/completions` accept requests without a token. These routes accept `GET`, `HEAD`, and `OPTIONS` without a token:
 
@@ -345,6 +346,34 @@ The response has the fields of `GET /narwhal/engine-builds`.
 | No control token | 401 |
 | The router accepts only the current build, or a member runs the next build | 409 |
 | The router does not control the fleet | 503 |
+
+## `PUT /narwhal/engine-builds/evidence`
+
+Replaces the router's profiles, measurement sidecar, and calibration evidence for engine builds. Both primary and standby routers accept this route up to 16 MiB. HTTP 401 returns the `unauthenticated` error object. The router rejects a mismatched request body with HTTP 422 and `{"detail": [...]}`. All other responses return the [engine builds document](../files/router-state.md#engine-builds-document), with `error` set on a refusal.
+
+### Request body
+
+Profile and calibration evidence uploaded during a rolling engine upgrade.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `profiles` | object | | Complete `narwhal.profiles` JSON document covering active and joining engines. Required. |
+| `profiles_samples` | object | | Measurement evidence sidecar matching the submitted `profiles` document. Required. |
+| `calibration` | object or null | | Updated `narwhal.first-token-calibration` document when calibration is active. |
+
+### Response
+
+The response has the fields of `GET /narwhal/engine-builds`.
+
+The router validates the profile store, sidecar, and calibration schema before writing files. When the configured fleet directory is read-only, the router stores validated evidence under its writable state directory. Every successful update clears cached takeover checks.
+
+| Outcome | Status |
+| --- | :---: |
+| The router stored and loaded the evidence | 200 |
+| No control token | 401 |
+| Body exceeds 16 MiB | 413 |
+| The profile store, sidecar, or calibration document failed validation | 422 |
+| The router could not write the evidence files to disk | 503 |
 
 ## `POST /narwhal/engine-builds/pair`
 

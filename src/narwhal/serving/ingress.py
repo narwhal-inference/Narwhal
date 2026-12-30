@@ -37,6 +37,8 @@ OPEN_READS = {
     "control token. It returns only the served model.",
 }
 CONTROL_BODY_LIMIT = 64 * 1024
+EVIDENCE_PATH = "/narwhal/engine-builds/evidence"
+EVIDENCE_BODY_LIMIT = 16 * 1024 * 1024
 MAX_JSON_DEPTH = 500
 
 
@@ -151,7 +153,12 @@ class ServingIngress:
             await _unauthenticated(scope, receive, send)
             return
         try:
-            body = await bounded_body(Request(scope, receive), CONTROL_BODY_LIMIT)
+            limit = (
+                EVIDENCE_BODY_LIMIT
+                if scope.get("method") == "PUT" and scope["path"] == EVIDENCE_PATH
+                else CONTROL_BODY_LIMIT
+            )
+            body = await bounded_body(Request(scope, receive), limit)
         except BodyTooLarge:
             await Response(status_code=413)(scope, receive, send)
             return

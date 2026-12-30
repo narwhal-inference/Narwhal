@@ -64,7 +64,7 @@ from ...spec.role_env import (
     read_environment,
 )
 from ...spec.topology import node_not_ready
-from .. import jobs, placement
+from .. import engine_rollout, jobs, placement
 from .. import objects as kubernetes_objects
 from ..cluster import NAMESPACE, Answered, Cluster, KubectlCluster
 from ..graph import KUBERNETES_GRAPH
@@ -227,6 +227,9 @@ class KeyedRunner(Runner):
         keyed = deployment.credentials.located(
             deployment.credentials.keyed(inputs, observe=observe)
         )
+        if engine_rollout.maybe_roll_engines(self, keyed, until=until, stop=stop) == "cancelled":
+            run_id = str(run_record.read(deployment.directory)["run_id"])
+            return RunResult(run_id, (), None, stopped=True)
         return super().run(keyed, until=until, stop=stop, reuse_from=reuse_from)
 
     def plan(

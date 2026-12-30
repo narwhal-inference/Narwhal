@@ -573,3 +573,111 @@ def test_watch_streams_compact_state_and_filtered_metrics_and_tracks_failover(
     assert lines[1]["router"] == OTHER
     assert lines[1]["state"]["ejected"] == ["n2"]
     assert lines[2]["error"].startswith("no router controls the fleet:")
+
+
+def test_builds_evidence_uploads_to_every_router_and_fails_on_rejection(
+    monkeypatch, capsys, tmp_path
+):
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    (tmp_path / "profiles.json").write_text('{"profiles": {}}')
+    (tmp_path / "profiles.samples.json").write_text('{"samples": []}')
+    (tmp_path / "first-token-calibration.json").write_text('{"status": "complete"}')
+    calls = []
+
+    def fake_request(url, data=None, timeout=30, token=None, context=None, method=None):
+        calls.append((method, url, token, json.loads(data.decode())))
+        return 200, b'{"current": null, "next": null, "engines": {}}'
+
+    monkeypatch.setattr(host_http, "_request", fake_request)
+
+    code = host_http.main(
+        [
+            "builds",
+            "--request",
+            json.dumps({"verb": "evidence", "timeout_s": 15.0}),
+            "--evidence-dir",
+            str(tmp_path),
+            BASE,
+            OTHER,
+        ]
+    )
+
+    assert code == 0
+    result = json.loads(remote.files(capsys.readouterr().out)["result.json"])
+    assert result == {"outcome": "ok", "routers": {BASE: 200, OTHER: 200}}
+    assert [(m, u, t) for m, u, t, _ in calls] == [
+        ("PUT", f"{BASE}/narwhal/engine-builds/evidence", TOKEN),
+        ("PUT", f"{OTHER}/narwhal/engine-builds/evidence", TOKEN),
+    ]
+    assert calls[0][3] == {
+        "profiles": {"profiles": {}},
+        "profiles_samples": {"samples": []},
+        "calibration": {"status": "complete"},
+    }
+
+    def reject_second(url, data=None, timeout=30, token=None, context=None, method=None):
+        if url.startswith(OTHER):
+            return 422, b'{"error": "invalid calibration"}'
+        return 200, b"{}"
+
+    monkeypatch.setattr(host_http, "_request", reject_second)
+    failed = host_http.builds({"verb": "evidence"}, [BASE, OTHER], evidence_dir=str(tmp_path))
+    assert failed == 1
+    err = capsys.readouterr().err
+    assert OTHER in err
+    assert "invalid calibration" in err
+
+
+def test_builds_accept_pair_and_promote_actions(monkeypatch, capsys):
+    import functools
+
+    import httpx
+
+    from narwhal.fleet import routers as fleet_routers
+
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        sent.append((request.method, request.url.path, body))
+        return httpx.Response(200, json={"current": {}, "next": {}, "engines": {}})
+
+    monkeypatch.setattr(
+        fleet_routers,
+        "RouterClient",
+        functools.partial(
+            fleet_routers.RouterClient, transport=httpx.MockTransport(handler), retry_s=0
+        ),
+    )
+
+    assert (
+        host_http.builds(
+            {"verb": "accept", "contract": {"model": "m"}, "engines": ["n1", "n2"]},
+            [BASE],
+        )
+        == 0
+    )
+    assert json.loads(remote.files(capsys.readouterr().out)["result.json"])["outcome"] == "ok"
+
+    assert (
+        host_http.builds(
+            {
+                "verb": "pair",
+                "prefill": {"iid": "n1", "url": "http://n1:8000", "role": "prefill"},
+                "decode": {"iid": "n2", "url": "http://n2:8000", "role": "decode"},
+            },
+            [BASE],
+        )
+        == 0
+    )
+    assert json.loads(remote.files(capsys.readouterr().out)["result.json"])["outcome"] == "ok"
+
+    assert host_http.builds({"verb": "promote"}, [BASE]) == 0
+    assert json.loads(remote.files(capsys.readouterr().out)["result.json"])["outcome"] == "ok"
+
+    assert [(m, p) for m, p, _ in sent] == [
+        ("PUT", "/narwhal/engine-builds"),
+        ("POST", "/narwhal/engine-builds/pair"),
+        ("POST", "/narwhal/engine-builds/promote"),
+    ]

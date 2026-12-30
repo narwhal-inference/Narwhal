@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -51,6 +52,7 @@ DESCRIPTIONS = {
     "readmit": "Request the readmission of restarted engines at a router and wait until the "
     "router serves the new process of each engine. Return readmission.json.",
     "fleet": "Run one narwhal fleet request at the routers and return result.json.",
+    "builds": "Run one engine-builds action against the routers and return result.json.",
     "watch": "Stream compact router state and metrics samples as narwhal-watch lines.",
 }
 
@@ -94,10 +96,11 @@ def _request(
     timeout: float = 30,
     token: str | None = None,
     context: ssl.SSLContext | None = None,
+    method: str | None = None,
 ) -> tuple[int, bytes]:
     """Send an HTTP request and return its `(status_code, body)` pair."""
     sent = {"content-type": "application/json", **(headers(token) if token else {})}
-    request = urllib.request.Request(url, data=data, headers=sent)
+    request = urllib.request.Request(url, data=data, headers=sent, method=method)
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
             return response.status, response.read()
@@ -523,6 +526,154 @@ def fleet(request: dict[str, Any], bases: list[str]) -> int:
     return 0
 
 
+def _push_evidence(
+    bases: list[str],
+    evidence_dir: Path,
+    *,
+    timeout_s: float,
+    token: str,
+) -> int:
+    """Upload profile and calibration files from `evidence_dir` to every router in `bases`."""
+    profiles = json.loads((evidence_dir / "profiles.json").read_text())
+    samples = json.loads((evidence_dir / "profiles.samples.json").read_text())
+    payload: dict[str, Any] = {"profiles": profiles, "profiles_samples": samples}
+    cal_path = evidence_dir / "first-token-calibration.json"
+    if cal_path.is_file():
+        payload["calibration"] = json.loads(cal_path.read_text())
+    body = json.dumps(payload, allow_nan=False).encode()
+    statuses: dict[str, int] = {}
+    for base in bases:
+        url = f"{base}/narwhal/engine-builds/evidence"
+        try:
+            code, reply = _request(url, body, timeout=timeout_s, token=token, method="PUT")
+        except OSError as error:
+            return _fail(f"PUT {url} failed: {error}")
+        statuses[base] = code
+        if code != 200:
+            detail = reply.decode(errors="replace")
+            with contextlib.suppress(ValueError):
+                parsed = json.loads(reply)
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    detail = str(parsed["error"])
+            return _fail(f"PUT {url} returned HTTP {code}: {detail}")
+    _emit(
+        "result.json",
+        json.dumps({"outcome": "ok", "routers": statuses}, sort_keys=True).encode(),
+    )
+    return 0
+
+
+def builds(request: dict[str, Any], bases: list[str], evidence_dir: str | None = None) -> int:
+    """Run one engine-builds action against `bases` and emit `result.json`."""
+    from narwhal.fleet import actions
+    from narwhal.fleet.routers import RouterClient
+
+    verb = str(request["verb"])
+    token = read_token()
+    timeout_s = float(request.get("timeout_s", 60.0))
+
+    if verb == "evidence":
+        if not evidence_dir:
+            return _fail("builds evidence requires --evidence-dir")
+        return _push_evidence(bases, Path(evidence_dir), timeout_s=timeout_s, token=token)
+
+    async def run() -> dict[str, Any]:
+        async with RouterClient(bases, timeout_s=timeout_s, headers=headers(token)) as client:
+            if verb == "status":
+                status_doc = await actions.status(
+                    client, request.get("fleet_engines"), timeout_s=timeout_s
+                )
+                if status_doc["outcome"] == actions.FAILED or not status_doc.get("router"):
+                    return {"status": status_doc, "builds": None, "error": status_doc.get("error")}
+                try:
+                    read_end = time.monotonic() + min(timeout_s, actions.READ_SECONDS)
+                    builds_doc = await actions.engine_builds(client, read_end)
+                except actions.FleetError as error:
+                    return {"status": status_doc, "builds": None, "error": str(error)}
+                return {"status": status_doc, "builds": builds_doc, "error": None}
+            if verb == "accept":
+                return await actions.accept_build(
+                    client, request["contract"], request["engines"], timeout_s=timeout_s
+                )
+            if verb == "pair":
+                return await actions.join_pair(
+                    client, request["prefill"], request["decode"], timeout_s=timeout_s
+                )
+            if verb == "promote":
+                return await actions.promote_build(client, timeout_s=timeout_s)
+            if verb == "withdraw":
+                return await actions.withdraw_build(client, timeout_s=timeout_s)
+            if verb == "leave":
+                return await actions.leave_engine(
+                    client,
+                    str(request["engine"]),
+                    deadline_s=request.get("deadline_s"),
+                    wait=bool(request.get("wait", True)),
+                    timeout_s=timeout_s,
+                )
+            if verb == "join":
+                return await actions.join_engine(client, request["entry"], timeout_s=timeout_s)
+            if verb == "drain":
+                return await actions.drain(
+                    client,
+                    [str(iid) for iid in request.get("engines") or []],
+                    deadline_s=request.get("deadline_s"),
+                    wait=bool(request.get("wait", True)),
+                    timeout_s=timeout_s,
+                )
+            if verb == "readmit_peer":
+                iid = str(request["engine"])
+                deadline = time.monotonic() + timeout_s
+                last_error = ""
+                while True:
+                    remaining = max(1.0, deadline - time.monotonic())
+                    try:
+                        life = await actions.lifecycle(
+                            client, time.monotonic() + min(remaining, actions.READ_SECONDS)
+                        )
+                    except actions.FleetError as error:
+                        return {"outcome": actions.FAILED, "engine": iid, "error": str(error)}
+                    rec = (life.get("engines") or {}).get(iid) or {}
+                    state = str(rec.get("state") or "")
+                    if state == "active" and rec.get("accepts_new"):
+                        return {"outcome": actions.OK, "engine": iid, "error": None}
+                    if state != "draining":
+                        doc = await actions.readmit(client, [iid], timeout_s=remaining)
+                        if doc["outcome"] == actions.OK:
+                            try:
+                                life = await actions.lifecycle(
+                                    client,
+                                    time.monotonic() + min(remaining, actions.READ_SECONDS),
+                                )
+                            except actions.FleetError as error:
+                                return {
+                                    "outcome": actions.FAILED,
+                                    "engine": iid,
+                                    "error": str(error),
+                                }
+                            rec = (life.get("engines") or {}).get(iid) or {}
+                            if rec.get("state") == "active" and rec.get("accepts_new"):
+                                return {"outcome": actions.OK, "engine": iid, "error": None}
+                            last_error = f"{iid} state is {rec.get('state')}"
+                        else:
+                            last_error = str(doc.get("error") or "readmission refused")
+                            if "refresh its transfer state" not in last_error:
+                                return {
+                                    "outcome": doc["outcome"],
+                                    "engine": iid,
+                                    "error": last_error,
+                                }
+                    else:
+                        last_error = f"{iid} is draining"
+                    if time.monotonic() >= deadline:
+                        return {"outcome": actions.FAILED, "engine": iid, "error": last_error}
+                    await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            raise ValueError(f"builds has no verb {verb!r}")
+
+    _emit("result.json", json.dumps(asyncio.run(run()), sort_keys=True).encode())
+    return 0
+
+
 _DECISION_KEYS = (
     "result",
     "prefill",
@@ -869,6 +1020,13 @@ def build_parser() -> argparse.ArgumentParser:
     requested = add("fleet")
     requested.add_argument("--request", required=True, help="fleet action payload in JSON")
     requested.add_argument("bases", nargs="+", metavar="BASE", help="base URL for each router")
+    built = add("builds")
+    built.add_argument("--request", required=True, help="engine-builds action payload in JSON")
+    built.add_argument(
+        "--evidence-dir",
+        help="directory containing profiles.json, profiles.samples.json, and optional calibration",
+    )
+    built.add_argument("bases", nargs="+", metavar="BASE", help="base URL for each router")
     watched = add("watch")
     watched.add_argument("--interval", type=float, default=1.0, help="seconds between readings")
     watched.add_argument("--duration", type=float, default=60.0, help="seconds to stream readings")
@@ -909,6 +1067,12 @@ def main(argv: list[str] | None = None) -> int:
             return responses(args.base.rstrip("/"), args.completion, serving=args.serving)
         if args.command == "fleet":
             return fleet(json.loads(args.request), [base.rstrip("/") for base in args.bases])
+        if args.command == "builds":
+            return builds(
+                json.loads(args.request),
+                [base.rstrip("/") for base in args.bases],
+                evidence_dir=args.evidence_dir,
+            )
         if args.command == "watch":
             return watch(
                 [base.rstrip("/") for base in args.bases],

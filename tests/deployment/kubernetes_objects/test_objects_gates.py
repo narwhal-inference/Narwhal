@@ -176,6 +176,8 @@ def test_a_job_that_only_mounts_state_paths_still_mounts_the_claim(fleet):
     ("kind", "names"),
     [
         ("preflight", {"NARWHAL_ENGINE_KEY"}),
+        ("profile", {"NARWHAL_ENGINE_KEY", "NARWHAL_ROUTER_TOKEN"}),
+        ("calibrate", {"NARWHAL_ENGINE_KEY", "NARWHAL_ROUTER_TOKEN"}),
         ("key-check", {"NARWHAL_ENGINE_KEY", "NARWHAL_ROUTER_TOKEN"}),
         ("router-check", {"NARWHAL_ROUTER_TOKEN"}),
         ("prepare", set()),

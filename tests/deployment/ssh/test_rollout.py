@@ -1350,6 +1350,7 @@ def test_ssh_host_driver_accepts_new_image_with_same_cache_layout_and_refuses_ch
         lines = [f"{remote.STATUS}0\n"]
         if "prepare and check" in operation:
             lines.append(emit_line("launch.json", {"image": NEXT_IMAGE_ID}))
+            lines.append(emit_line("checked.json", {"ok": True}))
         elif "start and probe" in operation:
             lines.append(
                 emit_line(

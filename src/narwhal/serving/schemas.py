@@ -1193,6 +1193,23 @@ class EngineBuildIn(BaseModel):
     engines: list[str] = Field(description="Engine IDs allowed to attest the next build")
 
 
+class EngineBuildEvidenceIn(BaseModel):
+    """Profile and calibration evidence uploaded during a rolling engine upgrade."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profiles: dict[str, Any] = Field(
+        description="Complete `narwhal.profiles` JSON document covering active and joining engines"
+    )
+    profiles_samples: dict[str, Any] = Field(
+        description="Measurement evidence sidecar matching the submitted `profiles` document"
+    )
+    calibration: dict[str, Any] | None = Field(
+        default=None,
+        description="Updated `narwhal.first-token-calibration` document when calibration is active",
+    )
+
+
 class CurrentBuildOut(BaseModel):
     """Current engine build contract and SHA-256 fingerprint."""
 

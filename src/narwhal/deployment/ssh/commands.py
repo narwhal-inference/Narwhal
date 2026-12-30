@@ -68,7 +68,8 @@ from ..spec import inputs as deploy_inputs
 from ..spec.hosts import SSH, Host, SignalStop, load_hosts
 from ..spec.role_env import ATTESTATION_KEY_ENV
 from . import inputs as ssh_inputs
-from . import listen_ports
+from . import listen_ports, roll_adopt
+from . import rollout as ssh_rollout
 from . import trial as capacity
 from .target import deployment as stage_run
 from .target import membership, routers
@@ -764,17 +765,23 @@ def _plan(args: argparse.Namespace, env: dict[str, str]) -> int:
     directory = args.run.resolve()
     deployment = _deployment(args, env, dry=True)
     until = _until(args)
-    result = deployment.runner().plan(
-        inputs,
-        until=until,
-        reuse_from=_reuse_from(args, env),
-    )
-    rows = decision_rows(result.decisions, _console(args))
-    engines_summary = (
-        planned_engines(directory, deployment, inputs, result.decisions, until)
+    preview_ctx = (
+        roll_adopt.preview_promoted_rollout(deployment, inputs)
         if args.target == "ssh"
-        else None
+        else nullcontext(directory)
     )
+    with preview_ctx as plan_directory:
+        result = deployment.runner().plan(
+            inputs,
+            until=until,
+            reuse_from=_reuse_from(args, env),
+        )
+        rows = decision_rows(result.decisions, _console(args))
+        engines_summary = (
+            planned_engines(plan_directory, deployment, inputs, result.decisions, until)
+            if args.target == "ssh"
+            else None
+        )
     notes = [*estimated.notes, *_topology_notes(args, env), *result.notes]
     if engines_summary is not None:
         notes.append(membership.engines_note(engines_summary))
@@ -1037,6 +1044,9 @@ def _run(args: argparse.Namespace, env: dict[str, str]) -> int:
     directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     results.add_artifact("run_record", directory / "run.json")
     deployment = _deployment(args, env)
+    if args.target == "ssh" and (directory / run_record.RECORD).is_file():
+        with run_record.locked(directory):
+            roll_adopt.adopt_promoted_rollout(deployment, inputs)
     view = None
     if (console := _console(args)) is not None:
         name = env.get("NARWHAL_FLEET_NAME", "")
@@ -1141,6 +1151,8 @@ def _run(args: argparse.Namespace, env: dict[str, str]) -> int:
         return 130
     _publish(deployment)
     ran = [decision.key for decision in result.decisions if decision.ran]
+    if args.target == "ssh" and "discover" in ran:
+        (directory / "roll" / ssh_rollout.PROMOTED_FILE).unlink(missing_ok=True)
     data: dict[str, Any] = {"run": str(directory), "run_id": result.run_id, "ran": ran}
     for decision in result.decisions:
         if decision.reuse is not None:

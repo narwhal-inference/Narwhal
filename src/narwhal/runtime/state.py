@@ -336,7 +336,12 @@ def _merged(router: NarwhalRouter, saved: Membership) -> Membership:
     return Membership(saved.generation, tuple(specs))
 
 
-def _adoption_problem(router: NarwhalRouter, saved: Membership) -> tuple[str, ProfileStore | None]:
+def _adoption_problem(
+    router: NarwhalRouter,
+    saved: Membership,
+    *,
+    profiles_path: Path | None = None,
+) -> tuple[str, ProfileStore | None]:
     """Check whether `saved` can be adopted and return `(reason, profile_store)`."""
     current = router.membership
     if saved.generation < current.generation:
@@ -359,10 +364,11 @@ def _adoption_problem(router: NarwhalRouter, saved: Membership) -> tuple[str, Pr
     )
     if shared:
         return f"handoff membership changes shared-device engines {', '.join(shared)}", None
+    target_path = router.cfg.profiles_path if profiles_path is None else profiles_path
     try:
-        store = ProfileStore(router.cfg.profiles_path)
+        store = ProfileStore(target_path)
     except (OSError, ValueError) as exc:
-        return f"profile store {router.cfg.profiles_path} is unreadable: {exc}", None
+        return f"profile store {target_path} is unreadable: {exc}", None
     problem = engine_set_problem(store, saved.ids, "saved", exact=False)
     if problem:
         return f"handoff membership lacks profiles: {problem}", None
@@ -481,29 +487,64 @@ def _restore_reasons(router: NarwhalRouter, saved: Any) -> None:
             counts["unclassified"] += missing
 
 
-def _adopt_builds(router: NarwhalRouter, raw: Any) -> None:
-    """Adopt saved engine builds when compatible with the configured fleet contract."""
+def _resolve_builds(
+    router: NarwhalRouter, raw: Any
+) -> tuple[EngineBuilds | None, Path | None, Path | None]:
+    """Validate saved engine builds and locate any fallback evidence files in the state dir."""
     if raw is None:
-        return
+        return None, None, None
     saved = EngineBuilds.restore(raw)
     origin = router.builds.origin
     if origin not in (saved.origin, saved.current and saved.current.fingerprint()):
         log.info("handoff engine builds dropped: the fleet file sets another engine_contract")
-        return
+        return None, None, None
     fleet = router.cfg.engine_contract
     for build in (saved.current, saved.next):
         if fleet is not None and build is not None and (change := fixed_change(fleet, build)):
             log.info("handoff engine builds dropped: %s", change)
-            return
-    if saved.next is not None and (router.standby_peer or router.lease is not None):
-        log.warning(
-            "handoff next engine build dropped: a router with a lease or a standby peer accepts "
-            "only the current build"
-        )
-        saved.withdraw()
+            return None, None, None
     saved.origin = origin
+    ev_profiles: Path | None = None
+    ev_cal: Path | None = None
+    needs_evidence = saved.next is not None or (
+        saved.current is not None and saved.current.fingerprint() != origin
+    )
+    if needs_evidence and router.cfg.state_path is not None:
+        evidence_dir = router.cfg.state_path.parent / "engine-build-evidence"
+        candidate_profiles = evidence_dir / "profiles.json"
+        if candidate_profiles.is_file():
+            ev_profiles = candidate_profiles
+            candidate_cal = evidence_dir / "first-token-calibration.json"
+            if candidate_cal.is_file():
+                ev_cal = candidate_cal
+    return saved, ev_profiles, ev_cal
+
+
+def _adopt_builds(
+    router: NarwhalRouter,
+    saved: EngineBuilds | None,
+    ev_profiles: Path | None,
+    ev_cal: Path | None,
+) -> None:
+    """Apply validated saved engine builds and fallback evidence paths in place."""
+    if saved is None:
+        return
+    changed = saved != router.builds
     router.builds = saved
     router.cfg.engine_contract = saved.current
+    if changed:
+        router.checked_engines = ()
+        router.checked_exact = False
+    if ev_profiles is not None:
+        try:
+            loaded = ProfileStore(ev_profiles)
+            router.profiles.adopt(loaded)
+            router.profiles.path = ev_profiles
+            router.cfg.profiles_path = ev_profiles
+            if ev_cal is not None:
+                router.cfg.first_token_calibration_path = ev_cal
+        except (OSError, ValueError):
+            log.warning("ignoring unreadable engine build evidence in %s", ev_profiles.parent)
     router.sync_builds()
 
 
@@ -519,6 +560,7 @@ def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
         saved = None
     if saved is not None:
         saved = _merged(router, saved)
+    resolved_builds, ev_profiles, ev_cal = _resolve_builds(router, doc.get("builds"))
     store: ProfileStore | None = None
     if saved is None:
         actual = sorted(router.membership.ids)
@@ -532,7 +574,7 @@ def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
             return HandoffReport(
                 applied=False, why=f"handoff membership differs from its engine list {declared}"
             )
-        why, store = _adoption_problem(router, saved)
+        why, store = _adoption_problem(router, saved, profiles_path=ev_profiles)
         if why:
             return HandoffReport(applied=False, why=why)
     lifecycle = doc.get("lifecycle") or {}
@@ -546,7 +588,7 @@ def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
                 applied=False, why="handoff lacks an available engine's process identity"
             )
     adopted = saved is not None and store is not None
-    _adopt_builds(router, doc.get("builds"))
+    _adopt_builds(router, resolved_builds, ev_profiles, ev_cal)
     if saved is not None and store is not None:
         router.adopt_membership(saved)
         router.profiles.adopt(store)
