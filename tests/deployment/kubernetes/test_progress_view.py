@@ -143,11 +143,6 @@ def test_cluster_roll_renders_frameless_summary_and_notifies_ready_and_timeout(
     monkeypatch.setattr(kubernetes_cli, "Session", _FakeSession)
     monkeypatch.setattr(kubernetes_cli, "locked", lambda _directory: contextlib.nullcontext())
     monkeypatch.setattr(kubernetes_cli, "spec_managers", lambda _live: [])
-    monkeypatch.setattr(
-        kubernetes_cli,
-        "build_fleet",
-        lambda *_a, **_kw: SimpleNamespace(fleet=wanted_fleet),
-    )
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("NARWHAL_NOTIFY", "osc9")
     monkeypatch.delenv("NO_COLOR", raising=False)
@@ -161,6 +156,7 @@ def test_cluster_roll_renders_frameless_summary_and_notifies_ready_and_timeout(
         action="roll",
         target="kubernetes",
         fleet=tmp_path / "fleet.yaml",
+        fleet_document=wanted_fleet,
         run=run_dir,
         timeout=30.0,
         stop_after=None,
