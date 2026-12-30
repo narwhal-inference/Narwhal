@@ -416,3 +416,68 @@ def test_kubernetes_watch_reader_resets_seq_on_new_job_and_uses_sample_timestamp
 
     assert shown["window_s"] == pytest.approx(4.0)
     assert shown["requests_per_second"] == pytest.approx(5.0)
+
+
+def test_fleet_watch_reader_supports_slo_sparklines_scrolling_filter_help_and_no_color(
+    fleet, monkeypatch
+):
+    import io
+    import re
+
+    from narwhal.dev import watch as dev_watch
+    from narwhal.terminal.keys import KeyStream
+
+    prefill_ids = [f"fleet-eng-{idx:02d}" for idx in range(1, 17)]
+    decode_ids = [f"fleet-eng-{idx:02d}" for idx in range(17, 33)]
+    fleet.state = {
+        "pools": {"prefill": prefill_ids, "decode": decode_ids},
+        "resident": {iid: {"prefill": 1, "decode": 0} for iid in prefill_ids}
+        | {iid: {"prefill": 0, "decode": 2} for iid in decode_ids},
+        "slo": {"ttft_s": 0.40, "tpot_s": 0.04},
+        "flips": [
+            {"iid": f"fleet-eng-{idx:02d}", "to": "decode" if idx % 2 else "prefill"}
+            for idx in range(1, 8)
+        ],
+        "served": 40,
+        "slo_met": 36,
+    }
+
+    class TTYOut(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("LINES", "24")
+    monkeypatch.setenv("NO_COLOR", "1")
+
+    step = 0
+
+    def tick() -> float:
+        nonlocal step
+        step += 1
+        return float(step)
+
+    out = TTYOut()
+    with Reader(fleet.client()) as reader:
+        shown = dev_watch.follow(
+            reader.url,
+            dev_watch.Context(None, reader.url, "fleet-model", None, interval=1.0),
+            fetch=reader.fetch,
+            out=out,
+            clock=tick,
+            sleep=lambda _s: None,
+            title="narwhal fleet watch",
+            source=lambda: reader.url,
+            keys=KeyStream(["?", "DOWN", "END", "/", *"prefill", "ENTER", "ESC", "q"]),
+        )
+
+    rendered = out.getvalue()
+    assert not re.search(r"\x1b\[[0-9;]*m", rendered)
+    assert shown["slo"] == {"ttft_s": 0.40, "tpot_s": 0.04}
+    assert "[16 prefill][16 decode]" in rendered
+    assert "of 32" in rendered
+    assert "fleet-eng-32" in rendered
+    assert "filter: prefill" in rendered
+    assert "↑/↓ PgUp/PgDn" in rendered
+    assert "+" in rendered
+    assert "more" in rendered
