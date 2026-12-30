@@ -464,6 +464,7 @@ def test_root_and_subcommand_help_group_all_commands_across_themes(monkeypatch, 
     for sub_argv, expected_heading in (
         (["deploy", "--help"], "SSH & Fabric"),
         (["fleet", "--help"], "Placement & Lifecycle"),
+        (["fleet", "drain", "--help"], "Options"),
         (["config", "--help"], "Commands"),
         (["config", "validate", "--help"], "Required options"),
     ):
@@ -474,6 +475,26 @@ def test_root_and_subcommand_help_group_all_commands_across_themes(monkeypatch, 
         assert "usage:" in sub_out
         assert expected_heading in sub_out
         assert "Examples" in sub_out
+
+
+def test_every_help_and_welcome_example_command_parses_cleanly():
+    import shlex
+
+    from narwhal.terminal.help_formatter import HELP_EXAMPLES
+    from narwhal.terminal.welcome import STARTER_COMMANDS
+
+    parser = command.build_parser()
+    examples = [cmd for group in HELP_EXAMPLES.values() for cmd, _ in group] + [
+        cmd for cmd, _ in STARTER_COMMANDS
+    ]
+    for raw_cmd in examples:
+        tokens = shlex.split(raw_cmd)
+        assert tokens[0] == "narwhal"
+        argv = tokens[1:]
+        if "--help" in argv or "-h" in argv:
+            continue
+        parsed = parser.parse_args(argv)
+        assert parsed.command is not None
 
 
 def test_deploy_manifest_error_renders_frameless_left_gutter_snippet_and_json_parity(

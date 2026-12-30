@@ -226,7 +226,6 @@ def test_split_pills_and_osc8_link_render_and_degrade(monkeypatch):
     finally:
         reset_color_mode(tok)
 
-    # Control characters in URLs and NO_COLOR must both degrade cleanly to plain text.
     unsafe = osc8_link("Unsafe", "https://example.com/\x1b]52;c;bad\x07")
     assert unsafe.spans == []
     monkeypatch.setenv("NO_COLOR", "1")
@@ -396,6 +395,45 @@ def test_posix_key_reader_drains_bracketed_paste_and_mouse_without_leaking_bytes
         os.close(w_fd)
 
 
+def test_posix_key_reader_drains_64k_paste_boundary_and_long_osc_without_leaking_q():
+    for paste_body in (b"a" * 65533, (b"a" * 65536) + b"q"):
+        r_fd, w_fd = os.pipe()
+        received: list[str | None] = []
+        try:
+            payload = (
+                b"\x1b[200~"
+                + paste_body
+                + b"\x1b[201~"
+                + b"\x1b]52;c;"
+                + (b"A" * 200)
+                + b"q\x07"
+                + b"x"
+            )
+
+            def writer(fd: int, data: bytes) -> None:
+                view = memoryview(data)
+                offset = 0
+                while offset < len(view):
+                    offset += os.write(fd, view[offset : offset + 8192])
+                os.close(fd)
+
+            t = threading.Thread(target=writer, args=(w_fd, payload), daemon=True)
+            t.start()
+            with os.fdopen(r_fd, "r", encoding="utf-8", closefd=False) as stream:
+                reader = PosixKeyReader(stream)
+                received.append(reader.read_key(1.0))
+                received.append(reader.read_key(1.0))
+                received.append(reader.read_key(1.0))
+            t.join(timeout=2.0)
+            assert received[0] is not None
+            assert received[0].startswith(PASTE_PREFIX)
+            assert "\x1b" not in received[0]
+            assert received[1] is None
+            assert received[2] == "x"
+        finally:
+            os.close(r_fd)
+
+
 @pytest.mark.skipif(not hasattr(signal, "SIGWINCH"), reason="SIGWINCH requires POSIX")
 def test_posix_key_reader_wakes_immediately_on_sigwinch():
     chained: list[int] = []
@@ -418,7 +456,6 @@ def test_posix_key_reader_wakes_immediately_on_sigwinch():
         assert token == RESIZE_KEY
         assert elapsed < 0.5
         assert chained == [signal.SIGWINCH]
-        # After exiting ResizeWatcher, our custom handler remains intact.
         os.kill(os.getpid(), signal.SIGWINCH)
         assert chained == [signal.SIGWINCH, signal.SIGWINCH]
     finally:

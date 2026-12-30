@@ -115,7 +115,7 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
         ("narwhal profile sweep --fleet fleet.json", "Measure prefill and decode curves"),
         (
             "narwhal profile copy --fleet fleet.json --from e0 --to e1 --out profiles.json",
-            "Copy a measured engine profile to another instance",
+            "Copy a measured profile to another engine",
         ),
     ),
     "narwhal card": (
@@ -128,7 +128,7 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
             "Generate a calibrated capacity trial workload",
         ),
         (
-            "narwhal trial run --workload runs/trial/workload.json",
+            "narwhal trial run --workload runs/trial/workload.json --out runs/trial/results",
             "Run a capacity trial against a router",
         ),
     ),
@@ -140,7 +140,11 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "narwhal check": (
         ("narwhal check preflight --fleet fleet.json", "Run preflight readiness gates"),
-        ("narwhal check calibrate --fleet fleet.json", "Calibrate first-token margin"),
+        (
+            "narwhal check calibrate --fleet fleet.json --input-tokens 512,2048 "
+            "--observation-timeout-s 30 --out calibration.json",
+            "Calibrate first-token margin",
+        ),
     ),
     "narwhal journal": (
         ("narwhal journal summary --journal journal.jsonl", "Summarize latency and SLO attainment"),
@@ -148,7 +152,7 @@ HELP_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "narwhal diagnostics": (
         (
-            "narwhal diagnostics collect --router http://127.0.0.1:8000 --out bundle.tar.gz",
+            "narwhal diagnostics collect --router http://127.0.0.1:8000 --out runs/diag-bundle",
             "Collect a redacted router diagnostic bundle",
         ),
     ),

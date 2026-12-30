@@ -235,6 +235,90 @@ def test_json_syntax_and_field_errors_render_left_gutter_snippets_and_redact_cre
     assert "top-secret-pw" not in diff_err
 
 
+def test_diagnostics_redact_nested_passwords_guard_secret_symlinks_and_align_tabs_and_ranges(
+    tmp_path, monkeypatch
+):
+    import io
+
+    from narwhal.terminal.diagnostics import locate_spans, render_diagnostic
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+
+    nested_yaml = tmp_path / "fleet.yaml"
+    nested_yaml.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: demo\n"
+        "spec:\n"
+        "  ssh:\n"
+        "    passwords:\n"
+        "      host-127.0.0.1: SuperSecretSshPassword123\n"
+        "    hosts:\n"
+        "    - name: node-1\n"
+        "      destination: root@127.0.0.1\n"
+        "  engines:\n"
+        "    nodes:\n"
+        "    - node: ghost-a\n"
+        "    - node: ghost-b\n",
+        encoding="utf-8",
+    )
+    buf = io.StringIO()
+    render_diagnostic(
+        command="narwhal config",
+        operation="validate",
+        detail="spec.ssh.passwords is no field of spec.ssh",
+        source_path=nested_yaml,
+        file=buf,
+    )
+    rendered = buf.getvalue()
+    assert "SuperSecretSshPassword123" not in rendered
+    assert "[REDACTED]" in rendered
+    assert "127.0.0.1" in rendered
+
+    range_spans = locate_spans(
+        nested_yaml,
+        ["spec.engines.nodes[0..1].node: ghost-a is no host of spec.ssh.hosts"],
+    )
+    assert len(range_spans) == 1
+    assert range_spans[0].line == 14
+
+    secret_target = tmp_path / "narwhal-fleet-secrets.yaml"
+    secret_target.write_text("passwords:\n  host-1: RealSecret999\n", encoding="utf-8")
+    symlink_path = tmp_path / "innocent-link.yaml"
+    symlink_path.symlink_to(secret_target)
+    sym_buf = io.StringIO()
+    render_diagnostic(
+        command="narwhal config",
+        operation="validate",
+        detail="invalid manifest",
+        source_path=symlink_path,
+        file=sym_buf,
+    )
+    assert "RealSecret999" not in sym_buf.getvalue()
+
+    tab_json = tmp_path / "tabbed.json"
+    tab_text = '{\n\t\t"bad": tru\n}\n'
+    tab_json.write_text(tab_text, encoding="utf-8")
+    try:
+        json.loads(tab_text)
+    except json.JSONDecodeError as exc:
+        tab_buf = io.StringIO()
+        render_diagnostic(
+            command="narwhal config",
+            operation="validate",
+            detail=str(exc),
+            error=exc,
+            source_path=tab_json,
+            file=tab_buf,
+        )
+        tab_out = tab_buf.getvalue()
+        code_row = next(line for line in tab_out.splitlines() if '"bad": tru' in line)
+        caret_row = next(line for line in tab_out.splitlines() if "^" in line)
+        assert caret_row.index("^") == code_row.index("tru")
+
+
 def test_secret_named_files_never_emit_source_snippets(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("NO_COLOR", "1")
     secret_path = tmp_path / "fleet-secrets.yaml"

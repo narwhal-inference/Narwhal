@@ -296,10 +296,10 @@ def build_welcome(
         style=resolved.muted,
     )
     manifest_text = workspace.manifest or "no fleet manifest in current directory"
-    if workspace.manifest and workspace.target in ("ssh", "kubernetes", "local"):
-        manifest_text = f"{workspace.manifest} (target: {workspace.target})"
-    elif "invalid YAML" in workspace.summary or "unrecognized" in workspace.summary:
+    if "invalid YAML" in workspace.summary or "unrecognized" in workspace.summary:
         manifest_text = workspace.summary.split("  ·  ", 1)[0]
+    elif workspace.manifest and workspace.target in ("ssh", "kubernetes", "local"):
+        manifest_text = f"{workspace.manifest} (target: {workspace.target})"
     ws_line = Text.assemble(
         ("Workspace  ", resolved.strong),
         (manifest_text, _workspace_style(workspace, resolved)),

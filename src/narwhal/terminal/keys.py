@@ -132,7 +132,7 @@ class _ResizePipeState:
                 and hasattr(signal, "SIGWINCH")
                 and threading.current_thread() is threading.main_thread()
             ):
-                with contextlib.suppress(OSError, ValueError):
+                with contextlib.suppress(OSError, ValueError, TypeError):
                     signal.signal(signal.SIGWINCH, previous)
             for descriptor in (read_fd, write_fd):
                 if descriptor is not None:
@@ -310,8 +310,10 @@ class PosixKeyReader:
     def _read_bracketed_paste(self, fd: int) -> str:
         """Drain a bracketed paste payload up to `ESC [ 201 ~` and return a `PASTE:` token."""
         collected = bytearray()
+        tail = bytearray()
+        end_len = len(_PASTE_END)
         deadline = time.monotonic() + _PASTE_MAX_DURATION_S
-        while len(collected) < _PASTE_MAX_BYTES:
+        while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -321,10 +323,16 @@ class PosixKeyReader:
             if nxt == b"":
                 self._pending_eof = True
                 break
-            collected.extend(nxt)
-            if collected.endswith(_PASTE_END):
-                del collected[-len(_PASTE_END) :]
+            tail.extend(nxt)
+            if tail == _PASTE_END:
+                tail.clear()
                 break
+            if len(tail) >= end_len:
+                oldest = tail.pop(0)
+                if len(collected) < _PASTE_MAX_BYTES:
+                    collected.append(oldest)
+        if tail and len(collected) < _PASTE_MAX_BYTES:
+            collected.extend(tail[: _PASTE_MAX_BYTES - len(collected)])
         pasted = (
             collected.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         )
@@ -333,8 +341,12 @@ class PosixKeyReader:
     def _drain_osc(self, fd: int) -> None:
         """Drain an incoming OSC terminal sequence through BEL or string terminator."""
         prev_esc = False
-        for _ in range(_CSI_MAX_BYTES):
-            nxt = self._next_byte(fd, _ESC_TIMEOUT_S)
+        deadline = time.monotonic() + _PASTE_MAX_DURATION_S
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            nxt = self._next_byte(fd, min(_ESC_TIMEOUT_S, remaining))
             if nxt is None:
                 return
             if nxt == b"":
@@ -423,11 +435,8 @@ class PosixKeyReader:
         if self._buffer:
             first = bytes([self._buffer.pop(0)])
         else:
-            owns_watcher = _RESIZE_PIPE.read_fd is None
-            if owns_watcher:
-                _RESIZE_PIPE.acquire()
+            wake_fd = _RESIZE_PIPE.acquire()
             try:
-                wake_fd = _RESIZE_PIPE.read_fd
                 watched = [fd] if wake_fd is None else [fd, wake_fd]
                 ready, _, _ = select.select(watched, [], [], max(0.0, timeout_s))
                 if not ready:
@@ -437,8 +446,7 @@ class PosixKeyReader:
                     return RESIZE_KEY
                 chunk = os.read(fd, 1)
             finally:
-                if owns_watcher:
-                    _RESIZE_PIPE.release()
+                _RESIZE_PIPE.release()
             if not chunk:
                 return "q"
             first = chunk[:1]

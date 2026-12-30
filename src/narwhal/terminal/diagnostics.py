@@ -73,28 +73,81 @@ class SourceSpan:
     label: str = ""
 
 
-def _is_secret_file(path: Path) -> bool:
-    """Return True when `path` names a private secrets, token, key, or env file."""
-    name = path.name
+_SSH_KEY_NAMES = frozenset({"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys"})
+_NON_SECRET_LITERALS = frozenset(
+    {"0", "1", "true", "false", "True", "False", "{}", "[]", "null", "None", "~", "|", ">"}
+)
+_BLOCK_HEADER_RE = re.compile(r"""^(\s*)(?:-\s*)?["']?([A-Za-z0-9_.-]+)["']?\s*:\s*(?:#.*)?$""")
+_LIST_SCALAR_RE = re.compile(r"""^\s*-\s+(.+?)\s*,?\s*$""")
+
+
+def _is_secret_name(candidate: Path) -> bool:
+    """Return True when `candidate` has a secret filename, suffix, or `.ssh` parent."""
+    name = candidate.name
     lower = name.lower()
-    if lower.startswith(".env") or lower in ("engine.env", "router-token"):
+    if lower.startswith(".env") or lower in ("engine.env", "router-token", *_SSH_KEY_NAMES):
         return True
-    if path.suffix.lower() in (".secrets", ".key", ".pem"):
+    if candidate.suffix.lower() in (".secrets", ".key", ".pem"):
+        return True
+    if ".ssh" in (part.lower() for part in candidate.parts[:-1]):
         return True
     return bool(_SECRET_FILE_RE.search(name))
 
 
+def _is_secret_file(path: Path) -> bool:
+    """Return True when `path` or its resolved target names a private secret or key file."""
+    if _is_secret_name(path):
+        return True
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    return _is_secret_name(resolved)
+
+
+def _clean_secret_scalar(raw_val: str) -> str:
+    """Extract a non-boolean scalar candidate from `raw_val`, or return `''`."""
+    stripped = raw_val.strip()
+    if not stripped:
+        return ""
+    if stripped[0] in ("'", '"'):
+        quote = stripped[0]
+        end_quote = stripped.find(quote, 1)
+        candidate = stripped[1:end_quote] if end_quote > 1 else stripped.strip("\"'")
+    else:
+        candidate = stripped.split(" #", 1)[0].rstrip(",").strip()
+        if candidate in _NON_SECRET_LITERALS:
+            return ""
+    return "" if candidate in _NON_SECRET_LITERALS else candidate
+
+
+def _collect_all_scalars(item: Any, redactor: Redactor) -> None:
+    """Collect every non-boolean string scalar nested inside `item` into `redactor.secrets`."""
+    if isinstance(item, str):
+        if item and item not in _NON_SECRET_LITERALS:
+            redactor.secrets.add(item)
+    elif isinstance(item, Mapping):
+        for nested_val in item.values():
+            _collect_all_scalars(nested_val, redactor)
+    elif isinstance(item, list | tuple):
+        for nested_item in item:
+            _collect_all_scalars(nested_item, redactor)
+
+
 def _collect_reference_secrets(value: Any, redactor: Redactor) -> None:
-    """Collect values under `_SECRET_REFERENCE_KEYS` into `redactor.secrets`."""
+    """Collect values under credential keys and `_SECRET_REFERENCE_KEYS` into `redactor`."""
     if isinstance(value, Mapping):
         for key, item in value.items():
-            if str(key) in _SECRET_REFERENCE_KEYS:
-                if isinstance(item, str) and item:
+            key_str = str(key)
+            if key_str in _SECRET_REFERENCE_KEYS:
+                if isinstance(item, str) and item and item not in _NON_SECRET_LITERALS:
                     redactor.secrets.add(item)
                 elif isinstance(item, Mapping):
                     secret_name = item.get("name")
                     if isinstance(secret_name, str) and len(secret_name) >= 4:
                         redactor.secrets.add(secret_name)
+            elif credential_field(key_str) and isinstance(item, Mapping | list | tuple):
+                _collect_all_scalars(item, redactor)
             else:
                 _collect_reference_secrets(item, redactor)
     elif isinstance(value, list | tuple):
@@ -105,6 +158,7 @@ def _collect_reference_secrets(value: Any, redactor: Redactor) -> None:
 def _build_redactor(text: str = "", extra: Redactor | None = None) -> Redactor:
     """Build a `Redactor` seeded with environment, parsed, and line-level secrets in `text`."""
     redactor = Redactor(extra.secrets if extra is not None else ())
+    redactor.secrets -= _NON_SECRET_LITERALS
     if not text:
         return redactor
     try:
@@ -114,20 +168,36 @@ def _build_redactor(text: str = "", extra: Redactor | None = None) -> Redactor:
     if isinstance(parsed, Mapping | list):
         redactor.references(parsed)
         _collect_reference_secrets(parsed, redactor)
+        redactor.secrets -= _NON_SECRET_LITERALS
+    secret_block_indent: int | None = None
     for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if secret_block_indent is not None and indent <= secret_block_indent:
+            secret_block_indent = None
+        header = _BLOCK_HEADER_RE.match(raw_line)
+        if header is not None:
+            h_key = header[2]
+            if credential_field(h_key) or h_key in _SECRET_REFERENCE_KEYS:
+                secret_block_indent = len(header[1])
+            continue
         match = _KEY_VALUE_LINE_RE.match(raw_line)
-        if match is None:
+        if match is not None:
+            key, raw_val = match[1], match[2]
+            if (
+                secret_block_indent is not None
+                or credential_field(key)
+                or key in _SECRET_REFERENCE_KEYS
+            ) and (candidate := _clean_secret_scalar(raw_val)):
+                redactor.secrets.add(candidate)
             continue
-        key, raw_val = match[1], match[2].strip()
-        if not (credential_field(key) or key in _SECRET_REFERENCE_KEYS):
-            continue
-        if raw_val and raw_val[0] in ("'", '"'):
-            quote = raw_val[0]
-            end_quote = raw_val.find(quote, 1)
-            candidate = raw_val[1:end_quote] if end_quote > 1 else raw_val.strip("\"'")
-        else:
-            candidate = raw_val.split(" #", 1)[0].rstrip(",").strip()
-        if candidate and candidate not in ("{}", "[]", "null", "None", "~", "|", ">"):
+        if (
+            secret_block_indent is not None
+            and (list_match := _LIST_SCALAR_RE.match(raw_line))
+            and (candidate := _clean_secret_scalar(list_match[1]))
+        ):
             redactor.secrets.add(candidate)
     return redactor
 
@@ -172,16 +242,7 @@ def _token_length(line: str, col0: int) -> int:
 
 def _split_path_segments(field_path: str) -> list[str]:
     """Split dotted and bracketed path `field_path` into traversal segments."""
-    segments: list[str] = []
-    for part in field_path.split("."):
-        if not part:
-            continue
-        head, _, rest = part.partition("[")
-        if head:
-            segments.append(head)
-        if rest:
-            segments.extend(f"[{bracket}]" for bracket in re.findall(r"\[([^\]]+)\]", "[" + rest))
-    return segments
+    return re.findall(r"\[[^\]]+\]|[^.\[\]]+", field_path)
 
 
 def _node_span(path: Path, lines: list[str], node: yaml.Node, label: str) -> SourceSpan:
@@ -603,12 +664,17 @@ def _build_snippet_lines(
         start_line = max(1, span.line - 1)
         end_line = min(len(raw_lines), span.line + 1)
         for line_no in range(start_line, end_line + 1):
-            raw_code = raw_lines[line_no - 1].expandtabs(2)
+            orig_code = raw_lines[line_no - 1]
+            raw_code = orig_code.expandtabs(2)
             if line_no == span.line:
+                col0 = max(0, min(span.column - 1, len(orig_code)))
+                end0 = min(len(orig_code), col0 + max(1, span.length))
+                exp_col1 = len(orig_code[:col0].expandtabs(2)) + 1
+                exp_len = max(1, len(orig_code[:end0].expandtabs(2)) - (exp_col1 - 1))
                 safe_code, safe_col1, safe_len = _redact_line_and_span(
                     raw_code,
-                    span.column,
-                    span.length,
+                    exp_col1,
+                    exp_len,
                     redactor,
                 )
                 shown_code, shown_col1, shown_len = _window_code_line(
@@ -701,15 +767,12 @@ def render_diagnostic(
     safe_command = redactor.text(command)
     safe_operation = redactor.text(operation)
     headlines = [redactor.text(item) for item in (problems if problems else [detail])]
-    for idx, headline in enumerate(headlines):
+    for headline in headlines:
         line = Text()
         prefix = f"{safe_command}: {safe_operation}: " if safe_operation else f"{safe_command}: "
         line.append(prefix, style=theme.bad if not theme.no_color else "")
         line.append(headline)
-        if idx == 0 or not spans:
-            console.print(line, soft_wrap=True)
-        else:
-            console.print(line, soft_wrap=True)
+        console.print(line, soft_wrap=True)
 
     snippet_lines = _build_snippet_lines(raw_text, spans, redactor, theme) if spans else []
     for row in snippet_lines:
