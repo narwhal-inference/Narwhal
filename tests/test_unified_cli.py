@@ -497,6 +497,40 @@ def test_every_help_and_welcome_example_command_parses_cleanly():
         assert parsed.command is not None
 
 
+def test_root_help_preserves_installed_commands_on_pipes_and_folds_at_80_columns(
+    monkeypatch, capsys
+):
+    import io
+
+    from narwhal.terminal.help_formatter import render_parser_help
+
+    expected_entries = {
+        "narwhal",
+        "narwhal-attest",
+        "narwhal-check",
+        "narwhal-engine",
+        "narwhal-profile",
+        "narwhal-serve",
+        "narwhal-witness",
+    }
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "60")
+    with pytest.raises(SystemExit) as excinfo:
+        command.main(["--help"])
+    assert excinfo.value.code == 0
+    piped_help = capsys.readouterr().out
+    inventory = piped_help.split("Installed commands:\n", 1)[1]
+    purposes = dict(line.strip().split(maxsplit=1) for line in inventory.splitlines())
+    assert set(purposes) == expected_entries
+    assert all(purposes.values())
+
+    buf = io.StringIO()
+    render_parser_help(command.build_parser(), file=buf, width=80)
+    narrow_help = buf.getvalue()
+    assert all(len(line) <= 80 for line in narrow_help.splitlines())
+    assert "profiles.path of the fleet config" in " ".join(narrow_help.split())
+
+
 def test_deploy_manifest_error_renders_frameless_left_gutter_snippet_and_json_parity(
     tmp_path, monkeypatch, capsys
 ):

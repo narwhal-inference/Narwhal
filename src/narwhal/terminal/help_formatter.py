@@ -306,17 +306,51 @@ def _examples_for(prog: str) -> list[tuple[str, str]]:
     return []
 
 
-def _render_epilog(epilog: str | None, theme: NarwhalTheme) -> list[RenderableType]:
-    """Render `epilog` lines while converting `Documentation:` URLs into `osc8_link` spans."""
+def _render_epilog(
+    epilog: str | None,
+    theme: NarwhalTheme,
+    *,
+    wrap_inventory: bool = True,
+    col_width: int = 18,
+) -> list[RenderableType]:
+    """Render `epilog` lines with `osc8_link` URLs and optional two-column inventory folding."""
     if not epilog:
         return []
     blocks: list[RenderableType] = []
     other_lines: list[str] = []
+
+    def _flush_other() -> None:
+        """Append accumulated non-URL `epilog` text or inventory rows to `blocks`."""
+        trailing = "\n".join(other_lines).strip("\n")
+        other_lines.clear()
+        if not trailing:
+            return
+        if wrap_inventory and "Installed commands:\n" in trailing:
+            before, after = trailing.split("Installed commands:\n", 1)
+            if before.strip():
+                blocks.append(Text(before.strip("\n"), style=theme.muted))
+            rows = [
+                (parts[0], parts[1])
+                for raw_row in after.splitlines()
+                if len(parts := raw_row.strip().split(maxsplit=1)) == 2
+            ]
+            if rows:
+                inv_width = max(col_width, max(len(name) for name, _ in rows) + 2)
+                grid = Table.grid(padding=(0, 2))
+                grid.add_column(no_wrap=True, min_width=inv_width + 2)
+                grid.add_column(ratio=1, overflow="fold")
+                for cmd_name, cmd_desc in rows:
+                    grid.add_row(
+                        Text(f"  {cmd_name}", style=theme.command),
+                        Text(cmd_desc, style=theme.muted),
+                    )
+                blocks.append(Group(Text("Installed commands:", style=theme.strong), grid))
+                return
+        blocks.append(Text(trailing, style=theme.muted))
+
     for line in epilog.splitlines():
         if line.startswith("Documentation: "):
-            if other_lines:
-                blocks.append(Text("\n".join(other_lines).strip(), style=theme.muted))
-                other_lines.clear()
+            _flush_other()
             url = line.removeprefix("Documentation: ").strip()
             blocks.append(
                 Text.assemble(
@@ -326,9 +360,7 @@ def _render_epilog(epilog: str | None, theme: NarwhalTheme) -> list[RenderableTy
             )
         else:
             other_lines.append(line)
-    trailing = "\n".join(other_lines).strip("\n")
-    if trailing:
-        blocks.append(Text(trailing, style=theme.muted))
+    _flush_other()
     return blocks
 
 
@@ -336,6 +368,7 @@ def build_help_renderable(
     parser: argparse.ArgumentParser,
     *,
     theme: NarwhalTheme | None = None,
+    include_epilog: bool = True,
 ) -> RenderableType:
     """Build a frameless, categorized Rich help renderable for `parser`."""
     resolved = active_theme() if theme is None else theme
@@ -413,10 +446,17 @@ def build_help_renderable(
             )
         parts.extend([Text(""), Text("Examples", style=resolved.strong), ex_grid])
 
-    for block in _render_epilog(parser.epilog, resolved):
-        parts.extend([Text(""), block])
+    if include_epilog:
+        for block in _render_epilog(parser.epilog, resolved, col_width=col_width):
+            parts.extend([Text(""), block])
 
     return Group(*parts)
+
+
+def _uses_raw_epilog(parser: argparse.ArgumentParser) -> bool:
+    """Return True when `parser.formatter_class` preserves preformatted `epilog` lines."""
+    fmt = parser.formatter_class
+    return isinstance(fmt, type) and issubclass(fmt, argparse.RawDescriptionHelpFormatter)
 
 
 def render_parser_help(
@@ -427,8 +467,15 @@ def render_parser_help(
 ) -> None:
     """Render categorized Rich `--help` output for `parser` to `file`."""
     stream = sys.stdout if file is None else file
+    is_tty = bool(getattr(stream, "isatty", lambda: False)())
+    raw_epilog = not is_tty and width is None and _uses_raw_epilog(parser)
     console = render_console(file=stream, width=width)
-    console.print(build_help_renderable(parser, theme=active_theme()))
+    resolved = active_theme()
+    console.print(build_help_renderable(parser, theme=resolved, include_epilog=not raw_epilog))
+    if raw_epilog:
+        for block in _render_epilog(parser.epilog, resolved, wrap_inventory=False):
+            console.print(Text(""))
+            console.print(block, soft_wrap=True)
 
 
 class NarwhalArgumentParser(argparse.ArgumentParser):
