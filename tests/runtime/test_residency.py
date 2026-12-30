@@ -195,3 +195,69 @@ async def test_sync_drops_a_removed_engine_and_restarts_a_replaced_one(
     assert not views.view("e0").known
     views.sync([EngineSpec("e1", "http://e1:8000")])
     assert sorted(views.views) == ["e1"]
+
+
+@pytest.mark.anyio
+async def test_refresh_tracks_per_group_block_sizes_and_draft_evictions(
+    views, sidecar, sidecar_client
+):
+    D, E, F = bytes([4]) * 4, bytes([5]) * 4, bytes([6]) * 4
+    X, Y = bytes([10]) * 4, bytes([11]) * 4
+    multi_snap = {
+        "epoch": "ep-mtp",
+        "process_start_time_seconds": 1500.0,
+        "sequence": 10,
+        "block_size": 16,
+        "known": True,
+        "reason": "synchronized",
+        "groups": [
+            {
+                "group": 0,
+                "kind": "full_attention",
+                "sliding_window": None,
+                "block_size": 16,
+                "identities": [b.hex() for b in (A, B, C, D)],
+            },
+            {
+                "group": 1,
+                "kind": "mtp",
+                "sliding_window": None,
+                "block_size": 32,
+                "identities": [b.hex() for b in (X, Y)],
+            },
+        ],
+    }
+    evict_draft = {
+        "epoch": "ep-mtp",
+        "block_size": 16,
+        "changes": [
+            {
+                "sequence": 11,
+                "cleared": False,
+                "groups": {
+                    "1": {
+                        "kind": "mtp",
+                        "sliding_window": None,
+                        "block_size": 32,
+                        "stored": [],
+                        "removed": [Y.hex()],
+                    }
+                },
+            }
+        ],
+    }
+    sidecar.answers += [
+        httpx.Response(200, json=multi_snap),
+        httpx.Response(200, json=evict_draft),
+    ]
+
+    await views.refresh(sidecar_client)
+    assert views.block_sizes() == {16, 32}
+    cached, sequences, matched = views.match({16: [A, B, C, D, E], 32: [X, Y, F]})
+    assert (cached, sequences) == ({"e0": 64}, {"e0": 10})
+    assert matched == {16: [A, B, C, D], 32: [X, Y]}
+
+    await views.refresh(sidecar_client)
+    cached2, sequences2, matched2 = views.match({16: [A, B, C, D, E], 32: [X, Y, F]})
+    assert (cached2, sequences2) == ({"e0": 32}, {"e0": 11})
+    assert matched2 == {16: [A, B], 32: [X]}

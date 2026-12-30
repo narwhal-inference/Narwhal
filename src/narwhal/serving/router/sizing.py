@@ -216,7 +216,10 @@ class RequestSizer:
     def _namespace(
         self, body: dict[str, Any], contract: EngineContract | None
     ) -> CacheNamespace | None:
-        if contract is None or contract.speculative_config not in ("", "disabled"):
+        if contract is None or (
+            contract.speculative_config not in ("", "disabled")
+            and contract.speculative_cache_compatible is not True
+        ):
             return None
         salt = body.get("cache_salt")
         return CacheNamespace(
@@ -253,9 +256,10 @@ class RequestSizer:
             (builds.next, next_iids),
         ):
             sizes = {
-                view.block_size
+                size
                 for iid in iids
-                if (view := views.get(iid)) is not None and view.known and view.block_size
+                if (view := views.get(iid)) is not None
+                for size in view.block_sizes()
             }
             if (
                 sizes

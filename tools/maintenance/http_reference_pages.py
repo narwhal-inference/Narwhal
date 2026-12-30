@@ -963,8 +963,8 @@ SIDECAR = Page(
                 (
                     "`groups`",
                     "list of objects",
-                    "Each cache group with its `group`, `kind`, `sliding_window`, resident "
-                    "block `identities` and count of `unnamed` blocks.",
+                    "Each cache group with its `group`, `kind`, `sliding_window`, `block_size`, "
+                    "resident block `identities` and count of `unnamed` blocks.",
                 ),
                 ("`epoch`", "string", "ID of this sidecar process."),
                 (

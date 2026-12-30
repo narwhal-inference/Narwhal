@@ -61,6 +61,7 @@ class EngineContract:
     kv_role: str = ""
     transfer_mode: str = ""
     speculative_config: str = ""
+    speculative_cache_compatible: bool | None = None
     enforce_handshake_compat: bool | None = True
 
     def fields(self) -> dict[str, str | int | bool | None]:
@@ -69,7 +70,10 @@ class EngineContract:
 
     def fingerprint(self) -> str:
         """Return a 16-hex-character digest of the contract fields."""
-        return canonical_digest(self.fields())[7:23]
+        data = self.fields()
+        if data.get("speculative_cache_compatible") is None:
+            data.pop("speculative_cache_compatible", None)
+        return canonical_digest(data)[7:23]
 
     def missing(self, attested: Collection[str] | None = None) -> list[str]:
         """Return sorted names of unset optional fields attested by the backend."""

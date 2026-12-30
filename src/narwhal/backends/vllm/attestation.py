@@ -340,6 +340,26 @@ def nixl_package(plan: dict) -> str | None:
     return next((name for name in ("nixl", "nixl-rocm") if packages.get(name)), None)
 
 
+_VLLM_COMPATIBLE_SPEC_METHODS = frozenset({"mtp", "eagle", "eagle3"})
+
+
+def speculative_cache_compatible(speculative_config: str) -> bool:
+    """Return True when vLLM publishes complete KV events for `speculative_config`."""
+    if speculative_config in ("", "disabled"):
+        return True
+    try:
+        parsed = json.loads(speculative_config)
+    except ValueError:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    method = parsed.get("method")
+    if not isinstance(method, str):
+        return False
+    lowered = method.strip().lower()
+    return lowered in _VLLM_COMPATIBLE_SPEC_METHODS or lowered.endswith("_mtp")
+
+
 def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
     """Assemble contract fields, provenance paths, and launch metadata for vLLM."""
     run, plan, checked, plan_hash = context.run, context.plan, context.checked, context.plan_hash
@@ -391,6 +411,11 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         raise ValueError("Resolved cache registration differs from the live cache layout")
     if transfer["transfer_mode"] not in {"pull", "push"}:
         raise ValueError("Resolved NIXL transfer mode must be pull or push")
+    spec_config = (
+        option(plan["args"], "--speculative-config")
+        if "--speculative-config" in plan["args"]
+        else "disabled"
+    )
     contract = {
         "connector_version": nixl["nixl_connector_version"],
         "model_dtype": option(plan["args"], "--dtype"),
@@ -401,11 +426,8 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "connector": plan["connector"]["kv_connector"],
         "kv_role": plan["connector"]["kv_role"],
         "transfer_mode": transfer["transfer_mode"],
-        "speculative_config": (
-            option(plan["args"], "--speculative-config")
-            if "--speculative-config" in plan["args"]
-            else "disabled"
-        ),
+        "speculative_config": spec_config,
+        "speculative_cache_compatible": speculative_cache_compatible(spec_config or ""),
         "enforce_handshake_compat": handshake["enforce_handshake_compat"],
     }
     sources = {
@@ -420,6 +442,7 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "kv_role": run / "launch.json",
         "transfer_mode": attempt / "transfer-mode.json",
         "speculative_config": run / "launch.json",
+        "speculative_cache_compatible": run / "launch.json",
         "enforce_handshake_compat": attempt / "handshake-policy.json",
     }
     launch = {

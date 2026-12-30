@@ -181,7 +181,11 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
     if unknown:
         raise ValueError(f"unknown {label} field(s): {', '.join(unknown)}")
 
-    bool_fields = (*CONTRACT_LAYOUT_FLAGS, "enforce_handshake_compat")
+    bool_fields = (
+        *CONTRACT_LAYOUT_FLAGS,
+        "speculative_cache_compatible",
+        "enforce_handshake_compat",
+    )
     for name in bool_fields:
         value = raw.get(name, defaults[name])
         if value is not None and not isinstance(value, bool):
@@ -214,6 +218,7 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         kv_role=cast(str, values["kv_role"]),
         transfer_mode=cast(str, values["transfer_mode"]),
         speculative_config=cast(str, values["speculative_config"]),
+        speculative_cache_compatible=cast(bool | None, values["speculative_cache_compatible"]),
         enforce_handshake_compat=cast(bool | None, values["enforce_handshake_compat"]),
     )
     if not contract.engine_version:

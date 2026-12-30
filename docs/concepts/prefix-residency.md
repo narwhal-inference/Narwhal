@@ -49,7 +49,7 @@ Every event batch carries a sequence number. On startup, the sidecar replays fro
 The sidecar marks the index `known` only while it applies every batch since the last cache clear. The index becomes unknown (with a `reason`) if any of these occur:
 
 - The sidecar misses or cannot read a batch, such as one evicted from the engine's replay buffer before a restarted sidecar requested it.
-- Two cache groups on the engine report different block sizes.
+- A cache group changes its reported block size.
 - The index exceeds its size limits.
 - The cache-event subscription fails or replay is unavailable.
 
@@ -96,10 +96,12 @@ The router skips prefix lookup and estimates the request cold when any of these 
 - The prompt does not supply token IDs and `engine.tokenize` is `false`.
 - The prompt contains fewer than two tokens.
 - The engine returns zero token IDs.
-- `engine_contract` sets `speculative_config` to anything other than `disabled`.
+- `engine_contract` sets `speculative_config` to an active method and `speculative_cache_compatible` is not `true`.
 - The request body includes non-text content, `truncate_prompt_tokens`, or a render field that the backend does not match during tokenization.
 
 vLLM matches `documents` and `reasoning_effort` on Jinja chat templates, and SGLang matches `reasoning_effort`. Requests that set `truncate_prompt_tokens`, `documents` on SGLang, or `reasoning_effort` on vLLM Harmony models bypass prefix lookup.
+
+When an engine enables Multi-Token Prediction (MTP) or EAGLE speculative decoding, the sidecar tracks both target and draft cache groups with per-group block sizes. The router credits only the leading prefix covered by every group so draft-block eviction lowers the matched prefix immediately. Speculative methods without complete KV events keep `speculative_cache_compatible` set to `false` and fall back to cold sizing.
 
 Because `cache_salt` enters the root hash, salted requests match only blocks cached under the same salt.
 

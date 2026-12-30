@@ -53,6 +53,7 @@ def test_a_complete_history_names_the_stored_blocks():
             "group": None,
             "kind": "full_attention",
             "sliding_window": None,
+            "block_size": 2,
             "identities": [i.hex() for i in IDS],
             "unnamed": 0,
         }
@@ -85,9 +86,9 @@ def test_missing_history_makes_residency_unknown_until_a_cache_reset(build, reas
         pytest.param(None, {}, "unreadable cache event", id="undecodable"),
         pytest.param([store(), None], {}, "unreadable cache event", id="unreadable-event"),
         pytest.param(
-            [store(group=0), store((21,), (1, 2, 3, 4), 4, group=1)],
+            [store(group=0), store((21,), (1, 2, 3, 4), 4, group=0)],
             {},
-            "block size 4",
+            "block size",
             id="block-sizes",
         ),
         pytest.param([store()], {"max_blocks": 1}, "1 resident blocks", id="too-many"),
@@ -306,7 +307,7 @@ def test_a_restored_index_continues_from_the_saved_contents(history, later, opti
         pytest.param({"sequence": -2}, {}, "-1 or more", id="sequence"),
         pytest.param({"named": [[11, "x"]]}, {}, "wrong type", id="identity"),
         pytest.param({"groups": [[None, None, None, [[11, None, 0]]]]}, {}, "positive", id="zero"),
-        pytest.param({"groups": [[None, None]]}, {}, "4-item lists", id="group-shape"),
+        pytest.param({"groups": [[None, None]]}, {}, "4- or 5-item lists", id="group-shape"),
     ],
 )
 def test_restore_refuses_contents_it_cannot_use(edit, options, message):
@@ -378,3 +379,85 @@ A, B, C, D = b"a", b"b", b"c", b"d"
 )
 def test_cached_prefix_blocks_applies_each_group_kind_rule(groups, block_size, count):
     assert cached_prefix_blocks(groups, [A, B, C, D], block_size) == count
+
+
+@pytest.mark.parametrize(
+    "draft_kind",
+    [
+        "mtp",
+        "mtp_attention",
+        "draft",
+        "draft_attention",
+        "draft_full_attention",
+        "draft_mla_attention",
+        "speculative",
+        "eagle",
+        "eagle3",
+    ],
+)
+def test_cached_prefix_blocks_bounds_prefix_by_draft_group(draft_kind):
+    groups = [("full_attention", None, {A, B, C, D}), (draft_kind, None, {A, B})]
+
+    assert cached_prefix_blocks(groups, [A, B, C, D], 2) == 2
+
+
+def test_target_and_mtp_groups_with_distinct_block_sizes_track_and_reconcile_evictions():
+    from narwhal.engines.residency import cached_prefix_tokens
+
+    tokens = (1, 2, 3, 4, 5, 6, 7, 8)
+    ids_2 = block_identities(NAMESPACE, tokens, 2)
+    ids_4 = block_identities(NAMESPACE, tokens, 4)
+    # Reuse identical raw hashes (100, 101) across groups to confirm per-group parent isolation.
+    found = index(
+        [
+            store((100, 101), tokens[:4], size=2, group=0, kind="full_attention"),
+            store((100,), tokens[:4], size=4, group=1, kind="mtp"),
+        ],
+        [
+            store((102, 103), tokens[4:], size=2, parent=101, group=0, kind="full_attention"),
+            store((101,), tokens[4:], size=4, parent=100, group=1, kind="mtp"),
+        ],
+    )
+
+    snap = found.snapshot()
+    assert snap["known"] is True
+    assert {g["group"]: g["block_size"] for g in snap["groups"]} == {0: 2, 1: 4}
+    assert found.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 8
+
+    # Evict only the second MTP draft block: target keeps 8 tokens, reconciled hit drops to 4.
+    found.apply(2, [RemovedBlocks((101,), group=1, medium="GPU")])
+    assert found.snapshot()["known"] is True
+    assert found.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 4
+
+    # Save and restore preserves per-group block sizes.
+    restored = ResidencyIndex("m", "t")
+    restored.restore(found.state())
+    assert restored.cached_prefix_tokens({2: ids_2, 4: ids_4}) == 4
+
+    # Direct cached_prefix_tokens aligns to common block multiple (lcm(2, 4) == 4).
+    assert (
+        cached_prefix_tokens(
+            [("full_attention", None, 2, set(ids_2[:3])), ("mtp", None, 4, set(ids_4))],
+            {2: ids_2, 4: ids_4},
+        )
+        == 4
+    )
+    assert (
+        cached_prefix_tokens(
+            [("mamba", None, 2, {ids_2[1]}), ("mtp", None, 4, set(ids_4))],
+            {2: ids_2, 4: ids_4},
+        )
+        == 4
+    )
+
+
+def test_restore_accepts_legacy_four_item_group_records():
+    saved = index([store(group=0, kind="full_attention")]).state()
+    saved["groups"] = [row[:4] for row in saved["groups"]]
+    restored = ResidencyIndex("m", "t")
+
+    restored.restore(saved)
+
+    assert restored.snapshot()["known"] is True
+    assert restored.snapshot()["groups"][0]["block_size"] == 2
+    assert restored.cached_prefix_blocks(IDS) == 2

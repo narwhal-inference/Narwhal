@@ -47,6 +47,7 @@ class TrtllmIdentity(HostStartReader):
         "hybrid_kv_cache_manager",
         "kv_role",
         "transfer_mode",
+        "speculative_cache_compatible",
         "enforce_handshake_compat",
     }
     sequence_flag = "--max_batch_size"
