@@ -85,7 +85,7 @@ When `spec.engines.gpusPerEngine` is set, each `GPU_IDS` entry must list that ex
 - SGLang Mooncake requires one size to divide the other.
 - TensorRT-LLM requires each size in a mixed pair to be a power of two.
 
-On Kubernetes, `narwhal deploy plan` requires every engine to share one GPU count and tensor-parallel size.
+On Kubernetes, `spec.engines.nodes[].gpus` selects per-engine GPU counts and tensor-parallel sizes, and the controller groups matching sizes into per-shape StatefulSets.
 
 Discovery also adds model- and version-specific flags automatically:
 

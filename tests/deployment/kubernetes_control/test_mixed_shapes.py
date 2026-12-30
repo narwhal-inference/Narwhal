@@ -43,6 +43,8 @@ from .conftest import (
 )
 from .test_apiserver import RBAC, helm, put_node
 
+pytestmark = pytest.mark.timeout(30)
+
 ROOT = Path(__file__).resolve().parents[3]
 ENVTEST = binaries()
 
