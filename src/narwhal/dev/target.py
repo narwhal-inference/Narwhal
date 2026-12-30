@@ -615,6 +615,14 @@ def _deletable(root: Path, prepared: bool) -> None:
         )
 
 
+def check_deletable(root: Path) -> None:
+    """Validate that `root` is a local run directory safe for `deploy down --delete`."""
+    if (root / "instance.json").is_file():
+        _deletable(root, prepared=True)
+    elif (root / FLEET_FILE).exists():
+        _deletable(root, prepared=False)
+
+
 def down(
     root: Path,
     *,

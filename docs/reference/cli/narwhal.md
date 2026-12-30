@@ -12,7 +12,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
 | `narwhal completion` | Print shell completion scripts for bash, zsh, or fish. | [`narwhal completion`](#narwhal-completion) |
 | `narwhal card` | Export, check, and list portable profile cards. | [`export`](#narwhal-card-export), [`verify`](#narwhal-card-verify), [`list`](#narwhal-card-list) |
-| `narwhal observe` | Start the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`targets`](#narwhal-observe-targets) |
+| `narwhal observe` | Start, inspect, or stop the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`status`](#narwhal-observe-status), [`down`](#narwhal-observe-down), [`targets`](#narwhal-observe-targets) |
 | `narwhal journal` | Summarize and tail router request journals. | [`narwhal journal`](journal.md) |
 | `narwhal profile` | Measure, refit, merge, and copy engine performance profiles. | [`narwhal profile`](profile.md) |
 | `narwhal check` | Run preflight gates, calibration, output, and KV evidence checks. | [`narwhal check`](check.md) |
@@ -20,7 +20,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal doctor` | Inspect workstation prerequisites, manifests, permissions, and cluster readiness. | [`narwhal doctor`](#narwhal-doctor) |
 | `narwhal diagnostics` | Save the responses and files of a router in a diagnostic bundle. | [`collect`](#narwhal-diagnostics-collect) |
 | `narwhal deploy` | Deploy a fleet to SSH hosts, a Kubernetes cluster or this workstation. | [`narwhal deploy`](deploy.md) |
-| `narwhal fleet` | Inspect, explain, query, stream logs, watch, drain, readmit, join, remove, restart, and reset a deployed fleet. | [`narwhal fleet`](fleet.md) |
+| `narwhal fleet` | Inspect, explain, query, stream logs, watch, open the console, or manage placement and membership. | [`narwhal fleet`](fleet.md) |
 | `narwhal dev` | Send requests to a local fleet and watch its engines. | [`narwhal dev`](dev.md) |
 | `narwhal what-if` | Replay traces against profile cards and compare adaptive vs. fixed fleet splits. | [`narwhal what-if`](what-if.md) |
 
@@ -46,7 +46,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## Shared options
 
-`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `doctor`, `card export`, `card verify`, `card list`, `observe up` and `observe targets` accept these options:
+`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `doctor`, `card export`, `card verify`, `card list`, `observe up`, `observe status`, `observe down` and `observe targets` accept these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -138,7 +138,7 @@ Check workstation prerequisites, manifests, permissions, and cluster readiness.
 
 ```text
 narwhal doctor [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
-               [--run DIR] [--namespace NAME]
+               [--run DIR] [--namespace NAME] [--fix]
 ```
 
 | Option | Type | Default | Description |
@@ -147,6 +147,7 @@ narwhal doctor [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--
 | `--fleet` | path | | NarwhalFleet YAML manifest to check offline. |
 | `--run` | path | | Run directory for local or deployment checks. |
 | `--namespace` | string | | Kubernetes namespace to check with `--target kubernetes`. |
+| `--fix` | flag | | Apply safe local file-permission and manifest remediations. |
 
 ## `narwhal card export`
 
@@ -210,6 +211,31 @@ narwhal observe up [-h] [--format {text,json}] [--ready-timeout READY_TIMEOUT]
 | `--engine-gpu` | string, repeatable | | DCGM exporter entry for an engine GPU, formatted as IID=UUID@ORIGIN. |
 | `--fleet-name` | string | `default` | Fleet label on scraped metric series. |
 | `--alertmanager-url` | string | | Alertmanager HTTP origin. |
+
+## `narwhal observe status`
+
+Inspect the Docker Compose services of the local Prometheus and Grafana monitoring stack.
+
+```text
+narwhal observe status [-h] [--format {text,json}] [--fleet-name FLEET_NAME]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--fleet-name` | string | `default` | Fleet label for the Compose project. |
+
+## `narwhal observe down`
+
+Stop and remove the Docker Compose monitoring project for a fleet.
+
+```text
+narwhal observe down [-h] [--format {text,json}] [--fleet-name FLEET_NAME] [--volumes]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--fleet-name` | string | `default` | Fleet label for the Compose project. |
+| `--volumes` | flag | | Remove named Prometheus and Grafana data volumes. |
 
 ## `narwhal observe targets`
 

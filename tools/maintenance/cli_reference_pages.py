@@ -287,8 +287,9 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal observe`",
-                        "Start the monitoring stack and write Prometheus target files.",
-                        _links("narwhal observe", "up", "targets"),
+                        "Start, inspect, or stop the monitoring stack and write Prometheus "
+                        "target files.",
+                        _links("narwhal observe", "up", "status", "down", "targets"),
                     ),
                     (
                         "`narwhal journal`",
@@ -328,8 +329,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleet`",
-                        "Inspect, explain, query, stream logs, watch, drain, readmit, join, "
-                        "remove, restart, and reset a deployed fleet.",
+                        "Inspect, explain, query, stream logs, watch, open the console, or manage "
+                        "placement and membership.",
                         "[`narwhal fleet`](fleet.md)",
                     ),
                     (
@@ -457,6 +458,8 @@ PAGES: tuple[Page, ...] = (
                         "`--concurrency` applies with `--target ssh` only and is at least 1.",
                         "`--timeout` applies with `--target kubernetes` only and is positive.",
                         "`--delete` applies with `--target kubernetes` and `--target local`.",
+                        "On an interactive terminal, `--delete` prompts for confirmation unless "
+                        "`--yes` or `--format json` is set.",
                         "With `--target local`, `--delete` refuses a run directory whose fleet "
                         "file is not a local fleet. It also refuses a run directory with no "
                         "started fleet that contains a file `init` did not write.",
@@ -614,8 +617,10 @@ PAGES: tuple[Page, ...] = (
                     "both. `--deadline` is positive and at most 86400. `--timeout` is "
                     "positive.\n\n"
                     "With `ENGINE`, `drain` takes one engine out of placement. With `--wave`, it "
-                    "prints an HTTP 503 warning on stderr and drains every member as one "
-                    "whole-wave restart. `drain` prints `drain <engine> at <router>: <outcome>` "
+                    "prompts for confirmation on an interactive terminal (unless `--yes` or "
+                    "`--format json` is set), prints an HTTP 503 warning on stderr, and drains "
+                    "every member as one whole-wave restart. `drain` prints "
+                    "`drain <engine> at <router>: <outcome>` "
                     "for each target, adding the router's reason when the outcome is not "
                     "`ok`. When `drain` fails before finding the primary router, it omits "
                     "` at <router>`.\n\n" + DRAIN_OUTCOMES,
@@ -647,7 +652,9 @@ PAGES: tuple[Page, ...] = (
                     "remove",
                     "The target rules of `status` apply. `--deadline` is positive and at most "
                     "86400. `--timeout` is positive.\n\n"
-                    "`remove` sends `DELETE /narwhal/engines/<engine>` and prints "
+                    "`remove` prompts for confirmation on an interactive terminal unless `--yes` "
+                    "or `--format json` is set. It sends `DELETE /narwhal/engines/<engine>` and "
+                    "prints "
                     "`remove <engine> at <router>: <outcome>`. Without `--wait`, `remove` "
                     "prints `ok (leaving)` when the router returns HTTP 202. Once the engine "
                     "leaves, `remove` prints the step to stop its process and sidecar. When "
@@ -669,7 +676,9 @@ PAGES: tuple[Page, ...] = (
                     "With `--role`, `restart` runs `stop`, `start`, and `verify` for `router` or "
                     "`standby-router` (`router-0` or `router-1` on Kubernetes). It refuses when "
                     "the peer in a pair is not ready, and requires `--allow-outage` for a single "
-                    "router. When a step fails, `restart` exits with status 4 and prints "
+                    "router. On an interactive terminal, `--allow-outage` prompts for "
+                    "confirmation unless `--yes` or `--format json` is set. When a step fails, "
+                    "`restart` exits with status 4 and prints "
                     "`Continue with: <command>`.\n\n" + RESTART_OUTCOMES,
                 ),
                 (
@@ -705,13 +714,20 @@ PAGES: tuple[Page, ...] = (
                     "Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. "
                     "`--repeat`, `--concurrency`, and `--max-tokens` are positive.",
                 ),
+                (
+                    "console",
+                    FLEET_TARGETS.format(name="console")
+                    + " `console` opens a tabbed terminal view with Watch, Explain, Logs, "
+                    "Journal, and Ask over one shared connection. `console` rejects `--format "
+                    "json`. `--interval`, `--tail`, `--max-tokens`, and `--timeout` are positive.",
+                ),
             ),
         ),
         description="Commands and options for narwhal fleet, with types and defaults.",
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and manages placement or membership. "
-                "Its eleven commands are "
+                "Its twelve commands are "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -724,9 +740,10 @@ PAGES: tuple[Page, ...] = (
                     "watch",
                     "explain",
                     "logs",
+                    "ask",
                 )
                 + ", and "
-                + _links("narwhal fleet", "ask")
+                + _links("narwhal fleet", "console")
                 + ". For procedures, see [Checking fleet state](../../operate/state.md), "
                 "[Draining and readmitting](../../operate/drain.md), "
                 "[Restarting](../../operate/restart-engines.md), and "

@@ -508,3 +508,111 @@ def test_run_console_reuses_one_ssh_tunnel_across_watch_explain_and_ask(
     assert fleet_console.run_console(args, keys=keys, out=out) == 0
     assert forward_opens == 1
     assert seen_sockets == [{"http://10.0.0.1:8000": sock_path}]
+
+
+def test_run_console_rejects_non_positive_tail_and_max_tokens(capsys):
+    from narwhal import command
+
+    parser = command.build_parser()
+    for bad_flag in ("--tail", "--max-tokens"):
+        args = parser.parse_args(
+            ["fleet", "console", "--router", "http://127.0.0.1:8000", bad_flag, "0"]
+        )
+        assert fleet_cli.run(args) == 2
+        assert bad_flag in capsys.readouterr().err
+
+
+def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, monkeypatch):
+    from narwhal import command
+    from narwhal.dev import deploy_commands
+
+    class _TTYIn(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    parser = command.build_parser()
+
+    called_ssh = 0
+
+    def fake_ssh(_args, _timeout, console=None):
+        nonlocal called_ssh
+        _ = console
+        called_ssh += 1
+        return {
+            "action": "drain",
+            "outcome": "ok",
+            "router": "http://127.0.0.1:8000",
+            "changes": [],
+        }
+
+    monkeypatch.setattr(fleet_cli, "_ssh", fake_ssh)
+    monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
+    monkeypatch.setattr("sys.stdout", _FakeTTYOut())
+
+    declined = parser.parse_args(["fleet", "drain", "--wave", "--router", "http://127.0.0.1:8000"])
+    assert fleet_cli.run(declined) == 130
+    assert called_ssh == 0
+
+    bypassed = parser.parse_args(
+        ["fleet", "drain", "--wave", "--yes", "--router", "http://127.0.0.1:8000"]
+    )
+    assert fleet_cli.run(bypassed) == 0
+    assert called_ssh == 1
+
+    monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
+    monkeypatch.setattr("sys.stdout", _FakeTTYOut())
+    remove_declined = parser.parse_args(
+        ["fleet", "remove", "n1", "--router", "http://127.0.0.1:8000"]
+    )
+    assert fleet_cli.run(remove_declined) == 130
+    assert called_ssh == 1
+
+    fleet_yaml = tmp_path / "narwhal-fleet.yaml"
+    fleet_yaml.write_text("kind: NarwhalFleet\n", encoding="utf-8")
+    run_dir = tmp_path / "run-ssh"
+    run_dir.mkdir()
+    monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
+    monkeypatch.setattr("sys.stdout", _FakeTTYOut())
+    restart_declined = parser.parse_args(
+        [
+            "fleet",
+            "restart",
+            "--role",
+            "router",
+            "--allow-outage",
+            "--fleet",
+            str(fleet_yaml),
+            "--run",
+            str(run_dir),
+        ]
+    )
+    assert fleet_cli.run(restart_declined) == 130
+    assert called_ssh == 1
+
+    local_run = tmp_path / "local-dev"
+    local_run.mkdir()
+    (local_run / "instance.json").write_text("{}", encoding="utf-8")
+    down_calls = 0
+
+    def fake_local_down(_root: Path, *, delete: bool = False, on_progress=None):
+        nonlocal down_calls
+        _ = (delete, on_progress)
+        down_calls += 1
+        return {"status": "removed", "run": str(local_run), "stopped": []}
+
+    monkeypatch.setattr(deploy_commands.local_target, "down", fake_local_down)
+    monkeypatch.setattr(deploy_commands.local_target, "check_deletable", lambda _root: None)
+
+    monkeypatch.setattr("sys.stdin", _TTYIn("n\n"))
+    monkeypatch.setattr("sys.stdout", _FakeTTYOut())
+    down_declined = parser.parse_args(
+        ["deploy", "down", "--target", "local", "--run", str(local_run), "--delete"]
+    )
+    assert deploy_commands.local_command(down_declined) == 130
+    assert down_calls == 0
+
+    down_yes = parser.parse_args(
+        ["deploy", "down", "--target", "local", "--run", str(local_run), "--delete", "--yes"]
+    )
+    assert deploy_commands.local_command(down_yes) == 0
+    assert down_calls == 1

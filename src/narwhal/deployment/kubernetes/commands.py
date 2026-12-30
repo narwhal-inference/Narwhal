@@ -11,6 +11,7 @@ from typing import Any
 
 from ... import command_results as results
 from ...terminal.activity_view import notify_completion
+from ...terminal.confirm import confirm_blast_radius
 from ..capacity import feasibility
 from ..capacity.estimate import UNDERIVED, config_path, estimate, estimate_field, workstation_config
 from ..capacity.estimate import priced as price_env
@@ -669,6 +670,18 @@ def _cluster_down(args: argparse.Namespace, env: dict[str, str]) -> int:
                 f"down changed nothing: {_own(managers)} the fleet's spec; set "
                 "spec.stopped through them"
             )
+        namespace = env.get(cluster_client.NAMESPACE) or "default"
+        if args.delete and not confirm_blast_radius(
+            command="narwhal deploy",
+            action="down --delete",
+            target_summary=f"kubernetes namespace {namespace} ({directory})",
+            impact=(
+                f"Stops the fleet and deletes the {fleet_resource.KIND} resource in {namespace}."
+            ),
+            assume_yes=bool(getattr(args, "yes", False)),
+        ):
+            results.set_status("interrupted")
+            return 130
         processes = _recorded_processes(session)
         uid = live["metadata"]["uid"]
         try:

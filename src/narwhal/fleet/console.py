@@ -455,9 +455,9 @@ def _read_local_journal_snapshot(directory: Path | None, tail: int) -> dict[str,
         "summary": None,
         "rows": [],
         "note": (
-            f"No journal.jsonl under {directory}; showing live router telemetry."
+            f"No journal.jsonl under {directory}. Showing live router telemetry."
             if directory is not None
-            else "Remote request journal is not mounted locally; showing live router telemetry."
+            else "Remote request journal is not mounted locally. Showing live router telemetry."
         ),
     }
 
@@ -472,8 +472,10 @@ def open_console_session(
     from ..deployment.spec import fleet_spec
 
     env: Mapping[str, str] = os.environ if environ is None else environ
-    tail = int(getattr(args, "tail", DEFAULT_TAIL) or DEFAULT_TAIL)
-    max_tokens = int(getattr(args, "max_tokens", DEFAULT_MAX_TOKENS) or DEFAULT_MAX_TOKENS)
+    raw_tail = getattr(args, "tail", None)
+    tail = DEFAULT_TAIL if raw_tail is None else int(raw_tail)
+    raw_max_tokens = getattr(args, "max_tokens", None)
+    max_tokens = DEFAULT_MAX_TOKENS if raw_max_tokens is None else int(raw_max_tokens)
     interval = float(getattr(args, "interval", 1.0) or 1.0)
     if tail < 1:
         raise ValueError("--tail must be at least 1")
@@ -504,7 +506,9 @@ def open_console_session(
                 m_resp.raise_for_status()
                 payload = st_resp.json()
                 if not isinstance(payload, dict):
-                    raise ValueError(f"router {router_url} answered /narwhal/state with non-object")
+                    raise ValueError(
+                        f"router {router_url} returned a non-object /narwhal/state response"
+                    )
                 return payload, m_resp.text
 
             def fetch_local_logs(limit: int) -> tuple[list[deploy_logs.LogLine], str | None]:
@@ -2333,13 +2337,15 @@ def run_console(
         return failure("narwhal", context, err, 2)
 
     try:
+        raw_tail = getattr(args, "tail", None)
+        tail = DEFAULT_TAIL if raw_tail is None else int(raw_tail)
+        raw_max_tokens = getattr(args, "max_tokens", None)
+        max_tokens = DEFAULT_MAX_TOKENS if raw_max_tokens is None else int(raw_max_tokens)
         with open_console_session(args, environ=environ) as session:
             app = FleetConsole(
                 session,
-                tail=int(getattr(args, "tail", DEFAULT_TAIL) or DEFAULT_TAIL),
-                max_tokens=int(
-                    getattr(args, "max_tokens", DEFAULT_MAX_TOKENS) or DEFAULT_MAX_TOKENS
-                ),
+                tail=tail,
+                max_tokens=max_tokens,
                 keys=keys,
                 out=out,
                 stdin=stdin,

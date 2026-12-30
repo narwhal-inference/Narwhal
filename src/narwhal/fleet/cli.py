@@ -35,6 +35,7 @@ from ..deployment import target_infer
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
 from ..terminal.activity_view import notify_completion
+from ..terminal.confirm import add_yes_argument, confirm_blast_radius
 from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart
@@ -279,6 +280,7 @@ def add_commands(commands: Any) -> None:
                 metavar="SECONDS",
                 help=f"drain timeout in seconds, at most {MAX_DEADLINE_SECONDS:g} (default: 300)",
             )
+            add_yes_argument(verb)
         if name in ("drain", "remove"):
             wait_help = (
                 "wait until the engine is drained, the wave is ready to stop, or the drain "
@@ -309,6 +311,9 @@ def add_commands(commands: Any) -> None:
             + " and for the response of the fleet controller "
             f"(default: {TIMEOUT_SECONDS:g})",
         )
+    from . import console as fleet_console
+
+    fleet_console.add_console_parser(verbs)
 
 
 def _defaults(args: argparse.Namespace) -> None:
@@ -2183,6 +2188,60 @@ def _ask_action(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _fleet_target_summary(args: argparse.Namespace) -> str:
+    """Format a concise target label for blast-radius confirmation prompts."""
+    where = (
+        str(args.fleet)
+        if args.fleet is not None
+        else str(args.namespace)
+        if getattr(args, "namespace", None)
+        else str(args.run)
+        if args.run is not None
+        else ", ".join(args.router)
+        if getattr(args, "router", None)
+        else "default"
+    )
+    return f"{args.target} ({where})"
+
+
+def _confirm_fleet_action(args: argparse.Namespace) -> bool:
+    """Prompt for confirmation on traffic-impacting fleet actions unless `--yes` is set."""
+    assume_yes = bool(getattr(args, "yes", False))
+    if args.action == "drain" and bool(getattr(args, "wave", False)):
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action="drain --wave",
+            target_summary=_fleet_target_summary(args),
+            impact=(
+                "Drains every member engine together. The router returns HTTP 503 until every "
+                "engine rejoins placement."
+            ),
+            assume_yes=assume_yes,
+        )
+    if args.action == "remove":
+        engine_id = str((getattr(args, "engines", None) or [""])[0])
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action=f"remove {engine_id}".strip(),
+            target_summary=_fleet_target_summary(args),
+            impact=f"Drains {engine_id} and removes it from router membership.",
+            assume_yes=assume_yes,
+        )
+    if args.action == "restart" and bool(getattr(args, "allow_outage", False)):
+        role_name = str(getattr(args, "role", None) or "router")
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action=f"restart --role {role_name} --allow-outage",
+            target_summary=_fleet_target_summary(args),
+            impact=(
+                f"Restarts {role_name} without a ready standby router and interrupts serving "
+                "traffic."
+            ),
+            assume_yes=assume_yes,
+        )
+    return True
+
+
 def run(args: argparse.Namespace) -> int:
     """Dispatch the selected `narwhal fleet` subcommand, log it, and return its exit code."""
     results.set_operation("fleet " + args.action)
@@ -2194,6 +2253,10 @@ def run(args: argparse.Namespace) -> int:
         return _logs_action(args)
     if args.action == "ask":
         return _ask_action(args)
+    if args.action == "console":
+        from . import console as fleet_console
+
+        return fleet_console.run_console(args)
     context = f"fleet {args.action}"
     default_timeout = (
         max(TIMEOUT_SECONDS, float(args.deadline) + 120.0)
@@ -2209,6 +2272,9 @@ def run(args: argparse.Namespace) -> int:
     tty_console = None if args.action == "status" else interactive_console(json=results.json_mode())
     try:
         _check(args)
+        if not _confirm_fleet_action(args):
+            results.set_status("interrupted")
+            return 130
         if args.run is not None and args.action != "status":
             results.add_artifact("action_log", record.path(args.run.resolve()))
         if args.target == "kubernetes":

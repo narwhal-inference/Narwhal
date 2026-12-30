@@ -28,6 +28,7 @@ from ..deployment.pipeline.command_rows import (
     stopped_stages,
 )
 from ..deployment.spec import inputs as deploy_inputs
+from ..terminal.confirm import confirm_blast_radius
 from ..terminal.console import active_theme
 from . import downloads
 from . import target as local_target
@@ -491,6 +492,25 @@ def _print_local_down_summary(console: Console, directory: Path, found: dict[str
 
 def _local_down(args: argparse.Namespace, directory: Path) -> int:
     """Stop the local fleet and optionally remove its run directory."""
+    if args.delete:
+        try:
+            local_target.check_deletable(directory)
+        except local_target.NotDeletable as error:
+            invalid(args.action, [str(error)])
+            results.set_data({"run": str(directory)})
+            return 2
+        if not confirm_blast_radius(
+            command="narwhal deploy",
+            action="down --delete",
+            target_summary=f"local ({directory})",
+            impact=(
+                f"Stops the local fleet and deletes {directory}, including logs and downloaded "
+                "assets."
+            ),
+            assume_yes=bool(getattr(args, "yes", False)),
+        ):
+            results.set_status("interrupted")
+            return 130
     console = progress.terminal(results.json_mode())
     try:
         if console is not None:
