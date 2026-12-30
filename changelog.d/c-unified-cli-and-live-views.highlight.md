@@ -1,1 +1,0 @@
-**Unified CLI and live operator views:** `narwhal` unifies profiling, preflight, trials, manifest checks, diagnostics, redacted logs, port tunnels, journal summaries, and controller-served Kubernetes `fleet watch`.
