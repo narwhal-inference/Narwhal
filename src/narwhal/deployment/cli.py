@@ -61,13 +61,14 @@ ROUTER_PAIR_HELP = (
 )
 
 DESCRIPTIONS = {
-    "init": "Write a NarwhalFleet file for SSH hosts or for this workstation. With --target "
-    "ssh, pull the release's host image on each host and inspect the host from it. Read the "
-    "model's config.json and checkpoint digest there. Fetch a hf:// or s3:// model once to "
-    "learn its digest. Write a secrets file beside the fleet file with a generated router "
-    "token, and with an engine key when --engine-key is set. With --target local, write a "
-    "fleet file that names a dev template into the run directory, and download the engine "
-    "build, model and tokenizer files that the template pins.",
+    "init": "Write a NarwhalFleet file for SSH hosts, Kubernetes, or this workstation. With "
+    "--target ssh, pull the release's host image on each host and inspect the host from it. "
+    "Read the model's config.json and checkpoint digest there. Fetch a hf:// or s3:// model "
+    "once to learn its digest. Write a secrets file beside the fleet file with a generated "
+    "router token, and with an engine key when --engine-key is set. With --target kubernetes, "
+    "write a validated cluster NarwhalFleet manifest. With --target local, write a fleet file "
+    "that names a dev template into the run directory, and download the engine build, model "
+    "and tokenizer files that the template pins.",
     "plan": "Check the deployment inputs and print whether run would run or skip each stage, "
     "and why. On SSH hosts, also check the Docker daemon and the listening ports of each "
     "host.",
@@ -627,17 +628,46 @@ def _first_run_options(action: argparse.ArgumentParser) -> None:
 def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--target",
-        choices=("ssh", "local"),
+        choices=("ssh", "kubernetes", "local"),
         default="ssh",
-        help="deployment target: ssh for SSH hosts, or local for this workstation "
-        "(default: %(default)s)",
+        help="deployment target: ssh, kubernetes, or local (default: %(default)s)",
     )
     action.add_argument(
         "--out",
         type=Path,
-        help=f"NarwhalFleet output path for --target ssh (default: {deploy_init.FLEET_FILE}). "
-        "init writes a companion -secrets file beside it and refuses to overwrite existing "
-        "files",
+        help="output path for the NarwhalFleet manifest on --target ssh or --target kubernetes, "
+        f"with a companion -secrets file on SSH hosts (default: {deploy_init.FLEET_FILE})",
+    )
+    action.add_argument(
+        "--fleet",
+        type=Path,
+        metavar="FILE",
+        help="output path alias for --out on --target kubernetes or --target ssh "
+        f"(default: {deploy_init.FLEET_FILE})",
+    )
+    action.add_argument(
+        "--namespace",
+        metavar="NAME",
+        help="cluster namespace in metadata.namespace for --target kubernetes "
+        f"(default: {deploy_init.KUBERNETES_NAMESPACE})",
+    )
+    action.add_argument(
+        "--model-claim",
+        metavar="CLAIM",
+        help="claim name for the PersistentVolumeClaim in spec.engines.modelVolume on "
+        f"--target kubernetes (default: {deploy_init.KUBERNETES_MODEL_CLAIM})",
+    )
+    action.add_argument(
+        "--engines",
+        type=int,
+        metavar="N",
+        help="number of engine nodes from 1 to 64 in spec.engines.nodeCount for "
+        "--target kubernetes",
+    )
+    action.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite an existing NarwhalFleet output file on --target kubernetes",
     )
     release = action.add_mutually_exclusive_group()
     release.add_argument(
@@ -1023,6 +1053,76 @@ def _tunnel_dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> in
     return 0
 
 
+def _kubernetes_init_command(args: argparse.Namespace) -> int:
+    """Validate `--target kubernetes` flags and write a cluster `NarwhalFleet` manifest."""
+    from .pipeline import progress
+    from .ssh.commands import unsigned_note
+
+    refused = [
+        f"--{option.replace('_', '-')} applies to --target local only"
+        for option in ("run", "template", "engine_count", "port_base", "accelerator")
+        if getattr(args, option, None) is not None
+    ]
+    refused.extend(
+        f"--{option.replace('_', '-')} applies to --target ssh only"
+        for option in (
+            "hosts",
+            "known_hosts",
+            "jump",
+            "router_pair",
+            "engine_key",
+            "model_token_env",
+            "interface",
+        )
+        if getattr(args, option, None)
+    )
+    if args.fleet is not None and args.out is not None and args.fleet != args.out:
+        refused.append("give --fleet or --out, not both with different paths")
+    if args.namespace and args.name and args.namespace != args.name:
+        refused.append("give --namespace (metadata.name is always 'fleet' on Kubernetes)")
+    if args.skip_signature_check and args.release_manifest is None:
+        refused.append(
+            "--skip-signature-check needs --release-manifest FILE: only a manifest built "
+            "locally has no release signature"
+        )
+    if refused:
+        invalid("init", refused)
+        return 2
+    if args.skip_signature_check:
+        print(f"Note: {unsigned_note(args)}")
+    out = args.fleet or args.out or Path(deploy_init.FLEET_FILE)
+    namespace = args.namespace or args.name or deploy_init.KUBERNETES_NAMESPACE
+    written = deploy_init.kubernetes_init(
+        out,
+        namespace=namespace,
+        model=args.model,
+        model_claim=args.model_claim or deploy_init.KUBERNETES_MODEL_CLAIM,
+        backend=args.backend or "",
+        transport=args.transport,
+        engines=args.engines,
+        gpus_per_engine=args.gpus_per_engine,
+        release=args.release,
+        release_file=args.release_manifest,
+        signed=not args.skip_signature_check,
+        force=bool(args.force),
+    )
+    results.add_artifact("fleet", written.out)
+    results.set_data(written.data())
+    console = progress.terminal(results.json_mode())
+    if console is not None:
+        progress.print_written(
+            console, str(written.out), written.facts, written.notes, written.warnings
+        )
+    else:
+        for note in written.notes:
+            print(note)
+        print(f"Wrote {written.out}")
+    print("Then:")
+    for step in written.next_steps:
+        print(f"  {step}")
+    return 0
+
+
 def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.action == "logs":
         return _logs_command(args, environ)
@@ -1037,6 +1137,15 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             invalid(args.action, [str(error)])
             return 2
     if getattr(args, "target", None) == "local" and args.action in (*STAGE_COMMANDS, "init"):
+        if args.action == "init":
+            refused_local = [
+                f"--{opt.replace('_', '-')} does not apply to --target local"
+                for opt in ("fleet", "namespace", "model_claim", "engines", "force")
+                if getattr(args, opt, None)
+            ]
+            if refused_local:
+                invalid("init", refused_local)
+                return 2
         return local_command(args)
     if args.action == "roll":
         if args.target is None:
@@ -1092,6 +1201,20 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             and sys.stdout.isatty()
         ):
             return init_wizard.run_init_wizard()
+        if args.target == "kubernetes":
+            return _kubernetes_init_command(args)
+        refused_ssh = [
+            f"--{opt.replace('_', '-')} applies to --target kubernetes only"
+            for opt in ("namespace", "model_claim", "engines", "force")
+            if getattr(args, opt, None)
+        ]
+        if args.fleet is not None and args.out is not None and args.fleet != args.out:
+            refused_ssh.append("give --out or --fleet, not both with different paths")
+        if refused_ssh:
+            invalid("init", refused_ssh)
+            return 2
+        if args.out is None and args.fleet is not None:
+            args.out = args.fleet
         return init_command(args, env)
     if args.action == "discover":
         return discover_command(args, env)
