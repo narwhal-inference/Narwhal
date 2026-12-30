@@ -75,7 +75,8 @@ COMPLETE_FLEET = """{
     "model_dtype": "bfloat16", "kv_heads": 8, "head_size": 128, "hidden_layers": 32,
     "attention_backend": "TEST_ATTN", "kv_cache_dtype": "auto", "cross_layers_blocks": false,
     "hybrid_kv_cache_manager": false, "connector": "NixlConnector", "kv_role": "kv_both",
-    "transfer_mode": "pull", "speculative_config": "none", "enforce_handshake_compat": true},
+    "transfer_mode": "pull", "speculative_config": "none", "speculative_cache_compatible": true,
+    "enforce_handshake_compat": true},
   "hardware": {"accelerator": "accel", "accelerators_per_engine": 2, "tensor_parallel": 2}
 }"""
 

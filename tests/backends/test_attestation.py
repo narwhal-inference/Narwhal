@@ -114,6 +114,7 @@ def test_vllm_evidence_records_the_contract_from_the_live_captures(vllm_attempt)
         "kv_role": "kv_both",
         "transfer_mode": "pull",
         "speculative_config": "disabled",
+        "speculative_cache_compatible": True,
         "enforce_handshake_compat": True,
     }
     assert evidence.launch == {"ucx_version": "1.22.0", "peer_release": True}
@@ -168,6 +169,46 @@ def test_vllm_evidence_records_a_hybrid_cache_and_a_speculative_configuration(vl
     contract = launcher("vllm").attestation_evidence(context).contract
 
     assert (contract["hybrid_kv_cache_manager"], contract["speculative_config"]) == (True, "{}")
+    assert contract["speculative_cache_compatible"] is False
+
+
+@pytest.mark.parametrize(
+    ("spec_cfg", "compatible"),
+    [
+        ('{"method": "mtp", "num_speculative_tokens": 1}', True),
+        ('{"method": "qwen3_5_mtp", "num_speculative_tokens": 2}', True),
+        ('{"method": "deepseek_mtp", "num_speculative_tokens": 1}', True),
+        ('{"method": "eagle", "model": "/draft"}', True),
+        ('{"method": "eagle3", "model": "/draft"}', True),
+        ('{"method": "ngram", "prompt_lookup_max": 4}', False),
+        ('{"method": "ngram_gpu", "prompt_lookup_max": 4}', False),
+        ('{"method": "draft_model", "model": "/draft"}', False),
+        ('{"method": "suffix"}', False),
+        ('{"method": "dflash"}', False),
+        ("not-json", False),
+    ],
+    ids=[
+        "mtp",
+        "qwen3_5_mtp",
+        "deepseek_mtp",
+        "eagle",
+        "eagle3",
+        "ngram",
+        "ngram_gpu",
+        "draft_model",
+        "suffix",
+        "dflash",
+        "invalid-json",
+    ],
+)
+def test_vllm_evidence_attests_speculative_cache_compatibility(vllm_attempt, spec_cfg, compatible):
+    context = vllm_attempt(args=["--speculative-config", spec_cfg])
+
+    evidence = launcher("vllm").attestation_evidence(context)
+
+    assert evidence.contract["speculative_config"] == spec_cfg
+    assert evidence.contract["speculative_cache_compatible"] is compatible
+    assert evidence.sources["speculative_cache_compatible"].name == "launch.json"
 
 
 @pytest.mark.parametrize(
@@ -410,12 +451,54 @@ def test_sglang_evidence_records_the_server_contract_and_bootstrap(sglang_contex
     assert (contract["model_dtype"], contract["attention_backend"]) == ("bfloat16", "triton")
     assert contract["kv_cache_dtype"] == "auto"
     assert (contract["connector"], contract["speculative_config"]) == ("mooncake", "disabled")
+    assert contract["speculative_cache_compatible"] is True
     assert evidence.launch == {
         "bootstrap": {"bootstrap_host": "10.0.0.1", "bootstrap_port": 8998},
         "role_switch": True,
         "decode_cuda_graph_memory_gb": 2,
         "max_running_requests": 8,
     }
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "expected_cfg", "compatible"),
+    [
+        (None, "disabled", True),
+        ("NONE", "NONE", True),
+        ("EAGLE", "EAGLE", True),
+        ("EAGLE3", "EAGLE3", True),
+        ("NEXTN", "NEXTN", True),
+        ("FROZEN_KV_MTP", "FROZEN_KV_MTP", True),
+        ("NGRAM", "NGRAM", False),
+        ("STANDALONE", "STANDALONE", False),
+        ("DFLASH", "DFLASH", False),
+        ("DSPARK", "DSPARK", False),
+        ("UNKNOWN", "UNKNOWN", False),
+    ],
+    ids=[
+        "disabled",
+        "none",
+        "eagle",
+        "eagle3",
+        "nextn",
+        "frozen-kv-mtp",
+        "ngram",
+        "standalone",
+        "dflash",
+        "dspark",
+        "unknown",
+    ],
+)
+def test_sglang_evidence_attests_speculative_cache_compatibility(
+    sglang_context, algorithm, expected_cfg, compatible
+):
+    context = sglang_context(server={**SGLANG_INFO, "speculative_algorithm": algorithm})
+
+    evidence = launcher("sglang").attestation_evidence(context)
+
+    assert evidence.contract["speculative_config"] == expected_cfg
+    assert evidence.contract["speculative_cache_compatible"] is compatible
+    assert evidence.sources["speculative_cache_compatible"].name == "server-info.json"
 
 
 @pytest.mark.parametrize(
@@ -547,6 +630,8 @@ def test_trtllm_evidence_records_the_configuration_contract(tmp_path):
     assert evidence.engine_version == "1.4.0"
     assert (contract["model_dtype"], contract["kv_cache_dtype"]) == ("bfloat16", "auto")
     assert (contract["connector"], contract["speculative_config"]) == ("UCX", '{"a": 2, "b": 1}')
+    assert contract["speculative_cache_compatible"] is None
+    assert "speculative_cache_compatible" not in evidence.sources
 
 
 def test_trtllm_evidence_attests_launch_kv_cache_dtype(tmp_path, runtime):

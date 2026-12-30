@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Sequence
@@ -25,7 +26,20 @@ MAX_TRACKED_PAGES = 4_000_000
 MAX_RETAINED_CHANGES = 1_000
 MAX_RETAINED_CHANGE_BLOCKS = 100_000
 FULL_KINDS = frozenset({None, "full_attention", "mla_attention", "sink_full_attention"})
-WINDOW_KINDS = frozenset({"sliding_window", "sliding_window_mla"})
+DRAFT_KINDS = frozenset(
+    {
+        "mtp",
+        "mtp_attention",
+        "draft",
+        "draft_attention",
+        "draft_full_attention",
+        "draft_mla_attention",
+        "speculative",
+        "eagle",
+        "eagle3",
+    }
+)
+WINDOW_KINDS = frozenset({"sliding_window", "sliding_window_mla", "draft_sliding_window"})
 BOUNDARY_KINDS = frozenset({"mamba"})
 
 
@@ -83,6 +97,7 @@ def _plain(value: Any) -> Any:
 class _Group:
     kind: str | None
     window: int | None = None
+    block_size: int | None = None
     blocks: dict[Hashable, list[Any]] = field(default_factory=dict)
     names: Counter[bytes] = field(default_factory=Counter)
 
@@ -367,6 +382,7 @@ class ResidencyIndex:
             groups[str(key)] = {
                 "kind": None if group is None else group.kind,
                 "sliding_window": None if group is None else group.window,
+                "block_size": None if group is None else group.block_size,
                 "stored": stored,
                 "removed": removed,
             }
@@ -400,7 +416,7 @@ class ResidencyIndex:
                 "sequence": self.sequence,
                 "block_size": self.block_size,
                 "groups": [
-                    [key, g.kind, g.window, Records(g.blocks, _block_record)]
+                    [key, g.kind, g.window, Records(g.blocks, _block_record), g.block_size]
                     for key, g in self._groups.items()
                 ],
                 "named": Records(self._named, _named_record),
@@ -429,10 +445,20 @@ class ResidencyIndex:
         # Unpacking allocates a new object per hash occurrence. Intern hashes to save memory.
         shared: dict[Any, Any] = {}
         groups: dict[int | None, _Group] = {}
-        for key, kind, window, blocks in _records(state.get("groups"), 4, "groups"):
+        raw_groups = state.get("groups")
+        if not isinstance(raw_groups, list) or not all(
+            isinstance(item, list) and len(item) in (4, 5) for item in raw_groups
+        ):
+            raise ValueError("saved groups must be a list of 4- or 5-item lists")
+        for row in raw_groups:
+            key, kind, window, blocks = row[:4]
+            group_size = row[4] if len(row) == 5 else block_size
+            if group_size is not None:
+                _count(group_size, "group block size")
             group = _Group(
                 _typed(kind, str, "group kind", optional=True),
                 _typed(window, int, "sliding window", optional=True),
+                group_size,
             )
             for block_hash, identity, copies in _records(blocks, 3, "blocks"):
                 identity = _shared(shared, _typed(identity, bytes, "identity", optional=True))
@@ -496,28 +522,58 @@ class ResidencyIndex:
     def _gpu(medium: str | None) -> bool:
         return medium is None or medium == GPU_MEDIUM
 
+    def _named_for_size(
+        self, block_hash: Hashable, block_size: int, preferred: _Group
+    ) -> bytes | None:
+        if (entry := preferred.blocks.get(block_hash)) is not None and entry[0] is not None:
+            return entry[0]
+        for other in self._groups.values():
+            if (
+                other is not preferred
+                and (other.block_size or self.block_size) == block_size
+                and (entry := other.blocks.get(block_hash)) is not None
+                and entry[0] is not None
+            ):
+                return entry[0]
+        return None
+
     def _store(self, event: StoredBlocks) -> None:
         if not self._gpu(event.medium):
             return
-        if self.block_size is None:
-            self.block_size = event.block_size
-        elif event.block_size != self.block_size:
+        group = self._groups.get(event.group)
+        if group is None:
+            group = _Group(event.kind, event.sliding_window, event.block_size)
+            self._groups[event.group] = group
+        elif group.block_size is None:
+            group.block_size = event.block_size
+        elif event.block_size != group.block_size:
             self._lose(
                 f"cache group {event.group} reports block size {event.block_size}, "
-                f"other groups {self.block_size}"
+                f"expected {group.block_size}"
             )
             return
-        group = self._groups.setdefault(event.group, _Group(event.kind, event.sliding_window))
+        sizes = [g.block_size for g in self._groups.values() if g.block_size is not None]
+        self.block_size = min(sizes) if sizes else None
         self._touched.setdefault(event.group, {})
         if event.complete:
-            parent = None if event.parent_hash is None else self._named.get(event.parent_hash)
+            parent = (
+                None
+                if event.parent_hash is None
+                else self._named_for_size(event.parent_hash, event.block_size, group)
+            )
             identities: Sequence[bytes | None] | None = stored_identities(
                 event, self.model, self.tokenizer, parent
             )
             if identities is None:
                 identities = [None] * len(event.block_hashes)
         else:
-            identities = matched_identities(event, self._named)
+            same_size: dict[Hashable, bytes] = {}
+            for block_hash in event.block_hashes:
+                if (
+                    identity := self._named_for_size(block_hash, event.block_size, group)
+                ) is not None:
+                    same_size[block_hash] = identity
+            identities = matched_identities(event, same_size)
         for block_hash, identity in zip(event.block_hashes, identities, strict=True):
             self._touch(event.group, group, identity)
             group.add(block_hash, identity)
@@ -539,8 +595,18 @@ class ResidencyIndex:
                 if block_hash in group.blocks:
                     self._touch(key, group, group.blocks[block_hash][0])
                     group.discard(block_hash)
-            if all(block_hash not in g.blocks for g in self._groups.values()):
+            survivor = next(
+                (
+                    entry[0]
+                    for g in self._groups.values()
+                    if (entry := g.blocks.get(block_hash)) is not None and entry[0] is not None
+                ),
+                None,
+            )
+            if survivor is None:
                 self._named.pop(block_hash, None)
+            else:
+                self._named[block_hash] = survivor
 
     def snapshot(self) -> dict[str, Any]:
         """Return resident block identities per cache group with the latest sequence number."""
@@ -553,6 +619,7 @@ class ResidencyIndex:
                             "group": key,
                             "kind": group.kind,
                             "sliding_window": group.window,
+                            "block_size": group.block_size,
                             "identities": [i.hex() for i in group.names],
                             "unnamed": sum(
                                 1 for entry in group.blocks.values() if entry[0] is None
@@ -614,6 +681,17 @@ class ResidencyIndex:
             block_size = self.block_size
         return cached_prefix_blocks(groups, identities, block_size)
 
+    def cached_prefix_tokens(self, identities_by_size: dict[int, list[bytes]]) -> int:
+        """Count leading prefix tokens resident across all cache groups with per-group sizes."""
+        with self._lock:
+            if not self.known or not self.current:
+                return 0
+            groups = [
+                (g.kind, g.window, g.block_size or self.block_size, set(g.names))
+                for g in self._groups.values()
+            ]
+        return cached_prefix_tokens(groups, identities_by_size)
+
 
 def cached_prefix_blocks(
     groups: Iterable[tuple[str | None, int | None, Collection[bytes | None]]],
@@ -622,13 +700,14 @@ def cached_prefix_blocks(
 ) -> int:
     """Count the leading prefix blocks that every cache group can serve."""
     groups = list(groups)
+    full_kinds = FULL_KINDS | DRAFT_KINDS
     if not groups or any(
-        kind not in FULL_KINDS | WINDOW_KINDS | BOUNDARY_KINDS
+        kind not in full_kinds | WINDOW_KINDS | BOUNDARY_KINDS
         or (kind in WINDOW_KINDS and (not window or not block_size))
         for kind, window, _ in groups
     ):
         return 0
-    full = [blocks for kind, _, blocks in groups if kind in FULL_KINDS]
+    full = [blocks for kind, _, blocks in groups if kind in full_kinds]
     windows = [
         (blocks, -(-(window - 1) // block_size))
         for kind, window, blocks in groups
@@ -656,3 +735,73 @@ def cached_prefix_blocks(
         ):
             best = count
     return best
+
+
+def cached_prefix_tokens(
+    groups: Iterable[tuple[str | None, int | None, int | None, Collection[bytes | None]]],
+    identities_by_size: dict[int, list[bytes]],
+) -> int:
+    """Count leading prefix tokens that every cache group can serve at its own block size."""
+    resolved = list(groups)
+    full_kinds = FULL_KINDS | DRAFT_KINDS
+    if not resolved:
+        return 0
+    distinct_sizes: set[int] = set()
+    for kind, window, block_size, _ in resolved:
+        if (
+            kind not in full_kinds | WINDOW_KINDS | BOUNDARY_KINDS
+            or not block_size
+            or block_size < 1
+            or block_size not in identities_by_size
+            or (kind in WINDOW_KINDS and (not window or window < 1))
+        ):
+            return 0
+        distinct_sizes.add(block_size)
+    if len(distinct_sizes) == 1:
+        size = next(iter(distinct_sizes))
+        blocks = cached_prefix_blocks(
+            [(kind, window, entries) for kind, window, _, entries in resolved],
+            identities_by_size[size],
+            size,
+        )
+        return blocks * size
+    step = math.lcm(*distinct_sizes)
+    limit = min(len(identities_by_size[size]) * size for size in distinct_sizes)
+    for kind, _, block_size, entries in resolved:
+        if kind not in full_kinds or block_size is None:
+            continue
+        ids = identities_by_size[block_size]
+        max_blocks = min(len(ids), limit // block_size)
+        count = 0
+        while count < max_blocks and ids[count] in entries:
+            count += 1
+        limit = min(limit, count * block_size)
+    limit = (limit // step) * step
+    if limit <= 0:
+        return 0
+    windows = [
+        (entries, block_size, -(-(window - 1) // block_size))
+        for kind, window, block_size, entries in resolved
+        if kind in WINDOW_KINDS and window and block_size
+    ]
+    boundary = [
+        (entries, block_size)
+        for kind, _, block_size, entries in resolved
+        if kind in BOUNDARY_KINDS and block_size
+    ]
+    if not windows and not boundary:
+        return limit
+    for tokens in range(limit, 0, -step):
+        if any(identities_by_size[bs][tokens // bs - 1] not in entries for entries, bs in boundary):
+            continue
+        ok = True
+        for entries, bs, needed in windows:
+            end = tokens // bs
+            start = max(0, end - needed)
+            ids = identities_by_size[bs]
+            if any(ids[idx] not in entries for idx in range(start, end)):
+                ok = False
+                break
+        if ok:
+            return tokens
+    return 0

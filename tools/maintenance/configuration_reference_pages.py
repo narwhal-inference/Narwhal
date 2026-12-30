@@ -384,6 +384,11 @@ FILE_KEYS: dict[str, Key] = {
     "engine_contract.kv_role": Key("Text", "KV role of the connector."),
     "engine_contract.transfer_mode": Key("Text", "KV transfer mode."),
     "engine_contract.speculative_config": Key("Text", "Speculative decoding configuration."),
+    "engine_contract.speculative_cache_compatible": Key(
+        "`true`, `false` or `null`",
+        "True when the engine publishes complete KV cache events for every cache group under "
+        "`speculative_config`.",
+    ),
     "engine_contract.enforce_handshake_compat": Key(
         "`true`",
         "The connector's handshake compatibility check, which must stay on for a backend that "

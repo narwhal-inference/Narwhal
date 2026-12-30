@@ -1,0 +1,1 @@
+{"model":"m","messages":[{"role":"user","content":"hi"}],"documents":[{"title":"Guide","text":"Context"}],"reasoning_effort":"high","truncate_prompt_tokens":256}

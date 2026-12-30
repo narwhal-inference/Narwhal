@@ -95,7 +95,7 @@ Returns the prefix blocks resident in the engine cache, from the cache events of
 | `reason` | string | Reason the cache state is not known. |
 | `sequence` | integer or null | Sequence number of the latest cache event. |
 | `block_size` | integer or null | Tokens in one cache block. |
-| `groups` | list of objects | Each cache group with its `group`, `kind`, `sliding_window`, resident block `identities` and count of `unnamed` blocks. |
+| `groups` | list of objects | Each cache group with its `group`, `kind`, `sliding_window`, `block_size`, resident block `identities` and count of `unnamed` blocks. |
 | `epoch` | string | ID of this sidecar process. |
 | `process_start_time_seconds` | number | Start time of the engine process. |
 

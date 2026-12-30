@@ -10,7 +10,13 @@ import pytest
 from narwhal.config import EngineContract, EngineSpec, FleetConfig
 from narwhal.config.environment import resolve_endpoint
 
-IDENTITY_FIELDS = {"engine_version", "image_digest", "connector", "enforce_handshake_compat"}
+IDENTITY_FIELDS = {
+    "engine_version",
+    "image_digest",
+    "connector",
+    "speculative_cache_compatible",
+    "enforce_handshake_compat",
+}
 COMPLETENESS_FIELDS = sorted(EngineContract().fields().keys() - IDENTITY_FIELDS)
 
 

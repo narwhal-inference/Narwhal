@@ -235,7 +235,7 @@ def _read_contract(
         if handshake_raw is None and not handshake_checked
         else _read_bool(problems, "engine_contract.enforce_handshake_compat", handshake_raw)
     )
-    for name in CONTRACT_LAYOUT_FLAGS:
+    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible"):
         value = raw.get(name)
         if value is not None and not isinstance(value, bool):
             problems.append(f"engine_contract.{name} must be a boolean or null")
@@ -244,6 +244,7 @@ def _read_contract(
         **_read_fields(problems, "engine_contract", raw, _CONTRACT_READS, defaults),
         cross_layers_blocks=raw.get("cross_layers_blocks"),
         hybrid_kv_cache_manager=raw.get("hybrid_kv_cache_manager"),
+        speculative_cache_compatible=raw.get("speculative_cache_compatible"),
         enforce_handshake_compat=handshake,
     )
 
