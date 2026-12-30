@@ -444,7 +444,7 @@ def test_priority_auth_redaction_and_role_env(monkeypatch):
     monkeypatch.setenv("NARWHAL_PRIO_MAP", json.dumps({"super-secret-tok": "P2"}))
     redactor = Redactor()
     redactor.references({"serving": {"priority_auth_env": "NARWHAL_PRIO_MAP"}})
-    assert "super-secret-tok" not in redactor.text("Authorization: Bearer super-secret-tok")
+    assert "super-secret-tok" not in redactor.text("leaked super-secret-tok")
 
     fleet = {
         "engine": {"backend": "vllm"},
