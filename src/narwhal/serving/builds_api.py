@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import tempfile
@@ -90,6 +91,33 @@ def _validate_calibration_payload(doc: dict[str, Any]) -> None:
                 raise ValueError(f"calibration builds.{fp} has an unknown schema or version")
             if entry.get("status") != "complete":
                 raise ValueError(f"calibration builds.{fp} status must be complete")
+
+
+def _prepare_evidence_payload(
+    profiles: dict[str, Any],
+    profiles_samples: dict[str, Any],
+    calibration: dict[str, Any] | None,
+) -> tuple[bytes, bytes, bytes | None, ProfileStore]:
+    """Serialize and validate uploaded build evidence before writing files."""
+    profiles_bytes = (json.dumps(profiles, indent=2, allow_nan=False) + "\n").encode()
+    samples_bytes = (json.dumps(profiles_samples, indent=2, allow_nan=False) + "\n").encode()
+    cal_bytes = (
+        (json.dumps(calibration, indent=2, allow_nan=False) + "\n").encode()
+        if calibration is not None
+        else None
+    )
+    if calibration is not None:
+        _validate_calibration_payload(calibration)
+    with tempfile.TemporaryDirectory(prefix="narwhal-evidence-") as temp:
+        tmp_profiles = Path(temp) / "profiles.json"
+        tmp_samples = _samples_path(tmp_profiles)
+        tmp_profiles.write_bytes(profiles_bytes)
+        tmp_samples.write_bytes(samples_bytes)
+        loaded = ProfileStore(tmp_profiles)
+        _, problems = measured_evidence(tmp_samples)
+        if problems:
+            raise ValueError("; ".join(str(problem) for problem in problems))
+    return profiles_bytes, samples_bytes, cal_bytes, loaded
 
 
 def _write_evidence_files(
@@ -231,36 +259,32 @@ def add_build_routes(
         response_model=EngineBuildsOut,
         summary="Update profile and calibration evidence for engine builds",
         dependencies=authenticated["dependencies"],
-        responses={**authenticated["responses"], 422: {"model": EngineBuildsOut}},
+        responses={
+            **authenticated["responses"],
+            422: {"model": EngineBuildsOut},
+            503: {"model": EngineBuildsOut},
+        },
     )
     async def evidence(body: EngineBuildEvidenceIn) -> Response:
         """Validate and install updated profile and calibration evidence on this router."""
         try:
-            profiles_bytes = (json.dumps(body.profiles, indent=2, allow_nan=False) + "\n").encode()
-            samples_bytes = (
-                json.dumps(body.profiles_samples, indent=2, allow_nan=False) + "\n"
-            ).encode()
-            cal_bytes = (
-                (json.dumps(body.calibration, indent=2, allow_nan=False) + "\n").encode()
-                if body.calibration is not None
-                else None
+            profiles_bytes, samples_bytes, cal_bytes, loaded = await asyncio.to_thread(
+                _prepare_evidence_payload,
+                body.profiles,
+                body.profiles_samples,
+                body.calibration,
             )
-            if body.calibration is not None:
-                _validate_calibration_payload(body.calibration)
-            with tempfile.TemporaryDirectory(prefix="narwhal-evidence-") as temp:
-                tmp_profiles = Path(temp) / "profiles.json"
-                tmp_samples = _samples_path(tmp_profiles)
-                tmp_profiles.write_bytes(profiles_bytes)
-                tmp_samples.write_bytes(samples_bytes)
-                ProfileStore(tmp_profiles)
-                _, problems = measured_evidence(tmp_samples)
-                if problems:
-                    raise ValueError("; ".join(str(problem) for problem in problems))
         except (ValueError, TypeError, OSError) as exc:
             return _reply(router, 422, str(exc))
         async with router.lifecycle.lock:
-            written = _write_evidence_files(router, profiles_bytes, samples_bytes, cal_bytes)
-            router.profiles = ProfileStore(written)
+            try:
+                written = await asyncio.to_thread(
+                    _write_evidence_files, router, profiles_bytes, samples_bytes, cal_bytes
+                )
+            except OSError as exc:
+                return _reply(router, 503, f"failed to store engine build evidence: {exc}")
+            router.profiles.adopt(loaded)
+            router.profiles.path = written
             router.checked_engines = ()
             router.checked_exact = False
         return _reply(router, 200)

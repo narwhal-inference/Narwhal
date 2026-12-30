@@ -227,7 +227,9 @@ class KeyedRunner(Runner):
         keyed = deployment.credentials.located(
             deployment.credentials.keyed(inputs, observe=observe)
         )
-        engine_rollout.maybe_roll_engines(self, keyed, until=until, stop=stop)
+        if engine_rollout.maybe_roll_engines(self, keyed, until=until, stop=stop) == "cancelled":
+            run_id = str(run_record.read(deployment.directory)["run_id"])
+            return RunResult(run_id, (), None, stopped=True)
         return super().run(keyed, until=until, stop=stop, reuse_from=reuse_from)
 
     def plan(

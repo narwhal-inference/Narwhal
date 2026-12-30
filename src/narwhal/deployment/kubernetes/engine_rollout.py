@@ -547,6 +547,8 @@ class _KubernetesRollDriver:
             result = self.deployment.gates.finish_gate(context, gate, name)
         finally:
             self.deployment.remove(cluster, JOB, name)
+            if gate.files:
+                self.deployment.remove(cluster, CONFIG_MAP, name)
         remote.write(context.directory, result.files)
         return result
 
@@ -843,6 +845,116 @@ class _KubernetesRollDriver:
             self.deployment.apply(cluster, document)
         self._engine_objects_applied = True
 
+    def _check_cache_geometry(
+        self, role: str, candidate: _CandidateBuild, layout_path: Path
+    ) -> None:
+        """Verify captured `layout_path` matches the running fleet's recorded cache geometry."""
+        try:
+            recorded_groups = placement.read_json(
+                self.deployment.recorded("cache-groups") / cache_groups.EVIDENCE
+            )
+        except (OSError, ValueError):
+            return
+        prev_geom = ((recorded_groups.get("engines") or {}).get(role) or {}).get("geometry")
+        if not isinstance(prev_geom, dict) or prev_geom.get("kind") != cache_groups.CACHE_LAYOUT:
+            return
+        host_id = self.deployment.node(role)
+        launch_file = candidate.discover_dir / "package" / host_id / f"engine-launch.{role}.json"
+        launch_doc = placement.read_json(launch_file)
+        obs = candidate.observations[role]
+        inputs = {
+            "image_id": obs["image_id"],
+            "model_config_sha256": obs["model_sha256"],
+            "accelerator": launch_doc["accelerator"],
+            "tensor_parallel_size": launch_doc["tensor_parallel_size"],
+            "gpu_visibility_env": launch_doc["gpu_visibility_env"],
+            "runtime": launch_doc["runtime"],
+            "transport": launch_doc["transfer"]["transport"],
+        }
+        new_geom = cache_groups.layout_geometry(
+            role,
+            placement.read_json(layout_path),
+            inputs,
+            file_digest(launch_file),
+        )
+        if new_geom != prev_geom:
+            raise shared_rollout.RollGateError(
+                f"{role}: captured KV cache layout geometry differs from the running fleet"
+            )
+
+    def restore_original_pods(
+        self,
+        missing_members: Sequence[str],
+        specs_by_id: Mapping[str, EngineSpec],
+        current_contract: EngineContract,
+    ) -> None:
+        """Restore `StatefulSet/engine` to the recorded image and rejoin any removed pods."""
+        roles = self.deployment.engines()
+        launch_dirs = [
+            self.deployment.recorded("engine-prepare", role) / "launch" for role in roles
+        ]
+        values = engine_set.statefulset_values(launch_dirs)
+        original_objects = kubernetes_objects.engines(
+            self.deployment.fleet(), values, self.deployment.placement(roles)
+        )
+        cluster = self.deployment.cluster()
+        for document in original_objects:
+            self.deployment.apply(cluster, document)
+        if not missing_members:
+            return
+        ctx = self._context("revert-sts")
+        statefulset = self.deployment.engine_stages._observed_engines(ctx)
+        revision = str((statefulset.get("status") or {}).get("updateRevision") or "")
+        for iid in missing_members:
+            role = _role_of(iid)
+            node = self.deployment.node(role)
+            pod_ctx = self._context(f"revert-{role}")
+            pod = cluster.get(POD, role)
+            if pod is not None:
+                labels = (pod.get("metadata") or {}).get("labels") or {}
+                if labels.get("controller-revision-hash") != revision:
+                    old_uid = pod["metadata"].get("uid")
+                    self.deployment.remove(cluster, POD, role)
+                    pod = self.deployment.engine_stages._wait_pod(
+                        pod_ctx, role, functools.partial(jobs.other_pod, old_uid)
+                    )
+            else:
+                pod = self.deployment.engine_stages._wait_pod(pod_ctx, role, lambda p: True)
+            self.deployment.engine_stages._pin(cluster, pod, role)
+            seconds = self.deployment.limited(START_SECONDS)
+            deadline = self.deployment.clock() + seconds
+            engine_id: dict[str, Any] | None = None
+            while engine_id is None:
+                self._check_cancelled()
+                pod = cluster.get(POD, role)
+                if pod is not None:
+                    running = rollout.container_identity(pod, ENGINE_CONTAINER)
+                    status = rollout.container(pod, ENGINE_CONTAINER) or {}
+                    if running is not None and status.get("ready"):
+                        engine_id = running
+                        break
+                if self.deployment.clock() > deadline:
+                    raise jobs.GateFailed(
+                        node,
+                        f"{role} revert",
+                        124,
+                        f"the engine container did not become ready within {seconds:g}s",
+                        pod_ctx.directory / "logs",
+                    )
+                self.deployment.pause(jobs.POLL_SECONDS)
+            join_doc = self._builds_gate(
+                {
+                    "verb": "join",
+                    "entry": _spec_payload(specs_by_id[iid], specs_by_id[iid].role.value),
+                    "timeout_s": DEFAULT_TIMEOUT_S,
+                },
+                tag=f"revert-join-{iid}",
+            )
+            if join_doc.get("outcome") != fleet_actions.OK:
+                raise shared_rollout.RollGateError(
+                    f"{iid} revert join refused: {join_doc.get('error')}"
+                )
+
     def relaunch_pod(
         self,
         iid: str,
@@ -1028,6 +1140,7 @@ class _KubernetesRollDriver:
                     f"{role}: sidecar attestation holds no cache-layout.json"
                 )
             _copy_file_private(src_layout, role_dir / "cache-layout.json")
+            self._check_cache_geometry(role, candidate, role_dir / "cache-layout.json")
             cache_geometry = cache_groups.geometry_digest(role_dir / "cache-layout.json")
 
         attest_ctx = self._context(f"attest-{role}")
@@ -1096,6 +1209,11 @@ class _KubernetesRollDriver:
             src = source_dir / name
             if src.is_file():
                 _copy_file_private(src, self.limits_dir / name)
+        local_samples = self.limits_dir / "profiles.samples.json"
+        if local_samples.is_file():
+            raw_samples = placement.read_json(local_samples)
+            if isinstance(raw_samples, dict) and isinstance(raw_samples.get("sources"), list):
+                profile_store.flatten_samples(source_dir / "profiles.json", local_samples)
         ctx = self._context("seed-state")
         copies = "".join(
             f"cp -f {shlex.quote(f'{state_source_dir}/{name}')} "
@@ -1105,9 +1223,22 @@ class _KubernetesRollDriver:
         )
         base_profiles = f"{self.state_roll_dir}/base-profiles.json"
         base_samples = f"{self.state_roll_dir}/base-profiles.samples.json"
+        flatten_if_needed = (
+            "python -c "
+            + shlex.quote(
+                "import json, sys; from pathlib import Path; "
+                "from narwhal.profiling.store import flatten_samples; "
+                "p, s = Path(sys.argv[1]), Path(sys.argv[2]); "
+                "raw = json.loads(s.read_text()) if s.is_file() else {}; "
+                "isinstance(raw.get('sources'), list) and flatten_samples(p, s)"
+            )
+            + f" {shlex.quote(f'{self.state_roll_dir}/profiles.json')}"
+            + f" {shlex.quote(f'{self.state_roll_dir}/profiles.samples.json')}\n"
+        )
         script = (
             f"mkdir -p {shlex.quote(self.state_roll_dir)}\n"
             + copies
+            + flatten_if_needed
             + f"cp -f {shlex.quote(f'{self.state_roll_dir}/profiles.json')} "
             f"{shlex.quote(base_profiles)}\n"
             + f"cp -f {shlex.quote(f'{self.state_roll_dir}/profiles.samples.json')} "
@@ -1121,12 +1252,28 @@ class _KubernetesRollDriver:
         self._base_initialized = True
 
     def snapshot_limits(self) -> dict[str, bytes]:
-        """Snapshot local rolling profile and calibration files for rollback on error."""
-        return {
-            name: (self.limits_dir / name).read_bytes()
+        """Snapshot local and state-PVC rolling profile and calibration files for rollback."""
+        names = [
+            name
             for name in ("profiles.json", "profiles.samples.json", "first-token-calibration.json")
             if (self.limits_dir / name).is_file()
-        }
+        ]
+        snapshot = {name: (self.limits_dir / name).read_bytes() for name in names}
+        if names:
+            snap_dir = f"{self.state_roll_dir}/.snapshot"
+            script = f"mkdir -p {shlex.quote(snap_dir)}\n" + "".join(
+                f"cp -f {shlex.quote(f'{self.state_roll_dir}/{name}')} "
+                f"{shlex.quote(f'{snap_dir}/{name}')}\n"
+                for name in names
+            )
+            self.deployment.gates.narwhal_gate(
+                self._context("snapshot-state"),
+                "state",
+                script,
+                {},
+                state={jobs.on_state(self.state_roll_dir): True},
+            )
+        return snapshot
 
     def restore_limits_and_push(self, snapshot: Mapping[str, bytes]) -> None:
         """Restore `snapshot` into local and state-PVC directories and push back to routers."""
@@ -1134,22 +1281,20 @@ class _KubernetesRollDriver:
             return
         for name, data in snapshot.items():
             replace_private(self.limits_dir / name, data)
-        # Re-seed state PVC from local snapshot when small enough, then push evidence to routers.
-        if sum(len(v) for v in snapshot.values()) < 700_000:
-            ctx = self._context("restore-state")
-            script = f"mkdir -p {shlex.quote(self.state_roll_dir)}\n" + "".join(
-                f"cp -f /tmp/narwhal-in/{shlex.quote(name)} "
-                f"{shlex.quote(f'{self.state_roll_dir}/{name}')}\n"
-                for name in sorted(snapshot)
-            )
-            self.deployment.gates.narwhal_gate(
-                ctx,
-                "state",
-                script,
-                {},
-                dict(snapshot),
-                state={jobs.on_state(self.state_roll_dir): True},
-            )
+        snap_dir = f"{self.state_roll_dir}/.snapshot"
+        script = "".join(
+            f"if [ -f {shlex.quote(f'{snap_dir}/{name}')} ]; then "
+            f"cp -f {shlex.quote(f'{snap_dir}/{name}')} "
+            f"{shlex.quote(f'{self.state_roll_dir}/{name}')}; fi\n"
+            for name in sorted(snapshot)
+        )
+        self.deployment.gates.narwhal_gate(
+            self._context("restore-state"),
+            "state",
+            script,
+            {},
+            state={jobs.on_state(self.state_roll_dir): True},
+        )
         self.push_evidence_to_routers(tag="restore")
 
     def push_evidence_to_routers(self, *, tag: str) -> None:
@@ -1222,17 +1367,7 @@ class _KubernetesRollDriver:
             filtered["profiles"] = [
                 row for row in filtered.get("profiles") or [] if row.get("iid") != target_iid
             ]
-            copy_samples_doc = {
-                "method_version": profile_store.METHOD_VERSION,
-                "sources": [
-                    {
-                        "profiles": "profiles.json",
-                        "profiles_sha256": file_digest(cur_profiles),
-                        "samples": "profiles.samples.json",
-                        "samples_sha256": file_digest(cur_samples),
-                    }
-                ],
-            }
+            raw_samples = placement.read_json(cur_samples)
             copy_src_path = f"{self.state_roll_dir}/copy-source-{tag}.json"
             copy_samples_path = f"{self.state_roll_dir}/copy-source-{tag}.samples.json"
             copy_fleet_path = f"{self.state_roll_dir}/copy-fleet-{tag}.json"
@@ -1240,9 +1375,23 @@ class _KubernetesRollDriver:
                 list(self.specs_by_id.values()), next_contract, profiles_path=copy_src_path
             )
             gate_files["copy-source.json"] = (json.dumps(filtered, indent=2) + "\n").encode()
-            gate_files["copy-source.samples.json"] = (
-                json.dumps(copy_samples_doc, indent=2) + "\n"
-            ).encode()
+            if isinstance(raw_samples, dict) and isinstance(raw_samples.get("engines"), dict):
+                gate_files["copy-source.samples.json"] = cur_samples.read_bytes()
+            else:
+                copy_samples_doc = {
+                    "method_version": profile_store.METHOD_VERSION,
+                    "sources": [
+                        {
+                            "profiles": "profiles.json",
+                            "profiles_sha256": file_digest(cur_profiles),
+                            "samples": "profiles.samples.json",
+                            "samples_sha256": file_digest(cur_samples),
+                        }
+                    ],
+                }
+                gate_files["copy-source.samples.json"] = (
+                    json.dumps(copy_samples_doc, indent=2) + "\n"
+                ).encode()
             gate_files["copy-fleet.json"] = (json.dumps(copy_fleet_doc, indent=2) + "\n").encode()
             setup_lines += [
                 f"cp /tmp/narwhal-in/copy-source.json {shlex.quote(copy_src_path)}",
@@ -1324,11 +1473,21 @@ class _KubernetesRollDriver:
         merge_args += ["--out", merged_tmp]
         live_profiles = f"{self.state_roll_dir}/profiles.json"
         live_samples = f"{self.state_roll_dir}/profiles.samples.json"
+        flatten_cmd = (
+            "python -c "
+            + shlex.quote(
+                "import sys; from pathlib import Path; "
+                "from narwhal.profiling.store import flatten_samples; "
+                "flatten_samples(Path(sys.argv[1]), Path(sys.argv[2]))"
+            )
+            + f" {shlex.quote(merged_tmp)} {shlex.quote(merged_samples_tmp)}"
+        )
         script = (
             "\n".join(setup_lines)
             + "\n"
             + f"{profile_cmd}\n"
             + f"{shlex.join(merge_args)}\n"
+            + f"{flatten_cmd}\n"
             + f"mv -f {shlex.quote(merged_tmp)} {shlex.quote(live_profiles)}\n"
             + f"mv -f {shlex.quote(merged_samples_tmp)} {shlex.quote(live_samples)}\n"
         )
@@ -1853,11 +2012,14 @@ def _adopt_promoted_into_run_record(
             entry["input_digests"] = _recompute_digests(
                 dry_run, spec, instance, entry.get("input_digests") or {}, disc_input
             )
-            entry["observed_at"] = {
-                fact: runner.clock()
-                for fact in spec.produces
-                if KUBERNETES_GRAPH.facts[fact].kind == LIVE
-            }
+            observed = dict(entry.get("observed_at") or {})
+            for fact in spec.produces:
+                if KUBERNETES_GRAPH.facts[fact].kind == LIVE and fact in (
+                    "engine_identity",
+                    "sidecar_identity",
+                ):
+                    observed[fact] = runner.clock()
+            entry["observed_at"] = observed
 
     record["updated_at"] = now
     run_record.write(directory, record)
@@ -1979,8 +2141,55 @@ def _execute_rollout(
             "run narwhal fleet reset first"
         )
 
+    if next_entry is None and new_image == orig_image:
+        deployment.announce(f"roll: reverting interrupted rollout back to {orig_image}")
+        driver.restore_original_pods(missing_members, specs_by_id, current_contract)
+        (directory / "roll" / STATE_FILE).unlink(missing_ok=True)
+        return
+
     candidate = driver.prepare_candidate(new_image)
     cand_digest = new_image.rpartition("@")[2]
+    if (
+        saved_state is not None
+        and saved_state.get("image") == new_image
+        and isinstance(saved_state.get("role_artifacts"), Mapping)
+    ):
+        for saved_role, saved_meta in saved_state["role_artifacts"].items():
+            if isinstance(saved_meta, Mapping):
+                driver._role_artifacts[str(saved_role)] = dict(saved_meta)
+
+    def _finalize_promoted(promoted_contract: EngineContract) -> None:
+        """Finalize calibration, prune ConfigMaps, and advance `run.json` after promotion."""
+        cal_target = driver.limits_dir / "first-token-calibration.json"
+        if cal_target.is_file():
+            cal_doc = placement.read_json(cal_target)
+            if promoted_contract.fingerprint() in (cal_doc.get("builds") or {}):
+                promote_build_evidence(cal_target, promoted_contract.fingerprint())
+        promote_cal_script = (
+            "python -c "
+            + shlex.quote(
+                "import json, sys; from pathlib import Path; "
+                "from narwhal.profiling.calibration import promote_build_evidence; "
+                "p = Path(sys.argv[1]); fp = sys.argv[2]; "
+                "doc = json.loads(p.read_text()) if p.is_file() else {}; "
+                "fp in (doc.get('builds') or {}) and promote_build_evidence(p, fp)"
+            )
+            + f" {shlex.quote(f'{state_roll_dir}/first-token-calibration.json')}"
+            + f" {shlex.quote(promoted_contract.fingerprint())}\n"
+        )
+        deployment.gates.narwhal_gate(
+            driver._context("promote-cal"),
+            "state",
+            promote_cal_script,
+            {},
+            state={jobs.on_state(state_roll_dir): True},
+        )
+        driver.prune_engine_configmaps(candidate)
+        _adopt_promoted_into_run_record(
+            runner, driver, candidate, keyed, promoted_contract, driver._role_artifacts
+        )
+        (directory / "roll" / STATE_FILE).unlink(missing_ok=True)
+
     if next_entry is not None:
         accepted_contract = EngineContract(**next_entry["contract"])
         if accepted_contract.image_digest != cand_digest:
@@ -1999,6 +2208,19 @@ def _execute_rollout(
     else:
         accepted_contract = None
         if current_contract.image_digest == cand_digest and not missing_members:
+            if (
+                saved_state is not None
+                and saved_state.get("image") == new_image
+                and isinstance(saved_state.get("limits_dir"), str)
+                and isinstance(saved_state.get("state_roll_dir"), str)
+                and (directory / saved_state["limits_dir"] / "profiles.json").is_file()
+                and set(driver._role_artifacts) >= set(deployment.engines())
+            ):
+                driver.seed_limits_from(
+                    directory / saved_state["limits_dir"], str(saved_state["state_roll_dir"])
+                )
+                _finalize_promoted(current_contract)
+                return
             raise shared_rollout.RollGateError(f"every engine already runs {new_image}")
         plan = shared_rollout.plan_fresh_order(
             configured_order,
@@ -2008,15 +2230,6 @@ def _execute_rollout(
             command_name="rolling spec.engines.image",
         )
 
-    # Restore saved per-role artifacts and limits when resuming an accepted next build.
-    if (
-        saved_state is not None
-        and saved_state.get("image") == new_image
-        and isinstance(saved_state.get("role_artifacts"), Mapping)
-    ):
-        for saved_role, saved_meta in saved_state["role_artifacts"].items():
-            if isinstance(saved_meta, Mapping):
-                driver._role_artifacts[str(saved_role)] = dict(saved_meta)
     seed_local = limits_dir
     seed_state = f"{STATE}/deploy/{run_id}/{limits_dir.relative_to(directory).as_posix()}"
     if (
@@ -2365,31 +2578,8 @@ def _execute_rollout(
     )
     if promote_doc.get("outcome") != fleet_actions.OK:
         raise shared_rollout.RollGateError(f"build promotion refused: {promote_doc.get('error')}")
-
-    cal_target = driver.limits_dir / "first-token-calibration.json"
-    promote_build_evidence(cal_target, next_contract.fingerprint())
-    promote_cal_script = (
-        "python -c "
-        + shlex.quote(
-            "import sys; from pathlib import Path; "
-            "from narwhal.profiling.calibration import promote_build_evidence; "
-            "promote_build_evidence(Path(sys.argv[1]), sys.argv[2])"
-        )
-        + f" {shlex.quote(f'{state_roll_dir}/first-token-calibration.json')}"
-        + f" {shlex.quote(next_contract.fingerprint())}\n"
-    )
-    deployment.gates.narwhal_gate(
-        driver._context("promote-cal"),
-        "state",
-        promote_cal_script,
-        {},
-        state={jobs.on_state(state_roll_dir): True},
-    )
-    driver.prune_engine_configmaps(candidate)
-    _adopt_promoted_into_run_record(
-        runner, driver, candidate, keyed, next_contract, driver._role_artifacts
-    )
-    (directory / "roll" / STATE_FILE).unlink(missing_ok=True)
+    persist_progress()
+    _finalize_promoted(next_contract)
 
 
 def maybe_roll_engines(
@@ -2398,12 +2588,12 @@ def maybe_roll_engines(
     *,
     until: str | None = None,
     stop: Stop | None = None,
-) -> bool:
-    """Roll a fleet-wide `spec.engines.image` change one pod at a time when eligible."""
+) -> str:
+    """Roll a fleet-wide `spec.engines.image` change and return its rollout status."""
     deployment = runner.deployment
     eligible = _eligible(deployment, keyed, until=until)
     if eligible is None:
-        return False
+        return "skipped"
     record, orig_image, new_image = eligible
     with run_record.locked(deployment.directory), stages.cancellation():
         try:
@@ -2416,7 +2606,7 @@ def maybe_roll_engines(
                 stop=stop,
             )
         except Cancelled:
-            return True
+            return "cancelled"
         except StageTimeout as exc:
             raise _failed_stage_error("discover", str(exc), timed_out=True) from exc
         except (
@@ -2427,4 +2617,4 @@ def maybe_roll_engines(
         ) as exc:
             jobs.name_fields(exc)
             raise _failed_stage_error("discover", str(exc)) from exc
-    return True
+    return "completed"
