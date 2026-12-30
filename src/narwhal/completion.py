@@ -58,7 +58,7 @@ STANDALONE_SPECS: tuple[tuple[str, str, str], ...] = (
 DESCRIPTION = "Print or install shell completion scripts for bash, zsh, fish, or PowerShell."
 _SENTENCE_RE = re.compile(r"(?<!\bvs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+")
 _DEFAULT_SUFFIX_RE = re.compile(r"\s*\(default:.*\)\s*$")
-_FISH_BARE_RE = re.compile(r"^[A-Za-z0-9_./:-]+$")
+_FISH_BARE_RE = re.compile(r"^[A-Za-z0-9_./:][A-Za-z0-9_./:-]*$")
 
 
 @dataclass
@@ -69,6 +69,7 @@ class _Node:
     options: list[str] = field(default_factory=list)
     option_help: dict[str, str] = field(default_factory=dict)
     choices: dict[str, list[str]] = field(default_factory=dict)
+    path_options: set[str] = field(default_factory=set)
     positionals: list[list[str]] = field(default_factory=list)
     subcommands: dict[str, _Node] = field(default_factory=dict)
     subcommand_help: dict[str, str] = field(default_factory=dict)
@@ -139,6 +140,8 @@ def _walk(parser: argparse.ArgumentParser) -> _Node:
                 node.option_help[option] = summary
             if action.choices is not None:
                 node.choices[option] = [str(choice) for choice in action.choices]
+            if action.type is Path:
+                node.path_options.add(option)
     return node
 
 
@@ -197,16 +200,20 @@ def _enrich_dynamic_choices(
     stages: list[str],
 ) -> None:
     """Populate static choice tables for cards, services, and deployment stages."""
-    if cards and "--card" in node.options and "--card" not in node.choices:
+    if (
+        cards
+        and "--card" in node.options
+        and "--card" not in node.choices
+        and "--card" not in node.path_options
+    ):
         node.choices["--card"] = list(cards)
     if "--service" in node.options and "--service" not in node.choices:
         node.choices["--service"] = list(SERVICE_PRESETS)
     if stages:
         if "--stage" in node.options and "--stage" not in node.choices:
             node.choices["--stage"] = list(stages)
-        if "--until" in node.options:
-            existing = node.choices.get("--until", [])
-            node.choices["--until"] = list(dict.fromkeys([*existing, *stages]))
+        if "--until" in node.options and "--until" not in node.choices:
+            node.choices["--until"] = list(stages)
     for child in node.subcommands.values():
         _enrich_dynamic_choices(child, cards=cards, stages=stages)
 
@@ -247,6 +254,26 @@ def _workspace_helpers_bash(templates: list[str]) -> str:
     bundled = " ".join(shlex.quote(item) for item in templates)
     static_roles = " ".join(BASE_ROLES)
     return (
+        "_narwhal_reply_prefix() {\n"
+        '  local cur="$1" data="$2" line\n'
+        "  COMPREPLY=()\n"
+        '  [[ -z "$data" ]] && return 0\n'
+        "  while IFS= read -r line; do\n"
+        '    if [[ -n "$line" && "$line" == "$cur"* ]]; then\n'
+        '      COMPREPLY+=("$line")\n'
+        "    fi\n"
+        '  done <<< "$data"\n'
+        "}\n"
+        "_narwhal_reply_raw() {\n"
+        '  local data="$1" line\n'
+        "  COMPREPLY=()\n"
+        '  [[ -z "$data" ]] && return 0\n'
+        "  while IFS= read -r line; do\n"
+        '    if [[ -n "$line" ]]; then\n'
+        '      COMPREPLY+=("$line")\n'
+        "    fi\n"
+        '  done <<< "$data"\n'
+        "}\n"
         "_narwhal_local_engines() {\n"
         "  local f\n"
         "  for f in runs/dev/run-*/fleet.json runs/*/run-*/fleet.json "
@@ -255,7 +282,7 @@ def _workspace_helpers_bash(templates: list[str]) -> str:
         "runs/*/fleet.json; do\n"
         '    [ -f "$f" ] || continue\n'
         "    tr '{},' '\\n\\n\\n' < \"$f\" | sed -n "
-        '\'s/.*"iid"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\'\n'
+        '\'s/.*"iid"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._:-][A-Za-z0-9._:-]*\\)".*/\\1/p\'\n'
         "  done\n"
         "}\n"
         "_narwhal_runs() {\n"
@@ -297,7 +324,8 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
             if path:
                 known_paths.append(key)
             pos_words = [val for vals in node.positionals for val in vals]
-            words = " ".join(sorted({*node.subcommands.keys(), *node.options, *pos_words}))
+            static_items = sorted({*node.subcommands.keys(), *node.options, *pos_words})
+            words_lines = "\n".join(static_items)
             choice_lines: list[str] = []
             handled_opts: set[str] = set()
 
@@ -305,8 +333,7 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                 handled_opts.add("--template")
                 choice_lines.append(
                     "      --template)\n"
-                    '        local tpls="$(_narwhal_templates)"\n'
-                    '        COMPREPLY=( $(compgen -W "$tpls" -- "$cur") )\n'
+                    '        _narwhal_reply_prefix "$cur" "$(_narwhal_templates)"\n'
                     "        return 0\n"
                     "        ;;"
                 )
@@ -314,10 +341,10 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                 if option in handled_opts:
                     continue
                 handled_opts.add(option)
-                joined = " ".join(shlex.quote(val) for val in values)
+                joined_lines = "\n".join(values)
                 choice_lines.append(
                     f"      {option})\n"
-                    f'        COMPREPLY=( $(compgen -W {shlex.quote(joined)} -- "$cur") )\n'
+                    f'        _narwhal_reply_prefix "$cur" {shlex.quote(joined_lines)}\n'
                     "        return 0\n"
                     "        ;;"
                 )
@@ -327,10 +354,9 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                 handled_opts.add(option)
                 choice_lines.append(
                     f"      {option})\n"
-                    '        local runs="$(_narwhal_runs)"\n'
-                    '        COMPREPLY=( $(compgen -W "$runs" -- "$cur") )\n'
+                    '        _narwhal_reply_prefix "$cur" "$(_narwhal_runs)"\n'
                     "        if [[ ${#COMPREPLY[@]} -eq 0 ]]; then\n"
-                    '          COMPREPLY=( $(compgen -d -- "$cur") )\n'
+                    '          _narwhal_reply_raw "$(compgen -d -- "$cur")"\n'
                     "        fi\n"
                     "        return 0\n"
                     "        ;;"
@@ -339,8 +365,7 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                 handled_opts.add("--role")
                 choice_lines.append(
                     "      --role)\n"
-                    '        local roles="$(_narwhal_roles)"\n'
-                    '        COMPREPLY=( $(compgen -W "$roles" -- "$cur") )\n'
+                    '        _narwhal_reply_prefix "$cur" "$(_narwhal_roles)"\n'
                     "        return 0\n"
                     "        ;;"
                 )
@@ -350,17 +375,18 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                 handled_opts.add(option)
                 choice_lines.append(
                     f"      {option})\n"
-                    '        local engines="$(_narwhal_local_engines)"\n'
-                    '        COMPREPLY=( $(compgen -W "$engines" -- "$cur") )\n'
+                    '        _narwhal_reply_prefix "$cur" "$(_narwhal_local_engines)"\n'
                     "        return 0\n"
                     "        ;;"
                 )
-            file_opts = sorted((FILE_OPTIONS & set(node.options)) - handled_opts)
+            file_opts = sorted(
+                ((FILE_OPTIONS | node.path_options) & set(node.options)) - handled_opts
+            )
             if file_opts:
                 pattern = " | ".join(file_opts)
                 choice_lines.append(
                     f"      {pattern})\n"
-                    '        COMPREPLY=( $(compgen -f -- "$cur") )\n'
+                    '        _narwhal_reply_raw "$(compgen -f -- "$cur")"\n'
                     "        return 0\n"
                     "        ;;"
                 )
@@ -376,10 +402,9 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                     groups = " ".join(LOG_GROUP_TARGETS)
                     case_body.append(
                         '      if [[ "$cur" != -* ]]; then\n'
-                        '        local engines="$(_narwhal_local_engines)"\n'
-                        '        local roles="$(_narwhal_roles)"\n'
-                        f'        local combined="{groups} $roles $engines"\n'
-                        '        COMPREPLY=( $(compgen -W "$combined" -- "$cur") )\n'
+                        f"        local combined=\"$(printf '%s\\n' {groups}; "
+                        '_narwhal_roles; _narwhal_local_engines)"\n'
+                        '        _narwhal_reply_prefix "$cur" "$combined"\n'
                         "        return 0\n"
                         "      fi"
                     )
@@ -388,13 +413,13 @@ def _render_bash(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                         '      if [[ "$cur" != -* ]]; then\n'
                         '        local engines="$(_narwhal_local_engines)"\n'
                         '        if [[ -n "$engines" ]]; then\n'
-                        '          COMPREPLY=( $(compgen -W "$engines" -- "$cur") )\n'
+                        '          _narwhal_reply_prefix "$cur" "$engines"\n'
                         "          return 0\n"
                         "        fi\n"
                         "      fi"
                     )
 
-            case_body.append(f'      COMPREPLY=( $(compgen -W {shlex.quote(words)} -- "$cur") )')
+            case_body.append(f'      _narwhal_reply_prefix "$cur" {shlex.quote(words_lines)}')
             cases.append(f"    {shlex.quote(key)})\n" + "\n".join(case_body) + "\n      ;;")
 
     known_words = " ".join(sorted(known_paths))
@@ -448,13 +473,14 @@ def _workspace_helpers_zsh(templates: list[str]) -> str:
     return (
         "_narwhal_local_engines() {\n"
         "  local -a engines\n"
-        "  local f\n"
+        "  local f out\n"
         "  for f in runs/dev/run-*/fleet.json(N) runs/*/run-*/fleet.json(N) "
         "runs/*/stages/fleet-limits/*/fleet.json(N) "
         ".narwhal/runs/*/stages/fleet-limits/*/fleet.json(N) "
         "runs/*/fleet.json(N); do\n"
-        "    engines+=(${(f)$(tr '{},' '\\n\\n\\n' < \"$f\" | sed -n "
-        '\'s/.*"iid"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\')})\n'
+        "    out=\"$(tr '{},' '\\n\\n\\n' < \"$f\" | sed -n "
+        '\'s/.*"iid"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._:-][A-Za-z0-9._:-]*\\)".*/\\1/p\')"\n'
+        '    [[ -n "$out" ]] && engines+=(${(f)out})\n'
         "  done\n"
         "  (( ${#engines} )) && compadd -a engines\n"
         "}\n"
@@ -472,10 +498,11 @@ def _workspace_helpers_zsh(templates: list[str]) -> str:
         "}\n"
         "_narwhal_roles() {\n"
         f"  local -a roles=({static_roles})\n"
-        "  local f\n"
+        "  local f out\n"
         "  for f in runs/*/run.json(N) .narwhal/runs/*/run.json(N); do\n"
-        "    roles+=(${(f)$(tr '{}[],\"' '\\n\\n\\n\\n\\n\\n' < \"$f\" | sed -n "
-        "'/^engine-[0-9][0-9]*$/p; /^router-[0-9][0-9]*$/p')})\n"
+        "    out=\"$(tr '{}[],\"' '\\n\\n\\n\\n\\n\\n' < \"$f\" | sed -n "
+        "'/^engine-[0-9][0-9]*$/p; /^router-[0-9][0-9]*$/p')\"\n"
+        '    [[ -n "$out" ]] && roles+=(${(f)out})\n'
         "  done\n"
         "  (( ${#roles} )) && compadd -a roles\n"
         "}\n"
@@ -526,7 +553,9 @@ def _render_zsh(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                     continue
                 handled_opts.add(option)
                 choice_lines.append(f"      {option}) _narwhal_local_engines; return 0 ;;")
-            file_opts = sorted((FILE_OPTIONS & set(node.options)) - handled_opts)
+            file_opts = sorted(
+                ((FILE_OPTIONS | node.path_options) & set(node.options)) - handled_opts
+            )
             if file_opts:
                 pattern = "|".join(file_opts)
                 choice_lines.append(f"      {pattern}) _files; return 0 ;;")
@@ -659,7 +688,7 @@ def _render_fish(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
         ".narwhal/runs/*/stages/fleet-limits/*/fleet.json runs/*/fleet.json",
         '        if test -f "$f"',
         "            tr '{},' '\\n\\n\\n' < \"$f\" | sed -n "
-        '\'s/.*"iid"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\'',
+        '\'s/.*"iid"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._:-][A-Za-z0-9._:-]*\\)".*/\\1/p\'',
         "        end",
         "    end",
         "end",
@@ -737,6 +766,8 @@ def _render_fish(trees: list[tuple[str, _Node]], templates: list[str]) -> str:
                         f"complete -c {prog_q}{guard} {flag_spec} "
                         f"-xa '(__narwhal_local_engines)'{desc_part}"
                     )
+                elif opt in FILE_OPTIONS or opt in node.path_options:
+                    lines.append(f"complete -c {prog_q}{guard} {flag_spec} -r -F{desc_part}")
                 else:
                     lines.append(f"complete -c {prog_q}{guard} {flag_spec}{desc_part}")
             if prog == "narwhal" and path in ENGINE_ID_COMMANDS:
@@ -804,6 +835,11 @@ def _render_powershell(trees: list[tuple[str, _Node]], templates: list[str]) -> 
                 prev_arms.append(
                     f"                {opt_q} {{ return (_NarwhalMatch (_NarwhalEngines)) }}"
                 )
+            for option in sorted(
+                ((FILE_OPTIONS | node.path_options) & set(node.options)) - handled_opts
+            ):
+                handled_opts.add(option)
+                prev_arms.append(f"                {_ps_quote(option)} {{ return }}")
 
             body_lines: list[str] = []
             if prev_arms:
@@ -863,7 +899,7 @@ def _render_powershell(trees: list[tuple[str, _Node]], templates: list[str]) -> 
         "                $raw = Get-Content -Raw -LiteralPath $_.FullName "
         "-ErrorAction SilentlyContinue\n"
         "                if ($raw) {\n"
-        '                    [regex]::Matches($raw, \'"iid"\\s*:\\s*"([^"]+)"\') '
+        '                    [regex]::Matches($raw, \'"iid"\\s*:\\s*"([A-Za-z0-9._:-]+)"\') '
         "| ForEach-Object {\n"
         "                        $_.Groups[1].Value\n"
         "                    }\n"
@@ -907,7 +943,8 @@ def _render_powershell(trees: list[tuple[str, _Node]], templates: list[str]) -> 
         "        $seen = @{}\n"
         "        foreach ($item in $candidates) {\n"
         '            if ($null -ne $item -and $item -ne "" -and '
-        '-not $seen.ContainsKey($item) -and $item -like "$wordToComplete*") {\n'
+        "-not $seen.ContainsKey($item) -and "
+        "$item.StartsWith($wordToComplete, [System.StringComparison]::OrdinalIgnoreCase)) {\n"
         "                $seen[$item] = $true\n"
         "                [System.Management.Automation.CompletionResult]::new("
         "$item, $item, 'ParameterValue', $item)\n"
@@ -919,7 +956,8 @@ def _render_powershell(trees: list[tuple[str, _Node]], templates: list[str]) -> 
         "            $val = $entry[0]\n"
         "            $kind = $entry[1]\n"
         "            $tip = $entry[2]\n"
-        '            if ($val -like "$wordToComplete*") {\n'
+        "            if ($val.StartsWith($wordToComplete, "
+        "[System.StringComparison]::OrdinalIgnoreCase)) {\n"
         "                [System.Management.Automation.CompletionResult]::new("
         "$val, $val, $kind, $tip)\n"
         "            }\n"
@@ -927,7 +965,8 @@ def _render_powershell(trees: list[tuple[str, _Node]], templates: list[str]) -> 
         "    }\n"
         "    $elements = @($commandAst.CommandElements)\n"
         "    $prog = if ($elements.Count -gt 0) {\n"
-        "        [System.IO.Path]::GetFileNameWithoutExtension($elements[0].Extent.Text)\n"
+        "        [System.IO.Path]::GetFileNameWithoutExtension("
+        "$elements[0].Extent.Text.Trim('\"', \"'\"))\n"
         "    } else { 'narwhal' }\n"
         "    $limit = $elements.Count\n"
         "    if ($wordToComplete -ne '' -and $limit -gt 1) { $limit -= 1 }\n"
@@ -1035,32 +1074,95 @@ def _install_hint(shell: str, destination: Path, *, dry_run: bool) -> str:
     return f"{action} powershell completions to {destination} (add '. {ps_path}' to $PROFILE)"
 
 
+def _uncollapsed_absolute(path: Path) -> Path:
+    """Anchor `path` to the working directory without collapsing `..` segments."""
+    raw = os.fspath(path)
+    if not os.path.isabs(raw):
+        raw = os.path.join(os.getcwd(), raw)
+    return Path(raw)
+
+
+def _trusted_ancestor_prefixes(home: Path) -> set[Path]:
+    """Return uncollapsed directory prefixes of `home`, `cwd`, and the system temp root."""
+    trusted: set[Path] = set()
+    for root in (home, Path.cwd(), Path(tempfile.gettempdir())):
+        anchored = _uncollapsed_absolute(root)
+        parts = anchored.parts
+        if not parts:
+            continue
+        prefix = Path(parts[0])
+        trusted.add(prefix)
+        for segment in parts[1:]:
+            prefix = prefix / segment
+            trusted.add(prefix)
+    return trusted
+
+
 def _check_no_symlink_components(destination: Path, home: Path) -> None:
-    """Reject `destination` when it or an intermediate parent directory is a symbolic link."""
-    stops = {
-        Path(os.path.abspath(os.fspath(root)))
-        for root in (home, Path.cwd(), Path(tempfile.gettempdir()))
-    }
-    current = Path(os.path.abspath(os.fspath(destination)))
-    while True:
-        if os.path.lexists(current) and current.is_symlink():
-            raise ValueError(f"refusing to write through symbolic link {current}")
-        if current in stops or current.parent == current:
-            return
-        current = current.parent
+    """Reject `destination` when it or an untrusted path component is a symbolic link."""
+    anchored = _uncollapsed_absolute(destination)
+    parts = anchored.parts
+    if not parts:
+        return
+    trusted = _trusted_ancestor_prefixes(home)
+    prefix = Path(parts[0])
+    left_trusted = prefix not in trusted
+    last_symlink: Path | None = (
+        prefix if (os.path.lexists(prefix) and prefix.is_symlink()) else None
+    )
+    last_idx = len(parts) - 1
+    for idx, segment in enumerate(parts[1:], start=1):
+        if segment == "..":
+            if last_symlink is not None:
+                raise ValueError(f"refusing to write through symbolic link {last_symlink}")
+            left_trusted = True
+        prefix = prefix / segment
+        is_link = os.path.lexists(prefix) and prefix.is_symlink()
+        if is_link:
+            last_symlink = prefix
+        if idx == last_idx:
+            if is_link:
+                raise ValueError(f"refusing to write through symbolic link {prefix}")
+            continue
+        if prefix not in trusted:
+            left_trusted = True
+        if left_trusted and is_link:
+            raise ValueError(f"refusing to write through symbolic link {prefix}")
+    collapsed = Path(os.path.abspath(os.fspath(anchored)))
+    if os.path.lexists(collapsed) and collapsed.is_symlink():
+        raise ValueError(f"refusing to write through symbolic link {collapsed}")
+
+
+def _validate_existing_target(destination: Path) -> None:
+    """Reject `destination` when it exists as a symbolic link, directory, or special file."""
+    try:
+        meta = os.lstat(destination)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(meta.st_mode):
+        raise ValueError(f"refusing to write through symbolic link {destination}")
+    if stat.S_ISDIR(meta.st_mode):
+        raise ValueError(f"destination {destination} is a directory")
+    if not stat.S_ISREG(meta.st_mode):
+        raise ValueError(f"destination {destination} is not a regular file")
 
 
 def _write_completion_file(destination: Path, script: str, *, home: Path) -> None:
     """Write `script` to `destination` without following symbolic links."""
     _check_no_symlink_components(destination, home)
-    if destination.exists() and destination.is_dir():
-        raise ValueError(f"destination {destination} is a directory")
+    _validate_existing_target(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         descriptor = os.open(destination, flags, 0o644)
     except OSError as exc:
-        if destination.is_symlink():
+        if os.path.lexists(destination) and destination.is_symlink():
             raise ValueError(f"refusing to write through symbolic link {destination}") from None
         raise ValueError(f"cannot write {destination}: {exc}") from exc
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -1087,10 +1189,10 @@ def install_completion(
         else destination.expanduser()
     )
     _check_no_symlink_components(target_path, home)
-    if target_path.exists() and target_path.is_dir():
-        raise ValueError(f"destination {target_path} is a directory")
+    _validate_existing_target(target_path)
     script = generate(parser, resolved_shell)
     if not dry_run:
+        results.add_artifact("completion", target_path)
         _write_completion_file(target_path, script, home=home)
     return resolved_shell, target_path
 
@@ -1165,8 +1267,6 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             "dry_run": bool(args.dry_run),
         }
     )
-    if installed:
-        results.add_artifact("completion", dest)
     if not results.json_mode():
         print(_install_hint(resolved_shell, dest, dry_run=bool(args.dry_run)))
     return 0

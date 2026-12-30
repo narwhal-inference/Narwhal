@@ -823,6 +823,7 @@ def _controller_drawer(
     show_edge: bool = True,
     no_color: bool = False,
     palette: NarwhalTheme = DARK_THEME,
+    ascii_only: bool = False,
 ) -> Table:
     """Build a Rich table of controller split scoring, demand evidence, and guards."""
     table = Table(
@@ -834,7 +835,7 @@ def _controller_drawer(
         expand=True,
     )
     table.add_column("Field", no_wrap=True, style="" if no_color else palette.muted)
-    table.add_column("Value", overflow="ellipsis")
+    table.add_column("Value", overflow="crop" if ascii_only else "ellipsis")
     if not detail:
         table.add_row("state", "no controller telemetry")
         return table
@@ -883,7 +884,7 @@ def _controller_drawer(
     return table
 
 
-def _help_section(*, palette: NarwhalTheme, no_color: bool) -> Table:
+def _help_section(*, palette: NarwhalTheme, no_color: bool, ascii_only: bool = False) -> Table:
     """Build a borderless `SIMPLE_HEAD` keybinding table inside the single outer panel."""
     key_style = "" if no_color else palette.keycap
     desc_style = "" if no_color else palette.muted
@@ -897,7 +898,8 @@ def _help_section(*, palette: NarwhalTheme, no_color: bool) -> Table:
     table.add_column("Action", no_wrap=True, style=desc_style, ratio=1)
     table.add_column("Key", no_wrap=True, style=key_style)
     table.add_column("Action", no_wrap=True, style=desc_style, ratio=1)
-    table.add_row("↑/↓ PgUp/PgDn", "scroll engines", "/ text", "filter ID/role (Esc clear)")
+    arrows = "Up/Down PgUp/PgDn" if ascii_only else "↑/↓ PgUp/PgDn"
+    table.add_row(arrows, "scroll engines", "/ text", "filter ID/role (Esc clear)")
     table.add_row("w", "window (10s/30s/5m)", "c / e", "controller / engine detail")
     table.add_row("p / Space", "pause or resume", "? / q", "toggle help / quit")
     return table
@@ -1177,6 +1179,7 @@ class _WatchPanel(Panel):
                     show_edge=table_edges,
                     no_color=muted,
                     palette=palette,
+                    ascii_only=ascii_only,
                 )
             )
         else:
@@ -1209,7 +1212,9 @@ class _WatchPanel(Panel):
                 )
             )
         if show_help:
-            tail_blocks.append(_help_section(palette=palette, no_color=muted))
+            tail_blocks.append(
+                _help_section(palette=palette, no_color=muted, ascii_only=ascii_only)
+            )
 
         use_emblem = want_emblem and not ascii_only and (max_height is None or max_height >= 28)
 

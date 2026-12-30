@@ -120,6 +120,7 @@ def test_completion_emits_scripts_covering_commands_standalone_binaries_and_choi
     if shell == "powershell":
         assert "Register-ArgumentCompleter -Native -CommandName" in out
         assert "[System.Management.Automation.CompletionResult]::new" in out
+        assert "'--fleet' { return }" in out
         if shutil.which("pwsh"):
             subprocess.run(
                 [
@@ -235,6 +236,33 @@ def test_bash_completion_resolves_workspace_runs_engines_stages_roles_templates_
     witness_opts = _run_bash_complete(script_file, tmp_path, ["narwhal-witness", "--"])
     assert {"--state", "--host", "--port", "--max-ttl"} <= witness_opts
 
+    until_replies = _run_bash_complete(
+        script_file, tmp_path, ["narwhal", "deploy", "run", "--until", ""]
+    )
+    assert "router-start" in until_replies
+    assert "package" not in until_replies
+    assert "verify" not in until_replies
+
+    whatif_cards = _run_bash_complete(script_file, tmp_path, ["narwhal", "what-if", "--card", ""])
+    assert len(whatif_cards) >= 1
+
+    verify_cards = _run_bash_complete(
+        script_file, tmp_path, ["narwhal", "card", "verify", "--card", "custom-"]
+    )
+    assert verify_cards == {"custom-template.json"}
+
+    marker = tmp_path / "pwned.txt"
+    hazard_json = tmp_path / f"$(touch {marker.name}).json"
+    spaced_json = tmp_path / "template with space.json"
+    hazard_json.write_text("{}", encoding="utf-8")
+    spaced_json.write_text("{}", encoding="utf-8")
+    safe_tpls = _run_bash_complete(
+        script_file, tmp_path, ["narwhal", "deploy", "init", "--template", ""]
+    )
+    assert not marker.exists()
+    assert hazard_json.name in safe_tpls
+    assert spaced_json.name in safe_tpls
+
 
 def test_completion_install_dry_run_custom_path_and_default_home_paths(
     tmp_path, monkeypatch, capsys
@@ -292,6 +320,9 @@ def test_completion_install_dry_run_custom_path_and_default_home_paths(
         "installed": True,
         "dry_run": False,
     }
+    assert install_payload["artifacts"] == [
+        {"kind": "completion", "path": str(custom_dest), "state": "created"}
+    ]
     assert custom_dest.is_file()
     assert "complete -c narwhal" in custom_dest.read_text(encoding="utf-8")
 
@@ -303,6 +334,16 @@ def test_completion_install_dry_run_custom_path_and_default_home_paths(
     assert "Installed bash completions" in bash_out
     assert "source" in bash_out
     assert expected_bash.is_file()
+
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    linked_home = tmp_path / "linked-home"
+    os.symlink(real_home, linked_home)
+    monkeypatch.setenv("HOME", str(linked_home))
+    linked_home_code = command.main(["completion", "install", "--shell", "fish"])
+    capsys.readouterr()
+    assert linked_home_code == 0
+    assert (real_home / ".config" / "fish" / "completions" / "narwhal.fish").is_file()
 
 
 def test_completion_install_refuses_symlinks_and_rejects_misplaced_flags(
@@ -330,16 +371,25 @@ def test_completion_install_refuses_symlinks_and_rejects_misplaced_flags(
     assert victim.read_text(encoding="utf-8") == "do-not-overwrite"
 
     real_dir = tmp_path / "real-dir"
-    real_dir.mkdir()
+    real_sub = real_dir / "sub"
+    real_sub.mkdir(parents=True)
     dir_link = tmp_path / "linked-dir"
-    os.symlink(real_dir, dir_link)
+    os.symlink(real_sub, dir_link)
     nested_via_link = dir_link / "nested" / "narwhal"
     parent_link_code = command.main(
         ["completion", "install", "--shell", "bash", "--path", str(nested_via_link)]
     )
     capsys.readouterr()
     assert parent_link_code == 2
-    assert not (real_dir / "nested").exists()
+    assert not (real_sub / "nested").exists()
+
+    dotdot_via_link = f"{dir_link}/../escaped"
+    dotdot_code = command.main(
+        ["completion", "install", "--shell", "bash", "--path", dotdot_via_link]
+    )
+    capsys.readouterr()
+    assert dotdot_code == 2
+    assert not (real_dir / "escaped").exists()
 
     monkeypatch.delenv("SHELL", raising=False)
     monkeypatch.delenv("PSModulePath", raising=False)

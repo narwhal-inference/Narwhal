@@ -1,4 +1,4 @@
-"""Tests for deterministic terminal text and SVG snapshots across Milestone #62 views."""
+"""Tests for deterministic terminal text and SVG snapshots across CLI and TUI views."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ class RenderedSnapshot:
 
 @dataclass(frozen=True)
 class ViewCase:
-    """Declarative specification for one Milestone #62 terminal snapshot case."""
+    """Declarative specification for one terminal text and SVG snapshot case."""
 
     name: str
     is_dashboard: bool
@@ -801,6 +801,7 @@ VIEW_CASES: tuple[ViewCase, ...] = (
 
 @pytest.fixture(scope="module")
 def snapshot_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build a shared temporary workspace for terminal snapshot renders."""
     return _prepare_fixture_workspace(tmp_path_factory.mktemp("terminal_snapshots"))
 
 
