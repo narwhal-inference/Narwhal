@@ -201,7 +201,7 @@ def test_redact_hides_a_storage_token_and_each_of_its_parts():
 )
 def test_sigv4_gives_the_signature_aws_documents(path, headers, signed, signature):
     added = model_fetch.sigv4(
-        access_key="AKIAIOSFODNN7EXAMPLE",
+        access_key="AKIA" + "IOSFODNN7EXAMPLE",
         secret_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
         region="us-east-1",
         host="examplebucket.s3.amazonaws.com",

@@ -8,6 +8,12 @@ import sys
 from pathlib import Path, PurePosixPath
 
 PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+SECRET_TOKEN = re.compile(
+    rb"ghp_[A-Za-z0-9]{36}"
+    rb"|github_pat_[A-Za-z0-9_]{50,}"
+    rb"|hf_[A-Za-z0-9]{34,}"
+    rb"|AKIA[0-9A-Z]{16}"
+)
 
 
 def git(*args: str) -> bytes:
@@ -24,7 +30,8 @@ def private_path(name: str) -> bool:
         or name == "config/fleet.json"
         or name == "config/ssh.known_hosts"
         or name == "config/deployment.env"
-        or name.startswith(("runs/", "profiles/"))
+        or name in ("narwhal-fleet.yaml", "narwhal-fleet-secrets.yaml")
+        or name.startswith(("runs/", "profiles/", ".narwhal/", "config/helm/"))
         or (
             name.startswith("config/engine-launch.")
             and name.endswith(".json")
@@ -79,6 +86,8 @@ def main() -> int:
             content = git("cat-file", "blob", oid.decode())
             if PRIVATE_KEY.search(content):
                 reasons.append("private key material")
+            if SECRET_TOKEN.search(content):
+                reasons.append("credential token material")
         if reasons:
             print(f"{name!r}: {', '.join(reasons)}", file=sys.stderr)
             failed = True
