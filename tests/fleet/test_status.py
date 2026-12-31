@@ -244,7 +244,10 @@ def test_ssh_status_decouples_corrupt_cordon_and_autoscaling_stores(
     _ = (narwhal_fleet, fleet)
     fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
 
-    (run_dir / fleet_warm_standby.CORDON_FILE).write_text("{corrupt", encoding="utf-8")
+    cordon_path = fleet_warm_standby.CordonStore(run_dir).path
+    auto_path = fleet_autoscaling.AutoscalingStore(run_dir).path
+    cordon_path.parent.mkdir(parents=True, exist_ok=True)
+    cordon_path.write_text("{corrupt", encoding="utf-8")
     fleet_autoscaling.AutoscalingStore(run_dir).save(
         fleet_autoscaling.AutoscalingState(
             scale_down_since=time.time() - 20.0,
@@ -268,10 +271,11 @@ def test_ssh_status_decouples_corrupt_cordon_and_autoscaling_stores(
     )
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
+    assert "cordoned" not in payload["data"]
     assert payload["data"]["autoscaling"]["enabled"] is True
     assert payload["data"]["autoscaling"]["stabilization_remaining_s"] > 0
 
-    (run_dir / fleet_warm_standby.CORDON_FILE).unlink()
+    cordon_path.unlink()
     fleet_warm_standby.CordonStore(run_dir).record(
         fleet_warm_standby.CordonedEngine(
             iid="d9",
@@ -282,7 +286,8 @@ def test_ssh_status_decouples_corrupt_cordon_and_autoscaling_stores(
             warm_standby_path="/mnt/ws",
         )
     )
-    (run_dir / fleet_autoscaling.AUTOSCALING_STATE_FILE).write_text("{corrupt", encoding="utf-8")
+    auto_path.parent.mkdir(parents=True, exist_ok=True)
+    auto_path.write_text("{corrupt", encoding="utf-8")
     code2 = command.main(
         [
             "--format",
@@ -299,5 +304,6 @@ def test_ssh_status_decouples_corrupt_cordon_and_autoscaling_stores(
     )
     assert code2 == 0
     payload2 = json.loads(capsys.readouterr().out)
+    assert "autoscaling" not in payload2["data"]
     assert [row["iid"] for row in payload2["data"]["cordoned"]] == ["d9"]
     assert payload2["data"]["cordoned"][0]["warm_standby"] is True
