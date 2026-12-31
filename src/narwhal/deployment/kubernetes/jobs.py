@@ -396,6 +396,7 @@ print(
             "common_devices": common_devices,
             "drivers": driver_identity(command),
             "image_environment": environment,
+            "host_memory": host_memory_facts(),
         }
     )
 )

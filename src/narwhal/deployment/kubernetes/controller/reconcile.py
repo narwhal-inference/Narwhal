@@ -18,6 +18,7 @@ from narwhal.runtime.kubernetes_api import (
     KubernetesError,
 )
 
+from ....fleet import warm_standby as fleet_warm_standby
 from ...pipeline import run_record
 from ...pipeline.run_record import (
     FAILED,
@@ -142,6 +143,8 @@ class Reconciler:
                         uid, list(live.get("fleetRequests") or [])
                     )
                     self.controller.watch_records.setdefault(uid, list(live.get("watch") or []))
+                    if isinstance(live.get("autoscaling"), Mapping):
+                        self.controller.autoscaler.hydrate_status(uid, live["autoscaling"])
                     ready = next(
                         (c for c in live.get("conditions") or [] if c.get("type") == READY), None
                     )
@@ -187,7 +190,12 @@ class Reconciler:
             if (directory / run_record.RECORD).is_file():
                 check_directory(directory)
                 deployment = self.deployment(directory, env)
-                roles = deployment.start_roles()
+                inactive_roles = deployment.engine_stages.inactive_roles()
+                roles = {
+                    role: state
+                    for role, state in deployment.start_roles().items()
+                    if role not in inactive_roles
+                }
                 env = deployment.topology_env()
             nodes = EngineNodes.read(
                 lambda name: self.controller.client.get(NODE, name), env, roles
@@ -462,6 +470,18 @@ class Reconciler:
         deployment = self.deployment(directory, env)
         deployment.progress = self.controller.progress
         deployment.key_check = self._key_check_due(directory, fleet)
+        if cordoned := fleet_warm_standby.CordonStore(directory).load():
+            log.log.info(
+                "reconcile keeps %d cordoned engine(s) stopped: %s",
+                len(cordoned),
+                ", ".join(sorted(cordoned)),
+            )
+        if scaled_in := deployment.engine_stages.scaled_in_roles():
+            log.log.info(
+                "reconcile keeps %d scaled-in engine(s) stopped: %s",
+                len(scaled_in),
+                ", ".join(sorted(scaled_in)),
+            )
 
         def announce(line: str) -> None:
             self.controller.progress()

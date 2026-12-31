@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ...pipeline import run_record
 
@@ -18,6 +19,8 @@ class LiveContext:
     stage: str = "live"
     instance: str = ""
     attempt: int = 0
+    resumed: bool = False
+    previous: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.directory = self.run_directory / "live"

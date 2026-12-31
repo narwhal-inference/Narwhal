@@ -55,6 +55,20 @@ Engine container image, served model checkpoint, and, on Kubernetes, the volume 
 - `engines.modelVolume.csi.readOnly`: the model volume is mounted read-only.
 - `engines.modelVolume.csi.volumeAttributes`: an attribute name holds at most 253 characters.
 
+### Warm standby
+
+Opt-in host-RAM checkpoint prestaging for cordoned engines. `discover` checks host `MemAvailable` and refuses to pin shards when free RAM would fall below `minHostRamReserveGib`.
+
+| Field | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `engines.warmStandby` | | Object | Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, the controller mounts a memory-backed `emptyDir` volume or node `tmpfsPath` on engine pods. On SSH hosts, narwhal deploy stages verified read-only shards in `tmpfsPath`. |
+| `engines.warmStandby.enabled` | `false` | `true` or `false` | Keep verified read-only checkpoint shards in host RAM for warm restore. |
+| `engines.warmStandby.sizeLimit` | | Positive Kubernetes quantity, at most 32 characters | Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when `warmStandby.enabled` is true. |
+| `engines.warmStandby.minHostRamReserveGib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover refuses to pin shards when headroom drops below this reserve. |
+| `engines.warmStandby.tmpfsPath` | | Absolute path, at most 4096 characters | Host tmpfs cache path on SSH or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, requires `hostPath` in `modelVolumeSources` and `modelHostPathPrefixes`. Must not hold a `.` or `..` segment. Must not be or lie in a node's system, kubelet or container runtime directory. |
+
+- `engines.warmStandby`: set `sizeLimit` when `warmStandby.enabled` is true.
+
 ### Placement and connection
 
 Node and GPU placement inputs for `discover`, plus the interface, ports, and API key used by engines and routers to connect. Omit `engines.nodes` to let `discover` derive the engine layout automatically.
@@ -78,6 +92,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.nodes` | | List of 2 to 64 | Explicit engine entries, replacing what `discover` derives from hosts or cluster nodes. When omitted, each host or selected node runs the fewest engines needed for at least two engines (splitting GPUs evenly, or packing by `gpusPerEngine` on Kubernetes). |
 | `engines.nodes[].node` | | DNS subdomain name, at most 253 characters | Host name in `spec.ssh.hosts` on SSH deployments, or Kubernetes node name on cluster deployments. Required. |
 | `engines.nodes[].gpus` | | 1 to 64 | GPUs for this engine, overriding `engines.gpusPerEngine` and default even splits. |
+| `engines.nodes[].pin` | | `true` or `false` | Keep this engine pinned to its initial role and excluded from elastic swing scaling. |
 | `engines.nodes[].fabricInterface` | | Network interface name, 1 to 15 characters | The network interface that carries this engine's KV transfers, in place of `engines.fabricInterface` and the one discover derives. |
 | `engines.nodes[].rdma` | | Object | This engine's RDMA port settings, in place of `engines.rdma` and those discover derives. |
 | `engines.nodes[].rdma.gidIndex` | | 0 to 255 | The global identifier (GID) index of the HCA port. By default, discover selects the GID for RDMA over Converged Ethernet (RoCE) v2 that matches the fabric address, or GID 0 of an InfiniBand port. |

@@ -25,7 +25,7 @@ from ..launch_engine.accelerators import HCA_COUNTERS_MISSING, hca_counter_error
 from ..launch_engine.backend import EngineLauncher, ModelFormats, engine_backend
 from ..launch_engine.plan import DEFAULT_KV_CACHE_DTYPE, MODEL_DTYPES, option
 from ..pipeline.commands import Shell
-from ..spec import router_settings, topology
+from ..spec import router_settings, topology, warm_standby
 from ..spec.hosts import SSH, Host, load_hosts, parallel
 from ..spec.inputs import node_number
 from ..spec.role_env import ATTESTATION_KEY_PATH, select_values, write_environment
@@ -98,6 +98,7 @@ print(
             "interfaces": interfaces,
             "image_environment": environment,
             "hca_counters": hca_counter_errors(inputs.get("hca_ports", [])),
+            "host_memory": host_memory_facts(inputs.get("warm_standby_tmpfs_path", "")),
         }
     )
 )
@@ -856,13 +857,14 @@ def build_records(
             if dcp != 1:
                 own_hw["dcp_size"] = dcp
             engine_hardware[iid] = own_hw
+            node_pin = pin or value(env, node, "PIN").strip().lower() == "true"
             engines.append(
                 {
                     "iid": iid,
                     "url": "${NARWHAL_NODE_" + str(node) + "_URL}",
                     "attestation_url": "${NARWHAL_NODE_" + str(node) + "_ATTESTATION_URL}",
                     "role": "decode",
-                    **({"pin": True} if pin else {}),
+                    **({"pin": True} if node_pin else {}),
                     **({"node": host.id} if host.id else {}),
                 }
             )
@@ -950,6 +952,16 @@ def build_records(
         section["engine_api_key_env"] = "NARWHAL_ENGINE_KEY"
     if section:
         fleet["engine"] = section
+    ws = warm_standby.from_env(env)
+    if ws is not None:
+        ws_doc: dict[str, str | int | bool] = {
+            "enabled": True,
+            "size_limit": ws.size_limit,
+            "min_host_ram_reserve_gib": ws.min_host_ram_reserve_gib,
+        }
+        if ws.tmpfs_path:
+            ws_doc["tmpfs_path"] = ws.tmpfs_path
+        fleet["warm_standby"] = ws_doc
     return (
         fleet,
         {"schema": "narwhal.engine-launch", "schema_version": 1, "engines": launches},
@@ -1132,6 +1144,7 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
                 "managed_environment": sorted(engine.managed_environment),
                 "packages": packages,
                 "hca_ports": rdma_ports(env, node),
+                "warm_standby_tmpfs_path": env.get(warm_standby.TMPFS_PATH_ENV, ""),
             }
             payload = out / f"{role}-inputs.json"
             write_private(payload, json.dumps(inputs).encode())
@@ -1211,6 +1224,23 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
             raise ValueError(
                 f"{role}: checkpoint tree digest {checkpoint['model_tree_sha256']} differs from "
                 f"NARWHAL_MODEL_TREE_SHA256; inspect {out / f'{role}-checkpoint.json'}"
+            )
+    ws = warm_standby.from_env(env)
+    if ws is not None:
+        checked_hosts: set[str] = set()
+        for host in hosts:
+            host_roles = [r for r in host.roles if r.startswith("engine-")]
+            if not host_roles or host.id in checked_hosts:
+                continue
+            checked_hosts.add(host.id)
+            role = host_roles[0]
+            obs = warm_standby.observation_from_probe(
+                host.id,
+                observations[role].get("host_memory") or {},
+                checkpoint_bytes=int(checkpoints[role].get("bytes_verified") or 0),
+            )
+            warm_standby.validate_host_ram_headroom(
+                ws, obs, require_tmpfs=bool(ws.tmpfs_path), pods_on_node=len(host_roles)
             )
     for line in check_hca_counters(hosts, env, observations):
         print(line, flush=True)

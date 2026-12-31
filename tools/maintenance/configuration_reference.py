@@ -21,7 +21,7 @@ import yaml
 from narwhal.backends import DEFAULT_BACKEND
 from narwhal.config import loading
 from narwhal.config.inspection import inspect_config
-from narwhal.config.model import EngineContract, EngineSpec, FleetConfig
+from narwhal.config.model import EngineContract, EngineSpec, FleetConfig, WarmStandbyConfig
 from narwhal.config.serialization import document
 from narwhal.contracts import FLEET, versioned
 from narwhal.deployment.kubernetes.controller import publish, reconcile
@@ -748,6 +748,7 @@ def file_defaults() -> dict[str, Any]:
         flatten(settings[section], section)
     flatten(EngineContract().fields(), "engine_contract")
     flatten(AutoscalingConfig().fields(), "autoscaling")
+    flatten(WarmStandbyConfig().fields(), "warm_standby")
     for field in fields(EngineSpec):
         if field.default is not MISSING:
             found[f"engines[].{field.name}"] = getattr(field.default, "value", field.default)

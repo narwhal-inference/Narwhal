@@ -174,6 +174,34 @@ def _replace(temporary: Path, target: Path) -> None:
         shutil.rmtree(old)
 
 
+def _write_manifest(path: Path, expected: str, manifest: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}")
+    payload = {
+        "model_tree_sha256": expected,
+        "status_sha256": str(manifest["status_sha256"]),
+        "file_count": int(manifest["file_count"]),
+        "bytes_verified": int(manifest["bytes_verified"]),
+    }
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    temporary.chmod(0o644)
+    temporary.replace(path)
+
+
+def _verify_manifest_file(path: Path, expected: str) -> None:
+    if not path.is_file() or path.is_symlink():
+        raise ValueError(f"warm-standby manifest {path} is missing")
+    try:
+        recorded = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"warm-standby manifest {path} is unreadable: {exc}") from exc
+    if not isinstance(recorded, dict) or recorded.get("model_tree_sha256") != expected:
+        observed = recorded.get("model_tree_sha256") if isinstance(recorded, dict) else None
+        raise ValueError(
+            f"warm-standby manifest {path} digest {observed!r} differs from expected {expected}"
+        )
+
+
 def stage(
     checkpoint: Any,
     target: Path,
@@ -181,12 +209,24 @@ def stage(
     *,
     stream: IO[bytes] | None = None,
     source: Path | None = None,
+    manifest_path: Path | None = None,
 ) -> dict[str, str]:
     """Stage and verify a checkpoint tree in `target` from `stream` or `source`."""
     _check_target(target)
     with locked(target):
         _clear(target)
         if (status := staged(checkpoint, target, expected)) is not None:
+            if manifest_path is not None:
+                try:
+                    _verify_manifest_file(manifest_path, expected)
+                except ValueError:
+                    manifest = checkpoint.inspect_checkpoint(target, contained=True)
+                    if manifest["model_tree_sha256"] != expected:
+                        raise ValueError(
+                            f"the tree's digest {manifest['model_tree_sha256']} differs from "
+                            f"NARWHAL_MODEL_TREE_SHA256 {expected}"
+                        ) from None
+                    _write_manifest(manifest_path, expected, manifest)
             return {"tree_sha256": expected, "status_sha256": status, "action": "kept"}
         temporary = target.parent / f".{target.name}.narwhal-{uuid.uuid4().hex}"
         temporary.mkdir(mode=0o755)
@@ -206,6 +246,8 @@ def stage(
                 )
             _mark(temporary, expected, manifest["status_sha256"])
             _replace(temporary, target)
+            if manifest_path is not None:
+                _write_manifest(manifest_path, expected, manifest)
         finally:
             if temporary.exists():
                 shutil.rmtree(temporary)
@@ -276,6 +318,31 @@ def mark(checkpoint: Any, root: Path, tree: str) -> str:
     return found
 
 
+def verify(
+    checkpoint: Any, target: Path, expected: str, *, manifest_path: Path | None = None
+) -> dict[str, Any]:
+    """Re-hash every file in `target` and verify its `model_tree_sha256` against `expected`."""
+    _check_target(target)
+    if not target.exists():
+        raise ValueError(f"warm-standby checkpoint directory {target} is missing or evicted")
+    manifest = checkpoint.inspect_checkpoint(target, contained=True)
+    observed = str(manifest["model_tree_sha256"])
+    if observed != expected:
+        raise ValueError(
+            f"warm-standby checkpoint at {target} failed model_tree_sha256 verification: "
+            f"observed {observed} differs from expected {expected}"
+        )
+    if manifest_path is not None:
+        _verify_manifest_file(manifest_path, expected)
+    return {
+        "verified": True,
+        "model_tree_sha256": observed,
+        "status_sha256": str(manifest["status_sha256"]),
+        "file_count": int(manifest["file_count"]),
+        "bytes_verified": int(manifest["bytes_verified"]),
+    }
+
+
 def status(checkpoint: Any, target: Path) -> str | None:
     """Compute the checkpoint status digest for `target`, or return None on error."""
     try:
@@ -292,16 +359,29 @@ def main() -> int:
         checkpoint = load_checkpoint(request["checkpoint"])
         target = Path(request["model_dir"])
         action = request["action"]
+        manifest_path = Path(request["manifest_path"]) if request.get("manifest_path") else None
         if action == "status":
             result: dict[str, Any] = {"status_sha256": status(checkpoint, target)}
         elif action == "check":
             _check_target(target)
             result = {"status_sha256": staged(checkpoint, target, request["tree_sha256"])}
+        elif action == "verify":
+            result = verify(checkpoint, target, request["tree_sha256"], manifest_path=manifest_path)
         elif action == "receive":
-            result = stage(checkpoint, target, request["tree_sha256"], stream=stdin)
+            result = stage(
+                checkpoint,
+                target,
+                request["tree_sha256"],
+                stream=stdin,
+                manifest_path=manifest_path,
+            )
         elif action == "copy":
             result = stage(
-                checkpoint, target, request["tree_sha256"], source=Path(request["source"])
+                checkpoint,
+                target,
+                request["tree_sha256"],
+                source=Path(request["source"]),
+                manifest_path=manifest_path,
             )
         else:
             raise ValueError(f"unknown action {action!r}")

@@ -136,6 +136,7 @@ The fleet controller runs these stages for each NarwhalFleet. A stage has no tim
 | `fabric_workload` | input | Fabric budget workload | The prompt tokens, handoffs per second, burst, transfer budget and headroom. | `transfer-measure` when the prompt tokens change; `fabric-budget` and `fabric-edge` |
 | `fabric_test` | input | Fabric test settings | The test port, and each engine's RDMA GID index and RoCE mode. | `fabric-edge` |
 | `router` | input | Router settings | The fleet's `routers`, `haproxy` and `images.haproxy`. | `router-start` |
+| `autoscaling` | input | Autoscaling settings | The fleet's `autoscaling` fields. | `install` and `router-start` |
 | `launch` | product | Prepared engine pod | The SHA-256 of the launch directory's `launch.json` and `kubernetes.json`. | `install`; `engine-start` and `engine-check` for that engine |
 | `engine_identity` | live | Engine pod replaced or its engine container restarted | The pod UID and node, and the engine container's ID, image ID and start. | `engine-check`, `cache-capture`, `transfer-measure`, `attest-capture`, `sidecar-start` and `sidecar-verify` for that engine; `finalize-fleet` and `preflight`; `router-start` to readmit the engine to a router pair that still runs |
 | `cache_geometry` | product | Engine cache geometry | The SHA-256 of `cache-layout.json` without `plan_sha256`, which identifies its launch directory's plan. | `cache-groups`; `fabric-budget` for the engine's cache group; `fabric-edge` for every edge leaving a node of the engine's group |

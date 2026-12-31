@@ -23,6 +23,7 @@ def inspect_config(config: FleetConfig, source: str | Path) -> dict[str, Any]:
     settings.setdefault("engine_contract", None)
     settings.setdefault("hardware", None)
     settings.setdefault("autoscaling", None)
+    settings.setdefault("warm_standby", None)
     control_connections = config.resolved_control_connections()
     return versioned(
         EFFECTIVE_CONFIG,

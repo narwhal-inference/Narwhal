@@ -56,7 +56,7 @@ from ...pipeline.runner.runner import Runner
 from ...pipeline.stages import StageTimeout
 from ...provision import discovery, reuse
 from ...provision.reuse import Read, host_fingerprint
-from ...spec import topology
+from ...spec import topology, warm_standby
 from ...spec.fleet_resource import identity as fleet_resource
 from ...spec.fleet_resource.identity import FABRIC_IMAGE_ENV, HAPROXY_ENV, HAPROXY_IMAGE_ENV
 from ...spec.inputs import node_number
@@ -498,6 +498,7 @@ class KubernetesDeployment:
             control = control_token_secret(env)
             fetch_token = model_token_secret(env)
             haproxy = _object(env, HAPROXY_ENV)
+            ws = warm_standby.from_env(env)
             self._fleet = kubernetes_objects.Fleet(
                 self.owner(),
                 narwhal_image=env[SIDECAR_IMAGE_ENV],
@@ -533,6 +534,8 @@ class KubernetesDeployment:
                 run_as_user=run_as(env)[0],
                 run_as_group=run_as(env)[1],
                 tolerations=tuple(tolerations(env)),
+                warm_standby_size_limit=ws.size_limit if ws is not None else None,
+                warm_standby_tmpfs_path=(ws.tmpfs_path or None) if ws is not None else None,
             )
         return self._fleet
 

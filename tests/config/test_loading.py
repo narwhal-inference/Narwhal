@@ -25,6 +25,7 @@ SECTIONS = [
         "hardware",
         "engine_contract",
         "autoscaling",
+        "warm_standby",
     ],
     *["engines.0", "engines.0.shared_device", "engines.0.hardware"],
 ]

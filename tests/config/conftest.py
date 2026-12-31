@@ -81,10 +81,13 @@ COMPLETE_FLEET = """{
     "transfer_mode": "pull", "speculative_config": "none", "speculative_cache_compatible": true,
     "enforce_handshake_compat": true},
   "hardware": {"accelerator": "accel", "accelerators_per_engine": 2, "tensor_parallel": 2},
-  "autoscaling": {"advisory": false, "min_engines": 3, "max_engines": 8,
+  "autoscaling": {"enabled": false, "advisory": false, "min_engines": 3, "max_engines": 8,
     "target_utilization": 0.7, "kv_headroom_ratio": 0.75, "refusal_window_s": 45.0,
     "refusal_count_trigger": 2, "scale_up_cooldown_s": 20.0, "scale_down_cooldown_s": 90.0,
-    "hysteresis_margin": 0.15, "scale_up_confirmations": 3, "scale_down_confirmations": 4}
+    "hysteresis_margin": 0.15, "scale_up_confirmations": 3, "scale_down_confirmations": 4,
+    "scale_down_stabilization_s": 300.0, "poll_interval_s": 15.0, "swing_shapes": ["gpu2"]},
+  "warm_standby": {"enabled": true, "size_limit": "96Gi", "min_host_ram_reserve_gib": 32,
+    "tmpfs_path": "/mnt/narwhal-warm-standby"}
 }"""
 
 

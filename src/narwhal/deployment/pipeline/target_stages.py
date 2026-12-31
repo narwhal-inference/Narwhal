@@ -13,7 +13,7 @@ from narwhal.engines.attestation import AttestationDocument, launch_digest
 from .. import model_fetch
 from ..capacity import feasibility
 from ..launch_engine.backend import cache_capture, engine_backend, launcher, transfer_measurement
-from ..spec import router_settings
+from ..spec import autoscaling, router_settings
 from ..spec.inputs import Settings, limits_slo, node_number
 from .deploy_graph import CACHE_CAPTURE, MODEL_FETCH, TRANSFER_MEASUREMENT
 from .runner.context import StageContext
@@ -161,6 +161,8 @@ def limits_fleet(
     if problems := router_settings.problems(env, len(fleet["engines"])):
         raise ValueError("; ".join(problems))
     router_settings.merge(fleet, router_settings.read(env))
+    if (auto := autoscaling.from_env(env)) is not None:
+        fleet["autoscaling"] = auto.to_fleet_config()
     fleet.setdefault("recovery", {})["state_path"] = state_path
     return fleet, candidate, targets
 

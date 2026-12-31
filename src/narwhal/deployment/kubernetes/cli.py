@@ -306,7 +306,14 @@ def permissive(fleets: Sequence[Mapping[str, Any]]) -> VolumePolicy:
     """Build a volume policy that permits every model volume in `fleets`."""
     prefixes, servers, drivers, exports = [], [], [], []
     for fleet in fleets:
-        source = ((fleet.get("spec") or {}).get("engines") or {}).get("modelVolume") or {}
+        engines = (fleet.get("spec") or {}).get("engines") or {}
+        if isinstance(engines, Mapping):
+            ws = engines.get("warmStandby")
+            if isinstance(ws, Mapping) and ws.get("tmpfsPath"):
+                ws_path = str(ws["tmpfsPath"])
+                if spec_fleet_env.normalized(ws_path):
+                    prefixes.append(ws_path)
+        source = engines.get("modelVolume") or {} if isinstance(engines, Mapping) else {}
         if not isinstance(source, Mapping):
             continue
         for kind, settings in source.items():
@@ -683,6 +690,9 @@ class Session:
         role: str | None = None,
         allow_outage: bool = False,
         wait: bool = False,
+        node: str | None = None,
+        group: str | None = None,
+        all_engines: bool = False,
     ) -> tuple[kubernetes_fleet.Request, dict[str, Any]]:
         """Send a fleet request to the controller and return the request and result."""
         deadline = self.clock() + (timeout_s + 30.0 if wait else timeout_s)
@@ -698,6 +708,9 @@ class Session:
                 allow_outage=allow_outage,
                 wait=wait,
                 timeout_s=timeout_s if wait else None,
+                node=node,
+                group=group,
+                all_engines=all_engines,
             )
             self.ws.annotate(FLEET, NAME, {kubernetes_fleet.FLEET_REQUEST: request.value()})
             answer = self._fleet_answer(request.nonce, deadline)
