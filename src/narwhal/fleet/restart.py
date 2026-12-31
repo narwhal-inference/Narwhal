@@ -506,13 +506,28 @@ async def verify_in_placement(
         await asyncio.sleep(min(interval_s, max(end - time.monotonic(), 0.0)))
 
 
-def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
+def _load_ssh_deployment(
+    directory: Path,
+    fleet_file: Path,
+    *,
+    release_file: Path | None = None,
+    signed: bool = False,
+) -> Any:
     """Load the SSH `Deployment` for `directory` and `fleet_file`."""
     from ..deployment.ssh.target import deployment as stage_run
 
     pinned = release_manifest.pin(fleet_spec.read_document(fleet_file)) is not None
     loaded = None
-    if pinned:
+    if release_file is not None:
+        loaded = fleet_spec.load(
+            fleet_file,
+            target="ssh",
+            environ=os.environ,
+            manifest=True,
+            release_file=release_file,
+            signed=signed,
+        )
+    elif pinned:
         env_manifest = os.environ.get("NARWHAL_RELEASE_MANIFEST")
         if env_manifest:
             loaded = fleet_spec.load(
@@ -526,14 +541,14 @@ def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
         else:
             beside = fleet_file.parent / release_manifest.FILE_NAME
             candidates: list[Path | None] = [beside, None] if beside.is_file() else [None]
-            for release_file in candidates:
+            for candidate in candidates:
                 try:
                     loaded = fleet_spec.load(
                         fleet_file,
                         target="ssh",
                         environ=os.environ,
                         manifest=True,
-                        release_file=release_file,
+                        release_file=candidate,
                         signed=False,
                     )
                     break
@@ -545,7 +560,14 @@ def _load_ssh_deployment(directory: Path, fleet_file: Path) -> Any:
     return stage_run.Deployment(directory, env, release=loaded.release)
 
 
-def stop_ssh_engine(directory: Path, fleet_file: Path, role: str) -> tuple[str, str | None]:
+def stop_ssh_engine(
+    directory: Path,
+    fleet_file: Path,
+    role: str,
+    *,
+    release_file: Path | None = None,
+    signed: bool = False,
+) -> tuple[str, str | None]:
     """Remove the recorded engine container on its SSH host and return `(host_id, reason)`."""
     from ..deployment.ssh.target import engines as ssh_engines
 
@@ -559,7 +581,9 @@ def stop_ssh_engine(directory: Path, fleet_file: Path, role: str) -> tuple[str, 
     identity = product if isinstance(product, Mapping) and product.get("container_id") else proc
     if not isinstance(identity, Mapping) or not identity.get("container_id"):
         raise RuntimeError(f"{directory} records no container_id for {role}")
-    deployment = _load_ssh_deployment(directory, fleet_file)
+    deployment = _load_ssh_deployment(
+        directory, fleet_file, release_file=release_file, signed=signed
+    )
     host_id = str(identity.get("host") or "")
     host = deployment.host(host_id) if host_id else deployment.owner(role)
     removed = ssh_engines.Engines.remove_container(

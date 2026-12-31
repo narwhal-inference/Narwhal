@@ -384,18 +384,24 @@ PAGES: tuple[Page, ...] = (
                         "`--skip-signature-check` needs `--release-manifest`.",
                         "The variable in `--model-token-env` is set and not empty.",
                         "`--gpus-per-engine` is at least 1.",
+                        "`--warm-standby` requires `--warm-standby-size-limit`, and "
+                        "`--autoscale` requires `--min-engines` and `--max-engines`.",
+                        "`--node-role` and `--node-pin` set per-node `role` and `pin` on "
+                        "`spec.engines.nodes[]`.",
                     )
                     + "\n\nWith `--target kubernetes`:\n\n"
                     + _list(
                         "`init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), "
                         "`--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, "
                         "`--backend`, `--transport`, `--release`, `--release-manifest`, "
-                        "`--skip-signature-check` and `--force`, and rejects SSH-only and "
-                        "local-only options.",
+                        "`--skip-signature-check`, `--force`, warm-standby options, "
+                        "autoscaling options, and `--node` with `--node-role` or `--node-pin`. "
+                        "It rejects SSH-only and local-only options.",
                         "`--fleet` must not exist unless `--force` is set, and its directory "
                         "must exist.",
                         "`--namespace` and `--model-claim` are valid Kubernetes names.",
-                        "`--engines` is from 1 to 64, and `--gpus-per-engine` is at least 1.",
+                        "`--engines` is from 1 to 64 and conflicts with `--node`. "
+                        "`--gpus-per-engine` is at least 1.",
                         "`--skip-signature-check` needs `--release-manifest`.",
                     )
                     + "\n\nWith `--target local`:\n\n"
@@ -689,6 +695,40 @@ PAGES: tuple[Page, ...] = (
                     "`Continue with: <command>`.\n\n" + RESTART_OUTCOMES,
                 ),
                 (
+                    "cordon",
+                    "The target rules of `status` apply, except `cordon` rejects `--target "
+                    "local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. "
+                    "With `--target ssh`, `cordon` requires a fleet file and a run directory. "
+                    "`--deadline` is positive and at most 86400. `--skip-signature-check` "
+                    "needs `--release-manifest`.\n\n"
+                    "On an interactive terminal, `cordon` prompts for confirmation unless "
+                    "`--yes` or `--format json` is set. It drains selected engines, stops "
+                    "their processes to release GPU memory, and keeps their host-RAM "
+                    "checkpoint cache and profiles.",
+                ),
+                (
+                    "restore",
+                    "The target rules of `status` apply, except `restore` rejects `--target "
+                    "local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or "
+                    "`--all`. With `--target ssh`, `restore` requires a fleet file and a run "
+                    "directory. `--skip-signature-check` needs `--release-manifest`.\n\n"
+                    "`restore` verifies the host-RAM checkpoint cache digest, restarts each "
+                    "cordoned engine without reprofiling when pins match, checks attestation, "
+                    "and readmits it to placement.",
+                ),
+                (
+                    "autoscale",
+                    "`autoscale` runs the SSH autoscaling loop and rejects `--target local` "
+                    "and `--target kubernetes`. It requires `--fleet` and `--run`, and the "
+                    "fleet file must set `spec.autoscaling.enabled` to `true`. "
+                    "`--poll-interval` and `--timeout` are positive. `--skip-signature-check` "
+                    "needs `--release-manifest`.\n\n"
+                    "With `--once`, `autoscale` runs one reconciliation cycle and exits with "
+                    "status 0 when the cycle succeeds. Without `--once`, it polls on "
+                    "`--poll-interval` (or `spec.autoscaling.pollIntervalS`) until `SIGINT` "
+                    "or `SIGTERM` stops it cleanly.",
+                ),
+                (
                     "reset",
                     "The target rules of `status` apply. With `--target ssh`, `reset` needs a "
                     "run directory, from `--run` or the default. `--timeout` is positive.",
@@ -734,7 +774,7 @@ PAGES: tuple[Page, ...] = (
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and manages placement or membership. "
-                "Its twelve commands are "
+                "Its fifteen commands are "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -743,6 +783,9 @@ PAGES: tuple[Page, ...] = (
                     "join",
                     "remove",
                     "restart",
+                    "cordon",
+                    "restore",
+                    "autoscale",
                     "reset",
                     "watch",
                     "explain",

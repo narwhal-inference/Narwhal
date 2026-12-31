@@ -175,3 +175,45 @@ async def test_status_reports_wave_state_members_and_stop_readiness(fleet, clien
     }
     assert wave_while_ready["outcome"] == "degraded"
     assert "whole-wave restart w1 is active" in (wave_while_ready["error"] or "")
+
+
+@pytest.mark.anyio
+async def test_status_surfaces_autoscaling_and_cordoned_engines_in_text_and_rich(
+    fleet, client, capsys
+):
+    import io
+    import re
+
+    from rich.console import Console
+
+    from narwhal.fleet import cli as fleet_cli
+
+    fleet.state["autoscaling"] = {
+        "enabled": True,
+        "advisory": False,
+        "min_engines": 2,
+        "max_engines": 4,
+        "active_total": 2,
+        "desired_total": 3,
+        "stabilization_remaining_s": 25.0,
+    }
+    found = await status(client, None, timeout_s=1.0)
+    assert found["autoscaling"]["enabled"] is True
+    assert found["autoscaling"]["lease_holder"] == "r0"
+
+    found["cordoned"] = [{"iid": "d1", "node": "host-b", "warm_standby_path": "/mnt/ws"}]
+    fleet_cli._print(found, console=None)
+    plain = capsys.readouterr().out
+    assert "d1: standby, cordoned, warm-standby, node host-b" in plain
+    assert "Autoscaling: enabled  active 2/3 desired (2..4)" in plain
+    assert "stabilizing 25s" in plain
+    assert "lease r0" in plain
+
+    buf_nc = io.StringIO()
+    con_nc = Console(file=buf_nc, width=100, force_terminal=False, no_color=True, color_system=None)
+    fleet_cli._print_status_rich(con_nc, found)
+    rich_nc = buf_nc.getvalue()
+    assert not re.search(r"\x1b\[[0-9;]*m", rich_nc)
+    assert "[~standby]" in rich_nc
+    assert "[~cordoned]" in rich_nc
+    assert "[AUTOSCALE ON]" in rich_nc

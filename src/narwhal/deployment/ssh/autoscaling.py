@@ -34,6 +34,8 @@ class SshAutoscaler:
         | None = None,
         start_engine: Callable[[fleet_warm_standby.CordonedEngine, bool], str] | None = None,
         fleet_file: Path | None = None,
+        release_file: Path | None = None,
+        signed: bool = True,
         tree_sha256: str = "",
         env: Mapping[str, str] | None = None,
         clock: Callable[[], float] = time.time,
@@ -46,6 +48,8 @@ class SshAutoscaler:
         self.open_client = open_client
         self.warm_standby = warm_standby_settings
         self.fleet_file = fleet_file
+        self.release_file = release_file
+        self.signed = signed
         self.tree_sha256 = tree_sha256
         self.env = dict(env or {})
         self.clock = clock
@@ -92,7 +96,11 @@ class SshAutoscaler:
         if self.fleet_file is None:
             raise ValueError("fleet_file or stop_engine callback is required for SSH autoscaling")
         return fleet_warm_standby.stop_ssh_engine_and_sidecar(
-            self.run_directory, self.fleet_file, role
+            self.run_directory,
+            self.fleet_file,
+            role,
+            release_file=self.release_file,
+            signed=self.signed,
         )
 
     def _verify_callback(self, cordoned: fleet_warm_standby.CordonedEngine) -> Mapping[str, Any]:
@@ -104,7 +112,11 @@ class SshAutoscaler:
         if self.fleet_file is None:
             raise ValueError("fleet_file or verify_cache callback is required for warm restore")
         return fleet_warm_standby.verify_ssh_warm_standby_cache(
-            self.run_directory, self.fleet_file, cordoned
+            self.run_directory,
+            self.fleet_file,
+            cordoned,
+            release_file=self.release_file,
+            signed=self.signed,
         )
 
     def _start_callback(self, cordoned: fleet_warm_standby.CordonedEngine, reuse_ok: bool) -> str:
@@ -114,7 +126,12 @@ class SshAutoscaler:
         if self.fleet_file is None:
             raise ValueError("fleet_file or start_engine callback is required for SSH autoscaling")
         return fleet_warm_standby.start_ssh_cordoned_engine(
-            self.run_directory, self.fleet_file, cordoned, reuse_profiles=reuse_ok
+            self.run_directory,
+            self.fleet_file,
+            cordoned,
+            reuse_profiles=reuse_ok,
+            release_file=self.release_file,
+            signed=self.signed,
         )
 
     def _resolve_entry(self, entry: Mapping[str, Any]) -> dict[str, Any]:
@@ -609,6 +626,7 @@ class SshAutoscaler:
         *,
         stop: asyncio.Event | None = None,
         max_iterations: int | None = None,
+        on_tick: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Run the SSH autoscaling loop on `poll_interval_s` cadence until stopped."""
         results: list[dict[str, Any]] = []
@@ -616,7 +634,10 @@ class SshAutoscaler:
         while True:
             if stop is not None and stop.is_set():
                 break
-            results.append(await self.reconcile_once())
+            tick = await self.reconcile_once()
+            results.append(tick)
+            if on_tick is not None:
+                on_tick(tick)
             iterations += 1
             if max_iterations is not None and iterations >= max_iterations:
                 break

@@ -45,6 +45,8 @@ ENGINE_ID_COMMANDS = (
     ("fleet", "join"),
     ("fleet", "remove"),
     ("fleet", "restart"),
+    ("fleet", "cordon"),
+    ("fleet", "restore"),
     ("fleet", "logs"),
 )
 STANDALONE_SPECS: tuple[tuple[str, str, str], ...] = (

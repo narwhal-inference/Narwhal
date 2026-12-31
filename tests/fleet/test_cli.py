@@ -1374,3 +1374,251 @@ def test_color_always_renders_rich_tables_for_remove_readmit_join_and_reset(
     assert "d2" in reset_out
     assert "╭" not in reset_out
     assert "╰" not in reset_out
+
+
+def _ssh_autoscale_fixture(tmp_path, *, enabled: bool = True):
+    from narwhal.files import write_private
+
+    known_hosts = tmp_path / "ssh.known_hosts"
+    known_hosts.write_text("host-a ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==\n", encoding="utf-8")
+    secrets_file = tmp_path / "narwhal-fleet-secrets.yaml"
+    write_private(
+        secrets_file,
+        f"routerToken: {TOKEN}\nattestationKey: {'b' * 64}\n".encode(),
+    )
+    fleet_file, run_dir = _ssh_run(
+        tmp_path,
+        [
+            {"iid": "p0", "url": "http://p0:8000", "role": "prefill", "node": "host-1"},
+            {"iid": "d0", "url": "http://d0:8000", "role": "decode", "node": "host-2"},
+        ],
+    )
+    import narwhal
+
+    auto_yaml = (
+        "  autoscaling:\n"
+        "    enabled: true\n"
+        "    minEngines: 2\n"
+        "    maxEngines: 4\n"
+        '    pollIntervalS: "15"\n'
+        if enabled
+        else ""
+    )
+    fleet_file.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "spec:\n"
+        "  release:\n"
+        f'    version: "{narwhal.__version__}"\n'
+        f'    manifestSha256: "{"0" * 64}"\n'
+        "  engines:\n"
+        f'    image: "registry.example.com/narwhal-engine@sha256:{"0" * 64}"\n'
+        "    model:\n"
+        '      name: "demo-model"\n'
+        f'      treeSha256: "{"0" * 64}"\n'
+        "    warmStandby:\n"
+        "      enabled: true\n"
+        '      sizeLimit: "64Gi"\n'
+        '      tmpfsPath: "/mnt/narwhal-warm-standby"\n'
+        "    nodes:\n"
+        "      - node: host-1\n"
+        "      - node: host-2\n"
+        f"{auto_yaml}"
+        "  ssh:\n"
+        f'    knownHosts: "{known_hosts}"\n'
+        f'    secretsFile: "{secrets_file}"\n'
+        '    modelDir: "/srv/models/demo-model"\n'
+        '    runDir: "/srv/narwhal/runs"\n'
+        "    hosts:\n"
+        "      - name: host-1\n"
+        '        destination: "deploy@host-a"\n'
+        "      - name: host-2\n"
+        '        destination: "deploy@host-b"\n'
+        "    router:\n"
+        "      host: host-1\n"
+        f'      url: "{HOLDER}"\n'
+        "    monitoring:\n"
+        '      fleetName: "first-fleet"\n',
+        encoding="utf-8",
+    )
+    return fleet_file, run_dir
+
+
+def test_fleet_autoscale_once_text_json_and_poll_interval_override(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    from narwhal.deployment.ssh import autoscaling as ssh_auto
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    seen_poll: list[float] = []
+    real_init = ssh_auto.SshAutoscaler.__init__
+
+    def spy_init(self, *args, **kwargs):
+        seen_poll.append(kwargs["settings"].poll_interval_s)
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ssh_auto.SshAutoscaler, "__init__", spy_init)
+
+    code_text = command.main(
+        [
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--once",
+            "--poll-interval",
+            "5",
+        ]
+    )
+    out_text = capsys.readouterr().out
+    assert code_text == 0
+    assert seen_poll == [5.0]
+    assert "mode=warmStandby" in out_text
+    assert "action=hold" in out_text
+    assert "outcome=ok" in out_text
+
+    code_json = command.main(
+        [
+            "--format",
+            "json",
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--once",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert code_json == 0
+    assert payload["status"] == "success"
+    assert payload["data"]["once"] is True
+    assert payload["data"]["mode"] == "warmStandby"
+    assert payload["data"]["action"] == "hold"
+    assert payload["data"]["active_engines"] == 2
+    assert payload["data"]["desired_engines"] == 2
+
+
+def test_fleet_autoscale_loop_stops_gracefully_on_signal_in_text_and_json(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    import os as _os
+    import signal as _signal
+
+    from narwhal.deployment.ssh import autoscaling as ssh_auto
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    real_reconcile = ssh_auto.SshAutoscaler.reconcile_once
+    ticks_seen = 0
+
+    async def two_tick_reconcile(self):
+        nonlocal ticks_seen
+        result = await real_reconcile(self)
+        ticks_seen += 1
+        if ticks_seen >= 2:
+            _os.kill(_os.getpid(), _signal.SIGTERM)
+        return result
+
+    monkeypatch.setattr(ssh_auto.SshAutoscaler, "reconcile_once", two_tick_reconcile)
+
+    code_text = command.main(
+        [
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--poll-interval",
+            "0.01",
+        ]
+    )
+    out_text = capsys.readouterr().out
+    assert code_text == 0
+    lines = [line for line in out_text.splitlines() if "action=hold" in line]
+    assert len(lines) == 2
+
+    ticks_seen = 0
+    code_json = command.main(
+        [
+            "--format",
+            "json",
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--poll-interval",
+            "0.01",
+        ]
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert code_json == 0
+    assert payload["status"] == "success"
+    assert payload["data"]["once"] is False
+    assert payload["data"]["iterations"] == 2
+    ndjson_lines = [json.loads(line) for line in captured.err.splitlines() if line.startswith("{")]
+    assert len(ndjson_lines) == 2
+    assert all(row["action"] == "hold" for row in ndjson_lines)
+
+
+def test_fleet_autoscale_error_cases_and_signature_check(tmp_path, capsys):
+    disabled_fleet, run_dir = _ssh_autoscale_fixture(tmp_path, enabled=False)
+
+    assert (
+        command.main(
+            [
+                "fleet",
+                "autoscale",
+                "--fleet",
+                str(disabled_fleet),
+                "--run",
+                str(run_dir),
+                "--router",
+                HOLDER,
+                "--once",
+            ]
+        )
+        == 2
+    )
+    assert "spec.autoscaling.enabled" in capsys.readouterr().err
+
+    assert command.main(["fleet", "autoscale", "--target", "kubernetes", "--namespace", "ns"]) == 2
+    assert "fleet controller reconciles spec.autoscaling automatically" in capsys.readouterr().err
+
+    assert command.main(["fleet", "autoscale", "--target", "local"]) == 2
+    assert "requires --target ssh" in capsys.readouterr().err
+
+    assert (
+        command.main(
+            [
+                "fleet",
+                "autoscale",
+                "--fleet",
+                str(disabled_fleet),
+                "--run",
+                str(run_dir),
+                "--skip-signature-check",
+                "--once",
+            ]
+        )
+        == 2
+    )
+    assert "--skip-signature-check needs --release-manifest" in capsys.readouterr().err

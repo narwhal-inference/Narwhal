@@ -304,6 +304,22 @@ async def status(
         "membership": {"generation": membership.get("generation"), "engines": rows},
         "differences": None if fleet_engines is None else differences(found, fleet_engines),
     }
+    raw_auto = found["state"].get("autoscaling")
+    if isinstance(raw_auto, Mapping) and (
+        raw_auto.get("enabled")
+        or raw_auto.get("transition")
+        or raw_auto.get("in_flight")
+        or raw_auto.get("stabilization_remaining_s")
+    ):
+        ha_info = found["state"].get("ha") if isinstance(found["state"].get("ha"), Mapping) else {}
+        document["autoscaling"] = {
+            **dict(raw_auto),
+            **(
+                {"lease_holder": ha_info["holder"]}
+                if ha_info.get("holder") and not raw_auto.get("lease_holder")
+                else {}
+            ),
+        }
     holder = next((row for row in routers if row["url"] == found["router"]), None)
     problems = []
     if holder is not None and not holder["ready"]:

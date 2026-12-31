@@ -70,7 +70,7 @@ from . import ask as fleet_ask
 from . import cli as fleet_cli
 from . import explain as fleet_explain
 from .routers import RouterClient
-from .watch import READ_SECONDS, Reader
+from .watch import READ_SECONDS, Reader, enrich_state_with_run_stores
 
 DESCRIPTION = (
     "Open a single-panel tabbed operator console (Watch, Explain, Logs, Journal, and Ask) "
@@ -718,10 +718,14 @@ def open_console_session(
                 cached_ssh_model[0] = str(res["model"])
             return res
 
+        def fetch_ssh_watch() -> tuple[dict[str, Any], str]:
+            state, metrics = reader.fetch(reader.url)
+            return enrich_state_with_run_stores(state, directory), metrics
+
         yield ConsoleSession(
             target="ssh",
             router=lambda: reader.url,
-            fetch_watch=lambda: reader.fetch(reader.url),
+            fetch_watch=fetch_ssh_watch,
             fetch_logs=fetch_ssh_logs,
             fetch_journal=lambda limit: read_local_journal_snapshot(directory, limit),
             send_ask=send_ssh_ask,
@@ -1366,6 +1370,7 @@ class FleetConsole:
         all_engines: list[dict[str, Any]] = list(self.shown.get("engines") or [])
         prefill_n = sum(1 for e in all_engines if e.get("role") == "prefill")
         decode_n = sum(1 for e in all_engines if e.get("role") == "decode")
+        cordoned_n = sum(1 for e in all_engines if e.get("state") == "cordoned")
         pills = split_pills(prefill_n, decode_n, no_color=muted, theme=palette)
         win_label = dev_watch._window_label(dev_watch.WINDOW_CHOICES[self.window_index])
 
@@ -1377,6 +1382,13 @@ class FleetConsole:
         summary.append(self.current_router, style="" if muted else palette.info)
         summary.append(f" ({self.session.target})  ", style="" if muted else palette.muted)
         summary.append_text(pills)
+        if cordoned_n > 0:
+            summary.append(" ")
+            summary.append_text(
+                dev_watch.cordoned_badge(
+                    cordoned_n, no_color=muted, ascii_only=ascii_only, theme=palette
+                )
+            )
         summary.append(f"  win {win_label}", style="" if muted else palette.muted)
         if self.filter_query:
             summary.append(f"  filter:{self.filter_query}", style="" if muted else palette.warn)
@@ -1441,11 +1453,14 @@ class FleetConsole:
         state_styles = {
             "live": "" if muted else palette.ok,
             "draining": "" if muted else palette.warn,
+            "cordoned": "" if muted else palette.info,
             "ejected": "" if muted else palette.bad,
             "quarantined": "" if muted else palette.bad,
         }
 
-        max_engine_rows = max(1, body_budget - 10)
+        autoscaling_info = self.shown.get("autoscaling")
+        has_autoscaling = isinstance(autoscaling_info, Mapping)
+        max_engine_rows = max(1, body_budget - (11 if has_autoscaling else 10))
         sel_idx = 0
         if selected_id is not None:
             for idx, item in enumerate(filtered):
@@ -1491,31 +1506,50 @@ class FleetConsole:
                 (marker, "" if muted else palette.info),
                 (iid, "" if muted else (palette.strong if is_sel else "")),
             )
-            role = str(eng.get("role") or "-")
-            if muted:
-                role_label = f"[{role}]" if role in dev_watch.ROLE_STYLES else role
-                role_cell = Text(role_label)
-            else:
-                r_st = role_styles.get(role, palette.muted)
-                if iid in self._switched:
-                    r_st = f"bold reverse {r_st}".strip()
-                role_cell = Text(role, style=r_st)
-
-            reqs = int(eng.get("requests") or 0)
-            load_grid = Table.grid(padding=(0, 1))
-            bar_color = role_styles.get(role, "white")
-            bar_widget: Any = (
-                dev_watch._no_color_load_bar(reqs, scale, width=10)
-                if muted
-                else ProgressBar(
-                    total=scale,
-                    completed=reqs,
-                    width=10,
-                    complete_style=bar_color,
-                    finished_style=bar_color,
+            est = str(eng.get("state") or "live")
+            is_cordoned = est == "cordoned"
+            cordon_glyph = "~" if (ascii_only or muted) else "◇"
+            if is_cordoned:
+                role_cell = (
+                    Text("[~standby]")
+                    if muted
+                    else Text(f"{cordon_glyph} standby", style=palette.info)
                 )
-            )
-            load_grid.add_row(bar_widget, Text(str(reqs), justify="right"))
+                warm_label = "0 (warm RAM)" if eng.get("warm_standby", True) else "0 (stopped)"
+                load_cell: Any = Text(warm_label, style="" if muted else palette.muted)
+                state_cell = (
+                    Text("[~cordoned]")
+                    if muted
+                    else Text(f"{cordon_glyph} cordoned", style=palette.info)
+                )
+            else:
+                role = str(eng.get("role") or "-")
+                if muted:
+                    role_label = f"[{role}]" if role in dev_watch.ROLE_STYLES else role
+                    role_cell = Text(role_label)
+                else:
+                    r_st = role_styles.get(role, palette.muted)
+                    if iid in self._switched:
+                        r_st = f"bold reverse {r_st}".strip()
+                    role_cell = Text(role, style=r_st)
+
+                reqs = int(eng.get("requests") or 0)
+                load_grid = Table.grid(padding=(0, 1))
+                bar_color = role_styles.get(role, "white")
+                bar_widget: Any = (
+                    dev_watch._no_color_load_bar(reqs, scale, width=10)
+                    if muted
+                    else ProgressBar(
+                        total=scale,
+                        completed=reqs,
+                        width=10,
+                        complete_style=bar_color,
+                        finished_style=bar_color,
+                    )
+                )
+                load_grid.add_row(bar_widget, Text(str(reqs), justify="right"))
+                load_cell = load_grid
+                state_cell = Text(est, style=state_styles.get(est, ""))
 
             frame_roles: list[str | None] = []
             frame_states: list[str | None] = []
@@ -1527,12 +1561,11 @@ class FleetConsole:
                 frame_roles.append(None if found_e is None else found_e.get("role"))
                 frame_states.append(None if found_e is None else found_e.get("state"))
 
-            est = str(eng.get("state") or "live")
             eng_tbl.add_row(
                 id_cell,
                 role_cell,
-                load_grid,
-                Text(est, style=state_styles.get(est, "")),
+                load_cell,
+                state_cell,
                 dev_watch.Tail(
                     dev_watch.history_cells(
                         frame_roles,
@@ -1661,6 +1694,15 @@ class FleetConsole:
                 )
             )
         blocks.extend([eng_tbl, figures, totals, switches])
+        if has_autoscaling and isinstance(autoscaling_info, Mapping):
+            blocks.append(
+                dev_watch.autoscaling_line(
+                    autoscaling_info,
+                    palette=palette,
+                    muted=muted,
+                    ascii_only=ascii_only,
+                )
+            )
         return Group(*blocks)
 
     def _build_explain_body(
@@ -1701,6 +1743,16 @@ class FleetConsole:
         overflow_mode: OverflowMethod = "crop" if ascii_only else "ellipsis"
         summary = Text.assemble(*summary_parts, no_wrap=True, overflow=overflow_mode)
         sections: list[RenderableType] = [summary]
+        autoscaling_info = self.shown.get("autoscaling")
+        if isinstance(autoscaling_info, Mapping):
+            sections.append(
+                dev_watch.autoscaling_line(
+                    autoscaling_info,
+                    palette=palette,
+                    muted=muted,
+                    ascii_only=ascii_only,
+                )
+            )
 
         sep = " | " if ascii_only else " · "
         scoring = doc.get("scoring")

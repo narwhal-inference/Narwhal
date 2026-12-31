@@ -3,17 +3,70 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from types import TracebackType
 from typing import Any
 
 import httpx
 
+from . import autoscaling as fleet_autoscaling
+from . import warm_standby as fleet_warm_standby
 from .routers import STATE_PATH, NoController, RouterClient, refusal
 
 METRICS_PATH = "/metrics"
 READ_SECONDS = 5.0
+
+
+def enrich_state_with_run_stores(
+    state: Mapping[str, Any],
+    run_directory: Path | None,
+    *,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Attach local run-directory cordoned engines and autoscaler state to router `state`."""
+    enriched = dict(state)
+    if run_directory is None or not run_directory.is_dir():
+        return enriched
+    with contextlib.suppress(OSError, ValueError):
+        cordoned = fleet_warm_standby.CordonStore(run_directory).list()
+        if cordoned and not enriched.get("cordoned"):
+            enriched["cordoned"] = [
+                {
+                    "iid": item.iid,
+                    "node": item.node,
+                    "warm_standby": bool(item.warm_standby_path) or True,
+                    "warm_standby_path": item.warm_standby_path,
+                    "cordoned_at": item.cordoned_at,
+                    "gpu_footprint_mib": item.gpu_footprint_mib,
+                }
+                for item in cordoned
+            ]
+    with contextlib.suppress(OSError, ValueError):
+        auto_state = fleet_autoscaling.AutoscalingStore(run_directory).load()
+        has_local = auto_state.in_flight is not None or auto_state.scale_down_since is not None
+        raw_auto = enriched.get("autoscaling")
+        if has_local or (isinstance(raw_auto, Mapping) and raw_auto.get("enabled")):
+            merged_auto = dict(raw_auto) if isinstance(raw_auto, Mapping) else {"enabled": True}
+            if auto_state.in_flight is not None and "transition" not in merged_auto:
+                merged_auto["transition"] = auto_state.in_flight.to_dict()
+            if auto_state.last_holder and not merged_auto.get("lease_holder"):
+                merged_auto["lease_holder"] = auto_state.last_holder
+            if (
+                auto_state.scale_down_since is not None
+                and "stabilization_remaining_s" not in merged_auto
+            ):
+                current_t = time.time() if now is None else now
+                stab_window = float(merged_auto.get("scale_down_stabilization_s") or 300.0)
+                remaining = max(
+                    0.0, stab_window - max(0.0, current_t - auto_state.scale_down_since)
+                )
+                if remaining > 0.0:
+                    merged_auto["stabilization_remaining_s"] = round(remaining, 1)
+            enriched["autoscaling"] = merged_auto
+    return enriched
 
 
 class Reader:
