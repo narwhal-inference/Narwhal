@@ -56,7 +56,11 @@ if planned.get('kv_connector') == 'MultiConnector':
     children = (planned.get('kv_connector_extra_config') or {}).get('connectors') or []
     assert children, 'MultiConnector requires child connectors'
     for child in children:
-        KVConnectorFactory.get_connector_class(KVTransferConfig(**child))
+        child_cls = KVConnectorFactory.get_connector_class(KVTransferConfig(**child))
+        if child.get('kv_connector') != 'NixlConnector':
+            assert child_cls.__name__ == child.get('kv_connector'), (
+                f"{child.get('kv_connector')} did not resolve"
+            )
 if json.loads(__import__('sys').argv[4]):
     from vllm.model_executor.layers.mamba.mamba_utils import get_conv_state_layout
     assert get_conv_state_layout() == 'DS', 'NIXL convolutional state requires DS layout'

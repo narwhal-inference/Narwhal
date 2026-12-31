@@ -43,6 +43,14 @@ BOOTSTRAP_TIMEOUT_S = 30
 NCCL_PORT_FLAG = "--nccl-port"
 ALLREDUCE_FUSION_BACKEND = "--flashinfer-allreduce-fusion-backend"
 DISABLE_ALLREDUCE_FUSION = "--enforce-disable-flashinfer-allreduce-fusion"
+ENABLE_HICACHE_FLAG = "--enable-hierarchical-cache"
+HICACHE_VALUE_OPTIONS = (
+    "--hicache-ratio",
+    "--hicache-size",
+    "--hicache-io-backend",
+    "--hicache-mem-layout",
+    "--hicache-write-policy",
+)
 VALUE_OPTIONS = {
     "--mem-fraction-static",
     "--chunked-prefill-size",
@@ -61,11 +69,7 @@ VALUE_OPTIONS = {
     "--speculative-num-steps",
     "--speculative-eagle-topk",
     "--speculative-num-draft-tokens",
-    "--hicache-ratio",
-    "--hicache-size",
-    "--hicache-io-backend",
-    "--hicache-mem-layout",
-    "--hicache-write-policy",
+    *HICACHE_VALUE_OPTIONS,
     ALLREDUCE_FUSION_BACKEND,
     NCCL_PORT_FLAG,
 }
@@ -75,7 +79,7 @@ FLAG_OPTIONS = {
     "--disable-prefill-cuda-graph",
     "--enable-mixed-chunk",
     "--disable-overlap-schedule",
-    "--enable-hierarchical-cache",
+    ENABLE_HICACHE_FLAG,
     DISABLE_ALLREDUCE_FUSION,
 }
 INTRA_HOST_ENV = {
@@ -176,6 +180,11 @@ def validate_runtime(runtime: dict) -> None:
     nccl = option(args, NCCL_PORT_FLAG)
     if nccl is not None and not (nccl.isdecimal() and 1 <= int(nccl) <= 65535):
         raise ValueError(f"runtime.extra_args sets {NCCL_PORT_FLAG} to {nccl}, not a TCP port")
+    for flag in args:
+        if flag in HICACHE_VALUE_OPTIONS and ENABLE_HICACHE_FLAG not in args:
+            raise ValueError(f"{flag} requires {ENABLE_HICACHE_FLAG}")
+    if ENABLE_HICACHE_FLAG in args and not switch(runtime, SETTINGS, "prefix_caching"):
+        raise ValueError(f"{ENABLE_HICACHE_FLAG} requires prefix caching")
     ratio = option(args, "--hicache-ratio")
     if ratio is not None:
         try:
@@ -185,13 +194,8 @@ def validate_runtime(runtime: dict) -> None:
         if not math.isfinite(ratio_value) or ratio_value <= 0:
             raise ValueError("--hicache-ratio must be positive")
     hicache_size = option(args, "--hicache-size")
-    if hicache_size is not None:
-        try:
-            size_value = float(hicache_size)
-        except ValueError as exc:
-            raise ValueError("--hicache-size must be nonnegative") from exc
-        if not math.isfinite(size_value) or size_value < 0:
-            raise ValueError("--hicache-size must be nonnegative")
+    if hicache_size is not None and not (hicache_size.isascii() and hicache_size.isdecimal()):
+        raise ValueError("--hicache-size must be a nonnegative integer")
     check_environment(runtime.get("environment", {}), MANAGED_ENV, ENV_PREFIXES)
 
 

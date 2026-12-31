@@ -13,8 +13,12 @@ from typing import Any
 import pytest
 
 from narwhal.backends import load
-from narwhal.backends.vllm import captures
-from narwhal.backends.vllm.attestation import check_startup_connector, resolved_connectors
+from narwhal.backends.vllm import captures, inspections, probe_reader
+from narwhal.backends.vllm.attestation import (
+    capture_transfer_mode,
+    check_startup_connector,
+    resolved_connectors,
+)
 from narwhal.backends.vllm.inspections import HANDSHAKE_POLICY_TAG, inspection
 from narwhal.backends.vllm.plan import nixl_config
 from narwhal.backends.vllm.runtime import LAUNCHER
@@ -47,6 +51,7 @@ def fake_vllm_site(
     site: Path,
     *,
     fail_offloading: bool = False,
+    offloading_class_name: str = "OffloadingConnector",
     multi_class_name: str = "MultiConnector",
 ) -> Path:
     """Install minimal fake `vllm` and `transformers` packages into `site` for runtime probes."""
@@ -71,7 +76,7 @@ def fake_vllm_site(
         f"import json\nfrom pathlib import Path\nRECORD = Path({str(recorded)!r})\n"
         "class NixlPullConnector:\n    pass\n"
         f"class {multi_class_name}:\n    pass\n"
-        "class OffloadingConnector:\n    pass\n"
+        f"class {offloading_class_name}:\n    pass\n"
         "class KVConnectorFactory:\n"
         "    @staticmethod\n"
         "    def get_connector_class(config):\n"
@@ -83,7 +88,7 @@ def fake_vllm_site(
         "        if config.kv_connector == 'MultiConnector':\n"
         f"            return {multi_class_name}\n"
         f"        if config.kv_connector == 'OffloadingConnector' and not {fail_offloading!r}:\n"
-        "            return OffloadingConnector\n"
+        f"            return {offloading_class_name}\n"
         "        raise ValueError(f'unknown connector: {config.kv_connector}')\n"
     )
     (vllm_dir / "utils" / "__init__.py").write_text("")
@@ -267,6 +272,17 @@ def test_vllm_validate_runtime_rejects_invalid_kv_offloading_options(runtime, ex
         vllm_launcher().validate_runtime(runtime("vllm", extra_args=extra_args))
 
 
+def test_vllm_validate_runtime_rejects_kv_offloading_without_prefix_caching(runtime):
+    record = runtime(
+        "vllm",
+        prefix_caching=False,
+        kv_events=False,
+        extra_args=["--kv-offloading-size", "64"],
+    )
+    with pytest.raises(ValueError, match="--kv-offloading-size requires prefix caching"):
+        vllm_launcher().validate_runtime(record)
+
+
 def test_vllm_serve_without_kv_offloading_emits_nixl_connector_unchanged(runtime):
     args, connector = serve_vllm(runtime("vllm", extra_args=["--gpu-memory-utilization", "0.9"]))
 
@@ -328,17 +344,22 @@ def test_vllm_serve_composes_multiconnector_and_strips_offloading_cli_flags(
     assert has_host_kv_tier({"launch": {"args": args}}, None) is True
 
 
-def test_nixl_config_returns_direct_or_unique_multiconnector_child(runtime):
+@pytest.mark.parametrize(
+    "helper",
+    [nixl_config, inspections.nixl_config, probe_reader.nixl_config],
+    ids=["plan", "inspections", "probe_reader"],
+)
+def test_nixl_config_returns_direct_or_unique_multiconnector_child(runtime, helper):
     _, direct = serve_vllm(runtime("vllm"))
     _, multi = serve_vllm(runtime("vllm", extra_args=["--kv-offloading-size", "16"]))
 
-    assert nixl_config(direct) == direct
-    assert nixl_config(multi) == direct
-    assert nixl_config({"kv_connector": "OffloadingConnector"}) is None
-    assert nixl_config({"kv_connector_extra_config": {}}) is None
-    assert nixl_config({"kv_connector": "MultiConnector"}) is None
+    assert helper(direct) == direct
+    assert helper(multi) == direct
+    assert helper({"kv_connector": "OffloadingConnector"}) is None
+    assert helper({"kv_connector_extra_config": {}}) is None
+    assert helper({"kv_connector": "MultiConnector"}) is None
     assert (
-        nixl_config(
+        helper(
             {
                 "kv_connector": "MultiConnector",
                 "kv_connector_extra_config": {
@@ -349,7 +370,7 @@ def test_nixl_config_returns_direct_or_unique_multiconnector_child(runtime):
         is None
     )
     assert (
-        nixl_config(
+        helper(
             {
                 "kv_connector": "MultiConnector",
                 "kv_connector_extra_config": {"connectors": [direct, direct]},
@@ -427,6 +448,36 @@ def test_vllm_runtime_probe_fails_when_multiconnector_child_fails_factory_lookup
 
     assert result.returncode != 0
     assert "OffloadingConnector" in result.stderr
+
+
+def test_vllm_runtime_probe_fails_when_multiconnector_child_resolves_wrong_class(
+    tmp_path, runtime, distribution
+):
+    site = distribution("vllm", "0.30.0")
+    fake_vllm_site(site, offloading_class_name="WrongChildConnector")
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(json.dumps({"layer_types": ["attention"]}))
+    args, connector = serve_vllm(runtime("vllm", extra_args=["--kv-offloading-size", "8"]))
+    plan = {
+        "model_dir": str(model_dir),
+        "expected_packages": {"vllm": "0.30.0"},
+        "connector": connector,
+        "args": args,
+    }
+    context = CheckContext(tmp_path, plan, "image-check.log", {}, "/tok", False)
+
+    argv = vllm_launcher().runtime_probe(context)
+    result = subprocess.run(
+        [sys.executable, *argv],
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": str(site)},
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "OffloadingConnector did not resolve" in result.stderr
 
 
 def test_vllm_runtime_probe_rejects_plan_without_nixl_connector(tmp_path):
@@ -543,9 +594,33 @@ def test_vllm_identity_kv_lease_unwraps_multiconnector(runtime):
     assert identity.kv_lease({"launch": {"args": ["--kv-transfer-config", no_nixl]}}) is None
 
 
-def test_startup_connector_and_attestation_evidence_verify_multiconnector(tmp_path, runtime):
+def test_startup_connector_and_attestation_evidence_verify_multiconnector(
+    tmp_path, runtime, monkeypatch
+):
     args, connector = serve_vllm(runtime("vllm", extra_args=["--kv-offloading-size", "64"]))
     context = multi_attempt(tmp_path, connector, args)
+    (context.run / "runtime-check.log").write_text(
+        json.dumps({"check_attempt": 1, "plan_sha256": PLAN_HASH})
+        + "\n"
+        + json.dumps(
+            {
+                "connector": (
+                    "vllm.distributed.kv_transfer.kv_connector.v1.nixl_connector.NixlPullConnector"
+                )
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(
+        "narwhal.backends.vllm.attestation.checked_plan",
+        lambda _run: (context.plan, context.checked, PLAN_HASH),
+    )
+    monkeypatch.setattr(
+        "narwhal.backends.vllm.attestation.live_identity",
+        lambda _run, _plan, _checked: PROCESS,
+    )
+    (context.attempt / "transfer-mode.json").unlink()
+    capture_transfer_mode(context.run, context.attempt)
 
     check_startup_connector(context.attempt)
     evidence = vllm_launcher().attestation_evidence(context)
