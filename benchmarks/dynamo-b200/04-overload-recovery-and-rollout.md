@@ -36,7 +36,7 @@ Each stack runs from a `0 MiB` cold start ([README.md](README.md)) on `p8k_1k` (
 
 ### Mixed `P0` and `P2` priority admission and decode preemption (`v0.67.0`)
 
-`Narwhal` `v0.67.0` (`d328f64d8`) separates traffic into `P0` (`critical`), `P1` (`standard`), and `P2` (`background`) queues using the `x-narwhal-priority` request header. To measure priority isolation under `1.4x` overload, the `900 s` `p8k_1k` schedule ran with `50%` `P0` (`14,156`) and `50%` `P2` (`14,155`) requests. This shared `Qwen4-35B` deployment kept `--kv-offloading-size 64` enabled across all `8` engines.
+`Narwhal` `v0.67.0` separates traffic into `P0` (`critical`), `P1` (`standard`), and `P2` (`background`) queues using the `x-narwhal-priority` request header. To measure priority isolation under `1.4x` overload, the `900 s` `p8k_1k` schedule ran with `50%` `P0` (`14,156`) and `50%` `P2` (`14,155`) requests. This shared `Qwen4-35B` deployment kept `--kv-offloading-size 64` enabled across all `8` engines.
 
 | Priority Class | Phase (`300 s`) | Offered | Within SLO (`%`) | Goodput (`req/s`) | `HTTP 200` | `HTTP 429` | Preempted | `HTTP 5xx` | `p50` / `p99` TTFT (ms) | `p50` / `p99` TPOT (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -84,7 +84,7 @@ From a clean 8-engine deployment on `sha256:a9100101b17974bd0c03e449db40971529a8
 
 ## 4. Control-plane operational footprint (single-node / SSH multi-host)
 
-| Capability | Narwhal (`v0.64.0`+) | NVIDIA Dynamo (`v1.8.0`) |
+| Capability | Narwhal (`v0.67.0`) | NVIDIA Dynamo (`v1.8.0`) |
 | --- | --- | --- |
 | **External coordination daemons on SSH hosts** | **`0`** (in-router state + per-engine attestation sidecar) | **`2` required** (`etcd` + `NATS` JetStream) |
 | **Live P/D role change mechanism** | Sub-second in-place HTTP role flip (`<= 0.3 ms` once drained, `0` weight reloads, `8/8` GPUs stay loaded) | Static role at worker launch (or worker teardown + checkpoint reload via Planner) |
