@@ -167,6 +167,7 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `engine_contract.dp_size` | `0` | 0 or greater | Attested data-parallel ranks per engine. Set to `0` when omitted. |
 | `engine_contract.ep_size` | `0` | 0 or greater | Attested expert-parallel world size (`dp_size * tp_size`). Set to `0` when omitted. |
 | `engine_contract.dwdp` | | `true`, `false` or `null` | Attested distributed weight data parallelism flag. Set to `null` when omitted. |
+| `engine_contract.mla` | | `true`, `false` or `null` | Attested Multi-head Latent Attention flag from model dimensions. Set to `null` when omitted. |
 
 A field that the backend does not attest must stay unset.
 

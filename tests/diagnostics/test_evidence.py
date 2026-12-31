@@ -77,6 +77,93 @@ async def test_written_evidence_passes_every_saved_check(qualified):
     assert json.loads(evidence.read_text())["status"] == "passed"
 
 
+@pytest.mark.anyio
+async def test_pair_snapshot_verifies_asymmetric_tp2_and_dep4_engines(transport):
+    from narwhal.config import EngineContract, EngineSpec, FleetConfig, HardwareSpec
+    from narwhal.diagnostics.check.evidence import pair_snapshot
+    from narwhal.engines.attestation import AttestationDocument, EngineIdentity, make_attestation
+    from narwhal.scheduling.control import SLO
+    from narwhal.types import Role
+
+    shared = EngineContract(
+        engine_version="1.0.0",
+        connector="NixlConnector",
+        enforce_handshake_compat=True,
+    )
+    hw_tp2 = HardwareSpec("NVIDIA B200", 2, 2)
+    hw_dep4 = HardwareSpec("NVIDIA B200", 4, 1, data_parallel=4, expert_parallel=True)
+    cfg = FleetConfig(
+        model="m",
+        engines=[
+            EngineSpec(
+                "n1",
+                "http://n1",
+                Role.PREFILL,
+                attestation_url="http://sidecar/n1",
+                hardware=hw_tp2,
+            ),
+            EngineSpec(
+                "n2",
+                "http://n2",
+                Role.PREFILL,
+                attestation_url="http://sidecar/n2",
+                hardware=hw_tp2,
+            ),
+            EngineSpec(
+                "n3",
+                "http://n3",
+                Role.DECODE,
+                pin=True,
+                attestation_url="http://sidecar/n3",
+                hardware=hw_dep4,
+            ),
+        ],
+        slo=SLO(ttft_s=2.0, tpot_s=0.1),
+        engine_contract=shared,
+    )
+    metrics_text = (
+        "process_start_time_seconds 100.0\n"
+        "vllm:nixl_xfer_time_seconds_count 3\n"
+        "vllm:nixl_xfer_time_seconds_sum 0.15\n"
+    )
+
+    def payload_for(dp_size: int, ep_size: int) -> dict:
+        contract = EngineContract(
+            engine_version="1.0.0",
+            connector="NixlConnector",
+            enforce_handshake_compat=True,
+            dp_size=dp_size,
+            ep_size=ep_size,
+        )
+        sources = {
+            k: "launch"
+            for k, v in contract.fields().items()
+            if isinstance(v, bool) or (v is not None and v != "" and v != 0)
+        }
+        return make_attestation(
+            AttestationDocument(contract, sources, {"model_sha256": "m-1"}),
+            EngineIdentity("1.0.0", 100.0),
+        )
+
+    routes = {
+        "n1/version": {"version": "1.0.0"},
+        "n1/metrics": metrics_text,
+        "n3/version": {"version": "1.0.0"},
+        "n3/metrics": metrics_text,
+        "sidecar/n1": payload_for(0, 0),
+        "sidecar/n3": payload_for(4, 4),
+    }
+    tp2_snap = await pair_snapshot(cfg, "n1", transport=transport(routes))
+    dep4_snap = await pair_snapshot(cfg, "n3", transport=transport(routes))
+    assert tp2_snap["contract_fingerprint"] == shared.fingerprint()
+    assert dep4_snap["contract_fingerprint"] == shared.fingerprint()
+    assert dep4_snap["transfer_count"] == 3.0
+
+    bad_routes = routes | {"sidecar/n3": payload_for(2, 2)}
+    with pytest.raises(ValueError, match=r"contract\.dp_size"):
+        await pair_snapshot(cfg, "n3", transport=transport(bad_routes))
+
+
 @pytest.mark.parametrize(
     ("settings", "problem"),
     [

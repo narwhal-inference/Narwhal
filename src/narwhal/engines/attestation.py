@@ -198,6 +198,7 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         "speculative_cache_compatible",
         "enforce_handshake_compat",
         "dwdp",
+        "mla",
     )
     for name in bool_fields:
         value = raw.get(name, defaults[name])
@@ -236,6 +237,7 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         dp_size=cast(int, values["dp_size"]),
         ep_size=cast(int, values["ep_size"]),
         dwdp=cast(bool | None, values["dwdp"]),
+        mla=cast(bool | None, values["mla"]),
     )
     if not contract.engine_version:
         raise ValueError("contract.engine_version is required")

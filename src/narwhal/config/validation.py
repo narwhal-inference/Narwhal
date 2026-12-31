@@ -572,7 +572,10 @@ def _check_hardware(config: FleetConfig, problems: list[str]) -> None:
     )
     mla = bool(
         config.engine_contract is not None
-        and "MLA" in config.engine_contract.attention_backend.upper()
+        and (
+            config.engine_contract.mla is True
+            or "MLA" in config.engine_contract.attention_backend.upper()
+        )
     )
     valid = True
     if config.hardware is not None:

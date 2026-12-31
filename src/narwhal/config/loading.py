@@ -258,7 +258,7 @@ def _read_contract(
         if handshake_raw is None and not handshake_checked
         else _read_bool(problems, "engine_contract.enforce_handshake_compat", handshake_raw)
     )
-    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible", "dwdp"):
+    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible", "dwdp", "mla"):
         value = raw.get(name)
         if value is not None and not isinstance(value, bool):
             problems.append(f"engine_contract.{name} must be a boolean or null")
@@ -270,6 +270,7 @@ def _read_contract(
         speculative_cache_compatible=raw.get("speculative_cache_compatible"),
         enforce_handshake_compat=handshake,
         dwdp=raw.get("dwdp"),
+        mla=raw.get("mla"),
     )
 
 

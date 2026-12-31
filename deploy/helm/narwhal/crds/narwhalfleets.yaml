@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "f9c7fea338c37edae9ee893ca6c0738730e60b9bb913380c75ae352b9a4eb3af"
+    "narwhal-inference.com/schema-sha256": "3fdf9422f7f8897677c77d4f3de06b77c30030ca0f35b3ba7981248f94bc564f"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -381,7 +381,7 @@ spec:
                               - "decode"
                           pin:
                             type: "boolean"
-                            description: "Pin this engine to its declared role so the role controller never switches it. Requires role"
+                            description: "Pin this engine to its initial serving role so the role controller never switches it. Pairs with role, or pins the role discovery assigns when role is omitted"
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -440,9 +440,6 @@ spec:
                                 message: "the engine, attestation, side channel and NCCL ports must lie outside the UCX TCP port range"
                         required:
                           - "node"
-                        x-kubernetes-validations:
-                          - rule: "!has(self.pin) || !self.pin || has(self.role)"
-                            message: "pin requires role to be set on the same engine entry"
                       minItems: 2
                       maxItems: 64
                       x-kubernetes-list-type: "atomic"

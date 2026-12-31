@@ -101,7 +101,7 @@ The launcher rejects `NARWHAL_DWDP=true` and `NARWHAL_DCP_SIZE` above `1` on SGL
 
 Role switches require every data-parallel rank in `internal_states` to report the same role. Mooncake rendezvous distributes `bootstrap_room` values modulo `dp_size` across ranks, and `narwhal-profile` scales decode concurrency across all ranks.
 
-SGLang Mooncake supports asymmetric fleets that combine elastic swing engines with a decode-pinned expert-parallel pool when every active pair shares one page size, satisfies attention tensor-parallel divisibility, and stays within grouped-query attention KV head limits (or uses Multi-head Latent Attention).
+SGLang Mooncake supports asymmetric fleets that combine elastic swing engines with a decode-pinned expert-parallel pool. Active pairs must share one page size, satisfy tensor-parallel divisibility, and stay within grouped-query attention KV head limits unless using Multi-head Latent Attention.
 
 ## Attention backends and page size
 

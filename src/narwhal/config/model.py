@@ -68,6 +68,7 @@ class EngineContract:
     dp_size: int = 0
     ep_size: int = 0
     dwdp: bool | None = None
+    mla: bool | None = None
 
     def fields(self) -> dict[str, str | int | bool | None]:
         """Return all contract fields as a dictionary keyed by field name."""
@@ -84,6 +85,8 @@ class EngineContract:
             data.pop("ep_size", None)
         if data.get("dwdp") is None:
             data.pop("dwdp", None)
+        if not data.get("mla"):
+            data.pop("mla", None)
         return canonical_digest(data)[7:23]
 
     def residency_fingerprint(self) -> str:
@@ -93,6 +96,8 @@ class EngineContract:
             data.pop("speculative_cache_compatible", None)
         for key in ("dp_size", "ep_size", "dwdp"):
             data.pop(key, None)
+        if not data.get("mla"):
+            data.pop("mla", None)
         return canonical_digest(data)[7:23]
 
     def missing(self, attested: Collection[str] | None = None) -> list[str]:

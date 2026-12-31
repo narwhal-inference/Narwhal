@@ -283,8 +283,6 @@ def node_role_pin(env: Mapping[str, str], node: int) -> tuple[str | None, bool, 
             problems.append(f"engine-{node}: {pin_key} {env[pin_key]!r} must be true or false")
         else:
             pin = raw_pin == "true"
-    if pin and role is None and not problems:
-        problems.append(f"engine-{node}: {pin_key} requires {role_key}")
     return role, pin, problems
 
 
@@ -885,6 +883,42 @@ def start_roles(placement: Sequence[Sequence[str]]) -> dict[str, str]:
     return roles
 
 
+def _assign_unassigned_roles(
+    placement: Sequence[Sequence[str]],
+    *,
+    explicit_prefill: int = 0,
+    explicit_decode: int = 0,
+    min_prefill: int = 1,
+    min_decode: int = 1,
+) -> dict[str, str]:
+    """Assign initial roles to unassigned engines while respecting explicit counts and floors."""
+    nodes = [list(engines) for engines in placement if engines]
+    ordered = [engine for engines in nodes for engine in engines]
+    roles = dict.fromkeys(ordered, "decode")
+    if not ordered:
+        return roles
+    need_prefill = max(0, min_prefill - explicit_prefill)
+    need_decode = max(0, min_decode - explicit_decode)
+    max_prefill = max(0, len(ordered) - need_decode)
+    spread = start_roles(placement)
+    spread_prefill = [engine for engine in ordered if spread[engine] == "prefill"]
+    desired = need_prefill if explicit_prefill > 0 else max(len(spread_prefill), need_prefill)
+    target = min(desired, max_prefill)
+    chosen: list[str] = []
+    for engine in spread_prefill:
+        if len(chosen) >= target:
+            break
+        chosen.append(engine)
+    for engine in ordered:
+        if len(chosen) >= target:
+            break
+        if engine not in chosen:
+            chosen.append(engine)
+    for engine in chosen:
+        roles[engine] = "prefill"
+    return roles
+
+
 def nvlink_peers(gpus: list[dict], selected: list[dict]) -> dict[str, list[str]]:
     """Return the `nvlink_peers` launch entry for GPUs reachable by all `selected` GPUs."""
     if any("nvlink" not in gpu for gpu in selected):
@@ -1108,7 +1142,16 @@ def build_records(
         ]
         for host in hosts
     ]
-    started = start_roles(unassigned_placement)
+    explicit_prefill = sum(1 for role_val, _ in role_overrides.values() if role_val == "prefill")
+    explicit_decode = sum(1 for role_val, _ in role_overrides.values() if role_val == "decode")
+    min_prefill, min_decode = _configured_floors(env)
+    started = _assign_unassigned_roles(
+        unassigned_placement,
+        explicit_prefill=explicit_prefill,
+        explicit_decode=explicit_decode,
+        min_prefill=min_prefill,
+        min_decode=min_decode,
+    )
     for entry in engines:
         role_name = iid_to_role_name[entry["iid"]]
         explicit_role, _ = role_overrides[role_name]

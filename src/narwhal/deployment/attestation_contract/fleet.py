@@ -137,7 +137,7 @@ def finalize_fleet(path: Path) -> EngineContract:
         consumers = [e.iid for e in fleet.engines if not (e.pin and e.role is Role.PREFILL)]
         pairs = [(a, b) for a in producers for b in consumers if a != b]
         kv_heads = shared.kv_heads if shared.kv_heads > 0 else None
-        mla = "MLA" in shared.attention_backend.upper()
+        mla = shared.mla is True or "MLA" in shared.attention_backend.upper()
         if pair_problems := transfer_pair_problems(
             kv, shapes, pairs=pairs, kv_heads=kv_heads, mla=mla
         ):

@@ -297,12 +297,6 @@ def check_document(document: Mapping[str, Any], *, target: str) -> list[str]:
                 "set spec.engines.nodes[].gpus on every entry, or set spec.engines.gpusPerEngine "
                 "as the default"
             )
-        if isinstance(nodes_list, list):
-            for index, entry in enumerate(nodes_list):
-                if isinstance(entry, dict) and entry.get("pin") is True and not entry.get("role"):
-                    problems.append(
-                        f"spec.engines.nodes[{index}].pin requires spec.engines.nodes[{index}].role"
-                    )
     if target == "ssh" and isinstance(engines, dict):
         model = engines.get("model")
         if "image" not in engines:

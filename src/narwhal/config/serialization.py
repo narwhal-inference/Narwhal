@@ -147,6 +147,8 @@ def document(config: FleetConfig) -> dict[str, Any]:
             contract.pop("ep_size", None)
         if contract.get("dwdp") is None:
             contract.pop("dwdp", None)
+        if not contract.get("mla"):
+            contract.pop("mla", None)
         out["engine_contract"] = contract
     if config.hardware is not None:
         out["hardware"] = config.hardware.fields()

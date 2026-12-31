@@ -19,6 +19,7 @@ IDENTITY_FIELDS = {
     "dp_size",
     "ep_size",
     "dwdp",
+    "mla",
 }
 COMPLETENESS_FIELDS = sorted(EngineContract().fields().keys() - IDENTITY_FIELDS)
 

@@ -69,7 +69,7 @@ async def attest_member(
     if attested.failures or not router.trust.observe(spec.url, start):
         router.trust.revoke(spec.url)
     if not attested.failures:
-        router.record_build(spec.iid, attested.payload)
+        router.record_build(spec.iid, attested.payload, spec=spec)
     return attested
 
 

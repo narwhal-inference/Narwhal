@@ -32,6 +32,7 @@ from .rules import (
     UNRESERVED,
     absolute_path_field,
     array_field,
+    boolean_field,
     cel_match,
     cel_rule,
     integer_field,
@@ -328,13 +329,10 @@ _NODE = object_field(
             16,
             enum=["prefill", "decode"],
         ),
-        "pin": {
-            "type": "boolean",
-            "description": (
-                "Pin this engine to its declared role so the role controller never switches it. "
-                "Requires role"
-            ),
-        },
+        "pin": boolean_field(
+            "Pin this engine to its initial serving role so the role controller never switches it. "
+            "Pairs with role, or pins the role discovery assigns when role is omitted"
+        ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -351,12 +349,6 @@ _NODE = object_field(
         ),
     },
     required=["node"],
-    rules=[
-        cel_rule(
-            "!has(self.pin) || !self.pin || has(self.role)",
-            "pin requires role to be set on the same engine entry",
-        )
-    ],
 )
 
 

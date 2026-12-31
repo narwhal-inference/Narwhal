@@ -208,7 +208,7 @@ LAYOUTS = (
             Example(
                 ("controller", "minDecode"),
                 1,
-                "minimum live decode engines; surviving swing engines cover failover",
+                "minimum live decode engines. Surviving swing engines cover failover",
             ),
         ),
         explicit_nodes=True,

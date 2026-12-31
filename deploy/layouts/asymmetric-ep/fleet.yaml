@@ -49,5 +49,5 @@ spec:
   controller:
     # Set: minimum live prefill engines kept by the role controller
     minPrefill: 1
-    # Set: minimum live decode engines; surviving swing engines cover failover
+    # Set: minimum live decode engines. Surviving swing engines cover failover
     minDecode: 1

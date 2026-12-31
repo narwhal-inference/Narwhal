@@ -404,3 +404,53 @@ async def test_unpinned_current_decode_engine_prefills_when_next_build_has_no_li
     assert response.status_code == 200
     [row] = journal()
     assert (row["prefill_iid"], row["decode_iid"]) == ("d0", "d0")
+
+
+async def test_record_build_tracks_dep4_engine_on_next_build_in_mixed_parallel_fleet(
+    build, make_config, attestation_key
+):
+    import dataclasses
+
+    from narwhal.config import EngineSpec, HardwareSpec
+
+    hw_tp2 = HardwareSpec("NVIDIA B200", 2, 2)
+    hw_dep4 = HardwareSpec("NVIDIA B200", 4, 1, data_parallel=4, expert_parallel=True)
+    base = dataclasses.replace(CONTRACT, speculative_config="", dp_size=0, ep_size=0, dwdp=None)
+    upgrade = dataclasses.replace(base, engine_version="0.2")
+    cfg = make_config(
+        [("n1", Role.PREFILL), ("n2", Role.PREFILL), ("n3", Role.DECODE)],
+        engine_contract=base,
+        attestation_key_path=attestation_key,
+    )
+    cfg = dataclasses.replace(
+        cfg,
+        hardware=None,
+        engines=[
+            EngineSpec("n1", "http://n1:8001", Role.PREFILL, hardware=hw_tp2),
+            EngineSpec("n2", "http://n2:8002", Role.PREFILL, hardware=hw_tp2),
+            EngineSpec("n3", "http://n3:8003", Role.DECODE, pin=True, hardware=hw_dep4),
+        ],
+    )
+    app = build(cfg)
+    router = app.state.router
+    router.builds.accept(upgrade, ["n1", "n2", "n3"])
+
+    dep4_next = dataclasses.replace(upgrade, dp_size=4, ep_size=4)
+    dep4_current = dataclasses.replace(base, dp_size=4, ep_size=4)
+
+    router.record_build("n3", {"contract": dep4_next.fields()})
+    assert "n3" in router.builds.on_next
+    assert router.builds.build("n3") == "next"
+
+    router.record_build("n3", {"contract": dep4_current.fields()})
+    assert "n3" not in router.builds.on_next
+    assert router.builds.build("n3") == "current"
+
+    router.record_build("n1", {"contract": upgrade.fields()})
+    router.record_build("n2", {"contract": upgrade.fields()})
+    router.record_build("n3", {"contract": dep4_next.fields()})
+    assert router.builds.on_next == {"n1", "n2", "n3"}
+
+    promote_build(router)
+    assert router.builds.current == upgrade
+    assert router.builds.next is None

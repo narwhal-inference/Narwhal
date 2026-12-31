@@ -83,7 +83,7 @@ When all engines request the same GPU count, the controller creates one `Statefu
 
 ### Run asymmetric expert-parallel pools
 
-You can pair a pinned wide expert-parallel decode engine with unpinned elastic swing engines by setting `role: decode` and `pin: true` on the decode entry in `spec.engines.nodes`. An annotated manifest lives at `deploy/layouts/asymmetric-ep/fleet.yaml` in the repository.
+Set `role: decode` and `pin: true` in `spec.engines.nodes` to pair a wide expert-parallel decode engine with elastic swing engines. See the annotated [asymmetric-ep reference manifest](https://github.com/narwhal-inference/Narwhal/blob/main/deploy/layouts/asymmetric-ep/fleet.yaml).
 
 ```yaml
 spec:
@@ -110,7 +110,14 @@ spec:
         value: "true"
 ```
 
-`narwhal deploy plan --target kubernetes --model <config.json>` validates every active `(prefill-capable, decode-capable)` shape pair against the backend KV connector rules (tensor-parallel divisibility, grouped-query attention KV head counts or Multi-head Latent Attention compatibility, block or page size, and decode context-parallel size). It also verifies that surviving swing engines can satisfy `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine drains or is ejected. At runtime, draining or ejecting the pinned decode engine wakes the role controller immediately and promotes a surviving swing engine to decode, bypassing decode cooldown and dwell timers.
+`narwhal deploy plan --target kubernetes --model <config.json>` validates every active prefill-to-decode pair against backend KV connector rules:
+
+- Tensor-parallel divisibility and decode context-parallel size compatibility.
+- Grouped-query attention KV head limits, or Multi-head Latent Attention compatibility.
+- Matching block or page sizes across paired engines.
+- Survival floors so remaining swing engines still meet `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine leaves.
+
+At runtime, draining or ejecting the pinned decode engine wakes the role controller immediately. The controller promotes a surviving swing engine to decode without waiting for cooldown or dwell timers.
 
 ### Pin the release
 

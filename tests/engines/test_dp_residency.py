@@ -201,3 +201,34 @@ def test_dp_residency_mark_empty_retains_replayed_blocks_from_other_ranks():
         expected_r0[0].hex(),
         expected_r1[0].hex(),
     }
+
+
+def test_asymmetric_tp2_and_dep4_engines_share_cache_namespace_tokenizer_hash():
+    from narwhal.config import EngineContract
+
+    shared = EngineContract(
+        engine_version="0.34.0",
+        model_architecture="DeepseekV3ForCausalLM",
+        model_dtype="bfloat16",
+        kv_heads=1,
+        head_size=576,
+        hidden_layers=61,
+        attention_backend="triton",
+        kv_cache_dtype="fp8_e4m3",
+        connector="mooncake",
+        mla=True,
+    )
+    tp2 = shared
+    dep4 = EngineContract(**{**shared.fields(), "dp_size": 4, "ep_size": 4})
+
+    ns_shared = CacheNamespace("deepseek-v3", shared.residency_fingerprint())
+    ns_tp2 = CacheNamespace("deepseek-v3", tp2.residency_fingerprint())
+    ns_dep4 = CacheNamespace("deepseek-v3", dep4.residency_fingerprint())
+
+    assert ns_tp2.tokenizer == ns_dep4.tokenizer == ns_shared.tokenizer
+    assert dep4.fingerprint() != tp2.fingerprint()
+    assert (
+        block_identities(ns_tp2, [10, 20, 30, 40], 2)
+        == block_identities(ns_dep4, [10, 20, 30, 40], 2)
+        == block_identities(ns_shared, [10, 20, 30, 40], 2)
+    )

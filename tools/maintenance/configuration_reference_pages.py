@@ -468,6 +468,13 @@ FILE_KEYS: dict[str, Key] = {
         "`true`, `false` or `null`",
         "Attested distributed weight data parallelism flag. Set to `null` when omitted.",
     ),
+    "engine_contract.mla": Key(
+        "`true`, `false` or `null`",
+        (
+            "Attested Multi-head Latent Attention flag from model dimensions. "
+            "Set to `null` when omitted."
+        ),
+    ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
         "Report engine count targets without changing fleet membership.",

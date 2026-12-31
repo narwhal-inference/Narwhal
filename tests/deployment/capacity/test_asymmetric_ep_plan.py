@@ -534,3 +534,233 @@ def test_live_attestation_and_finalize_fleet_support_asymmetric_wide_ep(tmp_path
     bad_payload = make_payload(16, 16)
     bad = asyncio.run(attest_identity(loaded, loaded.engines[2], bad_payload, identify=fake_fetch))
     assert any("contract.dp_size" in msg for msg in bad.failures)
+
+
+def test_standalone_pin_without_role_is_accepted_across_spec_and_discovery(tmp_path):
+    from narwhal.deployment.provision.discovery import node_role_pin
+
+    layout_path = Path(__file__).resolve().parents[3] / "deploy/layouts/asymmetric-ep/fleet.yaml"
+    doc = yaml.safe_load(layout_path.read_text())
+    doc["spec"]["engines"]["nodes"] = [
+        {"node": "gpu-a", "gpus": 2, "pin": True},
+        {"node": "gpu-b", "gpus": 2},
+    ]
+    doc["spec"]["engines"]["launch"] = [
+        {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "2"},
+        {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "2"},
+    ]
+
+    assert fleet_spec.check_document(doc, target="kubernetes") == []
+
+    runnable = copy.deepcopy(doc)
+    runnable["metadata"]["uid"] = "11111111-1111-1111-1111-111111111111"
+    runnable["spec"]["engines"]["image"] = "ghcr.io/example/vllm@sha256:" + "1" * 64
+    runnable["spec"]["engines"]["apiKeySecret"] = {"name": "engine-key", "key": "key"}
+    runnable["spec"]["controlTokenSecret"] = {"name": "router-token", "key": "token"}
+    env = fleet_env.spec_env(runnable, state_claim="state", policy=VolumePolicy())
+    env["NARWHAL_KUBERNETES_SERVICE_ACCOUNT"] = "narwhal"
+    env["NARWHAL_KUBERNETES_SIDECAR_IMAGE"] = "ghcr.io/example/narwhal@sha256:" + "2" * 64
+    env["NARWHAL_KUBERNETES_FABRIC_IMAGE"] = "ghcr.io/example/host@sha256:" + "3" * 64
+    env["NARWHAL_KUBERNETES_HAPROXY_IMAGE"] = "ghcr.io/example/haproxy@sha256:" + "4" * 64
+
+    assert env["NARWHAL_NODE_1_PIN"] == "true"
+    assert "NARWHAL_NODE_1_ROLE" not in env
+    assert node_role_pin(env, 1) == (None, True, [])
+    assert k8s_inputs.inputs(env)
+    assert size_problems(env, [1, 2]) == []
+
+    ssh_env = {
+        **ENV,
+        "NARWHAL_NODE_1_SSH": "root@10.0.0.1",
+        "NARWHAL_NODE_2_SSH": "root@10.0.0.2",
+        "NARWHAL_NODE_1_GPU_IDS": "0,1",
+        "NARWHAL_NODE_2_GPU_IDS": "0,1",
+        "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "2",
+        "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "2",
+        "NARWHAL_NODE_1_PIN": "true",
+    }
+    obs = {
+        "engine-1": inspected("10.0.0.1", gpus=("0", "1"), name="NVIDIA B200"),
+        "engine-2": inspected("10.0.0.2", gpus=("0", "1"), name="NVIDIA B200"),
+    }
+    fleet, _, _, _ = build_records(derive_hosts(ssh_env), ssh_env, obs, tmp_path / "discover")
+    by_id = {entry["iid"]: entry for entry in fleet["engines"]}
+    assert by_id["n1"]["role"] == "prefill"
+    assert by_id["n1"]["pin"] is True
+    assert by_id["n2"]["role"] == "decode"
+    assert "pin" not in by_id["n2"]
+
+
+@pytest.mark.parametrize(
+    ("explicit_prefill_nodes", "expected_roles"),
+    [
+        pytest.param((1,), {"n1": "prefill", "n2": "decode"}, id="one-prefill-one-unassigned"),
+        pytest.param(
+            (1, 2),
+            {"n1": "prefill", "n2": "prefill", "n3": "decode"},
+            id="two-prefill-one-unassigned",
+        ),
+    ],
+)
+def test_build_records_assigns_decode_to_unassigned_when_explicit_prefill_covers_floor(
+    tmp_path, explicit_prefill_nodes, expected_roles
+):
+    count = len(expected_roles)
+    env = dict(ENV)
+    obs = {}
+    for idx in range(1, count + 1):
+        env[f"NARWHAL_NODE_{idx}_SSH"] = f"root@10.0.0.{idx}"
+        env[f"NARWHAL_NODE_{idx}_GPU_IDS"] = "0,1"
+        env[f"NARWHAL_NODE_{idx}_TENSOR_PARALLEL_SIZE"] = "2"
+        if idx in explicit_prefill_nodes:
+            env[f"NARWHAL_NODE_{idx}_ROLE"] = "prefill"
+        obs[f"engine-{idx}"] = inspected(f"10.0.0.{idx}", gpus=("0", "1"), name="NVIDIA B200")
+
+    fleet, _, _, _ = build_records(derive_hosts(env), env, obs, tmp_path / "discover")
+    roles = {entry["iid"]: entry["role"] for entry in fleet["engines"]}
+    assert roles == expected_roles
+
+
+def test_sglang_mla_with_triton_attention_passes_validation_and_finalize_fleet(
+    tmp_path, monkeypatch
+):
+    from narwhal.deployment.attestation_contract.evidence import model_contract
+
+    extracted = model_contract(
+        {
+            "architectures": ["DeepseekV3ForCausalLM"],
+            "num_hidden_layers": 61,
+            "hidden_size": 7168,
+            "num_attention_heads": 128,
+            "num_key_value_heads": 1,
+            "head_dim": 576,
+            "kv_lora_rank": 512,
+        }
+    )
+    assert extracted["use_mla"] is True
+
+    base_contract = {
+        "engine_version": "0.5.9",
+        "image_digest": "sha256:" + "1" * 64,
+        "transfer_version": "0.3.2",
+        "connector_version": 0,
+        "model_architecture": "DeepseekV3ForCausalLM",
+        "model_dtype": "bfloat16",
+        "kv_heads": 1,
+        "head_size": 576,
+        "hidden_layers": 61,
+        "attention_backend": "triton",
+        "kv_cache_dtype": "auto",
+        "cross_layers_blocks": None,
+        "hybrid_kv_cache_manager": None,
+        "connector": "mooncake",
+        "kv_role": "",
+        "transfer_mode": "",
+        "speculative_config": "disabled",
+        "speculative_cache_compatible": True,
+        "enforce_handshake_compat": None,
+        "mla": True,
+    }
+    fleet_doc = {
+        "schema": "narwhal.fleet",
+        "schema_version": 2,
+        "model": "deepseek-v3",
+        "engine": {"backend": "sglang", "connector": "mooncake"},
+        "engines": [
+            {
+                "iid": "n1",
+                "url": "http://192.0.2.1:8001",
+                "attestation_url": "http://192.0.2.1:9001/v1/attestation",
+                "role": "prefill",
+                "hardware": {
+                    "accelerator": "NVIDIA B200",
+                    "accelerators_per_engine": 8,
+                    "tensor_parallel": 8,
+                },
+            },
+            {
+                "iid": "n2",
+                "url": "http://192.0.2.2:8002",
+                "attestation_url": "http://192.0.2.2:9002/v1/attestation",
+                "role": "prefill",
+                "hardware": {
+                    "accelerator": "NVIDIA B200",
+                    "accelerators_per_engine": 8,
+                    "tensor_parallel": 8,
+                },
+            },
+            {
+                "iid": "n3",
+                "url": "http://192.0.2.3:8003",
+                "attestation_url": "http://192.0.2.3:9003/v1/attestation",
+                "role": "decode",
+                "pin": True,
+                "hardware": {
+                    "accelerator": "NVIDIA B200",
+                    "accelerators_per_engine": 36,
+                    "tensor_parallel": 1,
+                    "data_parallel": 36,
+                    "expert_parallel": True,
+                },
+            },
+        ],
+        "slo": {"ttft_s": 2.0, "tpot_s": 0.1},
+    }
+    fleet_path = tmp_path / "sglang-mla-fleet.json"
+    fleet_path.write_text(json.dumps(fleet_doc))
+
+    identity = EngineIdentity("0.5.9", 1700000000.0)
+
+    def make_payload(dp_size: int, ep_size: int) -> dict:
+        contract = EngineContract(**base_contract, dp_size=dp_size, ep_size=ep_size)
+        sources = {
+            name: "test"
+            for name, val in contract.fields().items()
+            if isinstance(val, bool) or (val is not None and val != "" and val != 0)
+        }
+        launch = {
+            "args": ["--page-size", "64"],
+            "model_config_sha256": "a" * 64,
+            "model_tree_sha256": "b" * 64,
+            "model_sha256": None,
+        }
+        return make_attestation(AttestationDocument(contract, sources, launch), identity)
+
+    payloads = {
+        "http://192.0.2.1:9001/v1/attestation": make_payload(0, 0),
+        "http://192.0.2.2:9002/v1/attestation": make_payload(0, 0),
+        "http://192.0.2.3:9003/v1/attestation": make_payload(36, 36),
+    }
+
+    async def fake_fetch(*_args, **_kwargs):
+        return identity
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, url: str):
+            return httpx.Response(200, json=payloads[url], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(
+        "narwhal.deployment.attestation_contract.fleet.fetch_spec_identity", fake_fetch
+    )
+    monkeypatch.setattr("narwhal.deployment.attestation_contract.fleet.httpx.Client", FakeClient)
+
+    shared = finalize_fleet(fleet_path)
+    assert shared.mla is True
+    assert shared.attention_backend == "triton"
+
+    loaded = load_fleet(fleet_path)
+    loaded.validate()
+
+    non_mla = copy.deepcopy(loaded)
+    non_mla.engine_contract = EngineContract(**{**shared.fields(), "mla": None})
+    with pytest.raises(ValueError, match="KV heads"):
+        non_mla.validate()
