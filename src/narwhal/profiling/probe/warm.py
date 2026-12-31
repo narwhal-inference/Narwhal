@@ -376,18 +376,20 @@ async def probe_host_cached_prefill(
         return [], "host-cached prefill probe requires a tokenizer endpoint"
     sidecar_client = client if residency_client is None else residency_client
     samples: list[dict[str, Any]] = []
+    if max_model_len is not None and max_model_len <= 32:
+        return samples, "every host-warm case exceeds the engine context"
     filler_prompt: str | None = None
-    max_filler = (
-        min(HOST_EVICT_MAX_FILLER_TOKENS, max(64, max_model_len - 16))
-        if max_model_len is not None
-        else 16384
+    filler_tokens: int = 0
+    filler_cap = (
+        min(HOST_EVICT_MAX_FILLER_TOKENS, max_model_len - 32) if max_model_len is not None else None
     )
+    max_filler = filler_cap if filler_cap is not None else 16384
     target_filler = (
         4096
         if kv_capacity_tokens is None or kv_capacity_tokens <= 0
         else max(4096, -(-kv_capacity_tokens // HOST_EVICT_MAX_FILLERS))
     )
-    filler_len = max(64, min(max_filler, target_filler))
+    filler_len = min(max_filler, max(64, target_filler))
     namespace = CacheNamespace(model, tokenizer, None, None)
 
     async def build_primer(case_prefix: str, prefix_target: int) -> tuple[str | None, str | None]:
@@ -407,14 +409,20 @@ async def probe_host_cached_prefill(
         )
 
     async def default_evict(targets: Sequence[list[int]]) -> None:
-        nonlocal filler_prompt
+        nonlocal filler_prompt, filler_tokens
         if kv_capacity_tokens is None or kv_capacity_tokens <= 0 or not targets:
             return
         if filler_prompt is None:
-            filler_prompt, _ = await make_prompt(
-                client, url, model, filler_len, dialect, timeout_s=timeout
+            filler_prompt, filler_tokens = await make_prompt(
+                client,
+                url,
+                model,
+                filler_len,
+                dialect,
+                timeout_s=timeout,
+                max_input_tokens=filler_cap,
             )
-        chunk = max(64, filler_len)
+        chunk = max(1, filler_tokens or filler_len)
         needed = -(-kv_capacity_tokens // chunk)
         rounds = min(HOST_EVICT_MAX_FILLERS * 8, max(2, needed + 4))
         batch_width = min(HOST_EVICT_CONCURRENCY, max(1, needed // 4))
@@ -478,6 +486,10 @@ async def probe_host_cached_prefill(
             primer, problem = await build_primer(case_prefix, prefix_target)
             if primer is None:
                 return samples, problem
+            if max_model_len is not None:
+                primer_count = await count_tokens(client, url, model, primer, dialect, timeout)
+                if primer_count + 1 > max_model_len:
+                    continue
             full = case_prefix + " " + "context " * suffix_target
             token_ids = await tokenize_prompt(client, url, model, full, dialect, timeout)
             if not token_ids:
@@ -485,6 +497,10 @@ async def probe_host_cached_prefill(
             if max_model_len is not None and len(token_ids) + 1 > max_model_len:
                 continue
             cold_full = f"hc-{uuid.uuid4().hex[:12]} {base_prefix} " + "context " * suffix_target
+            if max_model_len is not None:
+                cold_count = await count_tokens(client, url, model, cold_full, dialect, timeout)
+                if cold_count + 1 > max_model_len:
+                    continue
             repeat_cases.append(
                 _HostProbeCase(prefix_target, suffix_target, primer, full, cold_full, token_ids)
             )
