@@ -217,3 +217,87 @@ async def test_status_surfaces_autoscaling_and_cordoned_engines_in_text_and_rich
     assert "[~standby]" in rich_nc
     assert "[~cordoned]" in rich_nc
     assert "[AUTOSCALE ON]" in rich_nc
+
+
+@pytest.mark.anyio
+async def test_status_forwards_router_cordoned_and_filters_live_engines(fleet, client):
+    fleet.state["cordoned"] = [
+        {"iid": "p0", "node": "host-a", "warm_standby_path": "/mnt/ws"},
+        {"iid": "d9", "node": "host-z", "warm_standby_path": "/mnt/ws"},
+    ]
+    found = await status(client, None, timeout_s=1.0)
+    assert [row["iid"] for row in found["cordoned"]] == ["d9"]
+    assert found["cordoned"][0]["node"] == "host-z"
+
+
+def test_ssh_status_decouples_corrupt_cordon_and_autoscaling_stores(
+    narwhal_fleet, fleet, tmp_path, capsys
+):
+    import json
+    import time
+
+    from narwhal import command
+    from narwhal.fleet import autoscaling as fleet_autoscaling
+    from narwhal.fleet import warm_standby as fleet_warm_standby
+    from tests.fleet.test_cli import HOLDER, _ssh_autoscale_fixture
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+
+    (run_dir / fleet_warm_standby.CORDON_FILE).write_text("{corrupt", encoding="utf-8")
+    fleet_autoscaling.AutoscalingStore(run_dir).save(
+        fleet_autoscaling.AutoscalingState(
+            scale_down_since=time.time() - 20.0,
+            in_flight=None,
+            last_holder="r0",
+        )
+    )
+    code = command.main(
+        [
+            "--format",
+            "json",
+            "fleet",
+            "status",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["data"]["autoscaling"]["enabled"] is True
+    assert payload["data"]["autoscaling"]["stabilization_remaining_s"] > 0
+
+    (run_dir / fleet_warm_standby.CORDON_FILE).unlink()
+    fleet_warm_standby.CordonStore(run_dir).record(
+        fleet_warm_standby.CordonedEngine(
+            iid="d9",
+            role="engine-9",
+            node="host-z",
+            cordoned_at="2026-04-01T12:00:00Z",
+            model_tree_sha256="a" * 64,
+            warm_standby_path="/mnt/ws",
+        )
+    )
+    (run_dir / fleet_autoscaling.AUTOSCALING_STATE_FILE).write_text("{corrupt", encoding="utf-8")
+    code2 = command.main(
+        [
+            "--format",
+            "json",
+            "fleet",
+            "status",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+        ]
+    )
+    assert code2 == 0
+    payload2 = json.loads(capsys.readouterr().out)
+    assert [row["iid"] for row in payload2["data"]["cordoned"]] == ["d9"]
+    assert payload2["data"]["cordoned"][0]["warm_standby"] is True

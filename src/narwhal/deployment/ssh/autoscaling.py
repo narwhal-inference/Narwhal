@@ -627,6 +627,7 @@ class SshAutoscaler:
         stop: asyncio.Event | None = None,
         max_iterations: int | None = None,
         on_tick: Callable[[dict[str, Any]], None] | None = None,
+        collect: bool = True,
     ) -> list[dict[str, Any]]:
         """Run the SSH autoscaling loop on `poll_interval_s` cadence until stopped."""
         results: list[dict[str, Any]] = []
@@ -635,7 +636,8 @@ class SshAutoscaler:
             if stop is not None and stop.is_set():
                 break
             tick = await self.reconcile_once()
-            results.append(tick)
+            if collect:
+                results.append(tick)
             if on_tick is not None:
                 on_tick(tick)
             iterations += 1

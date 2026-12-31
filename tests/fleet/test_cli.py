@@ -1622,3 +1622,274 @@ def test_fleet_autoscale_error_cases_and_signature_check(tmp_path, capsys):
         == 2
     )
     assert "--skip-signature-check needs --release-manifest" in capsys.readouterr().err
+
+
+def test_fleet_autoscale_loop_bounds_retained_ticks_and_collect_false(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    import asyncio as _asyncio
+    import os as _os
+    import signal as _signal
+
+    from narwhal.deployment.ssh import autoscaling as ssh_auto
+    from narwhal.fleet import cli as fleet_cli
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    real_reconcile = ssh_auto.SshAutoscaler.reconcile_once
+    total_ticks = fleet_cli.AUTOSCALE_RECENT_TICKS + 5
+    ticks_seen = 0
+
+    async def bounded_reconcile(self):
+        nonlocal ticks_seen
+        result = await real_reconcile(self)
+        ticks_seen += 1
+        if ticks_seen >= total_ticks:
+            _os.kill(_os.getpid(), _signal.SIGTERM)
+        return result
+
+    monkeypatch.setattr(ssh_auto.SshAutoscaler, "reconcile_once", bounded_reconcile)
+
+    code = command.main(
+        [
+            "--format",
+            "json",
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--poll-interval",
+            "0.001",
+        ]
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert code == 0
+    assert payload["data"]["iterations"] == total_ticks
+    assert len(payload["data"]["recent_ticks"]) == fleet_cli.AUTOSCALE_RECENT_TICKS
+    assert payload["data"]["last"] == payload["data"]["recent_ticks"][-1]
+    assert "ticks" not in payload["data"]
+
+    emitted: list[dict[str, object]] = []
+
+    class StubAutoscaler(ssh_auto.SshAutoscaler):
+        def __init__(self):
+            self.settings = type("S", (), {"poll_interval_s": 0.0})()
+
+        async def reconcile_once(self):
+            return {"action": "hold", "outcome": "ok"}
+
+    collected = _asyncio.run(
+        StubAutoscaler().run(max_iterations=3, on_tick=emitted.append, collect=False)
+    )
+    assert collected == []
+    assert len(emitted) == 3
+
+
+def test_fleet_autoscale_keyboard_interrupt_returns_130_and_interrupted_status(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    from narwhal.deployment.ssh import autoscaling as ssh_auto
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+
+    async def raise_interrupt(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ssh_auto.SshAutoscaler, "reconcile_once", raise_interrupt)
+
+    code_text = command.main(
+        [
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--once",
+        ]
+    )
+    capsys.readouterr()
+    assert code_text == 130
+
+    code_json = command.main(
+        [
+            "--format",
+            "json",
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--once",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert code_json == 130
+    assert payload["status"] == "interrupted"
+
+
+def test_fleet_autoscale_checks_ssh_tunnel_on_failed_or_no_lease_holder(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    import contextlib as _contextlib
+
+    from narwhal.deployment.ssh import autoscaling as ssh_auto
+    from narwhal.fleet import cli as fleet_cli
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    checked = 0
+
+    class BrokenReach:
+        sockets = None
+
+        def check(self):
+            nonlocal checked
+            checked += 1
+            raise fleet_cli.Unreachable("ssh tunnel dropped")
+
+    @_contextlib.contextmanager
+    def fake_forwarded(_env, _logs):
+        yield BrokenReach()
+
+    async def failed_reconcile(self):
+        return {
+            "mode": "warmStandby",
+            "action": "no_lease_holder",
+            "outcome": "failed",
+            "error": "no primary",
+        }
+
+    monkeypatch.setattr(fleet_cli, "forwarded", fake_forwarded)
+    monkeypatch.setattr(ssh_auto.SshAutoscaler, "reconcile_once", failed_reconcile)
+
+    code = command.main(
+        [
+            "fleet",
+            "autoscale",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--once",
+        ]
+    )
+    err = capsys.readouterr().err
+    assert code == 4
+    assert checked == 1
+    assert "ssh tunnel dropped" in err
+
+
+def test_fleet_cordon_and_restore_release_manifest_validation_and_skip_sig_warning(
+    narwhal_fleet, fleet, tmp_path, monkeypatch, capsys
+):
+    from narwhal.fleet import warm_standby as fleet_warm_standby
+
+    _ = (narwhal_fleet, fleet)
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    manifest = tmp_path / "release-manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+
+    for subcmd, extra in (("cordon", ["p0"]), ("restore", ["--all"])):
+        assert (
+            command.main(
+                [
+                    "fleet",
+                    subcmd,
+                    *extra,
+                    "--target",
+                    "kubernetes",
+                    "--namespace",
+                    "ns",
+                    "--skip-signature-check",
+                ]
+            )
+            == 2
+        )
+        assert "--skip-signature-check needs --release-manifest" in capsys.readouterr().err
+
+        assert (
+            command.main(
+                [
+                    "fleet",
+                    subcmd,
+                    *extra,
+                    "--target",
+                    "kubernetes",
+                    "--namespace",
+                    "ns",
+                    "--release-manifest",
+                    str(manifest),
+                ]
+            )
+            == 2
+        )
+        assert "--release-manifest applies to --target ssh" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        fleet_warm_standby,
+        "stop_ssh_engine_and_sidecar",
+        lambda *_a, **_kw: ("stopped", None),
+    )
+    monkeypatch.setattr(
+        fleet_warm_standby,
+        "verify_ssh_warm_standby_cache",
+        lambda *_a, **_kw: {"ok": True, "model_tree_sha256": "0" * 64},
+    )
+    monkeypatch.setattr(
+        fleet_warm_standby,
+        "start_ssh_cordoned_engine",
+        lambda *_a, **_kw: "started",
+    )
+
+    code_cordon = command.main(
+        [
+            "fleet",
+            "cordon",
+            "p0",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--release-manifest",
+            str(manifest),
+            "--skip-signature-check",
+            "--yes",
+        ]
+    )
+    err_cordon = capsys.readouterr().err
+    assert code_cordon == 0
+    assert "warning: skipping cosign signature check" in err_cordon
+
+    code_restore = command.main(
+        [
+            "fleet",
+            "restore",
+            "--all",
+            "--fleet",
+            str(fleet_file),
+            "--run",
+            str(run_dir),
+            "--router",
+            HOLDER,
+            "--release-manifest",
+            str(manifest),
+            "--skip-signature-check",
+        ]
+    )
+    err_restore = capsys.readouterr().err
+    assert code_restore == 0
+    assert "warning: skipping cosign signature check" in err_restore

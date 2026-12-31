@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import secrets
@@ -156,8 +157,10 @@ def _validate_target_utilization(value: str) -> str | None:
     return err
 
 
-def _validate_nonnegative_float(value: str, *, label: str) -> str | None:
-    """Validate a finite nonnegative decimal number."""
+def _validate_nonnegative_float(
+    value: str, *, label: str, maximum: float = 9_999_999.0
+) -> str | None:
+    """Validate a finite nonnegative decimal number within `[0, maximum]`."""
     stripped = value.strip()
     if not stripped:
         return f"{label} is required."
@@ -165,8 +168,10 @@ def _validate_nonnegative_float(value: str, *, label: str) -> str | None:
         parsed = float(stripped)
     except ValueError:
         return f"{label} must be a number."
-    if parsed < 0.0 or not (parsed < float("inf")):
+    if not math.isfinite(parsed) or parsed < 0.0:
         return f"{label} must be 0 or greater."
+    if parsed > maximum:
+        return f"{label} must be at most {maximum:g}."
     return None
 
 
@@ -393,7 +398,9 @@ def _build_advanced_steps(
                     kind="text",
                     label="pollIntervalS (seconds, default 15)",
                     default="15",
-                    validator=lambda v: validate_positive_float(v, label="pollIntervalS"),
+                    validator=lambda v: validate_positive_float(
+                        v, maximum=9_999_999.0, label="pollIntervalS"
+                    ),
                 ),
                 Step(
                     key=f"{prefix}_auto_shapes",
@@ -1279,20 +1286,24 @@ def run_init_wizard(
         return 0
 
     if target == "kubernetes":
-        k8s_action = chosen.get("k8s_confirm")
-        if k8s_action == CONFIGURE_ADVANCED:
-            k8s_action = chosen.get("k8s_final_confirm")
+        k8s_confirm = chosen.get("k8s_confirm")
+        k8s_action = (
+            chosen.get("k8s_final_confirm") if k8s_confirm == CONFIGURE_ADVANCED else k8s_confirm
+        )
         if k8s_action != "write":
             active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
             return 130
         k8s_engines = int(chosen["k8s_engines"])
         default_k8s_nodes = [f"node-{idx}" for idx in range(1, max(2, k8s_engines) + 1)]
-        warm_block, auto_block, _, _, k8s_nodes = _extract_advanced_config(
-            chosen,
-            prefix="k8s",
-            default_nodes=default_k8s_nodes,
-            is_kubernetes=True,
-        )
+        if k8s_confirm == CONFIGURE_ADVANCED:
+            warm_block, auto_block, _, _, k8s_nodes = _extract_advanced_config(
+                chosen,
+                prefix="k8s",
+                default_nodes=default_k8s_nodes,
+                is_kubernetes=True,
+            )
+        else:
+            warm_block, auto_block, k8s_nodes = None, None, None
         k8s_writer = kubernetes_writer or _write_kubernetes_draft
         k8s_extra: dict[str, Any] = {}
         if warm_block is not None:
@@ -1327,9 +1338,12 @@ def run_init_wizard(
         )
         return 0
 
-    write_mode = chosen.get("ssh_confirm", "cancel")
-    if write_mode == CONFIGURE_ADVANCED:
-        write_mode = chosen.get("ssh_final_confirm", "cancel")
+    ssh_confirm = chosen.get("ssh_confirm", "cancel")
+    write_mode = (
+        chosen.get("ssh_final_confirm", "cancel")
+        if ssh_confirm == CONFIGURE_ADVANCED
+        else ssh_confirm
+    )
     if write_mode == "cancel":
         active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
         return 130
@@ -1342,12 +1356,15 @@ def run_init_wizard(
         if len(hosts) == 1
         else [f"host-{idx + 1}" for idx in range(len(hosts))]
     )
-    warm_block, auto_block, node_roles, node_pins, _ = _extract_advanced_config(
-        chosen,
-        prefix="ssh",
-        default_nodes=default_ssh_nodes,
-        is_kubernetes=False,
-    )
+    if ssh_confirm == CONFIGURE_ADVANCED:
+        warm_block, auto_block, node_roles, node_pins, _ = _extract_advanced_config(
+            chosen,
+            prefix="ssh",
+            default_nodes=default_ssh_nodes,
+            is_kubernetes=False,
+        )
+    else:
+        warm_block, auto_block, node_roles, node_pins = None, None, {}, []
     ssh_extra: dict[str, Any] = {}
     if warm_block is not None:
         ssh_extra["warm_standby"] = warm_block

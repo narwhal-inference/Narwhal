@@ -482,13 +482,13 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
     residency = state.get("residency") or {}
     ejected, draining = set(state.get("ejected") or []), set(state.get("draining") or [])
     quarantined = set(state.get("quarantined") or [])
-    cordoned_entries = _extract_cordoned(state)
-    cordoned_by_id = {entry["iid"]: entry for entry in cordoned_entries}
     live_ids = set(roles) | set(resident)
+    cordoned_entries = [entry for entry in _extract_cordoned(state) if entry["iid"] not in live_ids]
+    cordoned_by_id = {entry["iid"]: entry for entry in cordoned_entries}
     engine_ids = sorted(live_ids | set(cordoned_by_id))
     engines: list[dict[str, Any]] = []
     for iid in engine_ids:
-        if iid in cordoned_by_id and iid not in live_ids:
+        if iid in cordoned_by_id:
             engines.append(
                 {
                     "iid": iid,
@@ -499,23 +499,20 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
                 }
             )
         else:
-            row: dict[str, Any] = {
-                "iid": iid,
-                "role": roles.get(iid),
-                "requests": sum((resident.get(iid) or {}).values()),
-                "state": "cordoned"
-                if iid in cordoned_by_id
-                else "ejected"
-                if iid in ejected
-                else "quarantined"
-                if iid in quarantined
-                else "draining"
-                if iid in draining
-                else "live",
-            }
-            if iid in cordoned_by_id:
-                row["warm_standby"] = bool(cordoned_by_id[iid].get("warm_standby", True))
-            engines.append(row)
+            engines.append(
+                {
+                    "iid": iid,
+                    "role": roles.get(iid),
+                    "requests": sum((resident.get(iid) or {}).values()),
+                    "state": "ejected"
+                    if iid in ejected
+                    else "quarantined"
+                    if iid in quarantined
+                    else "draining"
+                    if iid in draining
+                    else "live",
+                }
+            )
     active_count = sum(1 for eng in engines if eng["state"] == "live")
     engine_detail = {
         iid: {

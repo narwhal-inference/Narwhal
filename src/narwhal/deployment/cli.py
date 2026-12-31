@@ -900,7 +900,7 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="ENGINE",
-        help="pin one spec.engines.nodes entry to its role, such as 1 or engine-1",
+        help="engine name or 1-based index to pin to its initial role (repeatable)",
     )
 
 
@@ -1272,7 +1272,7 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
                     "node_role",
                     "node_pin",
                 )
-                if getattr(args, opt, None)
+                if (val := getattr(args, opt, None)) is not None and val is not False and val != []
             ]
             if refused_local:
                 invalid("init", refused_local)

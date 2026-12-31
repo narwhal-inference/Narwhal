@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
@@ -737,9 +738,13 @@ def _format_decimal_setting(
         parsed = float(text)
     except ValueError:
         raise ValueError(f"{field_name}: expected a number, got {raw!r}") from None
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field_name}: must be a finite number, got {raw!r}")
     if parsed < 0.0 or (not allow_zero and parsed <= 0.0):
         cmp = "nonnegative" if allow_zero else "positive"
         raise ValueError(f"{field_name}: must be {cmp}, got {raw!r}")
+    if parsed > 9_999_999.0:
+        raise ValueError(f"{field_name}: must be at most 9999999, got {raw!r}")
     if re.fullmatch(r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?", text):
         return text
     formatted = f"{parsed:.6f}".rstrip("0").rstrip(".")

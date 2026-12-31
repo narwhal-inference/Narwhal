@@ -99,7 +99,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--swing-shape` | string, repeatable | | Engine shape group names in spec.autoscaling.swingShapes, such as gpu2. |
 | `--node` | string, repeatable | | Explicit node names in spec.engines.nodes for `--target kubernetes`. |
 | `--node-role` | `ENGINE=ROLE`, repeatable | | Initial role (prefill or decode) for one spec.engines.nodes entry, such as 1=prefill. |
-| `--node-pin` | integer, repeatable | | Pin one spec.engines.nodes entry to its role, such as 1 or engine-1. |
+| `--node-pin` | integer, repeatable | | Engine name or 1-based index to pin to its initial role (repeatable). |
 
 With no options on an interactive terminal, `init` opens an in-place setup stepper across `local`, `ssh`, and `kubernetes`.
 

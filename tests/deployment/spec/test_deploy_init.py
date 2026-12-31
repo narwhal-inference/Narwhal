@@ -592,3 +592,16 @@ def test_ssh_init_rejects_invalid_autoscaling_bounds_before_writing(init, two_ho
             autoscaling={"enabled": True, "minEngines": 4, "maxEngines": 2},
         )
     assert not (tmp_path / "narwhal-fleet.yaml").exists()
+
+
+def test_format_decimal_setting_rejects_non_finite_and_out_of_range_values():
+    for bad in ("nan", "inf", "-inf", "10000000", 10_000_000.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="scaleDownStabilizationS"):
+            deploy_init._format_decimal_setting(bad, "scaleDownStabilizationS", allow_zero=True)
+    assert (
+        deploy_init._format_decimal_setting("0", "scaleDownStabilizationS", allow_zero=True) == "0"
+    )
+    assert (
+        deploy_init._format_decimal_setting("9999999", "scaleDownStabilizationS", allow_zero=True)
+        == "9999999"
+    )

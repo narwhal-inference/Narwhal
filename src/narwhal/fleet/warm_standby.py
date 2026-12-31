@@ -8,6 +8,7 @@ import contextlib
 import json
 import re
 import shlex
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1059,7 +1060,13 @@ def ssh_cordon(
         }
 
     release_file = getattr(args, "release_manifest", None)
-    signed = not bool(getattr(args, "skip_signature_check", False))
+    skip_sig = bool(getattr(args, "skip_signature_check", False))
+    if skip_sig:
+        print(
+            f"narwhal: fleet cordon: warning: skipping cosign signature check on {release_file}",
+            file=sys.stderr,
+        )
+    signed = not skip_sig
 
     def stop_one(_iid: str, role: str) -> tuple[str, str | None]:
         return stop_ssh_engine_and_sidecar(
@@ -1111,7 +1118,13 @@ def ssh_restore(
         return _recorded_hardware_fingerprint(directory, cordoned.role)
 
     release_file = getattr(args, "release_manifest", None)
-    signed = not bool(getattr(args, "skip_signature_check", False))
+    skip_sig = bool(getattr(args, "skip_signature_check", False))
+    if skip_sig:
+        print(
+            f"narwhal: fleet restore: warning: skipping cosign signature check on {release_file}",
+            file=sys.stderr,
+        )
+    signed = not skip_sig
 
     def verify_one(cordoned: CordonedEngine) -> dict[str, Any]:
         return verify_ssh_warm_standby_cache(

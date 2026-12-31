@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -30,14 +30,27 @@ def enrich_state_with_run_stores(
     enriched = dict(state)
     if run_directory is None or not run_directory.is_dir():
         return enriched
+    live_ids: set[str] = set()
+    pools = enriched.get("pools")
+    if isinstance(pools, Mapping):
+        for members in pools.values():
+            if isinstance(members, Sequence) and not isinstance(members, str | bytes):
+                live_ids.update(str(member) for member in members if member)
+    resident = enriched.get("resident")
+    if isinstance(resident, Mapping):
+        live_ids.update(str(key) for key in resident if key)
     with contextlib.suppress(OSError, ValueError):
-        cordoned = fleet_warm_standby.CordonStore(run_directory).list()
+        cordoned = [
+            item
+            for item in fleet_warm_standby.CordonStore(run_directory).list()
+            if item.iid not in live_ids
+        ]
         if cordoned and not enriched.get("cordoned"):
             enriched["cordoned"] = [
                 {
                     "iid": item.iid,
                     "node": item.node,
-                    "warm_standby": bool(item.warm_standby_path) or True,
+                    "warm_standby": bool(item.warm_standby_path),
                     "warm_standby_path": item.warm_standby_path,
                     "cordoned_at": item.cordoned_at,
                     "gpu_footprint_mib": item.gpu_footprint_mib,
@@ -46,25 +59,26 @@ def enrich_state_with_run_stores(
             ]
     with contextlib.suppress(OSError, ValueError):
         auto_state = fleet_autoscaling.AutoscalingStore(run_directory).load()
-        has_local = auto_state.in_flight is not None or auto_state.scale_down_since is not None
         raw_auto = enriched.get("autoscaling")
-        if has_local or (isinstance(raw_auto, Mapping) and raw_auto.get("enabled")):
+        router_enabled = isinstance(raw_auto, Mapping) and bool(raw_auto.get("enabled"))
+        remaining = 0.0
+        if auto_state.scale_down_since is not None:
+            current_t = time.time() if now is None else now
+            stab_window = (
+                float(raw_auto.get("scale_down_stabilization_s") or 300.0)
+                if isinstance(raw_auto, Mapping)
+                else 300.0
+            )
+            remaining = max(0.0, stab_window - max(0.0, current_t - auto_state.scale_down_since))
+        has_local = auto_state.in_flight is not None or remaining > 0.0
+        if has_local or router_enabled:
             merged_auto = dict(raw_auto) if isinstance(raw_auto, Mapping) else {"enabled": True}
             if auto_state.in_flight is not None and "transition" not in merged_auto:
                 merged_auto["transition"] = auto_state.in_flight.to_dict()
             if auto_state.last_holder and not merged_auto.get("lease_holder"):
                 merged_auto["lease_holder"] = auto_state.last_holder
-            if (
-                auto_state.scale_down_since is not None
-                and "stabilization_remaining_s" not in merged_auto
-            ):
-                current_t = time.time() if now is None else now
-                stab_window = float(merged_auto.get("scale_down_stabilization_s") or 300.0)
-                remaining = max(
-                    0.0, stab_window - max(0.0, current_t - auto_state.scale_down_since)
-                )
-                if remaining > 0.0:
-                    merged_auto["stabilization_remaining_s"] = round(remaining, 1)
+            if remaining > 0.0 and "stabilization_remaining_s" not in merged_auto:
+                merged_auto["stabilization_remaining_s"] = round(remaining, 1)
             enriched["autoscaling"] = merged_auto
     return enriched
 

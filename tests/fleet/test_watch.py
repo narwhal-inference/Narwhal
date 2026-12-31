@@ -583,3 +583,63 @@ def test_watch_renders_cordoned_warm_standby_and_autoscaling_themed_and_no_color
     assert "[~cordoned]" in nc_out
     assert "[AUTOSCALE ON]" in nc_out
     assert len(nc_out.rstrip("\n").splitlines()) <= 24
+
+
+def test_enrich_state_handles_cold_cordon_expired_stabilization_and_live_precedence(tmp_path):
+    from narwhal.dev import watch as dev_watch
+    from narwhal.fleet import autoscaling as fleet_autoscaling
+    from narwhal.fleet import warm_standby as fleet_warm_standby
+    from narwhal.fleet.watch import enrich_state_with_run_stores
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    store = fleet_warm_standby.CordonStore(run_dir)
+    store.record(
+        fleet_warm_standby.CordonedEngine(
+            iid="n3",
+            role="engine-3",
+            node="host-c",
+            cordoned_at="2026-04-01T12:00:00Z",
+            model_tree_sha256="a" * 64,
+            warm_standby_path="",
+        )
+    )
+    store.record(
+        fleet_warm_standby.CordonedEngine(
+            iid="n1",
+            role="engine-1",
+            node="host-a",
+            cordoned_at="2026-04-01T11:00:00Z",
+            model_tree_sha256="a" * 64,
+            warm_standby_path="/mnt/ws",
+        )
+    )
+    fleet_autoscaling.AutoscalingStore(run_dir).save(
+        fleet_autoscaling.AutoscalingState(scale_down_since=100.0, in_flight=None, last_holder="r0")
+    )
+
+    base_state = {
+        "pools": {"prefill": ["n1"], "decode": ["n2"]},
+        "resident": {"n1": {"prefill": 1, "decode": 0}, "n2": {"prefill": 0, "decode": 1}},
+    }
+    enriched = enrich_state_with_run_stores(base_state, run_dir, now=500.0)
+    assert "autoscaling" not in enriched
+    assert [row["iid"] for row in enriched["cordoned"]] == ["n3"]
+    assert enriched["cordoned"][0]["warm_standby"] is False
+
+    conflicting_state = {
+        **base_state,
+        "cordoned": [
+            {"iid": "n1", "node": "host-a", "warm_standby": True},
+            {"iid": "n3", "node": "host-c", "warm_standby": False},
+        ],
+    }
+    shown = dev_watch.view(
+        None, dev_watch.parse(500.0, conflicting_state, "narwhal_served_total 5\n")
+    )
+    by_id = {row["iid"]: row for row in shown["engines"]}
+    assert by_id["n1"]["state"] == "live"
+    assert by_id["n1"]["role"] == "prefill"
+    assert by_id["n3"]["state"] == "cordoned"
+    assert by_id["n3"]["warm_standby"] is False
+    assert [row["iid"] for row in shown["cordoned"]] == ["n3"]

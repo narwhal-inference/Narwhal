@@ -988,3 +988,105 @@ def test_cli_deploy_init_kubernetes_warm_standby_autoscale_and_node_flags(
     )
     assert bad_local == 2
     assert "does not apply to --target local" in capsys.readouterr().err
+
+
+def test_wizard_shift_tab_from_advanced_back_to_base_write_drops_advanced_values(
+    tmp_path: Path, monkeypatch
+):
+    ssh_dir = tmp_path / "ssh-back"
+    ssh_dir.mkdir()
+    monkeypatch.chdir(ssh_dir)
+    ssh_stream = KeyStream(
+        [
+            "DOWN",
+            "ENTER",  # ssh
+            "ENTER",  # name
+            "ENTER",  # hosts
+            "ENTER",  # router mode
+            "ENTER",  # known_hosts
+            "ENTER",  # model
+            "ENTER",  # backend
+            "ENTER",  # transport
+            "ENTER",  # ttft
+            "ENTER",  # tpot
+            "DOWN",
+            "DOWN",
+            "DOWN",
+            "ENTER",  # ssh_confirm -> configure advanced
+            "DOWN",
+            "ENTER",  # warm standby -> enabled
+            f"{PASTE_PREFIX}128Gi",
+            "ENTER",  # sizeLimit
+            "BACKTAB",  # back to sizeLimit
+            "BACKTAB",  # back to warm standby toggle
+            "BACKTAB",  # back to ssh_confirm
+            "UP",
+            "UP",
+            "UP",
+            "ENTER",  # ssh_confirm -> offline draft manifest
+        ]
+    )
+    assert init_wizard.run_init_wizard(keys=ssh_stream, out_stream=io.StringIO(), cwd=ssh_dir) == 0
+    ssh_doc = yaml.safe_load((ssh_dir / "narwhal-fleet.yaml").read_text(encoding="utf-8"))
+    assert "warmStandby" not in ssh_doc["spec"]["engines"]
+    assert "autoscaling" not in ssh_doc["spec"]
+    assert fleet_spec.check_document(ssh_doc, target="ssh") == []
+
+    k8s_dir = tmp_path / "k8s-back"
+    k8s_dir.mkdir()
+    k8s_stream = KeyStream(
+        [
+            "DOWN",
+            "DOWN",
+            "ENTER",  # kubernetes
+            "ENTER",  # namespace
+            "ENTER",  # model
+            "ENTER",  # claim
+            "ENTER",  # backend
+            "ENTER",  # engines
+            "ENTER",  # gpus per engine
+            "ENTER",  # transport
+            "ENTER",  # ttft
+            "ENTER",  # tpot
+            "DOWN",
+            "DOWN",
+            "ENTER",  # k8s_confirm -> configure advanced
+            "DOWN",
+            "ENTER",  # warm standby -> enabled
+            f"{PASTE_PREFIX}96Gi",
+            "ENTER",  # sizeLimit
+            "BACKTAB",  # back to sizeLimit
+            "BACKTAB",  # back to warm standby toggle
+            "BACKTAB",  # back to k8s_confirm
+            "UP",
+            "UP",
+            "ENTER",  # k8s_confirm -> write
+        ]
+    )
+    assert init_wizard.run_init_wizard(keys=k8s_stream, out_stream=io.StringIO(), cwd=k8s_dir) == 0
+    k8s_doc = yaml.safe_load((k8s_dir / "narwhal-fleet.yaml").read_text(encoding="utf-8"))
+    assert "warmStandby" not in k8s_doc["spec"]["engines"]
+    assert "autoscaling" not in k8s_doc["spec"]
+    assert fleet_spec.check_document(k8s_doc, target="kubernetes") == []
+
+
+def test_cli_deploy_init_local_rejects_falsy_zero_flags(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for flag in (
+        "--min-engines",
+        "--max-engines",
+        "--warm-standby-min-ram-reserve-gib",
+        "--engines",
+    ):
+        code = command.main(["deploy", "init", "--target", "local", flag, "0"])
+        assert code == 2
+        assert f"{flag} does not apply to --target local" in capsys.readouterr().err
+
+
+def test_wizard_validators_reject_non_finite_and_out_of_range_decimals():
+    for bad in ("nan", "inf", "-inf", "10000000", "1e8"):
+        assert init_wizard._validate_nonnegative_float(bad, label="scaleDownStabilizationS")
+    assert init_wizard._validate_nonnegative_float("0", label="scaleDownStabilizationS") is None
+    assert (
+        init_wizard._validate_nonnegative_float("9999999", label="scaleDownStabilizationS") is None
+    )

@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -444,6 +445,14 @@ def _check(args: argparse.Namespace) -> None:
         )
         if selectors != 1:
             raise ValueError("restore takes one of ENGINE..., --node NODE, --group GROUP, or --all")
+    if (
+        getattr(args, "skip_signature_check", False)
+        and getattr(args, "release_manifest", None) is None
+    ):
+        raise ValueError(
+            "--skip-signature-check needs --release-manifest FILE: only a manifest built locally "
+            "has no release signature"
+        )
     if args.target == "local":
         if getattr(args, "namespace", None) is not None:
             raise ValueError(
@@ -468,6 +477,15 @@ def _check(args: argparse.Namespace) -> None:
                 "autoscale runs the SSH autoscaling loop; on Kubernetes, the fleet controller "
                 "reconciles spec.autoscaling automatically"
             )
+        if getattr(args, "release_manifest", None) is not None:
+            raise ValueError(
+                "--release-manifest applies to --target ssh; Kubernetes uses the cluster image set"
+            )
+        if getattr(args, "skip_signature_check", False):
+            raise ValueError(
+                "--skip-signature-check applies to --target ssh; Kubernetes uses the cluster "
+                "image set"
+            )
         if args.router:
             raise ValueError(
                 "--router names a router on SSH hosts; on Kubernetes the controller reaches the "
@@ -480,14 +498,6 @@ def _check(args: argparse.Namespace) -> None:
         return
     if args.namespace is not None:
         raise ValueError("--namespace names a Kubernetes fleet; use it with --target kubernetes")
-    if (
-        getattr(args, "skip_signature_check", False)
-        and getattr(args, "release_manifest", None) is None
-    ):
-        raise ValueError(
-            "--skip-signature-check needs --release-manifest FILE: only a manifest built locally "
-            "has no release signature"
-        )
     if args.fleet is None and not args.router:
         raise ValueError(
             "name the fleet with --fleet, or its routers with --router for a fleet started by hand"
@@ -1075,22 +1085,32 @@ def _ssh(
     if directory is None or args.action == "status":
         doc = perform()
         if args.action == "status" and directory is not None:
-            with contextlib.suppress(OSError, ValueError):
-                cordoned = warm_standby.CordonStore(directory).list()
-                if cordoned:
-                    doc["cordoned"] = [item.to_dict() for item in cordoned]
-                auto_store = fleet_autoscaling.AutoscalingStore(directory).load()
-                if auto_store.in_flight is not None or auto_store.scale_down_since is not None:
-                    merged_auto = (
-                        dict(doc["autoscaling"])
-                        if isinstance(doc.get("autoscaling"), Mapping)
-                        else {"enabled": True}
-                    )
-                    if auto_store.in_flight is not None and "transition" not in merged_auto:
-                        merged_auto["transition"] = auto_store.in_flight.to_dict()
-                    if auto_store.last_holder and not merged_auto.get("lease_holder"):
-                        merged_auto["lease_holder"] = auto_store.last_holder
-                    doc["autoscaling"] = merged_auto
+            membership_engines = (
+                (doc.get("membership") or {}).get("engines")
+                if isinstance(doc.get("membership"), Mapping)
+                else None
+            )
+            live_ids = (
+                [
+                    row["engine"]
+                    for row in membership_engines
+                    if isinstance(row, Mapping) and row.get("engine")
+                ]
+                if isinstance(membership_engines, list)
+                else []
+            )
+            enriched = enrich_state_with_run_stores(
+                {
+                    "pools": {"live": live_ids},
+                    "cordoned": doc.get("cordoned"),
+                    "autoscaling": doc.get("autoscaling"),
+                },
+                directory,
+            )
+            if enriched.get("cordoned"):
+                doc["cordoned"] = enriched["cordoned"]
+            if enriched.get("autoscaling"):
+                doc["autoscaling"] = enriched["autoscaling"]
         return doc
     with run_record.locked(directory):
         return perform()
@@ -1721,8 +1741,14 @@ def _print(document: Mapping[str, Any], *, console: Console | None = None) -> No
         cordoned_rows = document.get("cordoned") or []
         for item in cordoned_rows:
             if isinstance(item, Mapping) and item.get("iid"):
+                is_warm = (
+                    bool(item["warm_standby"])
+                    if isinstance(item.get("warm_standby"), bool)
+                    else bool(item.get("warm_standby_path"))
+                )
+                warm_note = ", warm-standby" if is_warm else ""
                 where = f", node {item['node']}" if item.get("node") else ""
-                print(f"  {item['iid']}: standby, cordoned, warm-standby{where}")
+                print(f"  {item['iid']}: standby, cordoned{warm_note}{where}")
         if isinstance(document.get("autoscaling"), Mapping):
             from ..dev import watch as dev_watch
 
@@ -1853,13 +1879,18 @@ def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
                 if muted
                 else Text(f"{cordon_glyph} cordoned", style=active_theme().info)
             )
+            is_warm = (
+                bool(item["warm_standby"])
+                if isinstance(item.get("warm_standby"), bool)
+                else bool(item.get("warm_standby_path"))
+            )
             node_note = f"node {item['node']}" if item.get("node") else ""
-            flags_text = ", ".join(p for p in ("warm-standby", node_note) if p)
+            flags_text = ", ".join(p for p in ("warm-standby" if is_warm else "", node_note) if p)
             e_table.add_row(
                 str(item["iid"]),
                 role_cell,
                 state_cell,
-                Text("warm RAM", style="" if muted else "dim"),
+                Text("warm RAM" if is_warm else "cordoned", style="" if muted else "dim"),
                 Text(flags_text, style="" if muted else active_theme().info),
             )
         console.print(e_table)
@@ -2510,6 +2541,9 @@ def format_autoscale_tick(tick: Mapping[str, Any], *, timestamp: str | None = No
     return "  ".join(parts)
 
 
+AUTOSCALE_RECENT_TICKS = 20
+
+
 async def _run_autoscale_loop(
     autoscaler: Any,
     *,
@@ -2534,7 +2568,7 @@ async def _run_autoscale_loop(
                 signal.signal(sig, request_stop)
                 installed.append((sig, previous))
     try:
-        return list(await autoscaler.run(stop=stop, on_tick=on_tick))
+        return list(await autoscaler.run(stop=stop, on_tick=on_tick, collect=False))
     finally:
         for sig in used_loop_signals:
             with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
@@ -2596,6 +2630,7 @@ def _autoscale(args: argparse.Namespace) -> int:
         once = bool(getattr(args, "once", False))
 
         with contextlib.ExitStack() as stack:
+            reach: Any = None
             sockets: Mapping[str, Path] | None = None
             if not args.router:
                 forward_env = {**fleet_spec.workstation(os.environ), **loaded}
@@ -2624,8 +2659,15 @@ def _autoscale(args: argparse.Namespace) -> int:
                 scale_timeout_s=timeout,
             )
 
+            def _check_tunnel(tick: Mapping[str, Any]) -> None:
+                if reach is not None and (
+                    tick.get("outcome") == actions.FAILED or tick.get("action") == "no_lease_holder"
+                ):
+                    reach.check()
+
             if once:
                 tick = asyncio.run(autoscaler.reconcile_once())
+                _check_tunnel(tick)
                 payload = {
                     "target": "ssh",
                     "fleet": str(args.fleet),
@@ -2645,16 +2687,22 @@ def _autoscale(args: argparse.Namespace) -> int:
                     print(format_autoscale_tick(tick, timestamp=fleet_autoscaling.utc_now()))
                 return code
 
-            recorded_ticks: list[dict[str, Any]] = []
+            recent_ticks: deque[dict[str, Any]] = deque(maxlen=AUTOSCALE_RECENT_TICKS)
+            iterations = 0
+            last_tick: dict[str, Any] | None = None
 
             def emit_tick(tick: dict[str, Any]) -> None:
+                nonlocal iterations, last_tick
                 stamp = fleet_autoscaling.utc_now()
                 stamped = {"timestamp": stamp, **tick}
-                recorded_ticks.append(stamped)
+                iterations += 1
+                last_tick = stamped
+                recent_ticks.append(stamped)
                 if results.json_mode():
                     print(json.dumps(stamped, sort_keys=True), flush=True)
                 else:
                     print(format_autoscale_tick(tick, timestamp=stamp), flush=True)
+                _check_tunnel(tick)
 
             asyncio.run(_run_autoscale_loop(autoscaler, on_tick=emit_tick))
             results.set_data(
@@ -2663,18 +2711,16 @@ def _autoscale(args: argparse.Namespace) -> int:
                     "fleet": str(args.fleet),
                     "run": str(directory),
                     "once": False,
-                    "iterations": len(recorded_ticks),
-                    "last": recorded_ticks[-1] if recorded_ticks else None,
-                    "ticks": recorded_ticks,
+                    "iterations": iterations,
+                    "last": last_tick,
+                    "recent_ticks": list(recent_ticks),
                 }
             )
             results.set_status("success")
             return 0
     except KeyboardInterrupt:
-        if results.json_mode():
-            results.set_status("success")
-            return 0
-        return 0
+        results.set_status("interrupted")
+        return 130
     except Unreachable as error:
         results.record_error("operation_failed", str(error), stage="autoscale")
         results.set_status("error")
