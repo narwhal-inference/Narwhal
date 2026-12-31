@@ -170,7 +170,7 @@ spec:
 
 `narwhal deploy plan` validates `minEngines`, `maxEngines`, `targetUtilization`, and `swingShapes` offline before touching the cluster. The controller rejects `minEngines` below `controller.minPrefill` plus `controller.minDecode` and rejects pinned or unknown shapes in `swingShapes`.
 
-While serving, the controller coordinates only with the router holding Lease `narwhal-router` and updates `status.autoscaling`. Membership changes reuse `/narwhal-state` profiles without spawning `discover`, `profile`, or `preflight` gate Jobs.
+While serving, the controller coordinates only with the router holding Lease `narwhal-router` and updates `status.autoscaling`. Membership changes reuse `/narwhal-state` profiles without spawning `discover`, `profile`, or `preflight` gate Jobs. When a fleet supplies a custom `spec.controlTokenSecret`, grant the controller ServiceAccount `get` access on that Secret so the autoscaler can call the primary router.
 
 - With `spec.engines.warmStandby.enabled` set to `true`, the controller cordons idle swing pods after `scaleDownStabilizationS` and restores them from host RAM on demand.
 - Without warm standby, the controller scales unpinned swing `StatefulSet` `spec.replicas` and runs live router `join` and `remove` calls.
