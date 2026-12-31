@@ -58,6 +58,10 @@ def index(fp, tmp_path):
         "config/fleet.lab.yaml",
         "config/site.secrets",
         "config/fleet-secrets.yaml",
+        ".narwhal/runs/run-1/journal.json",
+        "narwhal-fleet.yaml",
+        "narwhal-fleet-secrets.yaml",
+        "config/helm/values.yaml",
     ],
 )
 def test_private_path_matches_deployment_data_and_run_outputs(name):
@@ -76,6 +80,8 @@ def test_private_path_matches_deployment_data_and_run_outputs(name):
         "src/narwhal/fleet.example.json",
         "docs/runs/index.md",
         "tools/profiles/run.py",
+        "deploy/layouts/default/fleet.yaml",
+        "config/helm.example/values.yaml",
     ],
 )
 def test_private_path_passes_examples_and_source_files(name):
@@ -111,6 +117,27 @@ def test_main_fails_naming_the_entry_and_reason(index, capsys, entries, options,
     assert repr(next(iter(entries))) in err
     assert reason in err
     assert "README.md" not in err
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        b"ghp_" + b"A" * 36,
+        b"github_pat_" + b"A" * 50,
+        b"hf_" + b"A" * 34,
+        b"AKIA" + b"A" * 16,
+    ],
+    ids=["github-pat", "github-fine-grained-pat", "hugging-face", "aws-access-key"],
+)
+def test_main_fails_on_credential_tokens(index, capsys, token):
+    index({"docs/config.txt": b"credential=" + token})
+
+    status = main()
+
+    err = capsys.readouterr().err
+    assert status == 1
+    assert "credential token material" in err
+    assert token.decode() not in err
 
 
 def test_main_never_prints_the_private_content(index, capsys):
