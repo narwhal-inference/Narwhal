@@ -16,6 +16,7 @@ from ...engines.attestation import (
     read_string,
 )
 from ...observability.metrics.families import samples, values
+from .plan import nixl_config
 
 
 def parse_process_start(metrics: str) -> float:
@@ -74,8 +75,11 @@ class VllmIdentity(EngineIdentityReader):
             return None
         if not isinstance(config, dict):
             return None
-        extra = config.get("kv_connector_extra_config")
+        nixl = nixl_config(config)
+        if nixl is None:
+            return None
+        extra = nixl.get("kv_connector_extra_config")
         lease = extra.get("kv_lease_duration") if isinstance(extra, dict) else None
-        if config.get("kv_connector") != "NixlConnector" or type(lease) is not int or lease < 1:
+        if type(lease) is not int or lease < 1:
             return None
         return lease

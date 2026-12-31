@@ -3,9 +3,34 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from typing import Any
 
 VERSION_LABEL = "API"
 UCX_PEER_RELEASE = (1, 22)
+
+
+def nixl_config(connector: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the direct or `MultiConnector`-nested `NixlConnector` configuration, or None."""
+    if not isinstance(connector, Mapping):
+        return None
+    kind = connector.get("kv_connector")
+    if kind == "NixlConnector":
+        return dict(connector)
+    if kind != "MultiConnector":
+        return None
+    extra = connector.get("kv_connector_extra_config")
+    if not isinstance(extra, Mapping):
+        return None
+    children = extra.get("connectors")
+    if not isinstance(children, list):
+        return None
+    matches = [
+        dict(child)
+        for child in children
+        if isinstance(child, Mapping) and child.get("kv_connector") == "NixlConnector"
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def releases_peers(ucx_version: str | None, evicts: bool) -> bool:
@@ -42,7 +67,10 @@ def probe_result(plan: dict, environment: dict[str, str], output: str) -> dict:
     if len(settings) != 1:
         raise ValueError("runtime check requires one resolved cache setting")
     ipc_cache = environment.get("UCX_CUDA_IPC_CACHE")
-    evicts = "engine_ttl" in plan["connector"]["kv_connector_extra_config"]
+    nixl = nixl_config(plan["connector"])
+    if nixl is None:
+        raise ValueError("serving plan requires a NixlConnector transfer configuration")
+    evicts = "engine_ttl" in nixl["kv_connector_extra_config"]
     ipc_peers = plan.get("cuda_ipc_peers", evicts)
     peer_release = not ipc_peers or releases_peers(ucx, evicts)
     notes = []

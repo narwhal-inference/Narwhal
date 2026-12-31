@@ -19,7 +19,11 @@ from narwhal.files import digest
 
 from .conftest import PROBE_OUTPUT
 
-PLAN = {"connector": {"kv_connector_extra_config": {}}, "cuda_ipc_peers": False, "kv_events": None}
+PLAN = {
+    "connector": {"kv_connector": "NixlConnector", "kv_connector_extra_config": {}},
+    "cuda_ipc_peers": False,
+    "kv_events": None,
+}
 
 
 def test_verdict_returns_the_evidence_and_notes_of_a_passing_probe():

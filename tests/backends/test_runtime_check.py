@@ -34,7 +34,12 @@ def reader(name):
 
 def vllm_plan(**connector_extra):
     """Launch plan of vLLM with extra connector configuration."""
-    return {"connector": {"kv_connector_extra_config": connector_extra}}
+    return {
+        "connector": {
+            "kv_connector": "NixlConnector",
+            "kv_connector_extra_config": connector_extra,
+        }
+    }
 
 
 def vllm_output(ucx="1.22.0", settings=1, ready=1, runtimes=1, extra=()):
