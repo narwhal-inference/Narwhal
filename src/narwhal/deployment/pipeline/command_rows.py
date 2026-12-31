@@ -31,14 +31,16 @@ def invalid(
     source_path: Path | None = None,
 ) -> None:
     """Report deploy input errors and set the command status to `invalid_input`."""
-    for problem in problems:
+    redactor = Redactor()
+    sanitized = [redactor.text(problem) for problem in problems]
+    for problem in sanitized:
         results.record_error("invalid_input", problem, stage="inputs")
     results.set_status("invalid_input")
     if results.json_mode():
-        for problem in problems:
+        for problem in sanitized:
             print(f"narwhal: deploy {action}: {problem}", file=sys.stderr)
         return
-    joined = "; ".join(problems)
+    joined = "; ".join(sanitized)
     if (
         has_source_diagnostic(
             detail=joined,
@@ -52,14 +54,13 @@ def invalid(
             command="narwhal",
             operation=f"deploy {action}",
             detail=joined,
-            problems=problems,
+            problems=sanitized,
             source_path=source_path,
             file=sys.stderr,
         )
         return
-    redactor = Redactor()
-    for problem in problems:
-        print(f"narwhal: deploy {action}: {redactor.text(problem)}", file=sys.stderr)
+    for problem in sanitized:
+        print(f"narwhal: deploy {action}: {problem}", file=sys.stderr)
 
 
 def reuse_row(check: Any) -> tuple[dict[str, Any], str]:
