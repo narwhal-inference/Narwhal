@@ -957,7 +957,7 @@ def _ssh(
             if args.action == "cordon":
                 return warm_standby.ssh_cordon(
                     args,
-                    loaded=loaded,
+                    loaded={**loaded, **run_variables(directory)},
                     directory=directory,
                     timeout_s=timeout,
                     open_client=open_client,
@@ -967,7 +967,7 @@ def _ssh(
             if args.action == "restore":
                 return warm_standby.ssh_restore(
                     args,
-                    loaded=loaded,
+                    loaded={**loaded, **run_variables(directory)},
                     directory=directory,
                     timeout_s=timeout,
                     open_client=open_client,
