@@ -458,7 +458,7 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engine_contract.dp_size": Key(
         "0 or greater",
-        "Attested data-parallel attention replicas per engine. Set to `0` when omitted.",
+        "Attested data-parallel ranks per engine. Set to `0` when omitted.",
     ),
     "engine_contract.ep_size": Key(
         "0 or greater",

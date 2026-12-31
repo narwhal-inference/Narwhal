@@ -189,7 +189,7 @@ class RequestSizer:
             cached.update(found)
             sequences.update(seqs)
             if matched:
-                identities[fingerprint] = matched
+                identities.setdefault(fingerprint, {}).update(matched)
         return cached, sequences, identities
 
     async def _cache_evidence_tiered(
@@ -216,7 +216,7 @@ class RequestSizer:
                     host_cached[iid] = host_tokens
             sequences.update(seqs)
             if matched:
-                identities[fingerprint] = matched
+                identities.setdefault(fingerprint, {}).update(matched)
         return cached, host_cached, sequences, identities
 
     async def _cache_evidence(
@@ -235,7 +235,7 @@ class RequestSizer:
             cached.update(found)
             sequences.update(seqs)
             if matched:
-                identities[fingerprint] = matched
+                identities.setdefault(fingerprint, {}).update(matched)
         return cached, sequences, identities
 
     def _fingerprint_of(self, contract: EngineContract | None) -> str:
@@ -245,7 +245,7 @@ class RequestSizer:
             return self._fingerprint
         if contract is self._next_contract:
             return self._next_fingerprint
-        fingerprint = contract.fingerprint()
+        fingerprint = contract.residency_fingerprint()
         if contract is self.router.cfg.engine_contract:
             self._contract, self._fingerprint = contract, fingerprint
         else:

@@ -84,7 +84,7 @@ See [KV transfer and fabrics](kv-transfer.md) for Unified Communication X (UCX) 
 
 ## Expert-parallel and data-parallel serving
 
-When `DATA_PARALLEL_SIZE` is above `1` or `EXPERT_PARALLEL` is `true`, the launcher adds `--data-parallel-size` and `--enable-expert-parallel`. Setting `DWDP` adds `--enable-dwdp`, and setting `DCP_SIZE` above `1` adds `--decode-context-parallel-size`. Tensor-parallel-only launches keep their existing flags unchanged.
+Setting `NARWHAL_DATA_PARALLEL_SIZE` above `1` adds `--data-parallel-size` and a per-engine `--data-parallel-rpc-port` unless `NARWHAL_ENGINE_ARGS` sets one. Setting `NARWHAL_EXPERT_PARALLEL` to `true` adds `--enable-expert-parallel`. Setting `NARWHAL_DWDP` to `true` requires `NARWHAL_EXPERT_PARALLEL=true` and adds `--enable-dwdp`. Setting `NARWHAL_DCP_SIZE` above `1` adds `--decode-context-parallel-size`. Tensor-parallel-only launches keep their existing flags unchanged.
 
 During `attest-capture`, each data-parallel `EngineCore` writes its cache layout and merges all `dp_size * tp_size` ranks atomically. Attestation verifies every rank and records `dp_size`, `ep_size`, and `dwdp` in `engine_contract`.
 

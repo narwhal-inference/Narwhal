@@ -95,9 +95,9 @@ On Blackwell GPUs, tensor-parallel SGLang engines enable FlashInfer Multi-Node N
 
 ## Expert-parallel and data-parallel serving
 
-When `DATA_PARALLEL_SIZE` is above `1` or `EXPERT_PARALLEL` is `true`, the launcher adds `--dp-size`, `--ep-size`, and `--enable-dp-attention`. Under data-parallel attention, the launcher sets `--tp-size` to `dp_size * tp_size`. Tensor-parallel-only launches keep their existing flags unchanged.
+When `NARWHAL_DATA_PARALLEL_SIZE` is above `1` and `NARWHAL_EXPERT_PARALLEL` is `true`, the launcher adds `--dp-size`, `--ep-size`, and `--enable-dp-attention`. In that mode, the launcher sets `--tp-size` and `--ep-size` to `dp_size * tp_size`. Setting `NARWHAL_DATA_PARALLEL_SIZE` above `1` alone adds `--dp-size`. Setting `NARWHAL_EXPERT_PARALLEL` to `true` alone adds `--ep-size`. Tensor-parallel-only launches keep their existing flags unchanged.
 
-The launcher rejects `DWDP` and `DCP_SIZE` above `1` on SGLang. During `attest-capture`, Narwhal verifies `dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts and aggregates per-rank `max_running_requests` logs.
+The launcher rejects `NARWHAL_DWDP=true` and `NARWHAL_DCP_SIZE` above `1` on SGLang. During `attest-capture`, Narwhal verifies `dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts and aggregates per-rank `max_running_requests` logs.
 
 Role switches require every data-parallel rank in `internal_states` to report the same role. Mooncake rendezvous distributes `bootstrap_room` values modulo `dp_size` across ranks, and `narwhal-profile` scales decode concurrency across all ranks.
 

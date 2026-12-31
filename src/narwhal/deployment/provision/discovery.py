@@ -126,6 +126,24 @@ def nccl_port(env: Mapping[str, str], node: int, default: str = "") -> str | Non
     return chosen or value(env, node, "NCCL_PORT", default)
 
 
+def dp_rpc_port(env: Mapping[str, str], node: int) -> str | None:
+    """Return a multi-DP engine's RPC port, or None when `dp=1` or unsupported."""
+    if topology.engine_dp_size(env, node) <= 1:
+        return None
+    try:
+        flag = engine_backend(env.get("NARWHAL_ENGINE_BACKEND")).engine_launcher().dp_rpc_port_flag
+    except ValueError:
+        return None
+    if flag is None:
+        return None
+    try:
+        args = json.loads(value(env, node, "ENGINE_ARGS", "[]"))
+    except json.JSONDecodeError:
+        args = []
+    chosen = option(args, flag) if isinstance(args, list) else None
+    return chosen or str(topology.DP_RPC_BASE + node)
+
+
 def _joined(items: Sequence[str], conjunction: str = " and ") -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + conjunction + items[-1]
 

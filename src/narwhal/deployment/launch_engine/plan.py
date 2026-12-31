@@ -579,7 +579,9 @@ def build(
     side_port = side_channel_port(env)
     attest_port = int(env["NARWHAL_ATTEST_PORT"])
     nccl = nccl_port(engine, runtime, env)
-    ports = [port, side_port, attest_port, *([] if nccl is None else [nccl])]
+    dp = record.get("data_parallel_size", 1)
+    side_ports = list(range(side_port, side_port + (dp if type(dp) is int and dp > 1 else 1)))
+    ports = [port, *side_ports, attest_port, *([] if nccl is None else [nccl])]
     if any(not 1 <= p <= 65535 for p in ports) or len(set(ports)) != len(ports):
         named = f"engine, attestation and {engine.side_channel}"
         if nccl is not None:
@@ -683,6 +685,13 @@ def build(
     flag = engine.nccl_port_flag
     if flag is not None and flag not in args:
         args = [*args, flag, str(nccl)]
+    if engine.dp_rpc_port_flag is not None and (rpc_raw := option(args, engine.dp_rpc_port_flag)):
+        rpc_port = int(rpc_raw) if rpc_raw.isascii() and rpc_raw.isdecimal() else 0
+        if not 1 <= rpc_port <= 65535 or rpc_port in ports:
+            raise ValueError(
+                f"engine, attestation, {engine.side_channel} and data-parallel RPC ports "
+                "must be distinct valid TCP ports"
+            )
     config_files, config_args = engine.config_files(record, hook_root)
     reserved = sorted(HOOK_FILES)
     for file_name in config_files:

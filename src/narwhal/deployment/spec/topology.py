@@ -27,6 +27,7 @@ PORT_BASES = {
     "KV_SIDE_CHANNEL_PORT": 5600,
     "NCCL_PORT": 5700,
 }
+DP_RPC_BASE = 29550
 UCX_BASE, UCX_SPAN = 20000, 100
 
 PROBE = (
@@ -706,11 +707,25 @@ def engine_gpu_counts(env: Mapping[str, str], count: int) -> list[int | None]:
     return found
 
 
-def default_ports(n: int) -> dict[str, str]:
+def engine_dp_size(env: Mapping[str, str] | None, n: int) -> int:
+    """Return the configured positive data-parallel size for engine `n`, or 1."""
+    if env is None:
+        return 1
+    raw = _value(env, n, "DATA_PARALLEL_SIZE", "").strip()
+    if raw.isascii() and raw.isdecimal() and int(raw) >= 1:
+        return int(raw)
+    return 1
+
+
+def default_ports(n: int, env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Compute default port numbers and the UCX port range for engine `n`."""
     low = UCX_BASE + UCX_SPAN * (n - 1)
+    ports = {name: str(base + n) for name, base in PORT_BASES.items()}
+    if env is not None:
+        offset = sum(engine_dp_size(env, index) for index in range(1, n))
+        ports["KV_SIDE_CHANNEL_PORT"] = str(PORT_BASES["KV_SIDE_CHANNEL_PORT"] + 1 + offset)
     return {
-        **{name: str(base + n) for name, base in PORT_BASES.items()},
+        **ports,
         "UCX_TCP_PORT_RANGE": f"{low}-{low + UCX_SPAN - 1}",
     }
 
@@ -865,7 +880,7 @@ def derive(
             ",".join(engine.gpu_ids),
             f"discovery: share {engine.slot + 1} of the GPUs of {machine.label}",
         )
-        for name, value in default_ports(n).items():
+        for name, value in default_ports(n, env).items():
             found.put(env, n, name, value, f"the default port of engine {n}")
         rdma = _value(merged, n, "TRANSFER_TRANSPORT", TCP) == RDMA
         hca, source = machine.hca, machine.hca_source + f" of {machine.label}"

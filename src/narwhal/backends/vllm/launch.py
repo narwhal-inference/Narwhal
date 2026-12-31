@@ -48,6 +48,7 @@ class VllmLauncher(
     check_summary = "Runtime identity, package pins, connector import and tokenizer passed."
     prefix_cache_name = "Prefix caching"
     launch_varying_flags = attestation.LAUNCH_VARYING_FLAGS
+    dp_rpc_port_flag = policy.DP_RPC_PORT_FLAG
     fleet_settings = EngineLauncher.fleet_settings | discovery.FLEET_SETTINGS
     probe_reader: ClassVar[ModuleType] = probe_reader
     attestation: ClassVar[ModuleType] = attestation

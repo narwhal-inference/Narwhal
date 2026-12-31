@@ -85,11 +85,15 @@ def engine_data_parallel(
     *,
     identity: EngineIdentityReader | None = None,
 ) -> int:
-    """Return the data-parallel rank count for `spec` from its launch or fleet hardware."""
+    """Return the data-parallel rank count for `spec` from its launch, hardware, or contract."""
     if launch is not None and identity is not None and isinstance(launch.get("args"), list):
         return identity.data_parallel_size({"launch": launch})
     hw = cfg.engine_hardware(spec)
-    return hw.data_parallel if hw is not None else 1
+    if hw is not None:
+        return hw.data_parallel
+    if cfg.engine_contract is not None and cfg.engine_contract.dp_size > 0:
+        return cfg.engine_contract.dp_size
+    return 1
 
 
 def pool_size(
@@ -924,7 +928,7 @@ class _Profiler:
             and has_host_kv_tier(generation.document, None)
         ):
             host_residency_url = spec.attestation_url[: -len(ATTESTATION_PATH)] + RESIDENCY_PATH
-            host_tokenizer = cfg.engine_contract.fingerprint()
+            host_tokenizer = cfg.engine_contract.residency_fingerprint()
             host_tier_enabled = True
         dp = engine_data_parallel(cfg, spec, self.launches.get(spec.iid), identity=self.identity)
         profile, samples_taken = await profile_instance(

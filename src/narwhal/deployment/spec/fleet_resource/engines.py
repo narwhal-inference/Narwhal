@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Mapping
 from typing import Any
 
 from ...launch_engine.kubernetes import MODEL_VOLUME_CHOICE, MODEL_VOLUME_SOURCES
@@ -175,9 +176,9 @@ PORTS_IN_RANGE = (
 )
 
 
-def default_ports(engine: int) -> dict[str, Any]:
+def default_ports(engine: int, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Return default ports for engine number `engine`, keyed by schema field."""
-    found = topology.default_ports(engine)
+    found = topology.default_ports(engine, env)
     return {
         key: found[name] if key == "ucxTcpPortRange" else int(found[name])
         for key, name in PORT_FIELDS

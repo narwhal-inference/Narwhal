@@ -1210,11 +1210,15 @@ class DpResidencyIndex:
         if dp_rank is not None:
             self._check_rank(dp_rank)
         with self._lock:
+            was_known = self.known
             targets = self._ranks if dp_rank is None else (self._ranks[dp_rank],)
             for rank in targets:
                 rank.mark_empty()
-            if self.known and self.sequence is None:
-                self.sequence = -1
+            if self.known:
+                if self.sequence is None:
+                    self.sequence = -1
+                if not was_known:
+                    self._rebuild_merged()
 
     def lose(self, reason: str, dp_rank: int | None = None) -> None:
         """Invalidate one or all data-parallel ranks until a full cache reset arrives."""

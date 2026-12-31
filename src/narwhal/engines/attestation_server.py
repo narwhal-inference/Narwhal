@@ -691,7 +691,7 @@ def main(
         if dp_size > 1:
             residency = DpResidencyIndex(
                 args.model,
-                document.contract.fingerprint(),
+                document.contract.residency_fingerprint(),
                 dp_size=dp_size,
                 min_block_tokens=backend.kv_events.min_block_tokens,
                 host_pool=host_pool,
@@ -699,7 +699,7 @@ def main(
         else:
             residency = ResidencyIndex(
                 args.model,
-                document.contract.fingerprint(),
+                document.contract.residency_fingerprint(),
                 min_block_tokens=backend.kv_events.min_block_tokens,
                 host_pool=host_pool,
             )
