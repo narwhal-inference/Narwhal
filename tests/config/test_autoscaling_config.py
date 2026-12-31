@@ -181,3 +181,56 @@ def test_autoscaling_enabled_enforces_role_floor_and_swing_shapes(fleet_with):
     assert valid.autoscaling is not None
     assert valid.autoscaling.enabled is True
     assert valid.autoscaling.swing_shapes == ("gpu2",)
+
+
+def test_autoscaling_swing_shapes_rejects_nonexistent_suffix_and_split_pinned_runs(fleet_with):
+    hw2 = {"accelerator": "B200", "accelerators_per_engine": 2, "tensor_parallel": 2}
+    hw4 = {"accelerator": "B200", "accelerators_per_engine": 4, "tensor_parallel": 4}
+    engines = [
+        {"iid": "p0", "url": "http://p0:8000", "role": "prefill", "pin": True, "hardware": hw2},
+        {"iid": "p1", "url": "http://p1:8000", "role": "prefill", "pin": False, "hardware": hw4},
+        {"iid": "d0", "url": "http://d0:8000", "role": "decode", "pin": False, "hardware": hw2},
+    ]
+    with pytest.raises(ValueError, match="unknown shape"):
+        load(
+            fleet_with(
+                {
+                    "engines": engines,
+                    "autoscaling": {
+                        "enabled": True,
+                        "min_engines": 2,
+                        "max_engines": 4,
+                        "swing_shapes": ["gpu2-s99"],
+                    },
+                }
+            )
+        )
+    with pytest.raises(ValueError, match="pinned shape"):
+        load(
+            fleet_with(
+                {
+                    "engines": engines,
+                    "autoscaling": {
+                        "enabled": True,
+                        "min_engines": 2,
+                        "max_engines": 4,
+                        "swing_shapes": ["gpu2"],
+                    },
+                }
+            )
+        )
+    accepted = load(
+        fleet_with(
+            {
+                "engines": engines,
+                "autoscaling": {
+                    "enabled": True,
+                    "min_engines": 2,
+                    "max_engines": 4,
+                    "swing_shapes": ["gpu2-s3"],
+                },
+            }
+        )
+    )
+    assert accepted.autoscaling is not None
+    assert accepted.autoscaling.swing_shapes == ("gpu2-s3",)

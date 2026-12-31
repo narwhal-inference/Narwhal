@@ -114,6 +114,11 @@ def test_autoscaling_crd_schema_defaults_and_status_fields():
     assert filled["spec"]["autoscaling"]["targetUtilization"] == "0.75"
     assert filled["spec"]["autoscaling"]["scaleDownStabilizationS"] == "300.0"
 
+    spec_rules = [
+        r["rule"] for r in schema.SCHEMA["properties"]["spec"]["x-kubernetes-validations"]
+    ]
+    assert any("self.autoscaling.maxEngines" in rule for rule in spec_rules)
+
 
 def test_autoscaling_env_round_trip_and_zero_gate_fact_invalidation(tmp_path):
     policy = fleet_env.VolumePolicy(("persistentVolumeClaim",))
@@ -152,7 +157,13 @@ def test_autoscaling_env_round_trip_and_zero_gate_fact_invalidation(tmp_path):
     assert fleet_section["swing_shapes"] == ["gpu2"]
 
     for var in autoscaling.VARIABLES:
-        assert fleet_env.variable_fact(var) is None
+        assert fleet_env.variable_fact(var) == "autoscaling"
+
+    from narwhal.deployment.kubernetes.graph import KUBERNETES_GRAPH
+
+    reruns = {rerun.stage for rerun in KUBERNETES_GRAPH.reruns("autoscaling")}
+    assert reruns == {"install", "router-start"}
+    assert reruns.isdisjoint({"discover", "profile", "calibrate", "preflight"})
 
     chart_values = {
         "stateClaim": "narwhal-state",
@@ -168,7 +179,12 @@ def test_autoscaling_env_round_trip_and_zero_gate_fact_invalidation(tmp_path):
     }
     k8s_env = rollout.settings_env(doc, chart_values)
     bare_env = rollout.settings_env(_k8s_fleet(nodes=nodes), chart_values)
-    assert k8s_inputs.inputs(k8s_env, policy=policy) == k8s_inputs.inputs(bare_env, policy=policy)
+    k8s_facts = k8s_inputs.inputs(k8s_env, policy=policy)
+    bare_facts = k8s_inputs.inputs(bare_env, policy=policy)
+    assert k8s_facts["autoscaling"] != bare_facts["autoscaling"]
+    for fact_name in k8s_facts:
+        if fact_name != "autoscaling":
+            assert k8s_facts[fact_name] == bare_facts[fact_name]
 
     ssh_doc = _ssh_fleet(
         tmp_path,

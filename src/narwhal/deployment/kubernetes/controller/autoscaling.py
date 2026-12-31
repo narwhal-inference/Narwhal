@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -35,8 +36,9 @@ from ...spec import autoscaling as spec_autoscaling
 from ...spec import fleet_env as spec_fleet_env
 from ...spec import warm_standby as spec_warm_standby
 from ...spec.fleet_resource import identity as fleet_resource
+from .. import jobs as kubernetes_jobs
 from .. import objects as kubernetes_objects
-from .. import rollout as kubernetes_rollout
+from .. import placement as kubernetes_placement
 from ..target import deployment as kubernetes_target
 from ..target.deployment import FLEET
 from . import controller as controller_module
@@ -94,7 +96,7 @@ def _statefulset_ordinal_start(sts: Mapping[str, Any]) -> int:
 
 
 def _statefulset_shape(sts: Mapping[str, Any]) -> str:
-    """Extract the `#1442` engine shape group name from a `StatefulSet`, or derive from GPUs."""
+    """Extract the engine shape group name from a `StatefulSet`, or derive it from GPUs."""
     labels = (sts.get("metadata") or {}).get("labels") or {}
     group = labels.get(kubernetes_objects.ENGINE_GROUP_LABEL)
     if isinstance(group, str) and group:
@@ -113,6 +115,32 @@ def _statefulset_shape(sts: Mapping[str, Any]) -> str:
                 if str(key).endswith("/gpu") and str(amount).isdigit():
                     return f"gpu{amount}"
     return "gpu1"
+
+
+def _statefulset_prepared_pods(sts: Mapping[str, Any]) -> set[str] | None:
+    """Return the set of pod names prepared in `narwhal-spec`, or None if unspecified."""
+    volumes = (((sts.get("spec") or {}).get("template") or {}).get("spec") or {}).get("volumes")
+    if not isinstance(volumes, Sequence):
+        return None
+    for volume in volumes:
+        if not isinstance(volume, Mapping) or volume.get("name") != engine_set.SPEC_VOLUME:
+            continue
+        sources = (volume.get("projected") or {}).get("sources")
+        if not isinstance(sources, Sequence):
+            return None
+        pods: set[str] = set()
+        for source in sources:
+            cm = source.get("configMap") if isinstance(source, Mapping) else None
+            items = cm.get("items") if isinstance(cm, Mapping) else None
+            if not isinstance(items, Sequence):
+                continue
+            for item in items:
+                path = str(item.get("path") or "") if isinstance(item, Mapping) else ""
+                pod_name, sep, _ = path.partition("/")
+                if sep and pod_name:
+                    pods.add(pod_name)
+        return pods
+    return None
 
 
 class Autoscaler:
@@ -137,13 +165,20 @@ class Autoscaler:
 
     def forget(self, uid: str) -> None:
         """Clear cached poll timestamps and status snapshots for a deleted fleet UID."""
-        self._last_tick.pop(uid, None)
-        self._status.pop(uid, None)
+        with self.controller.status_lock:
+            self._last_tick.pop(uid, None)
+            self._status.pop(uid, None)
 
     def current_status(self, uid: str) -> dict[str, Any] | None:
         """Return the latest autoscaling status snapshot recorded for `uid`, or None."""
-        found = self._status.get(uid)
-        return dict(found) if found is not None else None
+        with self.controller.status_lock:
+            found = self._status.get(uid)
+            return dict(found) if found is not None else None
+
+    def hydrate_status(self, uid: str, snapshot: Mapping[str, Any]) -> None:
+        """Seed the cached status snapshot from live `status.autoscaling` after restart."""
+        with self.controller.status_lock:
+            self._status.setdefault(uid, dict(snapshot))
 
     def lease_holder(self, cluster_domain: str = "cluster.local") -> RouterLeaseHolder | None:
         """Read Kubernetes Lease `narwhal-router` and return its active holder, or None."""
@@ -160,8 +195,8 @@ class Autoscaler:
             cluster_domain=cluster_domain,
         )
 
-    def _control_token(self, env: Mapping[str, str]) -> str | None:
-        """Read the router control token from the fleet's generated Secret when readable."""
+    def _control_token(self, env: Mapping[str, str]) -> str:
+        """Read the router control token from the fleet's Secret, raising when unreadable."""
         raw_secret = env.get(fleet_resource.CONTROL_TOKEN_SECRET_ENV, "")
         secret_name, _, secret_key = raw_secret.partition("/")
         if not secret_name or not secret_key:
@@ -169,24 +204,33 @@ class Autoscaler:
             secret_key = fleet_resource.ROUTER_TOKEN_SECRET["key"]
         try:
             secret = self.controller.client.get(controller_module.SECRET, secret_name)
-        except KubernetesError:
-            return None
+        except KubernetesError as exc:
+            raise RuntimeError(
+                f"control token Secret {secret_name} could not be read: {exc}"
+            ) from exc
         if not isinstance(secret, Mapping):
-            return None
+            raise RuntimeError(f"control token Secret {secret_name} was not found")
         encoded = (secret.get("data") or {}).get(secret_key)
         if not isinstance(encoded, str) or not encoded:
-            return None
+            raise RuntimeError(
+                f"control token Secret {secret_name} does not contain key {secret_key}"
+            )
         try:
-            return base64.b64decode(encoded).decode("utf-8").strip()
-        except ValueError:
-            return None
+            token = base64.b64decode(encoded).decode("utf-8").strip()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"control token Secret {secret_name} key {secret_key} is not valid base64 UTF-8"
+            ) from exc
+        if not token:
+            raise RuntimeError(f"control token Secret {secret_name} key {secret_key} is empty")
+        return token
 
     def _open_primary_resolver(
         self, env: Mapping[str, str], cluster_domain: str
     ) -> fleet_autoscaling.PrimaryResolver:
         """Return an async `(holder_pod, RouterClient)` resolver for Lease `narwhal-router`."""
         token = self._control_token(env)
-        hdrs = token_headers(token) if token else {}
+        hdrs = token_headers(token)
 
         async def resolve() -> tuple[str, RouterClient] | None:
             holder = self.lease_holder(cluster_domain=cluster_domain)
@@ -216,19 +260,20 @@ class Autoscaler:
             spec = fleets.spec(fleet)
             if spec.get("stopped"):
                 continue
-            env = self.controller.env(fleet)
             try:
+                env = self.controller.env(fleet)
                 settings = spec_autoscaling.from_env(env)
             except ValueError as exc:
-                log.log.warning("autoscaler skipped invalid spec.autoscaling: %s", exc)
+                log.log.warning("autoscaler skipped invalid fleet spec: %s", exc)
                 continue
             if settings is None or not settings.enabled:
                 continue
             now = self.controller.monotonic()
-            last = self._last_tick.get(uid)
-            if last is not None and now - last < settings.poll_interval_s:
-                continue
-            self._last_tick[uid] = now
+            with self.controller.status_lock:
+                last = self._last_tick.get(uid)
+                if last is not None and now - last < settings.poll_interval_s:
+                    continue
+                self._last_tick[uid] = now
             self.reconcile_fleet(fleet, settings=settings, env=env)
             count += 1
         return count
@@ -240,7 +285,7 @@ class Autoscaler:
         settings: spec_autoscaling.AutoscalingSettings | None = None,
         env: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Reconcile one `NarwhalFleet` autoscaling target without running any gate Jobs."""
+        """Reconcile one `NarwhalFleet` autoscaling target without running profiling gate Jobs."""
         uid = fleets.uid(fleet)
         resolved_env = dict(env) if env is not None else self.controller.env(fleet)
         resolved_settings = settings or spec_autoscaling.from_env(resolved_env)
@@ -261,7 +306,19 @@ class Autoscaler:
         warm = spec_warm_standby.from_env(resolved_env)
         mode = "warmStandby" if warm is not None and warm.enabled else "statefulSet"
         cluster_domain = deployment.fleet().cluster_domain
-        open_primary = self._open_primary_resolver(resolved_env, cluster_domain)
+        try:
+            open_primary = self._open_primary_resolver(resolved_env, cluster_domain)
+        except (RuntimeError, KubernetesError, ValueError) as exc:
+            error_result: dict[str, Any] = {
+                "mode": mode,
+                "action": "control_token_error",
+                "lastAction": "control_token_error",
+                "cordonedEngines": len(fleet_warm_standby.CordonStore(directory).load()),
+                "outcome": fleet_actions.FAILED,
+                "error": str(exc),
+            }
+            self._publish_status(fleet, error_result)
+            return error_result
         result = asyncio.run(
             self._reconcile_async(
                 fleet,
@@ -351,7 +408,7 @@ class Autoscaler:
         )
         cordoned_map = cordon_store.load()
         available_ceiling = active_total + len(cordoned_map) if mode == "warmStandby" else None
-        now = self.controller.monotonic()
+        now = self.controller.clock()
         plan, next_since = fleet_autoscaling.plan_scale_step(
             router_state,
             settings,
@@ -401,6 +458,7 @@ class Autoscaler:
                     min_decode=min_decode,
                     holder_pod=holder_pod,
                     generation=generation,
+                    active_total=active_total,
                     desired_total=plan.desired_total,
                     state_record=state_record,
                     store=store,
@@ -417,6 +475,7 @@ class Autoscaler:
                 min_decode=min_decode,
                 holder_pod=holder_pod,
                 generation=generation,
+                active_total=active_total,
                 desired_total=plan.desired_total,
                 state_record=state_record,
                 store=store,
@@ -465,6 +524,7 @@ class Autoscaler:
         min_decode: int,
         holder_pod: str,
         generation: int,
+        active_total: int,
         desired_total: int,
         state_record: fleet_autoscaling.AutoscalingState,
         store: fleet_autoscaling.AutoscalingStore,
@@ -489,7 +549,7 @@ class Autoscaler:
                 "mode": "warmStandby",
                 "action": "hold",
                 "reason": "no_eligible_victim",
-                "activeEngines": len(member_rows),
+                "activeEngines": active_total,
                 "desiredEngines": desired_total,
                 "cordonedEngines": len(cordon_store.load()),
                 "leaseHolder": holder_pod,
@@ -517,6 +577,8 @@ class Autoscaler:
             pod_name=pod_name,
             statefulset=sts_name,
             shape=shape,
+            desired_total=desired_total,
+            active_before=active_total,
             engine_entry=dict(victim),
             started_at=fleet_autoscaling.utc_now(),
         )
@@ -531,7 +593,7 @@ class Autoscaler:
             cordon_store,
             open_primary,
             desired_total=desired_total,
-            active_before=len(member_rows),
+            active_before=active_total,
         )
 
     async def _actuate_warm_restore(
@@ -550,7 +612,7 @@ class Autoscaler:
         cordon_store: fleet_warm_standby.CordonStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Verify cached digest, restore one cordoned pod without gate Jobs, and join primary."""
+        """Verify live checkpoint digest, restore one cordoned pod, and join the primary."""
         cordoned_list = cordon_store.list()
         allowed = set(settings.swing_shapes)
         selected = next(
@@ -580,15 +642,27 @@ class Autoscaler:
         expected_tree = str(
             deployment.env.get("NARWHAL_MODEL_TREE_SHA256") or deployment.nodes.pinned_tree() or ""
         )
-        if (
-            expected_tree
-            and selected.model_tree_sha256
-            and selected.model_tree_sha256 != expected_tree
-        ):
+        if expected_tree and selected.model_tree_sha256 != expected_tree:
+            recorded_digest = selected.model_tree_sha256 or "missing"
             cause = (
-                f"cordoned checkpoint digest {selected.model_tree_sha256} differs from "
+                f"cordoned checkpoint digest {recorded_digest} differs from "
                 f"pinned model_tree_sha256 {expected_tree}"
             )
+            return {
+                "mode": "warmStandby",
+                "action": "restore_refused",
+                "engine": selected.iid,
+                "activeEngines": active_total,
+                "desiredEngines": desired_total,
+                "cordonedEngines": len(cordoned_list),
+                "leaseHolder": holder_pod,
+                "membershipGeneration": generation,
+                "lastAction": "restore_refused",
+                "outcome": fleet_actions.REFUSED,
+                "error": cause,
+            }
+        if not expected_tree and not selected.model_tree_sha256:
+            cause = "cordoned checkpoint digest is missing and no model_tree_sha256 is pinned"
             return {
                 "mode": "warmStandby",
                 "action": "restore_refused",
@@ -615,6 +689,8 @@ class Autoscaler:
             pod_name=pod_name,
             statefulset=sts_name,
             shape=shape_map.get(selected.iid, ("", sts_name, pod_name))[0],
+            desired_total=desired_total,
+            active_before=active_total,
             engine_entry=dict(selected.engine_entry),
             started_at=fleet_autoscaling.utc_now(),
         )
@@ -643,6 +719,7 @@ class Autoscaler:
         min_decode: int,
         holder_pod: str,
         generation: int,
+        active_total: int,
         desired_total: int,
         state_record: fleet_autoscaling.AutoscalingState,
         store: fleet_autoscaling.AutoscalingStore,
@@ -693,7 +770,7 @@ class Autoscaler:
                 "mode": "statefulSet",
                 "action": "hold",
                 "reason": "no_eligible_victim",
-                "activeEngines": len(member_rows),
+                "activeEngines": active_total,
                 "desiredEngines": desired_total,
                 "cordonedEngines": 0,
                 "leaseHolder": holder_pod,
@@ -720,6 +797,8 @@ class Autoscaler:
             statefulset=sts_name,
             shape=_statefulset_shape(sts),
             target_replicas=target_replicas,
+            desired_total=desired_total,
+            active_before=active_total,
             engine_entry=dict(victim),
             started_at=fleet_autoscaling.utc_now(),
         )
@@ -734,7 +813,7 @@ class Autoscaler:
             fleet_warm_standby.CordonStore(deployment.directory),
             open_primary,
             desired_total=desired_total,
-            active_before=len(member_rows),
+            active_before=active_total,
         )
 
     async def _actuate_statefulset_scale_out(
@@ -753,7 +832,7 @@ class Autoscaler:
         store: fleet_autoscaling.AutoscalingStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Increment one swing StatefulSet's replicas and join the new pod without gate Jobs."""
+        """Increment one swing StatefulSet's replicas, verify startup records, and join."""
         fleet_engines = list(fleet_doc.get("engines") or [])
         cluster = deployment.cluster()
         sts_list = self._swing_statefulsets(
@@ -775,13 +854,43 @@ class Autoscaler:
                 "outcome": fleet_actions.OK,
                 "error": None,
             }
-        sts = sts_list[0]
+        active_ordinals = {
+            fleet_autoscaling.engine_ordinal(str(row["engine"])) for row in member_rows
+        }
+        chosen: tuple[dict[str, Any], int, str] | None = None
+        for candidate in sts_list:
+            cand_name = str(candidate["metadata"]["name"])
+            cand_replicas = int((candidate.get("spec") or {}).get("replicas") or 0)
+            cand_start = _statefulset_ordinal_start(candidate)
+            cand_ordinal = cand_start + cand_replicas
+            if cand_ordinal in active_ordinals:
+                continue
+            cand_pod = f"{cand_name}-{cand_ordinal}"
+            prepared = _statefulset_prepared_pods(candidate)
+            if prepared is not None and cand_pod not in prepared:
+                continue
+            chosen = (candidate, cand_ordinal, cand_pod)
+            break
+        if chosen is None:
+            state_record.last_action = "hold"
+            store.save(state_record)
+            return {
+                "mode": "statefulSet",
+                "action": "hold",
+                "reason": "no_prepared_swing_slot",
+                "activeEngines": active_total,
+                "desiredEngines": desired_total,
+                "cordonedEngines": 0,
+                "leaseHolder": holder_pod,
+                "membershipGeneration": generation,
+                "lastAction": "hold",
+                "outcome": fleet_actions.OK,
+                "error": None,
+            }
+        sts, next_ordinal, pod_name = chosen
         sts_name = str(sts["metadata"]["name"])
         shape = _statefulset_shape(sts)
         current_replicas = int((sts.get("spec") or {}).get("replicas") or 0)
-        ordinal_start = _statefulset_ordinal_start(sts)
-        next_ordinal = ordinal_start + current_replicas
-        pod_name = f"{sts_name}-{next_ordinal}"
         iid = f"n{next_ordinal}"
         role = f"engine-{next_ordinal}"
         entry = self._engine_entry_for_ordinal(
@@ -799,6 +908,8 @@ class Autoscaler:
             statefulset=sts_name,
             shape=shape,
             target_replicas=current_replicas + 1,
+            desired_total=desired_total,
+            active_before=active_total,
             engine_entry=entry,
             started_at=fleet_autoscaling.utc_now(),
         )
@@ -830,6 +941,8 @@ class Autoscaler:
         _ = (fleet, directory)
         op = state_record.in_flight
         assert op is not None
+        desired_total = op.desired_total or 0
+        active_before = op.active_before or 0
         if op.direction == "scale_in":
             return await self._finish_scale_in(
                 deployment,
@@ -839,8 +952,8 @@ class Autoscaler:
                 store,
                 cordon_store,
                 open_primary,
-                desired_total=0,
-                active_before=0,
+                desired_total=desired_total,
+                active_before=active_before,
             )
         return await self._finish_scale_out(
             deployment,
@@ -849,8 +962,8 @@ class Autoscaler:
             store,
             cordon_store,
             open_primary,
-            desired_total=0,
-            active_before=0,
+            desired_total=desired_total,
+            active_before=active_before,
         )
 
     async def _finish_scale_in(
@@ -876,9 +989,8 @@ class Autoscaler:
             poll_s=self._poll_s,
         )
         if removed.get("outcome") != fleet_actions.OK or not removed.get("left"):
-            if removed.get("outcome") in (fleet_actions.REFUSED, fleet_actions.DEGRADED):
-                state_record.in_flight = None
-                store.save(state_record)
+            state_record.in_flight = None
+            store.save(state_record)
             return {
                 "mode": op.mode,
                 "action": "scale_in",
@@ -899,20 +1011,48 @@ class Autoscaler:
         )
         store.save(state_record)
 
-        cluster = deployment.cluster()
-        if op.mode == "warmStandby":
-            self._stop_pod_for_cordon(deployment, cluster, op, cordon_store, fleet_doc)
-            action_label = "cordon"
-        else:
-            if op.statefulset and op.target_replicas is not None:
-                sts = cluster.get(STATEFUL_SET, op.statefulset)
-                if sts is not None and deployment.controls(cluster, sts):
-                    cluster.patch(
-                        STATEFUL_SET,
-                        op.statefulset,
-                        [{"op": "replace", "path": "/spec/replicas", "value": op.target_replicas}],
-                    )
-            action_label = "scale_in"
+        try:
+            cluster = deployment.cluster()
+            if op.mode == "warmStandby":
+                self._stop_pod_for_cordon(deployment, cluster, op, cordon_store, fleet_doc)
+                action_label = "cordon"
+            else:
+                if op.statefulset and op.target_replicas is not None:
+                    sts = cluster.get(STATEFUL_SET, op.statefulset)
+                    if sts is not None and deployment.controls(cluster, sts):
+                        cluster.patch(
+                            STATEFUL_SET,
+                            op.statefulset,
+                            [
+                                {
+                                    "op": "replace",
+                                    "path": "/spec/replicas",
+                                    "value": op.target_replicas,
+                                }
+                            ],
+                        )
+                action_label = "scale_in"
+        except (TimeoutError, KubernetesError, RuntimeError, OSError, ValueError) as exc:
+            state_record.in_flight = None
+            store.save(state_record)
+            return {
+                "mode": op.mode,
+                "action": "cordon" if op.mode == "warmStandby" else "scale_in",
+                "engine": op.engine,
+                "activeEngines": int(
+                    removed["active_engines"]
+                    if isinstance(removed.get("active_engines"), int)
+                    else max(0, active_before - 1)
+                ),
+                "desiredEngines": desired_total,
+                "cordonedEngines": len(cordon_store.load()),
+                "leaseHolder": str(removed.get("holder") or op.started_holder),
+                "membershipGeneration": int(removed.get("generation") or op.started_generation),
+                "failover_detected": bool(removed.get("failover_detected")),
+                "lastAction": "scale_in_failed",
+                "outcome": fleet_actions.FAILED,
+                "error": str(exc),
+            }
 
         now_iso = fleet_autoscaling.utc_now()
         state_record.in_flight = None
@@ -922,14 +1062,20 @@ class Autoscaler:
         state_record.last_generation = int(removed.get("generation") or op.started_generation)
         state_record.last_holder = str(removed.get("holder") or op.started_holder)
         store.save(state_record)
+        active_after = (
+            int(removed["active_engines"])
+            if isinstance(removed.get("active_engines"), int)
+            else (max(0, active_before - 1) if active_before else 0)
+        )
+        effective_desired = desired_total or active_after
         return {
             "mode": op.mode,
             "action": action_label,
             "engine": op.engine,
             "pod": op.pod_name,
             "statefulset": op.statefulset,
-            "activeEngines": max(0, active_before - 1) if active_before else 0,
-            "desiredEngines": desired_total,
+            "activeEngines": active_after,
+            "desiredEngines": effective_desired,
             "cordonedEngines": len(cordon_store.load()),
             "leaseHolder": state_record.last_holder,
             "membershipGeneration": state_record.last_generation,
@@ -952,26 +1098,104 @@ class Autoscaler:
         desired_total: int,
         active_before: int,
     ) -> dict[str, Any]:
-        """Ensure the pod is running without gate Jobs and join it on the Lease-holding primary."""
+        """Start, live-verify, annotate, await engine+sidecar ready, and join on primary."""
         cluster = deployment.cluster()
         if op.phase == "starting":
-            if op.statefulset:
-                sts = cluster.get(STATEFUL_SET, op.statefulset)
-                if sts is not None and deployment.controls(cluster, sts):
-                    current = int((sts.get("spec") or {}).get("replicas") or 0)
-                    ordinal_start = _statefulset_ordinal_start(sts)
-                    needed = op.target_replicas
-                    if needed is None:
-                        needed = max(
-                            current, fleet_autoscaling.engine_ordinal(op.engine) - ordinal_start + 1
+            expected_tree = str(
+                deployment.env.get("NARWHAL_MODEL_TREE_SHA256")
+                or deployment.nodes.pinned_tree()
+                or ""
+            )
+            cordoned_entry = cordon_store.get(op.engine)
+            pinned_tree = expected_tree or (
+                cordoned_entry.model_tree_sha256 if cordoned_entry is not None else ""
+            )
+            try:
+                if op.mode == "warmStandby":
+                    live = deployment.engine_stages.restore_pod(
+                        op.role,
+                        expected_tree=pinned_tree,
+                        nonce=f"autoscale-{op.started_generation}",
+                    )
+                    observed_tree = str((live or {}).get("model_tree_sha256") or "")
+                    if pinned_tree and observed_tree != pinned_tree:
+                        raise ValueError(
+                            f"live pod checkpoint digest {observed_tree or 'missing'} differs "
+                            f"from pinned model_tree_sha256 {pinned_tree}"
                         )
-                    if current < needed:
-                        cluster.patch(
-                            STATEFUL_SET,
-                            op.statefulset,
-                            [{"op": "replace", "path": "/spec/replicas", "value": needed}],
-                        )
-            self._wait_pod_ready_without_gates(deployment, cluster, op.role, op.pod_name)
+                else:
+                    if op.statefulset:
+                        sts = cluster.get(STATEFUL_SET, op.statefulset)
+                        if sts is not None and deployment.controls(cluster, sts):
+                            current = int((sts.get("spec") or {}).get("replicas") or 0)
+                            ordinal_start = _statefulset_ordinal_start(sts)
+                            needed = op.target_replicas
+                            if needed is None:
+                                needed = max(
+                                    current,
+                                    fleet_autoscaling.engine_ordinal(op.engine) - ordinal_start + 1,
+                                )
+                            if current < needed:
+                                cluster.patch(
+                                    STATEFUL_SET,
+                                    op.statefulset,
+                                    [{"op": "replace", "path": "/spec/replicas", "value": needed}],
+                                )
+                    att_url = str(op.engine_entry.get("attestation_url") or "")
+                    att_port = urlsplit(att_url).port if att_url else None
+                    deployment.engine_stages.verify_scaled_pod(
+                        op.role,
+                        op.pod_name,
+                        sts_name=op.statefulset,
+                        attestation_port=att_port,
+                        expected_tree=expected_tree,
+                        nonce=f"autoscale-{op.started_generation}",
+                        timeout_s=self._pod_ready_timeout_s,
+                        poll_s=self._poll_s,
+                    )
+            except ValueError as exc:
+                state_record.in_flight = None
+                store.save(state_record)
+                action = "restore_refused" if op.mode == "warmStandby" else "scale_out"
+                return {
+                    "mode": op.mode,
+                    "action": action,
+                    "engine": op.engine,
+                    "activeEngines": active_before,
+                    "desiredEngines": desired_total,
+                    "cordonedEngines": len(cordon_store.load()),
+                    "leaseHolder": op.started_holder,
+                    "membershipGeneration": op.started_generation,
+                    "lastAction": "restore_refused"
+                    if op.mode == "warmStandby"
+                    else "scale_out_failed",
+                    "outcome": fleet_actions.REFUSED,
+                    "error": str(exc),
+                }
+            except (
+                TimeoutError,
+                KubernetesError,
+                RuntimeError,
+                OSError,
+                KeyError,
+                kubernetes_jobs.GateFailed,
+                kubernetes_placement.NodeLost,
+            ) as exc:
+                state_record.in_flight = None
+                store.save(state_record)
+                return {
+                    "mode": op.mode,
+                    "action": "restore" if op.mode == "warmStandby" else "scale_out",
+                    "engine": op.engine,
+                    "activeEngines": active_before,
+                    "desiredEngines": desired_total,
+                    "cordonedEngines": len(cordon_store.load()),
+                    "leaseHolder": op.started_holder,
+                    "membershipGeneration": op.started_generation,
+                    "lastAction": "scale_out_failed",
+                    "outcome": fleet_actions.FAILED,
+                    "error": str(exc),
+                }
             state_record.in_flight = fleet_autoscaling.InFlightScale(
                 **{**op.to_dict(), "phase": "joining"}
             )
@@ -986,9 +1210,8 @@ class Autoscaler:
             poll_s=self._poll_s,
         )
         if joined.get("outcome") != fleet_actions.OK or not joined.get("joined"):
-            if joined.get("outcome") == fleet_actions.REFUSED:
-                state_record.in_flight = None
-                store.save(state_record)
+            state_record.in_flight = None
+            store.save(state_record)
             return {
                 "mode": op.mode,
                 "action": "restore" if op.mode == "warmStandby" else "scale_out",
@@ -1018,14 +1241,20 @@ class Autoscaler:
         state_record.last_generation = int(joined.get("generation") or op.started_generation)
         state_record.last_holder = str(joined.get("holder") or op.started_holder)
         store.save(state_record)
+        active_after = (
+            int(joined["active_engines"])
+            if isinstance(joined.get("active_engines"), int)
+            else (active_before + 1 if active_before else 1)
+        )
+        effective_desired = desired_total or active_after
         return {
             "mode": op.mode,
             "action": action_label,
             "engine": op.engine,
             "pod": op.pod_name,
             "statefulset": op.statefulset,
-            "activeEngines": active_before + 1 if active_before else 1,
-            "desiredEngines": desired_total,
+            "activeEngines": active_after,
+            "desiredEngines": effective_desired,
             "cordonedEngines": len(cordon_store.load()),
             "leaseHolder": state_record.last_holder,
             "membershipGeneration": state_record.last_generation,
@@ -1095,45 +1324,6 @@ class Autoscaler:
                 gpu_footprint_mib=0,
             )
         )
-
-    def _wait_pod_ready_without_gates(
-        self,
-        deployment: kubernetes_target.KubernetesDeployment,
-        cluster: Any,
-        role: str,
-        pod_name: str,
-    ) -> None:
-        """Unblock scheduling gate if present and wait until `pod_name` reports Ready."""
-        deadline = self.controller.monotonic() + self._pod_ready_timeout_s
-        while True:
-            pod = cluster.get(POD, pod_name)
-            if pod is not None:
-                gates = [
-                    gate.get("name")
-                    for gate in (pod.get("spec") or {}).get("schedulingGates") or ()
-                ]
-                if fleet_resource.PLACEMENT_GATE in gates:
-                    try:
-                        deployment.engine_stages._pin(cluster, pod, role, pod_name)
-                    except KeyError:
-                        remaining = [
-                            gate
-                            for gate in (pod.get("spec") or {}).get("schedulingGates") or ()
-                            if gate.get("name") != fleet_resource.PLACEMENT_GATE
-                        ]
-                        cluster.patch(
-                            POD,
-                            pod_name,
-                            [{"op": "add", "path": "/spec/schedulingGates", "value": remaining}],
-                        )
-                if kubernetes_rollout.pod_ready(pod):
-                    return
-                status = kubernetes_rollout.container(pod, "engine") or {}
-                if status.get("ready"):
-                    return
-            if not self.controller.lease.valid() or self.controller.monotonic() >= deadline:
-                raise TimeoutError(f"engine pod {pod_name} did not become ready in time")
-            deployment.sleep(self._poll_s)
 
     def _swing_statefulsets(
         self,
@@ -1249,7 +1439,6 @@ class Autoscaler:
         with self.controller.status_lock:
             if self._status.get(uid) == payload:
                 return
-            self._status[uid] = payload
             status = fleet.get("status") if isinstance(fleet.get("status"), dict) else {}
             operations: list[dict[str, Any]] = [
                 {"op": "test", "path": "/metadata/uid", "value": uid}
@@ -1269,6 +1458,7 @@ class Autoscaler:
             except (KubernetesError, ValueError) as exc:
                 log.log.warning("autoscaling status not written: %s", exc)
                 return
+            self._status[uid] = payload
             self.controller.written[uid] = dict(written.get("status") or {})
 
     def autoscaling_work(self, stop: threading.Event) -> None:

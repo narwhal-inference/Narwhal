@@ -14,9 +14,10 @@ from urllib.parse import urlsplit
 
 from narwhal.files import digest as file_digest
 
+from ..spec.fleet_resource.engines import default_ports
 from ..spec.fleet_resource.identity import ATTESTATION_KEY_SECRET
 from .checkpoint import json_digest
-from .kubernetes import LAUNCH_VOLUME, MANIFESTS, SIDECAR
+from .kubernetes import LAUNCH_VOLUME, MANIFESTS, SIDECAR, delivered_files, literal
 
 STATEFULSET = "engine"
 ROLE_ENV = "NARWHAL_ROLE"
@@ -289,6 +290,127 @@ def check(
                 )
 
 
+def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
+    """Update per-ordinal port variables in a rendered `container.env` string."""
+    side_channel = str(ports["sideChannel"]) if ports.get("sideChannel") is not None else None
+    ucx_range = str(ports["ucxTcpPortRange"]) if ports.get("ucxTcpPortRange") else None
+    lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        key, sep, _ = line.partition("=")
+        ending = "\n" if line.endswith("\n") else ""
+        if sep and side_channel is not None and key.endswith("_SIDE_CHANNEL_PORT"):
+            lines.append(f"{key}={side_channel}{ending}")
+        elif sep and ucx_range is not None and key == "UCX_TCP_PORT_RANGE":
+            lines.append(f"{key}={ucx_range}{ending}")
+        else:
+            lines.append(line)
+    return "".join(lines)
+
+
+def _synthesize_slot_plan(
+    template_plan: Mapping[str, Any],
+    template_container_env: str,
+    *,
+    extra_ordinal: int,
+    extra_pod_name: str,
+    service: str,
+    namespace: str,
+    ports: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], str, str, int | None, int, int, str]:
+    """Derive a per-ordinal launch plan and `container.env` from a sibling template plan."""
+    resolved_ports = dict(default_ports(extra_ordinal))
+    if ports:
+        resolved_ports.update(ports)
+    template_role = str(template_plan["role"])
+    extra_role = f"engine-{extra_ordinal}"
+    extra_plan = copy.deepcopy(dict(template_plan))
+    extra_plan["role"] = extra_role
+    old_name = str(template_plan.get("name") or template_role)
+    extra_plan["name"] = (
+        old_name.replace(template_role, extra_role)
+        if template_role in old_name
+        else f"{old_name}-{extra_ordinal}"
+    )
+    parsed_ep = urlsplit(str(template_plan["endpoint"]))
+    old_engine_port = parsed_ep.port
+    new_engine_port = int(resolved_ports["engine"])
+    extra_plan["endpoint"] = (
+        f"{parsed_ep.scheme}://{extra_pod_name}.{service}.{namespace}.svc:{new_engine_port}"
+    )
+    parsed_att = urlsplit(str(template_plan["attestation_url"]))
+    new_att_port = int(resolved_ports["attestation"])
+    extra_plan["attestation_url"] = (
+        f"{parsed_att.scheme}://{extra_pod_name}.{service}.{namespace}.svc:"
+        f"{new_att_port}{parsed_att.path}"
+    )
+    extra_plan["attestation_port"] = new_att_port
+    new_side_port = int(resolved_ports["sideChannel"])
+    extra_plan["side_channel_port"] = new_side_port
+    args = list(extra_plan.get("args") or [])
+    for idx in range(len(args) - 1):
+        if (
+            args[idx] == "--port"
+            and old_engine_port is not None
+            and args[idx + 1] == str(old_engine_port)
+        ):
+            args[idx + 1] = str(new_engine_port)
+    extra_plan["args"] = args
+    extra_container_env = _rewrite_container_env(template_container_env, resolved_ports)
+    if "env_sha256" in extra_plan:
+        extra_plan["env_sha256"] = hashlib.sha256(extra_container_env.encode("utf-8")).hexdigest()
+    extra_plan_text = json.dumps(extra_plan, indent=2) + "\n"
+    ucx_range = str(resolved_ports.get("ucxTcpPortRange") or "")
+    return (
+        extra_plan,
+        extra_plan_text,
+        extra_container_env,
+        old_engine_port,
+        new_engine_port,
+        new_side_port,
+        ucx_range,
+    )
+
+
+def extra_slot_launch_files(
+    template_launch_dir: Path,
+    extra_ordinal: int,
+    *,
+    statefulset: str,
+    group: str | None,
+    ports: Mapping[str, Any] | None = None,
+) -> dict[str, bytes]:
+    """Build `launch` directory bytes for an autoscaled swing ordinal from a sibling directory."""
+    _, template_plan, _ = _load(template_launch_dir)
+    template_pod_name = (
+        f"{statefulset}-{int(str(template_plan['role']).split('-')[1])}"
+        if group is not None
+        else str(template_plan["role"])
+    )
+    service, namespace = _service(template_pod_name, template_plan)
+    extra_role = f"engine-{extra_ordinal}"
+    extra_pod_name = f"{statefulset}-{extra_ordinal}" if group is not None else extra_role
+    template_env_text = (template_launch_dir / "container.env").read_text(encoding="utf-8")
+    _, extra_plan_text, extra_env_text, *_ = _synthesize_slot_plan(
+        template_plan,
+        template_env_text,
+        extra_ordinal=extra_ordinal,
+        extra_pod_name=extra_pod_name,
+        service=service,
+        namespace=namespace,
+        ports=ports,
+    )
+    files: dict[str, bytes] = {
+        path.relative_to(template_launch_dir).as_posix(): path.read_bytes()
+        for path in sorted(template_launch_dir.rglob("*"))
+        if path.is_file()
+    }
+    files["launch.json"] = extra_plan_text.encode("utf-8")
+    files["container.env"] = extra_env_text.encode("utf-8")
+    if "hook/launch.json" in files:
+        files["hook/launch.json"] = extra_plan_text.encode("utf-8")
+    return files
+
+
 def _group_values(
     loaded: Sequence[tuple[str, dict, dict]],
     pods: Mapping[str, EnginePod],
@@ -296,6 +418,8 @@ def _group_values(
     statefulset: str,
     group: str | None,
     ordinal_start: int,
+    extra_ordinals: Sequence[int] = (),
+    extra_ports: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> dict:
     """Combine one contiguous same-shape group of launch directories into StatefulSet values."""
     template: dict | None = None
@@ -308,6 +432,9 @@ def _group_values(
     sidecars = []
     roles = [role for role, _, _ in loaded]
     first_role = roles[0] if roles else "engine-1"
+    last_slot: tuple[str, dict, dict[str, dict], dict[str, dict], dict[str, dict], str] | None = (
+        None
+    )
     for role, plan, manifests in loaded:
         pod_name = pods[role].pod_name
         services.add(_service(pod_name, plan))
@@ -350,6 +477,7 @@ def _group_values(
             "data": data,
         }
         spec_sources.append((pod_name, name, list(data)))
+        last_slot = (role, plan, configs, maps, files, str(manifests["plan_sha256"]))
     if template is None:
         raise ValueError("name the launch directory of at least one engine")
     resources = json.loads(_one(shapes["resources"], "resource limits"))["limits"]
@@ -357,6 +485,112 @@ def _group_values(
     if len(services) != 1:
         raise ValueError("the engine URLs name more than one headless Service or namespace")
     [(service, namespace)] = services
+    prepared_pods: list[str] = [pods[role].pod_name for role in roles]
+    if extra_ordinals and last_slot is not None:
+        (
+            _template_role,
+            template_plan,
+            template_configs,
+            template_maps,
+            template_files,
+            template_plan_sha,
+        ) = last_slot
+        old_pins_str = literal(
+            json.dumps(delivered_files(template_plan, template_plan_sha), sort_keys=True)
+        )
+        hooks_ref = template_configs["narwhal-hooks"]["name"]
+        pod_ref = template_configs["narwhal-pod"]["name"]
+        launch_ref = template_configs[LAUNCH_VOLUME]["name"]
+        hooks_cm_data = template_maps[hooks_ref]["data"]
+        pod_cm_keys = list(template_maps[pod_ref]["data"])
+        launch_cm_data = template_maps[launch_ref]["data"]
+        for extra_ordinal in extra_ordinals:
+            extra_role = f"engine-{extra_ordinal}"
+            extra_pod_name = f"{statefulset}-{extra_ordinal}" if group is not None else extra_role
+            if extra_pod_name in pins:
+                continue
+            (
+                extra_plan,
+                extra_plan_text,
+                extra_env_text,
+                old_engine_port,
+                new_engine_port,
+                new_side_port,
+                ucx_range,
+            ) = _synthesize_slot_plan(
+                template_plan,
+                str(launch_cm_data.get("container.env") or ""),
+                extra_ordinal=extra_ordinal,
+                extra_pod_name=extra_pod_name,
+                service=service,
+                namespace=namespace,
+                ports=(extra_ports or {}).get(extra_ordinal),
+            )
+            extra_plan_sha = hashlib.sha256(extra_plan_text.encode("utf-8")).hexdigest()
+            new_pins_str = literal(
+                json.dumps(delivered_files(extra_plan, extra_plan_sha), sort_keys=True)
+            )
+            extra_hooks_data = {**hooks_cm_data, "launch.json": extra_plan_text}
+            extra_hooks_name = f"{extra_plan['name']}-hooks"
+            config_maps[extra_hooks_name] = {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": extra_hooks_name},
+                "immutable": True,
+                "data": extra_hooks_data,
+            }
+            sources["narwhal-hooks"].append(
+                (extra_pod_name, extra_hooks_name, list(extra_hooks_data))
+            )
+            sources["narwhal-pod"].append((extra_pod_name, pod_ref, pod_cm_keys))
+            extra_launch_data = {
+                **launch_cm_data,
+                "launch.json": extra_plan_text,
+                "container.env": extra_env_text,
+            }
+            extra_launch_name = f"{extra_plan['name']}-launch"
+            config_maps[extra_launch_name] = {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": extra_launch_name},
+                "immutable": True,
+                "data": extra_launch_data,
+            }
+            sources[LAUNCH_VOLUME].append(
+                (extra_pod_name, extra_launch_name, list(extra_launch_data))
+            )
+            extra_spec_files = copy.deepcopy(template_files)
+            for cname, cfile in extra_spec_files.items():
+                cmd = [new_pins_str if part == old_pins_str else part for part in cfile["command"]]
+                if cname == "engine" and old_engine_port is not None:
+                    for idx in range(len(cmd) - 1):
+                        if cmd[idx] == "--port" and cmd[idx + 1] == str(old_engine_port):
+                            cmd[idx + 1] = str(new_engine_port)
+                cfile["command"] = cmd
+                for item in cfile.get("env", []):
+                    item_name = str(item.get("name") or "")
+                    if item_name.endswith("_SIDE_CHANNEL_PORT"):
+                        item["value"] = str(new_side_port)
+                    elif item_name == "UCX_TCP_PORT_RANGE" and ucx_range:
+                        item["value"] = ucx_range
+            extra_spec_data = {
+                f"{container}.json": json.dumps(file, indent=2, sort_keys=True) + "\n"
+                for container, file in extra_spec_files.items()
+            }
+            pins[extra_pod_name] = {
+                name.removesuffix(".json"): hashlib.sha256(text.encode()).hexdigest()
+                for name, text in extra_spec_data.items()
+            }
+            extra_spec_name = spec_map(extra_role, extra_spec_data)
+            config_maps[extra_spec_name] = {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {"name": extra_spec_name},
+                "immutable": True,
+                "data": extra_spec_data,
+            }
+            spec_sources.append((extra_pod_name, extra_spec_name, list(extra_spec_data)))
+            prepared_pods.append(extra_pod_name)
     access = json.loads(_one(accesses, "attestation access objects"))
     plan = loaded[0][1]
     gpu_resource = plan["kubernetes"]["gpu_resource"]
@@ -387,6 +621,7 @@ def _group_values(
         "schema": SCHEMA,
         "schemaVersion": SCHEMA_VERSION,
         "count": len(roles),
+        "preparedPods": prepared_pods,
         "image": _one(shapes["image"], "engine image"),
         "gpuResource": gpu_resource,
         "gpus": plan["kubernetes"]["gpus"],
@@ -409,7 +644,12 @@ def _group_values(
     return result
 
 
-def statefulset_values(runs: Sequence[Path]) -> dict:
+def statefulset_values(
+    runs: Sequence[Path],
+    *,
+    extra_ordinals: Sequence[int] = (),
+    extra_ports: Mapping[int, Mapping[str, Any]] | None = None,
+) -> dict:
     """Combine per-engine Kubernetes launch directories into one StatefulSet values dict."""
     loaded = sorted((_load(run) for run in runs), key=lambda item: int(item[0].split("-")[1]))
     roles = [role for role, _, _ in loaded]
@@ -430,10 +670,23 @@ def statefulset_values(runs: Sequence[Path]) -> dict:
         )
         for n, (role, plan, _) in enumerate(loaded, start=1)
     }
-    return _group_values(loaded, pods, statefulset=STATEFULSET, group=None, ordinal_start=1)
+    return _group_values(
+        loaded,
+        pods,
+        statefulset=STATEFULSET,
+        group=None,
+        ordinal_start=1,
+        extra_ordinals=extra_ordinals,
+        extra_ports=extra_ports,
+    )
 
 
-def engine_sets(runs: Sequence[Path]) -> dict[str, Any]:
+def engine_sets(
+    runs: Sequence[Path],
+    *,
+    extra_slots: Mapping[str, Sequence[int]] | None = None,
+    extra_ports: Mapping[int, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Build single-StatefulSet values for uniform fleets or per-shape sets for mixed fleets."""
     loaded = sorted((_load(run) for run in runs), key=lambda item: int(item[0].split("-")[1]))
     if not loaded:
@@ -445,7 +698,11 @@ def engine_sets(runs: Sequence[Path]) -> dict[str, Any]:
         )
     gpus_by_role = {role: int(plan["kubernetes"]["gpus"]) for role, plan, _ in loaded}
     if len(set(gpus_by_role.values())) <= 1:
-        return statefulset_values(runs)
+        return statefulset_values(
+            runs,
+            extra_ordinals=(extra_slots or {}).get(STATEFULSET, ()),
+            extra_ports=extra_ports,
+        )
     pods = engine_pods(gpus_by_role)
     grouped: list[tuple[str, str, int, list[tuple[str, dict, dict]]]] = []
     for item in loaded:
@@ -457,7 +714,15 @@ def engine_sets(runs: Sequence[Path]) -> dict[str, Any]:
         else:
             grouped.append((pod.statefulset, pod.group, pod.ordinal, [item]))
     sets = [
-        _group_values(items, pods, statefulset=sts, group=group, ordinal_start=start_n)
+        _group_values(
+            items,
+            pods,
+            statefulset=sts,
+            group=group,
+            ordinal_start=start_n,
+            extra_ordinals=(extra_slots or {}).get(sts, ()),
+            extra_ports=extra_ports,
+        )
         for sts, group, start_n, items in grouped
     ]
     services = {(s["serviceName"], s["namespace"]) for s in sets}

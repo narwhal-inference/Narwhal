@@ -360,3 +360,86 @@ def test_engine_sets_preserves_single_set_schema_for_homogeneous_fleet(engine_ru
     runs = [engine_run(1), engine_run(2)]
 
     assert engine_sets(runs) == statefulset_values(runs)
+
+
+def test_engine_sets_preprepares_extra_swing_ordinal_pins_and_projected_maps(engine_run, tmp_path):
+    from narwhal.deployment.launch_engine.engine_set import engine_sets
+
+    run1 = engine_run(
+        1,
+        record_settings={"gpu_ids": ["0", "1", "2", "3"], "tensor_parallel_size": 4},
+        env_settings={
+            "NARWHAL_NODE_1_URL": "http://engine-gpu4-1.engines.serving.svc:8000",
+            "NARWHAL_NODE_1_ATTESTATION_URL": (
+                "http://engine-gpu4-1.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+    run2 = engine_run(
+        2,
+        record_settings={"gpu_ids": ["0", "1"], "tensor_parallel_size": 2},
+        env_settings={
+            "NARWHAL_NODE_2_URL": "http://engine-gpu2-2.engines.serving.svc:8000",
+            "NARWHAL_NODE_2_ATTESTATION_URL": (
+                "http://engine-gpu2-2.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+    run3 = engine_run(
+        3,
+        record_settings={"gpu_ids": ["2", "3"], "tensor_parallel_size": 2},
+        env_settings={
+            "NARWHAL_NODE_3_URL": "http://engine-gpu2-3.engines.serving.svc:8000",
+            "NARWHAL_NODE_3_ATTESTATION_URL": (
+                "http://engine-gpu2-3.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+
+    values = engine_sets([run1, run2, run3], extra_slots={"engine-gpu2": [4]})
+    tp2_set = values["sets"][1]
+    assert tp2_set["count"] == 2
+    assert tp2_set["preparedPods"] == ["engine-gpu2-2", "engine-gpu2-3", "engine-gpu2-4"]
+
+    for vol_name in ("narwhal-spec", "narwhal-hooks", "narwhal-pod", "narwhal-launch"):
+        vol = next(v for v in tp2_set["podTemplate"]["volumes"] if v["name"] == vol_name)
+        paths = [
+            item["path"] for s in vol["projected"]["sources"] for item in s["configMap"]["items"]
+        ]
+        assert any(p.startswith("engine-gpu2-4/") for p in paths), (vol_name, paths)
+
+    engine_c = next(c for c in tp2_set["podTemplate"]["containers"] if c["name"] == "engine")
+    pins = json.loads(engine_c["command"][-2].replace("$$", "$"))
+    assert sorted(pins) == ["engine-gpu2-2", "engine-gpu2-3", "engine-gpu2-4"]
+
+    spec_cm = next(
+        cm
+        for cm in tp2_set["configMaps"]
+        if cm["metadata"]["name"].startswith("narwhal-spec-engine-4-")
+    )
+    (tmp_path / "engine.json").write_text(spec_cm["data"]["engine.json"], encoding="utf-8")
+    namespace: dict = {}
+    exec(LAUNCHER_DEFINITIONS, namespace)
+    started = []
+    namespace["launch"](
+        str(tmp_path),
+        pins,
+        "engine",
+        {"NARWHAL_ROLE": "engine-gpu2-4", "NARWHAL_POD_IP": "10.1.0.9"},
+        lambda program, argv, environ: started.append((argv, environ)),
+    )
+    assert len(started) == 1
+    launch_vol = next(v for v in tp2_set["podTemplate"]["volumes"] if v["name"] == "narwhal-launch")
+    launch_cm_name = next(
+        s["configMap"]["name"]
+        for s in launch_vol["projected"]["sources"]
+        if any(item["path"] == "engine-gpu2-4/launch.json" for item in s["configMap"]["items"])
+    )
+    launch_cm = next(cm for cm in tp2_set["configMaps"] if cm["metadata"]["name"] == launch_cm_name)
+    extra_plan = json.loads(launch_cm["data"]["launch.json"])
+    assert extra_plan["role"] == "engine-4"
+    assert extra_plan["endpoint"] == "http://engine-gpu2-4.engines.serving.svc:8004"
+    assert (
+        extra_plan["attestation_url"]
+        == "http://engine-gpu2-4.engines.serving.svc:9004/v1/attestation"
+    )

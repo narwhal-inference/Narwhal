@@ -274,7 +274,7 @@ The autoscaler selects an actuation path from `spec.engines.warmStandby`:
 | Mode | Triggered when | Scale-in action | Scale-out action |
 | --- | --- | --- | --- |
 | `warmStandby` | `spec.engines.warmStandby.enabled` is `true` | Drains and cordons an idle swing engine to 0 MiB GPU memory after `scaleDownStabilizationS`. | Verifies the cached checkpoint digest, restarts the cordoned engine from host RAM, and joins it. |
-| `statefulSet` | `warmStandby` is off on Kubernetes | Drains the highest-ordinal unpinned swing pod, removes it from membership, and decrements `StatefulSet` replicas. | Increments an unpinned swing `StatefulSet` replica count and joins the new pod without gate Jobs. |
+| `statefulSet` | `warmStandby` is off on Kubernetes | Drains the highest-ordinal unpinned swing pod, removes it from membership, and decrements `StatefulSet` `spec.replicas`. | Increments an unpinned swing `StatefulSet` `spec.replicas` and joins the new pod without `discover`, `profile`, or `preflight` Jobs. |
 
 On SSH fleets, the async SSH autoscaler applies the same demand policy through host-RAM cordon and restore.
 

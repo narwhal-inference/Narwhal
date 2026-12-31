@@ -629,7 +629,7 @@ VARIABLE_FACTS: tuple[tuple[str, str | None], ...] = (
     *((name, "profiling") for name in PROFILE),
     *((name, "calibration") for name in CALIBRATION),
     (r"NARWHAL_STAGE_([A-Z0-9_]+_)?TIMEOUT_SECONDS", None),
-    (r"NARWHAL_AUTOSCALING_[A-Z0-9_]+", None),
+    (r"NARWHAL_AUTOSCALING_[A-Z0-9_]+", "autoscaling"),
     (r"NARWHAL_[A-Z0-9_]+", "discovery"),
 )
 

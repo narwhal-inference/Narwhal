@@ -162,6 +162,16 @@ _SPEC = object_field(
             "autoscaling.minEngines must be at least controller.minPrefill plus "
             "controller.minDecode",
         ),
+        cel_rule(
+            "!has(self.autoscaling) || !has(self.autoscaling.maxEngines) || "
+            "self.autoscaling.maxEngines >= "
+            "((has(self.controller) && has(self.controller.minPrefill) "
+            "? self.controller.minPrefill : 1) + "
+            "(has(self.controller) && has(self.controller.minDecode) "
+            "? self.controller.minDecode : 1))",
+            "autoscaling.maxEngines must be at least controller.minPrefill plus "
+            "controller.minDecode",
+        ),
     ],
 )
 

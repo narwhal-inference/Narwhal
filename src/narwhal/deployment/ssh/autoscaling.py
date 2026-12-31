@@ -35,7 +35,8 @@ class SshAutoscaler:
         start_engine: Callable[[fleet_warm_standby.CordonedEngine, bool], str] | None = None,
         fleet_file: Path | None = None,
         tree_sha256: str = "",
-        clock: Callable[[], float] = time.monotonic,
+        env: Mapping[str, str] | None = None,
+        clock: Callable[[], float] = time.time,
         scale_timeout_s: float = 300.0,
         poll_s: float = 0.5,
     ) -> None:
@@ -46,6 +47,7 @@ class SshAutoscaler:
         self.warm_standby = warm_standby_settings
         self.fleet_file = fleet_file
         self.tree_sha256 = tree_sha256
+        self.env = dict(env or {})
         self.clock = clock
         self.scale_timeout_s = scale_timeout_s
         self.poll_s = poll_s
@@ -114,6 +116,10 @@ class SshAutoscaler:
         return fleet_warm_standby.start_ssh_cordoned_engine(
             self.run_directory, self.fleet_file, cordoned, reuse_profiles=reuse_ok
         )
+
+    def _resolve_entry(self, entry: Mapping[str, Any]) -> dict[str, Any]:
+        """Expand `${NARWHAL_NODE_N_URL}` placeholders in `entry` using `self.env`."""
+        return fleet_actions.resolve(entry, self.env)
 
     async def reconcile_once(self) -> dict[str, Any]:
         """Execute one SSH autoscaling reconciliation step honoring floors and hysteresis."""
@@ -219,6 +225,21 @@ class SshAutoscaler:
                 }
             iid = str(victim["iid"])
             role = fleet_warm_standby._engine_role_for(iid, fleet_engines)
+            try:
+                resolved_entry = self._resolve_entry(victim)
+            except ValueError as exc:
+                return {
+                    "mode": self.mode,
+                    "action": "cordon" if self.mode == "warmStandby" else "scale_in",
+                    "engine": iid,
+                    "active_engines": len(active_rows),
+                    "desired_engines": plan.desired_total,
+                    "cordoned_engines": len(cordoned_map),
+                    "lease_holder": holder,
+                    "membership_generation": generation,
+                    "outcome": fleet_actions.REFUSED,
+                    "error": str(exc),
+                }
             op = fleet_autoscaling.InFlightScale(
                 direction="scale_in",
                 engine=iid,
@@ -228,7 +249,9 @@ class SshAutoscaler:
                 started_holder=holder,
                 phase="draining",
                 shape=shape_map.get(iid, ("", "", ""))[0],
-                engine_entry=dict(victim),
+                desired_total=plan.desired_total,
+                active_before=len(active_rows),
+                engine_entry=resolved_entry,
                 started_at=fleet_autoscaling.utc_now(),
             )
             state_record.in_flight = op
@@ -264,6 +287,21 @@ class SshAutoscaler:
                 "outcome": fleet_actions.OK,
                 "error": None,
             }
+        try:
+            resolved_entry = self._resolve_entry(selected.engine_entry)
+        except ValueError as exc:
+            return {
+                "mode": self.mode,
+                "action": "restore" if self.mode == "warmStandby" else "scale_out",
+                "engine": selected.iid,
+                "active_engines": len(active_rows),
+                "desired_engines": plan.desired_total,
+                "cordoned_engines": len(cordoned_map),
+                "lease_holder": holder,
+                "membership_generation": generation,
+                "outcome": fleet_actions.REFUSED,
+                "error": str(exc),
+            }
         op = fleet_autoscaling.InFlightScale(
             direction="scale_out",
             engine=selected.iid,
@@ -273,7 +311,9 @@ class SshAutoscaler:
             started_holder=holder,
             phase="starting",
             shape=shape_map.get(selected.iid, ("", "", ""))[0],
-            engine_entry=dict(selected.engine_entry),
+            desired_total=plan.desired_total,
+            active_before=len(active_rows),
+            engine_entry=resolved_entry,
             started_at=fleet_autoscaling.utc_now(),
         )
         state_record.in_flight = op
@@ -292,8 +332,12 @@ class SshAutoscaler:
         """Resume an in-flight SSH scale-in or scale-out after interruption or failover."""
         op = state_record.in_flight
         assert op is not None
+        desired_total = op.desired_total or 0
+        active_before = op.active_before or 0
         if op.direction == "scale_in":
-            return await self._finish_scale_in(op, state_record, active_before=0, desired_total=0)
+            return await self._finish_scale_in(
+                op, state_record, active_before=active_before, desired_total=desired_total
+            )
         cordoned = self.cordon_store.get(op.engine) or fleet_warm_standby.CordonedEngine(
             iid=op.engine,
             role=op.role,
@@ -303,7 +347,11 @@ class SshAutoscaler:
             engine_entry=dict(op.engine_entry),
         )
         return await self._finish_scale_out(
-            op, cordoned, state_record, active_before=0, desired_total=0
+            op,
+            cordoned,
+            state_record,
+            active_before=active_before,
+            desired_total=desired_total,
         )
 
     async def _finish_scale_in(
@@ -324,13 +372,15 @@ class SshAutoscaler:
             poll_s=self.poll_s,
         )
         if removed.get("outcome") != fleet_actions.OK or not removed.get("left"):
-            if removed.get("outcome") in (fleet_actions.REFUSED, fleet_actions.DEGRADED):
-                state_record.in_flight = None
-                self.store.save(state_record)
+            state_record.in_flight = None
+            self.store.save(state_record)
             return {
                 "mode": op.mode,
                 "action": "cordon" if op.mode == "warmStandby" else "scale_in",
                 "engine": op.engine,
+                "active_engines": active_before,
+                "desired_engines": desired_total,
+                "cordoned_engines": len(self.cordon_store.load()),
                 "lease_holder": removed.get("holder") or op.started_holder,
                 "membership_generation": int(removed.get("generation") or op.started_generation),
                 "failover_detected": bool(removed.get("failover_detected")),
@@ -341,25 +391,47 @@ class SshAutoscaler:
             **{**op.to_dict(), "phase": "stopping"}
         )
         self.store.save(state_record)
-        location, _reason = self._stop_callback(op.engine, op.role)
-        profile_path = str((self.fleet_doc.get("profiles") or {}).get("path") or "")
-        calibration_path = str(
-            (self.fleet_doc.get("engine") or {}).get("first_token_calibration_path") or ""
-        )
-        self.cordon_store.record(
-            fleet_warm_standby.CordonedEngine(
-                iid=op.engine,
-                role=op.role,
-                node=str(op.engine_entry.get("node") or location),
-                cordoned_at=fleet_autoscaling.utc_now(),
-                model_tree_sha256=self.tree_sha256,
-                warm_standby_path=self.warm_standby.tmpfs_path if self.warm_standby else "",
-                profile_path=profile_path,
-                calibration_path=calibration_path,
-                engine_entry=dict(op.engine_entry),
-                gpu_footprint_mib=0,
+        try:
+            location, _reason = self._stop_callback(op.engine, op.role)
+            resolved_entry = self._resolve_entry(op.engine_entry)
+            profile_path = str((self.fleet_doc.get("profiles") or {}).get("path") or "")
+            calibration_path = str(
+                (self.fleet_doc.get("engine") or {}).get("first_token_calibration_path") or ""
             )
-        )
+            self.cordon_store.record(
+                fleet_warm_standby.CordonedEngine(
+                    iid=op.engine,
+                    role=op.role,
+                    node=str(resolved_entry.get("node") or location),
+                    cordoned_at=fleet_autoscaling.utc_now(),
+                    model_tree_sha256=self.tree_sha256,
+                    warm_standby_path=self.warm_standby.tmpfs_path if self.warm_standby else "",
+                    profile_path=profile_path,
+                    calibration_path=calibration_path,
+                    engine_entry=resolved_entry,
+                    gpu_footprint_mib=0,
+                )
+            )
+        except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
+            state_record.in_flight = None
+            self.store.save(state_record)
+            return {
+                "mode": op.mode,
+                "action": "cordon" if op.mode == "warmStandby" else "scale_in",
+                "engine": op.engine,
+                "active_engines": int(
+                    removed["active_engines"]
+                    if isinstance(removed.get("active_engines"), int)
+                    else max(0, active_before - 1)
+                ),
+                "desired_engines": desired_total,
+                "cordoned_engines": len(self.cordon_store.load()),
+                "lease_holder": str(removed.get("holder") or op.started_holder),
+                "membership_generation": int(removed.get("generation") or op.started_generation),
+                "failover_detected": bool(removed.get("failover_detected")),
+                "outcome": fleet_actions.FAILED,
+                "error": str(exc),
+            }
         action_label = "cordon" if op.mode == "warmStandby" else "scale_in"
         state_record.in_flight = None
         state_record.scale_down_since = None
@@ -368,14 +440,20 @@ class SshAutoscaler:
         state_record.last_generation = int(removed.get("generation") or op.started_generation)
         state_record.last_holder = str(removed.get("holder") or op.started_holder)
         self.store.save(state_record)
+        active_after = (
+            int(removed["active_engines"])
+            if isinstance(removed.get("active_engines"), int)
+            else (max(0, active_before - 1) if active_before else 0)
+        )
+        effective_desired = desired_total or active_after
         return {
             "mode": op.mode,
             "action": action_label,
             "engine": op.engine,
             "host": location,
             "gpu_footprint_mib": 0,
-            "active_engines": max(0, active_before - 1) if active_before else 0,
-            "desired_engines": desired_total,
+            "active_engines": active_after,
+            "desired_engines": effective_desired,
             "cordoned_engines": len(self.cordon_store.load()),
             "lease_holder": state_record.last_holder,
             "membership_generation": state_record.last_generation,
@@ -395,13 +473,28 @@ class SshAutoscaler:
     ) -> dict[str, Any]:
         """Verify cache, restart the cordoned SSH engine without reprofiling, and join primary."""
         expected_tree = self.tree_sha256 or cordoned.model_tree_sha256
+        try:
+            join_entry = self._resolve_entry(op.engine_entry)
+        except ValueError as exc:
+            state_record.in_flight = None
+            self.store.save(state_record)
+            return {
+                "mode": op.mode,
+                "action": "restore" if op.mode == "warmStandby" else "scale_out",
+                "engine": op.engine,
+                "active_engines": active_before,
+                "desired_engines": desired_total,
+                "cordoned_engines": len(self.cordon_store.load()),
+                "outcome": fleet_actions.REFUSED,
+                "error": str(exc),
+            }
         if op.phase == "starting":
             try:
                 verified = self._verify_callback(cordoned)
                 observed_tree = str(verified.get("model_tree_sha256") or "")
-                if expected_tree and observed_tree and observed_tree != expected_tree:
+                if expected_tree and observed_tree != expected_tree:
                     raise ValueError(
-                        f"warm-standby cache digest {observed_tree} differs from "
+                        f"warm-standby cache digest {observed_tree or 'missing'} differs from "
                         f"expected model_tree_sha256 {expected_tree}"
                     )
             except Exception as exc:
@@ -411,6 +504,9 @@ class SshAutoscaler:
                     "mode": op.mode,
                     "action": "restore" if op.mode == "warmStandby" else "scale_out",
                     "engine": op.engine,
+                    "active_engines": active_before,
+                    "desired_engines": desired_total,
+                    "cordoned_engines": len(self.cordon_store.load()),
                     "outcome": fleet_actions.REFUSED,
                     "error": str(exc),
                 }
@@ -418,28 +514,44 @@ class SshAutoscaler:
                 cordoned,
                 current_tree_sha256=expected_tree or cordoned.model_tree_sha256,
             )
-            self._start_callback(cordoned, reuse_ok)
+            try:
+                self._start_callback(cordoned, reuse_ok)
+            except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
+                state_record.in_flight = None
+                self.store.save(state_record)
+                return {
+                    "mode": op.mode,
+                    "action": "restore" if op.mode == "warmStandby" else "scale_out",
+                    "engine": op.engine,
+                    "active_engines": active_before,
+                    "desired_engines": desired_total,
+                    "cordoned_engines": len(self.cordon_store.load()),
+                    "outcome": fleet_actions.FAILED,
+                    "error": str(exc),
+                }
             state_record.in_flight = fleet_autoscaling.InFlightScale(
-                **{**op.to_dict(), "phase": "joining"}
+                **{**op.to_dict(), "phase": "joining", "engine_entry": join_entry}
             )
             self.store.save(state_record)
 
         joined = await fleet_autoscaling.failover_safe_join(
             self._resolve_primary,
-            op.engine_entry,
+            join_entry,
             started_generation=op.started_generation,
             started_holder=op.started_holder,
             timeout_s=self.scale_timeout_s,
             poll_s=self.poll_s,
         )
         if joined.get("outcome") != fleet_actions.OK or not joined.get("joined"):
-            if joined.get("outcome") == fleet_actions.REFUSED:
-                state_record.in_flight = None
-                self.store.save(state_record)
+            state_record.in_flight = None
+            self.store.save(state_record)
             return {
                 "mode": op.mode,
                 "action": "restore" if op.mode == "warmStandby" else "scale_out",
                 "engine": op.engine,
+                "active_engines": active_before,
+                "desired_engines": desired_total,
+                "cordoned_engines": len(self.cordon_store.load()),
                 "lease_holder": joined.get("holder") or op.started_holder,
                 "membership_generation": int(joined.get("generation") or op.started_generation),
                 "failover_detected": bool(joined.get("failover_detected")),
@@ -456,12 +568,18 @@ class SshAutoscaler:
         state_record.last_generation = int(joined.get("generation") or op.started_generation)
         state_record.last_holder = str(joined.get("holder") or op.started_holder)
         self.store.save(state_record)
+        active_after = (
+            int(joined["active_engines"])
+            if isinstance(joined.get("active_engines"), int)
+            else (active_before + 1 if active_before else 1)
+        )
+        effective_desired = desired_total or active_after
         return {
             "mode": op.mode,
             "action": action_label,
             "engine": op.engine,
-            "active_engines": active_before + 1 if active_before else 1,
-            "desired_engines": desired_total,
+            "active_engines": active_after,
+            "desired_engines": effective_desired,
             "cordoned_engines": len(self.cordon_store.load()),
             "lease_holder": state_record.last_holder,
             "membership_generation": state_record.last_generation,
@@ -509,7 +627,8 @@ async def reconcile_ssh_autoscaling_step(
     start_engine: Callable[[fleet_warm_standby.CordonedEngine, bool], str] | None = None,
     fleet_file: Path | None = None,
     tree_sha256: str = "",
-    clock: Callable[[], float] = time.monotonic,
+    env: Mapping[str, str] | None = None,
+    clock: Callable[[], float] = time.time,
     scale_timeout_s: float = 300.0,
     poll_s: float = 0.5,
 ) -> dict[str, Any]:
@@ -525,6 +644,7 @@ async def reconcile_ssh_autoscaling_step(
         start_engine=start_engine,
         fleet_file=fleet_file,
         tree_sha256=tree_sha256,
+        env=env,
         clock=clock,
         scale_timeout_s=scale_timeout_s,
         poll_s=poll_s,

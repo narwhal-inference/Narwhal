@@ -454,21 +454,28 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
             if (hw := config.engine_hardware(spec)) is not None
         }
         if len(resolved_hw) == len(config.engines):
+            from ..deployment.launch_engine import engine_set
+
+            counts = {
+                f"engine-{idx}": resolved_hw[spec.iid].accelerators_per_engine
+                for idx, spec in enumerate(config.engines, start=1)
+            }
+            pods = engine_set.engine_pods(counts)
             by_shape: dict[str, list[bool]] = {}
-            for spec in config.engines:
-                group = f"gpu{resolved_hw[spec.iid].accelerators_per_engine}"
+            for idx, spec in enumerate(config.engines, start=1):
+                pod = pods[f"engine-{idx}"]
+                group = pod.group if pod.group is not None else f"gpu{pod.gpus}"
                 by_shape.setdefault(group, []).append(spec.pin)
             for shape in policy.swing_shapes:
                 if not _AUTOSCALING_SHAPE.fullmatch(shape):
                     continue
-                base = shape.split("-s", 1)[0]
-                if base not in by_shape:
+                if shape not in by_shape:
                     known = ", ".join(sorted(by_shape))
                     problems.append(
                         f"autoscaling.swing_shapes names unknown shape {shape!r}; "
                         f"fleet shapes are {known}"
                     )
-                elif all(by_shape[base]):
+                elif all(by_shape[shape]):
                     problems.append(f"autoscaling.swing_shapes targets pinned shape {shape!r}")
 
 

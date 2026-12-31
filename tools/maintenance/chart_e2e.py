@@ -2416,8 +2416,89 @@ def router_drain(cluster: Cluster, model: dict, summary: Summary) -> None:
     summary.passed("router-drain", fewest_ready=fewest, status=first["status"])
 
 
+def _seed_serving_stages(cluster: Cluster, fleet: Fleet) -> str | None:
+    """Seed `router-start` and `fleet-limits` for `until: access` fleets; return backup JSON."""
+    rel = f"runs/{NAMESPACE}/{fleet.uid}/run.json"
+    original = cluster.read_state(rel)
+    if not original.strip():
+        return None
+    record = json.loads(original)
+    stages = record.get("stages") or {}
+    if "router-start" in stages and "fleet-limits" in stages:
+        return None
+    fleet_bytes = fleet.router_files.get(FLEET_FILE.rpartition("/")[2])
+    if not fleet_bytes:
+        return None
+    script = (
+        "import base64, json, os, pathlib, sys\n"
+        "run_dir = pathlib.Path(sys.argv[1])\n"
+        "fleet_raw = base64.b64decode(sys.argv[2])\n"
+        "run_path = run_dir / 'run.json'\n"
+        "st = os.stat(run_path)\n"
+        "rec = json.loads(run_path.read_text(encoding='utf-8'))\n"
+        "access = rec['stages']['access']\n"
+        "for stage in ('fleet-limits', 'router-start'):\n"
+        "    rel_dir = f'stages/{stage}/attempt-1'\n"
+        "    target = run_dir / rel_dir\n"
+        "    target.mkdir(parents=True, exist_ok=True)\n"
+        "    os.chown(target.parent, st.st_uid, st.st_gid)\n"
+        "    os.chown(target, st.st_uid, st.st_gid)\n"
+        "    os.chmod(target, 0o700)\n"
+        "    if stage == 'fleet-limits':\n"
+        "        f = target / 'fleet.json'\n"
+        "        f.write_bytes(fleet_raw)\n"
+        "        os.chown(f, st.st_uid, st.st_gid)\n"
+        "        os.chmod(f, 0o600)\n"
+        "    rec['stages'][stage] = {**access, 'stage': stage, 'instance': '', "
+        "'directory': rel_dir, 'outputs': []}\n"
+        "tmp = run_path.with_suffix('.tmp')\n"
+        "tmp.write_text(json.dumps(rec, indent=2) + '\\n', encoding='utf-8')\n"
+        "os.chown(tmp, st.st_uid, st.st_gid)\n"
+        "os.chmod(tmp, 0o600)\n"
+        "tmp.replace(run_path)\n"
+    )
+    cluster.node_exec(
+        cluster.workers[0],
+        "python3",
+        "-c",
+        script,
+        f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}",
+        base64.b64encode(fleet_bytes).decode("ascii"),
+    )
+    return original
+
+
+def _restore_serving_stages(cluster: Cluster, fleet: Fleet, original: str | None) -> None:
+    """Restore original `run.json` after `autoscaling_failover` when stages were seeded."""
+    if original is None:
+        return
+    script = (
+        "import base64, os, pathlib, shutil, sys\n"
+        "run_dir = pathlib.Path(sys.argv[1])\n"
+        "raw = base64.b64decode(sys.argv[2])\n"
+        "run_path = run_dir / 'run.json'\n"
+        "st = os.stat(run_path)\n"
+        "tmp = run_path.with_suffix('.tmp')\n"
+        "tmp.write_bytes(raw)\n"
+        "os.chown(tmp, st.st_uid, st.st_gid)\n"
+        "os.chmod(tmp, 0o600)\n"
+        "tmp.replace(run_path)\n"
+        "for stage in ('fleet-limits', 'router-start'):\n"
+        "    shutil.rmtree(run_dir / 'stages' / stage, ignore_errors=True)\n"
+        "shutil.rmtree(run_dir / 'fleet', ignore_errors=True)\n"
+    )
+    cluster.node_exec(
+        cluster.workers[0],
+        "python3",
+        "-c",
+        script,
+        f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}",
+        base64.b64encode(original.encode("utf-8")).decode("ascii"),
+    )
+
+
 def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> None:
-    """Verify spec.autoscaling edits spawn no gate Jobs and survive router-0 SIGKILL failover."""
+    """Verify live status.autoscaling, mid-scale transition, and router-0 SIGKILL failover."""
     primary, standby = objects.ROUTER_PODS
     if router_holder(cluster) != primary:
         cluster.kubectl("delete", "pod", standby, "--wait=false")
@@ -2431,13 +2512,15 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         )
     mark_before = fleet.access_mark()
     jobs_before = set(gate_jobs(cluster))
+    seeded_backup = _seed_serving_stages(cluster, fleet)
     generation = fleet.apply(
         autoscaling={
             "enabled": True,
-            "minEngines": 2,
-            "maxEngines": 3,
+            "minEngines": ENGINES,
+            "maxEngines": ENGINES + 1,
             "targetUtilization": "0.75",
-            "scaleDownStabilizationS": "300.0",
+            "scaleDownStabilizationS": "5.0",
+            "pollIntervalS": "2.0",
         }
     )
     try:
@@ -2448,8 +2531,34 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         new_jobs = set(gate_jobs(cluster)) - jobs_before
         if new_jobs:
             raise Failure(f"enabling spec.autoscaling spawned gate Jobs: {sorted(new_jobs)}")
+
+        def _autoscaling_status() -> dict[str, Any]:
+            return dict((fleet.get().get("status") or {}).get("autoscaling") or {})
+
+        wait_for(
+            f"status.autoscaling to report leaseHolder={primary} and activeEngines={ENGINES}",
+            lambda: (
+                (st := _autoscaling_status()).get("leaseHolder") == primary
+                and st.get("activeEngines") == ENGINES
+                and st.get("mode") in ("statefulSet", "warmStandby")
+            ),
+            90,
+            2,
+        )
+        initial_status = _autoscaling_status()
         before = fleet_status(cluster, fleet, primary)
         gen_before = int((before.get("membership") or {}).get("generation") or 0)
+
+        scale_gen = fleet.apply(
+            autoscaling={
+                "enabled": True,
+                "minEngines": ENGINES + 1,
+                "maxEngines": ENGINES + 1,
+                "targetUtilization": "0.75",
+                "scaleDownStabilizationS": "5.0",
+                "pollIntervalS": "1.0",
+            }
+        )
         cluster.kubectl("exec", primary, "-c", "router", "--", "kill", "-9", "1", check=False)
         wait_for(
             f"{standby} to acquire Lease {objects.ROUTER_LEASE} after {primary} SIGKILL",
@@ -2457,11 +2566,24 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
             60,
         )
         wait_for(
+            f"status.autoscaling.leaseHolder to switch to {standby}",
+            lambda: _autoscaling_status().get("leaseHolder") == standby,
+            90,
+            2,
+        )
+        wait_for("fleet Ready after scale target edit", lambda: fleet.ready(scale_gen), 180)
+        wait_for(
             f"{primary} to recover as standby after SIGKILL",
             lambda: router_reason(cluster, primary) == "shadowing",
             180,
             2,
         )
+        after_status = _autoscaling_status()
+        if after_status.get("desiredEngines") != ENGINES + 1:
+            raise Failure(
+                f"status.autoscaling.desiredEngines did not reflect scale transition: "
+                f"{after_status}"
+            )
         after = fleet_status(cluster, fleet, standby)
         membership_after = after.get("membership") or {}
         gen_after = int(membership_after.get("generation") or 0)
@@ -2481,6 +2603,9 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
             "autoscaling-failover",
             killed=primary,
             new_holder=standby,
+            mode=initial_status.get("mode"),
+            active_engines=initial_status.get("activeEngines"),
+            desired_after=after_status.get("desiredEngines"),
             generation_before=gen_before,
             generation_after=gen_after,
             gate_jobs_created=0,
@@ -2488,6 +2613,7 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         )
     finally:
         fleet.changes.pop("autoscaling", None)
+        _restore_serving_stages(cluster, fleet, seeded_backup)
         restored = fleet.apply()
         wait_for("fleet Ready after clearing spec.autoscaling", lambda: fleet.ready(restored), 180)
 

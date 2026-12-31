@@ -96,6 +96,7 @@ The NarwhalFleet custom resource definition (CRD) enforces these rules, so the A
 - A cluster pulls `spec.images.haproxy`, so name it by registry digest, not image ID.
 - `controlTokenSecret` must not name the Secret and key of `engines.apiKeySecret`; keep the control token in its own Secret.
 - `autoscaling.minEngines` must be at least `controller.minPrefill` plus `controller.minDecode`.
+- `autoscaling.maxEngines` must be at least `controller.minPrefill` plus `controller.minDecode`.
 
 ## `spec.release`
 
