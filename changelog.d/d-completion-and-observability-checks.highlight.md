@@ -1,1 +1,0 @@
-**Completion validation and observability checks:** The router rejects invalid token IDs, counts, and `stream_options` with HTTP 400 and bounds truncated image headers. `make observe` checks renderer ports and scrape pools.

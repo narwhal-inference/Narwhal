@@ -117,6 +117,22 @@ Three structural findings stand out from the live `dynamo.planner` traces:
 
 ---
 
+## Live elastic active-GPU scaling (`TP2 x 2..4`, `v0.67.0`)
+
+`Narwhal` `v0.67.0` (`d328f64d8`) extends in-place role switching to elastic active-GPU scaling between `4` and `8` GPUs (`TP2 x 2..4`). A `1,200 s` trace (`1,579` requests) runs `quiet_low_1` (`0.60 req/s`), `peak_d1k_8k` (`0.85 req/s`), `peak_p8k_1k` (`3.15 req/s`), and `quiet_low_2` (`0.60 req/s`). The fleet opens at `1P/1D` on `4` GPUs (`n1` and `n3`), keeping the other `4` GPUs stopped at `0 MiB`.
+
+| Trace Elapsed (`s`) | Event | Engines & Roles | Actuation / Free Time (`s`) | Active GPUs | Stopped GPU HBM |
+| ---: | --- | --- | ---: | ---: | --- |
+| `0.00` | Opening `1P/1D` pool | `n1`, `n3` active | `0.000` | `4 / 8` | `4` GPUs at `0 MiB` |
+| `298.13` | `POST /narwhal/engines` scale-out (`e3`) | `e3 -> decode` (profile reuse) | **`1.098`** | `6 / 8` | `2` GPUs at `0 MiB` |
+| `299.23` | `POST /narwhal/engines` scale-out (`e4`) | `e4 -> prefill` (profile reuse) | **`1.258`** | `8 / 8` | `0` stopped GPUs |
+| `918.60` | `POST /narwhal/engines/scale-in` + stop | Drain prefill `e4` (`0.041 s`), `n2` (`10.568 s`), stop `2` containers | **`10.609`** | `4 / 8` | Releasing CUDA IPC |
+| `929.28` | `PeerRelease` HBM unmap complete | Surviving peers release stopped `TP2` handles | **`10.680`** | `4 / 8` | **`4` GPUs at `4 MiB`** |
+
+Homogeneous profile reuse admits unseen engine IDs `e3` and `e4` directly into `decode` and `prefill` in `1.10` to `1.26 s` without recalibration. At `t = 918.60 s`, `POST /narwhal/engines/scale-in` drains prefill engines first and flips replacement engines so decode streams stay uninterrupted. After `docker stop`, `PeerRelease` frees all four GPUs from `170,024 MiB` to **`4 MiB` in `10.68 s`** (`3` unmap `HTTP 504`s). Across `1,200 s`, `Narwhal` attains **`90.37%` SLO** (`1,427 / 1,579`) with `24.69 ms` `p99` TPOT. Elastic sizing uses **`6.06` mean active GPUs** (`-24.3%` GPU-hours) at **`$2.97 / 1M`** TCO.
+
+---
+
 ## Reproduction commands
 
 ### 1. Narwhal `TP2 x 4` deployment (`narwhal-fleet.yaml` excerpt)

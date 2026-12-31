@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from ...deployment.launch_engine.plan import (
     SECRET_WORDS,
@@ -13,9 +16,12 @@ from ...deployment.launch_engine.plan import (
     check_versions_and_dtype,
     option,
 )
-from ...deployment.launch_engine.settings import LaunchSettings, Setting, check_settings
+from ...deployment.launch_engine.settings import LaunchSettings, Setting, check_settings, switch
 from ...deployment.launch_engine.settings import serve_args as render
 
+KV_OFFLOADING_SIZE_FLAG = "--kv-offloading-size"
+KV_OFFLOADING_BACKEND_FLAG = "--kv-offloading-backend"
+KV_OFFLOADING_FLAGS = frozenset({KV_OFFLOADING_SIZE_FLAG, KV_OFFLOADING_BACKEND_FLAG})
 VALUE_OPTIONS = {
     "--gpu-memory-utilization",
     "--max-num-batched-tokens",
@@ -25,6 +31,8 @@ VALUE_OPTIONS = {
     "--hf-config-path",
     "--load-format",
     "--speculative-config",
+    KV_OFFLOADING_SIZE_FLAG,
+    KV_OFFLOADING_BACKEND_FLAG,
 }
 FLAG_OPTIONS = {
     "--trust-remote-code",
@@ -113,6 +121,9 @@ def validate_runtime(runtime: dict) -> None:
     check_settings(runtime, SETTINGS)
     extra_args = runtime.get("extra_args", [])
     check_extra_args(extra_args, VALUE_OPTIONS, FLAG_OPTIONS)
+    _, offload_gib = _kv_offloading_args(extra_args)
+    if offload_gib is not None and not switch(runtime, SETTINGS, "prefix_caching"):
+        raise ValueError(f"{KV_OFFLOADING_SIZE_FLAG} requires prefix caching")
     if "--enable-auto-tool-choice" in extra_args and "--tool-call-parser" not in extra_args:
         raise ValueError("--enable-auto-tool-choice requires --tool-call-parser")
     check_environment(
@@ -121,6 +132,58 @@ def validate_runtime(runtime: dict) -> None:
         ENV_PREFIXES,
         forbidden=(*SECRET_WORDS, "SKIP_COMPAT"),
     )
+
+
+def nixl_config(connector: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the direct or `MultiConnector`-nested `NixlConnector` configuration, or None."""
+    if not isinstance(connector, Mapping):
+        return None
+    kind = connector.get("kv_connector")
+    if kind == "NixlConnector":
+        return dict(connector)
+    if kind != "MultiConnector":
+        return None
+    extra = connector.get("kv_connector_extra_config")
+    if not isinstance(extra, Mapping):
+        return None
+    children = extra.get("connectors")
+    if not isinstance(children, list):
+        return None
+    matches = [
+        dict(child)
+        for child in children
+        if isinstance(child, Mapping) and child.get("kv_connector") == "NixlConnector"
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _kv_offloading_args(extra_args: list[str]) -> tuple[list[str], float | None]:
+    for flag in (KV_OFFLOADING_SIZE_FLAG, KV_OFFLOADING_BACKEND_FLAG):
+        if extra_args.count(flag) > 1:
+            raise ValueError(f"runtime.extra_args repeats {flag}")
+    raw_size = option(extra_args, KV_OFFLOADING_SIZE_FLAG)
+    raw_backend = option(extra_args, KV_OFFLOADING_BACKEND_FLAG)
+    if raw_backend is not None and raw_size is None:
+        raise ValueError(f"{KV_OFFLOADING_BACKEND_FLAG} requires {KV_OFFLOADING_SIZE_FLAG}")
+    if raw_backend is not None and raw_backend != "native":
+        raise ValueError(f"{KV_OFFLOADING_BACKEND_FLAG} must be native")
+    if raw_size is None:
+        return list(extra_args), None
+    try:
+        offload_gib = float(raw_size)
+    except ValueError as exc:
+        raise ValueError(f"{KV_OFFLOADING_SIZE_FLAG} must be positive") from exc
+    if not math.isfinite(offload_gib) or offload_gib <= 0:
+        raise ValueError(f"{KV_OFFLOADING_SIZE_FLAG} must be positive")
+    stripped: list[str] = []
+    index = 0
+    while index < len(extra_args):
+        if extra_args[index] in KV_OFFLOADING_FLAGS and index + 1 < len(extra_args):
+            index += 2
+        else:
+            stripped.append(extra_args[index])
+            index += 1
+    return stripped, offload_gib
 
 
 def runtime_pins(runtime: dict) -> dict:
@@ -138,9 +201,10 @@ def serve_args(
     kv_events: dict | None,
     evict_peers: bool,
 ) -> tuple[list[str], dict]:
-    """Build vLLM serving arguments and NIXL `KVTransferConfig` settings."""
+    """Build vLLM serving arguments and NIXL or `MultiConnector` transfer settings."""
     runtime = record["runtime"]
-    connector = {
+    extra_args, offload_gib = _kv_offloading_args(list(runtime.get("extra_args", [])))
+    nixl_connector: dict[str, Any] = {
         "kv_connector": "NixlConnector",
         "kv_role": "kv_both",
         "kv_load_failure_policy": "fail",
@@ -151,6 +215,29 @@ def serve_args(
             **({"engine_ttl": ENGINE_TTL_S} if evict_peers else {}),
         },
     }
+    connector: dict[str, Any]
+    if offload_gib is None:
+        connector = nixl_connector
+    else:
+        # vLLM overwrites kv_connector if --kv-offloading-size remains on argv.
+        connector = {
+            "kv_connector": "MultiConnector",
+            "kv_role": "kv_both",
+            "kv_load_failure_policy": "fail",
+            "kv_connector_extra_config": {
+                "connectors": [
+                    nixl_connector,
+                    {
+                        "kv_connector": "OffloadingConnector",
+                        "kv_role": "kv_both",
+                        "kv_connector_extra_config": {
+                            "cpu_bytes_to_use": max(1, round(offload_gib * (1 << 30))),
+                            "self_describing_kv_events": True,
+                        },
+                    },
+                ],
+            },
+        }
     domains = runtime.get("media_domains")
     args = render(
         record,
@@ -165,7 +252,7 @@ def serve_args(
             "kv_events",
             ("--allowed-media-domains", *domains) if domains else (),
             ("--kv-transfer-config", json.dumps(connector)),
-            "extra",
+            tuple(extra_args),
         ),
         model=model,
         served_name=served_name,

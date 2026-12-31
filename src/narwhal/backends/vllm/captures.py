@@ -26,6 +26,7 @@ from .inspections import (
     connector_config,
     inspection,
 )
+from .plan import nixl_config
 from .runtime import LAUNCHER
 
 
@@ -158,7 +159,10 @@ def handshake_policy(run: Path, plan: dict, out: Path) -> None:
             "handshake policy capture exists; retain it and use a fresh inspection plan"
         )
     connector = connector_config(plan)
-    output = inspected(run, plan, out, "handshake-policy", [json.dumps(connector)])
+    nixl = nixl_config(connector)
+    if nixl is None:
+        raise ValueError("serving plan requires a NixlConnector transfer configuration")
+    output = inspected(run, plan, out, "handshake-policy", [json.dumps(nixl)])
     records = tagged_records(output, HANDSHAKE_POLICY_TAG)
     if len(records) != 1 or records[0].get("enforce_handshake_compat") is not True:
         raise ValueError("handshake policy inspection requires boolean true; inspect its log")

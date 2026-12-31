@@ -162,7 +162,7 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
     sidecar_auth_headers: list[str | None] = []
 
     def tok_ids(text: str) -> list[int]:
-        return [idx + 1 for idx, _ in enumerate(text.split())]
+        return [hash(word) & 0x7FFF_FFFF for word in text.split()]
 
     def engine_handler(request: httpx.Request) -> httpx.Response:
         nonlocal last_primer_salt
@@ -175,11 +175,16 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
             payload = json.loads(request.content)
             ids = tok_ids(payload["prompt"])
             salt = payload.get("cache_salt")
-            ns = CacheNamespace(model, tokenizer, None, salt)
-            blocks = [b.hex() for b in block_identities(ns, ids[:-1], block_size)]
+            # OffloadingConnector omits cache_salt from CPU BlockStored events, so host
+            # identities always index under salt=None while GPU identities include salt.
+            gpu_ns = CacheNamespace(model, tokenizer, None, salt)
+            host_ns = CacheNamespace(model, tokenizer, None, None)
+            gpu_blocks = [b.hex() for b in block_identities(gpu_ns, ids[:-1], block_size)]
+            host_blocks = [b.hex() for b in block_identities(host_ns, ids[:-1], block_size)]
             if len(ids) <= 40:
                 last_primer_salt = salt
-                gpu_identities.update(blocks)
+                gpu_identities.update(gpu_blocks)
+                host_identities.update(host_blocks)
             return httpx.Response(
                 200,
                 json={
@@ -225,7 +230,6 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
         return httpx.Response(404)
 
     async def evict_to_host() -> None:
-        host_identities.update(gpu_identities)
         gpu_identities.clear()
 
     sweep = Sweep(cached_prefix_lens=(8, 16), cached_suffix_lens=(8, 16), cached_repeats=1)
@@ -250,7 +254,7 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
         )
 
     assert reason is None
-    assert last_primer_salt is not None
+    assert last_primer_salt is None
     assert sidecar_auth_headers
     assert all(h is None for h in sidecar_auth_headers)
     host_samples = [s for s in samples if s["state"] == "host_warm"]
@@ -258,6 +262,209 @@ async def test_probe_host_cached_prefill_verifies_host_residency_before_probing(
     assert all(
         s["prefix_tokens"] > 0 and s["cache_evidence"] == "residency_host" for s in host_samples
     )
+
+
+@pytest.mark.anyio
+async def test_probe_host_cached_prefill_default_evict_flushes_gpu_lru_without_cache_salt():
+    dialect = VllmDialect()
+    model = "m"
+    tokenizer = "fp-1"
+    block_size = 4
+    gpu_lru: list[str] = []
+    host_identities: set[str] = set()
+    gpu_cap_blocks = 16
+
+    def tok_ids(text: str) -> list[int]:
+        return [hash(word) & 0x7FFF_FFFF for word in text.split()]
+
+    def engine_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/tokenize":
+            payload = json.loads(request.content)
+            ids = tok_ids(payload["prompt"])
+            return httpx.Response(200, json={"tokens": ids, "count": len(ids)})
+        if path == "/v1/completions":
+            payload = json.loads(request.content)
+            assert "cache_salt" not in payload
+            ids = tok_ids(payload["prompt"])
+            ns = CacheNamespace(model, tokenizer, None, None)
+            for blk in (b.hex() for b in block_identities(ns, ids[:-1], block_size)):
+                if blk in gpu_lru:
+                    gpu_lru.remove(blk)
+                gpu_lru.append(blk)
+                host_identities.add(blk)
+                while len(gpu_lru) > gpu_cap_blocks:
+                    gpu_lru.pop(0)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"text": "ok"}],
+                    "usage": {"prompt_tokens": len(ids), "completion_tokens": 1},
+                },
+            )
+        return httpx.Response(404)
+
+    def sidecar_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/residency":
+            return httpx.Response(
+                200,
+                json={
+                    "known": True,
+                    "reason": "complete",
+                    "sequence": 1,
+                    "block_size": block_size,
+                    "groups": [
+                        {
+                            "group": 0,
+                            "kind": "full_attention",
+                            "block_size": block_size,
+                            "identities": list(gpu_lru),
+                        }
+                    ],
+                    "host_known": True,
+                    "host_reason": "complete",
+                    "host_block_size": block_size,
+                    "host_groups": [
+                        {
+                            "group": 0,
+                            "kind": "full_attention",
+                            "block_size": block_size,
+                            "identities": sorted(host_identities),
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    sweep = Sweep(cached_prefix_lens=(8,), cached_suffix_lens=(8,), cached_repeats=2)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(engine_handler)) as engine_client,
+        httpx.AsyncClient(transport=httpx.MockTransport(sidecar_handler)) as residency_client,
+    ):
+        samples, reason = await probe_host_cached_prefill(
+            engine_client,
+            "http://engine:8000",
+            "http://sidecar:8010/v1/residency",
+            model,
+            tokenizer,
+            sweep,
+            dialect,
+            residency_client=residency_client,
+            block_tokens=block_size,
+            max_model_len=96,
+            kv_capacity_tokens=gpu_cap_blocks * block_size,
+        )
+
+    assert reason is None
+    assert len([s for s in samples if s["state"] == "host_warm"]) == 2
+
+
+@pytest.mark.anyio
+async def test_probe_host_cached_prefill_bounds_filler_and_controls_to_max_model_len():
+    dialect = VllmDialect()
+    model = "m"
+    tokenizer = "fp-1"
+    block_size = 4
+    max_model_len = 64
+    gpu_lru: list[str] = []
+    host_identities: set[str] = set()
+    gpu_cap_blocks = 8
+
+    def tok_ids(text: str) -> list[int]:
+        out: list[int] = []
+        for idx, word in enumerate(text.split()):
+            base = (hash(word) & 0x7FFF_0000) + 1
+            if word.startswith(("he-", "hc-")):
+                out.extend(base + i for i in range(15))
+            elif idx == len(text.split()) - 1 and word != "benchmark":
+                out.extend((base, base + 1, base + 2))
+            else:
+                out.append(base)
+        return out
+
+    def engine_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/tokenize":
+            payload = json.loads(request.content)
+            ids = tok_ids(payload["prompt"])
+            return httpx.Response(200, json={"tokens": ids, "count": len(ids)})
+        if path == "/v1/completions":
+            payload = json.loads(request.content)
+            ids = tok_ids(payload["prompt"])
+            if len(ids) + int(payload.get("max_tokens", 1)) > max_model_len:
+                return httpx.Response(400, json={"error": "exceeds max_model_len"})
+            ns = CacheNamespace(model, tokenizer, None, None)
+            for blk in (b.hex() for b in block_identities(ns, ids[:-1], block_size)):
+                if blk in gpu_lru:
+                    gpu_lru.remove(blk)
+                gpu_lru.append(blk)
+                host_identities.add(blk)
+                while len(gpu_lru) > gpu_cap_blocks:
+                    gpu_lru.pop(0)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"text": "ok"}],
+                    "usage": {"prompt_tokens": len(ids), "completion_tokens": 1},
+                },
+            )
+        return httpx.Response(404)
+
+    def sidecar_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/residency":
+            return httpx.Response(
+                200,
+                json={
+                    "known": True,
+                    "reason": "complete",
+                    "sequence": 1,
+                    "block_size": block_size,
+                    "groups": [
+                        {
+                            "group": 0,
+                            "kind": "full_attention",
+                            "block_size": block_size,
+                            "identities": list(gpu_lru),
+                        }
+                    ],
+                    "host_known": True,
+                    "host_reason": "complete",
+                    "host_block_size": block_size,
+                    "host_groups": [
+                        {
+                            "group": 0,
+                            "kind": "full_attention",
+                            "block_size": block_size,
+                            "identities": sorted(host_identities),
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    sweep = Sweep(cached_prefix_lens=(8,), cached_suffix_lens=(8, 44), cached_repeats=1)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(engine_handler)) as engine_client,
+        httpx.AsyncClient(transport=httpx.MockTransport(sidecar_handler)) as residency_client,
+    ):
+        samples, reason = await probe_host_cached_prefill(
+            engine_client,
+            "http://engine:8000",
+            "http://sidecar:8010/v1/residency",
+            model,
+            tokenizer,
+            sweep,
+            dialect,
+            residency_client=residency_client,
+            block_tokens=block_size,
+            max_model_len=max_model_len,
+            kv_capacity_tokens=gpu_cap_blocks * block_size,
+        )
+
+    assert reason is None
+    host_samples = [s for s in samples if s["state"] == "host_warm"]
+    assert len(host_samples) == 1
+    assert host_samples[0]["target_suffix"] == 8
 
 
 def test_apply_host_cached_fit_rejects_monotonicity_violations_and_overlap_check():

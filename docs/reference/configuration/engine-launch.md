@@ -150,7 +150,7 @@ All three backends share these `runtime` fields:
 | --- | --- | --- |
 | `backend` | `vllm`, `sglang`, or `trtllm` | Engine backend. Defaults to `vllm`. |
 | `connector` | Backend-specific | KV connector name. |
-| `expected_packages` | Object mapping package names to version strings | Package versions required inside the engine image. A version without a local label (such as `2.13.0`) matches builds with or without a local label (such as `2.13.0+cu130`). A version with a local label must match exactly. |
+| `expected_packages` | Object mapping package names to version strings | Required package versions in the image. A pin without a local label (`2.13.0`) matches builds with or without one (`2.13.0+cu130`). Labeled pins must match verbatim. |
 | `model_dtype` | `bfloat16` or `float16` | Model weight dtype. |
 | `kv_cache_dtype` | See [`KV_CACHE_DTYPE`](#launch-inputs) | KV cache dtype. |
 | `context_length` | Integer, at least 1 | Context length in tokens. |
@@ -164,7 +164,7 @@ All three backends share these `runtime` fields:
 
 `narwhal deploy` rejects a launch document whose engines differ in `backend`, `model_dtype`, or `kv_cache_dtype`.
 
-`extra_args` cannot repeat a flag managed by another launch document field. Each `environment` key must use uppercase letters, digits, and underscores, and its value must be a single-line string. Keys must equal `LD_LIBRARY_PATH` or `PYTHONPATH`, or start with `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, `SAFETENSORS_`, or a backend prefix. Keys cannot contain `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, or `SSH`. The launcher also rejects variables it sets directly: `CUDA_VISIBLE_DEVICES`, `UCX_NET_DEVICES`, `UCX_TLS`, `UCX_SHM_DEVICES`, `UCX_TCP_PORT_RANGE`, and `ROCR_VISIBLE_DEVICES` (on vLLM).
+`extra_args` cannot repeat a flag managed by another launch field. Each `environment` entry maps an uppercase `[A-Z][A-Z0-9_]*` key to a single-line string. Keys must be `LD_LIBRARY_PATH` or `PYTHONPATH`, or start with `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, `SAFETENSORS_`, or a backend prefix. Keys cannot contain `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, or `SSH`. The launcher reserves `CUDA_VISIBLE_DEVICES`, `UCX_NET_DEVICES`, `UCX_TLS`, `UCX_SHM_DEVICES`, `UCX_TCP_PORT_RANGE`, and `ROCR_VISIBLE_DEVICES` (on vLLM).
 
 #### vLLM
 
@@ -184,14 +184,16 @@ All three backends share these `runtime` fields:
 
 | `extra_args` | Options |
 | --- | --- |
-| With a value | `--gpu-memory-utilization`, `--max-num-batched-tokens`, `--reasoning-parser`, `--tool-call-parser`, `--attention-backend`, `--hf-config-path`, `--load-format` |
+| With a value | `--gpu-memory-utilization`, `--max-num-batched-tokens`, `--reasoning-parser`, `--tool-call-parser`, `--attention-backend`, `--hf-config-path`, `--load-format`, `--speculative-config`, `--kv-offloading-size`, `--kv-offloading-backend` |
 | Flags | `--trust-remote-code`, `--enable-auto-tool-choice`, `--language-model-only`, `--enforce-eager`, `--async-scheduling`, `--no-disable-hybrid-kv-cache-manager`, `--disable-hybrid-kv-cache-manager`, `--no-enable-extensible-kv-cache` |
 
-Starting in vLLM 0.34.0, vLLM expands its KV cache after warm-up when the engine process can open an NVIDIA IMEX channel, and keeps a fixed cache size under NIXL otherwise. Pass `--no-enable-extensible-kv-cache` to keep the cache fixed on every host.
+With `--kv-offloading-size` (positive GiB, requires prefix caching), the launcher wraps `NixlConnector` and `OffloadingConnector` in `MultiConnector`. Pass `--kv-offloading-backend native` only with `--kv-offloading-size`.
+
+On vLLM 0.34.0+, the engine expands KV cache capacity after warm-up when an NVIDIA IMEX channel is available. Without IMEX, NIXL keeps capacity fixed. Pass `--no-enable-extensible-kv-cache` to keep capacity fixed on every host.
 
 Allowed `environment` prefixes are `VLLM_`, `ROCM_`, `HIP_`, `HSA_`, and `AITER_` (any variable containing `SKIP_COMPAT` is rejected). The vLLM launcher also reserves `NIXL_HOST_IP`, `VLLM_NIXL_SIDE_CHANNEL_HOST`, `VLLM_NIXL_SIDE_CHANNEL_PORT`, `VLLM_API_KEY`, `VLLM_MEDIA_CONNECTOR`, and `VLLM_MEDIA_URL_ALLOW_REDIRECTS`.
 
-Discovery populates `media_domains` from `spec.serving.mediaDomains`. In a hand-written launch document, copy `serving.media_domains` from the router fleet file. The launcher sets `VLLM_MEDIA_CONNECTOR=http` to check the domain allowlist and `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` so an allowed host cannot redirect the engine elsewhere. See [Media URLs](../../concepts/security.md#media-urls).
+Discovery populates `media_domains` from `spec.serving.mediaDomains`. In hand-written launch files, copy `serving.media_domains` from the fleet file. The launcher sets `VLLM_MEDIA_CONNECTOR=http` for domain checks and `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` to block redirects. See [Media URLs](../../concepts/security.md#media-urls).
 
 Single-file checkpoints must end in `.gguf` and include `vllm-gguf-plugin` in `expected_packages`.
 
@@ -213,8 +215,8 @@ SGLang may cap running requests below `max_sequences`. See [Sequence limit](../.
 
 | `extra_args` | Options |
 | --- | --- |
-| With a value | `--mem-fraction-static`, `--chunked-prefill-size`, `--max-total-tokens`, `--max-prefill-tokens`, `--reasoning-parser`, `--tool-call-parser`, `--load-format`, `--disaggregation-ib-device`, `--mamba-ssm-dtype`, `--max-mamba-cache-size`, `--mamba-radix-cache-strategy`, `--decode-attention-backend`, `--prefill-attention-backend`, `--flashinfer-allreduce-fusion-backend`, `--nccl-port` |
-| Flags | `--trust-remote-code`, `--disable-decode-cuda-graph`, `--disable-prefill-cuda-graph`, `--enable-mixed-chunk`, `--disable-overlap-schedule`, `--enforce-disable-flashinfer-allreduce-fusion` |
+| With a value | `--mem-fraction-static`, `--chunked-prefill-size`, `--max-total-tokens`, `--max-prefill-tokens`, `--reasoning-parser`, `--tool-call-parser`, `--load-format`, `--disaggregation-ib-device`, `--mamba-ssm-dtype`, `--max-mamba-cache-size`, `--mamba-radix-cache-strategy`, `--decode-attention-backend`, `--prefill-attention-backend`, `--speculative-algorithm`, `--speculative-num-steps`, `--speculative-eagle-topk`, `--speculative-num-draft-tokens`, `--hicache-ratio`, `--hicache-size`, `--hicache-io-backend`, `--hicache-mem-layout`, `--hicache-write-policy`, `--flashinfer-allreduce-fusion-backend`, `--nccl-port` |
+| Flags | `--trust-remote-code`, `--disable-decode-cuda-graph`, `--disable-prefill-cuda-graph`, `--enable-mixed-chunk`, `--disable-overlap-schedule`, `--enable-hierarchical-cache`, `--enforce-disable-flashinfer-allreduce-fusion` |
 
 Each `extra_args` option may appear at most once. Allowed `environment` prefixes are `SGLANG_`, `MOONCAKE_`, and `MC_`. The SGLang launcher also reserves `SGLANG_HOST_IP`, `SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT`, `NARWHAL_SGLANG_BOOTSTRAP_HOST`, `NARWHAL_SGLANG_BOOTSTRAP_PORT`, and `NARWHAL_SGLANG_API_KEY`.
 
@@ -222,10 +224,12 @@ Narwhal rejects these SGLang flag combinations before launch:
 
 - `--chunked-prefill-size` not divisible by `block_size`.
 - `--mamba-radix-cache-strategy no_buffer` with `block_size` above `1`.
-- An attention backend incompatible with the configured `block_size`, such as `trtllm_mha` at `block_size` `1`.
-- `--flashinfer-allreduce-fusion-backend` combined with `--enforce-disable-flashinfer-allreduce-fusion`.
+- Attention backends incompatible with `block_size`, such as `trtllm_mha` at `block_size` `1`.
+- `--flashinfer-allreduce-fusion-backend` with `--enforce-disable-flashinfer-allreduce-fusion`.
+- `--enable-hierarchical-cache` without prefix caching, or `--hicache-*` without `--enable-hierarchical-cache`.
+- `--hicache-ratio` at or below `0`, or non-integer or negative `--hicache-size`.
 
-SGLang requires a model directory and rejects single-file checkpoints.
+SGLang requires a model directory.
 
 SGLang requires an admin key to switch roles, so Narwhal passes the engine API key to both `--api-key` and `--admin-api-key`. Set `engineKey` in the secrets file on SSH hosts. On Kubernetes, the controller generates a key when `spec.engines.apiKeySecret` is unset.
 
@@ -255,7 +259,7 @@ The launcher passes `--max_num_tokens 8192` unless `extra_args` sets `--max_num_
 
 Structured output requires `guided_decoding: true`. If `xgrammar` does not support the model's tokenizer, or the model directory is missing a tokenizer, the engine fails to start. Set `guided_decoding` to `false` for those models. The engine then ignores `response_format`.
 
-TensorRT-LLM requires a model directory and rejects single-file checkpoints.
+TensorRT-LLM requires a model directory.
 
 <a id="launch-record-of-one-engine"></a>
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from typing import Any
 
 PLAN_PATH = "/narwhal-hooks/launch.json"
 MODEL_CONFIG_PATH = "/model/config.json"
@@ -111,6 +113,29 @@ print({HANDSHAKE_POLICY_TAG!r} + json.dumps({{
 """
 
 
+def nixl_config(connector: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the direct or `MultiConnector`-nested `NixlConnector` configuration, or None."""
+    if not isinstance(connector, Mapping):
+        return None
+    kind = connector.get("kv_connector")
+    if kind == "NixlConnector":
+        return dict(connector)
+    if kind != "MultiConnector":
+        return None
+    extra = connector.get("kv_connector_extra_config")
+    if not isinstance(extra, Mapping):
+        return None
+    children = extra.get("connectors")
+    if not isinstance(children, list):
+        return None
+    matches = [
+        dict(child)
+        for child in children
+        if isinstance(child, Mapping) and child.get("kv_connector") == "NixlConnector"
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def connector_config(plan: dict) -> dict:
     """Extract and validate `--kv-transfer-config` against `plan['connector']`."""
     arguments = plan["args"]
@@ -118,6 +143,14 @@ def connector_config(plan: dict) -> dict:
     if connector != plan["connector"]:
         raise ValueError("serving arguments differ from the recorded connector configuration")
     return connector
+
+
+def nixl_connector_config(plan: dict) -> dict:
+    """Extract the `NixlConnector` transfer configuration from `plan`."""
+    nixl = nixl_config(connector_config(plan))
+    if nixl is None:
+        raise ValueError("serving plan requires a NixlConnector transfer configuration")
+    return nixl
 
 
 _ARGUMENTS = {
@@ -133,7 +166,7 @@ _ARGUMENTS = {
     "handshake-policy": lambda plan, plan_sha256: [
         "-c",
         HANDSHAKE_POLICY,
-        json.dumps(connector_config(plan)),
+        json.dumps(nixl_connector_config(plan)),
     ],
 }
 

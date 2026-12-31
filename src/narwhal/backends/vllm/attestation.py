@@ -43,6 +43,7 @@ from .inspections import (
     NIXL_CAPTURE_TAG,
     inspection,
 )
+from .plan import nixl_config
 
 __all__ = ["MODEL_DIMENSIONS_CAPTURE", "MODEL_DIMENSIONS_CAPTURE_TAG", "NIXL_CAPTURE_TAG"]
 
@@ -228,7 +229,12 @@ CREATED_CONNECTOR = re.compile(r"\bCreating v1 connector with name: (\w+) and en
 def check_startup_connector(attempt: Path) -> None:
     """Verify that the startup log records creating the plan's resolved connector class."""
     startup_log = attempt / STARTUP_LOG
-    expected = read_json(attempt / "transfer-mode.json")["resolved_connector"].rsplit(".", 1)[-1]
+    transfer = read_json(attempt / "transfer-mode.json")
+    expected = (
+        "MultiConnector"
+        if transfer.get("configured_connector") == "MultiConnector"
+        else transfer["resolved_connector"].rsplit(".", 1)[-1]
+    )
     created = set(CREATED_CONNECTOR.findall(startup_log.read_text(errors="replace")))
     if not created:
         raise ValueError(
@@ -411,6 +417,9 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         raise ValueError("Resolved cache registration differs from the live cache layout")
     if transfer["transfer_mode"] not in {"pull", "push"}:
         raise ValueError("Resolved NIXL transfer mode must be pull or push")
+    nixl_connector = nixl_config(plan["connector"])
+    if nixl_connector is None:
+        raise ValueError("Serving plan requires a NixlConnector transfer configuration")
     spec_config = (
         option(plan["args"], "--speculative-config")
         if "--speculative-config" in plan["args"]
@@ -423,8 +432,8 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "kv_cache_dtype": option(plan["args"], "--kv-cache-dtype"),
         "cross_layers_blocks": registration["cross_layers_blocks"],
         "hybrid_kv_cache_manager": len(kinds[0]) > 1,
-        "connector": plan["connector"]["kv_connector"],
-        "kv_role": plan["connector"]["kv_role"],
+        "connector": nixl_connector["kv_connector"],
+        "kv_role": nixl_connector["kv_role"],
         "transfer_mode": transfer["transfer_mode"],
         "speculative_config": spec_config,
         "speculative_cache_compatible": speculative_cache_compatible(spec_config or ""),

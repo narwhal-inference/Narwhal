@@ -12,12 +12,16 @@ from ...deployment.launch_engine.plan import (
     requires_remote_code,
 )
 from .dev import gguf_plugin_digests
+from .plan import nixl_config
 from .runtime import engine_arguments
 
 
 def probe(context: CheckContext) -> list[str]:
     """Build Python `-c` arguments that verify image packages, NIXL, and the tokenizer."""
     plan = context.plan
+    nixl = nixl_config(plan["connector"])
+    if nixl is None:
+        raise ValueError("Serving plan requires a NixlConnector transfer configuration")
     ds_required = model_conv_state_layers(Path(plan["model_dir"]))
     if ds_required and context.environment.get("VLLM_SSM_CONV_STATE_LAYOUT") != "DS":
         raise ValueError("Convolutional SSM transfer requires VLLM_SSM_CONV_STATE_LAYOUT=DS")
@@ -45,6 +49,18 @@ from vllm.version import __version__ as api_version
 from transformers import AutoTokenizer
 config = KVTransferConfig(**json.loads(__import__('sys').argv[2]))
 connector = KVConnectorFactory.get_connector_class(config)
+planned = json.loads(__import__('sys').argv[8])
+if planned.get('kv_connector') == 'MultiConnector':
+    multi = KVConnectorFactory.get_connector_class(KVTransferConfig(**planned))
+    assert multi.__name__ == 'MultiConnector', 'MultiConnector did not resolve'
+    children = (planned.get('kv_connector_extra_config') or {}).get('connectors') or []
+    assert children, 'MultiConnector requires child connectors'
+    for child in children:
+        child_cls = KVConnectorFactory.get_connector_class(KVTransferConfig(**child))
+        if child.get('kv_connector') != 'NixlConnector':
+            assert child_cls.__name__ == child.get('kv_connector'), (
+                f"{child.get('kv_connector')} did not resolve"
+            )
 if json.loads(__import__('sys').argv[4]):
     from vllm.model_executor.layers.mamba.mamba_utils import get_conv_state_layout
     assert get_conv_state_layout() == 'DS', 'NIXL convolutional state requires DS layout'
@@ -100,10 +116,11 @@ print('NARWHAL_IMAGE_RUNTIME=' + json.dumps({
         "-c",
         script,
         json.dumps(plan["expected_packages"]),
-        json.dumps(plan["connector"]),
+        json.dumps(nixl),
         json.dumps(context.trust_remote_code),
         json.dumps(ds_required),
         context.tokenizer,
         json.dumps(engine_arguments(plan)),
         json.dumps(plan.get("runtime_pins", {})),
+        json.dumps(plan["connector"]),
     ]
