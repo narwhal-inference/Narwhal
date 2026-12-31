@@ -231,6 +231,114 @@ def test_accepted_results_and_changes_without_a_live_test_pass():
     assert not list(live_problems(BODY, set(), "missing"))
 
 
+def test_offline_main_passes_without_github_api(argv, monkeypatch, tmp_path, capsys):
+    body_file = tmp_path / "body.md"
+    body_file.write_text(BODY, encoding="utf-8")
+
+    def unexpected_api(*args, **kwargs):
+        raise AssertionError("offline validation must not call the GitHub API")
+
+    monkeypatch.setattr(check_pull_request, "api", unexpected_api)
+    argv(
+        "--title",
+        "fix: keep requests",
+        "--body-file",
+        str(body_file),
+        "--files",
+        *FILES,
+    )
+
+    assert check_pull_request.main() == 0
+    output = capsys.readouterr().out
+    assert "Required live-test labels:" in output
+    assert "test: deploy and split requests" in output
+
+
+def test_offline_main_fails_for_invalid_description(argv, monkeypatch, tmp_path, capsys):
+    body_file = tmp_path / "body.md"
+    body_file.write_text(BODY.replace(BOX, ""), encoding="utf-8")
+
+    def unexpected_api(*args, **kwargs):
+        raise AssertionError("offline validation must not call the GitHub API")
+
+    monkeypatch.setattr(check_pull_request, "api", unexpected_api)
+    argv(
+        "--title",
+        "fix: keep requests",
+        "--body-file",
+        str(body_file),
+        "--files",
+        *FILES,
+    )
+
+    assert check_pull_request.main() == 1
+    output = capsys.readouterr().out
+    assert "Read both guides, then tick the box" in output
+    assert "Required live-test labels:" in output
+    assert "test: deploy and split requests" in output
+
+
+def test_offline_main_defaults_changed_files_to_empty(argv, monkeypatch, capsys):
+    def unexpected_api(*args, **kwargs):
+        raise AssertionError("offline validation must not call the GitHub API")
+
+    monkeypatch.setattr(check_pull_request, "api", unexpected_api)
+    argv(
+        "--title",
+        "fix: test",
+        "--body-file",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+    )
+
+    assert check_pull_request.main() == 1
+    assert "usage:" not in capsys.readouterr().err
+
+
+def test_offline_main_reports_missing_body_file(argv, tmp_path, capsys):
+    body_file = tmp_path / "missing-body.md"
+    argv(
+        "--title",
+        "fix: keep requests",
+        "--body-file",
+        str(body_file),
+        "--files",
+        *FILES,
+    )
+
+    with pytest.raises(SystemExit) as error:
+        check_pull_request.main()
+
+    assert error.value.code == 2
+    assert "could not read pull request body file" in capsys.readouterr().err
+
+
+def test_offline_main_gets_changed_files_from_git_base(argv, monkeypatch, tmp_path, capsys):
+    body_file = tmp_path / "body.md"
+    body_file.write_text(BODY, encoding="utf-8")
+
+    def unexpected_api(*args, **kwargs):
+        raise AssertionError("offline validation must not call the GitHub API")
+
+    def git_diff(command, **kwargs):
+        assert command == ["git", "diff", "--name-only", "upstream/main...HEAD"]
+        return subprocess.CompletedProcess(command, 0, "\n".join(FILES))
+
+    monkeypatch.setattr(check_pull_request, "api", unexpected_api)
+    monkeypatch.setattr(check_pull_request.subprocess, "run", git_diff)
+    argv(
+        "--title",
+        "fix: keep requests",
+        "--body-file",
+        str(body_file),
+        "--base",
+        "upstream/main",
+    )
+
+    assert check_pull_request.main() == 0
+    output = capsys.readouterr().out
+    assert "test: deploy and split requests" in output
+
+
 @pytest.mark.parametrize(
     ("body", "labels", "acceptance", "status"),
     [

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
@@ -362,6 +363,19 @@ def exemption(pull: dict[str, Any]) -> str | None:
     return None
 
 
+def offline(title: str, body_file: Path, files: list[str]) -> int:
+    """Validate a pull request description without contacting GitHub."""
+    body = body_file.read_text(encoding="utf-8")
+    found = list(problems(title, body, files))
+    tests = live_tests.needed(files)
+
+    for line in found:
+        print(f"- {line}")
+    if tests:
+        print(f"Required live-test labels: {', '.join(sorted(tests))}")
+    return 1 if found else 0
+
+
 def main() -> int:
     """Print each rule that the pull request breaks and return 1 if there are any."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -370,8 +384,46 @@ def main() -> int:
         action="store_true",
         help="close an open external pull request that lacks an assigned issue or exceeds PR caps",
     )
-    parser.add_argument("number", type=int, help="pull request number")
+    parser.add_argument("--title", help="pull request title for offline validation")
+    parser.add_argument("--body-file", type=Path, help="file containing the pull request body")
+    files_group = parser.add_mutually_exclusive_group()
+    files_group.add_argument("--files", nargs="+", help="changed file paths")
+    files_group.add_argument("--base", help="base branch or commit for git diff")
+    parser.add_argument("number", nargs="?", type=int, help="pull request number")
     args = parser.parse_args()
+    offline_mode = (
+        args.title is not None
+        or args.body_file is not None
+        or args.files is not None
+        or args.base is not None
+    )
+    if offline_mode:
+        if args.gate:
+            parser.error("--gate cannot be used with offline validation")
+        if args.title is None or args.body_file is None:
+            parser.error("offline validation requires --title and --body-file")
+        if args.base is not None:
+            try:
+                result = subprocess.run(
+                    ["git", "diff", "--name-only", f"{args.base}...HEAD"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            except (subprocess.CalledProcessError, FileNotFoundError) as error:
+                parser.error(f"could not get changed files from git: {error}")
+            changed_files = result.stdout.splitlines()
+        else:
+            changed_files = args.files or []
+
+        try:
+            return offline(args.title, args.body_file, changed_files)
+        except OSError as error:
+            parser.error(f"could not read pull request body file: {error}")
+
+    if args.number is None:
+        parser.error("provide a pull request number or use offline validation")
+
     number = args.number
     pull = api(f"pulls/{number}")
     reason = exemption(pull)

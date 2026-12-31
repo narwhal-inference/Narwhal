@@ -24,6 +24,14 @@ gh workflow run ci.yml --ref <branch>
 
 To check a PR description locally, sign in to the GitHub CLI and run `python3 tools/maintenance/check_pull_request.py <number>`. The script skips bot-opened PRs and PRs labeled `guide-exempt`. On GitHub, `pr-gate.yml` runs `check_pull_request.py --gate <number>` when an external PR opens or reopens to enforce the assignment and open-PR limits in [CONTRIBUTING.md](CONTRIBUTING.md#before-you-start).
 
+To validate a pull request locally without contacting GitHub, provide its title, body file, and changed files:
+
+```bash
+python3 tools/maintenance/check_pull_request.py --title "fix: example change" --body-file /tmp/pr-body.md --files src/example.py
+```
+
+Alternatively, use `--base <base>` instead of `--files` to obtain changed files from `git diff --name-only <base>...HEAD`.
+
 ## Updating dependencies
 
 To update a development dependency, change its `name==version` pin in `constraints-dev.txt` (and in `pyproject.toml`, if pinned there). To add a dependency, list it under the `dev` or `docs` extra in `pyproject.toml`. Then add unhashed `name==version` lines to `constraints-dev.txt` for the package and any new transitive dependencies, and run:
@@ -120,14 +128,7 @@ If an issue's `GPU fleet time` section doesn't start with `None`, `issue-labels.
 
 ## Docstrings and comments
 
-Write a single-line PEP 257 docstring ending with a period for every module, public class, function, and method. Do not add docstrings to `test_*` functions or repeat argument types from annotations.
-
-| Target | Style | Example |
-| --- | --- | --- |
-| Module, class, or `@property` | Noun phrase | `"""Decode drift tracker with a health verdict for each engine."""` |
-| Test module | Noun phrase starting with `Tests for` | `"""Tests for decode drift windows and health verdicts."""` |
-| Function, method, or fixture | Imperative verb | `"""Eject an engine from placement."""` |
-| Boolean check (predicate) | Imperative verb (`Return True when...`) | `"""Return True when the request fits within the TTFT budget."""` |
+Write a single-line PEP 257 docstring ending with a period for every module, public class, function, and method. Do not add docstrings to `test_*` functions or repeat argument types from annotations. Write in Simplified Technical English.
 
 Reserve inline comments for context the code can't express directly, such as external system limits or non-obvious math invariants. Remove comments that restate adjacent code, constant names, test setup, or error messages.
 
