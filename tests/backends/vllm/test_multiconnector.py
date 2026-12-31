@@ -335,7 +335,10 @@ def test_vllm_serve_composes_multiconnector_and_strips_offloading_cli_flags(
                 {
                     "kv_connector": "OffloadingConnector",
                     "kv_role": "kv_both",
-                    "kv_connector_extra_config": {"cpu_bytes_to_use": expected_bytes},
+                    "kv_connector_extra_config": {
+                        "cpu_bytes_to_use": expected_bytes,
+                        "self_describing_kv_events": True,
+                    },
                 },
             ],
         },

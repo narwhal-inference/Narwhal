@@ -232,6 +232,7 @@ def serve_args(
                         "kv_role": "kv_both",
                         "kv_connector_extra_config": {
                             "cpu_bytes_to_use": max(1, round(offload_gib * (1 << 30))),
+                            "self_describing_kv_events": True,
                         },
                     },
                 ],
