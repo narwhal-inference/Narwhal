@@ -168,3 +168,36 @@ def test_sidecar_residency_arguments_pass_dp_size_when_above_one(tmp_path):
 
     assert "--dp-size" in args
     assert args[args.index("--dp-size") + 1] == "4"
+
+
+def test_dp_residency_mark_empty_retains_replayed_blocks_from_other_ranks():
+    index = DpResidencyIndex("m", "t", dp_size=2)
+    r0_block = stored_event(10, (1, 2))
+    r1_later = stored_event(20, (3, 4))
+    expected_r0 = block_identities(CacheNamespace("m", "t"), [1, 2], 2)
+    expected_r1 = block_identities(CacheNamespace("m", "t"), [3, 4], 2)
+
+    index.apply_rank(0, 0, [r0_block])
+    assert index.known is False
+
+    # Rank 1 finishes replay with no events; transitioning known False -> True must keep rank 0.
+    index.mark_empty(1)
+    assert index.known is True
+    snap = index.snapshot()
+    assert snap["known"] is True
+    assert snap["sequence"] == 0
+    assert snap["groups"][0]["identities"] == [expected_r0[0].hex()]
+    assert index.cached_prefix_blocks(expected_r0) == 1
+    assert index.cached_prefix_tokens({2: expected_r0}) == 2
+    assert index.cached_prefix_tiers({2: expected_r0}) == (2, 0)
+
+    # Subsequent deltas build cleanly on top of the retained rank-0 blocks.
+    index.apply_rank(1, 0, [r1_later])
+    delta = index.changes_after(0)
+    assert delta is not None
+    assert delta.sequence == 1
+    assert delta.changes[0]["groups"]["None"]["stored"] == [expected_r1[0].hex()]
+    assert set(index.snapshot()["groups"][0]["identities"]) == {
+        expected_r0[0].hex(),
+        expected_r1[0].hex(),
+    }

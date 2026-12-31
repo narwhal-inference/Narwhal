@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from narwhal.backends import load
-from narwhal.config import EngineSpec, FleetConfig, HardwareSpec
+from narwhal.config import EngineContract, EngineSpec, FleetConfig, HardwareSpec
 from narwhal.profiling.probe.fleet import engine_data_parallel, pool_size
 from narwhal.profiling.probe.instance import profile_instance
 from narwhal.profiling.probe.sweep import Sweep, bounded_sweep, decode_concurrency, queue_lengths
@@ -67,6 +67,16 @@ def test_pool_size_and_engine_data_parallel_account_for_dp_ranks():
 
     assert dp4_pool >= 192 + 1
     assert dp4_pool > dp1_pool
+
+    # Fallback to engine_contract.dp_size when per-engine hardware is omitted.
+    no_hw = EngineSpec("n2", "http://127.0.0.1:8001")
+    contract_cfg = FleetConfig(
+        model="m",
+        engines=[no_hw],
+        slo=SLO(ttft_s=1.0, tpot_s=0.05),
+        engine_contract=EngineContract(dp_size=4),
+    )
+    assert engine_data_parallel(contract_cfg, no_hw) == 4
 
 
 @pytest.mark.anyio

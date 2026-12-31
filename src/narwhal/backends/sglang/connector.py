@@ -50,7 +50,8 @@ class SglangRendezvous(RendezvousConnector):
         if dp_size > 1:
             with self._dp_lock:
                 rank = next(self._dp_counter) % dp_size
-            fields["bootstrap_room"] = secrets.randbits(56) * dp_size + rank
+            count = ((1 << 63) - rank + dp_size - 1) // dp_size
+            fields["bootstrap_room"] = secrets.randbelow(count) * dp_size + rank
         else:
             fields["bootstrap_room"] = secrets.randbits(63)
         return fields

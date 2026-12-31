@@ -303,6 +303,13 @@ def test_mooncake_rendezvous_balances_bootstrap_rooms_across_dp_ranks():
 
     assert [room % 4 for room in rooms] == [0, 1, 2, 3, 0, 1, 2, 3]
     assert len(set(rooms)) == 8
+    assert all(0 <= room < (1 << 63) for room in rooms)
+    for dp_size in (3, 256):
+        scoped = MooncakeConnector()
+        scoped_producer = {**producer, "dp_size": dp_size}
+        drawn = [scoped.rendezvous(scoped_producer)["bootstrap_room"] for _ in range(dp_size * 2)]
+        assert [room % dp_size for room in drawn] == [i % dp_size for i in range(dp_size * 2)]
+        assert all(0 <= room < (1 << 63) for room in drawn)
     assert (
         kv.transfer_pair_problem(
             EngineShape(2, 64, data_parallel=2, expert_parallel=True),

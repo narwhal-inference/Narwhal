@@ -86,6 +86,15 @@ class EngineContract:
             data.pop("dwdp", None)
         return canonical_digest(data)[7:23]
 
+    def residency_fingerprint(self) -> str:
+        """Return a parallel-shape-neutral digest for KV prefix-residency namespaces."""
+        data = self.fields()
+        if data.get("speculative_cache_compatible") is None:
+            data.pop("speculative_cache_compatible", None)
+        for key in ("dp_size", "ep_size", "dwdp"):
+            data.pop(key, None)
+        return canonical_digest(data)[7:23]
+
     def missing(self, attested: Collection[str] | None = None) -> list[str]:
         """Return sorted names of unset optional fields attested by the backend."""
         optional = {

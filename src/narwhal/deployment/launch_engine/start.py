@@ -17,7 +17,7 @@ from narwhal.files import digest, write_private
 
 from ...engines.host_process import started_at_seconds
 from ..pipeline import stages
-from .backend import cache_capture, plan_launcher
+from .backend import cache_capture, engine_backend, plan_launcher
 from .check import read_checked, require_checked
 from .docker import _docker_owner, container_output, docker, run_runtime_script
 from .plan import (
@@ -28,6 +28,7 @@ from .plan import (
     launch_headers,
     load,
     model_file_changed,
+    option,
     read_env,
     remove_kv_events_directory,
     serving_command,
@@ -290,11 +291,29 @@ def distinct_roles_and_ports(selected: list[tuple[Path, dict]]) -> None:
         if role in roles:
             raise ValueError(f"{role}: duplicate engine role in one start")
         roles.add(role)
+        launcher = plan_launcher(plan)
+        args = plan.get("args") or []
+        dp_size = engine_backend(plan.get("engine")).identity.data_parallel_size(
+            {"launch": {"args": args}}
+        )
+        side_entries = [
+            (
+                launcher.side_channel if rank == 0 else f"{launcher.side_channel} (DP rank {rank})",
+                plan["side_channel_port"] + rank,
+            )
+            for rank in range(max(1, dp_size))
+        ]
+        rpc_entries: list[tuple[str, int]] = []
+        if launcher.dp_rpc_port_flag is not None:
+            rpc_raw = option(args, launcher.dp_rpc_port_flag)
+            if rpc_raw is not None and rpc_raw.isascii() and rpc_raw.isdecimal():
+                rpc_entries.append(("data-parallel RPC", int(rpc_raw)))
         for label, port in (
             ("engine", urlsplit(plan["endpoint"]).port),
             ("attestation", plan["attestation_port"]),
-            (plan_launcher(plan).side_channel, plan["side_channel_port"]),
+            *side_entries,
             *([("NCCL", plan["nccl_port"])] if "nccl_port" in plan else []),
+            *rpc_entries,
         ):
             if port in ports:
                 raise ValueError(f"{role} {label} port {port} collides with {ports[port]}")

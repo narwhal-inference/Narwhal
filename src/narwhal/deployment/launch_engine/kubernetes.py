@@ -20,7 +20,7 @@ from ..spec.fleet_resource.identity import ATTESTATION_KEY_MOUNT, ATTESTATION_KE
 from . import checkpoint as checkpoint_module
 from . import pod
 from . import verdict as verdict_module
-from .backend import plan_launcher
+from .backend import engine_backend, plan_launcher
 from .check import check_context, finish_check, judge, require_checked
 from .checkpoint import json_digest
 from .plan import (
@@ -30,6 +30,7 @@ from .plan import (
     MODEL_MOUNT,
     POD_ADDRESS,
     POD_ADDRESS_ENV,
+    option,
     read_env,
 )
 
@@ -402,6 +403,27 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
         }
     }
     hooks_map, steps_map, launch_map = maps
+    launcher = plan_launcher(plan)
+    dp_size = engine_backend(plan.get("engine")).identity.data_parallel_size(
+        {"launch": {"args": plan["args"]}}
+    )
+    side_channel_ports = [
+        {
+            "name": "kv-side-channel" if rank == 0 else f"kv-side-ch-{rank}",
+            "containerPort": plan["side_channel_port"] + rank,
+        }
+        for rank in range(max(1, dp_size))
+    ]
+    dp_rpc = (
+        option(plan["args"], launcher.dp_rpc_port_flag)
+        if launcher.dp_rpc_port_flag is not None
+        else None
+    )
+    dp_rpc_ports = (
+        [{"name": "dp-rpc", "containerPort": int(dp_rpc)}]
+        if dp_rpc is not None and dp_rpc.isascii() and dp_rpc.isdecimal()
+        else []
+    )
     return {
         "hostNetwork": True,
         "dnsPolicy": "ClusterFirstWithHostNet",
@@ -448,7 +470,8 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                     "env": env,
                     "ports": [
                         {"name": "http", "containerPort": urlsplit(plan["endpoint"]).port},
-                        {"name": "kv-side-channel", "containerPort": plan["side_channel_port"]},
+                        *side_channel_ports,
+                        *dp_rpc_ports,
                     ],
                     "resources": resources,
                     "volumeMounts": [*serving, engine_volume, state(True)],

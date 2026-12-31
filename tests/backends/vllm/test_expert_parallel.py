@@ -139,6 +139,7 @@ def test_vllm_tp_only_launch_flags_stay_unchanged(runtime):
     assert args_defaults == args_plain
     for flag in (
         "--data-parallel-size",
+        "--data-parallel-rpc-port",
         "--enable-expert-parallel",
         "--enable-dwdp",
         "--decode-context-parallel-size",
@@ -153,10 +154,68 @@ def test_vllm_serve_emits_dp_ep_dwdp_and_dcp_flags_and_preserves_peer_release(ru
 
     assert args[args.index("--tensor-parallel-size") + 1] == "2"
     assert args[args.index("--data-parallel-size") + 1] == "4"
+    assert args[args.index("--data-parallel-rpc-port") + 1] == "29551"
     assert "--enable-expert-parallel" in args
     assert "--enable-dwdp" in args
     assert args[args.index("--decode-context-parallel-size") + 1] == "2"
     assert connector["kv_connector_extra_config"]["engine_ttl"] == 60
+
+
+def test_vllm_colocated_multi_dp_engines_emit_distinct_rpc_ports_and_respect_override(runtime):
+    launcher = vllm_launcher()
+    rt = runtime("vllm")
+    args_1, _ = launcher.serve(
+        {
+            "role": "engine-1",
+            "runtime": rt,
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+        },
+        model="/model",
+        served_name="m",
+        host="0.0.0.0",
+        port=8001,
+        kv_events=None,
+        evict_peers=False,
+    )
+    args_2, _ = launcher.serve(
+        {
+            "role": "engine-2",
+            "runtime": rt,
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+        },
+        model="/model",
+        served_name="m",
+        host="0.0.0.0",
+        port=8002,
+        kv_events=None,
+        evict_peers=False,
+    )
+    rpc_1 = args_1[args_1.index("--data-parallel-rpc-port") + 1]
+    rpc_2 = args_2[args_2.index("--data-parallel-rpc-port") + 1]
+    assert rpc_1 == "29551"
+    assert rpc_2 == "29552"
+    assert "--data-parallel-rpc-port" in launcher.launch_varying_flags
+
+    pinned = runtime("vllm", extra_args=["--data-parallel-rpc-port", "30123"])
+    launcher.validate_runtime(pinned)
+    args_pinned, _ = launcher.serve(
+        {"role": "engine-1", "runtime": pinned, "tensor_parallel_size": 1, "data_parallel_size": 4},
+        model="/model",
+        served_name="m",
+        host="0.0.0.0",
+        port=8001,
+        kv_events=None,
+        evict_peers=False,
+    )
+    assert args_pinned.count("--data-parallel-rpc-port") == 1
+    assert args_pinned[args_pinned.index("--data-parallel-rpc-port") + 1] == "30123"
+
+    with pytest.raises(ValueError, match="--data-parallel-rpc-port"):
+        launcher.validate_runtime(runtime("vllm", extra_args=["--data-parallel-rpc-port", "70000"]))
 
 
 @pytest.mark.parametrize(

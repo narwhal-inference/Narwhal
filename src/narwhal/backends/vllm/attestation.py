@@ -493,4 +493,6 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
     return AttestationEvidence(version, contract, sources, launch, process_start)
 
 
-LAUNCH_VARYING_FLAGS = frozenset(("--host", "--port", "--served-model-name", "--kv-events-config"))
+LAUNCH_VARYING_FLAGS = frozenset(
+    ("--host", "--port", "--served-model-name", "--kv-events-config", "--data-parallel-rpc-port")
+)

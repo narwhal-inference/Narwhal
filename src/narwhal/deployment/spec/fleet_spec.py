@@ -663,6 +663,10 @@ def ssh_env(
     _put(env, "NARWHAL_RDMA_ROCE_MODE", rdma, "roceMode")
     _put(env, fleet_resource.GPUS_PER_ENGINE_ENV, engines, "gpusPerEngine")
     problems.extend(fleet_env.gpu_ids_problems(engines))
+    launch_env = {
+        str(item.get("name", "")): _text(item.get("value", ""))
+        for item in engines.get("launch") or []
+    }
     for n, node in enumerate(nodes, start=1):
         prefix = f"NARWHAL_NODE_{n}_"
         _put(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
@@ -671,7 +675,7 @@ def ssh_env(
         _put(env, prefix + "RDMA_GID_INDEX", node_rdma, "gidIndex")
         _put(env, prefix + "RDMA_ROCE_MODE", node_rdma, "roceMode")
         ports = _block(node, "ports")
-        defaults = fleet_resource_engines.default_ports(n)
+        defaults = fleet_resource_engines.default_ports(n, env=launch_env)
         for key, name in PORT_FIELDS:
             if key in ports:
                 env[prefix + name] = _text(ports[key])
