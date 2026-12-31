@@ -6,8 +6,9 @@ import asyncio
 import math
 import statistics
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import replace
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
@@ -35,8 +36,22 @@ HOST_TIER_ARGS = (
 )
 HOST_TIER_MARKERS = ("OffloadingConnector", "cpu_bytes_to_use", "hicache")
 HOST_EVICT_MAX_FILLERS = 64
+HOST_EVICT_MAX_FILLER_TOKENS = 32768
+HOST_EVICT_CONCURRENCY = 8
 HOST_RESIDENCY_POLLS = 10
 HOST_RESIDENCY_POLL_S = 0.25
+
+
+@dataclass(frozen=True, slots=True)
+class _HostProbeCase:
+    """Prepared unsalted host-warm and cold control prompts for one probe sample."""
+
+    prefix_target: int
+    suffix_target: int
+    primer: str
+    full: str
+    cold_full: str
+    token_ids: list[int]
 
 
 async def _complete(
@@ -362,127 +377,210 @@ async def probe_host_cached_prefill(
     sidecar_client = client if residency_client is None else residency_client
     samples: list[dict[str, Any]] = []
     filler_prompt: str | None = None
-    max_filler = max_model_len - 2 if max_model_len is not None else 16384
+    max_filler = (
+        min(HOST_EVICT_MAX_FILLER_TOKENS, max(64, max_model_len - 16))
+        if max_model_len is not None
+        else 16384
+    )
     target_filler = (
         4096
         if kv_capacity_tokens is None or kv_capacity_tokens <= 0
         else max(4096, -(-kv_capacity_tokens // HOST_EVICT_MAX_FILLERS))
     )
     filler_len = max(64, min(max_filler, target_filler))
+    namespace = CacheNamespace(model, tokenizer, None, None)
 
-    async def default_evict(namespace: CacheNamespace, token_ids: list[int]) -> None:
+    async def build_primer(case_prefix: str, prefix_target: int) -> tuple[str | None, str | None]:
+        primer = case_prefix + " context"
+        if block_tokens is None:
+            return primer, None
+        prefix_count = await count_tokens(client, url, model, case_prefix, dialect, timeout)
+        boundary = prefix_count // block_tokens * block_tokens
+        for _ in range(PRIMER_PAD_WORDS):
+            count = await count_tokens(client, url, model, primer, dialect, timeout)
+            if count > boundary and (block_tokens == 1 or count % block_tokens):
+                return primer, None
+            primer += " context"
+        return None, (
+            f"the primer for prefix~{prefix_target} ends on a {block_tokens}-token "
+            f"block boundary after {PRIMER_PAD_WORDS} padding words"
+        )
+
+    async def default_evict(targets: Sequence[list[int]]) -> None:
         nonlocal filler_prompt
-        if kv_capacity_tokens is None or kv_capacity_tokens <= 0:
+        if kv_capacity_tokens is None or kv_capacity_tokens <= 0 or not targets:
             return
         if filler_prompt is None:
             filler_prompt, _ = await make_prompt(
                 client, url, model, filler_len, dialect, timeout_s=timeout
             )
         chunk = max(64, filler_len)
-        rounds = min(HOST_EVICT_MAX_FILLERS * 4, max(2, -(-kv_capacity_tokens // chunk) + 2))
-        for _ in range(rounds):
-            await _complete(
-                client,
-                url,
-                completion_body(model, filler_prompt, 1, dialect, dialect.cold_probe_extras()),
-                observation_timeout_s,
+        needed = -(-kv_capacity_tokens // chunk)
+        rounds = min(HOST_EVICT_MAX_FILLERS * 8, max(2, needed + 4))
+        batch_width = min(HOST_EVICT_CONCURRENCY, max(1, needed // 4))
+        sent = 0
+        while sent < rounds:
+            step = min(batch_width, rounds - sent)
+            await asyncio.gather(
+                *(
+                    _complete(
+                        client,
+                        url,
+                        completion_body(
+                            model,
+                            f"he-{uuid.uuid4().hex[:12]} {filler_prompt}",
+                            1,
+                            dialect,
+                            {},
+                        ),
+                        observation_timeout_s,
+                    )
+                    for _ in range(step)
+                )
             )
+            sent += step
             response = await sidecar_client.get(residency_url, timeout=timeout)
             response.raise_for_status()
-            gpu_tokens, host_tokens = _snapshot_tier_tokens(response.json(), namespace, token_ids)
-            if gpu_tokens == 0 and host_tokens > 0:
+            snapshot = response.json()
+            if all(
+                gpu_toks == 0 and host_toks > 0
+                for gpu_toks, host_toks in (
+                    _snapshot_tier_tokens(snapshot, namespace, ids) for ids in targets
+                )
+            ):
                 return
 
+    base_prefixes: list[tuple[int, str]] = []
     for prefix_target in sweep.cached_prefix_lens:
-        prefix, _ = await make_prompt(client, url, model, prefix_target, dialect, timeout_s=timeout)
-        primer = prefix + " context"
-        if block_tokens is not None:
-            boundary = prefix_target // block_tokens * block_tokens
-            for _ in range(PRIMER_PAD_WORDS):
-                count = await count_tokens(client, url, model, primer, dialect, timeout)
-                if count > boundary and (block_tokens == 1 or count % block_tokens):
-                    break
-                primer += " context"
-            else:
-                return samples, (
-                    f"the primer for prefix~{prefix_target} ends on a {block_tokens}-token "
-                    f"block boundary after {PRIMER_PAD_WORDS} padding words"
-                )
+        base_prefix, _ = await make_prompt(
+            client, url, model, prefix_target, dialect, timeout_s=timeout
+        )
+        base_prefixes.append((prefix_target, base_prefix))
+
+    valid_pairs: list[tuple[int, str, int]] = []
+    for prefix_target, base_prefix in base_prefixes:
         for suffix_target in sweep.cached_suffix_lens:
-            full = prefix + " " + "context " * suffix_target
+            probe_full = f"hp-{'0' * 12} {base_prefix} " + "context " * suffix_target
+            probe_ids = await tokenize_prompt(client, url, model, probe_full, dialect, timeout)
+            if not probe_ids:
+                return samples, "tokenizer returned no token IDs for host-cached prefill probe"
+            if max_model_len is not None and len(probe_ids) + 1 > max_model_len:
+                continue
+            valid_pairs.append((prefix_target, base_prefix, suffix_target))
+
+    if not valid_pairs:
+        return samples, "every host-warm case exceeds the engine context"
+
+    for repeat in range(sweep.cached_repeats):
+        repeat_cases: list[_HostProbeCase] = []
+        for prefix_target, base_prefix, suffix_target in valid_pairs:
+            case_prefix = f"hp-{uuid.uuid4().hex[:12]} {base_prefix}"
+            primer, problem = await build_primer(case_prefix, prefix_target)
+            if primer is None:
+                return samples, problem
+            full = case_prefix + " " + "context " * suffix_target
             token_ids = await tokenize_prompt(client, url, model, full, dialect, timeout)
             if not token_ids:
                 return samples, "tokenizer returned no token IDs for host-cached prefill probe"
             if max_model_len is not None and len(token_ids) + 1 > max_model_len:
                 continue
-            for repeat in range(sweep.cached_repeats):
-                salt_extras = dialect.cold_probe_extras()
-                salt = salt_extras.get("cache_salt")
-                namespace = CacheNamespace(
-                    model, tokenizer, None, salt if isinstance(salt, str) else None
-                )
+            cold_full = f"hc-{uuid.uuid4().hex[:12]} {base_prefix} " + "context " * suffix_target
+            repeat_cases.append(
+                _HostProbeCase(prefix_target, suffix_target, primer, full, cold_full, token_ids)
+            )
+        if not repeat_cases:
+            return samples, "every host-warm case exceeds the engine context"
+
+        for item in repeat_cases:
+            await _complete(
+                client,
+                url,
+                completion_body(model, item.primer, 1, dialect, {}),
+                observation_timeout_s,
+            )
+        if evict_gpu is not None:
+            await evict_gpu()
+        else:
+            await default_evict([item.token_ids for item in repeat_cases])
+
+        for item in repeat_cases:
+            gpu_tokens, host_tokens, host_known = await _wait_host_resident(
+                sidecar_client, residency_url, namespace, item.token_ids, timeout
+            )
+            if not host_known:
+                return samples, "sidecar host-RAM residency is unknown"
+            if gpu_tokens > 0 or host_tokens <= 0:
                 await _complete(
                     client,
                     url,
-                    completion_body(model, primer, 1, dialect, salt_extras),
+                    completion_body(model, item.primer, 1, dialect, {}),
                     observation_timeout_s,
                 )
                 if evict_gpu is not None:
                     await evict_gpu()
                 else:
-                    await default_evict(namespace, token_ids)
+                    await default_evict([item.token_ids])
                 gpu_tokens, host_tokens, host_known = await _wait_host_resident(
-                    sidecar_client, residency_url, namespace, token_ids, timeout
+                    sidecar_client, residency_url, namespace, item.token_ids, timeout
                 )
                 if not host_known:
                     return samples, "sidecar host-RAM residency is unknown"
-                if gpu_tokens > 0 or host_tokens <= 0:
-                    return (
-                        samples,
-                        f"case prefix~{prefix_target} suffix~{suffix_target} was not verified "
-                        f"resident in host RAM (gpu={gpu_tokens}, host={host_tokens})",
-                    )
-                tokens, elapsed = await _complete(
-                    client,
-                    url,
-                    completion_body(model, full, 1, dialect, salt_extras),
-                    observation_timeout_s,
+            if gpu_tokens > 0 or host_tokens <= 0:
+                return (
+                    samples,
+                    f"case prefix~{item.prefix_target} suffix~{item.suffix_target} was not "
+                    f"verified resident in host RAM (gpu={gpu_tokens}, host={host_tokens})",
                 )
-                cold_tokens, cold_elapsed = await _complete(
-                    client,
-                    url,
-                    completion_body(model, full, 1, dialect, dialect.cold_probe_extras()),
-                    observation_timeout_s,
-                )
-                case = {"target_prefix": prefix_target, "target_suffix": suffix_target}
-                samples.append(
-                    {
-                        **case,
-                        "repeat": repeat,
-                        "state": "host_warm",
-                        "cache_evidence": "residency_host",
-                        "prefix_tokens": host_tokens,
-                        "suffix_tokens": tokens - host_tokens,
-                        "seconds": elapsed,
-                    }
-                )
-                samples.append(
-                    {
-                        **case,
-                        "repeat": repeat,
-                        "state": "cold",
-                        "cache_evidence": "residency_host",
-                        "prefix_tokens": 0,
-                        "suffix_tokens": cold_tokens,
-                        "seconds": cold_elapsed,
-                    }
-                )
-            warm = [s["seconds"] for s in samples[-2 * sweep.cached_repeats :: 2]]
+            tokens, elapsed = await _complete(
+                client,
+                url,
+                completion_body(model, item.full, 1, dialect, {}),
+                observation_timeout_s,
+            )
+            cold_tokens, cold_elapsed = await _complete(
+                client,
+                url,
+                completion_body(model, item.cold_full, 1, dialect, {}),
+                observation_timeout_s,
+            )
+            case = {"target_prefix": item.prefix_target, "target_suffix": item.suffix_target}
+            samples.append(
+                {
+                    **case,
+                    "repeat": repeat,
+                    "state": "host_warm",
+                    "cache_evidence": "residency_host",
+                    "prefix_tokens": host_tokens,
+                    "suffix_tokens": tokens - host_tokens,
+                    "seconds": elapsed,
+                }
+            )
+            samples.append(
+                {
+                    **case,
+                    "repeat": repeat,
+                    "state": "cold",
+                    "cache_evidence": "residency_host",
+                    "prefix_tokens": 0,
+                    "suffix_tokens": cold_tokens,
+                    "seconds": cold_elapsed,
+                }
+            )
+
+    for prefix_target, _, suffix_target in valid_pairs:
+        warm = [
+            s["seconds"]
+            for s in samples
+            if s["state"] == "host_warm"
+            and s["target_prefix"] == prefix_target
+            and s["target_suffix"] == suffix_target
+        ]
+        if warm:
             print(
                 f"    host-cached prefix~{prefix_target:<6} suffix~{suffix_target:<6} "
                 f"-> {statistics.median(warm) * 1000:7.1f} ms median"
             )
-    return samples, None if samples else "every host-warm case exceeds the engine context"
+    return samples, None
 
 
 def apply_host_cached_fit(
