@@ -7,6 +7,7 @@ from typing import Any
 
 from ...launch_engine.kubernetes import MODEL_VOLUME_CHOICE, MODEL_VOLUME_SOURCES
 from .. import topology
+from ..warm_standby import DEFAULT_MIN_HOST_RAM_RESERVE_GIB, MAX_HOST_RAM_RESERVE_GIB
 from .identity import (
     ENGINE_KEY_SECRET,
     LAUNCH_REFUSED,
@@ -24,6 +25,7 @@ from .patterns import (
     ENGINE_IMAGE,
     FABRIC_INTERFACE,
     PRINTABLE,
+    QUANTITY,
     RESOURCE,
     SHA256,
 )
@@ -31,6 +33,7 @@ from .rules import (
     UNRESERVED,
     absolute_path_field,
     array_field,
+    boolean_field,
     cel_match,
     cel_rule,
     integer_field,
@@ -321,6 +324,9 @@ _NODE = object_field(
             1,
             MAX_GPUS_PER_ENGINE,
         ),
+        "pin": boolean_field(
+            "Keep this engine pinned to its initial role and excluded from elastic swing scaling"
+        ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -390,6 +396,43 @@ _TOLERATION = object_field(
 )
 
 
+_WARM_STANDBY = object_field(
+    "Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, mounts a "
+    "memory-backed emptyDir volume on engine pods. On SSH hosts, stages verified read-only "
+    "shards in a bounded tmpfs directory.",
+    {
+        "enabled": boolean_field(
+            "Keep verified read-only checkpoint shards in host RAM for warm restore",
+            default=False,
+        ),
+        "sizeLimit": string_field(
+            "Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when "
+            "warmStandby.enabled is true",
+            32,
+            pattern=QUANTITY,
+        ),
+        "minHostRamReserveGib": integer_field(
+            "Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover "
+            "refuses to pin shards when headroom drops below this reserve",
+            1,
+            MAX_HOST_RAM_RESERVE_GIB,
+            default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
+        ),
+        "tmpfsPath": absolute_path_field(
+            "Bounded tmpfs checkpoint cache path on SSH engine hosts, such as "
+            "/mnt/narwhal-warm-standby",
+            host=True,
+        ),
+    },
+    rules=[
+        cel_rule(
+            "!(has(self.enabled) && self.enabled) || has(self.sizeLimit)",
+            "set sizeLimit when warmStandby.enabled is true",
+        )
+    ],
+)
+
+
 ENGINES = object_field(
     "The engines: their image, model, nodes, ports, fabric and launch inputs",
     {
@@ -437,6 +480,7 @@ ENGINES = object_field(
             ],
         ),
         "modelVolume": _MODEL_VOLUME,
+        "warmStandby": _WARM_STANDBY,
         "resources": object_field(
             "The device plugins' extended resources, and the engine pods' RuntimeClass",
             {

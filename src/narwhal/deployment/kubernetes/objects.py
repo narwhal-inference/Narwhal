@@ -21,7 +21,7 @@ from ..balancer import HTTP1, route_rules
 from ..launch_engine import engine_set
 from ..launch_engine.kubernetes import ATTESTATION_KEY_VOLUME, MODEL_VOLUME_SOURCES
 from ..pipeline import supervision
-from ..spec import router_settings
+from ..spec import router_settings, warm_standby
 from ..spec.fleet_resource.identity import (
     API_VERSION,
     ATTESTATION_KEY_MOUNT,
@@ -368,6 +368,7 @@ class Fleet:
     run_as_user: int = 10001
     run_as_group: int = 10001
     tolerations: tuple[Mapping[str, Any], ...] = ()
+    warm_standby_size_limit: str | None = None
 
     def __post_init__(self) -> None:
         _digest(self.narwhal_image, "the Narwhal image")
@@ -393,6 +394,8 @@ class Fleet:
                 raise ValueError(f"the routers run as a non-root {what} ID, not {value!r}")
         if not all(isinstance(toleration, Mapping) for toleration in self.tolerations):
             raise ValueError("each toleration must be an object")
+        if self.warm_standby_size_limit is not None:
+            warm_standby.parse_quantity_bytes(self.warm_standby_size_limit)
 
 
 def _volume_source(source: Mapping[str, Any], what: str) -> None:
@@ -460,7 +463,47 @@ def _validate_engine_values(fleet: Fleet, values: Mapping[str, Any]) -> dict[str
             f"the engine pods run as ServiceAccount {account} and the fleet's engines run as "
             f"{fleet.engine_account}; prepare the engines with the fleet's ServiceAccount"
         )
+    _apply_warm_standby_volume(spec, fleet.warm_standby_size_limit)
     return spec
+
+
+def _apply_warm_standby_volume(spec: dict[str, Any], size_limit: str | None) -> None:
+    """Attach or verify the memory-backed warm-standby emptyDir volume on an engine pod spec."""
+    if size_limit is None:
+        return
+    desired = {
+        "name": warm_standby.WARM_STANDBY_VOLUME,
+        "emptyDir": {"medium": "Memory", "sizeLimit": size_limit},
+    }
+    volumes = spec.setdefault("volumes", [])
+    existing = next((v for v in volumes if v.get("name") == warm_standby.WARM_STANDBY_VOLUME), None)
+    if existing is None:
+        volumes.append(desired)
+    else:
+        existing.clear()
+        existing.update(desired)
+    for container in spec.get("initContainers") or []:
+        mounts = container.setdefault("volumeMounts", [])
+        if any(m.get("name") == warm_standby.WARM_STANDBY_VOLUME for m in mounts):
+            continue
+        mount: dict[str, Any] = {
+            "name": warm_standby.WARM_STANDBY_VOLUME,
+            "mountPath": warm_standby.WARM_STANDBY_MOUNT,
+        }
+        if container.get("name") != "checkpoint":
+            mount["readOnly"] = True
+        mounts.append(mount)
+    for container in spec.get("containers") or []:
+        mounts = container.setdefault("volumeMounts", [])
+        if any(m.get("name") == warm_standby.WARM_STANDBY_VOLUME for m in mounts):
+            continue
+        mounts.append(
+            {
+                "name": warm_standby.WARM_STANDBY_VOLUME,
+                "mountPath": warm_standby.WARM_STANDBY_MOUNT,
+                "readOnly": True,
+            }
+        )
 
 
 def _config_map_document(owner: Owner, item: Mapping[str, Any]) -> dict[str, Any]:

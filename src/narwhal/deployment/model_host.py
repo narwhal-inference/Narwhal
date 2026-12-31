@@ -276,6 +276,27 @@ def mark(checkpoint: Any, root: Path, tree: str) -> str:
     return found
 
 
+def verify(checkpoint: Any, target: Path, expected: str) -> dict[str, Any]:
+    """Re-hash every file in `target` and verify its `model_tree_sha256` against `expected`."""
+    _check_target(target)
+    if not target.exists():
+        raise ValueError(f"warm-standby checkpoint directory {target} is missing or evicted")
+    manifest = checkpoint.inspect_checkpoint(target, contained=True)
+    observed = str(manifest["model_tree_sha256"])
+    if observed != expected:
+        raise ValueError(
+            f"warm-standby checkpoint at {target} failed model_tree_sha256 verification: "
+            f"observed {observed} differs from expected {expected}"
+        )
+    return {
+        "verified": True,
+        "model_tree_sha256": observed,
+        "status_sha256": str(manifest["status_sha256"]),
+        "file_count": int(manifest["file_count"]),
+        "bytes_verified": int(manifest["bytes_verified"]),
+    }
+
+
 def status(checkpoint: Any, target: Path) -> str | None:
     """Compute the checkpoint status digest for `target`, or return None on error."""
     try:
@@ -297,6 +318,8 @@ def main() -> int:
         elif action == "check":
             _check_target(target)
             result = {"status_sha256": staged(checkpoint, target, request["tree_sha256"])}
+        elif action == "verify":
+            result = verify(checkpoint, target, request["tree_sha256"])
         elif action == "receive":
             result = stage(checkpoint, target, request["tree_sha256"], stream=stdin)
         elif action == "copy":

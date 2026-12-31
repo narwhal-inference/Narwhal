@@ -24,6 +24,7 @@ def validate(config: FleetConfig, source: str = "config") -> None:
     _check_backend(config, problems)
     _check_pool_minimums(config, problems)
     _check_autoscaling(config, problems)
+    _check_warm_standby(config, problems)
     _check_contract(config, problems)
     _check_hardware(config, problems)
     _check_shared_devices(config, problems)
@@ -325,11 +326,16 @@ def _check_pool_minimums(config: FleetConfig, problems: list[str]) -> None:
             )
 
 
+_AUTOSCALING_SHAPE = re.compile(r"^gpu[1-9][0-9]*(-s[1-9][0-9]*)?$")
+
+
 def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
     """Validate optional `autoscaling` bounds, utilization targets, and cooldowns."""
     policy = config.autoscaling
     if policy is None:
         return
+    if not isinstance(policy.enabled, bool):
+        problems.append("autoscaling.enabled must be a boolean")
     if not isinstance(policy.advisory, bool):
         problems.append("autoscaling.advisory must be a boolean")
     for name, minimum in (
@@ -358,7 +364,11 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
         problems.append(
             f"autoscaling.refusal_window_s must be positive, got {policy.refusal_window_s}"
         )
-    for name in ("scale_up_cooldown_s", "scale_down_cooldown_s"):
+    if policy.poll_interval_s <= 0:
+        problems.append(
+            f"autoscaling.poll_interval_s must be positive, got {policy.poll_interval_s}"
+        )
+    for name in ("scale_up_cooldown_s", "scale_down_cooldown_s", "scale_down_stabilization_s"):
         value = getattr(policy, name)
         if value < 0:
             problems.append(f"autoscaling.{name} must be nonnegative, got {value}")
@@ -366,27 +376,62 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
         problems.append(
             f"autoscaling.hysteresis_margin must be in [0, 1), got {policy.hysteresis_margin}"
         )
+    seen_shapes: set[str] = set()
+    for shape in policy.swing_shapes:
+        if not isinstance(shape, str) or not _AUTOSCALING_SHAPE.fullmatch(shape):
+            problems.append(
+                f"autoscaling.swing_shapes entry {shape!r} must name a shape group such as gpu2"
+            )
+        elif shape in seen_shapes:
+            problems.append(f"autoscaling.swing_shapes repeats shape {shape!r}")
+        else:
+            seen_shapes.add(shape)
     valid_bounds = (
         isinstance(policy.min_engines, int)
         and not isinstance(policy.min_engines, bool)
         and isinstance(policy.max_engines, int)
         and not isinstance(policy.max_engines, bool)
     )
+    valid_floors = (
+        isinstance(config.min_prefill, int)
+        and not isinstance(config.min_prefill, bool)
+        and isinstance(config.min_decode, int)
+        and not isinstance(config.min_decode, bool)
+    )
+    role_floor = config.min_prefill + config.min_decode if valid_floors else 2
+    if valid_bounds and policy.enabled:
+        if policy.min_engines < 2:
+            problems.append(
+                f"autoscaling.min_engines must be at least 2 when enabled, got {policy.min_engines}"
+            )
+        elif valid_floors and policy.min_engines < role_floor:
+            problems.append(
+                f"autoscaling.min_engines {policy.min_engines} is below "
+                f"controller.min_prefill plus controller.min_decode ({role_floor})"
+            )
+        if policy.max_engines < max(2, policy.min_engines):
+            problems.append(
+                f"autoscaling.max_engines {policy.max_engines} must be at least "
+                f"autoscaling.min_engines {policy.min_engines}"
+            )
+    elif (
+        valid_bounds
+        and valid_floors
+        and policy.min_engines > 0
+        and len(config.engines) > 1
+        and policy.min_engines < role_floor
+    ):
+        problems.append(
+            f"autoscaling.min_engines {policy.min_engines} is below "
+            f"controller.min_prefill plus controller.min_decode ({role_floor})"
+        )
     if valid_bounds and policy.max_engines > 0:
         if policy.min_engines > policy.max_engines:
             problems.append(
                 f"autoscaling.max_engines {policy.max_engines} must be at least "
                 f"autoscaling.min_engines {policy.min_engines}"
             )
-        role_floor = config.min_prefill + config.min_decode
-        if (
-            isinstance(config.min_prefill, int)
-            and not isinstance(config.min_prefill, bool)
-            and isinstance(config.min_decode, int)
-            and not isinstance(config.min_decode, bool)
-            and len(config.engines) > 1
-            and policy.max_engines < role_floor
-        ):
+        if valid_floors and len(config.engines) > 1 and policy.max_engines < role_floor:
             problems.append(
                 f"autoscaling.max_engines {policy.max_engines} is below "
                 f"controller.min_prefill plus controller.min_decode ({role_floor})"
@@ -397,6 +442,62 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
                 f"autoscaling.max_engines {policy.max_engines} is below pinned engine count "
                 f"{pinned}"
             )
+    if seen_shapes and config.engines:
+        resolved_hw = {
+            spec.iid: hw
+            for spec in config.engines
+            if (hw := config.engine_hardware(spec)) is not None
+        }
+        if len(resolved_hw) == len(config.engines):
+            by_shape: dict[str, list[bool]] = {}
+            for spec in config.engines:
+                group = f"gpu{resolved_hw[spec.iid].accelerators_per_engine}"
+                by_shape.setdefault(group, []).append(spec.pin)
+            for shape in policy.swing_shapes:
+                if not _AUTOSCALING_SHAPE.fullmatch(shape):
+                    continue
+                base = shape.split("-s", 1)[0]
+                if base not in by_shape:
+                    known = ", ".join(sorted(by_shape))
+                    problems.append(
+                        f"autoscaling.swing_shapes names unknown shape {shape!r}; "
+                        f"fleet shapes are {known}"
+                    )
+                elif all(by_shape[base]):
+                    problems.append(f"autoscaling.swing_shapes targets pinned shape {shape!r}")
+
+
+_WARM_STANDBY_QUANTITY = re.compile(r"^[0-9]+(\.[0-9]+)?(k|[MGTPE]|[KMGTPE]i)?$")
+
+
+def _check_warm_standby(config: FleetConfig, problems: list[str]) -> None:
+    """Validate optional `warm_standby` bounds, size limit, and tmpfs path."""
+    warm = config.warm_standby
+    if warm is None:
+        return
+    if not isinstance(warm.enabled, bool):
+        problems.append("warm_standby.enabled must be a boolean")
+    if (
+        not isinstance(warm.min_host_ram_reserve_gib, int)
+        or isinstance(warm.min_host_ram_reserve_gib, bool)
+        or warm.min_host_ram_reserve_gib < 1
+    ):
+        problems.append(
+            "warm_standby.min_host_ram_reserve_gib must be an integer of at least 1, "
+            f"got {warm.min_host_ram_reserve_gib}"
+        )
+    if warm.enabled and not warm.size_limit:
+        problems.append("warm_standby.size_limit is required when warm_standby.enabled is true")
+    if warm.size_limit and not _WARM_STANDBY_QUANTITY.fullmatch(warm.size_limit):
+        problems.append(
+            f"warm_standby.size_limit must be a Kubernetes quantity, got {warm.size_limit!r}"
+        )
+    if warm.tmpfs_path and (
+        not warm.tmpfs_path.startswith("/") or ".." in warm.tmpfs_path.split("/")
+    ):
+        problems.append(
+            f"warm_standby.tmpfs_path must be a normalized absolute path, got {warm.tmpfs_path!r}"
+        )
 
 
 def _check_contract(config: FleetConfig, problems: list[str]) -> None:

@@ -15,7 +15,7 @@ from ... import model_fetch, remote
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Outcome
 from ...provision import discovery, images
-from ...spec import topology
+from ...spec import topology, warm_standby
 from ...spec.hosts import SSH, Host, parallel
 from ...spec.inputs import (
     node_number,
@@ -144,9 +144,72 @@ class Preparation:
                 )
             ]
         }
-        staged = {"tree_sha256": expected, "hosts": hosts, "engines": engines}
+        staged: dict[str, Any] = {"tree_sha256": expected, "hosts": hosts, "engines": engines}
+        ws = warm_standby.from_env(self.deployment.env)
+        if ws is not None and ws.tmpfs_path:
+            warm_hosts = self.prestage_warm_standby(context, expected, ws.tmpfs_path)
+            staged["warm_standby"] = {"tmpfs_path": ws.tmpfs_path, "hosts": warm_hosts}
         ssh_target.write_json(context.directory / "staged.json", staged)
         return Outcome({"staged_model": staged})
+
+    def prestage_warm_standby(
+        self, context: StageContext, expected: str, tmpfs_path: str
+    ) -> dict[str, str]:
+        """Stage verified read-only checkpoint shards into `tmpfs_path` on every engine host."""
+        login = self.deployment.ssh(context)
+        ssh = remote.ImageShell(
+            login,
+            lambda host: self.deployment.container_of(context, host, staging=True),
+        )
+        parent = posixpath.dirname(tmpfs_path.rstrip("/")) or "/"
+        targets = self.model_targets()
+        seen_hosts: dict[str, tuple[Host, str]] = {}
+        for host, model_dir in targets:
+            seen_hosts.setdefault(host.id, (host, model_dir))
+        for host, _ in seen_hosts.values():
+            login.run(
+                host,
+                context.stage,
+                "create the warm-standby tmpfs cache parent",
+                f"mkdir -p -- {shlex.quote(parent)}",
+            )
+
+        def stage_host(item: tuple[Host, str]) -> str:
+            host, model_dir = item
+            checked = json.loads(
+                ssh.run(
+                    host,
+                    context.stage,
+                    "check the warm-standby checkpoint cache",
+                    _MODEL_HOST,
+                    feed=_sends(model_fetch.request("check", tmpfs_path, expected)),
+                )
+            )
+            if checked["status_sha256"] is not None:
+                self.deployment.announce(
+                    f"model: {host.id} holds the warm-standby checkpoint at {tmpfs_path}"
+                )
+                return str(checked["status_sha256"])
+            copied = json.loads(
+                ssh.run(
+                    host,
+                    context.stage,
+                    "stage verified checkpoint shards into tmpfs",
+                    _MODEL_HOST,
+                    feed=_sends(
+                        model_fetch.request("copy", tmpfs_path, expected, source=model_dir)
+                    ),
+                )
+            )
+            self.deployment.announce(
+                f"model: {host.id} {copied['action']} the warm-standby checkpoint at {tmpfs_path}"
+            )
+            return str(copied["status_sha256"])
+
+        return {
+            host.id: status
+            for (host, _), status in parallel(ssh, stage_host, list(seen_hosts.values()), 4)
+        }
 
     def discover(self, context: StageContext) -> Outcome:
         """Discover the engine hosts and record the fleet topology."""

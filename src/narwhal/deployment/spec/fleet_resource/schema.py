@@ -28,6 +28,7 @@ from .rules import (
     string_field,
 )
 from .serving import (
+    AUTOSCALING,
     CALIBRATION,
     FABRIC,
     HAPROXY,
@@ -61,6 +62,7 @@ SSH_REQUIRED_FIELDS = ("spec.engines.image", "spec.engines.model.treeSha256")
 
 TARGET_ONLY = {
     "spec.ssh": "SSH",
+    "spec.engines.warmStandby.tmpfsPath": "SSH",
     "spec.engines.modelVolume": "Kubernetes",
     "spec.engines.resources": "Kubernetes",
     "spec.engines.nodeCount": "Kubernetes",
@@ -103,6 +105,7 @@ _SPEC = object_field(
             "Rules for ejecting and readmitting failing engines. Omitted fields keep the "
             "router's defaults",
         ),
+        "autoscaling": AUTOSCALING,
         "profiling": PROFILING,
         "profiles": router_settings.schema(
             "profiles",
@@ -149,6 +152,16 @@ _SPEC = object_field(
             "self.engines.apiKeySecret.name != self.controlTokenSecret.name || "
             "self.engines.apiKeySecret.key != self.controlTokenSecret.key",
             SHARED_SECRET,
+        ),
+        cel_rule(
+            "!has(self.autoscaling) || !has(self.autoscaling.minEngines) || "
+            "self.autoscaling.minEngines >= "
+            "((has(self.controller) && has(self.controller.minPrefill) "
+            "? self.controller.minPrefill : 1) + "
+            "(has(self.controller) && has(self.controller.minDecode) "
+            "? self.controller.minDecode : 1))",
+            "autoscaling.minEngines must be at least controller.minPrefill plus "
+            "controller.minDecode",
         ),
     ],
 )
@@ -279,6 +292,8 @@ _STATUS = object_field(
                             "remove",
                             "restart",
                             "reset",
+                            "cordon",
+                            "restore",
                         ],
                     ),
                     "job": string_field("The router-check Job's name", 63),
@@ -308,6 +323,30 @@ _STATUS = object_field(
             ),
             4,
             map_keys=["nonce"],
+        ),
+        "autoscaling": object_field(
+            "Latest autoscaling reconciliation state reported by the controller",
+            {
+                "mode": string_field(
+                    "Active actuation mode: warmStandby or statefulSet",
+                    32,
+                    enum=["warmStandby", "statefulSet"],
+                ),
+                "activeEngines": integer_field("Active engines observed on the primary", 0, 1024),
+                "desiredEngines": integer_field("Clamped target active engine count", 0, 1024),
+                "cordonedEngines": integer_field(
+                    "Engines currently cordoned in warm standby", 0, 1024
+                ),
+                "leaseHolder": string_field("Router pod holding Lease narwhal-router", 253),
+                "membershipGeneration": integer_field(
+                    "Last observed router membership generation", 0, 2**31 - 1
+                ),
+                "lastAction": string_field("Most recent autoscaling outcome", 64),
+                "lastActionTime": string_field(
+                    "When autoscaling last changed fleet size", TIME, format="date-time"
+                ),
+                "error": string_field("Last autoscaling error message", 1024),
+            },
         ),
     },
 )

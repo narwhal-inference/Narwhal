@@ -2416,6 +2416,82 @@ def router_drain(cluster: Cluster, model: dict, summary: Summary) -> None:
     summary.passed("router-drain", fewest_ready=fewest, status=first["status"])
 
 
+def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> None:
+    """Verify spec.autoscaling edits spawn no gate Jobs and survive router-0 SIGKILL failover."""
+    primary, standby = objects.ROUTER_PODS
+    if router_holder(cluster) != primary:
+        cluster.kubectl("delete", "pod", standby, "--wait=false")
+        wait_for(
+            f"{primary} to hold the router Lease", lambda: router_holder(cluster) == primary, 60
+        )
+        wait_for(
+            f"the replaced {standby} to stand by",
+            lambda: router_ready(cluster, standby) == 503,
+            180,
+        )
+    mark_before = fleet.access_mark()
+    jobs_before = set(gate_jobs(cluster))
+    generation = fleet.apply(
+        autoscaling={
+            "enabled": True,
+            "minEngines": 2,
+            "maxEngines": 3,
+            "targetUtilization": "0.75",
+            "scaleDownStabilizationS": "300.0",
+        }
+    )
+    try:
+        wait_for("fleet Ready with spec.autoscaling", lambda: fleet.ready(generation), 180)
+        fleet.not_stalled()
+        if fleet.access_mark() != mark_before:
+            raise Failure("enabling spec.autoscaling re-ran access stage")
+        new_jobs = set(gate_jobs(cluster)) - jobs_before
+        if new_jobs:
+            raise Failure(f"enabling spec.autoscaling spawned gate Jobs: {sorted(new_jobs)}")
+        before = fleet_status(cluster, fleet, primary)
+        gen_before = int((before.get("membership") or {}).get("generation") or 0)
+        cluster.kubectl("exec", primary, "-c", "router", "--", "kill", "-9", "1", check=False)
+        wait_for(
+            f"{standby} to acquire Lease {objects.ROUTER_LEASE} after {primary} SIGKILL",
+            lambda: router_holder(cluster) == standby,
+            60,
+        )
+        wait_for(
+            f"{primary} to recover as standby after SIGKILL",
+            lambda: router_reason(cluster, primary) == "shadowing",
+            180,
+            2,
+        )
+        after = fleet_status(cluster, fleet, standby)
+        membership_after = after.get("membership") or {}
+        gen_after = int(membership_after.get("generation") or 0)
+        if gen_after < gen_before:
+            raise Failure(
+                f"membership generation regressed across failover: {gen_after} < {gen_before}"
+            )
+        rows = membership_after.get("engines") or []
+        stranded = [
+            row["engine"]
+            for row in rows
+            if row.get("state") in ("draining", "validating", "joining") or row.get("leaving")
+        ]
+        if stranded:
+            raise Failure(f"engines stranded after {primary} SIGKILL failover: {stranded}")
+        summary.passed(
+            "autoscaling-failover",
+            killed=primary,
+            new_holder=standby,
+            generation_before=gen_before,
+            generation_after=gen_after,
+            gate_jobs_created=0,
+            stranded_engines=0,
+        )
+    finally:
+        fleet.changes.pop("autoscaling", None)
+        restored = fleet.apply()
+        wait_for("fleet Ready after clearing spec.autoscaling", lambda: fleet.ready(restored), 180)
+
+
 def gateway_failover(cluster: Cluster, model: dict, summary: Summary) -> None:
     """Check that completions through the InferencePool continue when the active router is lost."""
     holder = active_router(cluster)
@@ -2930,6 +3006,7 @@ def main() -> int:
             router_access(cluster, summary)
             result = failover(cluster, model, summary)
             router_drain(cluster, model, summary)
+            autoscaling_failover(cluster, fleet, summary)
             gateways(cluster, document, model, summary)
             node_loss(cluster, fleet, summary)
             jobs = edits(cluster, fleet, summary)
