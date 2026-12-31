@@ -8,12 +8,13 @@ Status: **Complete** (Task 7, `#1389`).
 
 1. **SLO Goodput per GPU (`goodput_tok_per_s_per_gpu`):** Output tokens produced by completed `HTTP 200` requests that met **both** `ttft_s <= TTFT` and `tpot_s <= TPOT`, divided by `(duration_s * gpus)`. Tokens emitted by requests that breached either bound, shed with `HTTP 429`, failed with `HTTP 5xx`, or timed out contribute `0` goodput tokens.
 2. **Fleet Size Multiplier (`fleet_size_multiplier`):** `goodput_tok_per_s(Narwhal Adaptive) / goodput_tok_per_s(stack)` at the same `(TTFT, TPOT)` SLA. A value above `1.00x` is the price-independent factor by which a cluster must scale GPU count on that stack to match Narwhal's SLO-compliant token output.
-3. **TCO per 1M Goodput Tokens (`tco_per_1m_goodput_tokens`):**
+3. **TCO per 1M Goodput Tokens (`tco_per_1m_goodput_tokens`):** Total compute and facility power cost per million SLO-compliant output tokens.
+
    $$\text{TCO}_{1\text{M}} = \frac{N_{\text{GPU}} \cdot (T / 3600) \cdot C_{\text{GPU-hr}} + (E_{\text{J}} / 3.6 \times 10^6) \cdot \text{PUE} \cdot C_{\text{kWh}}}{G_{\text{tok}} / 10^6}$$
-   Evaluated at $N_{\text{GPU}} = 8$, facility $\text{PUE} = 1.25$, electricity $C_{\text{kWh}} = \$0.10/\text{kWh}$, and GPU hourly rate $C_{\text{GPU-hr}} \in \{\$3.00, \$4.50, \$6.50\}$ (`$4.50/GPU-hr` primary amortized/reserved B200 baseline).
-   For elastic pools (`--state-timeline`), `phase_trace.py` replaces $N_{\text{GPU}} \cdot (T / 3600)$ with time-weighted `active_gpu_hours` from `1 Hz` `/narwhal/state` samples.
+
+   Runs use 8 GPUs, PUE `1.25`, `$0.10/kWh`, and `$3.00`, `$4.50` (primary), or `$6.50` per GPU-hour. For elastic pools (`--state-timeline`), `phase_trace.py` uses time-weighted `active_gpu_hours` from `1 Hz` `/narwhal/state` samples.
 4. **Energy per 1k Goodput Tokens (`wh_per_1k_goodput_tokens`):** `(E_J / 3600) / (G_tok / 1000)` directly from `1 Hz` DCGM board-energy counters.
-5. **Effective GPU Availability & `MTTR`:** Active serving GPU fraction and Mean Time to Recovery (`recovery_to_ttft_slo_s` after `1.4x` overload spikes, `PeerRelease` HBM unmap + readmission after `SIGKILL`, and degraded GPU-seconds during live P/D rescaling).
+5. **Effective GPU Availability & `MTTR`:** Active serving GPU fraction, `recovery_to_ttft_slo_s` after `1.4x` spikes, `PeerRelease` unmap after `SIGKILL`, and rescaling GPU-seconds.
 
 ---
 
@@ -41,7 +42,7 @@ Values for 3-repetition configurations report the **3-run median** alongside `[m
 | **Dynamo `2/6` Disagg** (`1x`) | `<= 15–45 ms` | `39.65%` (`38.91%` at `12 ms`) | `1,825.1` (`1,812.1` at `12 ms`) | **`1.73x`** | `$0.7002` (`$0.7052` at `12 ms`) | `$0.4719` / `$1.0046` | `0.1220` | `0.2%` | `553.6x` |
 | **Dynamo `6/2` Disagg** (`1x`) | `<= 15–45 ms` | `27.30%` (`26.44%` at `12 ms`) | `299.3` (`243.8` at `12 ms`) | **`10.57x`** | `$4.2427` (`$5.2094` at `12 ms`) | `$2.8508` / `$6.0986` | `0.5351` | `85.4%` | `1.16x` |
 
-- **Reverse-order hysteresis (`burst -> agentic -> d1k_8k -> p8k_1k`, `TTFT <= 2.1 s`):** When the `16K` burst arrives first, Narwhal Adaptive delivers **`87.55%`** attainment (`2,863.7 tok/s/GPU`, `$0.4454 / 1M`) at `TPOT <= 12 ms` and **`94.05%`** (`2,974.7 tok/s/GPU`, `$0.4287 / 1M`) at `TPOT <= 15 ms`, whereas `Dynamo 8x` Aggregated drops to `53.23%` (`2,370.1 tok/s/GPU`, `1.21x` fleet multiplier) at `12 ms` and `79.20%` at `15 ms`, and `Dynamo 4/4` Disaggregated collapses to `22.90–24.80%` (`561.8–813.7 tok/s/GPU`, **`3.66x–5.10x` fleet multiplier**, `$1.5667–$2.2691 / 1M`).
+- **Reverse-order hysteresis (`burst -> agentic -> d1k_8k -> p8k_1k`, `TTFT <= 2.1 s`):** When the `16K` burst arrives first, Narwhal Adaptive attains **`87.55%`** (`2,863.7 tok/s/GPU`, `$0.4454 / 1M`) at `TPOT <= 12 ms` and **`94.05%`** (`2,974.7 tok/s/GPU`, `$0.4287 / 1M`) at `15 ms`. `Dynamo 8x` Aggregated drops to `53.23%` (`2,370.1 tok/s/GPU`, `1.21x` fleet multiplier) at `12 ms` and `79.20%` at `15 ms`. `Dynamo 4/4` Disaggregated collapses to `22.90–24.80%` (`561.8–813.7 tok/s/GPU`, **`3.66x–5.10x` fleet multiplier**, `$1.5667–$2.2691 / 1M`).
 
 ### `1.4x` overload spike unit economics (`Qwen4-35B`, `TTFT <= 2.1 s`, `$4.50 / GPU-hr`)
 
@@ -84,22 +85,22 @@ On the `222.6 GiB` `235B` model (`TP2 x 4`), Narwhal's `p99` TPOT stays at `23.2
 | Operational Event | Narwhal (`v0.64.0`+) | NVIDIA Dynamo (`v1.8.0`) | Unit-Economics Impact |
 | --- | --- | --- | --- |
 | **Live `TP2` `235B` P/D role rebalance (`3–4` shifts / `45 min`)** | **`<= 0.2 ms`** post-drain HTTP flip (`8 / 8` GPUs active `100.0%` of trace) | **`191.6–574.9 s`** per resize (`1,531 s` = **`56.7%` of trace** in degraded rescaling) | **`1.57x`** token TCO (`6.83x` request goodput) advantage on Narwhal |
-| **`1.4x` traffic burst (`300 s`) & recovery** | **`0.44 s` `MTTR`**, `2,558 tok/s/GPU` (`$0.50 / 1M`) at `TPOT <= 15 ms` | **`11.34 s` `MTTR`** (`0` goodput at `15 ms`, `$1.18 / 1M` at `45 ms`) on `8x` agg; **`194.1 s` `MTTR`** (`$5.09 / 1M`) on `4/4` | **`2.34x–10.11x`** lower spike GPU waste |
-| **Colocated NVLink worker `SIGKILL`** | `PeerRelease` frees `123 GiB -> 6 MiB` in **`90–92 s`**, readmits **`8 / 8` GPUs** in `~380 s` | Surviving peers pin `~165 GiB` HBM indefinitely; respawns OOM (`7 / 8` GPUs until full-node restart) | Eliminates `12.5%` dead-GPU capacity leak |
+| **`1.4x` traffic burst (`300 s`) & recovery** | **`0.44 s` `MTTR`**, `2,558 tok/s/GPU` (`$0.50 / 1M`) at `TPOT <= 15 ms` | **`11.34 s` `MTTR`** (`0` goodput at `15 ms`, `$1.18 / 1M` at `45 ms`) on `8x` agg, **`194.1 s` `MTTR`** (`$5.09 / 1M`) on `4/4` | **`2.34x–10.11x`** lower spike GPU waste |
+| **Colocated NVLink worker `SIGKILL`** | `PeerRelease` frees `123 GiB -> 6 MiB` in **`90–92 s`**, readmits **`8 / 8` GPUs** in `~380 s` | Surviving peers pin `~165 GiB` HBM indefinitely, so respawns OOM (`7 / 8` GPUs until full-node restart) | Eliminates `12.5%` dead-GPU capacity leak |
 | **Live 8-engine image upgrade (`deploy roll`)** | **`99.65%` SLO attainment**, `12,644 / 12,644` streams (`0` drops) | Requires external Kubernetes pod rollout (`223 GiB` reloads) | Zero drain-window outage on bare-metal SSH hosts |
 
 ### Parameterized `10,000-B200` (`1,250` x 8-GPU node) fleet projection
 
-At `$4.50 / GPU-hr` (`8,760 h/yr` = **`$394.2M / yr`** compute baseline; `$262.8M / yr` at `$3.00 / GPU-hr`; `$569.4M / yr` at `$6.50 / GPU-hr`), applying the measured `Fleet Size Multiplier` (`M`) yields two operator options—**Option A (Cost Cut):** serve the same SLO-compliant token volume on `10,000 / M` GPUs, or **Option B (Capacity Expansion):** keep all `10,000` GPUs active and capture `(M - 1) x 10,000` equivalent GPUs of extra SLO-compliant capacity:
+At `$4.50 / GPU-hr`, `10,000` B200 GPUs cost **`$394.2M / yr`** (`$262.8M / yr` at `$3.00 / GPU-hr`, `$569.4M / yr` at `$6.50 / GPU-hr`). Applying the measured `Fleet Size Multiplier` (`M`) gives operators two choices. Option A (**Cost Cut**) serves the same SLO-compliant volume on `10,000 / M` GPUs. Option B (**Capacity Expansion**) keeps `10,000` GPUs active for `(M - 1) x 10,000` extra equivalent GPUs:
 
 | Serving Regime Replaced by Narwhal Adaptive | Measured Fleet Multiplier (`M`) | Option A: GPUs Needed for Same Goodput (`GPUs Saved`) | Option A: Annual / 3-Year TCO Saved (`@ $4.50/GPU-hr`) | Option B: Extra Equivalent B200 Capacity on `10,000` GPUs |
 | --- | ---: | ---: | ---: | ---: |
 | **Dynamo `8x` Aggregated** (`Qwen4-35B`, high-speed `TPOT <= 12 ms` coding SLA) | **`1.30x`** (`1.28x` `3x` med.) | `7,692–7,813` (**`2,187–2,308` saved**) | **`$86.2M–$91.0M / yr`** (**`$258.7M–$272.9M / 3 yr`**) | **`+2,800 to +3,000` eq. B200s** (`+28–30%` revenue capacity) |
 | **Dynamo `8x` / `4x` Aggregated** (`1.4x` burst windows, `TPOT <= 45 ms`) | **`1.20x` (15m) – `2.34x` (spike)** | `4,274–8,333` (**`1,667–5,726` saved**) | **`$65.7M / yr`** (15m) – **`$225.7M / yr`** (spike sizing) | **`+2,000` (15m) to `+13,400` (spike) eq. B200s** |
 | **Dynamo + Live SLA Planner** (`Qwen3-235B` `TP2 x 4`, `TPOT <= 25–70 ms`) | **`1.57x` tok** (**`6.83x` req**) | `6,369` tok / `1,464` req (**`3,631` tok GPUs saved**) | **`$143.1M / yr`** (**`$429.4M / 3 yr`**) | **`+5,700` eq. B200s** (token goodput) |
-| **Dynamo Static Disaggregated** (`4/4` `Qwen4` `1.67–2.02x`; `2/2` `235B` `25 ms` `2.51x`) | **`1.67x – 2.51x`** | `3,984–5,988` (**`4,012–6,016` saved**) | **`$158.2M–$237.2M / yr`** (**`$474.5M–$711.5M / 3 yr`**) | **`+6,700 to +15,100` eq. B200s** |
+| **Dynamo Static Disaggregated** (`4/4` `Qwen4` `1.67–2.02x`, `2/2` `235B` `25 ms` `2.51x`) | **`1.67x – 2.51x`** | `3,984–5,988` (**`4,012–6,016` saved**) | **`$158.2M–$237.2M / yr`** (**`$474.5M–$711.5M / 3 yr`**) | **`+6,700 to +15,100` eq. B200s** |
 
-*Note on loose-SLA batch/chat workloads:* When decode interactivity is unconstrained (`TPOT <= 35–45 ms`) and traffic stays below `1.0x` steady capacity with zero overload spikes, `Dynamo` Aggregated delivers `4%–8%` higher raw token throughput (`M = 0.92x–0.96x`) at `+5.3%` to `+7.6%` higher `Wh / 1k` and `1.36x–1.85x` higher `p99` TPOT. Narwhal's TCO advantage targets production deployments that require disaggregated `TPOT` interactivity (`<= 12–25 ms`), burst resilience, or multi-phase P/D elasticity.
+*Note on loose-SLA batch/chat workloads:* Under loose `TPOT` bounds (`<= 35–45 ms`) below `1.0x` steady capacity, `Dynamo` Aggregated delivers `4%–8%` higher raw throughput (`M = 0.92x–0.96x`). It draws `+5.3%` to `+7.6%` higher `Wh / 1k` and increases `p99` TPOT by `1.36x–1.85x`. Narwhal's TCO advantage targets deployments requiring interactive `TPOT` (`<= 12–25 ms`), burst resilience, or multi-phase P/D elasticity.
 
 ---
 

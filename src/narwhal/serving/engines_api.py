@@ -224,8 +224,9 @@ def add_engine_routes(
         iid: str = Path(description="ID of the engine to remove"),
         deadline_s: float = Query(
             300.0,
-            description="Seconds the drain may take before the engine is past its deadline; "
-            "positive",
+            description=(
+                "Seconds the drain may take before exceeding its deadline (must be positive)"
+            ),
         ),
     ) -> Response:
         if not controls_fleet(router):

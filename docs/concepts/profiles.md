@@ -83,7 +83,7 @@ The router applies fitted curves only inside their measured bounds. Each profile
 
 For example, when `decode_max_requests` is `8`, a ninth concurrent stream falls outside the measured domain. The scheduler sees zero headroom for nine streams, so no decode estimate meets budget. The role controller assigns an infinite TPOT ratio to splits requiring nine streams per decode engine (see [Role control](role-control.md#split-score)). Re-profile with a wider sweep to serve higher concurrency (see [Profiling engines](../measure/profiling.md)).
 
-When multiple engines share a GPU, each engine keeps one profile per group role mix and engine role, and the router selects the profile matching the group's live split.
+When multiple engines share a GPU, each engine stores one profile per group role mix and role. The router selects the profile matching the group's live split.
 
 ## Validation
 

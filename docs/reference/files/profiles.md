@@ -200,4 +200,4 @@ For each build, the router reads the top-level document when `contract_fingerpri
 | `schema_version` | integer | `1`. |
 | `engines` | object | Positive integer sequence limit per engine, keyed by engine ID, derived from each engine's launch settings. |
 
-`engines` must list every engine in the fleet and no extra IDs. `narwhal-profile --limits` caps each engine's decode concurrency sweep at this limit, or for SGLang and TensorRT-LLM at the lower of this limit and the engine's attested sequence limit. See [Sequence limit](../../concepts/attestation.md#sequence-limit).
+`engines` must list every engine in the fleet and no extra IDs. `narwhal-profile --limits` caps each engine's decode concurrency sweep at this limit. On SGLang and TensorRT-LLM, it uses the lower of this limit and the attested sequence limit. See [Sequence limit](../../concepts/attestation.md#sequence-limit).

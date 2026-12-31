@@ -102,26 +102,27 @@ Under `individual`, backends can schedule peer release rounds after an engine le
 
 Membership is the ordered list of engine entries in the router, versioned by a generation counter starting at `0` in the fleet file. Each join or leave publishes a new list at `generation + 1` without mutating existing entries. `GET /narwhal/engines` returns the generation, member entries, and leaving engines.
 
-### Join
-
-`POST /narwhal/engines` adds one engine. The router rejects the request with HTTP 409 before probing when:
+Both `POST /narwhal/engines` (join) and `DELETE /narwhal/engines/{iid}` (leave) reject requests with HTTP 409 when:
 
 - `recovery.engine_restart_policy` is `whole_wave`, or `engine_contract` is missing or incomplete.
+- The target engine belongs to a shared-device group.
+- Any member is not `active` (except a leave targeting an engine that is already `drained`, `deadline_exceeded`, or `blocked`).
+
+### Join
+
+`POST /narwhal/engines` adds one engine. Beyond the shared checks above, the router returns HTTP 409 before probing when:
+
+- `attestation_url` is missing.
 - The candidate's `iid`, URL, or `attestation_url` already belongs to a member.
-- `attestation_url` is missing, or the candidate belongs to a shared-device group.
-- Any current member is not `active`.
 
 Next, the router checks the candidate's attestation against `engine_contract`, checks profiles and calibration for the proposed fleet, and runs single-engine [readmission checks](#readmission-checks). If every check passes and neither membership nor lease ownership changed in the meantime, the router publishes the new generation and loads the candidate's profiles. Rejected joins leave router state unchanged.
 
 ### Leave
 
-`DELETE /narwhal/engines/{iid}` drains an engine and removes it from membership. The router returns HTTP 404 for an unknown `iid`, and rejects the request with HTTP 409 when:
+`DELETE /narwhal/engines/{iid}` drains an engine and removes it from membership. The router returns HTTP 404 for an unknown `iid`. Beyond the shared checks above, it returns HTTP 409 when:
 
 - `deadline_s` is not positive.
-- `recovery.engine_restart_policy` is `whole_wave`, or `engine_contract` is missing or incomplete.
-- The engine belongs to a shared-device group.
-- Any member is not `active`, except when the target itself is already `drained`, `deadline_exceeded`, or `blocked` (which skips draining).
-- Removing the engine would leave zero eligible engines, or fewer than `controller.min_prefill + controller.min_decode` engines.
+- Removal would leave zero eligible engines, or fewer than `controller.min_prefill + controller.min_decode` engines.
 
 For an already-drained idle engine, the router removes it immediately and returns HTTP 200. Otherwise, the router flags the record `leaving` and returns HTTP 202 while the engine drains. If the router cannot read the process start time, it marks the engine `blocked` and returns HTTP 503. Once the engine reaches `drained` with no resident requests or pending handoffs, a monitoring pass removes it and increments the generation. Removal also clears its lifecycle, health, and trust state.
 
@@ -144,7 +145,7 @@ The router rejects `PUT /narwhal/engine-builds` when:
 - Another next build is already registered.
 - The router is a standby or fenced router (returns HTTP 503).
 
-With a router pair, the primary router replicates accepted build state in its handoff to the standby router. Call `PUT /narwhal/engine-builds/evidence` on every router in the pair to update next-build profiles and calibration before joins or promotion.
+In a primary-standby pair, the primary replicates accepted build state in its handoff snapshot. Call `PUT /narwhal/engine-builds/evidence` on every router in the pair to update next-build profiles and calibration before joins or promotion.
 
 While two builds are active:
 

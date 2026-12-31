@@ -66,7 +66,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--name` | string | | Fleet name for `--target ssh`, saved as spec.ssh.monitoring.fleetName (default: first-fleet). This name sets the metric fleet label and the run-directory name. |
 | `--router-pair` | flag | | Add a standby router, HAProxy, and the lease witness (requires 3 or more hosts). Places HAProxy and the witness on the first host in `--hosts` without GPUs, or on the third host when every host has GPUs (for `--target ssh`). |
 | `--model-token-env` | string | | Workstation environment variable holding the token for a private hf:// or s3:// source on `--target ssh`. Fetches with this token and saves it as modelToken in the secrets file. |
-| `--gpus-per-engine` | integer | two engines on one host, or one per host | GPUs per engine in spec.engines.nodes for `--target ssh` or spec.engines.gpusPerEngine for `--target kubernetes`. On SSH hosts, N divides each host's GPU count evenly. |
+| `--gpus-per-engine` | integer | two engines on one host, or one per host | GPU count in spec.engines.nodes (`--target ssh`) or spec.engines.gpusPerEngine (`--target kubernetes`). On SSH hosts, N divides each host's GPUs evenly. |
 | `--interface` | string | default-route interface | Network interface for spec.engines.fabricInterface on `--target ssh`, omitted for ucx_tcp bridges. |
 | `--run` | path | runs/dev | Run directory where init writes fleet.yaml and downloads for `--target local`. |
 | `--template` | string | direct-ernie45-03b-v1.json | Installed dev-template name or template file path for `--target local`. |
@@ -76,7 +76,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--hosts` | string, repeatable | | SSH destination for each engine host on `--target ssh`, such as deploy@host-a. Repeat `--hosts` or separate hosts with commas. |
 | `--known-hosts` | string | | Known-hosts file containing each host's pinned SSH key in spec.ssh.knownHosts for `--target ssh`. |
 | `--jump` | string | | SSH jump host in spec.ssh.jump used to reach fleet hosts on `--target ssh`. |
-| `--model` | string | | Checkpoint path or hf://OWNER/NAME or s3://BUCKET/PREFIX source on `--target ssh`, served model name or remote source on `--target kubernetes`, or local checkpoint path matching template checksums on `--target local`. |
+| `--model` | string | | Checkpoint path or hf:// or s3:// source (`--target ssh`), model name or source (`--target kubernetes`), or local checkpoint matching template checksums (`--target local`). |
 | `--engine-key` | flag | | Generate an engine API key in the secrets file for `--target ssh`. |
 | `--backend` | string | backend from the launch policy | Engine backend in `NARWHAL_ENGINE_BACKEND` for `--target ssh` or `--target kubernetes`. |
 | `--transport` | `ucx_tcp` or `ucx_rdma` | | KV-handoff transport in `NARWHAL_TRANSFER_TRANSPORT` for `--target ssh` or `--target kubernetes`. With `ucx_tcp` on SSH hosts, init caps context at 8192 tokens unless one NVLink host runs all engines. By default discover selects `ucx_rdma` across hosts with an HCA, or `ucx_tcp` otherwise. |

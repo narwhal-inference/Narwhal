@@ -54,7 +54,7 @@ After a release change on SSH hosts, `run` executes `images` and later stages. `
 
 If you set `spec.calibration.samples` in the fleet file, `narwhal deploy` keeps that override instead of using the default of `10`. Lower or remove the override if you want faster calibration.
 
-`plan` and `run` normally inspect engine hosts inside a container from the release's host image, and print a note when a host does not have that image yet. Before `images` pulls the new image, if `spec.slo.ttftS` is set, both commands run `nvidia-smi` directly on each host to check GPUs and NVLink. They use those results for the [first-token budget estimate](../concepts/profiles.md#first-token-budget-estimate) and default any unset multi-host transport to `ucx_tcp`.
+`plan` and `run` normally inspect engine hosts inside a container from the release host image. Both commands print a note when a host does not have that image yet. Before `images` pulls the new image, if `spec.slo.ttftS` is set, both commands run `nvidia-smi` directly on each host to check GPUs and NVLink. They use those results for the [first-token budget estimate](../concepts/profiles.md#first-token-budget-estimate) and default any unset multi-host transport to `ucx_tcp`.
 
 ### Run the deployment
 
@@ -148,7 +148,7 @@ narwhal deploy run --target kubernetes
 
 When `spec.release.version` differs from the last reconciled release, `narwhal deploy plan --target kubernetes` marks every stage after `access` with `runs: release changed`. Without `spec.release`, `plan` cannot detect a chart upgrade and reports stages as held.
 
-If the pinned release manifest lists images that do not match the chart values, the controller marks the fleet `Stalled` and reports the mismatched image and chart value.
+If a pinned release manifest image differs from the chart values, the controller marks the fleet `Stalled` and reports the mismatch.
 
 ### Check the fleet
 
@@ -164,14 +164,12 @@ narwhal deploy status --target kubernetes
 
 Changing only `spec.engines.image`, `spec.release`, or chart Narwhal images rolls a running Kubernetes fleet while serving. The router `StatefulSet` uses `OnDelete`. The controller checks router-pair health and replaces the standby pod first. Once the upgraded standby reports `shadowing`, the controller fails over and replaces the primary pod.
 
-Requirements:
+Kubernetes rolls share the engine-image fleet-size rule, `active` and `in placement` check, and unchanged model and KV layout rule with [SSH rolls](#roll-an-engine-image-on-ssh-hosts). Only `spec.engines.image` or `spec.release` may change since the last passed reconciliation, and four Kubernetes rules apply:
 
-- For an engine-image roll, at least six unpinned engines (or five pinned engines), with at least two able to prefill and two able to decode.
-- For a release-only roll with sidecar pod replacement, at least three engines with at least two able to prefill and two able to decode. On a two-engine fleet, the controller keeps the running engine pods in place and rolls the router pair and HAProxy.
-- For engine pod replacement, `spec.recovery.engineRestartPolicy` is `individual`, and no engine belongs to a shared-device group.
+- Both router pods must be healthy before rolling.
+- Any engine or sidecar pod replacement requires `spec.recovery.engineRestartPolicy: individual` and zero engines in a shared-device group.
+- A release-only roll that replaces sidecar pods requires at least three engines, including two prefill-capable and two decode-capable engines. On a two-engine fleet, the controller keeps the running engine pods in place and rolls only the router pair and HAProxy.
 - On multi-engine nodes, `spec.engines.launch` sets `UCX_CUDA_IPC_CACHE=n` for CUDA IPC on vLLM (UCX 1.22+), or `MOONCAKE_PROTOCOL` to `tcp` or `rdma` on SGLang.
-- Every engine shows `active` and `in placement` in `narwhal fleet status`, and both router pods are healthy.
-- Only `spec.engines.image` or `spec.release` changed since the last passed reconciliation. Any new engine image must keep the same model and KV cache layout.
 
 For a Narwhal release upgrade, first apply the new CRD and upgrade the Helm chart. Then update `spec.release` or `spec.engines.image` in the fleet file and run:
 

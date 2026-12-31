@@ -187,7 +187,7 @@ COMPLETIONS = Page(
             "- `expired`: The request deadline, `serving.request_timeout_s`, passed.\n"
             "- `failed`: The request failed for another reason, such as an engine failure.\n\n"
             "When `P0` decode pressure preempts an active `P2` stream, the router aborts upstream "
-            'generation and finishes the stream with `finish_reason: "preempted"`, a '
+            'generation. It closes the stream with `finish_reason: "preempted"`, a '
             "`narwhal_resume` object (`preempted`, `generated_tokens`, and `reason`), and "
             "`data: [DONE]`. On non-streaming `P2` requests, the router returns HTTP 200 with "
             '`finish_reason: "preempted"` and the same `narwhal_resume` object.\n\n'
@@ -524,8 +524,8 @@ CONTROL = Page(
     lead=(
         (
             "Authentication",
-            "A request to the router needs the router control token, the value of "
-            "`NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it "
+            "Control requests require `Authorization: Bearer <token>` matching "
+            "`NARWHAL_ROUTER_TOKEN` on the router. Without it "
             "the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of "
             "type `unauthenticated` and code `router_token_required`. Non-read requests "
             "(`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB (16 MiB on "
@@ -838,10 +838,10 @@ CONTROL = Page(
         Route(
             "GET",
             "/narwhal/targets",
-            "Returns one Prometheus HTTP service discovery target group for each engine, with "
-            "the labels `iid`, `backend`, `__scheme__` and `__metrics_path__`. When the fleet "
-            "sets an engine API key and the backend needs it to read the engine, the target is "
-            "the `/v1/engine-metrics` route of the engine's attestation sidecar. Prometheus sends "
+            "Returns one Prometheus HTTP service discovery target group per engine with labels "
+            "`iid`, `backend`, `__scheme__`, and `__metrics_path__`. When an engine API key is "
+            "required to scrape metrics, the target points to `/v1/engine-metrics` on the "
+            "attestation sidecar. Prometheus sends "
             "the control token with each discovery request. For the scrape setup, see [Setting up "
             "monitoring](../../observe/monitoring.md).",
             table(
@@ -856,10 +856,9 @@ CONTROL = Page(
             "GET",
             "/narwhal/handoff",
             "Returns the live [state handoff](../files/router-state.md#state-handoff) of the "
-            "router, signed in the `X-Narwhal-Handoff-Signature` header. A standby router reads "
-            "it to shadow the primary and sends a new nonce with each request, so that a recorded "
-            "response cannot pass as a later one. The response carries `Cache-Control: no-store`, "
-            "so that a cache between the routers does not return an earlier response. See "
+            "router, signed in `X-Narwhal-Handoff-Signature`. A standby router reads it with a "
+            "fresh nonce per request so recorded responses cannot replay. The response sets "
+            "`Cache-Control: no-store` so intermediate caches never serve stale state. See "
             "[Signature](../files/router-state.md#signature).",
             table(
                 CONTROL_STATUS,

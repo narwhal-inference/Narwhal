@@ -714,8 +714,8 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         "--gpus-per-engine",
         type=_gpus_per_engine,
         metavar="N",
-        help="GPUs per engine in spec.engines.nodes for --target ssh or spec.engines.gpusPerEngine "
-        "for --target kubernetes. On SSH hosts, N divides each host's GPU count evenly "
+        help="GPU count in spec.engines.nodes (--target ssh) or spec.engines.gpusPerEngine "
+        "(--target kubernetes). On SSH hosts, N divides each host's GPUs evenly "
         "(default: two engines on one host, or one per host)",
     )
     action.add_argument(
@@ -778,9 +778,8 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--model",
         metavar="PATH",
-        help="checkpoint path or hf://OWNER/NAME or s3://BUCKET/PREFIX source on --target ssh, "
-        "served model name or remote source on --target kubernetes, or local checkpoint path "
-        "matching template checksums on --target local",
+        help="checkpoint path or hf:// or s3:// source (--target ssh), model name or source "
+        "(--target kubernetes), or local checkpoint matching template checksums (--target local)",
     )
     action.add_argument(
         "--engine-key",

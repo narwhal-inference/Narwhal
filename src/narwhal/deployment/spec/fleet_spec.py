@@ -722,7 +722,9 @@ def ssh_env(
             env[name] = str(secrets[key])
     for host, password in (secrets.get(SSH_LOGIN_MAP) or {}).items():
         if host not in hosts.destinations:
-            problems.append(f"secrets file: {SSH_LOGIN_MAP}.{host} names no host of spec.ssh.hosts")
+            problems.append(
+                f"secrets file: {SSH_LOGIN_MAP}.{host} does not match any host in spec.ssh.hosts"
+            )
         elif password:
             env[hosts.variables.get(host, f"NARWHAL_{host}") + "_PASSWORD"] = str(password)
 

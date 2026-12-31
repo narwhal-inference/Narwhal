@@ -14,7 +14,7 @@ Prefill engines process incoming prompts, and decode engines generate output tok
 Every evaluation produces one of three outcomes:
 
 - The controller switches one engine to an adjacent split with a lower [score](#split-score) (`applied`).
-- The controller keeps the current split (`held`, with a reason) when demand is too low, neither adjacent split passes [eligibility rules](#rules-that-admit-a-move), or a proposal needs more [confirmations](#confirmations).
+- The controller keeps the current split (`held`) when demand is too low, adjacent splits fail [eligibility rules](#rules-that-admit-a-move), or a move needs more [confirmations](#confirmations).
 - The controller admits a move that a [guard](#guards-on-the-move) then blocks (`blocked`), such as cooldown, dwell time, or a pin.
 
 Backends apply role switches in two ways. On vLLM, TensorRT-LLM, and llama.cpp (router-assigned roles), the router updates the role locally without contacting the engine. On SGLang (engine-held roles), the router sends a switch request to the engine. Engines with `pin` set in the fleet file stay in their assigned role.
@@ -26,13 +26,14 @@ When a router starts or takes over without a [state handoff](../reference/files/
 - When `controller.opening_prefill` is above `0`, the router uses that prefill engine count.
 - When `controller.opening_prefill` is `0`, the router evaluates 256-token outputs across three prompt lengths. It uses the shortest, geometric mean, and longest lengths in all profiles' overlapping range (or 1,024 tokens without measured ranges). Using the profiles and TPOT target, it picks the split that maximizes worst-case throughput share relative to each prompt length's optimal split.
 
-Before applying the opening split, the router waits for engine verification and any active restart wave. It includes unavailable engines in the split count and obeys `min_prefill` and `min_decode`. The router picks decode engines from the node (`engines[].node`, or the `url` host when `node` is empty) with the fewest prefill engines first. This spreads prefill and decode across nodes on Kubernetes and SSH hosts alike. On a mixed-capacity fleet, the router chooses which engine shapes move to prefill based on profiled prefill and decode rates. Within each chosen shape, it picks engines from the node with the fewest prefill engines first. If unavailable engines or [guards](#guards-on-the-move) leave the opening split short, later evaluations adjust it. In advisory mode, the router records only the first move.
+Before applying the opening split, the router waits for engine verification and any active restart wave. It includes unavailable engines in the split count and obeys `min_prefill` and `min_decode`. The router picks decode engines from the node (`engines[].node`, or the `url` host when `node` is empty) with the fewest prefill engines first. On a mixed-capacity fleet, the router chooses which engine shapes move to prefill based on profiled prefill and decode rates. Within each chosen shape, it picks engines from the node with the fewest prefill engines first. If unavailable engines or [guards](#guards-on-the-move) leave the opening split short, later evaluations adjust it. In advisory mode, the router records only the first move.
 
 The router keeps the fleet file's initial roles when any of these conditions holds:
 
 - The fleet file already assigns at least as many prefill engines as the opening split.
 - Engines share a device, or every available decode engine is pinned.
-- `controller.opening_prefill` is `0`, and any engine doesn't have a profile, measured profile ranges do not overlap, a reference prompt falls outside a profile, or engines cannot meet the TPOT target.
+- `controller.opening_prefill` is `0`, and any engine is missing a profile or cannot meet the TPOT target.
+- `controller.opening_prefill` is `0`, and profile ranges do not overlap or exclude a reference prompt.
 
 ## Evaluation timing
 
@@ -48,7 +49,7 @@ From this history, the controller expresses each phase's demand in engine equiva
 
 | Phase | Engine-equivalent demand |
 | --- | --- |
-| Prefill work | Predicted prefill seconds for window arrivals divided by `window_s`, multiplied by the median [prefill correction](placement.md#prefill-correction) across prefill engines. Cached GPU and host-RAM prefixes lower predicted prefill time. |
+| Prefill work | Predicted prefill seconds for window arrivals divided by `window_s`, scaled by the median [correction factor](placement.md#prefill-correction) across prefill engines. Cached GPU and host-RAM prefixes lower predicted prefill time. |
 | Decode work | Expected decode requests per second divided by the per-engine [request rate](profiles.md#decode-plane) that meets `slo.tpot_s` (using prompt length, expected output length, and slot time). The controller clamps decode work to at least the fleet's mean resident decode load over the window. |
 
 When the window includes unsized arrivals, the controller scales both estimates by total arrivals divided by sized arrivals.
@@ -145,7 +146,7 @@ A split is settled while every adjacent split lowers the objective by less than 
 
 While a departure leads, the controller changes scoring and direction rules:
 
-- It scores the first move on recent demand, and scores later moves on recent demand once one confirmation period passes (or immediately when reversing recent reactive moves).
+- It scores the first move on recent demand. Later moves use recent demand after one confirmation period, or immediately when reversing recent reactive moves.
 - After the first move, it blocks moves in the reverse direction (such as `departure toward decode holds the reverse move`), except moves to prefill during a prefill surge or [projected TTFT](#projected-ttft) recovery.
 
 A departure expires `controller.reactive.window_s` after starting, or earlier if recent demand stops favoring its direction before the first move. Once the first move runs, the departure keeps leading even if recent arrivals drop below `controller.reactive.min_arrivals`. It stops leading when recent demand favors the reverse direction or matches window demand for `controller.reactive.step_s`.
@@ -205,7 +206,7 @@ When `controller.advisory` is enabled, the controller records proposed moves as 
 
 On router-assigned backends, a role change applies immediately. The router places new requests under the updated split, lets resident requests finish, and records drain time in `drained_s`.
 
-On engine-held backends, an engine must finish active work before switching roles. When every engine in the source role is busy, the controller withholds new placements from the least-loaded one for `3 * controller.reactive.step_s`, renews that hold while work remains, and records `blocked`. Once the engine is idle, the router withholds placements and sends the switch request:
+On engine-held backends, an engine must finish active work before switching roles. When every source engine is busy, the controller withholds new placements from the least-loaded engine for `3 * controller.reactive.step_s`. It renews that hold while work remains and records `blocked`. Once the engine is idle, the router withholds placements and sends the switch request:
 
 - If the engine refuses or times out, the router ejects it with cause `role_switch`.
 - If the router hits file-descriptor or memory exhaustion, it places the engine under `holds.role_switch` (see [Holds](../reference/http-api/state.md#holds)). It retries after 1, 2, 4, 8, and then every 15 s until confirmed. Other role changes wait during retries. The router cancels retries if the engine drains, leaves, switches roles, or gets ejected, or if the router loses its lease.
@@ -225,7 +226,7 @@ Both urgent paths run between regular passes and record `held` if any available 
 
 ### Projected TTFT
 
-When a request arrives, the controller projects TTFT starting from the oldest waiting request, assigning each to the prefill engine that finishes earliest after corrected resident work. If projected TTFT exceeds `slo.ttft_s`, the controller schedules an urgent evaluation.
+When a request arrives, the controller projects TTFT starting from the oldest waiter. It assigns each waiter to the prefill engine that finishes earliest after resident work. If projected TTFT exceeds `slo.ttft_s`, the controller schedules an urgent evaluation.
 
 During that evaluation, the controller re-projects the worst waiting request and stops if it now fits within `slo.ttft_s`. Otherwise, the controller admits a move of one decode engine to prefill after one evaluation (inside or outside a [departure](#recent-demand)) when all four conditions hold:
 

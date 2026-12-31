@@ -171,7 +171,7 @@ Load balancers route client traffic to a router while `/ready` returns HTTP 200.
 | `engine identity validation pending` | The router is checking engine process identities. |
 | `no available engines` | Zero healthy engines are available for placement. |
 
-`control_ready` is `true` whenever the router controls the fleet (holds the lease, or runs without a lease store) and its monitoring loop is healthy, even with zero available engines. `epoch` and `holder` report the router's current lease view.
+`control_ready` is `true` whenever the router controls the fleet (with a valid lease or no lease store) and monitoring is healthy. It stays `true` even with zero available engines. `epoch` and `holder` report the router's current lease view.
 
 While `/ready` returns HTTP 503, completion routes also return HTTP 503 (see [Completion routes](../reference/http-api/completions.md)).
 
