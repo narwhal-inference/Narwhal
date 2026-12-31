@@ -703,7 +703,7 @@ class FleetRequests:
             sts_name = deployment.engine_stages.statefulset_name(erole)
             sts_members.setdefault(sts_name, set()).add(eid)
 
-        target_set = set(engine_ids)
+        target_set = set(engine_ids) | set(store.load())
         scaled_sts: set[str] = set()
         for idx, entry in enumerate(targets):
             iid = str(entry["iid"])
