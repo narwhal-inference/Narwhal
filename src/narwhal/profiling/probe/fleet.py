@@ -135,12 +135,26 @@ def pool_size(
     return widest * legs * lanes + engines
 
 
-def _fixed_role(spec: EngineSpec, launch: Mapping[str, Any] | None = None) -> Role | None:
-    """Return `spec`'s fixed serving role when its launch disables role switching, else None."""
+def _fixed_role(
+    spec: EngineSpec,
+    launch: Mapping[str, Any] | None = None,
+    *,
+    engines: list[EngineSpec] | None = None,
+    launches: Mapping[str, dict] | None = None,
+) -> Role | None:
+    """Return `spec`'s fixed profiling role when launch or peer limits prevent role switching."""
     if role_switch_disabled(launch):
         raw = launch.get("launch_role") if isinstance(launch, Mapping) else None
         if raw in (Role.PREFILL.value, Role.DECODE.value):
             return Role(raw)
+        return spec.role
+    if (
+        spec.pin
+        and engines is not None
+        and not any(
+            peer.iid != spec.iid and _peer_can_serve(peer, spec.role, launches) for peer in engines
+        )
+    ):
         return spec.role
     return None
 
@@ -186,7 +200,7 @@ def _lane_peers(
     launches: Mapping[str, dict] | None = None,
 ) -> dict[Role, EngineSpec]:
     """Map each profiled role of `spec` to a peer engine serving the opposite role."""
-    fixed = _fixed_role(spec, (launches or {}).get(spec.iid))
+    fixed = _fixed_role(spec, (launches or {}).get(spec.iid), engines=engines, launches=launches)
     roles = (fixed,) if fixed is not None else (Role.PREFILL, Role.DECODE)
     needed_peer_roles = tuple(_other(role) for role in roles)
     pool = lane if len(lane) > 1 else engines
@@ -1000,7 +1014,18 @@ class _Profiler:
         engine_evidence["generation_evidence"] = generation.document
         samples = kept[1] if kept is not None and kept[0] == generation.process_digest else None
         roles = None
-        fixed_role = _fixed_role(spec, self.launches.get(spec.iid))
+        fixed_role = _fixed_role(
+            spec,
+            self.launches.get(spec.iid),
+            engines=(
+                cfg.engines
+                if self.pairing is not None
+                and self.switcher.engine_held
+                and colocation.partner is None
+                else None
+            ),
+            launches=self.launches,
+        )
         if self.pairing is not None and self.switcher.engine_held:
             if colocation.partner is not None:
                 peer_map: dict[Role, EngineSpec] = {

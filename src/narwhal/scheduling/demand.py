@@ -8,7 +8,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from statistics import median
 
-from ..profiling.model import Profile
+from ..profiling.model import Profile, has_decode_model, has_prefill_model
 from ..types import Request, Role
 from .capacity import decode_token_weights, profiles_homogeneous
 from .monitor import InstanceMonitor
@@ -295,7 +295,8 @@ class DemandModel:
             if eff_correction > 0.0
             else self.scheduler.slo.tpot_s
         )
-        live_caps = [p.max_tokens(budget, 1) for p in live_profiles]
+        live_decode = tuple(p for p in live_profiles if has_decode_model(p))
+        live_caps = [p.max_tokens(budget, 1) for p in live_decode]
         mean_live_cap = (
             math.fsum(live_caps) / len(live_caps)
             if live_caps and all(0.0 < cap < math.inf for cap in live_caps)
@@ -306,7 +307,7 @@ class DemandModel:
         track_p01 = self.p01_residency is not None
         for inst in self.monitor.instances.values():
             profile = self.scheduler.profiles.get(inst.iid)
-            if profile is None or not inst.decode:
+            if profile is None or not inst.decode or not has_decode_model(profile):
                 continue
             correction = self.monitor.decode_correction(inst.iid)
             ceiling = profile.max_tokens(
@@ -443,15 +444,18 @@ class DemandModel:
         demand_complete = parsed > 0 or not unsized
         prefill = 0.0
         beyond = 0
+        prefill_profiles = tuple(p for p in profiles if has_prefill_model(p))
         prices = self._prices_for(profiles, prefill_iids)
         for row in arrivals_win.rows(h0):
             shape = (row.value.input_len, row.value.cached, row.value.host_cached)
             if shape not in prices:
                 prices[shape] = (
                     self._arrival_price(profiles, *shape, prefill_iids),
-                    not all(p.covers_prefill(shape[0]) for p in profiles),
+                    not all(p.covers_prefill(shape[0]) for p in prefill_profiles),
                 )
             cost, outside = prices[shape]
+            if not prefill_profiles:
+                demand_complete = False
             prefill += cost * row.count / span
             if outside:
                 beyond += row.count
@@ -556,6 +560,9 @@ class DemandModel:
         correction: float,
         first_token_wait_s: float,
     ) -> float | None:
+        decode_profiles = tuple(p for p in profiles if has_decode_model(p))
+        if not decode_profiles:
+            return 0.0
         input_len, output_len = key
         context = input_len + output_len / 2.0
         values = [
@@ -566,9 +573,9 @@ class DemandModel:
                 correction=correction,
                 first_token_wait_s=first_token_wait_s,
             )
-            for p in profiles
+            for p in decode_profiles
         ]
-        return math.fsum(values) / len(values) if values else None
+        return math.fsum(values) / len(values)
 
     def _pool_prices_for(
         self, prefill_profiles: tuple[Profile, ...]
@@ -591,7 +598,10 @@ class DemandModel:
         cached: tuple[tuple[str, int], ...],
         host_cached: tuple[tuple[str, int], ...] = (),
     ) -> float:
-        times = [batched_prefill_seconds(p, length) for p in prefill_profiles]
+        capable = tuple(p for p in prefill_profiles if has_prefill_model(p))
+        if not capable:
+            return 0.0
+        times = [batched_prefill_seconds(p, length) for p in capable]
         if any(t <= 0.0 for t in times):
             return 0.0
         cold = 1.0 / math.fsum(1.0 / t for t in times)
@@ -607,7 +617,7 @@ class DemandModel:
                 )
                 / t_cold
             )
-            for p, t_cold in zip(prefill_profiles, times, strict=True)
+            for p, t_cold in zip(capable, times, strict=True)
             if warm_prefill_time(p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0))
             is not None
         )
@@ -625,7 +635,8 @@ class DemandModel:
         correction: float | None = None,
     ) -> tuple[float, bool]:
         """Compute arrival decode load as a fraction of `decode_profiles`' combined capacity."""
-        if not decode_profiles:
+        capable_decode = tuple(p for p in decode_profiles if has_decode_model(p))
+        if not capable_decode:
             return 0.0, False
         window = horizon_s if horizon_s is not None else window_s
         span = min(window, max(step_s, now - self.started_at))
@@ -636,10 +647,10 @@ class DemandModel:
         estimates = self._output_estimates() if estimates is None else estimates
         correction = self._decode_correction() if correction is None else correction
         first_token_wait = round(self.scheduler.slot_lead_s() + self.scheduler.handoff_s(), 3)
-        capacities = self._capacities_for(decode_profiles, correction, first_token_wait)
+        capacities = self._capacities_for(capable_decode, correction, first_token_wait)
         buckets = self._shapes_for(estimates)
         expected_decode = 0.0
-        pool_size = len(decode_profiles)
+        pool_size = len(capable_decode)
         for expected_row in self.expected_decode.rows(h0):
             input_len, wanted_len = expected_row.value
             expected_shape = (input_len, wanted_len, expected_row.overflow)
@@ -664,13 +675,13 @@ class DemandModel:
             key, exact = shapes
             if key not in capacities:
                 capacities[key] = self._shape_capacity(
-                    decode_profiles, key, correction, first_token_wait
+                    capable_decode, key, correction, first_token_wait
                 )
             capacity = capacities[key]
             if not capacity:
                 if exact not in capacities:
                     capacities[exact] = self._shape_capacity(
-                        decode_profiles, exact, correction, first_token_wait
+                        capable_decode, exact, correction, first_token_wait
                     )
                 capacity = capacities[exact]
             if not capacity:
@@ -699,13 +710,14 @@ class DemandModel:
         parsed = self.arrivals.count(h0)
         unsized = self.unsized.count(h0) + self.unsized_pending
         scale = (parsed + unsized) / parsed if parsed else 1.0
+        capable_prefill = tuple(p for p in prefill_profiles if has_prefill_model(p))
         prefill = 0.0
-        if prefill_profiles:
-            prices = self._pool_prices_for(prefill_profiles)
+        if capable_prefill:
+            prices = self._pool_prices_for(capable_prefill)
             for row in self.arrivals.rows(h0):
                 shape = (row.value.input_len, row.value.cached, row.value.host_cached)
                 if shape not in prices:
-                    prices[shape] = self._pool_arrival_price(prefill_profiles, *shape)
+                    prices[shape] = self._pool_arrival_price(capable_prefill, *shape)
                 prefill += prices[shape] * row.count / span
         decode_load, complete = self.price_decode_pool_load(
             now,
@@ -716,7 +728,7 @@ class DemandModel:
             estimates=estimates,
             correction=correction,
         )
-        complete = complete and bool(prefill_profiles)
+        complete = complete and bool(capable_prefill)
         return prefill * scale * self._prefill_correction(), decode_load, complete
 
     @staticmethod
@@ -727,15 +739,18 @@ class DemandModel:
         host_cached: tuple[tuple[str, int], ...],
         prefill_iids: Collection[str] | None,
     ) -> float:
+        prefill_profiles = tuple(p for p in profiles if has_prefill_model(p))
+        if not prefill_profiles:
+            return 0.0
         gpu_tokens = dict(cached)
         host_tokens = dict(host_cached)
-        if profiles_homogeneous(profiles):
-            cold = batched_prefill_seconds(profiles[0], length)
+        if profiles_homogeneous(prefill_profiles):
+            cold = batched_prefill_seconds(prefill_profiles[0], length)
             warm = (
                 batched_prefill_seconds(
                     p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0)
                 )
-                for p in profiles
+                for p in prefill_profiles
                 if (prefill_iids is None or p.iid in prefill_iids)
                 and warm_prefill_time(
                     p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0)
@@ -743,10 +758,10 @@ class DemandModel:
                 is not None
             )
             return min((cold, *warm))
-        times = [batched_prefill_seconds(p, length) for p in profiles]
+        times = [batched_prefill_seconds(p, length) for p in prefill_profiles]
         if any(t <= 0.0 for t in times):
             return 0.0
-        cold = len(profiles) / math.fsum(1.0 / t for t in times)
+        cold = len(prefill_profiles) / math.fsum(1.0 / t for t in times)
         warm = (
             cold
             * (
@@ -755,7 +770,7 @@ class DemandModel:
                 )
                 / t_cold
             )
-            for p, t_cold in zip(profiles, times, strict=True)
+            for p, t_cold in zip(prefill_profiles, times, strict=True)
             if (prefill_iids is None or p.iid in prefill_iids)
             and warm_prefill_time(p, length, gpu_tokens.get(p.iid, 0), host_tokens.get(p.iid, 0))
             is not None

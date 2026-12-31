@@ -455,3 +455,78 @@ async def test_fleet_profiling_and_preflight_respect_fixed_decode_sglang_ep(tmp_
     assert slo_rep.failed == []
     assert probe_fleet._fixed_role(n1, launches["n1"]) is Role.DECODE
     assert probe_fleet._fixed_role(n2, launches["n2"]) is None
+
+
+def test_two_engine_asymmetric_pinned_sglang_fleet_profiles_each_engine_in_pinned_role():
+    hw_tp2 = HardwareSpec("NVIDIA B200", 2, 2)
+    hw_dep4 = HardwareSpec("NVIDIA B200", 4, 1, data_parallel=4, expert_parallel=True)
+    n1 = EngineSpec(
+        "n1",
+        "http://e1:8001",
+        Role.PREFILL,
+        pin=True,
+        attestation_url="http://e1:9001/v1/attestation",
+        hardware=hw_tp2,
+    )
+    n2 = EngineSpec(
+        "n2",
+        "http://e2:8002",
+        Role.DECODE,
+        pin=True,
+        attestation_url="http://e2:9002/v1/attestation",
+        hardware=hw_dep4,
+    )
+    engines = [n1, n2]
+    launches = {
+        "n1": {
+            "bootstrap": {"bootstrap_host": "10.0.0.1", "bootstrap_port": 8998},
+            "role_switch": True,
+            "args": ["--tp-size", "2"],
+        },
+        "n2": {
+            "bootstrap": {"bootstrap_host": "10.0.0.2", "bootstrap_port": 8998},
+            "role_switch": False,
+            "launch_role": "decode",
+            "args": ["--tp-size", "4", "--attn-dp-size", "4", "--ep-size", "4"],
+        },
+    }
+
+    assert probe_fleet._fixed_role(n1, launches["n1"], engines=engines, launches=launches) is (
+        Role.PREFILL
+    )
+    assert probe_fleet._fixed_role(n2, launches["n2"], engines=engines, launches=launches) is (
+        Role.DECODE
+    )
+    assert _lane_peers(n1, engines, engines, launches) == {Role.PREFILL: n2}
+    assert _lane_peers(n2, engines, engines, launches) == {Role.DECODE: n1}
+    # Pre-launch discovery in _used_engines also pairs cleanly without launches.
+    assert _lane_peers(n1, engines, engines) == {Role.PREFILL: n2}
+    assert _lane_peers(n2, engines, engines) == {Role.DECODE: n1}
+    cfg = FleetConfig(
+        model="m",
+        engines=engines,
+        slo=SLO(ttft_s=5.0, tpot_s=0.1),
+        backend="sglang",
+        connector="mooncake",
+    )
+    lanes = _profile_lanes(engines, colocated=False, paired=True)
+    assert probe_fleet._used_engines(cfg, engines, lanes, colocated=False, paired=True) == {
+        "n1",
+        "n2",
+    }
+
+    # Adding a third unpinned swing peer lets n1 be paired in both roles again.
+    n3 = EngineSpec("n3", "http://e3:8003", Role.DECODE, hardware=hw_tp2)
+    three = [n1, n2, n3]
+    launches_three = {
+        **launches,
+        "n3": {
+            "bootstrap": {"bootstrap_host": "10.0.0.3", "bootstrap_port": 8998},
+            "role_switch": True,
+            "args": ["--tp-size", "2"],
+        },
+    }
+    assert probe_fleet._fixed_role(n1, launches["n1"], engines=three, launches=launches_three) is (
+        None
+    )
+    assert _lane_peers(n1, three, three, launches_three) == {Role.PREFILL: n3, Role.DECODE: n3}

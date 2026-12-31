@@ -586,3 +586,102 @@ def test_refusal_pressure_caps_at_active_swing_plus_one_without_ratchet(
     policy.note_refusal("slot_wait", priority="P0", at=clock.now)
     second = policy.evaluate(controller, now=clock.now, evidence=_closed_evidence())
     assert (second.action, second.reason, second.desired_swing) == ("hold", "refusal_hold", 3)
+
+
+def test_autoscaling_prices_single_role_ep_profiles_with_swing_engines(
+    clock, store, make_profile, controller_for
+):
+    from narwhal.scheduling.monitor import InstanceMonitor
+    from narwhal.scheduling.scheduler.placement import GlobalScheduler
+    from narwhal.types import Instance
+
+    prefill_only = {
+        "ttft_a": 0.0,
+        "ttft_b": 0.0005,
+        "ttft_c": 0.01,
+        "tpot_slope": 0.0,
+        "tpot_request_slope": 0.0,
+        "tpot_intercept": 0.0,
+        "kv_capacity_tokens": 200_000,
+        "decode_min_requests": 1,
+        "decode_max_requests": 2,
+        "decode_min_kv_tokens": 1,
+        "decode_max_kv_tokens": 2,
+        "prefill_min_tokens": 256,
+        "prefill_max_tokens": 4096,
+    }
+    decode_only = {
+        "ttft_a": 0.0,
+        "ttft_b": 0.0,
+        "ttft_c": 0.0,
+        "tpot_slope": 5e-7,
+        "tpot_intercept": 0.01,
+        "kv_capacity_tokens": 200_000,
+        "decode_min_requests": 1,
+        "decode_max_requests": 128,
+        "decode_min_kv_tokens": 1,
+        "decode_max_kv_tokens": 200_000,
+        "prefill_min_tokens": None,
+        "prefill_max_tokens": None,
+    }
+    swing = {
+        "ttft_a": 0.0,
+        "ttft_b": 0.001,
+        "ttft_c": 0.01,
+        "tpot_slope": 1e-6,
+        "tpot_intercept": 0.01,
+        "kv_capacity_tokens": 100_000,
+        "decode_min_requests": 1,
+        "decode_max_requests": 64,
+        "decode_min_kv_tokens": 1,
+        "decode_max_kv_tokens": 100_000,
+        "prefill_min_tokens": 128,
+        "prefill_max_tokens": 8192,
+    }
+
+    monitor = InstanceMonitor(clock, store)
+    for idx, (iid, role, fields) in enumerate(
+        [
+            ("p_ep", Role.PREFILL, prefill_only),
+            ("d_ep", Role.DECODE, decode_only),
+            ("s1", Role.PREFILL, swing),
+            ("s2", Role.DECODE, swing),
+        ]
+    ):
+        monitor.add(Instance(iid, f"http://{iid}:{8000 + idx}", role))
+        store.put(make_profile(iid, **fields))
+    scheduler = GlobalScheduler(
+        monitor,
+        store,
+        SLO(ttft_s=1.0, tpot_s=0.05),
+        clock=clock,
+        pinned=frozenset({"p_ep", "d_ep"}),
+    )
+    policy = AutoscalingPolicy(
+        AutoscalingConfig(
+            enabled=True,
+            advisory=True,
+            min_engines=2,
+            max_engines=8,
+            target_utilization=0.75,
+            scale_up_confirmations=1,
+            scale_down_confirmations=1,
+        ),
+        clock=clock,
+    )
+    controller = controller_for(scheduler, window_s=60.0, step_s=5.0, autoscaling=policy)
+    controller.demand.started_at = clock.now - 60.0
+
+    # 240 arrivals of 1000 tokens over 60s = 4.0 req/s.
+    # Prefill capacity: p_ep handles 2.0 req/s, each swing handles 1.0 req/s.
+    # At target_utilization=0.75: p_ep absorbs 1.5 req/s, remaining 2.5 req/s needs 2.5 / 0.75
+    # = 3.33 swing engines for prefill alone -> scale_up to >= 4 swing engines!
+    _record_arrivals(controller, clock, count=240, input_len=1000, wanted_len=200, span_s=60.0)
+    decision = policy.evaluate(controller, now=clock.now, evidence=_closed_evidence())
+
+    assert decision.p01_prefill_work == pytest.approx(3.0)
+    assert decision.p01_decode_work > 0.0
+    assert decision.action == "scale_up"
+    assert decision.reason == "utilization"
+    assert decision.desired_swing >= 4
+    assert decision.desired_total == decision.desired_swing + 2

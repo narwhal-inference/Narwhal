@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..profiling.model import Profile
+from ..profiling.model import Profile, has_decode_model
 from ..types import Role
 from .capacity import decode_token_weights, decode_weights, prefill_weights
 from .consolidation import ConsolidationEvidence
@@ -347,12 +347,21 @@ class AutoscalingPolicy:
         swing_kv_caps = [
             cap
             for inst in swing_live
-            if (cap := _engine_kv_cap(scheduler.profiles.get(inst.iid))) > 0
+            if (prof := scheduler.profiles.get(inst.iid)) is not None
+            and has_decode_model(prof)
+            and (cap := _engine_kv_cap(prof)) > 0
         ]
         if swing_kv_caps:
             effective_kv_per_engine = math.fsum(swing_kv_caps) / len(swing_kv_caps)
         else:
-            live_kv_caps = [
+            live_decode_kv_caps = [
+                cap
+                for inst in live
+                if (prof := scheduler.profiles.get(inst.iid)) is not None
+                and has_decode_model(prof)
+                and (cap := _engine_kv_cap(prof)) > 0
+            ]
+            live_kv_caps = live_decode_kv_caps or [
                 cap
                 for inst in live
                 if (cap := _engine_kv_cap(scheduler.profiles.get(inst.iid))) > 0

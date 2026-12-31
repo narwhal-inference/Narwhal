@@ -237,3 +237,34 @@ def test_ports_free_detects_multi_dp_side_channel_rank_and_dp_rpc_listeners(acce
     # Listener on default data-parallel RPC port (29551 = 29550 + 1) is caught.
     with pytest.raises(jobs.GateFailed, match="data-parallel RPC port 29551"):
         accessed.nodes._ports_free("engine-1", probe_with([29551]))
+
+    # Listeners on multi-DP vLLM loopback TCP cache-event ports (27000..27003 for engine-1, dp=2)
+    # are caught.
+    with pytest.raises(jobs.GateFailed, match="cache-event TCP port 27000"):
+        accessed.nodes._ports_free("engine-1", probe_with([27000]))
+    with pytest.raises(jobs.GateFailed, match="cache-event TCP port 27003"):
+        accessed.nodes._ports_free("engine-1", probe_with([27003]))
+    # Port just outside engine-1's 2*dp span (27004) is not flagged.
+    accessed.nodes._ports_free("engine-1", probe_with([27004]))
+
+    # Multi-DP engine-2 uses base 27000 + 32 = 27032..27035.
+    accessed.env.update(
+        {
+            "NARWHAL_NODE_2_DATA_PARALLEL_SIZE": "2",
+            "NARWHAL_NODE_2_ENGINE_PORT": "8002",
+            "NARWHAL_NODE_2_ATTEST_PORT": "9002",
+            "NARWHAL_NODE_2_KV_SIDE_CHANNEL_PORT": "5603",
+            "NARWHAL_NODE_2_UCX_TCP_PORT_RANGE": "20100-20199",
+        }
+    )
+    with pytest.raises(jobs.GateFailed, match="cache-event TCP port 27035"):
+        accessed.nodes._ports_free("engine-2", probe_with([27035]))
+
+    # Disabling KV events skips the loopback TCP cache-event port check.
+    accessed.env["NARWHAL_KV_EVENTS"] = "false"
+    accessed.nodes._ports_free("engine-1", probe_with([27000, 27003]))
+    accessed.env.pop("NARWHAL_KV_EVENTS")
+
+    # SGLang uses IPC KV events across DP ranks, so 27000..27003 is not flagged.
+    accessed.env["NARWHAL_ENGINE_BACKEND"] = "sglang"
+    accessed.nodes._ports_free("engine-1", probe_with([27000, 27003]))

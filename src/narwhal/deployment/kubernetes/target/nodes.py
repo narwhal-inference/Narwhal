@@ -34,7 +34,13 @@ from ...launch_engine.kubernetes import (
     API_KEY_SECRET_ENV,
     SIDECAR_IMAGE_ENV,
 )
-from ...launch_engine.plan import API_KEY_ENV, gpu_transport
+from ...launch_engine.plan import (
+    API_KEY_ENV,
+    gpu_transport,
+    kv_events_tcp_endpoints,
+    kv_events_tcp_ports,
+    publishes_kv_events,
+)
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Cancelled, Interrupted, Outcome
 from ...provision import discovery
@@ -732,6 +738,20 @@ class Nodes:
             wanted["NCCL port"] = range(int(nccl), int(nccl) + 1)
         if rpc := discovery.dp_rpc_port(env, n):
             wanted["data-parallel RPC port"] = range(int(rpc), int(rpc) + 1)
+        engine_launcher = engine_backend(env.get("NARWHAL_ENGINE_BACKEND")).engine_launcher()
+        runtime_switches = {
+            name.lower(): discovery.value(env, n, name) == "true"
+            for name in ("PREFIX_CACHING", "KV_EVENTS")
+            if discovery.value(env, n, name) in ("true", "false")
+        }
+        if (
+            dp > 1
+            and not engine_launcher.multi_dp_ipc_kv_events
+            and publishes_kv_events(engine_launcher, runtime_switches)
+        ):
+            kv_ports = kv_events_tcp_ports(kv_events_tcp_endpoints(n, dp), dp)
+            if kv_ports:
+                wanted["cache-event TCP port"] = range(min(kv_ports), max(kv_ports) + 1)
         low, high = discovery.value(env, n, "UCX_TCP_PORT_RANGE").split("-")
         wanted["UCX TCP port range"] = range(int(low), int(high) + 1)
         busy = [
