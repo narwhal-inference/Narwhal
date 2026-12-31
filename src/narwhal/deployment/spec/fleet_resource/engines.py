@@ -416,9 +416,8 @@ _WARM_STANDBY = object_field(
             default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
         ),
         "tmpfsPath": absolute_path_field(
-            "Bounded host tmpfs checkpoint cache path on SSH hosts or Kubernetes nodes, such as "
-            "/mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources "
-            "and modelHostPathPrefixes",
+            "Host tmpfs cache path on SSH or Kubernetes nodes, such as /mnt/narwhal-warm-standby. "
+            "On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes",
             host=True,
         ),
     },

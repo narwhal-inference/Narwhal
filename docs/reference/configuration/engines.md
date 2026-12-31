@@ -65,7 +65,7 @@ Opt-in host-RAM checkpoint prestaging for cordoned engines. `discover` checks ho
 | `engines.warmStandby.enabled` | `false` | `true` or `false` | Keep verified read-only checkpoint shards in host RAM for warm restore. |
 | `engines.warmStandby.sizeLimit` | | Positive Kubernetes quantity, at most 32 characters | Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when `warmStandby.enabled` is true. |
 | `engines.warmStandby.minHostRamReserveGib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover refuses to pin shards when headroom drops below this reserve. |
-| `engines.warmStandby.tmpfsPath` | | Absolute path, at most 4096 characters | Bounded host tmpfs checkpoint cache path on SSH hosts or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, requires `hostPath` in `modelVolumeSources` and `modelHostPathPrefixes`. Must not hold a `.` or `..` segment. Must not be or lie in a node's system, kubelet or container runtime directory. |
+| `engines.warmStandby.tmpfsPath` | | Absolute path, at most 4096 characters | Host tmpfs cache path on SSH or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, requires `hostPath` in `modelVolumeSources` and `modelHostPathPrefixes`. Must not hold a `.` or `..` segment. Must not be or lie in a node's system, kubelet or container runtime directory. |
 
 - `engines.warmStandby`: set `sizeLimit` when `warmStandby.enabled` is true.
 
