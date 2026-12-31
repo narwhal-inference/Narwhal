@@ -2566,8 +2566,11 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
             60,
         )
         wait_for(
-            f"status.autoscaling.leaseHolder to switch to {standby}",
-            lambda: _autoscaling_status().get("leaseHolder") == standby,
+            f"status.autoscaling to reflect {standby} leaseHolder and desiredEngines={ENGINES + 1}",
+            lambda: (
+                _autoscaling_status().get("leaseHolder") == standby
+                and _autoscaling_status().get("desiredEngines") == ENGINES + 1
+            ),
             90,
             2,
         )
@@ -2579,11 +2582,6 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
             2,
         )
         after_status = _autoscaling_status()
-        if after_status.get("desiredEngines") != ENGINES + 1:
-            raise Failure(
-                f"status.autoscaling.desiredEngines did not reflect scale transition: "
-                f"{after_status}"
-            )
         after = fleet_status(cluster, fleet, standby)
         membership_after = after.get("membership") or {}
         gen_after = int(membership_after.get("generation") or 0)

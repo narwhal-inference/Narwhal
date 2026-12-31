@@ -443,3 +443,90 @@ def test_engine_sets_preprepares_extra_swing_ordinal_pins_and_projected_maps(eng
         extra_plan["attestation_url"]
         == "http://engine-gpu2-4.engines.serving.svc:9004/v1/attestation"
     )
+
+
+def test_engine_sets_extra_slot_rewrites_sglang_and_trtllm_ports(engine_run):
+    import hashlib
+
+    from narwhal.deployment.launch_engine.engine_set import _synthesize_slot_plan, engine_sets
+
+    sglang_plan = {
+        "role": "engine-1",
+        "name": "narwhal-engine-1",
+        "endpoint": "http://engine-1.engines.serving.svc:8001",
+        "attestation_url": "http://engine-1.engines.serving.svc:9001/v1/attestation",
+        "attestation_port": 9001,
+        "side_channel_port": 11001,
+        "nccl_port": 21001,
+        "args": ["--port", "8001", "--nccl-port", "21001"],
+        "env_sha256": "old",
+    }
+    sglang_env = "NARWHAL_SGLANG_BOOTSTRAP_PORT=11001\nUCX_TCP_PORT_RANGE=20000-20099\n"
+    extra_plan, _, extra_env, _, _, _, _, old_nccl, new_nccl = _synthesize_slot_plan(
+        sglang_plan,
+        sglang_env,
+        extra_ordinal=3,
+        extra_pod_name="engine-3",
+        service="engines",
+        namespace="serving",
+        ports={"engine": 8003, "attestation": 9003, "sideChannel": 11003, "nccl": 21003},
+    )
+    assert old_nccl == 21001
+    assert new_nccl == 21003
+    assert extra_plan["nccl_port"] == 21003
+    assert extra_plan["args"] == ["--port", "8003", "--nccl-port", "21003"]
+    assert "NARWHAL_SGLANG_BOOTSTRAP_PORT=11003" in extra_env
+
+    trtllm_env = "NARWHAL_TRTLLM_TRANSFER_PORT=11001\n"
+    _, _, trt_extra_env, *_ = _synthesize_slot_plan(
+        sglang_plan,
+        trtllm_env,
+        extra_ordinal=4,
+        extra_pod_name="engine-4",
+        service="engines",
+        namespace="serving",
+        ports={"sideChannel": 11004},
+    )
+    assert "NARWHAL_TRTLLM_TRANSFER_PORT=11004" in trt_extra_env
+
+    run1 = engine_run(1)
+    run2 = engine_run(2)
+    run2_manifest = json.loads((run2 / "kubernetes.json").read_text(encoding="utf-8"))
+    run2_plan = json.loads((run2 / "launch.json").read_text(encoding="utf-8"))
+    run2_plan["nccl_port"] = 21002
+    run2_plan["args"] = [*run2_plan.get("args", []), "--nccl-port", "21002"]
+    run2_plan_text = json.dumps(run2_plan)
+    (run2 / "launch.json").write_text(run2_plan_text, encoding="utf-8")
+    run2_manifest["plan_sha256"] = hashlib.sha256(run2_plan_text.encode("utf-8")).hexdigest()
+    for c in run2_manifest["podSpec"]["containers"]:
+        if c["name"] == "engine":
+            c["command"] = [*c["command"], "--nccl-port", "21002"]
+            c.setdefault("env", []).append(
+                {"name": "NARWHAL_SGLANG_BOOTSTRAP_PORT", "value": "11002"}
+            )
+    (run2 / "kubernetes.json").write_text(json.dumps(run2_manifest), encoding="utf-8")
+    run1_manifest = json.loads((run1 / "kubernetes.json").read_text(encoding="utf-8"))
+    for c in run1_manifest["podSpec"]["containers"]:
+        if c["name"] == "engine":
+            c["command"] = [*c["command"], "--nccl-port", "21001"]
+            c.setdefault("env", []).append(
+                {"name": "NARWHAL_SGLANG_BOOTSTRAP_PORT", "value": "11001"}
+            )
+    (run1 / "kubernetes.json").write_text(json.dumps(run1_manifest), encoding="utf-8")
+
+    values = engine_sets(
+        [run1, run2],
+        extra_slots={"engine": [3]},
+        extra_ports={3: {"sideChannel": 11003, "nccl": 21003}},
+    )
+    spec_cm = next(
+        cm
+        for cm in values["configMaps"]
+        if cm["metadata"]["name"].startswith("narwhal-spec-engine-3-")
+    )
+    engine_spec = json.loads(spec_cm["data"]["engine.json"])
+    assert "--nccl-port" in engine_spec["command"]
+    nccl_idx = engine_spec["command"].index("--nccl-port")
+    assert engine_spec["command"][nccl_idx + 1] == "21003"
+    env_map = {item["name"]: item["value"] for item in engine_spec.get("env", [])}
+    assert env_map["NARWHAL_SGLANG_BOOTSTRAP_PORT"] == "11003"

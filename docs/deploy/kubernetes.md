@@ -148,7 +148,7 @@ spec:
       minHostRamReserveGib: 32
 ```
 
-During `discover`, the controller checks per-node `MemAvailable` against every engine placed on that node and refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`. Set `tmpfsPath` to a pre-mounted node `tmpfs` directory allowed by `modelVolumeSources` and `modelHostPathPrefixes` to retain cached shards across pod deletion. Leaving `warmStandby` unset or `enabled: false` keeps engine pod manifests unchanged. See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) and [Engines and model](../reference/configuration/engines.md#warm-standby).
+During `discover`, the controller checks per-node `MemAvailable` against every engine placed on that node. It refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`. Set `tmpfsPath` to a pre-mounted node `tmpfs` directory allowed by `modelVolumeSources` and `modelHostPathPrefixes` to retain cached shards across pod deletion. Leaving `warmStandby` unset or `enabled: false` keeps engine pod manifests unchanged. See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) and [Engines and model](../reference/configuration/engines.md#warm-standby).
 
 ### Autoscale swing engines
 

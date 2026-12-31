@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "f0582849aa6071fc590ce53674fa7fcce9126b94be4721b5397c2575854e6579"
+    "narwhal-inference.com/schema-sha256": "df2a96df168baff167b8ef41031cae5b372a64476d9ebd3e03d27fd052ba694f"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -291,7 +291,7 @@ spec:
                           default: 32
                         tmpfsPath:
                           type: "string"
-                          description: "Bounded host tmpfs checkpoint cache path on SSH hosts or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes"
+                          description: "Host tmpfs cache path on SSH or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes"
                           maxLength: 4096
                           pattern: "^(/[^/\\x00-\\x1f\\x7f-\\x9f]+)+$"
                           x-kubernetes-validations:
