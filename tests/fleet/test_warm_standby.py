@@ -526,3 +526,34 @@ def test_ssh_engine_probes_keep_other_cordoned_engines_stopped_during_restore(tm
     assert stages.sidecar_running("engine-3", rec3) == rec3
     assert stages.engine_running("engine-2", rec2) is None
     assert probed == ["engine-2"]
+
+
+def test_resolve_local_artifact_maps_remote_stage_path_to_run_dir(tmp_path):
+    run_dir = tmp_path / "run"
+    limits = run_dir / "stages" / "fleet-limits" / "attempt-1"
+    limits.mkdir(parents=True)
+    profile = limits / "profiles.json"
+    cal = limits / "first-token-calibration.json"
+    profile.write_text("{}\n", encoding="utf-8")
+    cal.write_text("{}\n", encoding="utf-8")
+
+    remote_prof = "runs/deploy/deadbeef/stages/fleet-limits/attempt-1/profiles.json"
+    remote_cal = "runs/deploy/deadbeef/stages/fleet-limits/attempt-1/first-token-calibration.json"
+    assert ws._resolve_local_artifact(remote_prof, run_dir) == profile
+    assert ws._resolve_local_artifact(remote_cal, run_dir) == cal
+
+    cordoned = ws.CordonedEngine(
+        iid="n7",
+        role="engine-7",
+        node="node-1",
+        cordoned_at="2026-12-31T00:00:00Z",
+        model_tree_sha256="a" * 64,
+        profile_path=remote_prof,
+        calibration_path=remote_cal,
+    )
+    assert ws.profiles_reusable(
+        cordoned,
+        current_tree_sha256="a" * 64,
+        profile_path=ws._resolve_local_artifact(cordoned.profile_path, run_dir),
+        calibration_path=ws._resolve_local_artifact(cordoned.calibration_path, run_dir),
+    )

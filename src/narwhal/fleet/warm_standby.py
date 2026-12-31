@@ -287,6 +287,21 @@ def verify_tmpfs_manifest(
     return result
 
 
+def _resolve_local_artifact(raw_path: str, run_directory: Path) -> Path | None:
+    """Resolve a recorded profile or calibration path locally against `run_directory`."""
+    if not raw_path:
+        return None
+    direct = Path(raw_path)
+    if direct.is_file():
+        return direct
+    marker = "stages/"
+    if marker in raw_path:
+        candidate = run_directory / raw_path[raw_path.index(marker) :]
+        if candidate.is_file():
+            return candidate
+    return direct
+
+
 def profiles_reusable(
     cordoned: CordonedEngine,
     *,
@@ -613,8 +628,8 @@ async def restore_engines(
             }
         )
 
-        profile_file = Path(cordoned.profile_path) if cordoned.profile_path else None
-        calibration_file = Path(cordoned.calibration_path) if cordoned.calibration_path else None
+        profile_file = _resolve_local_artifact(cordoned.profile_path, store.run_directory)
+        calibration_file = _resolve_local_artifact(cordoned.calibration_path, store.run_directory)
         observed_fp = (
             current_hardware_fingerprint(cordoned)
             if callable(current_hardware_fingerprint)
