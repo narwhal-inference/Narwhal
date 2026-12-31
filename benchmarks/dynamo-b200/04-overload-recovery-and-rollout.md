@@ -71,7 +71,7 @@ Both stacks run on the colocated 8x B200 host with `UCX_CUDA_IPC_CACHE=n` under 
 
 ## 3. Live 8-engine rolling upgrade (`narwhal deploy roll`)
 
-From a clean 8-engine deployment on `sha256:a9100101b17974bd0c03e449db40971529a894639cc9d2af8a86ce7f18b217b7`, `narwhal deploy roll` upgraded every engine one at a time on SSH host `node-1`. The target image was `sha256:284e067c6a600e9c5f1bb55e0c75c590f3a900300095f22fb622b23cfa9ad61c` (`build c315ae1f28b3f85a`). Throughout the `4,200 s` rollout, an open-loop client drove `8K/512` streaming traffic at `3.0 req/s` (`12,688` offered requests):
+From a clean 8-engine deployment on `sha256:a9100101b17974bd0c03e449db40971529a894639cc9d2af8a86ce7f18b217b7`, `narwhal deploy roll` upgraded every engine one at a time on SSH host `node-1`. The target image was `sha256:284e067c6a600e9c5f1bb55e0c75c590f3a900300095f22fb622b23cfa9ad61c` (`build c315ae1f28b3f85a`). Throughout the `4,200 s` rollout, an open-loop client drove `8K/512` streaming traffic at `3.0 req/s` (`~0.7x` of the single-prefill dual-build transition floor, `12,688` requests):
 
 | Operation | Engines Rolled & Promoted | Rollout Order | Offered Requests | Within SLO (`%`) | `HTTP 200` Completed (`0` Drops) | Colocated IPC Unmap `HTTP 504` | `p50` / `p99` TTFT (ms) | `p50` / `p99` TPOT (ms) | Rollout Wall Time (s) |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

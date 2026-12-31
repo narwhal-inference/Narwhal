@@ -76,7 +76,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--hosts` | string, repeatable | | SSH destination for each engine host on `--target ssh`, such as deploy@host-a. Repeat `--hosts` or separate hosts with commas. |
 | `--known-hosts` | string | | Known-hosts file containing each host's pinned SSH key in spec.ssh.knownHosts for `--target ssh`. |
 | `--jump` | string | | SSH jump host in spec.ssh.jump used to reach fleet hosts on `--target ssh`. |
-| `--model` | string | | Checkpoint path or hf:///s3:// source (`--target ssh`), model name or source (`--target kubernetes`), or local checkpoint matching template checksums (`--target local`). |
+| `--model` | string | | Checkpoint path or hf:// or s3:// source (`--target ssh`), model name or source (`--target kubernetes`), or local checkpoint matching template checksums (`--target local`). |
 | `--engine-key` | flag | | Generate an engine API key in the secrets file for `--target ssh`. |
 | `--backend` | string | backend from the launch policy | Engine backend in `NARWHAL_ENGINE_BACKEND` for `--target ssh` or `--target kubernetes`. |
 | `--transport` | `ucx_tcp` or `ucx_rdma` | | KV-handoff transport in `NARWHAL_TRANSFER_TRANSPORT` for `--target ssh` or `--target kubernetes`. With `ucx_tcp` on SSH hosts, init caps context at 8192 tokens unless one NVLink host runs all engines. By default discover selects `ucx_rdma` across hosts with an HCA, or `ucx_tcp` otherwise. |

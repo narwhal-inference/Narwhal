@@ -778,7 +778,7 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--model",
         metavar="PATH",
-        help="checkpoint path or hf:///s3:// source (--target ssh), model name or source "
+        help="checkpoint path or hf:// or s3:// source (--target ssh), model name or source "
         "(--target kubernetes), or local checkpoint matching template checksums (--target local)",
     )
     action.add_argument(

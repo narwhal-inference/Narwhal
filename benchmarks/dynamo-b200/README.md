@@ -33,7 +33,7 @@ All open-loop runs are scored directly from recorded request timestamps and `1 H
 
 ## Confidence & scope boundaries
 
-1. **Repeatability:** Across three 45-minute `Qwen4-35B` runs (`71,565` requests each), Narwhal varied by `<= 0.66` points (`[95.45%–96.11%]` at `12 ms`). `Dynamo 8x` Aggregated varied by `<= 0.40` points (`[54.85%–55.25%]` at `12 ms`).
+1. **Repeatability:** Across three 45-minute `Qwen4-35B` runs (`71,565` requests each), Narwhal varied by `<= 0.66` points (`[95.45%–96.11%]` at `12 ms`, `[95.64%–96.18%]` at `45 ms`). `Dynamo 8x` Aggregated varied by `<= 0.40` points (`[54.85%–55.25%]` at `12 ms`).
 2. **Where aggregated or sticky-router baselines lead:**
    - **Loose-TPOT (`35–45 ms`), sub-saturation (`<= 1.0x`) traffic:** Under loose `TPOT` bounds below steady capacity, Dynamo Aggregated pools all GPUs for both phases. It delivers `4–8%` higher raw goodput (`M = 0.92x–0.96x`) at `+5–16%` higher `Wh / 1k` and `1.36x–2.28x` higher `p99` TPOT.
    - **Single-regime `256K` `35B` sticky prefix sessions (`Track 7`):** A `36 GiB` model leaves `~125 GiB` of HBM free per GPU. With `x-dynamo-session-id` headers, static Dynamo reaches `99.4%` to `100%` attainment vs. `83.5%` to `96.7%` on untiered Narwhal (`2.2x` tighter `p99` TPOT). Enabling `--kv-offloading-size 64` in `v0.67.0` raises non-sticky `Narwhal` steady attainment to `99.93%` (`$2.54 / 1M`, `0` `kv_capacity` `429`s). On `235B` `TP2 x 4`, KV pressure causes aggregated thrashing and Narwhal leads (`90.12%` vs. `73.49%` to `75.16%`).

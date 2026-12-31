@@ -127,7 +127,7 @@ Versioned fleet membership document and join outcome.
 | `engines` | list of objects | Fleet file engine entry of each member. |
 | `leaving` | list of strings | Engines that leave the membership once drained, sorted. |
 | `error` | string | Reason the request failed. Empty on success. |
-| `join` | object or null | Result of a join request. Null on the other requests, and on a join rejected with HTTP 422 for its body or with HTTP 503 before the router checked the entry. |
+| `join` | object or null | Result of a join request. Null on other requests, on HTTP 422 body errors, and on HTTP 503 before the router checks the entry. |
 | `pair` | list of objects or null | Join results for both engines in a pair join (prefill first, then decode). Null on other requests, on HTTP 422 for an entry, and on HTTP 503 before the router checks the entries. |
 | `scale_in` | object or null | Victim selection plan for a scale-in request. Null on other requests or when no eligible engine could leave. |
 
@@ -276,7 +276,7 @@ Drains an engine and removes it from the fleet once its resident work ends. Ever
 | Parameter | In | Type | Default | Description |
 | --- | --- | --- | :---: | --- |
 | `iid` | path | string | | ID of the engine to remove. Required. |
-| `deadline_s` | query | number | `300.0` | Seconds the drain may take before the engine is past its deadline; positive. |
+| `deadline_s` | query | number | `300.0` | Seconds the drain may take before exceeding its deadline (must be positive). |
 
 ### Response
 
@@ -500,7 +500,7 @@ Each object uses the same fields as a fleet-file engine entry, without environme
 
 ## `GET /narwhal/targets`
 
-Returns one Prometheus HTTP service discovery target group for each engine, with the labels `iid`, `backend`, `__scheme__` and `__metrics_path__`. When the fleet sets an engine API key and the backend needs it to read the engine, the target is the `/v1/engine-metrics` route of the engine's attestation sidecar. Prometheus sends the control token with each discovery request. For the scrape setup, see [Setting up monitoring](../../observe/monitoring.md).
+Returns one Prometheus HTTP service discovery target group per engine with labels `iid`, `backend`, `__scheme__`, and `__metrics_path__`. When an engine API key is required to scrape metrics, the target points to `/v1/engine-metrics` on the attestation sidecar. Prometheus sends the control token with each discovery request. For the scrape setup, see [Setting up monitoring](../../observe/monitoring.md).
 
 | Outcome | Status | Error type |
 | --- | :---: | --- |
@@ -510,7 +510,7 @@ Returns one Prometheus HTTP service discovery target group for each engine, with
 
 ## `GET /narwhal/handoff`
 
-Returns the live [state handoff](../files/router-state.md#state-handoff) of the router, signed in the `X-Narwhal-Handoff-Signature` header. A standby router reads it to shadow the primary and sends a new nonce with each request, so that a recorded response cannot pass as a later one. The response carries `Cache-Control: no-store`, so that a cache between the routers does not return an earlier response. See [Signature](../files/router-state.md#signature).
+Returns the live [state handoff](../files/router-state.md#state-handoff) of the router, signed in `X-Narwhal-Handoff-Signature`. A standby router reads it with a fresh nonce per request so recorded responses cannot replay. The response sets `Cache-Control: no-store` so intermediate caches never serve stale state. See [Signature](../files/router-state.md#signature).
 
 | Parameter | In | Type | Default | Description |
 | --- | --- | --- | --- | --- |

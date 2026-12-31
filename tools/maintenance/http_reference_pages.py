@@ -838,10 +838,10 @@ CONTROL = Page(
         Route(
             "GET",
             "/narwhal/targets",
-            "Returns one Prometheus HTTP service discovery target group for each engine, with "
-            "the labels `iid`, `backend`, `__scheme__` and `__metrics_path__`. When the fleet "
-            "sets an engine API key and the backend needs it to read the engine, the target is "
-            "the `/v1/engine-metrics` route of the engine's attestation sidecar. Prometheus sends "
+            "Returns one Prometheus HTTP service discovery target group per engine with labels "
+            "`iid`, `backend`, `__scheme__`, and `__metrics_path__`. When an engine API key is "
+            "required to scrape metrics, the target points to `/v1/engine-metrics` on the "
+            "attestation sidecar. Prometheus sends "
             "the control token with each discovery request. For the scrape setup, see [Setting up "
             "monitoring](../../observe/monitoring.md).",
             table(
@@ -856,10 +856,9 @@ CONTROL = Page(
             "GET",
             "/narwhal/handoff",
             "Returns the live [state handoff](../files/router-state.md#state-handoff) of the "
-            "router, signed in the `X-Narwhal-Handoff-Signature` header. A standby router reads "
-            "it to shadow the primary and sends a new nonce with each request, so that a recorded "
-            "response cannot pass as a later one. The response carries `Cache-Control: no-store`, "
-            "so that a cache between the routers does not return an earlier response. See "
+            "router, signed in `X-Narwhal-Handoff-Signature`. A standby router reads it with a "
+            "fresh nonce per request so recorded responses cannot replay. The response sets "
+            "`Cache-Control: no-store` so intermediate caches never serve stale state. See "
             "[Signature](../files/router-state.md#signature).",
             table(
                 CONTROL_STATUS,

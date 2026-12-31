@@ -127,7 +127,7 @@ The released chart installs with default values. Store any overrides in the git-
 Key groups:
 
 - Images and manifest: `images.narwhal`, `images.host`, `images.haproxy`, `images.engines`, and `releaseManifest` (`--set-file releaseManifest=narwhal-release-manifest.json`, required only when pinning `spec.release`).
-- Controller and sidecar: `controller.runAsUser`, `controller.runAsGroup` (default `10001`), `controller.keyCheckPeriodSeconds` (`900`), and `sidecarUser` (`10002`, sharing primary group `controller.runAsGroup`).
+- Controller and sidecar: `controller.runAsUser`, `controller.runAsGroup` (default `10001`), `controller.keyCheckPeriodSeconds` (`900`), and `sidecarUser` (`10002`, distinct from `controller.runAsUser` and `10001`, in group `controller.runAsGroup`).
 - Storage and placement: `state.*` (default PVC `narwhal-state`, `200Gi`), `runtimeClassNames`, and model volume allow-lists under [Who may write the fleet](#who-may-write-the-fleet).
 - Routing and networking: `haproxy.clusterDomain` (`cluster.local`), `haproxy.disruptionBudget.enabled`, `routers.disruptionBudget.enabled`, `networkPolicy.enabled`, `networkPolicy.monitoring`, and `networkPolicy.engineEgress`.
 - Optional modes: `directEngines`, `gateway.*` ([Gateway](#gateway)), and `monitoring.*` ([Monitoring](#monitoring)).

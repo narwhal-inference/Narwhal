@@ -164,9 +164,10 @@ narwhal deploy status --target kubernetes
 
 Changing only `spec.engines.image`, `spec.release`, or chart Narwhal images rolls a running Kubernetes fleet while serving. The router `StatefulSet` uses `OnDelete`. The controller checks router-pair health and replaces the standby pod first. Once the upgraded standby reports `shadowing`, the controller fails over and replaces the primary pod.
 
-Kubernetes rolls enforce the same fleet-size, `individual` restart-policy, placement, and unchanged-layout rules as [SSH rolls](#roll-an-engine-image-on-ssh-hosts), with three Kubernetes-specific requirements:
+Kubernetes rolls share the engine-image fleet-size rule, `active` and `in placement` check, and unchanged model and KV layout rule with [SSH rolls](#roll-an-engine-image-on-ssh-hosts). Only `spec.engines.image` or `spec.release` may change since the last passed reconciliation, and four Kubernetes rules apply:
 
 - Both router pods must be healthy before rolling.
+- Any engine or sidecar pod replacement requires `spec.recovery.engineRestartPolicy: individual` and zero engines in a shared-device group.
 - A release-only roll that replaces sidecar pods requires at least three engines, including two prefill-capable and two decode-capable engines. On a two-engine fleet, the controller keeps the running engine pods in place and rolls only the router pair and HAProxy.
 - On multi-engine nodes, `spec.engines.launch` sets `UCX_CUDA_IPC_CACHE=n` for CUDA IPC on vLLM (UCX 1.22+), or `MOONCAKE_PROTOCOL` to `tcp` or `rdma` on SGLang.
 

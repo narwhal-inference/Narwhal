@@ -504,7 +504,7 @@ def engines(
             for role in roles:
                 if role not in placement:
                     raise ValueError(
-                        f"placement is missing a node for {role}; every engine pod runs on the "
+                        f"placement is missing a node for {role}. Every engine pod runs on the "
                         "node discovery measured it on"
                     )
                 _name(placement[role], f"{role}'s node")
@@ -541,7 +541,7 @@ def engines(
         for role in all_roles:
             if role not in placement:
                 raise ValueError(
-                    f"placement names no node for {role}; every engine pod runs on the node "
+                    f"placement is missing a node for {role}. Every engine pod runs on the node "
                     "discovery measured it on"
                 )
             _name(placement[role], f"{role}'s node")

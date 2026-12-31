@@ -223,7 +223,7 @@ class Routers:
         found = remote.files(result.output).get("result.json")
         if found is None:
             raise jobs.GateOutputError(
-                f"Job {result.name} did not return router status; last lines: "
+                f"Job {result.name} did not return router status. Last lines: "
                 f"{jobs.output_tail(result.output)}"
             )
         document = jobs.gate_json(result, found, "result")
@@ -619,14 +619,12 @@ class Routers:
         found = remote.files(result.output).get("result.json")
         if found is None:
             raise jobs.GateOutputError(
-                f"Job {result.name} returned no result; its last lines: "
+                f"Job {result.name} did not return a result. Last lines: "
                 f"{jobs.output_tail(result.output)}"
             )
         document = jobs.gate_json(result, found, "result")
         if not isinstance(document, dict):
-            raise jobs.GateOutputError(
-                f"Job {result.name} returned a result that is no JSON object"
-            )
+            raise jobs.GateOutputError(f"Job {result.name} returned a non-object JSON result")
         return document
 
     def _router_responses(self, context: StageContext, *, completion: bool) -> None:

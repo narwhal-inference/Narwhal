@@ -46,7 +46,7 @@ Every serving fleet requires one backend, one model checkpoint, and one quantiza
 - One model checkpoint digest (`treeSha256`), model dtype, and KV cache dtype (`NARWHAL_KV_CACHE_DTYPE`).
 - One engine backend (`vllm`, `sglang`, `trtllm`, or `llamacpp`) and one KV connector (`nixl`, `mooncake`, `ucx`, or `slot-file`).
 
-On SSH hosts and Kubernetes (`spec.engines.nodes[].gpus`), one fleet can mix engine GPU counts when every pair satisfies connector rules. On vLLM NIXL, larger sizes must divide evenly by smaller ones, stay within KV head count, and match larger-prefill block sizes. SGLang Mooncake requires divisibility, and TensorRT-LLM requires power-of-two sizes. `narwhal deploy plan` rejects unsupported pairs before starting engines.
+On SSH hosts and Kubernetes (`spec.engines.nodes[].gpus`), one fleet can mix tensor-parallel sizes when every pair satisfies connector rules. On vLLM NIXL, larger sizes must divide evenly by smaller ones and stay within KV head count. Prefill and decode engines must also use equal KV block sizes whenever the prefill engine has a larger tensor-parallel size. SGLang Mooncake requires divisibility, and TensorRT-LLM requires power-of-two sizes. `narwhal deploy plan` rejects unsupported pairs before starting engines.
 
 At runtime, each engine's `narwhal-attest` sidecar verifies the live process, container digest, and KV layout contract before the router places work there.
 

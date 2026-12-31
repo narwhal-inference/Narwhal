@@ -1223,9 +1223,8 @@ class MembershipOut(BaseModel):
     error: str = Field(default="", description="Reason the request failed. Empty on success")
     join: JoinOut | None = Field(
         default=None,
-        description="Result of a join request. Null on the other requests, and on a join "
-        "rejected with HTTP 422 for its body or with HTTP 503 before the router checked the "
-        "entry",
+        description="Result of a join request. Null on other requests, on HTTP 422 body errors, "
+        "and on HTTP 503 before the router checks the entry",
     )
     pair: list[JoinOut] | None = Field(
         default=None,

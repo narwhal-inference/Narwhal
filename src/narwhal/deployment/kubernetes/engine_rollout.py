@@ -722,7 +722,7 @@ class _KubernetesRollDriver:
         found = remote.files(result.output).get("result.json")
         if found is None:
             raise jobs.GateOutputError(
-                f"Job {result.name} did not return a result; last lines: "
+                f"Job {result.name} did not return a result. Last lines: "
                 f"{jobs.output_tail(result.output)}"
             )
         document = jobs.gate_json(result, found, "result")

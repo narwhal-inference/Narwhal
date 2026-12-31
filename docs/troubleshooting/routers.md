@@ -41,7 +41,7 @@ Match `<problem>` or the startup check log line below, apply the fix, and restar
 | `the control token equals the engine API key in <variable>; generate a separate token` | Generate a router control token distinct from the engine API key. |
 | `` no profile for <engines>: run `narwhal-profile` against the fleet first. Placement requires a profile for exactly the configured engine set. `` | Profile the named engines. See [Profiling engines](../measure/profiling.md). |
 | `` stale profiles for unconfigured engines: <engines>: run `narwhal-profile` against the fleet first. Placement requires a profile for exactly the configured engine set. `` | Reprofile the fleet so the profile store matches the configured engine set. |
-| `<engine> profile generation unreadable: <error>; restart its attestation sidecar if it answers HTTP 503` | Restart the engine's attestation sidecar. |
+| `<engine> profile generation unreadable: <error>. Restart its attestation sidecar if it returns HTTP 503` | Restart the engine's attestation sidecar. |
 | Problem starting with `first-token calibration` | Rerun calibration. See [Running preflight and calibration](../measure/preflight.md). |
 
 For all CLI flags, see [`narwhal-serve`](../reference/cli/narwhal-serve.md).
@@ -146,7 +146,7 @@ Match `reason` from the standby's `/ready` response:
 | Reason starting with `no profile for <engines>:` | The standby's profile file omits an engine served by the primary. | Copy the primary's profile file to the standby. |
 | `lease expired while applying handoff` or `lease expired during identity validation` | Lease renewal timed out mid-takeover. | Wait for the supervisor to restart the router. If timeouts repeat, check [The lease store refuses or fails](#the-lease-store-refuses-or-fails). |
 | `standby polling stopped: <error>` | An unhandled error stopped the standby loop (traceback follows `standby polling stopped on an error`). | Restart the standby. |
-| `the sidecar of <engine> refused lease epoch <epoch>: it has seen epoch <fence>` | The engine sidecar recorded a higher epoch than the router's lease epoch (either another router acquired the lease, or the lease store reset epochs to 1). | Run `narwhal fleet status`. When no other router holds the lease, [clear the lease fences](#clear-the-lease-fences). |
+| `the sidecar of <engine> refused lease epoch <epoch>: it has seen epoch <fence>` | The engine sidecar recorded a higher epoch than the router's lease epoch. Another router acquired the lease, or the lease store reset epochs to 1. | Run `narwhal fleet status`. When no other router holds the lease, [clear the lease fences](#clear-the-lease-fences). |
 
 Also search the standby log for `refused the primary's handoff` or `handoff request failed`:
 
