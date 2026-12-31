@@ -2429,41 +2429,43 @@ def _seed_serving_stages(cluster: Cluster, fleet: Fleet) -> str | None:
     fleet_bytes = fleet.router_files.get(FLEET_FILE.rpartition("/")[2])
     if not fleet_bytes:
         return None
-    script = (
-        "import base64, json, os, pathlib, sys\n"
-        "run_dir = pathlib.Path(sys.argv[1])\n"
-        "fleet_raw = base64.b64decode(sys.argv[2])\n"
-        "run_path = run_dir / 'run.json'\n"
-        "st = os.stat(run_path)\n"
-        "rec = json.loads(run_path.read_text(encoding='utf-8'))\n"
-        "access = rec['stages']['access']\n"
-        "for stage in ('fleet-limits', 'router-start'):\n"
-        "    rel_dir = f'stages/{stage}/attempt-1'\n"
-        "    target = run_dir / rel_dir\n"
-        "    target.mkdir(parents=True, exist_ok=True)\n"
-        "    os.chown(target.parent, st.st_uid, st.st_gid)\n"
-        "    os.chown(target, st.st_uid, st.st_gid)\n"
-        "    os.chmod(target, 0o700)\n"
-        "    if stage == 'fleet-limits':\n"
-        "        f = target / 'fleet.json'\n"
-        "        f.write_bytes(fleet_raw)\n"
-        "        os.chown(f, st.st_uid, st.st_gid)\n"
-        "        os.chmod(f, 0o600)\n"
-        "    rec['stages'][stage] = {**access, 'stage': stage, 'instance': '', "
-        "'directory': rel_dir, 'outputs': []}\n"
-        "tmp = run_path.with_suffix('.tmp')\n"
-        "tmp.write_text(json.dumps(rec, indent=2) + '\\n', encoding='utf-8')\n"
-        "os.chown(tmp, st.st_uid, st.st_gid)\n"
-        "os.chmod(tmp, 0o600)\n"
-        "tmp.replace(run_path)\n"
+    access = dict(stages["access"])
+    for stage in ("fleet-limits", "router-start"):
+        stages[stage] = {
+            **access,
+            "stage": stage,
+            "instance": "",
+            "directory": f"stages/{stage}/attempt-1",
+            "outputs": [],
+        }
+    record["stages"] = stages
+    updated_bytes = (json.dumps(record, indent=2) + "\n").encode("utf-8")
+    run_dir = f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}"
+    sh_script = (
+        'set -eu; rd="$1"; fb="$2"; rb="$3"; '
+        'owner=$(stat -c "%u:%g" "$rd/run.json"); '
+        "for st in fleet-limits router-start; do "
+        '  mkdir -p "$rd/stages/$st/attempt-1"; '
+        '  chown "$owner" "$rd/stages/$st" "$rd/stages/$st/attempt-1"; '
+        '  chmod 700 "$rd/stages/$st/attempt-1"; '
+        "done; "
+        'printf "%s" "$fb" | base64 -d > "$rd/stages/fleet-limits/attempt-1/fleet.json"; '
+        'chown "$owner" "$rd/stages/fleet-limits/attempt-1/fleet.json"; '
+        'chmod 600 "$rd/stages/fleet-limits/attempt-1/fleet.json"; '
+        'printf "%s" "$rb" | base64 -d > "$rd/run.tmp"; '
+        'chown "$owner" "$rd/run.tmp"; '
+        'chmod 600 "$rd/run.tmp"; '
+        'mv "$rd/run.tmp" "$rd/run.json"'
     )
     cluster.node_exec(
         cluster.workers[0],
-        "python3",
+        "sh",
         "-c",
-        script,
-        f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}",
+        sh_script,
+        "--",
+        run_dir,
         base64.b64encode(fleet_bytes).decode("ascii"),
+        base64.b64encode(updated_bytes).decode("ascii"),
     )
     return original
 
@@ -2472,27 +2474,23 @@ def _restore_serving_stages(cluster: Cluster, fleet: Fleet, original: str | None
     """Restore original `run.json` after `autoscaling_failover` when stages were seeded."""
     if original is None:
         return
-    script = (
-        "import base64, os, pathlib, shutil, sys\n"
-        "run_dir = pathlib.Path(sys.argv[1])\n"
-        "raw = base64.b64decode(sys.argv[2])\n"
-        "run_path = run_dir / 'run.json'\n"
-        "st = os.stat(run_path)\n"
-        "tmp = run_path.with_suffix('.tmp')\n"
-        "tmp.write_bytes(raw)\n"
-        "os.chown(tmp, st.st_uid, st.st_gid)\n"
-        "os.chmod(tmp, 0o600)\n"
-        "tmp.replace(run_path)\n"
-        "for stage in ('fleet-limits', 'router-start'):\n"
-        "    shutil.rmtree(run_dir / 'stages' / stage, ignore_errors=True)\n"
-        "shutil.rmtree(run_dir / 'fleet', ignore_errors=True)\n"
+    run_dir = f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}"
+    sh_script = (
+        'set -eu; rd="$1"; rb="$2"; '
+        'owner=$(stat -c "%u:%g" "$rd/run.json"); '
+        'printf "%s" "$rb" | base64 -d > "$rd/run.tmp"; '
+        'chown "$owner" "$rd/run.tmp"; '
+        'chmod 600 "$rd/run.tmp"; '
+        'mv "$rd/run.tmp" "$rd/run.json"; '
+        'rm -rf "$rd/stages/fleet-limits" "$rd/stages/router-start" "$rd/fleet"'
     )
     cluster.node_exec(
         cluster.workers[0],
-        "python3",
+        "sh",
         "-c",
-        script,
-        f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}",
+        sh_script,
+        "--",
+        run_dir,
         base64.b64encode(original.encode("utf-8")).decode("ascii"),
     )
 
@@ -2512,7 +2510,6 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         )
     mark_before = fleet.access_mark()
     jobs_before = set(gate_jobs(cluster))
-    seeded_backup = _seed_serving_stages(cluster, fleet)
     generation = fleet.apply(
         autoscaling={
             "enabled": True,
@@ -2523,6 +2520,7 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
             "pollIntervalS": "2.0",
         }
     )
+    seeded_backup: str | None = None
     try:
         wait_for("fleet Ready with spec.autoscaling", lambda: fleet.ready(generation), 180)
         fleet.not_stalled()
@@ -2531,6 +2529,7 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         new_jobs = set(gate_jobs(cluster)) - jobs_before
         if new_jobs:
             raise Failure(f"enabling spec.autoscaling spawned gate Jobs: {sorted(new_jobs)}")
+        seeded_backup = _seed_serving_stages(cluster, fleet)
 
         def _autoscaling_status() -> dict[str, Any]:
             return dict((fleet.get().get("status") or {}).get("autoscaling") or {})
@@ -2559,7 +2558,17 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
                 "pollIntervalS": "1.0",
             }
         )
-        cluster.kubectl("exec", primary, "-c", "router", "--", "kill", "-9", "1", check=False)
+        cluster.kubectl(
+            "exec",
+            primary,
+            "-c",
+            "router",
+            "--",
+            "python3",
+            "-c",
+            "import os, signal; os.kill(1, signal.SIGKILL)",
+            check=False,
+        )
         wait_for(
             f"{standby} to acquire Lease {objects.ROUTER_LEASE} after {primary} SIGKILL",
             lambda: router_holder(cluster) == standby,
