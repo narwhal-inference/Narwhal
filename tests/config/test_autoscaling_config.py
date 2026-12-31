@@ -85,3 +85,99 @@ def test_autoscaling_rejects_max_engines_below_pinned_count(fleet_with):
     )
     with pytest.raises(ValueError, match=r"autoscaling\.max_engines"):
         load(path)
+
+
+def test_autoscaling_enabled_enforces_role_floor_and_swing_shapes(fleet_with):
+    with pytest.raises(ValueError, match=r"min_prefill plus controller\.min_decode"):
+        load(
+            fleet_with(
+                {
+                    "engines": [
+                        {"iid": "p0", "url": "http://p0:8000", "role": "prefill"},
+                        {"iid": "p1", "url": "http://p1:8000", "role": "prefill"},
+                        {"iid": "d0", "url": "http://d0:8000", "role": "decode"},
+                    ],
+                    "controller": {"min_prefill": 2, "min_decode": 1},
+                    "autoscaling": {"enabled": True, "min_engines": 2, "max_engines": 4},
+                }
+            )
+        )
+
+    with pytest.raises(ValueError, match="unknown shape"):
+        load(
+            fleet_with(
+                {
+                    "hardware": {
+                        "accelerator": "B200",
+                        "accelerators_per_engine": 2,
+                        "tensor_parallel": 2,
+                    },
+                    "autoscaling": {
+                        "enabled": True,
+                        "min_engines": 2,
+                        "max_engines": 4,
+                        "swing_shapes": ["gpu8"],
+                    },
+                }
+            )
+        )
+
+    with pytest.raises(ValueError, match="pinned"):
+        load(
+            fleet_with(
+                {
+                    "engines": [
+                        {
+                            "iid": "p0",
+                            "url": "http://p0:8000",
+                            "role": "prefill",
+                            "pin": True,
+                            "hardware": {
+                                "accelerator": "B200",
+                                "accelerators_per_engine": 4,
+                                "tensor_parallel": 4,
+                            },
+                        },
+                        {
+                            "iid": "d0",
+                            "url": "http://d0:8000",
+                            "role": "decode",
+                            "hardware": {
+                                "accelerator": "B200",
+                                "accelerators_per_engine": 2,
+                                "tensor_parallel": 2,
+                            },
+                        },
+                    ],
+                    "autoscaling": {
+                        "enabled": True,
+                        "min_engines": 2,
+                        "max_engines": 4,
+                        "swing_shapes": ["gpu4"],
+                    },
+                }
+            )
+        )
+
+    valid = load(
+        fleet_with(
+            {
+                "hardware": {
+                    "accelerator": "B200",
+                    "accelerators_per_engine": 2,
+                    "tensor_parallel": 2,
+                },
+                "autoscaling": {
+                    "enabled": True,
+                    "min_engines": 2,
+                    "max_engines": 6,
+                    "scale_down_stabilization_s": 180.0,
+                    "poll_interval_s": 10.0,
+                    "swing_shapes": ["gpu2"],
+                },
+            }
+        )
+    )
+    assert valid.autoscaling is not None
+    assert valid.autoscaling.enabled is True
+    assert valid.autoscaling.swing_shapes == ("gpu2",)

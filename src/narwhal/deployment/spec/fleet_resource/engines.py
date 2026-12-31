@@ -324,6 +324,9 @@ _NODE = object_field(
             1,
             MAX_GPUS_PER_ENGINE,
         ),
+        "pin": boolean_field(
+            "Keep this engine pinned to its initial role and excluded from elastic swing scaling"
+        ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",

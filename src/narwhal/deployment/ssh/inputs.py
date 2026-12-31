@@ -43,7 +43,7 @@ from ..pipeline.commands import stage_limit
 from ..pipeline.runner.contract import Input
 from ..provision import discovery
 from ..remote import mount_layout
-from ..spec import router_settings, warm_standby
+from ..spec import autoscaling, router_settings, warm_standby
 from ..spec.hosts import ROUTER_ROLES, Host
 from ..spec.inputs import (
     CALIBRATION,
@@ -486,6 +486,10 @@ def inputs(env: Mapping[str, str], trial: capacity.Snapshot | None = None) -> di
     problems.extend(_router_stop_problems(env))
     try:
         warm_standby.from_env(env)
+    except ValueError as error:
+        problems.append(str(error))
+    try:
+        autoscaling.from_env(env)
     except ValueError as error:
         problems.append(str(error))
     if problems:

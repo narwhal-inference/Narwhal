@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from narwhal.deployment.spec import autoscaling as spec_autoscaling
 from narwhal.deployment.spec.fleet_resource import patterns
 
 
@@ -133,6 +134,7 @@ PATTERNS: dict[str, str] = {
     r"^[A-Za-z_][A-Za-z0-9_]*$": "Variable name",
     r"^(|[a-z0-9][a-z0-9_.-]{0,62})$": "Empty, or a fleet name of 1 to 63 characters",
     r"^(|https?://[^\s/@?#]+:[0-9]+(/[^\s?#]*)?)$": "Empty, or `http(s)://HOST:PORT[/PATH]`",
+    spec_autoscaling.SHAPE_PATTERN: "Engine shape group name, such as `gpu2`",
 }
 
 # Router settings, as the fleet file reader checks them.
@@ -460,6 +462,10 @@ FILE_KEYS: dict[str, Key] = {
         "attests it.",
         "`true` for a backend that attests it",
     ),
+    "autoscaling.enabled": Key(
+        "`true` or `false`",
+        "Enable automatic swing engine reconciliation across warm standby or StatefulSets.",
+    ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
         "Report engine count targets without changing fleet membership.",
@@ -525,6 +531,18 @@ FILE_KEYS: dict[str, Key] = {
             "Consecutive control ticks below the downscale margin required before confirming "
             "a scale-down."
         ),
+    ),
+    "autoscaling.scale_down_stabilization_s": Key(
+        "0 or greater",
+        "Seconds sustained below target utilization before draining or cordoning a swing engine.",
+    ),
+    "autoscaling.poll_interval_s": Key(
+        "Greater than 0",
+        "Seconds between autoscaler checks against the Lease-holding primary router.",
+    ),
+    "autoscaling.swing_shapes": Key(
+        "List of shape group names, such as `gpu2`",
+        "Unpinned engine shape groups eligible for scaling. Empty permits every unpinned shape.",
     ),
     "warm_standby.enabled": Key(
         "`true` or `false`",
@@ -846,6 +864,7 @@ PAGES: tuple[Page, ...] = (
             Section("`spec.release`", "spec:release"),
             Section("`spec.images`", "spec:images"),
             Section("`spec.routers`", "spec:routers"),
+            Section("`spec.autoscaling`", "spec:autoscaling"),
             Section("`spec.controlTokenSecret`", "spec:controlTokenSecret"),
             Section("`spec.haproxy`", "spec:haproxy"),
             Section(

@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "2ee60f07e9add669227c61225242e977192fd8801fd89bac7e586713841e0149"
+    "narwhal-inference.com/schema-sha256": "77087f4674eea7e81474b53b6a1c53d4c3fdf9b122e2c07e4e7835065d10cd15"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -404,6 +404,9 @@ spec:
                             description: "GPUs for this engine, overriding engines.gpusPerEngine and default even splits"
                             minimum: 1
                             maximum: 64
+                          pin:
+                            type: "boolean"
+                            description: "Keep this engine pinned to its initial role and excluded from elastic swing scaling"
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -562,7 +565,7 @@ spec:
                             maxLength: 128
                             pattern: "^NARWHAL_[A-Z0-9_]+$"
                             x-kubernetes-validations:
-                              - rule: "!self.matches(r'^NARWHAL_(NODE_[0-9]+_)?(KUBERNETES_.*|KUBECTL|HELM|ENGINE_(IMAGE|MODEL_NAME|PORT|LAUNCH_CONFIG)|ATTEST_PORT|KV_SIDE_CHANNEL_PORT|NCCL_PORT|UCX_TCP_PORT_RANGE|MODEL_(TREE_SHA256|PATH|SHA256|DIR|SOURCE(_.*)?)|URL|ATTESTATION_URL|IP|FABRIC_.*|RDMA_.*|RUN_DIR|ROUTER_.*|TTFT_S|TPOT_S|FIRST_TOKEN_MARGIN_S|PROFILE_.*|CALIBRATION_.*|STAGE_.*|TRIAL_.*|SSH.*|HOSTS|FLEET(_.*)?|LAUNCH_CONFIG|WHEEL.*|REQUIREMENTS.*|TOOLS_COMMIT|DEPLOYMENT_.*|ROLE|POD_.*|NODE_NAME|GPUS_PER_ENGINE|MEDIA_DOMAINS|WARM_STANDBY(_.*)?|.*(SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY).*|(.*_)?(TOKENS?|KEYS?|CREDS)(_.*)?)$')"
+                              - rule: "!self.matches(r'^NARWHAL_(NODE_[0-9]+_)?(KUBERNETES_.*|KUBECTL|HELM|ENGINE_(IMAGE|MODEL_NAME|PORT|LAUNCH_CONFIG)|ATTEST_PORT|KV_SIDE_CHANNEL_PORT|NCCL_PORT|UCX_TCP_PORT_RANGE|MODEL_(TREE_SHA256|PATH|SHA256|DIR|SOURCE(_.*)?)|URL|ATTESTATION_URL|IP|FABRIC_.*|RDMA_.*|RUN_DIR|ROUTER_.*|TTFT_S|TPOT_S|FIRST_TOKEN_MARGIN_S|PROFILE_.*|CALIBRATION_.*|STAGE_.*|TRIAL_.*|SSH.*|HOSTS|FLEET(_.*)?|LAUNCH_CONFIG|WHEEL.*|REQUIREMENTS.*|TOOLS_COMMIT|DEPLOYMENT_.*|ROLE|POD_.*|NODE_NAME|GPUS_PER_ENGINE|MEDIA_DOMAINS|WARM_STANDBY(_.*)?|AUTOSCALING(_.*)?|PIN|.*(SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY).*|(.*_)?(TOKENS?|KEYS?|CREDS)(_.*)?)$')"
                                 message: "must not name a variable that another fleet field sets, or look like a credential: put credentials in engines.apiKeySecret or controlTokenSecret"
                           value:
                             type: "string"
@@ -1032,6 +1035,65 @@ spec:
                           description: "Latency ratio to the other engines that drifts. Default \"1.5\""
                           maxLength: 16
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                autoscaling:
+                  type: "object"
+                  description: "Automatic swing engine scaling from live router demand. Coordinates with the primary router holding Lease narwhal-router without running gate Jobs."
+                  properties:
+                    enabled:
+                      type: "boolean"
+                      description: "Reconcile active swing engines automatically against router demand"
+                      default: false
+                    minEngines:
+                      type: "integer"
+                      description: "Minimum active engines kept in placement. Must be at least controller.minPrefill plus controller.minDecode"
+                      minimum: 2
+                      maximum: 64
+                    maxEngines:
+                      type: "integer"
+                      description: "Maximum active engines allowed during scale-out"
+                      minimum: 2
+                      maximum: 64
+                    targetUtilization:
+                      type: "string"
+                      description: "Target utilization fraction for swing engines, from 0 to 1"
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                      default: "0.75"
+                      x-kubernetes-validations:
+                        - rule: "double(self) > 0.0"
+                          message: "must be greater than 0"
+                        - rule: "double(self) <= 1.0"
+                          message: "must be at most 1"
+                    scaleDownStabilizationS:
+                      type: "string"
+                      description: "Seconds demand must stay below target before scaling in or cordoning swing engines"
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                      default: "300.0"
+                    pollIntervalS:
+                      type: "string"
+                      description: "Seconds between autoscaling reconciliation checks"
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                      default: "15.0"
+                      x-kubernetes-validations:
+                        - rule: "double(self) > 0.0"
+                          message: "must be greater than 0"
+                    swingShapes:
+                      type: "array"
+                      description: "Engine shape group names eligible for swing scaling, such as gpu2"
+                      items:
+                        type: "string"
+                        description: "One engine shape group name"
+                        maxLength: 32
+                        pattern: "^gpu[1-9][0-9]*(-s[1-9][0-9]*)?$"
+                      maxItems: 64
+                      x-kubernetes-list-type: "atomic"
+                  x-kubernetes-validations:
+                    - rule: "!(has(self.enabled) && self.enabled) || (has(self.minEngines) && has(self.maxEngines))"
+                      message: "set minEngines and maxEngines when autoscaling.enabled is true"
+                    - rule: "!has(self.minEngines) || !has(self.maxEngines) || self.maxEngines >= self.minEngines"
+                      message: "maxEngines must be at least minEngines"
                 profiling:
                   type: "object"
                   description: "The profiling sweep. The sweep drops the lengths that do not fit an engine's live context"
@@ -1753,6 +1815,8 @@ spec:
                   message: "a cluster pulls spec.images.haproxy, so name it by registry digest, not image ID"
                 - rule: "!has(self.engines.apiKeySecret) || !has(self.controlTokenSecret) || self.engines.apiKeySecret.name != self.controlTokenSecret.name || self.engines.apiKeySecret.key != self.controlTokenSecret.key"
                   message: "controlTokenSecret must not name the Secret and key of engines.apiKeySecret; keep the control token in its own Secret"
+                - rule: "!has(self.autoscaling) || !has(self.autoscaling.minEngines) || self.autoscaling.minEngines >= ((has(self.controller) && has(self.controller.minPrefill) ? self.controller.minPrefill : 1) + (has(self.controller) && has(self.controller.minDecode) ? self.controller.minDecode : 1))"
+                  message: "autoscaling.minEngines must be at least controller.minPrefill plus controller.minDecode"
             status:
               type: "object"
               description: "State the controller observed. Per-instance detail stays in the run record."
@@ -2374,6 +2438,54 @@ spec:
                   x-kubernetes-list-type: "map"
                   x-kubernetes-list-map-keys:
                     - "nonce"
+                autoscaling:
+                  type: "object"
+                  description: "Latest autoscaling reconciliation state reported by the controller"
+                  properties:
+                    mode:
+                      type: "string"
+                      description: "Active actuation mode: warmStandby or statefulSet"
+                      maxLength: 32
+                      enum:
+                        - "warmStandby"
+                        - "statefulSet"
+                    activeEngines:
+                      type: "integer"
+                      description: "Active engines observed on the primary"
+                      minimum: 0
+                      maximum: 1024
+                    desiredEngines:
+                      type: "integer"
+                      description: "Clamped target active engine count"
+                      minimum: 0
+                      maximum: 1024
+                    cordonedEngines:
+                      type: "integer"
+                      description: "Engines currently cordoned in warm standby"
+                      minimum: 0
+                      maximum: 1024
+                    leaseHolder:
+                      type: "string"
+                      description: "Router pod holding Lease narwhal-router"
+                      maxLength: 253
+                    membershipGeneration:
+                      type: "integer"
+                      description: "Last observed router membership generation"
+                      minimum: 0
+                      maximum: 2147483647
+                    lastAction:
+                      type: "string"
+                      description: "Most recent autoscaling outcome"
+                      maxLength: 64
+                    lastActionTime:
+                      type: "string"
+                      description: "When autoscaling last changed fleet size"
+                      maxLength: 64
+                      format: "date-time"
+                    error:
+                      type: "string"
+                      description: "Last autoscaling error message"
+                      maxLength: 1024
           required:
             - "spec"
           x-kubernetes-validations:

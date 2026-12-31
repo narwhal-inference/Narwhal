@@ -450,6 +450,8 @@ class Publisher:
             desired["fleetRequests"] = list(self.controller.fleet_answers[uid])
         if self.controller.watch_records.get(uid):
             desired["watch"] = list(self.controller.watch_records[uid])
+        if (auto_status := self.controller.autoscaler.current_status(uid)) is not None:
+            desired["autoscaling"] = auto_status
         if _same_status(desired, live):
             return
         operations: list[dict[str, Any]] = [

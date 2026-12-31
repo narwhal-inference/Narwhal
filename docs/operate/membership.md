@@ -262,3 +262,22 @@ narwhal fleet restore --all --fleet narwhal-fleet.yaml --run runs/fleet
 ```
 
 Before restarting any engine, `restore` re-hashes the host-RAM checkpoint directory against the pinned `model_tree_sha256` digest. If any shard is tampered, missing, or evicted, `restore` refuses the engine before startup or readmission. After verification passes, `restore` starts the engine from local host RAM, verifies live attestation, and readmits it to placement. When the hardware fingerprint and checkpoint digest match the saved run, `restore` skips `profile` and `calibrate`.
+
+## Autoscale swing engines
+
+Enable `spec.autoscaling` to reconcile active swing engines against live `P0` and `P1` demand while excluding `P2` background traffic. Every scaling decision enforces `minEngines`, `maxEngines`, and the `controller.minPrefill + controller.minDecode` role floor.
+
+### Reconciliation modes
+
+The autoscaler selects an actuation path from `spec.engines.warmStandby`:
+
+| Mode | Triggered when | Scale-in action | Scale-out action |
+| --- | --- | --- | --- |
+| `warmStandby` | `spec.engines.warmStandby.enabled` is `true` | Drains and cordons an idle swing engine to 0 MiB GPU memory after `scaleDownStabilizationS`. | Verifies the cached checkpoint digest, restarts the cordoned engine from host RAM, and joins it. |
+| `statefulSet` | `warmStandby` is off on Kubernetes | Drains the highest-ordinal unpinned swing pod, removes it from membership, and decrements `StatefulSet` replicas. | Increments an unpinned swing `StatefulSet` replica count and joins the new pod without gate Jobs. |
+
+On SSH fleets, the async SSH autoscaler applies the same demand policy through host-RAM cordon and restore.
+
+### Failover safety during scaling
+
+Before starting a drain or join, the autoscaler records the active `narwhal-router` Lease holder, target engine, and router membership generation in `fleet/autoscaling-state.json`. If the primary router restarts or loses Lease `narwhal-router` mid-scale, the next poll switches to the new Lease holder. The autoscaler compares the preserved membership generation and finishes or clears the transition without leaving draining or joining engines stranded.

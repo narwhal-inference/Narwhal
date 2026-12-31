@@ -543,6 +543,15 @@ def _read_str(problems: list[str], name: str, value: object) -> str:
     return value
 
 
+def _read_str_tuple(problems: list[str], name: str, value: object) -> tuple[str, ...]:
+    if isinstance(value, tuple) and all(isinstance(item, str) for item in value):
+        return value
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        problems.append(f"{name} must be a list of strings")
+        return ()
+    return tuple(value)
+
+
 def _read_int(problems: list[str], name: str, value: object) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         problems.append(f"{name} must be an integer")
@@ -630,6 +639,7 @@ _PROFILE_VALIDATION_READS: dict[str, Reader] = {
     "max_decode_cv_mape": _read_float,
 }
 _AUTOSCALING_READS: dict[str, Reader] = {
+    "enabled": _read_bool,
     "advisory": _read_bool,
     "min_engines": _read_int,
     "max_engines": _read_int,
@@ -639,9 +649,12 @@ _AUTOSCALING_READS: dict[str, Reader] = {
     "refusal_count_trigger": _read_int,
     "scale_up_cooldown_s": _read_float,
     "scale_down_cooldown_s": _read_float,
+    "scale_down_stabilization_s": _read_float,
+    "poll_interval_s": _read_float,
     "hysteresis_margin": _read_float,
     "scale_up_confirmations": _read_int,
     "scale_down_confirmations": _read_int,
+    "swing_shapes": _read_str_tuple,
 }
 _WARM_STANDBY_READS: dict[str, Reader] = {
     "enabled": _read_bool,

@@ -857,13 +857,14 @@ def build_records(
             if dcp != 1:
                 own_hw["dcp_size"] = dcp
             engine_hardware[iid] = own_hw
+            node_pin = pin or value(env, node, "PIN").strip().lower() == "true"
             engines.append(
                 {
                     "iid": iid,
                     "url": "${NARWHAL_NODE_" + str(node) + "_URL}",
                     "attestation_url": "${NARWHAL_NODE_" + str(node) + "_ATTESTATION_URL}",
                     "role": "decode",
-                    **({"pin": True} if pin else {}),
+                    **({"pin": True} if node_pin else {}),
                     **({"node": host.id} if host.id else {}),
                 }
             )
