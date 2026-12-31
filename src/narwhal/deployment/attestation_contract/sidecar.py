@@ -81,8 +81,18 @@ def residency_arguments(plan: dict, checked: dict, state: Path) -> list[str]:
         {"launch": {"args": plan["args"]}}
     )
     extra = ["--dp-size", str(dp_size)] if dp_size > 1 else []
+    if events.get("socket_dir"):
+        kv_args = ["--kv-events", events["socket_dir"]]
+    else:
+        kv_args = [
+            "--kv-events",
+            events["endpoint"],
+            "--kv-events-replay",
+            events["replay_endpoint"],
+        ]
     return [
-        *("--kv-events", events["socket_dir"], "--model", model),
+        *kv_args,
+        *("--model", model),
         *("--residency-state", str(state / RESIDENCY_STATE)),
         *extra,
     ]

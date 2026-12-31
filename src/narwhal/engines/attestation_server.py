@@ -523,9 +523,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--kv-events",
-        type=Path,
-        help="directory of the engine's cache-event sockets, events.sock and replay.sock. The "
-        "residency routes respond only when it is set",
+        metavar="DIR_OR_ENDPOINT",
+        help="directory of cache-event sockets (events.sock and replay.sock) or a tcp:// "
+        "publisher endpoint. The residency routes respond only when it is set",
+    )
+    parser.add_argument(
+        "--kv-events-replay",
+        metavar="ENDPOINT",
+        help="tcp:// replay endpoint for --kv-events. Required when --kv-events is a tcp:// "
+        "endpoint",
     )
     parser.add_argument(
         "--model",
@@ -592,6 +598,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _valid_tcp_endpoint(value: str) -> bool:
+    if not value.startswith("tcp://"):
+        return False
+    parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "tcp"
+        and bool(parsed.hostname)
+        and port is not None
+        and 1 <= port <= 65535
+        and not parsed.path
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -605,8 +630,27 @@ def main(
         parser.error("--pod must be NAMESPACE/NAME")
     if not 0 <= args.port <= 65535:
         parser.error(f"--port must be between 0 and 65535, got {args.port}")
-    if args.kv_events is not None and not args.model:
-        parser.error("--kv-events requires --model")
+    if args.kv_events is not None:
+        if not args.kv_events.strip():
+            parser.error("--kv-events must be non-empty")
+        if not args.model:
+            parser.error("--kv-events requires --model")
+        if args.kv_events.startswith("tcp://"):
+            if not _valid_tcp_endpoint(args.kv_events):
+                parser.error(
+                    f"--kv-events must be a valid tcp://HOST:PORT endpoint, got {args.kv_events!r}"
+                )
+            if args.kv_events_replay is None:
+                parser.error("--kv-events with a tcp:// endpoint requires --kv-events-replay")
+            if not _valid_tcp_endpoint(args.kv_events_replay):
+                parser.error(
+                    "--kv-events-replay must be a valid tcp://HOST:PORT endpoint, "
+                    f"got {args.kv_events_replay!r}"
+                )
+        elif args.kv_events_replay is not None:
+            parser.error("--kv-events-replay requires --kv-events to be a tcp:// endpoint")
+    elif args.kv_events_replay is not None:
+        parser.error("--kv-events-replay requires --kv-events")
     if args.residency_state is not None and args.kv_events is None:
         parser.error("--residency-state requires --kv-events")
     if args.host_kv_pool is not None:
@@ -707,10 +751,17 @@ def main(
         if args.residency_state is not None:
             state = ResidencyState(args.residency_state, identity)
             restore_residency(state, residency)
+        if args.kv_events.startswith("tcp://"):
+            pub_endpoint = args.kv_events
+            replay_endpoint = args.kv_events_replay
+        else:
+            events_dir = Path(args.kv_events)
+            pub_endpoint = f"ipc://{events_dir / EVENTS_SOCKET}"
+            replay_endpoint = f"ipc://{events_dir / REPLAY_SOCKET}"
         feed = ResidencyFeed(
             residency,
-            f"ipc://{args.kv_events / EVENTS_SOCKET}",
-            f"ipc://{args.kv_events / REPLAY_SOCKET}",
+            pub_endpoint,
+            replay_endpoint,
             decoder=backend.kv_events,
             state=state,
             dp_size=dp_size,

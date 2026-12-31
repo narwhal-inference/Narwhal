@@ -387,11 +387,8 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
         {"name": "narwhal-pod", "mountPath": str(pod.TOOLS), "readOnly": True},
         model,
     ]
-    events = (
-        [{"name": "kv-events", "mountPath": KV_EVENTS_MOUNT}]
-        if plan["kv_events"] is not None
-        else []
-    )
+    has_kv_socket_dir = bool((plan.get("kv_events") or {}).get("socket_dir"))
+    events = [{"name": "kv-events", "mountPath": KV_EVENTS_MOUNT}] if has_kv_socket_dir else []
     ws = settings.get("warm_standby")
     ws_enabled = isinstance(ws, Mapping) and bool(ws.get("size_limit"))
     ws_rw = (
@@ -554,7 +551,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
             {"name": "cache", "emptyDir": {}},
             {"name": "shm", "emptyDir": {"medium": "Memory"}},
             *ws_volume,
-            *([{"name": "kv-events", "emptyDir": {}}] if plan["kv_events"] is not None else []),
+            *([{"name": "kv-events", "emptyDir": {}}] if has_kv_socket_dir else []),
             {"name": "narwhal-engine", "emptyDir": {"sizeLimit": ENGINE_VOLUME_LIMIT}},
             *credential_volume(plan, ENGINE_CREDENTIALS, plan_launcher(plan).api_key_env),
             *credential_volume(plan, SIDECAR_CREDENTIALS, API_KEY_ENV),

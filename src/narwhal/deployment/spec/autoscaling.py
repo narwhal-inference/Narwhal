@@ -341,7 +341,7 @@ def validate_swing_shapes(
             if mixed_pin_shapes and name in mixed_pin_shapes:
                 raise ValueError(
                     f"{field_name}: shape {name!r} mixes pinned and unpinned engines in one "
-                    "StatefulSet and cannot swing; separate pinned engines into another "
+                    "engine shape group and cannot swing; separate pinned engines into another "
                     "GPU-count group"
                 )
             if pinned_shapes and name in pinned_shapes:
@@ -351,7 +351,7 @@ def validate_swing_shapes(
             if mixed_parallel_shapes and name in mixed_parallel_shapes:
                 raise ValueError(
                     f"{field_name}: shape {name!r} mixes multiple parallel layouts in one "
-                    "StatefulSet and cannot swing; separate distinct parallel layouts or "
+                    "engine shape group and cannot swing; separate distinct parallel layouts or "
                     "enable spec.engines.warmStandby"
                 )
     return tuple(validated)

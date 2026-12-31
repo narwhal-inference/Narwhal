@@ -53,6 +53,8 @@ class EngineLauncher(ABC):
     nccl_port_flag: ClassVar[str | None] = None
     # CLI flag for the data-parallel RPC port, or None when the backend lacks one.
     dp_rpc_port_flag: ClassVar[str | None] = None
+    # Whether multi-DP engines can publish ZMQ cache events over IPC Unix sockets.
+    multi_dp_ipc_kv_events: ClassVar[bool] = True
     attestation: ClassVar[ModuleType]
     dev: ClassVar[ModuleType]
 

@@ -149,6 +149,100 @@ def test_residency_feed_replays_and_merges_multiple_dp_rank_endpoints(tmp_path):
     assert len(snap["groups"][0]["identities"]) == 2
 
 
+def test_residency_feed_replays_and_subscribes_multi_dp_over_loopback_tcp():
+    import socket
+    import threading
+
+    def reserve_contiguous_ports(count: int) -> int:
+        # Probe a small range above 31000 so contiguous pub+replay ports are free.
+        for base in range(31200, 32000, count):
+            sockets = []
+            try:
+                for offset in range(count):
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.bind(("127.0.0.1", base + offset))
+                    sockets.append(sock)
+                return base
+            except OSError:
+                continue
+            finally:
+                for sock in sockets:
+                    sock.close()
+        raise RuntimeError("could not reserve contiguous loopback TCP ports")
+
+    base = reserve_contiguous_ports(4)
+    pub_base = f"tcp://127.0.0.1:{base}"
+    replay_base = f"tcp://127.0.0.1:{base + 2}"
+    context = zmq.Context()
+    pubs = []
+    routers = []
+    live_applied = threading.Event()
+
+    class NotifyingIndex(DpResidencyIndex):
+        def apply_rank(self, dp_rank, sequence, events):
+            super().apply_rank(dp_rank, sequence, events)
+            if dp_rank == 1 and sequence == 1:
+                live_applied.set()
+
+    try:
+        for rank in range(2):
+            pub = context.socket(zmq.XPUB)
+            pub.setsockopt(zmq.LINGER, 0)
+            pub.bind(dp_endpoint(pub_base, rank))
+            pubs.append(pub)
+            router = context.socket(zmq.ROUTER)
+            router.setsockopt(zmq.LINGER, 0)
+            router.bind(dp_endpoint(replay_base, rank))
+            routers.append(router)
+        index = NotifyingIndex("m", "t", dp_size=2)
+        feed = ResidencyFeed(
+            index,
+            pub_base,
+            replay_base,
+            decoder=VllmKvEvents(),
+            replay_timeout_s=0.5,
+            poll_s=0.05,
+            dp_size=2,
+        )
+        feed.start()
+        for pub in pubs:
+            assert pub.poll(900)
+            assert pub.recv() == b"\x01"
+        for rank, router in enumerate(routers):
+            assert router.poll(900)
+            peer, _, start = router.recv_multipart()
+            assert int.from_bytes(start, "big") == 0
+            item = {
+                "type": "BlockStored",
+                "block_hashes": [200 + rank],
+                "parent_block_hash": None,
+                "token_ids": [10 + rank, 20 + rank],
+                "block_size": 2,
+            }
+            payload = msgpack.packb([1.0, [item], rank])
+            router.send_multipart([peer, b"", (0).to_bytes(8, "big"), payload])
+            router.send_multipart([peer, b"", END, b""])
+        live_item = {
+            "type": "BlockStored",
+            "block_hashes": [301],
+            "parent_block_hash": None,
+            "token_ids": [31, 32],
+            "block_size": 2,
+        }
+        live_payload = msgpack.packb([2.0, [live_item], 1])
+        pubs[1].send_multipart([b"kv", (1).to_bytes(8, "big"), live_payload])
+        assert live_applied.wait(timeout=2.0)
+        feed.stop()
+    finally:
+        for sock in (*pubs, *routers):
+            sock.close()
+        context.term()
+
+    snap = index.snapshot()
+    assert snap["known"] is True
+    assert len(snap["groups"][0]["identities"]) == 3
+
+
 def test_sidecar_residency_arguments_pass_dp_size_when_above_one(tmp_path):
     plan = {
         "engine": "vllm",

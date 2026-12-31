@@ -613,3 +613,122 @@ def test_engine_sets_extra_slot_rewrites_dp_rpc_port_in_launch_and_spec(engine_r
         synth_plan = json.loads(launch_cm["data"]["launch.json"])
         plan_idx = synth_plan["args"].index("--data-parallel-rpc-port")
         assert synth_plan["args"][plan_idx + 1] == expected_rpc
+
+
+def test_engine_sets_extra_slot_rewrites_tcp_kv_events_in_plan_engine_and_runtime_check(
+    engine_run,
+):
+    from narwhal.deployment.launch_engine.engine_set import _synthesize_slot_plan, engine_sets
+
+    kv_cfg_2 = json.dumps(
+        {
+            "enable_kv_cache_events": True,
+            "buffer_steps": 1000,
+            "publisher": "zmq",
+            "endpoint": "tcp://127.0.0.1:27032",
+            "replay_endpoint": "tcp://127.0.0.1:27036",
+        }
+    )
+    dp_plan = {
+        "role": "engine-2",
+        "engine": "vllm",
+        "name": "narwhal-engine-2",
+        "endpoint": "http://engine-2.engines.serving.svc:8002",
+        "attestation_url": "http://engine-2.engines.serving.svc:9002/v1/attestation",
+        "attestation_port": 9002,
+        "side_channel_port": 5605,
+        "kv_events": {
+            "endpoint": "tcp://127.0.0.1:27032",
+            "replay_endpoint": "tcp://127.0.0.1:27036",
+        },
+        "args": [
+            "--port",
+            "8002",
+            "--data-parallel-size",
+            "4",
+            "--data-parallel-rpc-port",
+            "29552",
+            "--kv-events-config",
+            kv_cfg_2,
+        ],
+        "env_sha256": "old",
+    }
+    extra_plan, _, _, *_ = _synthesize_slot_plan(
+        dp_plan,
+        "VLLM_NIXL_SIDE_CHANNEL_PORT=5605\n",
+        extra_ordinal=4,
+        extra_pod_name="engine-4",
+        service="engines",
+        namespace="serving",
+        ports={"engine": 8004, "attestation": 9004, "sideChannel": 5613},
+    )
+    assert extra_plan["kv_events"] == {
+        "endpoint": "tcp://127.0.0.1:27096",
+        "replay_endpoint": "tcp://127.0.0.1:27100",
+    }
+    cfg_idx = extra_plan["args"].index("--kv-events-config")
+    assert json.loads(extra_plan["args"][cfg_idx + 1]) == {
+        "enable_kv_cache_events": True,
+        "buffer_steps": 1000,
+        "publisher": "zmq",
+        "endpoint": "tcp://127.0.0.1:27096",
+        "replay_endpoint": "tcp://127.0.0.1:27100",
+    }
+
+    dp_record = {
+        "gpu_ids": ["0", "1", "2", "3"],
+        "tensor_parallel_size": 1,
+        "data_parallel_size": 4,
+        "expert_parallel": True,
+        "runtime.kv_events": True,
+    }
+    run1 = engine_run(1, record_settings=dp_record)
+    run2 = engine_run(2, record_settings=dp_record)
+
+    values = engine_sets(
+        [run1, run2],
+        extra_slots={"engine": [3, 4]},
+        extra_ports={3: {"sideChannel": 5609}, 4: {"sideChannel": 5613}},
+    )
+    assert all(v["name"] != "kv-events" for v in values["podTemplate"]["volumes"])
+    launch_vol = next(v for v in values["podTemplate"]["volumes"] if v["name"] == "narwhal-launch")
+    for ordinal, expected_pub, expected_replay in (
+        (3, "tcp://127.0.0.1:27064", "tcp://127.0.0.1:27068"),
+        (4, "tcp://127.0.0.1:27096", "tcp://127.0.0.1:27100"),
+    ):
+        spec_cm = next(
+            cm
+            for cm in values["configMaps"]
+            if cm["metadata"]["name"].startswith(f"narwhal-spec-engine-{ordinal}-")
+        )
+        engine_spec = json.loads(spec_cm["data"]["engine.json"])
+        eng_cfg = json.loads(
+            engine_spec["command"][engine_spec["command"].index("--kv-events-config") + 1]
+        )
+        assert (eng_cfg["endpoint"], eng_cfg["replay_endpoint"]) == (expected_pub, expected_replay)
+        check_spec = json.loads(spec_cm["data"]["runtime-check.json"])
+        probe_args = next(
+            json.loads(part)
+            for part in check_spec["command"]
+            if part.startswith("[") and "--kv-events-config" in part
+        )
+        probe_cfg = json.loads(probe_args[probe_args.index("--kv-events-config") + 1])
+        assert (probe_cfg["endpoint"], probe_cfg["replay_endpoint"]) == (
+            expected_pub,
+            expected_replay,
+        )
+        launch_cm_name = next(
+            s["configMap"]["name"]
+            for s in launch_vol["projected"]["sources"]
+            if any(
+                item["path"] == f"engine-{ordinal}/launch.json" for item in s["configMap"]["items"]
+            )
+        )
+        launch_cm = next(
+            cm for cm in values["configMaps"] if cm["metadata"]["name"] == launch_cm_name
+        )
+        synth_plan = json.loads(launch_cm["data"]["launch.json"])
+        assert synth_plan["kv_events"] == {
+            "endpoint": expected_pub,
+            "replay_endpoint": expected_replay,
+        }

@@ -43,6 +43,8 @@ CREDENTIALS = "credentials"
 POD_ADDRESS_ENV = "NARWHAL_POD_IP"
 POD_ADDRESS = f"$({POD_ADDRESS_ENV})"
 KV_EVENTS_SOCKETS = {"endpoint": "events.sock", "replay_endpoint": "replay.sock"}
+KV_EVENTS_TCP_PORT_BASE = 27000
+KV_EVENTS_TCP_PORT_STRIDE = 32
 # Linux limits Unix domain socket paths to 108 bytes including the trailing NUL.
 MAX_SOCKET_PATH_BYTES = 107
 SECRET_WORDS = ("PASSWORD", "TOKEN", "SECRET", "API_KEY", "SSH")
@@ -256,6 +258,44 @@ def nccl_port(engine: EngineLauncher, runtime: dict, env: Mapping[str, str]) -> 
     return int(chosen)
 
 
+def kv_events_tcp_endpoints(engine_number: int, dp_size: int) -> dict[str, str]:
+    """Build loopback TCP ZMQ pub and replay endpoints for one multi-DP engine."""
+    if engine_number < 1:
+        raise ValueError(f"engine_number must be at least 1, got {engine_number}")
+    if dp_size < 1:
+        raise ValueError(f"dp_size must be at least 1, got {dp_size}")
+    if dp_size * 2 > KV_EVENTS_TCP_PORT_STRIDE:
+        raise ValueError(
+            f"data_parallel_size={dp_size} requires {dp_size * 2} TCP cache-event ports, "
+            f"exceeding the per-engine stride of {KV_EVENTS_TCP_PORT_STRIDE}"
+        )
+    base = KV_EVENTS_TCP_PORT_BASE + (engine_number - 1) * KV_EVENTS_TCP_PORT_STRIDE
+    replay_base = base + dp_size
+    if replay_base + dp_size - 1 > 65535:
+        raise ValueError(
+            f"TCP cache-event port range {base}..{replay_base + dp_size - 1} exceeds TCP port 65535"
+        )
+    return {
+        "endpoint": f"tcp://127.0.0.1:{base}",
+        "replay_endpoint": f"tcp://127.0.0.1:{replay_base}",
+    }
+
+
+def kv_events_tcp_ports(events: Mapping[str, object] | None, dp_size: int) -> list[int]:
+    """Return all loopback TCP ports used by KV-event endpoints across DP ranks."""
+    if not isinstance(events, Mapping) or events.get("socket_dir"):
+        return []
+    ports: list[int] = []
+    count = max(1, dp_size)
+    for key in ("endpoint", "replay_endpoint"):
+        raw = str(events.get(key) or "")
+        if raw.startswith("tcp://"):
+            parsed = urlsplit(raw)
+            if parsed.port is not None:
+                ports.extend(range(parsed.port, parsed.port + count))
+    return ports
+
+
 def kv_events_policy(
     engine: EngineLauncher,
     runtime: dict,
@@ -263,10 +303,13 @@ def kv_events_policy(
     engine_dir: str,
     *,
     dp_size: int = 1,
+    engine_number: int = 1,
 ) -> dict | None:
-    """Build the ZMQ IPC socket directory and endpoints for KV events, or return None."""
+    """Build ZMQ IPC socket directory or loopback TCP endpoints for KV events, or return None."""
     if not publishes_kv_events(engine, runtime):
         return None
+    if dp_size > 1 and not engine.multi_dp_ipc_kv_events:
+        return kv_events_tcp_endpoints(engine_number, dp_size)
     suffix = f"_dp{dp_size - 1}" if dp_size > 1 else ""
     for name in KV_EVENTS_SOCKETS.values():
         if len(str(socket_dir / f"{name}{suffix}").encode()) > MAX_SOCKET_PATH_BYTES:
@@ -282,9 +325,10 @@ def kv_events_policy(
 
 def kv_events_directory(plan: dict) -> None:
     """Create and verify mode-0700 ownership on the host KV-event socket directory."""
-    if plan.get("kv_events") is None or plan.get("backend") == "kubernetes":
+    events = plan.get("kv_events")
+    if events is None or not events.get("socket_dir") or plan.get("backend") == "kubernetes":
         return
-    directory = Path(plan["kv_events"]["socket_dir"])
+    directory = Path(events["socket_dir"])
     for path in (directory.parent, directory):
         with contextlib.suppress(FileExistsError):
             path.mkdir(mode=0o700)
@@ -301,9 +345,10 @@ def container_options(plan: dict) -> list[str]:
 
 def remove_kv_events_directory(plan: dict) -> None:
     """Delete KV-event IPC socket files and remove their socket directory if empty."""
-    if plan.get("kv_events") is None:
+    events = plan.get("kv_events")
+    if events is None or not events.get("socket_dir"):
         return
-    directory = Path(plan["kv_events"]["socket_dir"])
+    directory = Path(events["socket_dir"])
     for name in KV_EVENTS_SOCKETS.values():
         (directory / name).unlink(missing_ok=True)
         for dp_socket in directory.glob(f"{name}_dp*"):
@@ -648,13 +693,22 @@ def build(
         raise ValueError("container bind-mount paths must use comma-free names")
     name = f"narwhal-{role}-{uuid.uuid4().hex[:12]}"
     socket_dir = Path(KV_EVENTS_MOUNT) if pod else KV_EVENTS_ROOT / f"narwhal-{os.geteuid()}" / name
+    dp_count = dp if type(dp) is int and dp > 1 else 1
     kv_events = kv_events_policy(
         engine,
         runtime,
         socket_dir,
         KV_EVENTS_MOUNT if in_image else str(socket_dir),
-        dp_size=record.get("data_parallel_size", 1),
+        dp_size=dp_count,
+        engine_number=int(node),
     )
+    kv_ports = kv_events_tcp_ports(kv_events, dp_count)
+    if set(kv_ports) & set(ports):
+        raise ValueError(
+            f"engine, attestation, {engine.side_channel} and cache-event TCP ports "
+            "must be distinct valid TCP ports"
+        )
+    ports.extend(kv_ports)
     ipc_peers = gpu_tls == "cuda" and (
         record.get("shared_device") is not None
         or len(values.get("CUDA_VISIBLE_DEVICES", "").split(",")) > len(record["gpu_ids"])
@@ -677,7 +731,7 @@ def build(
             "--mount",
             f"type=bind,src={output / 'hook'},dst={HOOK_MOUNT},readonly",
         ]
-        if kv_events is not None:
+        if kv_events is not None and kv_events.get("socket_dir"):
             common.extend(["--mount", f"type=bind,src={socket_dir},dst={KV_EVENTS_MOUNT}"])
         for device in record["accelerator_devices"] + transfer["devices"]:
             common.extend(["--device", device])
