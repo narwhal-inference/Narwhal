@@ -11,6 +11,7 @@ Status: **Complete** (Task 7, `#1389`).
 3. **TCO per 1M Goodput Tokens (`tco_per_1m_goodput_tokens`):**
    $$\text{TCO}_{1\text{M}} = \frac{N_{\text{GPU}} \cdot (T / 3600) \cdot C_{\text{GPU-hr}} + (E_{\text{J}} / 3.6 \times 10^6) \cdot \text{PUE} \cdot C_{\text{kWh}}}{G_{\text{tok}} / 10^6}$$
    Evaluated at $N_{\text{GPU}} = 8$, facility $\text{PUE} = 1.25$, electricity $C_{\text{kWh}} = \$0.10/\text{kWh}$, and GPU hourly rate $C_{\text{GPU-hr}} \in \{\$3.00, \$4.50, \$6.50\}$ (`$4.50/GPU-hr` primary amortized/reserved B200 baseline).
+   For elastic pools (`--state-timeline`), `phase_trace.py` replaces $N_{\text{GPU}} \cdot (T / 3600)$ with time-weighted `active_gpu_hours` from `1 Hz` `/narwhal/state` samples.
 4. **Energy per 1k Goodput Tokens (`wh_per_1k_goodput_tokens`):** `(E_J / 3600) / (G_tok / 1000)` directly from `1 Hz` DCGM board-energy counters.
 5. **Effective GPU Availability & `MTTR`:** Active serving GPU fraction and Mean Time to Recovery (`recovery_to_ttft_slo_s` after `1.4x` overload spikes, `PeerRelease` HBM unmap + readmission after `SIGKILL`, and degraded GPU-seconds during live P/D rescaling).
 
@@ -102,6 +103,22 @@ At `$4.50 / GPU-hr` (`8,760 h/yr` = **`$394.2M / yr`** compute baseline; `$262.8
 
 ---
 
+## 4. Elastic active-GPU scaling unit economics (`v0.67.0`, `--state-timeline`)
+
+Elastic scaling (`d328f64d8`) shrinks active GPU-hours during low-traffic windows and scales back to `8` GPUs via `POST /narwhal/engines` profile reuse. Both `1,200 s` diurnal runs start on `4` GPUs (`Qwen3-235B` `TP2 x 2`) or `2` GPUs (`Qwen4-35B` `TP1 x 2`). Each pool scales out to `8` GPUs around `t = 300 s` and scales back in after `t = 900 s`.
+
+| Model & Diurnal Trace (`1,200 s`) | `TTFT` / `TPOT` SLA | SLO Attainment (`%`) | Mean Active GPUs | Active vs. Fixed-8 GPU-Hours | Goodput (`tok/s` / Active GPU) | Elastic `TCO / 1M` | Fixed-8 `TCO / 1M` | TCO Change | `Wh / 1k` Goodput Tok |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`Qwen3-235B` `TP2 x 2..4`** (`1,579` req) | `2.5 s` / `35 ms` | **`90.37%`** (`1,427`) | **`6.06`** | **`2.019`** vs. `2.667` (`-24.3%`) | **`429.8`** (`325.4` fixed-8) | **`$2.9695`** | `$3.9023` | **`-23.9%`** | **`0.4908`** |
+| **`Qwen3-235B` `TP2 x 2..4`** (`1,579` req) | `2.5 s` / `25 ms` | **`89.74%`** (`1,417`) | **`6.06`** | **`2.019`** vs. `2.667` (`-24.3%`) | **`428.4`** (`324.4` fixed-8) | **`$2.9793`** | `$3.9151` | **`-23.9%`** | **`0.4924`** |
+| **`Qwen4-35B` `TP1 x 2..8`** (`18,422` req, `64 GiB` Host KV) | `2.5 s` / `45 ms` | `71.68%` (`13,204`) | **`5.16`** | **`1.721`** vs. `2.667` (`-35.5%`) | **`1,696.5`** (`1,094.6` fixed-8) | **`$0.7497`** | `$1.1549` | **`-35.1%`** | `0.1030` |
+| **`Qwen4-35B` `TP1 x 2..8`** (`18,422` req, `64 GiB` Host KV) | `2.5 s` / `25 ms` | `64.74%` (`11,927`) | **`5.16`** | **`1.721`** vs. `2.667` (`-35.5%`) | **`1,558.2`** (`1,005.3` fixed-8) | **`$0.8162`** | `$1.2574` | **`-35.1%`** | `0.1121` |
+| **`Qwen4-35B` `TP1 x 2..8`** (`18,422` req, `64 GiB` Host KV) | `2.1 s` / `15 ms` | `29.33%` (`5,404`) | **`5.16`** | **`1.721`** vs. `2.667` (`-35.5%`) | **`730.7`** (`471.5` fixed-8) | **`$1.7405`** | `$2.6812` | **`-35.1%`** | `0.2391` |
+
+During `Qwen3-235B` quiet phases (`4.14` and `4.24` mean active GPUs), elastic scaling cuts TCO from `$16.36` and `$16.00` to `$8.56 / 1M`. On `Qwen4-35B`, six unseen-ID engines (`e3` through `e8`) joined in `1.23` to `2.38 s`, placing five engines directly into `decode`. At `t = 932.89 s`, six scale-in drains finished in `0.42` to `3.05 s`, and `PeerRelease` freed six GPUs to `6 MiB` in `8.43 s`. In `Qwen4-35B` quiet windows (`2.14` and `2.81` GPUs), `45 ms` TCO drops from `$1.87` and `$2.08` to `$0.51` and `$0.74 / 1M`. The `Qwen4-35B` run reused the `--kv-offloading-size 64` deployment, so continuous PCIe host-cache writes raised peak-phase `p50` TPOT to `15.6` and `17.5 ms`.
+
+---
+
 ## Reproduction command
 
 ```bash
@@ -118,4 +135,19 @@ python3 tools/measurement/phase_trace.py sweep-slo \
   --ttft-grid 1.0,1.5,2.1,2.5 \
   --tpot-grid 0.012,0.015,0.020,0.025,0.030,0.035,0.045,0.070 \
   --out ./sla-cliff-dynamo-agg.json
+
+# Score an elastic active-GPU run using 1 Hz /narwhal/state timeline samples:
+python3 tools/measurement/phase_trace.py sweep-slo \
+  --phases phases-elastic.json \
+  --requests ./run-narwhal-elastic/<point-id>/phase/requests.jsonl \
+  --state-timeline ./run-narwhal-elastic/<point-id>/state-timeline.jsonl \
+  --gpu-samples ./run-narwhal-elastic/<point-id>/gpu-samples.json \
+  --gpu-exporters gpu-exporters.json \
+  --gpus 8 \
+  --gpu-hour-usd 4.50 \
+  --kwh-usd 0.10 \
+  --pue 1.25 \
+  --ttft-grid 1.5,2.1,2.5 \
+  --tpot-grid 0.012,0.015,0.020,0.025,0.035,0.045,0.070 \
+  --out ./sla-cliff-narwhal-elastic.json
 ```
