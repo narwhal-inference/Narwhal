@@ -7,6 +7,11 @@ import re
 from typing import TYPE_CHECKING
 
 from ..backends import load as load_backend
+from ..deployment.spec.warm_standby import (
+    MAX_HOST_RAM_RESERVE_GIB,
+    parse_quantity_bytes,
+    validate_tmpfs_path,
+)
 from ..engines.connector import EngineShape, transfer_pair_problems
 from ..types import Role, RoleModel
 from .model import CONTRACT_INT_FIELDS, HardwareSpec, checks_handshake
@@ -467,9 +472,6 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
                     problems.append(f"autoscaling.swing_shapes targets pinned shape {shape!r}")
 
 
-_WARM_STANDBY_QUANTITY = re.compile(r"^[0-9]+(\.[0-9]+)?(k|[MGTPE]|[KMGTPE]i)?$")
-
-
 def _check_warm_standby(config: FleetConfig, problems: list[str]) -> None:
     """Validate optional `warm_standby` bounds, size limit, and tmpfs path."""
     warm = config.warm_standby
@@ -480,24 +482,24 @@ def _check_warm_standby(config: FleetConfig, problems: list[str]) -> None:
     if (
         not isinstance(warm.min_host_ram_reserve_gib, int)
         or isinstance(warm.min_host_ram_reserve_gib, bool)
-        or warm.min_host_ram_reserve_gib < 1
+        or not 1 <= warm.min_host_ram_reserve_gib <= MAX_HOST_RAM_RESERVE_GIB
     ):
         problems.append(
-            "warm_standby.min_host_ram_reserve_gib must be an integer of at least 1, "
-            f"got {warm.min_host_ram_reserve_gib}"
+            "warm_standby.min_host_ram_reserve_gib must be an integer from 1 to "
+            f"{MAX_HOST_RAM_RESERVE_GIB}, got {warm.min_host_ram_reserve_gib}"
         )
     if warm.enabled and not warm.size_limit:
         problems.append("warm_standby.size_limit is required when warm_standby.enabled is true")
-    if warm.size_limit and not _WARM_STANDBY_QUANTITY.fullmatch(warm.size_limit):
-        problems.append(
-            f"warm_standby.size_limit must be a Kubernetes quantity, got {warm.size_limit!r}"
-        )
-    if warm.tmpfs_path and (
-        not warm.tmpfs_path.startswith("/") or ".." in warm.tmpfs_path.split("/")
-    ):
-        problems.append(
-            f"warm_standby.tmpfs_path must be a normalized absolute path, got {warm.tmpfs_path!r}"
-        )
+    if warm.size_limit:
+        try:
+            parse_quantity_bytes(warm.size_limit, "warm_standby.size_limit")
+        except ValueError as error:
+            problems.append(str(error))
+    if warm.tmpfs_path:
+        try:
+            validate_tmpfs_path(warm.tmpfs_path, "warm_standby.tmpfs_path")
+        except ValueError as error:
+            problems.append(str(error))
 
 
 def _check_contract(config: FleetConfig, problems: list[str]) -> None:

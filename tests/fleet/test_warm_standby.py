@@ -467,3 +467,62 @@ def test_cli_cordon_and_restore_validate_selectors_and_dispatch(monkeypatch, cap
         )
         == 2
     )
+
+
+def test_verify_tmpfs_manifest_handles_model_subdir_and_manifest_file(tmp_path):
+    tmpfs_root = tmp_path / "tmpfs-mount"
+    model_dir = tmpfs_root / "model"
+    digest = _write_checkpoint(model_dir)
+    manifest_file = tmpfs_root / "manifest.json"
+    manifest_file.write_text(json.dumps({"model_tree_sha256": digest}) + "\n", encoding="utf-8")
+
+    verified = ws.verify_tmpfs_manifest(tmpfs_root, digest, expected_file_count=2)
+    assert verified["model_tree_sha256"] == digest
+
+    manifest_file.write_text(json.dumps({"model_tree_sha256": "0" * 64}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest"):
+        ws.verify_tmpfs_manifest(tmpfs_root, digest)
+
+
+def test_ssh_engine_probes_keep_other_cordoned_engines_stopped_during_restore(tmp_path):
+    from narwhal.deployment.ssh.target.engines import Engines as SshEngines
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(mode=0o700)
+    store = ws.CordonStore(run_dir)
+    for iid, role, node in (("n2", "engine-2", "host-b"), ("n3", "engine-3", "host-c")):
+        store.record(
+            ws.CordonedEngine(
+                iid=iid,
+                role=role,
+                node=node,
+                cordoned_at="2026-01-01T00:00:00Z",
+                model_tree_sha256="a" * 64,
+                gpu_footprint_mib=0,
+            )
+        )
+    probed: list[str] = []
+
+    class _SshDep:
+        def __init__(self) -> None:
+            self.directory = run_dir
+            self.restoring_roles = {"engine-2"}
+
+        def live_ssh(self, instance: str) -> Any:
+            probed.append(instance)
+            return object()
+
+        def host(self, host_id: str) -> Any:
+            return host_id
+
+    stages = SshEngines(_SshDep())  # type: ignore[arg-type]
+    stages.container_state = staticmethod(lambda _ssh, _host, _stage, _rec: None)  # type: ignore[method-assign]
+    rec2 = {"host": "host-b", "container_id": "cid-2", "started_at": "t2"}
+    rec3 = {"host": "host-c", "container_id": "cid-3", "started_at": "t3"}
+
+    # Restoring engine-2 probes engine-2, while cordoned engine-3 holds without restarting.
+    assert stages.engine_running("engine-3", rec3) == rec3
+    assert stages.launch_usable("engine-3", rec3) == rec3
+    assert stages.sidecar_running("engine-3", rec3) == rec3
+    assert stages.engine_running("engine-2", rec2) is None
+    assert probed == ["engine-2"]

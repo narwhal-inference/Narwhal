@@ -263,10 +263,25 @@ def verify_tmpfs_manifest(
         raise ValueError(
             "expected model_tree_sha256 must be 64 lowercase hex digits before restore readmission"
         )
-    result = model_host.verify(checkpoint_module, path, expected_tree_sha256)
+    model_subdir = path / spec_warm_standby.WARM_STANDBY_MODEL_SUBDIR
+    manifest_file: Path | None = None
+    if model_subdir.is_dir():
+        target = model_subdir
+        candidate = path / spec_warm_standby.WARM_STANDBY_MANIFEST
+        if candidate.exists() or candidate.is_symlink():
+            manifest_file = candidate
+    else:
+        target = path
+        if path.name == spec_warm_standby.WARM_STANDBY_MODEL_SUBDIR:
+            candidate = path.parent / spec_warm_standby.WARM_STANDBY_MANIFEST
+            if candidate.exists() or candidate.is_symlink():
+                manifest_file = candidate
+    result = model_host.verify(
+        checkpoint_module, target, expected_tree_sha256, manifest_path=manifest_file
+    )
     if expected_file_count is not None and result["file_count"] != expected_file_count:
         raise ValueError(
-            f"warm-standby cache at {path} has {result['file_count']} files, expected "
+            f"warm-standby cache at {target} has {result['file_count']} files, expected "
             f"{expected_file_count}"
         )
     return result
@@ -904,16 +919,20 @@ def verify_ssh_warm_standby_cache(
 
     deployment = restart._load_ssh_deployment(directory, fleet_file)
     host = deployment.host(cordoned.node) if cordoned.node else deployment.owner(cordoned.role)
-    cache_dir = cordoned.warm_standby_path or discovery.value(
-        deployment.env, node_number(cordoned.role), "MODEL_DIR"
-    )
+    if cordoned.warm_standby_path:
+        cache_dir = spec_warm_standby.cache_model_dir(cordoned.warm_standby_path)
+        manifest_path = spec_warm_standby.cache_manifest_path(cordoned.warm_standby_path)
+    else:
+        cache_dir = discovery.value(deployment.env, node_number(cordoned.role), "MODEL_DIR")
+        manifest_path = ""
     expected = cordoned.model_tree_sha256 or discovery.expected_tree(
         deployment.env, node_number(cordoned.role)
     )
     if not cache_dir:
         raise ValueError(f"{cordoned.iid}: no warm-standby or model directory is recorded")
     ssh = deployment.live_image_ssh()
-    payload = model_fetch.request("verify", cache_dir, expected)
+    extra = {"manifest_path": manifest_path} if manifest_path else {}
+    payload = model_fetch.request("verify", cache_dir, expected, **extra)
 
     def feed(output: Any) -> None:
         output.write(payload)
@@ -940,12 +959,13 @@ def start_ssh_cordoned_engine(
     *,
     reuse_profiles: bool,
 ) -> str:
-    """Restart a cordoned SSH engine from host RAM, skipping reprofiling when pins match."""
+    """Restart a single cordoned SSH engine from host RAM without starting other cordoned ones."""
     from ..deployment.pipeline import progress
     from ..deployment.pipeline.runner.contract import StageFailed
     from ..deployment.ssh.target import deployment as stage_run
 
     deployment = restart._load_ssh_deployment(directory, fleet_file)
+    deployment.restoring_roles = {cordoned.role}
     deployment.announce = lambda _line: None
     deployment.reporter = progress.Reporter(lambda _line: None)
     until = "sidecar-verify" if reuse_profiles else stage_run.LAST_STAGE

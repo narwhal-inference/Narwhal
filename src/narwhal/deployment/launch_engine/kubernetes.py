@@ -268,7 +268,16 @@ def pod_settings(env: dict[str, str], record: dict, plan: dict) -> dict:
         "sidecar_group": run_as(env)[1],
         **({"api_key_secret": secret} if secret is not None else {}),
         **({"runtime_class": runtime_class} if runtime_class else {}),
-        **({"warm_standby": {"size_limit": ws.size_limit}} if ws is not None else {}),
+        **(
+            {
+                "warm_standby": {
+                    "size_limit": ws.size_limit,
+                    **({"tmpfs_path": ws.tmpfs_path} if ws.tmpfs_path else {}),
+                }
+            }
+            if ws is not None
+            else {}
+        ),
         "seccomp_unconfined": rocm_launch(record, gpu),
         "runtime_check_seconds": budget,
         "pod_files_sha256": {name: digest(path) for name, path in pod_files(plan).items()},
@@ -383,9 +392,10 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
         else []
     )
     ws = settings.get("warm_standby")
+    ws_enabled = isinstance(ws, Mapping) and bool(ws.get("size_limit"))
     ws_rw = (
         [{"name": warm_standby.WARM_STANDBY_VOLUME, "mountPath": warm_standby.WARM_STANDBY_MOUNT}]
-        if isinstance(ws, Mapping) and ws.get("size_limit")
+        if ws_enabled
         else []
     )
     ws_ro = (
@@ -396,19 +406,26 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                 "readOnly": True,
             }
         ]
-        if ws_rw
+        if ws_enabled
         else []
     )
-    ws_volume = (
-        [
+    ws_env = [{"name": warm_standby.WARM_STANDBY_POD_ENV, "value": "1"}] if ws_enabled else []
+    if ws_enabled and isinstance(ws, Mapping) and ws.get("tmpfs_path"):
+        ws_volume = [
+            {
+                "name": warm_standby.WARM_STANDBY_VOLUME,
+                "hostPath": {"path": str(ws["tmpfs_path"]), "type": "Directory"},
+            }
+        ]
+    elif ws_enabled and isinstance(ws, Mapping):
+        ws_volume = [
             {
                 "name": warm_standby.WARM_STANDBY_VOLUME,
                 "emptyDir": {"medium": "Memory", "sizeLimit": str(ws["size_limit"])},
             }
         ]
-        if ws_rw
-        else []
-    )
+    else:
+        ws_volume = []
     engine_volume = {"name": "narwhal-engine", "mountPath": str(pod.ENGINE)}
     serving = [
         *delivered,
@@ -446,7 +463,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                 "name": "checkpoint",
                 "image": plan["image"],
                 "command": command("checkpoint", str(settings["sidecar_user"])),
-                "env": env[: len(DOWNWARD_ENV)],
+                "env": [*env[: len(DOWNWARD_ENV)], *ws_env],
                 "volumeMounts": [*delivered, *ws_rw, state(False)],
                 "securityContext": {
                     "runAsUser": ENGINE_USER,
@@ -462,7 +479,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                 "command": command(
                     "runtime-check", f"{settings['runtime_check_seconds']:g}", *probe
                 ),
-                "env": env,
+                "env": [*env, *ws_env],
                 "resources": resources,
                 "volumeMounts": [*serving, state(False)],
                 "terminationMessagePolicy": "FallbackToLogsOnError",
@@ -476,7 +493,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                     "name": "engine",
                     "image": plan["image"],
                     "command": command("serve", credential_variables(plan), *plan["args"]),
-                    "env": env,
+                    "env": [*env, *ws_env],
                     "ports": [
                         {"name": "http", "containerPort": urlsplit(plan["endpoint"]).port},
                         {"name": "kv-side-channel", "containerPort": plan["side_channel_port"]},

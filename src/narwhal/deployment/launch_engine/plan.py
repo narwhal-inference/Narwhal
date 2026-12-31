@@ -20,6 +20,7 @@ from narwhal.files import digest, regular_file_digest, write_private
 from ...runtime.control_token import ROUTER_TOKEN_ENV
 from ...serving.policy import check_media_domains
 from .. import credential_files
+from ..spec import warm_standby
 from .backend import (
     EngineLauncher,
     ModelFormats,
@@ -607,6 +608,13 @@ def build(
     model_dir = str(Path(env["NARWHAL_MODEL_DIR"]).resolve())
     model_file = env.get("NARWHAL_MODEL_PATH")
     model_path = os.path.abspath(model_file or model_dir)
+    ws = warm_standby.from_env(env) if backend == "container" else None
+    warm_model_dir = (
+        str(Path(warm_standby.cache_model_dir(ws.tmpfs_path)).resolve())
+        if ws is not None and ws.tmpfs_path
+        else None
+    )
+    mount_model_dir = warm_model_dir or model_dir
     if not in_image or model_file:
         if isinstance(engine, ModelFormats):
             engine.check_model(runtime, model_path)
@@ -617,7 +625,14 @@ def build(
         model_ref = container_model_file(model_dir, model_path) if model_file else MODEL_MOUNT
     else:
         model_ref = model_path
-    if backend == "container" and ("," in model_dir or "," in str(output)):
+    resolved_model_path = model_path
+    if warm_model_dir is not None and model_file:
+        model_file_path = Path(model_path)
+        relative_model = (
+            model_file_path.parent.resolve().relative_to(model_dir) / model_file_path.name
+        )
+        resolved_model_path = str(Path(warm_model_dir) / relative_model)
+    if backend == "container" and ("," in mount_model_dir or "," in str(output)):
         raise ValueError("container bind-mount paths must use comma-free names")
     name = f"narwhal-{role}-{uuid.uuid4().hex[:12]}"
     socket_dir = Path(KV_EVENTS_MOUNT) if pod else KV_EVENTS_ROOT / f"narwhal-{os.geteuid()}" / name
@@ -643,7 +658,7 @@ def build(
             "--env-file",
             str(output / "container.env"),
             "--mount",
-            f"type=bind,src={model_dir},dst={MODEL_MOUNT},readonly",
+            f"type=bind,src={mount_model_dir},dst={MODEL_MOUNT},readonly",
             "--mount",
             f"type=bind,src={output / 'cache'},dst=/root/.cache",
             "--mount",
@@ -702,7 +717,19 @@ def build(
         "role": role,
         **({"engine": runtime["backend"]} if "backend" in runtime else {}),
         "image": image,
-        "model_dir": model_dir,
+        "model_dir": mount_model_dir,
+        **(
+            {
+                "warm_standby": {
+                    "tmpfs_path": ws.tmpfs_path,
+                    "model_dir": mount_model_dir,
+                    "manifest_path": warm_standby.cache_manifest_path(ws.tmpfs_path),
+                    "size_limit": ws.size_limit,
+                }
+            }
+            if ws is not None and ws.tmpfs_path
+            else {}
+        ),
         "name": name,
         "common": common,
         "args": args,
@@ -722,7 +749,7 @@ def build(
         "revision": env["NARWHAL_DEPLOYMENT_REVISION"],
     }
     if in_image and model_file:
-        plan["model_path"] = model_path
+        plan["model_path"] = resolved_model_path
     if pod:
         plan["backend"] = "kubernetes"
         name = f"NARWHAL_NODE_{node}_ATTESTATION_URL"
@@ -783,7 +810,7 @@ def check_model_file(plan: dict, env: Mapping[str, str], backend: str) -> bool:
 
 def verify_model(plan: dict, env: Mapping[str, str], backend: str) -> ModelFiles:
     """Verify model config, directory tree, and file digests against env pins."""
-    config = Path(env["NARWHAL_MODEL_DIR"]) / "config.json"
+    config = Path(plan["model_dir"]) / "config.json"
     if digest(config) != env["NARWHAL_MODEL_CONFIG_SHA256"]:
         raise ValueError(f"{config} differs from NARWHAL_MODEL_CONFIG_SHA256")
     names_file = check_model_file(plan, env, backend)
@@ -791,6 +818,22 @@ def verify_model(plan: dict, env: Mapping[str, str], backend: str) -> ModelFiles
     pinned = env.get("NARWHAL_MODEL_TREE_SHA256")
     if pinned and files.directory != pinned:
         raise ValueError("model directory files differ from NARWHAL_MODEL_TREE_SHA256")
+    ws_info = plan.get("warm_standby")
+    if isinstance(ws_info, Mapping) and ws_info.get("manifest_path"):
+        manifest_file = Path(str(ws_info["manifest_path"]))
+        if not manifest_file.is_file() or manifest_file.is_symlink():
+            raise ValueError(f"warm-standby manifest {manifest_file} is missing")
+        try:
+            recorded_manifest = json.loads(manifest_file.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"warm-standby manifest {manifest_file} is unreadable: {exc}") from exc
+        if (
+            not isinstance(recorded_manifest, Mapping)
+            or recorded_manifest.get("model_tree_sha256") != files.directory
+        ):
+            raise ValueError(
+                f"warm-standby manifest {manifest_file} differs from model_tree_sha256"
+            )
     supplied = env.get("NARWHAL_MODEL_SHA256")
     if names_file and supplied and files.model_file != supplied:
         raise ValueError(f"{plan['model_path']} differs from NARWHAL_MODEL_SHA256")

@@ -321,15 +321,10 @@ def check_document(document: Mapping[str, Any], *, target: str) -> list[str]:
                 except ValueError as error:
                     problems.append(str(error))
             if ws.get("tmpfsPath") is not None:
-                if target == "kubernetes":
-                    problems.append(
-                        "remove spec.engines.warmStandby.tmpfsPath, which applies to SSH hosts only"
-                    )
-                else:
-                    try:
-                        warm_standby.validate_tmpfs_path(str(ws["tmpfsPath"]))
-                    except ValueError as error:
-                        problems.append(str(error))
+                try:
+                    warm_standby.validate_tmpfs_path(str(ws["tmpfsPath"]))
+                except ValueError as error:
+                    problems.append(str(error))
     if target == "ssh" and isinstance(engines, dict):
         model = engines.get("model")
         if "image" not in engines:

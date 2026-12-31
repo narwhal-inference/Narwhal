@@ -233,9 +233,9 @@ The primary recovers ejected engines automatically without operator action.
 
 ## Cordon and restore with warm standby
 
-Enable `spec.engines.warmStandby` in `narwhal-fleet.yaml` to keep verified checkpoint shards in host RAM while cordoned engines release GPU memory. During `discover`, Narwhal checks host `MemAvailable` and `tmpfs` capacity. It refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`.
+Enable `spec.engines.warmStandby` in `narwhal-fleet.yaml` to cache verified checkpoint shards in host RAM while cordoned engines release GPU memory. During `discover`, Narwhal checks per-node `MemAvailable` and `tmpfs` capacity against all engines placed on that node. It refuses to pin shards when free host RAM would fall below `minHostRamReserveGib`.
 
-On Kubernetes, enabling `warmStandby` mounts a memory-backed `emptyDir` volume with `sizeLimit` on every engine pod. On SSH hosts, set `tmpfsPath` to a mounted `tmpfs` directory so the `model` stage prestages read-only shards there. See [Engines and model](../reference/configuration/engines.md#warm-standby).
+On Kubernetes, the controller mounts a pod-scoped memory-backed `emptyDir` volume with `sizeLimit` at `/narwhal-warm-standby`, or a node-scoped `hostPath` directory when `tmpfsPath` is set. On SSH hosts, `discover` stages verified read-only shards into `<tmpfsPath>/model` and writes `<tmpfsPath>/manifest.json`. See [Engines and model](../reference/configuration/engines.md#warm-standby).
 
 ### Cordon engines
 
@@ -261,7 +261,7 @@ Restore cordoned engines by engine ID, `--node`, `--group`, or `--all`:
 narwhal fleet restore --all --fleet narwhal-fleet.yaml --run runs/fleet
 ```
 
-Before restarting any engine, `restore` re-hashes the host-RAM checkpoint directory against the pinned `model_tree_sha256` digest. If any shard is tampered, missing, or evicted, `restore` refuses the engine before startup or readmission. After verification passes, `restore` starts the engine from local host RAM, verifies live attestation, and readmits it to placement. When the hardware fingerprint and checkpoint digest match the saved run, `restore` skips `profile` and `calibrate`.
+On SSH hosts and Kubernetes nodes with `tmpfsPath`, `restore` re-hashes the host-RAM checkpoint directory against the pinned `model_tree_sha256` digest before startup and refuses any engine whose cache is tampered, missing, or evicted. On Kubernetes pods using pod-scoped `emptyDir`, deleting a cordoned pod clears its `emptyDir` volume; when `restore` recreates the selected pod, the `checkpoint` init container copies shards from `/model` into `/narwhal-warm-standby/model`, verifies `model_tree_sha256`, and writes `manifest.json` before the engine loads weights from `/narwhal-warm-standby/model`. `restore` starts only the selected cordoned engines, completes startup verification and live attestation, and readmits them to placement. When the hardware fingerprint and checkpoint digest match the saved run, `restore` skips `profile` and `calibrate`.
 
 ## Autoscale swing engines
 

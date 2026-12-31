@@ -822,6 +822,23 @@ class FleetRequests:
             extra={"cordoned": cordoned_records},
         )
 
+    def _restore_engine_pod(
+        self,
+        fleet: Mapping[str, Any],
+        deployment: kubernetes_target.KubernetesDeployment,
+        directory: Path,
+        cordoned: fleet_warm_standby.CordonedEngine,
+        expected_tree: str,
+        nonce: str,
+    ) -> dict[str, Any]:
+        """Start, live-verify checkpoint digest, and annotate one cordoned Kubernetes engine pod."""
+        _ = (fleet, directory)
+        return deployment.engine_stages.restore_pod(
+            cordoned.role,
+            expected_tree=expected_tree,
+            nonce=nonce,
+        )
+
     def _restore_request(
         self,
         fleet: Mapping[str, Any],
@@ -829,7 +846,7 @@ class FleetRequests:
         directory: Path,
         request: kubernetes_fleet.Request,
     ) -> dict[str, Any]:
-        """Re-verify digest pins, restart cordoned Kubernetes engines, and readmit to placement."""
+        """Re-verify digest pins, restart selected cordoned engines, and readmit to placement."""
         deployment.recorded("router-start")
         store = fleet_warm_standby.CordonStore(directory)
         selected = fleet_warm_standby.select_cordoned(
@@ -848,14 +865,114 @@ class FleetRequests:
         router: str | None = None
         for cordoned in selected:
             iid = cordoned.iid
-            if (
-                expected_tree
-                and cordoned.model_tree_sha256
-                and cordoned.model_tree_sha256 != expected_tree
-            ):
+            if expected_tree and cordoned.model_tree_sha256 != expected_tree:
+                recorded_digest = cordoned.model_tree_sha256 or "missing"
                 cause = (
-                    f"cordoned checkpoint digest {cordoned.model_tree_sha256} differs from "
+                    f"cordoned checkpoint digest {recorded_digest} differs from "
                     f"pinned model_tree_sha256 {expected_tree}"
+                )
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {cause}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            if not expected_tree and not cordoned.model_tree_sha256:
+                cause = "cordoned checkpoint digest is missing and no model_tree_sha256 is pinned"
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {cause}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            reused_profiles[iid] = fleet_warm_standby.profiles_reusable(
+                cordoned,
+                current_tree_sha256=expected_tree or cordoned.model_tree_sha256,
+            )
+
+        for idx, cordoned in enumerate(selected):
+            iid = cordoned.iid
+            pinned_tree = expected_tree or cordoned.model_tree_sha256
+            try:
+                live = self._restore_engine_pod(
+                    fleet,
+                    deployment,
+                    directory,
+                    cordoned,
+                    pinned_tree,
+                    f"{request.nonce}-{idx}",
+                )
+            except ValueError as exc:
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": str(exc),
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {exc}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            except (KubernetesError, OSError, StepFailed, Interrupted, LookupError) as exc:
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "start",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.FAILED,
+                        "error": str(exc),
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.FAILED,
+                    router=router,
+                    error=f"restore {iid} start: {exc}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            observed_tree = str((live or {}).get("model_tree_sha256") or "")
+            if observed_tree != pinned_tree:
+                cause = (
+                    f"live pod checkpoint digest {observed_tree or 'missing'} differs from "
+                    f"pinned model_tree_sha256 {pinned_tree}"
                 )
                 steps.append(
                     {
@@ -883,37 +1000,9 @@ class FleetRequests:
                     "engine": iid,
                     "pod": cordoned.pod_name,
                     "outcome": fleet_actions.OK,
-                    "reason": "model_tree_sha256 verified",
+                    "reason": "live pod checkpoint verified model_tree_sha256",
                 }
             )
-            reused_profiles[iid] = fleet_warm_standby.profiles_reusable(
-                cordoned,
-                current_tree_sha256=expected_tree or cordoned.model_tree_sha256,
-            )
-        reconcile_error = self._reconcile_after_pod_delete(fleet, deployment, directory)
-        if reconcile_error is not None:
-            steps.extend(
-                {
-                    "action": "restore",
-                    "step": "start",
-                    "engine": cordoned.iid,
-                    "pod": cordoned.pod_name,
-                    "outcome": fleet_actions.FAILED,
-                    "error": reconcile_error,
-                }
-                for cordoned in selected
-            )
-            return fleet_warm_standby.build_document(
-                "restore",
-                engine_ids,
-                steps,
-                outcome=fleet_actions.FAILED,
-                router=router,
-                error=f"restore start: {reconcile_error}",
-                extra={"reused_profiles": reused_profiles},
-            )
-        for idx, cordoned in enumerate(selected):
-            iid = cordoned.iid
             steps.append(
                 {
                     "action": "restore",
