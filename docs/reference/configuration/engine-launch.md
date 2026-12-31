@@ -164,7 +164,7 @@ All three backends share these `runtime` fields:
 
 `narwhal deploy` rejects a launch document whose engines differ in `backend`, `model_dtype`, or `kv_cache_dtype`.
 
-`extra_args` cannot repeat a flag managed by another launch field. Each `environment` entry maps an uppercase `[A-Z0-9_]` key to a single-line string. Keys must be `LD_LIBRARY_PATH`, `PYTHONPATH`, or start with `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, `SAFETENSORS_`, or a backend prefix. Keys cannot contain `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, or `SSH`. The launcher reserves `CUDA_VISIBLE_DEVICES`, `UCX_NET_DEVICES`, `UCX_TLS`, `UCX_SHM_DEVICES`, `UCX_TCP_PORT_RANGE`, and `ROCR_VISIBLE_DEVICES` (on vLLM).
+`extra_args` cannot repeat a flag managed by another launch field. Each `environment` entry maps an uppercase `[A-Z][A-Z0-9_]*` key to a single-line string. Keys must be `LD_LIBRARY_PATH` or `PYTHONPATH`, or start with `UCX_`, `NIXL_`, `NCCL_`, `PYTORCH_`, `TORCH_SYMM_MEM_`, `SAFETENSORS_`, or a backend prefix. Keys cannot contain `PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`, or `SSH`. The launcher reserves `CUDA_VISIBLE_DEVICES`, `UCX_NET_DEVICES`, `UCX_TLS`, `UCX_SHM_DEVICES`, `UCX_TCP_PORT_RANGE`, and `ROCR_VISIBLE_DEVICES` (on vLLM).
 
 #### vLLM
 
@@ -187,13 +187,13 @@ All three backends share these `runtime` fields:
 | With a value | `--gpu-memory-utilization`, `--max-num-batched-tokens`, `--reasoning-parser`, `--tool-call-parser`, `--attention-backend`, `--hf-config-path`, `--load-format`, `--speculative-config`, `--kv-offloading-size`, `--kv-offloading-backend` |
 | Flags | `--trust-remote-code`, `--enable-auto-tool-choice`, `--language-model-only`, `--enforce-eager`, `--async-scheduling`, `--no-disable-hybrid-kv-cache-manager`, `--disable-hybrid-kv-cache-manager`, `--no-enable-extensible-kv-cache` |
 
-With `--kv-offloading-size` (positive GiB), the launcher wraps `NixlConnector` and `OffloadingConnector` in `MultiConnector`. Pass `--kv-offloading-backend native` only with `--kv-offloading-size`.
+With `--kv-offloading-size` (positive GiB, requires prefix caching), the launcher wraps `NixlConnector` and `OffloadingConnector` in `MultiConnector`. Pass `--kv-offloading-backend native` only with `--kv-offloading-size`.
 
 On vLLM 0.34.0+, the engine expands KV cache capacity after warm-up when an NVIDIA IMEX channel is available. Without IMEX, NIXL keeps capacity fixed. Pass `--no-enable-extensible-kv-cache` to keep capacity fixed on every host.
 
 Allowed `environment` prefixes are `VLLM_`, `ROCM_`, `HIP_`, `HSA_`, and `AITER_` (any variable containing `SKIP_COMPAT` is rejected). The vLLM launcher also reserves `NIXL_HOST_IP`, `VLLM_NIXL_SIDE_CHANNEL_HOST`, `VLLM_NIXL_SIDE_CHANNEL_PORT`, `VLLM_API_KEY`, `VLLM_MEDIA_CONNECTOR`, and `VLLM_MEDIA_URL_ALLOW_REDIRECTS`.
 
-Discovery populates `media_domains` from `spec.serving.mediaDomains`. In a hand-written launch document, copy `serving.media_domains` from the router fleet file. The launcher sets `VLLM_MEDIA_CONNECTOR=http` to check the domain allowlist and `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` so an allowed host cannot redirect the engine elsewhere. See [Media URLs](../../concepts/security.md#media-urls).
+Discovery populates `media_domains` from `spec.serving.mediaDomains`. In hand-written launch files, copy `serving.media_domains` from the fleet file. The launcher sets `VLLM_MEDIA_CONNECTOR=http` for domain checks and `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` to block redirects. See [Media URLs](../../concepts/security.md#media-urls).
 
 Single-file checkpoints must end in `.gguf` and include `vllm-gguf-plugin` in `expected_packages`.
 
@@ -224,9 +224,10 @@ Narwhal rejects these SGLang flag combinations before launch:
 
 - `--chunked-prefill-size` not divisible by `block_size`.
 - `--mamba-radix-cache-strategy no_buffer` with `block_size` above `1`.
-- An attention backend incompatible with the configured `block_size`, such as `trtllm_mha` at `block_size` `1`.
-- `--flashinfer-allreduce-fusion-backend` combined with `--enforce-disable-flashinfer-allreduce-fusion`.
-- `--hicache-ratio` at or below `0`, or `--hicache-size` below `0`.
+- Attention backends incompatible with `block_size`, such as `trtllm_mha` at `block_size` `1`.
+- `--flashinfer-allreduce-fusion-backend` with `--enforce-disable-flashinfer-allreduce-fusion`.
+- `--enable-hierarchical-cache` without prefix caching, or `--hicache-*` without `--enable-hierarchical-cache`.
+- `--hicache-ratio` at or below `0`, or non-integer or negative `--hicache-size`.
 
 SGLang requires a model directory.
 

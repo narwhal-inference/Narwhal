@@ -16,7 +16,7 @@ from ...deployment.launch_engine.plan import (
     check_versions_and_dtype,
     option,
 )
-from ...deployment.launch_engine.settings import LaunchSettings, Setting, check_settings
+from ...deployment.launch_engine.settings import LaunchSettings, Setting, check_settings, switch
 from ...deployment.launch_engine.settings import serve_args as render
 
 KV_OFFLOADING_SIZE_FLAG = "--kv-offloading-size"
@@ -121,7 +121,9 @@ def validate_runtime(runtime: dict) -> None:
     check_settings(runtime, SETTINGS)
     extra_args = runtime.get("extra_args", [])
     check_extra_args(extra_args, VALUE_OPTIONS, FLAG_OPTIONS)
-    _kv_offloading_args(extra_args)
+    _, offload_gib = _kv_offloading_args(extra_args)
+    if offload_gib is not None and not switch(runtime, SETTINGS, "prefix_caching"):
+        raise ValueError(f"{KV_OFFLOADING_SIZE_FLAG} requires prefix caching")
     if "--enable-auto-tool-choice" in extra_args and "--tool-call-parser" not in extra_args:
         raise ValueError("--enable-auto-tool-choice requires --tool-call-parser")
     check_environment(

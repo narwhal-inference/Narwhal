@@ -58,30 +58,80 @@ def test_sglang_validate_runtime_accepts_hierarchical_cache_options(runtime, ext
 @pytest.mark.parametrize(
     ("extra_args", "problem"),
     [
-        pytest.param(["--hicache-ratio", "0"], "--hicache-ratio must be positive", id="zero-ratio"),
         pytest.param(
-            ["--hicache-ratio", "-1"], "--hicache-ratio must be positive", id="negative-ratio"
+            ["--enable-hierarchical-cache", "--hicache-ratio", "0"],
+            "--hicache-ratio must be positive",
+            id="zero-ratio",
         ),
         pytest.param(
-            ["--hicache-ratio", "nan"], "--hicache-ratio must be positive", id="nan-ratio"
+            ["--enable-hierarchical-cache", "--hicache-ratio", "-1"],
+            "--hicache-ratio must be positive",
+            id="negative-ratio",
         ),
         pytest.param(
-            ["--hicache-ratio", "inf"], "--hicache-ratio must be positive", id="inf-ratio"
+            ["--enable-hierarchical-cache", "--hicache-ratio", "nan"],
+            "--hicache-ratio must be positive",
+            id="nan-ratio",
         ),
         pytest.param(
-            ["--hicache-ratio", "abc"], "--hicache-ratio must be positive", id="non-numeric-ratio"
+            ["--enable-hierarchical-cache", "--hicache-ratio", "inf"],
+            "--hicache-ratio must be positive",
+            id="inf-ratio",
         ),
         pytest.param(
-            ["--hicache-size", "-1"], "--hicache-size must be nonnegative", id="negative-size"
+            ["--enable-hierarchical-cache", "--hicache-ratio", "abc"],
+            "--hicache-ratio must be positive",
+            id="non-numeric-ratio",
         ),
         pytest.param(
-            ["--hicache-size", "nan"], "--hicache-size must be nonnegative", id="nan-size"
+            ["--enable-hierarchical-cache", "--hicache-size", "-1"],
+            "--hicache-size must be a nonnegative integer",
+            id="negative-size",
         ),
         pytest.param(
-            ["--hicache-size", "inf"], "--hicache-size must be nonnegative", id="inf-size"
+            ["--enable-hierarchical-cache", "--hicache-size", "64.5"],
+            "--hicache-size must be a nonnegative integer",
+            id="fractional-size",
         ),
         pytest.param(
-            ["--hicache-size", "abc"], "--hicache-size must be nonnegative", id="non-numeric-size"
+            ["--enable-hierarchical-cache", "--hicache-size", "nan"],
+            "--hicache-size must be a nonnegative integer",
+            id="nan-size",
+        ),
+        pytest.param(
+            ["--enable-hierarchical-cache", "--hicache-size", "inf"],
+            "--hicache-size must be a nonnegative integer",
+            id="inf-size",
+        ),
+        pytest.param(
+            ["--enable-hierarchical-cache", "--hicache-size", "abc"],
+            "--hicache-size must be a nonnegative integer",
+            id="non-numeric-size",
+        ),
+        pytest.param(
+            ["--hicache-ratio", "2"],
+            "--hicache-ratio requires --enable-hierarchical-cache",
+            id="ratio-without-enable",
+        ),
+        pytest.param(
+            ["--hicache-size", "64"],
+            "--hicache-size requires --enable-hierarchical-cache",
+            id="size-without-enable",
+        ),
+        pytest.param(
+            ["--hicache-io-backend", "kernel"],
+            "--hicache-io-backend requires --enable-hierarchical-cache",
+            id="io-backend-without-enable",
+        ),
+        pytest.param(
+            ["--hicache-mem-layout", "page_first"],
+            "--hicache-mem-layout requires --enable-hierarchical-cache",
+            id="mem-layout-without-enable",
+        ),
+        pytest.param(
+            ["--hicache-write-policy", "write_through"],
+            "--hicache-write-policy requires --enable-hierarchical-cache",
+            id="write-policy-without-enable",
         ),
         pytest.param(
             ["--hicache-io-backend"],
@@ -104,7 +154,7 @@ def test_sglang_validate_runtime_accepts_hierarchical_cache_options(runtime, ext
             id="repeated-flag",
         ),
         pytest.param(
-            ["--hicache-ratio", "2", "--hicache-ratio", "3"],
+            ["--enable-hierarchical-cache", "--hicache-ratio", "2", "--hicache-ratio", "3"],
             "repeats --hicache-ratio",
             id="repeated-ratio",
         ),
@@ -115,3 +165,14 @@ def test_sglang_validate_runtime_rejects_invalid_hierarchical_cache_options(
 ):
     with pytest.raises(ValueError, match=problem):
         sglang_launcher().validate_runtime(runtime("sglang", extra_args=extra_args))
+
+
+def test_sglang_validate_runtime_rejects_hierarchical_cache_without_prefix_caching(runtime):
+    record = runtime(
+        "sglang",
+        prefix_caching=False,
+        kv_events=False,
+        extra_args=["--enable-hierarchical-cache"],
+    )
+    with pytest.raises(ValueError, match="--enable-hierarchical-cache requires prefix caching"):
+        sglang_launcher().validate_runtime(record)
