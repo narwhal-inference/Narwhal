@@ -901,7 +901,7 @@ def stop_ssh_engine_and_sidecar(
         deployment = restart._load_ssh_deployment(directory, fleet_file)
         host = deployment.host(host_id) if host_id else deployment.owner(role)
         units = deployment.supervised.supervisor(
-            deployment.live_ssh(role), host, "cordon", str(found["run_id"])
+            deployment.live_ssh(role), host, "down", str(found["run_id"])
         )
         for process in sidecar_entry.get("processes") or []:
             if isinstance(process, Mapping):
@@ -939,7 +939,7 @@ def verify_ssh_warm_standby_cache(
 
     output = ssh.run(
         host,
-        "restore",
+        "model",
         "re-verify warm-standby checkpoint model_tree_sha256",
         _MODEL_HOST_CMD,
         feed=feed,

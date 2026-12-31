@@ -2606,14 +2606,12 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
             }
         )
         cluster.kubectl(
-            "exec",
+            "delete",
+            "pod",
             primary,
-            "-c",
-            "router",
-            "--",
-            "python3",
-            "-c",
-            "import os, signal; os.kill(1, signal.SIGKILL)",
+            "--grace-period=0",
+            "--force",
+            "--wait=false",
             check=False,
         )
         wait_for(
