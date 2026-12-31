@@ -1,0 +1,1 @@
+**Elastic GPU scaling and priority preemption:** Profile-reuse joins cut 8x B200 vLLM diurnal GPU-hours by 24.3% (235B) to 35.5% (35B). Under 1.4x overload, `P2` preemption protects 100% of `P0` streams.
