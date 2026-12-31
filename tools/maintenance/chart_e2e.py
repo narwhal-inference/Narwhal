@@ -2495,6 +2495,49 @@ def _restore_serving_stages(cluster: Cluster, fleet: Fleet, original: str | None
     )
 
 
+def _autoscaling_token_rbac(cluster: Cluster, *, create: bool) -> None:
+    """Grant or revoke controller read access on the custom controlTokenSecret for autoscaling."""
+    role_name = "narwhal-autoscaling-token"
+    if not create:
+        cluster.kubectl("delete", "rolebinding", role_name, "--ignore-not-found", check=False)
+        cluster.kubectl("delete", "role", role_name, "--ignore-not-found", check=False)
+        return
+    cluster.apply(
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": {"name": role_name, "namespace": NAMESPACE},
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["secrets"],
+                    "resourceNames": [CONTROL_SECRET["name"]],
+                    "verbs": ["get"],
+                }
+            ],
+        }
+    )
+    cluster.apply(
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {"name": role_name, "namespace": NAMESPACE},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": role_name,
+            },
+            "subjects": [
+                {
+                    "kind": "ServiceAccount",
+                    "name": f"{RELEASE}-controller",
+                    "namespace": NAMESPACE,
+                }
+            ],
+        }
+    )
+
+
 def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> None:
     """Verify live status.autoscaling, mid-scale transition, and router-0 SIGKILL failover."""
     primary, standby = objects.ROUTER_PODS
@@ -2510,6 +2553,7 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         )
     mark_before = fleet.access_mark()
     jobs_before = set(gate_jobs(cluster))
+    _autoscaling_token_rbac(cluster, create=True)
     generation = fleet.apply(
         autoscaling={
             "enabled": True,
@@ -2534,16 +2578,19 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
         def _autoscaling_status() -> dict[str, Any]:
             return dict((fleet.get().get("status") or {}).get("autoscaling") or {})
 
-        wait_for(
-            f"status.autoscaling to report leaseHolder={primary} and activeEngines={ENGINES}",
-            lambda: (
-                (st := _autoscaling_status()).get("leaseHolder") == primary
-                and st.get("activeEngines") == ENGINES
-                and st.get("mode") in ("statefulSet", "warmStandby")
-            ),
-            90,
-            2,
-        )
+        try:
+            wait_for(
+                f"status.autoscaling to report leaseHolder={primary} and activeEngines={ENGINES}",
+                lambda: (
+                    (st := _autoscaling_status()).get("leaseHolder") == primary
+                    and st.get("activeEngines") == ENGINES
+                    and st.get("mode") in ("statefulSet", "warmStandby")
+                ),
+                90,
+                2,
+            )
+        except Failure as exc:
+            raise Failure(f"{exc} (last status.autoscaling={_autoscaling_status()})") from None
         initial_status = _autoscaling_status()
         before = fleet_status(cluster, fleet, primary)
         gen_before = int((before.get("membership") or {}).get("generation") or 0)
@@ -2621,6 +2668,7 @@ def autoscaling_failover(cluster: Cluster, fleet: Fleet, summary: Summary) -> No
     finally:
         fleet.changes.pop("autoscaling", None)
         _restore_serving_stages(cluster, fleet, seeded_backup)
+        _autoscaling_token_rbac(cluster, create=False)
         restored = fleet.apply()
         wait_for("fleet Ready after clearing spec.autoscaling", lambda: fleet.ready(restored), 180)
 
