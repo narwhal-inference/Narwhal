@@ -93,6 +93,14 @@ On single-host SSH fleets using `ucx_tcp`, `cuda` GPU transport, detected NVLink
 
 On Blackwell GPUs, tensor-parallel SGLang engines enable FlashInfer Multi-Node NVLink multicast all-reduce fusion by default. On hosts without CUDA multicast, add `"--flashinfer-allreduce-fusion-backend", "trtllm"` or `"--enforce-disable-flashinfer-allreduce-fusion"` to `NARWHAL_ENGINE_ARGS`.
 
+## Expert-parallel and data-parallel serving
+
+When `DATA_PARALLEL_SIZE` is above `1` or `EXPERT_PARALLEL` is `true`, the launcher adds `--dp-size`, `--ep-size`, and `--enable-dp-attention`. Under data-parallel attention, the launcher sets `--tp-size` to `dp_size * tp_size`. Tensor-parallel-only launches keep their existing flags unchanged.
+
+The launcher rejects `DWDP` and `DCP_SIZE` above `1` on SGLang. During `attest-capture`, Narwhal verifies `dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts and aggregates per-rank `max_running_requests` logs.
+
+Role switches require every data-parallel rank in `internal_states` to report the same role. Mooncake rendezvous distributes `bootstrap_room` values modulo `dp_size` across ranks, and `narwhal-profile` scales decode concurrency across all ranks.
+
 ## Attention backends and page size
 
 The launcher sets `--attention-backend triton`. SGLang falls back to Triton for prefill or decode attention whenever `--prefill-attention-backend` or `--decode-attention-backend` is unset. Discovery picks the page size and attention flags from the SGLang version and GPU model:

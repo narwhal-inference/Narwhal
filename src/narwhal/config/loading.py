@@ -258,7 +258,7 @@ def _read_contract(
         if handshake_raw is None and not handshake_checked
         else _read_bool(problems, "engine_contract.enforce_handshake_compat", handshake_raw)
     )
-    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible"):
+    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible", "dwdp"):
         value = raw.get(name)
         if value is not None and not isinstance(value, bool):
             problems.append(f"engine_contract.{name} must be a boolean or null")
@@ -269,6 +269,7 @@ def _read_contract(
         hybrid_kv_cache_manager=raw.get("hybrid_kv_cache_manager"),
         speculative_cache_compatible=raw.get("speculative_cache_compatible"),
         enforce_handshake_compat=handshake,
+        dwdp=raw.get("dwdp"),
     )
 
 
@@ -640,6 +641,8 @@ _CONTRACT_READS: dict[str, Reader] = {
     "kv_role": _read_str,
     "transfer_mode": _read_str,
     "speculative_config": _read_str,
+    "dp_size": _read_int,
+    "ep_size": _read_int,
 }
 _EARLY_FLEET_FIELDS: tuple[tuple[str, str, Reader], ...] = (
     ("advisory", "controller", _read_bool),

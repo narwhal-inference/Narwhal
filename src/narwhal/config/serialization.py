@@ -140,7 +140,14 @@ def document(config: FleetConfig) -> dict[str, Any]:
         },
     }
     if config.engine_contract is not None:
-        out["engine_contract"] = config.engine_contract.fields()
+        contract = config.engine_contract.fields()
+        if not contract.get("dp_size"):
+            contract.pop("dp_size", None)
+        if not contract.get("ep_size"):
+            contract.pop("ep_size", None)
+        if contract.get("dwdp") is None:
+            contract.pop("dwdp", None)
+        out["engine_contract"] = contract
     if config.hardware is not None:
         out["hardware"] = config.hardware.fields()
     if config.autoscaling is not None:

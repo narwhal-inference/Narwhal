@@ -65,6 +65,9 @@ class EngineContract:
     speculative_config: str = ""
     speculative_cache_compatible: bool | None = None
     enforce_handshake_compat: bool | None = True
+    dp_size: int = 0
+    ep_size: int = 0
+    dwdp: bool | None = None
 
     def fields(self) -> dict[str, str | int | bool | None]:
         """Return all contract fields as a dictionary keyed by field name."""
@@ -75,6 +78,12 @@ class EngineContract:
         data = self.fields()
         if data.get("speculative_cache_compatible") is None:
             data.pop("speculative_cache_compatible", None)
+        if not data.get("dp_size"):
+            data.pop("dp_size", None)
+        if not data.get("ep_size"):
+            data.pop("ep_size", None)
+        if data.get("dwdp") is None:
+            data.pop("dwdp", None)
         return canonical_digest(data)[7:23]
 
     def missing(self, attested: Collection[str] | None = None) -> list[str]:
@@ -108,7 +117,14 @@ class EngineContract:
         )
 
 
-CONTRACT_INT_FIELDS = ("connector_version", "kv_heads", "head_size", "hidden_layers")
+CONTRACT_INT_FIELDS = (
+    "connector_version",
+    "kv_heads",
+    "head_size",
+    "hidden_layers",
+    "dp_size",
+    "ep_size",
+)
 CONTRACT_LAYOUT_FLAGS = ("cross_layers_blocks", "hybrid_kv_cache_manager")
 
 

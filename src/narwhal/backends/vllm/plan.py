@@ -203,6 +203,30 @@ def serve_args(
 ) -> tuple[list[str], dict]:
     """Build vLLM serving arguments and NIXL or `MultiConnector` transfer settings."""
     runtime = record["runtime"]
+    tp = record["tensor_parallel_size"]
+    dp = record.get("data_parallel_size", 1)
+    ep = record.get("expert_parallel", False)
+    dwdp = record.get("dwdp", False)
+    dcp = record.get("dcp_size", 1)
+    if type(dp) is not int or dp < 1:
+        raise ValueError("data_parallel_size must be a positive integer")
+    if type(ep) is not bool:
+        raise ValueError("expert_parallel must be true or false")
+    if type(dwdp) is not bool:
+        raise ValueError("dwdp must be true or false")
+    if dwdp and not ep:
+        raise ValueError("dwdp requires expert_parallel to be true")
+    if type(dcp) is not int or dcp < 1 or dcp > tp or tp % dcp != 0:
+        raise ValueError("dcp_size must be a positive integer that divides tensor_parallel_size")
+    parallel_args: list[str] = []
+    if dp > 1:
+        parallel_args.extend(("--data-parallel-size", str(dp)))
+    if ep:
+        parallel_args.append("--enable-expert-parallel")
+    if dwdp:
+        parallel_args.append("--enable-dwdp")
+    if dcp > 1:
+        parallel_args.extend(("--decode-context-parallel-size", str(dcp)))
     extra_args, offload_gib = _kv_offloading_args(list(runtime.get("extra_args", [])))
     nixl_connector: dict[str, Any] = {
         "kv_connector": "NixlConnector",
@@ -244,6 +268,7 @@ def serve_args(
         SETTINGS,
         (
             "common",
+            tuple(parallel_args),
             "block_size",
             "context_length",
             "max_sequences",

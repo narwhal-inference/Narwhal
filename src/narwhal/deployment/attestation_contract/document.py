@@ -166,6 +166,9 @@ def attested(run: Path, attempt: Path) -> tuple[dict, float | None]:
         raise ValueError("Checked image lacks a pinned transfer package")
     image = engine_image(checked, identity)
     values = {
+        "dp_size": 0,
+        "ep_size": 0,
+        "dwdp": None,
         "engine_version": evidence.engine_version,
         "image_digest": image,
         "transfer_version": transfer_version,

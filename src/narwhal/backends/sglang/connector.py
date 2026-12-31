@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import secrets
+import threading
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
@@ -18,15 +20,39 @@ class SglangRendezvous(RendezvousConnector):
     diagnostics_fields: ClassVar[tuple[str, ...]] = BOOTSTRAP_FIELDS
     decode_wait_s: ClassVar[float] = 30.0
 
+    def __init__(self) -> None:
+        self._dp_counter = itertools.count()
+        self._dp_lock = threading.Lock()
+
+    @staticmethod
+    def _producer_dp_size(producer: Mapping[str, Any]) -> int:
+        raw = producer.get("dp_size")
+        if type(raw) is int and raw > 1:
+            return raw
+        args = producer.get("args")
+        if isinstance(args, list):
+            for index, arg in enumerate(args):
+                if arg == "--dp-size" and index + 1 < len(args):
+                    value = args[index + 1]
+                    if isinstance(value, str) and value.isdigit() and int(value) > 1:
+                        return int(value)
+        return 1
+
     def handoff_bound(self, lease_s: int) -> float:
         """Return how long a handoff remains usable under `lease_s`, in seconds."""
         return float(lease_s)
 
     def rendezvous(self, producer: Mapping[str, Any]) -> dict[str, Any]:
-        """Build bootstrap rendezvous fields for `producer` with a fresh 63-bit room ID."""
+        """Build bootstrap rendezvous fields for `producer` balanced across its DP ranks."""
         bootstrap = producer.get("bootstrap")
         fields: dict[str, Any] = dict(bootstrap) if isinstance(bootstrap, Mapping) else {}
-        fields["bootstrap_room"] = secrets.randbits(63)
+        dp_size = self._producer_dp_size(producer)
+        if dp_size > 1:
+            with self._dp_lock:
+                rank = next(self._dp_counter) % dp_size
+            fields["bootstrap_room"] = secrets.randbits(56) * dp_size + rank
+        else:
+            fields["bootstrap_room"] = secrets.randbits(63)
         return fields
 
     def prefill_body(
@@ -75,6 +101,8 @@ class MooncakeConnector(SglangRendezvous):
         prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
         if prefill_tp < 1 or decode_tp < 1:
             return "tensor-parallel sizes must be at least 1"
+        if prefill.data_parallel < 1 or decode.data_parallel < 1:
+            return "data-parallel sizes must be at least 1"
         if prefill_tp == decode_tp:
             return None
         smaller, larger = min(prefill_tp, decode_tp), max(prefill_tp, decode_tp)

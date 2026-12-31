@@ -16,6 +16,9 @@ IDENTITY_FIELDS = {
     "connector",
     "speculative_cache_compatible",
     "enforce_handshake_compat",
+    "dp_size",
+    "ep_size",
+    "dwdp",
 }
 COMPLETENESS_FIELDS = sorted(EngineContract().fields().keys() - IDENTITY_FIELDS)
 

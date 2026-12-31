@@ -71,6 +71,10 @@ class EngineLauncher(ABC):
         """Return the concurrent sequence limit configured in a runtime record."""
         ...
 
+    def engine_sequence_limit(self, record: Mapping[str, Any]) -> int:
+        """Return the aggregate concurrent sequence limit for an engine launch record."""
+        return self.sequence_limit(record["runtime"])
+
     @abstractmethod
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None

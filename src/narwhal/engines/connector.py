@@ -45,10 +45,13 @@ HandoffPhase = Literal["prefill", "decode"]
 
 @dataclass(frozen=True)
 class EngineShape:
-    """Tensor-parallel size and optional KV block size for one engine."""
+    """Parallel layout and optional KV block size for one engine."""
 
     tensor_parallel: int
     block_size: int | None = None
+    data_parallel: int = 1
+    expert_parallel: bool = False
+    dcp_size: int = 1
 
 
 @dataclass(frozen=True)

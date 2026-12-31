@@ -78,6 +78,20 @@ def _profile_lanes(
     return list(lanes.values())
 
 
+def engine_data_parallel(
+    cfg: FleetConfig,
+    spec: EngineSpec,
+    launch: Mapping[str, Any] | None = None,
+    *,
+    identity: EngineIdentityReader | None = None,
+) -> int:
+    """Return the data-parallel rank count for `spec` from its launch or fleet hardware."""
+    if launch is not None and identity is not None and isinstance(launch.get("args"), list):
+        return identity.data_parallel_size({"launch": launch})
+    hw = cfg.engine_hardware(spec)
+    return hw.data_parallel if hw is not None else 1
+
+
 def pool_size(
     sweep: Sweep,
     lanes: int,
@@ -86,19 +100,26 @@ def pool_size(
     paired: bool,
     limits: dict[str, int] | None = None,
     targets: list[EngineSpec] | None = None,
+    dp_sizes: Mapping[str, int] | None = None,
 ) -> int:
     """Compute the HTTP connection pool size required at peak decode concurrency."""
     limits = limits or {}
+    dp_map = dp_sizes or {}
     largest = max(
         (
-            max(decode_concurrency(sweep, limits.get(spec.iid)))
+            max(
+                decode_concurrency(
+                    sweep, limits.get(spec.iid), data_parallel=dp_map.get(spec.iid, 1)
+                )
+            )
             for spec in targets or []
-            if spec.iid in limits
+            if spec.iid in limits or dp_map.get(spec.iid, 1) > 1
         ),
         default=0,
     )
+    max_dp = max((dp_map.get(spec.iid, 1) for spec in targets or []), default=1)
     legs = 2 if paired else 1
-    widest = max(largest, *sweep.decode_concurrency, PREFILL_QUEUE_PROMPTS)
+    widest = max(largest, *sweep.decode_concurrency, PREFILL_QUEUE_PROMPTS * max_dp)
     return widest * legs * lanes + engines
 
 
@@ -455,6 +476,7 @@ async def run(
     if done is None:
         done = []
         activity.plan(len(targets), lambda: len(done))
+    dp_sizes = {spec.iid: engine_data_parallel(cfg, spec) for spec in targets}
     connections = pool_size(
         sweep or Sweep(),
         len(lanes),
@@ -462,6 +484,7 @@ async def run(
         paired=paired,
         limits=limits,
         targets=targets,
+        dp_sizes=dp_sizes,
     )
     pool = httpx.Limits(
         max_connections=connections,
@@ -511,6 +534,7 @@ async def run(
             residency_client=residency_client,
             key=key,
             dialect=backend.dialect,
+            identity=backend.identity,
             metrics=backend.metrics,
             switcher=switcher,
             pairing=pairing,
@@ -704,6 +728,7 @@ class _Profiler:
     residency_client: httpx.AsyncClient
     key: EngineKey
     dialect: EngineDialect
+    identity: EngineIdentityReader
     metrics: Any
     switcher: RoleSwitcher
     pairing: PairedTransport | None
@@ -805,7 +830,10 @@ class _Profiler:
             launch=self.launches.get(spec.iid),
         )
         max_num_seqs = self.limits.get(spec.iid)
-        engine_sweep = bounded_sweep(self.sweep, max_model_len, max_num_seqs)
+        dp = engine_data_parallel(
+            self.cfg, spec, self.launches.get(spec.iid), identity=self.identity
+        )
+        engine_sweep = bounded_sweep(self.sweep, max_model_len, max_num_seqs, data_parallel=dp)
         print(
             f"  {spec.iid}: max_model_len {max_model_len}; "
             f"prefill up to {max(engine_sweep.prefill_lens)}, "
@@ -816,6 +844,8 @@ class _Profiler:
             "max_model_len": max_model_len,
             "sweep": sweep_record(engine_sweep),
         }
+        if dp > 1:
+            engine_evidence["data_parallel"] = dp
         if max_num_seqs is not None and self.limits_path is not None:
             engine_evidence["max_num_seqs"] = max_num_seqs
             engine_evidence["limits_path"] = str(self.limits_path.resolve())
@@ -896,6 +926,7 @@ class _Profiler:
             host_residency_url = spec.attestation_url[: -len(ATTESTATION_PATH)] + RESIDENCY_PATH
             host_tokenizer = cfg.engine_contract.fingerprint()
             host_tier_enabled = True
+        dp = engine_data_parallel(cfg, spec, self.launches.get(spec.iid), identity=self.identity)
         profile, samples_taken = await profile_instance(
             self.client,
             spec.iid,
@@ -912,6 +943,7 @@ class _Profiler:
             prefill_on_decode=cfg.serving.prefill_on_decode,
             kept=samples,
             max_num_seqs=self.limits.get(spec.iid),
+            data_parallel=dp,
             host_residency_url=host_residency_url,
             host_residency_client=self.residency_client,
             host_tokenizer=host_tokenizer,

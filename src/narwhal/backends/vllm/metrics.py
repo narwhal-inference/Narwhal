@@ -17,6 +17,7 @@ class VllmMetrics(EngineMetrics):
     kv_capacity_series = Series(label="kv_cache_size_tokens")
     block_tokens_series = Series("vllm:cache_config_info", "block_size")
     prefix_hits_series = Series("vllm:prefix_cache_hits_total")
+    dp_rank_labels = ("engine", "dp_rank")
     dashboard_series: ClassVar[Mapping[str, str]] = {
         "running": "sum by(iid) (vllm:num_requests_running{@sel})",
         "waiting": "sum by(iid) (vllm:num_requests_waiting{@sel})",

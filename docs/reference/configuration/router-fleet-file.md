@@ -164,6 +164,9 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `engine_contract.speculative_config` | `""` | Text | Speculative decoding configuration. |
 | `engine_contract.speculative_cache_compatible` | | `true`, `false` or `null` | True when the engine publishes complete KV cache events for every cache group under `speculative_config`. |
 | `engine_contract.enforce_handshake_compat` | `true` for a backend that attests it | `true` | The connector's handshake compatibility check, which must stay on for a backend that attests it. |
+| `engine_contract.dp_size` | `0` | 0 or greater | Attested data-parallel attention replicas per engine. Set to `0` when omitted. |
+| `engine_contract.ep_size` | `0` | 0 or greater | Attested expert-parallel world size (`dp_size * tp_size`). Set to `0` when omitted. |
+| `engine_contract.dwdp` | | `true`, `false` or `null` | Attested distributed weight data parallelism flag. Set to `null` when omitted. |
 
 A field that the backend does not attest must stay unset.
 

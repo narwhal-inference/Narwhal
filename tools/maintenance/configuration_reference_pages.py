@@ -456,6 +456,18 @@ FILE_KEYS: dict[str, Key] = {
         "attests it.",
         "`true` for a backend that attests it",
     ),
+    "engine_contract.dp_size": Key(
+        "0 or greater",
+        "Attested data-parallel attention replicas per engine. Set to `0` when omitted.",
+    ),
+    "engine_contract.ep_size": Key(
+        "0 or greater",
+        "Attested expert-parallel world size (`dp_size * tp_size`). Set to `0` when omitted.",
+    ),
+    "engine_contract.dwdp": Key(
+        "`true`, `false` or `null`",
+        "Attested distributed weight data parallelism flag. Set to `null` when omitted.",
+    ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
         "Report engine count targets without changing fleet membership.",

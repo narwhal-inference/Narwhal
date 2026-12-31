@@ -28,7 +28,7 @@ from .decode import probe_decode, probe_prefill_share
 from .engine import cache_block_tokens, kv_capacity, prefix_cache_hits
 from .prefill import probe_prefill, probe_prefill_queue
 from .prime import prime_engine
-from .sweep import Sweep, queue_lengths, warm_cases
+from .sweep import PREFILL_QUEUE_PROMPTS, Sweep, queue_lengths, warm_cases
 from .warm import (
     apply_cached_fit,
     apply_host_cached_fit,
@@ -100,6 +100,8 @@ async def queue_samples(
     observation_timeout_s: float | None,
     cold: Callable[[], Awaitable[int | None]],
     lengths: tuple[int, ...],
+    *,
+    count: int = PREFILL_QUEUE_PROMPTS,
 ) -> list[tuple[float, float, float]] | None:
     """Measure concurrent prefill bursts, or return None on failure or prefix-cache hits."""
     if not lengths:
@@ -113,6 +115,7 @@ async def queue_samples(
             model,
             dialect,
             lengths,
+            count=count,
             repeats=sweep.prefill_repeats,
             chars_per_token=chars_per_token,
             observation_timeout_s=observation_timeout_s,
@@ -178,12 +181,14 @@ async def profile_instance(
     prefill_on_decode: bool = False,
     kept: KeptPrefill | None = None,
     max_num_seqs: int | None = None,
+    data_parallel: int = 1,
     host_residency_url: str | None = None,
     host_residency_client: httpx.AsyncClient | None = None,
     host_tokenizer: str | None = None,
     host_tier_enabled: bool = False,
 ) -> tuple[Profile, KeptPrefill]:
     """Run cold-prefill, decode, and warm-prefill sweeps on `url` and fit a `Profile`."""
+    dp = max(1, data_parallel)
     seconds: dict[str, float] = {}
     if evidence is not None:
         evidence["seconds"] = seconds
@@ -252,7 +257,7 @@ async def profile_instance(
             return after - burst_hits
 
         burst_kv = await kv_capacity(client, url, metrics, observation_timeout_s or 30.0)
-        lengths = queue_lengths(s, burst_kv, block_tokens)
+        lengths = queue_lengths(s, burst_kv, block_tokens, data_parallel=dp)
         burst_note: dict[str, object] | None = {
             "lengths": list(lengths),
             "kv_capacity_tokens": burst_kv,
@@ -267,6 +272,7 @@ async def profile_instance(
             observation_timeout_s,
             burst_cache_hits,
             lengths,
+            count=PREFILL_QUEUE_PROMPTS * dp,
         )
         hits_before = await prefix_cache_hits(client, url, metrics, observation_timeout_s or 30.0)
         lap("prefill")
@@ -309,6 +315,7 @@ async def profile_instance(
         block_tokens=block_tokens,
         skipped=decode_skipped,
         max_num_seqs=max_num_seqs,
+        data_parallel=dp,
     )
     lap("decode")
     decode_tokens_used = [

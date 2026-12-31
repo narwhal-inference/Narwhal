@@ -256,13 +256,19 @@ def nccl_port(engine: EngineLauncher, runtime: dict, env: Mapping[str, str]) -> 
 
 
 def kv_events_policy(
-    engine: EngineLauncher, runtime: dict, socket_dir: Path, engine_dir: str
+    engine: EngineLauncher,
+    runtime: dict,
+    socket_dir: Path,
+    engine_dir: str,
+    *,
+    dp_size: int = 1,
 ) -> dict | None:
     """Build the ZMQ IPC socket directory and endpoints for KV events, or return None."""
     if not publishes_kv_events(engine, runtime):
         return None
+    suffix = f"_dp{dp_size - 1}" if dp_size > 1 else ""
     for name in KV_EVENTS_SOCKETS.values():
-        if len(str(socket_dir / name).encode()) > MAX_SOCKET_PATH_BYTES:
+        if len(str(socket_dir / f"{name}{suffix}").encode()) > MAX_SOCKET_PATH_BYTES:
             raise ValueError(
                 f"cache-event socket path under {socket_dir} exceeds "
                 f"{MAX_SOCKET_PATH_BYTES} bytes; the socket root or user ID is too long"
@@ -299,6 +305,8 @@ def remove_kv_events_directory(plan: dict) -> None:
     directory = Path(plan["kv_events"]["socket_dir"])
     for name in KV_EVENTS_SOCKETS.values():
         (directory / name).unlink(missing_ok=True)
+        for dp_socket in directory.glob(f"{name}_dp*"):
+            dp_socket.unlink(missing_ok=True)
     with contextlib.suppress(FileNotFoundError):
         directory.rmdir()
 
@@ -626,6 +634,7 @@ def build(
         runtime,
         socket_dir,
         KV_EVENTS_MOUNT if in_image else str(socket_dir),
+        dp_size=record.get("data_parallel_size", 1),
     )
     ipc_peers = gpu_tls == "cuda" and (
         record.get("shared_device") is not None

@@ -64,6 +64,17 @@ class NixlConnector(KvConnector):
             isinstance(blocks, list) and all(block_list(group) for group in blocks)
         ):
             raise ValueError("handoff requires flat or grouped nonnegative remote_block_ids")
+        remote_host = params.get("remote_host")
+        if remote_host is not None and (not isinstance(remote_host, str) or not remote_host):
+            raise ValueError("handoff remote_host must be a nonempty string")
+        remote_port = params.get("remote_port")
+        if remote_port is not None and (
+            type(remote_port) is not int or not 1 <= remote_port <= 65535
+        ):
+            raise ValueError("handoff remote_port must be a valid TCP port")
+        remote_dp_rank = params.get("remote_dp_rank")
+        if remote_dp_rank is not None and (type(remote_dp_rank) is not int or remote_dp_rank < 0):
+            raise ValueError("handoff remote_dp_rank must be a nonnegative integer")
 
     def attach(self, body: dict[str, Any], params: dict[str, Any]) -> None:
         """Validate `params` and attach `kv_transfer_params` to a decode request body."""
@@ -81,6 +92,15 @@ class NixlConnector(KvConnector):
         prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
         if prefill_tp < 1 or decode_tp < 1:
             return "tensor-parallel sizes must be at least 1"
+        if prefill.data_parallel < 1 or decode.data_parallel < 1:
+            return "data-parallel sizes must be at least 1"
+        for shape in (prefill, decode):
+            if (
+                shape.dcp_size < 1
+                or shape.dcp_size > shape.tensor_parallel
+                or shape.tensor_parallel % shape.dcp_size != 0
+            ):
+                return "decode context-parallel size must divide tensor-parallel size"
         if prefill_tp == decode_tp:
             return None
         smaller, larger = min(prefill_tp, decode_tp), max(prefill_tp, decode_tp)

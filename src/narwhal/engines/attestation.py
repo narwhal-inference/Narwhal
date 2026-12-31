@@ -58,6 +58,7 @@ class EngineIdentityReader(ABC):
     reports_process_start: ClassVar[bool] = True
     contract_fields: ClassVar[frozenset[str] | None] = None
     sequence_flag: ClassVar[str | None] = None
+    dp_flag: ClassVar[str | None] = None
     identity_needs_key: ClassVar[bool] = False
 
     @abstractmethod
@@ -82,6 +83,17 @@ class EngineIdentityReader(ABC):
     async def process_start(self, client: httpx.AsyncClient, base: str) -> float:
         """Read the process start time reported by the engine."""
         return (await self.read(client, base)).process_start_time_seconds
+
+    def data_parallel_size(self, attestation: Any) -> int:
+        """Extract the data-parallel size from attested launch arguments or contract."""
+        if self.dp_flag is not None:
+            value = attested_option(attestation, self.dp_flag)
+            if value is not None and value.isdigit() and int(value) > 0:
+                return int(value)
+        contract = attested_contract(attestation)
+        if contract is not None and contract.dp_size > 0:
+            return contract.dp_size
+        return 1
 
     def sequence_limit(self, attestation: Any) -> int | None:
         """Extract the sequence length limit from attested launch arguments."""
@@ -185,6 +197,7 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         *CONTRACT_LAYOUT_FLAGS,
         "speculative_cache_compatible",
         "enforce_handshake_compat",
+        "dwdp",
     )
     for name in bool_fields:
         value = raw.get(name, defaults[name])
@@ -220,6 +233,9 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         speculative_config=cast(str, values["speculative_config"]),
         speculative_cache_compatible=cast(bool | None, values["speculative_cache_compatible"]),
         enforce_handshake_compat=cast(bool | None, values["enforce_handshake_compat"]),
+        dp_size=cast(int, values["dp_size"]),
+        ep_size=cast(int, values["ep_size"]),
+        dwdp=cast(bool | None, values["dwdp"]),
     )
     if not contract.engine_version:
         raise ValueError("contract.engine_version is required")
