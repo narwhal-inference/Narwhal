@@ -290,6 +290,11 @@ def check(
                 )
 
 
+_SIDE_CHANNEL_PORT_ENVS = frozenset(
+    {"NARWHAL_SGLANG_BOOTSTRAP_PORT", "NARWHAL_TRTLLM_TRANSFER_PORT"}
+)
+
+
 def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
     """Update per-ordinal port variables in a rendered `container.env` string."""
     side_channel = str(ports["sideChannel"]) if ports.get("sideChannel") is not None else None
@@ -298,7 +303,11 @@ def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
     for line in text.splitlines(keepends=True):
         key, sep, _ = line.partition("=")
         ending = "\n" if line.endswith("\n") else ""
-        if sep and side_channel is not None and key.endswith("_SIDE_CHANNEL_PORT"):
+        if (
+            sep
+            and side_channel is not None
+            and (key.endswith("_SIDE_CHANNEL_PORT") or key in _SIDE_CHANNEL_PORT_ENVS)
+        ):
             lines.append(f"{key}={side_channel}{ending}")
         elif sep and ucx_range is not None and key == "UCX_TCP_PORT_RANGE":
             lines.append(f"{key}={ucx_range}{ending}")
@@ -316,7 +325,7 @@ def _synthesize_slot_plan(
     service: str,
     namespace: str,
     ports: Mapping[str, Any] | None = None,
-) -> tuple[dict[str, Any], str, str, int | None, int, int, str]:
+) -> tuple[dict[str, Any], str, str, int | None, int, int, str, int | None, int | None]:
     """Derive a per-ordinal launch plan and `container.env` from a sibling template plan."""
     resolved_ports = dict(default_ports(extra_ordinal))
     if ports:
@@ -346,6 +355,15 @@ def _synthesize_slot_plan(
     extra_plan["attestation_port"] = new_att_port
     new_side_port = int(resolved_ports["sideChannel"])
     extra_plan["side_channel_port"] = new_side_port
+    raw_old_nccl = template_plan.get("nccl_port")
+    old_nccl_port = int(raw_old_nccl) if raw_old_nccl is not None else None
+    new_nccl_port = (
+        int(resolved_ports["nccl"])
+        if old_nccl_port is not None and resolved_ports.get("nccl") is not None
+        else None
+    )
+    if new_nccl_port is not None:
+        extra_plan["nccl_port"] = new_nccl_port
     args = list(extra_plan.get("args") or [])
     for idx in range(len(args) - 1):
         if (
@@ -354,6 +372,13 @@ def _synthesize_slot_plan(
             and args[idx + 1] == str(old_engine_port)
         ):
             args[idx + 1] = str(new_engine_port)
+        elif (
+            args[idx] == "--nccl-port"
+            and old_nccl_port is not None
+            and new_nccl_port is not None
+            and args[idx + 1] == str(old_nccl_port)
+        ):
+            args[idx + 1] = str(new_nccl_port)
     extra_plan["args"] = args
     extra_container_env = _rewrite_container_env(template_container_env, resolved_ports)
     if "env_sha256" in extra_plan:
@@ -368,6 +393,8 @@ def _synthesize_slot_plan(
         new_engine_port,
         new_side_port,
         ucx_range,
+        old_nccl_port,
+        new_nccl_port,
     )
 
 
@@ -517,6 +544,8 @@ def _group_values(
                 new_engine_port,
                 new_side_port,
                 ucx_range,
+                old_nccl_port,
+                new_nccl_port,
             ) = _synthesize_slot_plan(
                 template_plan,
                 str(launch_cm_data.get("container.env") or ""),
@@ -562,14 +591,27 @@ def _group_values(
             extra_spec_files = copy.deepcopy(template_files)
             for cname, cfile in extra_spec_files.items():
                 cmd = [new_pins_str if part == old_pins_str else part for part in cfile["command"]]
-                if cname == "engine" and old_engine_port is not None:
+                if cname == "engine":
                     for idx in range(len(cmd) - 1):
-                        if cmd[idx] == "--port" and cmd[idx + 1] == str(old_engine_port):
+                        if (
+                            cmd[idx] == "--port"
+                            and old_engine_port is not None
+                            and cmd[idx + 1] == str(old_engine_port)
+                        ):
                             cmd[idx + 1] = str(new_engine_port)
+                        elif (
+                            cmd[idx] == "--nccl-port"
+                            and old_nccl_port is not None
+                            and new_nccl_port is not None
+                            and cmd[idx + 1] == str(old_nccl_port)
+                        ):
+                            cmd[idx + 1] = str(new_nccl_port)
                 cfile["command"] = cmd
                 for item in cfile.get("env", []):
                     item_name = str(item.get("name") or "")
-                    if item_name.endswith("_SIDE_CHANNEL_PORT"):
+                    if item_name.endswith("_SIDE_CHANNEL_PORT") or (
+                        item_name in _SIDE_CHANNEL_PORT_ENVS
+                    ):
                         item["value"] = str(new_side_port)
                     elif item_name == "UCX_TCP_PORT_RANGE" and ucx_range:
                         item["value"] = ucx_range
