@@ -290,8 +290,10 @@ def check(
                 )
 
 
-_SIDE_CHANNEL_PORT_ENVS = frozenset(
-    {"NARWHAL_SGLANG_BOOTSTRAP_PORT", "NARWHAL_TRTLLM_TRANSFER_PORT"}
+_SIDE_CHANNEL_PORT_SUFFIXES = (
+    "_SIDE_CHANNEL_PORT",
+    "_BOOTSTRAP_PORT",
+    "_TRANSFER_PORT",
 )
 
 
@@ -303,11 +305,7 @@ def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
     for line in text.splitlines(keepends=True):
         key, sep, _ = line.partition("=")
         ending = "\n" if line.endswith("\n") else ""
-        if (
-            sep
-            and side_channel is not None
-            and (key.endswith("_SIDE_CHANNEL_PORT") or key in _SIDE_CHANNEL_PORT_ENVS)
-        ):
+        if sep and side_channel is not None and key.endswith(_SIDE_CHANNEL_PORT_SUFFIXES):
             lines.append(f"{key}={side_channel}{ending}")
         elif sep and ucx_range is not None and key == "UCX_TCP_PORT_RANGE":
             lines.append(f"{key}={ucx_range}{ending}")
@@ -609,9 +607,7 @@ def _group_values(
                 cfile["command"] = cmd
                 for item in cfile.get("env", []):
                     item_name = str(item.get("name") or "")
-                    if item_name.endswith("_SIDE_CHANNEL_PORT") or (
-                        item_name in _SIDE_CHANNEL_PORT_ENVS
-                    ):
+                    if item_name.endswith(_SIDE_CHANNEL_PORT_SUFFIXES):
                         item["value"] = str(new_side_port)
                     elif item_name == "UCX_TCP_PORT_RANGE" and ucx_range:
                         item["value"] = ucx_range
