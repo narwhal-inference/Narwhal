@@ -84,7 +84,7 @@ The `<namespace>-narwhal-secrets` admission policy restricts the controller to c
 
 ## Who may write the fleet
 
-Whoever can edit `NarwhalFleet` picks the engine image, which receives the engine API key. They can also start `hostNetwork` engine and fabric pods on fleet nodes and pass `apiKeySecret` and `controlTokenSecret` to engines and routers. In practice, write access to `NarwhalFleet` grants read access to every Secret in the namespace. Assign it via the unbound `<release>-fleet-editor` Role created by the chart. Kubernetes' built-in `edit` and `admin` roles don't include it.
+Whoever can edit `NarwhalFleet` picks the engine image, which receives the engine API key. They can also start `hostNetwork` engine and fabric pods on fleet nodes and pass `apiKeySecret` and `controlTokenSecret` to engines and routers. Write access to `NarwhalFleet` grants read access to every Secret in the namespace. Assign it via the unbound `<release>-fleet-editor` Role created by the chart. Kubernetes' built-in `edit` and `admin` roles don't include it.
 
 The `<namespace>-narwhal` admission policy and binding enforce Pod Security baseline rules across pods, Jobs, StatefulSets, Deployments, ReplicaSets, and ephemeral containers:
 

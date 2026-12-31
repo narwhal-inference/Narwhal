@@ -14,7 +14,7 @@ Status: **Complete** (Task 7, `#1389`).
 
    Runs use 8 GPUs, PUE `1.25`, `$0.10/kWh`, and `$3.00`, `$4.50` (primary), or `$6.50` per GPU-hour. For elastic pools (`--state-timeline`), `phase_trace.py` uses time-weighted `active_gpu_hours` from `1 Hz` `/narwhal/state` samples.
 4. **Energy per 1k Goodput Tokens (`wh_per_1k_goodput_tokens`):** `(E_J / 3600) / (G_tok / 1000)` directly from `1 Hz` DCGM board-energy counters.
-5. **Effective GPU Availability & `MTTR`:** Active serving GPU fraction and Mean Time to Recovery (`recovery_to_ttft_slo_s` after `1.4x` overload spikes). Also tracks `PeerRelease` HBM unmap plus readmission after `SIGKILL` and degraded GPU-seconds during live P/D rescaling.
+5. **Effective GPU Availability & `MTTR`:** Active serving GPU fraction, `recovery_to_ttft_slo_s` after `1.4x` spikes, `PeerRelease` unmap after `SIGKILL`, and rescaling GPU-seconds.
 
 ---
 

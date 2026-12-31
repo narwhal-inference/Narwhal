@@ -191,7 +191,7 @@ If your SSH key has a passphrase, load it into `ssh-agent`. `init` and the first
 
 On SSH hosts, engine containers run with `--network host` so RDMA and UCX transports can use host interfaces directly. `narwhal deploy` connects as an unprivileged user without `sudo`, so it does not edit host `nftables` or `iptables` tables. Apply outbound rules as root on dedicated engine hosts to limit the addresses containers can reach, including `spec.serving.mediaDomains`.
 
-The example IPv4 `nftables` policy allows loopback traffic, established connections, DNS, NTP clock sync, and fleet peers. It also allows HTTP and HTTPS to approved external hosts. Replace the placeholder sets with your real addresses before loading the table.
+The example IPv4 `nftables` policy allows loopback, established connections, DNS, NTP, fleet peers, and HTTP and HTTPS to approved external hosts. Replace the placeholder sets with your real addresses before loading the table.
 
 !!! warning
 

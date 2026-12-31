@@ -6,7 +6,7 @@ Status: **Complete** (Task 8, `#1390`).
 
 Tracks 3–6 drive controlled Poisson phase schedules with stationary arrival rates per window. Track 7 replays timestamped production coding sessions from `semianalysisai/cc-traces-weka-062126-256k` (`traces.jsonl`) on the 8x B200 node ([README.md](README.md)). These sessions include Zipf growth to `256K` tokens, multi-turn prefix reuse, subagent fan-outs, and sub-minute micro-bursts.
 
-- **Deterministic `64`-token `hash_ids` reconstruction (`tools/measurement/coding_trace_replay.py`):** Each turn records arrival timestamp `t`, `input_tokens`, `output_tokens`, `agent_id`, and `64`-token block `hash_ids`. `coding_trace_replay.py` maps each `hash_id` deterministically to `64` words from `SINGLE_TOKEN_WORDS` (`32` single-BPE-token English words). That mapping preserves `64`-token and `128`-token KV page alignment across multi-turn edits and subagent branches without private text. Cancelled turns with `in == 0` or `out == 0` are filtered deterministically before scheduling.
+- **Deterministic `64`-token `hash_ids` reconstruction (`tools/measurement/coding_trace_replay.py`):** Each turn records arrival timestamp `t`, `input_tokens`, `output_tokens`, `agent_id`, and `64`-token block `hash_ids`. `coding_trace_replay.py` maps each `hash_id` deterministically to `64` words from `SINGLE_TOKEN_WORDS` (`32` single-BPE-token English words). Block hashing preserves `64`-token and `128`-token KV page alignment across multi-turn edits and subagent branches without private text. Cancelled turns with `in == 0` or `out == 0` are filtered deterministically before scheduling.
 - **Timestamp fidelity & session headers:** Inter-request timestamps run verbatim, capping multi-hour idle breaks at `--max-idle-gap-s 60.0` so sub-minute bursts and subagent fan-outs stay intact. Dynamo runs pass `--send-session-header` (`x-correlation-id` and `x-dynamo-session-id` set to `session_id`) for `dynamo.frontend --router-mode kv` session affinity. Narwhal runs omit sticky session headers and route dynamically across elastic prefill and decode pools.
 - **Cold-start isolation & unit-economics baseline:** All `16` runs follow the `0 MiB` cold-start protocol in [README.md](README.md) and the TCO model in [06-sla-cliff-and-unit-economics.md](06-sla-cliff-and-unit-economics.md).
 
@@ -43,7 +43,7 @@ Key findings from the `Qwen3-235B` peak coding replay:
 
 ### 2. Steady day-shift (`104` sessions, `1,200 s`, `1,012` turns: `226` main + `786` subagents)
 
-At moderate day-shift load (`0.84 req/s`, `67.64%` block reuse across `127,731 / 188,827` blocks), disaggregated `2P/2D` pools have ample headroom (`0` role switches). That steady regime isolates decode tail latency and energy efficiency:
+At moderate day-shift load (`0.84 req/s`, `67.64%` block reuse across `127,731 / 188,827` blocks), `2P/2D` runs with `0` role switches, isolating decode tail latency and energy:
 
 | Configuration (`TP2 x 4`) | Offered | Within SLO (`%`) | Goodput (`tok/s/GPU`) | TCO / `1M` Goodput Tok | `Wh / 1k` Goodput Tok | Prefix Hit (`%`) | `p50` / `p99` TTFT (ms) | `p50` / `p99` TPOT (ms) | Main-Turn `p99` TPOT (ms) | `200` / `429` / `5xx` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -102,7 +102,7 @@ Setting `--kv-offloading-size 64` allocates `64 GiB` of host DRAM per `TP1` engi
 
 Unit cost matches sticky `Dynamo 8x` Aggregated at **`$2.54 / 1M`** (`499.5 tok/s/GPU`) with `13.2%` lower energy (`0.264` vs. `0.304 Wh/1k`). Aggregate `p99` TPOT stays at `7.59 ms` (`7.59 ms` on main turns and `7.55 ms` on subagents). Under a stricter `TTFT <= 2.5 s` and `TPOT <= 12 ms` threshold, host-tiered `Narwhal` still reaches `97.56%` attainment (`4,469 / 4,581`).
 
-Continuing directly into the `96`-session `256K` peak burst (`4,818` turns) without restarting engines opens from the prior `6P/2D` split. Starting at `6P/2D` leaves two decode GPUs (`11.5M` HBM KV tokens) for the `8.03 req/s` arrival jump before flipping to `5P/3D`. That warm `6P/2D` continuation attains `72.13%` (`697.1 tok/s/GPU`, `$1.83 / 1M`, `13.45 ms` `p99` TPOT, `0` `5xx`) vs. `83.52%` cold at `4P/4D`.
+Continuing directly into the `96`-session `256K` peak burst (`4,818` turns) without restarting engines opens from the prior `6P/2D` split. Starting at `6P/2D` leaves two decode GPUs (`11.5M` HBM KV tokens) for the `8.03 req/s` arrival jump before flipping to `5P/3D`. The warm `6P/2D` continuation attains `72.13%` (`697.1 tok/s/GPU`, `$1.83 / 1M`, `13.45 ms` `p99` TPOT, `0` `5xx`) vs. `83.52%` cold at `4P/4D`.
 
 ---
 

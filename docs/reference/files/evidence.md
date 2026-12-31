@@ -306,4 +306,4 @@ The link fingerprint (`link_sha256`) is the canonical JSON SHA-256 digest of `li
 
 `narwhal deploy` populates the `fabric` rows of [deployment status](run-record.md#deployment-status) from `edge-results.json`.
 
-`narwhal deploy fabric` writes the same budget and edge files under `fabric-budget/<representative>/` and `fabric-edge/<edge>/`. It also writes `fabric.json` (`narwhal.fabric-qualification`, version 1) with input digests in `inputs`, per-group `roles` and `required_gbps` in `budgets`, and sample results in `edges`. See [Qualifying the transfer fabric](../../deploy/fabric.md).
+`narwhal deploy fabric` writes the same budget and edge files under `fabric-budget/<representative>/` and `fabric-edge/<edge>/`. A top-level `fabric.json` (`narwhal.fabric-qualification`, version 1) records input digests in `inputs`, per-group `roles` and `required_gbps` in `budgets`, and sample results in `edges`. See [Qualifying the transfer fabric](../../deploy/fabric.md).
