@@ -320,6 +320,7 @@ class Deployment:
         self.release = release
         self.trial_snapshot = trial
         self.dry = dry
+        self.restoring_roles: set[str] = set()
         self._fabric: tuple[tuple[str, str], fabric.Fabric] | None = None
         self.announce: Callable[[str], None] = lambda line: print(line, flush=True)
         self.reporter: progress.Reporter = progress.Reporter(lambda line: self.announce(line))
@@ -536,10 +537,8 @@ class Deployment:
         ws = warm_standby.from_env(self.env)
         if ws is not None and ws.tmpfs_path and engines:
             if staging:
-                parent = posixpath.dirname(ws.tmpfs_path.rstrip("/")) or "/"
-                for mount in (parent, ws.tmpfs_path):
-                    if mount not in extra:
-                        extra.append(mount)
+                if ws.tmpfs_path not in extra:
+                    extra.append(ws.tmpfs_path)
             elif ws.tmpfs_path not in paths:
                 paths.append(ws.tmpfs_path)
         return remote.Container(

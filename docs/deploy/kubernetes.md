@@ -148,7 +148,7 @@ spec:
       minHostRamReserveGib: 32
 ```
 
-During `discover`, the controller checks node `MemAvailable` and refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`. Leaving `warmStandby` unset or `enabled: false` keeps engine pod manifests unchanged. See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) and [Engines and model](../reference/configuration/engines.md#warm-standby).
+During `discover`, the controller checks per-node `MemAvailable` against every engine placed on that node and refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`. Set `tmpfsPath` to a pre-mounted node `tmpfs` directory allowed by `modelVolumeSources` and `modelHostPathPrefixes` to retain cached shards across pod deletion. Leaving `warmStandby` unset or `enabled: false` keeps engine pod manifests unchanged. See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) and [Engines and model](../reference/configuration/engines.md#warm-standby).
 
 ### Autoscale swing engines
 
@@ -173,7 +173,7 @@ spec:
 While serving, the controller coordinates only with the router holding Lease `narwhal-router` and updates `status.autoscaling`. Membership changes reuse `/narwhal-state` profiles without spawning `discover`, `profile`, or `preflight` gate Jobs.
 
 - With `spec.engines.warmStandby.enabled` set to `true`, the controller cordons idle swing pods after `scaleDownStabilizationS` and restores them from host RAM on demand.
-- Without warm standby, the controller scales unpinned swing `StatefulSet` replicas and runs live router `join` and `remove` calls.
+- Without warm standby, the controller scales unpinned swing `StatefulSet` `spec.replicas` and runs live router `join` and `remove` calls.
 - If `router-0` fails over to `router-1` mid-scale, the controller switches to the new Lease holder and completes the transition without stranding pods.
 
 See [NarwhalFleet](../reference/configuration/narwhalfleet.md#specautoscaling) and [Autoscale swing engines](../operate/membership.md#autoscale-swing-engines).

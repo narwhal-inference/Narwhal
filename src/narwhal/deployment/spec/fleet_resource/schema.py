@@ -62,7 +62,6 @@ SSH_REQUIRED_FIELDS = ("spec.engines.image", "spec.engines.model.treeSha256")
 
 TARGET_ONLY = {
     "spec.ssh": "SSH",
-    "spec.engines.warmStandby.tmpfsPath": "SSH",
     "spec.engines.modelVolume": "Kubernetes",
     "spec.engines.resources": "Kubernetes",
     "spec.engines.nodeCount": "Kubernetes",
@@ -161,6 +160,16 @@ _SPEC = object_field(
             "(has(self.controller) && has(self.controller.minDecode) "
             "? self.controller.minDecode : 1))",
             "autoscaling.minEngines must be at least controller.minPrefill plus "
+            "controller.minDecode",
+        ),
+        cel_rule(
+            "!has(self.autoscaling) || !has(self.autoscaling.maxEngines) || "
+            "self.autoscaling.maxEngines >= "
+            "((has(self.controller) && has(self.controller.minPrefill) "
+            "? self.controller.minPrefill : 1) + "
+            "(has(self.controller) && has(self.controller.minDecode) "
+            "? self.controller.minDecode : 1))",
+            "autoscaling.maxEngines must be at least controller.minPrefill plus "
             "controller.minDecode",
         ),
     ],

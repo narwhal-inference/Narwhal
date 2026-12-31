@@ -230,6 +230,14 @@ FACTS = (
         _reruns("router-start"),
     ),
     Fact(
+        "autoscaling",
+        INPUT,
+        WORKSTATION,
+        "Autoscaling settings",
+        "The fleet's `autoscaling` fields",
+        _reruns("install", "router-start"),
+    ),
+    Fact(
         "launch",
         PRODUCT,
         ENGINE,

@@ -105,6 +105,7 @@ def _make_ssh_router_client(shared: dict[str, Any]) -> RouterClient:
             body = json.loads(request.content.decode("utf-8"))
             iid = str(body["iid"])
             shared.setdefault("joins", []).append((router_name, iid))
+            shared.setdefault("join_bodies", []).append(body)
             if shared.get("fail_primary_on_join") and router_name == "router-0":
                 shared["fail_primary_on_join"] = False
                 shared["holder"] = "router-1"
@@ -436,3 +437,219 @@ def test_ssh_autoscaler_resumes_mid_scale_cordon_and_restore_across_router_failo
     assert started == [cordoned["engine"]]
     assert fleet_autoscaling.AutoscalingStore(run_dir).load().in_flight is None
     assert not any(row.get("draining") or row.get("leaving") for row in shared["rows"])
+
+
+def test_ssh_autoscaler_rejects_empty_observed_digest_and_resolves_url_placeholders(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    fleet_doc = _fleet_doc()
+    fleet_doc["engines"][2]["url"] = "${NARWHAL_NODE_3_URL}"
+    fleet_doc["engines"][2]["attestation_url"] = "${NARWHAL_NODE_3_ATTESTATION_URL}"
+    env = {
+        "NARWHAL_NODE_3_URL": "http://192.0.2.11:8003",
+        "NARWHAL_NODE_3_ATTESTATION_URL": "http://192.0.2.11:9003/v1/attestation",
+    }
+    shared: dict[str, Any] = {
+        "holder": "router-0",
+        "generation": 6,
+        "state": {
+            "min_prefill": 1,
+            "min_decode": 1,
+            "autoscaling": {"enabled": True, "desired_total": 2},
+        },
+        "rows": _rows(("n1", "prefill"), ("n2", "decode"), ("n3", "decode")),
+    }
+    capturing_client = lambda: _make_ssh_router_client(shared)
+
+    settings = spec_autoscaling.AutoscalingSettings(
+        enabled=True,
+        min_engines=2,
+        max_engines=3,
+        scale_down_stabilization_s=0.0,
+        swing_shapes=("gpu2",),
+    )
+    cordoned = asyncio.run(
+        reconcile_ssh_autoscaling_step(
+            run_directory=run_dir,
+            fleet_doc=fleet_doc,
+            settings=settings,
+            open_client=capturing_client,
+            warm_standby_settings=_warm_settings(),
+            stop_engine=lambda _iid, _role: ("host-b", "/mnt/narwhal-tmpfs"),
+            tree_sha256=TREE_SHA,
+            env=env,
+            poll_s=0.01,
+        )
+    )
+    assert cordoned["outcome"] == fleet_actions.OK
+    rec = fleet_warm_standby.CordonStore(run_dir).get("n3")
+    assert rec is not None
+    assert rec.engine_entry["url"] == "http://192.0.2.11:8003"
+    assert rec.engine_entry["attestation_url"] == "http://192.0.2.11:9003/v1/attestation"
+
+    shared["state"]["autoscaling"] = {"enabled": True, "desired_total": 3}
+    empty_refused = asyncio.run(
+        reconcile_ssh_autoscaling_step(
+            run_directory=run_dir,
+            fleet_doc=fleet_doc,
+            settings=settings,
+            open_client=capturing_client,
+            warm_standby_settings=_warm_settings(),
+            verify_cache=lambda _rec: {"verified": True, "model_tree_sha256": ""},
+            start_engine=lambda _rec, _reuse: "host-b",
+            tree_sha256=TREE_SHA,
+            env=env,
+            poll_s=0.01,
+        )
+    )
+    assert empty_refused["outcome"] == fleet_actions.REFUSED
+    assert "missing" in str(empty_refused["error"])
+
+    # Now restore with valid digest and confirm resolved URL reaches POST /narwhal/engines.
+    restored = asyncio.run(
+        reconcile_ssh_autoscaling_step(
+            run_directory=run_dir,
+            fleet_doc=fleet_doc,
+            settings=settings,
+            open_client=capturing_client,
+            warm_standby_settings=_warm_settings(),
+            verify_cache=lambda _rec: {"verified": True, "model_tree_sha256": TREE_SHA},
+            start_engine=lambda _rec, _reuse: "host-b",
+            tree_sha256=TREE_SHA,
+            env=env,
+            poll_s=0.01,
+        )
+    )
+    assert restored["outcome"] == fleet_actions.OK
+    assert shared["join_bodies"][-1]["url"] == "http://192.0.2.11:8003"
+    assert shared["join_bodies"][-1]["attestation_url"] == "http://192.0.2.11:9003/v1/attestation"
+
+
+def test_desired_engine_count_weights_load_fallback_by_pool_sizes():
+    settings = spec_autoscaling.AutoscalingSettings(
+        enabled=True, min_engines=2, max_engines=10, target_utilization=0.75
+    )
+    # 1 prefill at 0.6 + 4 decode at 0.8 = 0.6 + 3.2 = 3.8; ceil(3.8 / 0.75) = 6
+    state = {
+        "pools": {"prefill": ["n1"], "decode": ["n2", "n3", "n4", "n5"]},
+        "load": {"prefill": 0.6, "decode": 0.8},
+    }
+    assert (
+        fleet_autoscaling.desired_engine_count(state, settings, active_total=5, pinned_total=1) == 6
+    )
+
+
+def test_select_scale_in_victim_protects_role_floors_and_prioritizes_surplus():
+    fleet_engines_a = [
+        {"iid": "n1", "role": "prefill", "pin": True},
+        {"iid": "n2", "role": "prefill", "pin": False},
+        {"iid": "n3", "role": "decode", "pin": False},
+    ]
+    rows_a = _rows(("n1", "prefill"), ("n2", "prefill"), ("n3", "decode"))
+    shapes = {
+        "n1": ("gpu2", "engine", "engine-1"),
+        "n2": ("gpu2", "engine", "engine-2"),
+        "n3": ("gpu2", "engine", "engine-3"),
+    }
+    chosen_a = fleet_autoscaling.select_scale_in_victim(
+        rows_a,
+        fleet_engines_a,
+        swing_shapes=("gpu2",),
+        shape_map=shapes,
+        min_prefill=1,
+        min_decode=1,
+        prefer_highest_ordinal=True,
+    )
+    assert chosen_a is not None
+    assert chosen_a["iid"] == "n2"
+
+    fleet_engines_b = [
+        {"iid": "n1", "role": "prefill", "pin": True},
+        {"iid": "n2", "role": "prefill", "pin": True},
+        {"iid": "n3", "role": "decode", "pin": False},
+    ]
+    chosen_b = fleet_autoscaling.select_scale_in_victim(
+        rows_a,
+        fleet_engines_b,
+        swing_shapes=("gpu2",),
+        shape_map=shapes,
+        min_prefill=1,
+        min_decode=1,
+        prefer_highest_ordinal=False,
+    )
+    assert chosen_b is None
+
+
+def test_ssh_autoscaler_clears_in_flight_on_callback_runtime_error_and_encodes_iid(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    shared: dict[str, Any] = {
+        "holder": "router-0",
+        "generation": 4,
+        "state": {
+            "min_prefill": 1,
+            "min_decode": 1,
+            "autoscaling": {"enabled": True, "desired_total": 2},
+        },
+        "rows": _rows(("n1", "prefill"), ("n2", "decode"), ("n3", "decode")),
+    }
+    settings = spec_autoscaling.AutoscalingSettings(
+        enabled=True, min_engines=2, max_engines=3, scale_down_stabilization_s=0.0
+    )
+
+    def broken_stop(_iid: str, _role: str) -> tuple[str, str | None]:
+        raise RuntimeError("ssh stop failed")
+
+    failed = asyncio.run(
+        reconcile_ssh_autoscaling_step(
+            run_directory=run_dir,
+            fleet_doc=_fleet_doc(),
+            settings=settings,
+            open_client=lambda: _make_ssh_router_client(shared),
+            warm_standby_settings=_warm_settings(),
+            stop_engine=broken_stop,
+            tree_sha256=TREE_SHA,
+            poll_s=0.01,
+        )
+    )
+    assert failed["outcome"] == fleet_actions.FAILED
+    assert "ssh stop failed" in str(failed["error"])
+    assert fleet_autoscaling.AutoscalingStore(run_dir).load().in_flight is None
+
+    seen_paths: list[str] = []
+
+    def raw_handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.raw_path.decode("ascii"))
+        if request.method == "GET" and request.url.path == "/narwhal/engines":
+            return httpx.Response(
+                200, json={"generation": 1, "engines": [{"iid": "n/3"}], "leaving": []}
+            )
+        if request.method == "GET" and request.url.path == "/narwhal/lifecycle":
+            return httpx.Response(200, json={"engines": {"n/3": {"state": "active"}}})
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"generation": 2, "engines": [], "leaving": []})
+        raise AssertionError(request.url)
+
+    async def open_primary() -> tuple[str, RouterClient]:
+        return (
+            "router-0",
+            RouterClient(
+                ["http://192.0.2.10:8000"],
+                timeout_s=2.0,
+                retry_s=0.01,
+                transport=httpx.MockTransport(raw_handler),
+            ),
+        )
+
+    removed = asyncio.run(
+        fleet_autoscaling.failover_safe_remove(
+            open_primary,
+            "n/3",
+            started_generation=1,
+            started_holder="router-0",
+            timeout_s=2.0,
+            poll_s=0.01,
+        )
+    )
+    assert removed["outcome"] == fleet_actions.OK
+    assert any("/narwhal/engines/n%2F3" in p for p in seen_paths)

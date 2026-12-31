@@ -80,6 +80,7 @@ POD_INPUTS = (
     warm_standby.ENABLED_ENV,
     warm_standby.SIZE_LIMIT_ENV,
     warm_standby.RESERVE_GIB_ENV,
+    warm_standby.TMPFS_PATH_ENV,
 )
 NODE_NAME = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_KUBERNETES_NODE")
 SIZE_ENTRY = re.compile(
@@ -517,7 +518,9 @@ def inputs(env: Mapping[str, str], *, policy: VolumePolicy | None = None) -> dic
         )
     problems.extend(router_settings.problems(env))
     try:
-        warm_standby.from_env(env)
+        ws = warm_standby.from_env(env)
+        if ws is not None and ws.tmpfs_path:
+            fleet_env.check_warm_standby_tmpfs_path(ws.tmpfs_path, policy)
     except ValueError as error:
         problems.append(str(error))
     try:

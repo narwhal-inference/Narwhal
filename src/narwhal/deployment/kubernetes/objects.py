@@ -369,6 +369,7 @@ class Fleet:
     run_as_group: int = 10001
     tolerations: tuple[Mapping[str, Any], ...] = ()
     warm_standby_size_limit: str | None = None
+    warm_standby_tmpfs_path: str | None = None
 
     def __post_init__(self) -> None:
         _digest(self.narwhal_image, "the Narwhal image")
@@ -396,6 +397,8 @@ class Fleet:
             raise ValueError("each toleration must be an object")
         if self.warm_standby_size_limit is not None:
             warm_standby.parse_quantity_bytes(self.warm_standby_size_limit)
+        if self.warm_standby_tmpfs_path is not None:
+            warm_standby.validate_tmpfs_path(self.warm_standby_tmpfs_path)
 
 
 def _volume_source(source: Mapping[str, Any], what: str) -> None:
@@ -463,18 +466,26 @@ def _validate_engine_values(fleet: Fleet, values: Mapping[str, Any]) -> dict[str
             f"the engine pods run as ServiceAccount {account} and the fleet's engines run as "
             f"{fleet.engine_account}; prepare the engines with the fleet's ServiceAccount"
         )
-    _apply_warm_standby_volume(spec, fleet.warm_standby_size_limit)
+    _apply_warm_standby_volume(spec, fleet.warm_standby_size_limit, fleet.warm_standby_tmpfs_path)
     return spec
 
 
-def _apply_warm_standby_volume(spec: dict[str, Any], size_limit: str | None) -> None:
-    """Attach or verify the memory-backed warm-standby emptyDir volume on an engine pod spec."""
+def _apply_warm_standby_volume(
+    spec: dict[str, Any], size_limit: str | None, tmpfs_path: str | None = None
+) -> None:
+    """Attach or verify the warm-standby emptyDir or hostPath volume on an engine pod spec."""
     if size_limit is None:
         return
-    desired = {
-        "name": warm_standby.WARM_STANDBY_VOLUME,
-        "emptyDir": {"medium": "Memory", "sizeLimit": size_limit},
-    }
+    if tmpfs_path:
+        desired: dict[str, Any] = {
+            "name": warm_standby.WARM_STANDBY_VOLUME,
+            "hostPath": {"path": tmpfs_path, "type": "Directory"},
+        }
+    else:
+        desired = {
+            "name": warm_standby.WARM_STANDBY_VOLUME,
+            "emptyDir": {"medium": "Memory", "sizeLimit": size_limit},
+        }
     volumes = spec.setdefault("volumes", [])
     existing = next((v for v in volumes if v.get("name") == warm_standby.WARM_STANDBY_VOLUME), None)
     if existing is None:

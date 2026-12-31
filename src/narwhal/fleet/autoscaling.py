@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -42,6 +43,8 @@ class InFlightScale:
     statefulset: str = ""
     shape: str = ""
     target_replicas: int | None = None
+    desired_total: int | None = None
+    active_before: int | None = None
     engine_entry: dict[str, Any] = field(default_factory=dict)
     started_at: str = ""
 
@@ -59,6 +62,8 @@ class InFlightScale:
             "statefulset": self.statefulset,
             "shape": self.shape,
             "target_replicas": self.target_replicas,
+            "desired_total": self.desired_total,
+            "active_before": self.active_before,
             "engine_entry": dict(self.engine_entry),
             "started_at": self.started_at,
         }
@@ -68,6 +73,8 @@ class InFlightScale:
         """Deserialize an `InFlightScale` record from a JSON mapping."""
         entry = raw.get("engine_entry")
         target_replicas = raw.get("target_replicas")
+        desired_total = raw.get("desired_total")
+        active_before = raw.get("active_before")
         return cls(
             direction=str(raw.get("direction") or ""),
             engine=str(raw.get("engine") or ""),
@@ -82,6 +89,16 @@ class InFlightScale:
             target_replicas=(
                 int(target_replicas)
                 if isinstance(target_replicas, int) and not isinstance(target_replicas, bool)
+                else None
+            ),
+            desired_total=(
+                int(desired_total)
+                if isinstance(desired_total, int) and not isinstance(desired_total, bool)
+                else None
+            ),
+            active_before=(
+                int(active_before)
+                if isinstance(active_before, int) and not isinstance(active_before, bool)
                 else None
             ),
             engine_entry=dict(entry) if isinstance(entry, Mapping) else {},
@@ -216,13 +233,26 @@ def desired_engine_count(
             return pinned_total + math.ceil(swing_work / settings.target_utilization - 1e-9)
     load = state.get("load")
     if isinstance(load, Mapping) and load:
-        values = [
-            float(v)
-            for v in load.values()
-            if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(float(v))
-        ]
-        if values:
-            total_load = sum(max(0.0, v) for v in values)
+        pools = state.get("pools")
+        total_load = 0.0
+        has_value = False
+        for pool_name, raw_val in load.items():
+            if not (
+                isinstance(raw_val, int | float)
+                and not isinstance(raw_val, bool)
+                and math.isfinite(float(raw_val))
+            ):
+                continue
+            has_value = True
+            weight = 1
+            if (
+                isinstance(pools, Mapping)
+                and isinstance(pools.get(pool_name), Sequence)
+                and not isinstance(pools.get(pool_name), str | bytes)
+            ):
+                weight = len(pools[pool_name])
+            total_load += max(0.0, float(raw_val)) * weight
+        if has_value:
             return math.ceil(total_load / settings.target_utilization - 1e-9)
     return active_total
 
@@ -305,7 +335,9 @@ def plan_scale_step(
                 ),
                 now,
             )
-        elapsed = max(0.0, now - since)
+        if now < since:
+            since = now
+        elapsed = now - since
         if elapsed < settings.scale_down_stabilization_s:
             return (
                 ScalePlan(
@@ -422,8 +454,18 @@ def select_scale_in_victim(
     allowed_shapes = set(swing_shapes)
     prefill_count = sum(1 for row in active_rows if row.get("role") == "prefill")
     decode_count = sum(1 for row in active_rows if row.get("role") == "decode")
+    unpinned_prefill = sum(
+        1
+        for row in active_rows
+        if row.get("role") == "prefill" and not by_iid.get(str(row["engine"]), {}).get("pin")
+    )
+    unpinned_decode = sum(
+        1
+        for row in active_rows
+        if row.get("role") == "decode" and not by_iid.get(str(row["engine"]), {}).get("pin")
+    )
 
-    candidates: list[tuple[Mapping[str, Any], dict[str, Any], str]] = []
+    candidates: list[tuple[Mapping[str, Any], dict[str, Any], str, bool]] = []
     for row in active_rows:
         iid = str(row["engine"])
         entry = by_iid.get(iid, {"iid": iid, "role": row.get("role", "decode")})
@@ -432,28 +474,42 @@ def select_scale_in_victim(
         shape = shape_map.get(iid, ("", "", ""))[0]
         if allowed_shapes and shape not in allowed_shapes:
             continue
-        candidates.append((row, entry, shape))
+        role = str(row.get("role") or "decode")
+        if role == "prefill":
+            surplus = prefill_count > min_prefill
+            other_can_takeover = unpinned_decode > 0 and decode_count > min_decode
+        elif role == "decode":
+            surplus = decode_count > min_decode
+            other_can_takeover = unpinned_prefill > 0 and prefill_count > min_prefill
+        else:
+            surplus = True
+            other_can_takeover = False
+        if not surplus and not other_can_takeover:
+            continue
+        candidates.append((row, entry, shape, surplus))
     if not candidates:
         return None
 
     if prefer_highest_ordinal:
-        candidates.sort(key=lambda item: engine_ordinal(str(item[0]["engine"])), reverse=True)
-        chosen_row, chosen_entry, _ = candidates[0]
+        candidates.sort(
+            key=lambda item: (0 if item[3] else 1, -engine_ordinal(str(item[0]["engine"])))
+        )
+        chosen_row, chosen_entry, _, _ = candidates[0]
         return {**chosen_entry, "iid": str(chosen_row["engine"]), "role": chosen_row.get("role")}
 
-    def rank(item: tuple[Mapping[str, Any], dict[str, Any], str]) -> tuple[int, int]:
-        row, _, _ = item
+    def rank(item: tuple[Mapping[str, Any], dict[str, Any], str, bool]) -> tuple[int, int]:
+        row, _, _, surplus = item
         role = str(row.get("role") or "decode")
-        if role == "prefill" and prefill_count > min_prefill:
+        if role == "prefill" and surplus:
             tier = 0
-        elif role == "decode" and decode_count > min_decode:
+        elif role == "decode" and surplus:
             tier = 1
         else:
             tier = 2
         return (tier, -engine_ordinal(str(row["engine"])))
 
     candidates.sort(key=rank)
-    chosen_row, chosen_entry, _ = candidates[0]
+    chosen_row, chosen_entry, _, _ = candidates[0]
     return {**chosen_entry, "iid": str(chosen_row["engine"]), "role": chosen_row.get("role")}
 
 
@@ -500,6 +556,7 @@ async def failover_safe_remove(
                         f"below preserved generation {started_generation}"
                     )
                 elif actions._left_membership(membership, iid):
+                    active_count = len(membership.get("engines") or [])
                     return {
                         "outcome": actions.OK,
                         "engine": iid,
@@ -507,6 +564,7 @@ async def failover_safe_remove(
                         "router": client.url,
                         "holder": holder,
                         "generation": generation,
+                        "active_engines": active_count,
                         "failover_detected": failover_detected,
                         "error": None,
                     }
@@ -537,7 +595,7 @@ async def failover_safe_remove(
                             "error": str(record.get("error") or f"{iid} passed its drain deadline"),
                         }
                     if iid not in leaving and state != "draining":
-                        path = f"{actions.MEMBERSHIP_PATH}/{iid}"
+                        path = f"{actions.MEMBERSHIP_PATH}/{urllib.parse.quote(iid, safe='')}"
                         if deadline_s is not None:
                             path = f"{path}?deadline_s={deadline_s:g}"
                         response = await client.act(
@@ -550,6 +608,12 @@ async def failover_safe_remove(
                         if response.status_code == 404 or (
                             response.status_code == 200 and actions._left_membership(body, iid)
                         ):
+                            remaining_engines = body.get("engines")
+                            active_count = (
+                                len(remaining_engines)
+                                if isinstance(remaining_engines, list)
+                                else max(0, len(membership.get("engines") or []) - 1)
+                            )
                             return {
                                 "outcome": actions.OK,
                                 "engine": iid,
@@ -557,6 +621,7 @@ async def failover_safe_remove(
                                 "router": client.url,
                                 "holder": holder,
                                 "generation": int(body.get("generation") or generation),
+                                "active_engines": active_count,
                                 "failover_detected": failover_detected,
                                 "error": None,
                             }
@@ -649,6 +714,7 @@ async def failover_safe_join(
                                 "router": client.url,
                                 "holder": holder,
                                 "generation": generation,
+                                "active_engines": len(members),
                                 "failover_detected": failover_detected,
                                 "error": None,
                             }
@@ -687,6 +753,12 @@ async def failover_safe_join(
                         )
                         body = actions._document(resp)
                         if resp.status_code == 200:
+                            body_engines = body.get("engines")
+                            active_count = (
+                                len(body_engines)
+                                if isinstance(body_engines, list)
+                                else len(members) + (0 if iid in members else 1)
+                            )
                             return {
                                 "outcome": actions.OK,
                                 "engine": iid,
@@ -694,6 +766,7 @@ async def failover_safe_join(
                                 "router": client.url,
                                 "holder": holder,
                                 "generation": int(body.get("generation") or generation),
+                                "active_engines": active_count,
                                 "failover_detected": failover_detected,
                                 "error": None,
                             }

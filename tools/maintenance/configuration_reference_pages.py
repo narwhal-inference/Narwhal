@@ -82,6 +82,7 @@ PATTERNS: dict[str, str] = {
     patterns.ENGINE_IMAGE: "`sha256:<hex>` or `<repository>@sha256:<hex>`",
     patterns.RESOURCE: "Extended resource name, `<domain>/<name>`",
     patterns.QUANTITY: "Kubernetes quantity",
+    patterns.POSITIVE_QUANTITY: "Positive Kubernetes quantity",
     patterns.CPU_QUANTITY: "Kubernetes CPU quantity, such as `500m`",
     patterns.FABRIC_INTERFACE: "Network interface name, 1 to 15 characters",
     patterns.DESTINATION: "SSH destination",
@@ -549,7 +550,7 @@ FILE_KEYS: dict[str, Key] = {
         "Enable host-RAM checkpoint prestaging for warm-standby engine restore.",
     ),
     "warm_standby.size_limit": Key(
-        "Kubernetes memory quantity",
+        "Positive Kubernetes memory quantity",
         "Maximum host RAM reserved for prestaged checkpoint shards. Required when enabled.",
     ),
     "warm_standby.min_host_ram_reserve_gib": Key(
@@ -558,7 +559,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "warm_standby.tmpfs_path": Key(
         "Absolute directory path",
-        "Bounded `tmpfs` mount path on SSH hosts that caches read-only checkpoint shards.",
+        "Bounded host `tmpfs` mount path on SSH hosts or Kubernetes nodes that caches read-only "
+        "checkpoint shards.",
     ),
 }
 

@@ -535,6 +535,7 @@ class KubernetesDeployment:
                 run_as_group=run_as(env)[1],
                 tolerations=tuple(tolerations(env)),
                 warm_standby_size_limit=ws.size_limit if ws is not None else None,
+                warm_standby_tmpfs_path=(ws.tmpfs_path or None) if ws is not None else None,
             )
         return self._fleet
 
