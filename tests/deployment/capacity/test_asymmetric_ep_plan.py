@@ -80,11 +80,23 @@ def test_asymmetric_ep_reference_layout_validates_end_to_end():
     env["NARWHAL_KUBERNETES_FABRIC_IMAGE"] = "ghcr.io/example/host@sha256:" + "3" * 64
     env["NARWHAL_KUBERNETES_HAPROXY_IMAGE"] = "ghcr.io/example/haproxy@sha256:" + "4" * 64
 
-    assert env["NARWHAL_NODE_3_ROLE"] == "decode"
-    assert env["NARWHAL_NODE_3_PIN"] == "true"
+    assert env["NARWHAL_NODE_1_ROLE"] == "decode"
+    assert env["NARWHAL_NODE_1_PIN"] == "true"
     assert k8s_inputs.inputs(env)
     assert size_problems(env, [1, 2, 3]) == []
     assert parallel_config_problems(env, MLA_MOE_CONFIG) == []
+
+    # Verify the reference layout + spec.autoscaling prepares trailing swing slot engine-gpu2-4.
+    with_auto = copy.deepcopy(runnable)
+    with_auto["spec"]["autoscaling"] = {
+        "enabled": True,
+        "minEngines": 2,
+        "maxEngines": 4,
+        "swingShapes": ["gpu2"],
+    }
+    assert fleet_spec.check_document(with_auto, target="kubernetes") == []
+    auto_env = fleet_env.spec_env(with_auto, state_claim="state", policy=VolumePolicy())
+    assert auto_env["NARWHAL_AUTOSCALING_SWING_SHAPES"] == "gpu2"
 
 
 @pytest.mark.parametrize(
@@ -536,15 +548,18 @@ def test_live_attestation_and_finalize_fleet_support_asymmetric_wide_ep(tmp_path
     assert any("contract.dp_size" in msg for msg in bad.failures)
 
 
-def test_standalone_pin_without_role_is_accepted_across_spec_and_discovery(tmp_path):
+@pytest.mark.parametrize("pinned_index", [0, 1], ids=["nodes-0-pin", "nodes-1-pin"])
+def test_standalone_pin_without_role_is_accepted_across_spec_and_discovery(tmp_path, pinned_index):
     from narwhal.deployment.provision.discovery import node_role_pin
 
     layout_path = Path(__file__).resolve().parents[3] / "deploy/layouts/asymmetric-ep/fleet.yaml"
     doc = yaml.safe_load(layout_path.read_text())
-    doc["spec"]["engines"]["nodes"] = [
-        {"node": "gpu-a", "gpus": 2, "pin": True},
+    nodes = [
+        {"node": "gpu-a", "gpus": 2},
         {"node": "gpu-b", "gpus": 2},
     ]
+    nodes[pinned_index]["pin"] = True
+    doc["spec"]["engines"]["nodes"] = nodes
     doc["spec"]["engines"]["launch"] = [
         {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "2"},
         {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "2"},
@@ -563,9 +578,11 @@ def test_standalone_pin_without_role_is_accepted_across_spec_and_discovery(tmp_p
     env["NARWHAL_KUBERNETES_FABRIC_IMAGE"] = "ghcr.io/example/host@sha256:" + "3" * 64
     env["NARWHAL_KUBERNETES_HAPROXY_IMAGE"] = "ghcr.io/example/haproxy@sha256:" + "4" * 64
 
-    assert env["NARWHAL_NODE_1_PIN"] == "true"
-    assert "NARWHAL_NODE_1_ROLE" not in env
-    assert node_role_pin(env, 1) == (None, True, [])
+    pinned_n = pinned_index + 1
+    swing_n = 2 if pinned_n == 1 else 1
+    assert env[f"NARWHAL_NODE_{pinned_n}_PIN"] == "true"
+    assert f"NARWHAL_NODE_{pinned_n}_ROLE" not in env
+    assert node_role_pin(env, pinned_n) == (None, True, [])
     assert k8s_inputs.inputs(env)
     assert size_problems(env, [1, 2]) == []
 
@@ -577,7 +594,7 @@ def test_standalone_pin_without_role_is_accepted_across_spec_and_discovery(tmp_p
         "NARWHAL_NODE_2_GPU_IDS": "0,1",
         "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "2",
         "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "2",
-        "NARWHAL_NODE_1_PIN": "true",
+        f"NARWHAL_NODE_{pinned_n}_PIN": "true",
     }
     obs = {
         "engine-1": inspected("10.0.0.1", gpus=("0", "1"), name="NVIDIA B200"),
@@ -585,10 +602,10 @@ def test_standalone_pin_without_role_is_accepted_across_spec_and_discovery(tmp_p
     }
     fleet, _, _, _ = build_records(derive_hosts(ssh_env), ssh_env, obs, tmp_path / "discover")
     by_id = {entry["iid"]: entry for entry in fleet["engines"]}
-    assert by_id["n1"]["role"] == "prefill"
-    assert by_id["n1"]["pin"] is True
-    assert by_id["n2"]["role"] == "decode"
-    assert "pin" not in by_id["n2"]
+    assert by_id[f"n{pinned_n}"]["role"] == "prefill"
+    assert by_id[f"n{pinned_n}"]["pin"] is True
+    assert by_id[f"n{swing_n}"]["role"] == "decode"
+    assert "pin" not in by_id[f"n{swing_n}"]
 
 
 @pytest.mark.parametrize(

@@ -185,7 +185,10 @@ def add_engine_routes(
             router.lifecycle.membership_counts.leaves["refused"] += 1
             return _reply(router, 409, error="deadline_s must be positive")
         plan, error = await scale_in_engine(
-            router, deadline_s=action.deadline_s, transport=router.lifecycle_transport
+            router,
+            deadline_s=action.deadline_s,
+            transport=router.lifecycle_transport,
+            target_iid=action.engine,
         )
         if not controls_fleet(router):
             return _reply(

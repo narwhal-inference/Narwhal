@@ -187,7 +187,7 @@ Selected scale-in victim, optional replacement flip, and drain cost estimates.
 | --- | --- | --- |
 | `victim_iid` | string | Engine ID selected to drain and leave the fleet. |
 | `victim_role` | `prefill` or `decode` | Role of the selected engine when scale-in began. |
-| `replacement_flip_iid` | string or null | Decode engine switched to prefill before draining the victim, or null. |
+| `replacement_flip_iid` | string or null | Surviving engine switched into the victim's role before draining, or null. |
 | `drain_horizon_s` | number | Estimated seconds for resident work on the victim engine to finish. |
 | `eviction_cost_blocks` | integer | Unique GPU and local host-RAM cache blocks lost when the victim leaves. |
 | `reason` | string | Selection rule that picked the victim engine. |
@@ -248,11 +248,12 @@ Selects one eligible engine, drains its resident work, and removes it from the f
 
 ### Request body
 
-Scale-in request payload for draining one automatically selected engine.
+Scale-in request payload for draining one selected or named engine.
 
 | Field | Type | Default | Description |
 | --- | --- | :---: | --- |
 | `deadline_s` | number | `300.0` | Seconds the drain may take before the engine passes its deadline. Must be above 0. |
+| `engine` | string or null | | Optional engine ID to drain instead of auto-selecting a victim. When the named engine is at its role floor, a surviving unpinned donor switches into its role before draining. |
 
 ### Response
 

@@ -16,6 +16,8 @@ from narwhal.files import digest as file_digest
 
 from ..spec.fleet_resource.engines import default_ports
 from ..spec.fleet_resource.identity import ATTESTATION_KEY_SECRET
+from ..spec.topology import DP_RPC_BASE
+from .backend import plan_launcher
 from .checkpoint import json_digest
 from .kubernetes import LAUNCH_VOLUME, MANIFESTS, SIDECAR, delivered_files, literal
 
@@ -314,6 +316,54 @@ def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
     return "".join(lines)
 
 
+def _dp_rpc_rewrite(
+    template_plan: Mapping[str, Any],
+    extra_ordinal: int,
+    ports: Mapping[str, Any] | None = None,
+) -> tuple[str | None, int | None, int | None]:
+    """Resolve `(flag, old_port, new_port)` for a template's data-parallel RPC port flag."""
+    try:
+        flag = plan_launcher(template_plan).dp_rpc_port_flag
+    except ValueError:
+        flag = None
+    if flag is None:
+        return None, None, None
+    args = list(template_plan.get("args") or [])
+    old_raw: str | None = None
+    prefix = f"{flag}="
+    for idx, token in enumerate(args):
+        if token == flag and idx + 1 < len(args):
+            old_raw = str(args[idx + 1])
+            break
+        if isinstance(token, str) and token.startswith(prefix):
+            old_raw = token.removeprefix(prefix)
+            break
+    if old_raw is None or not (old_raw.isascii() and old_raw.isdecimal()):
+        return flag, None, None
+    old_port = int(old_raw)
+    raw_new = ports.get("dpRpc") if ports else None
+    new_port = int(raw_new) if raw_new is not None else DP_RPC_BASE + extra_ordinal
+    return flag, old_port, new_port
+
+
+def _rewrite_flag_port(
+    args: list[str], flag: str | None, old_port: int | None, new_port: int | None
+) -> list[str]:
+    """Rewrite `flag` port values (`--flag PORT` or `--flag=PORT`) in `args`."""
+    if flag is None or old_port is None or new_port is None:
+        return args
+    old_str = str(old_port)
+    new_str = str(new_port)
+    prefix = f"{flag}="
+    out = list(args)
+    for idx in range(len(out)):
+        if out[idx] == flag and idx + 1 < len(out) and out[idx + 1] == old_str:
+            out[idx + 1] = new_str
+        elif out[idx] == f"{prefix}{old_str}":
+            out[idx] = f"{prefix}{new_str}"
+    return out
+
+
 def _synthesize_slot_plan(
     template_plan: Mapping[str, Any],
     template_container_env: str,
@@ -362,21 +412,13 @@ def _synthesize_slot_plan(
     )
     if new_nccl_port is not None:
         extra_plan["nccl_port"] = new_nccl_port
+    dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port = _dp_rpc_rewrite(
+        template_plan, extra_ordinal, resolved_ports
+    )
     args = list(extra_plan.get("args") or [])
-    for idx in range(len(args) - 1):
-        if (
-            args[idx] == "--port"
-            and old_engine_port is not None
-            and args[idx + 1] == str(old_engine_port)
-        ):
-            args[idx + 1] = str(new_engine_port)
-        elif (
-            args[idx] == "--nccl-port"
-            and old_nccl_port is not None
-            and new_nccl_port is not None
-            and args[idx + 1] == str(old_nccl_port)
-        ):
-            args[idx + 1] = str(new_nccl_port)
+    args = _rewrite_flag_port(args, "--port", old_engine_port, new_engine_port)
+    args = _rewrite_flag_port(args, "--nccl-port", old_nccl_port, new_nccl_port)
+    args = _rewrite_flag_port(args, dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port)
     extra_plan["args"] = args
     extra_container_env = _rewrite_container_env(template_container_env, resolved_ports)
     if "env_sha256" in extra_plan:
@@ -586,24 +628,16 @@ def _group_values(
             sources[LAUNCH_VOLUME].append(
                 (extra_pod_name, extra_launch_name, list(extra_launch_data))
             )
+            dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port = _dp_rpc_rewrite(
+                template_plan, extra_ordinal, (extra_ports or {}).get(extra_ordinal)
+            )
             extra_spec_files = copy.deepcopy(template_files)
             for cname, cfile in extra_spec_files.items():
                 cmd = [new_pins_str if part == old_pins_str else part for part in cfile["command"]]
                 if cname == "engine":
-                    for idx in range(len(cmd) - 1):
-                        if (
-                            cmd[idx] == "--port"
-                            and old_engine_port is not None
-                            and cmd[idx + 1] == str(old_engine_port)
-                        ):
-                            cmd[idx + 1] = str(new_engine_port)
-                        elif (
-                            cmd[idx] == "--nccl-port"
-                            and old_nccl_port is not None
-                            and new_nccl_port is not None
-                            and cmd[idx + 1] == str(old_nccl_port)
-                        ):
-                            cmd[idx + 1] = str(new_nccl_port)
+                    cmd = _rewrite_flag_port(cmd, "--port", old_engine_port, new_engine_port)
+                    cmd = _rewrite_flag_port(cmd, "--nccl-port", old_nccl_port, new_nccl_port)
+                    cmd = _rewrite_flag_port(cmd, dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port)
                 cfile["command"] = cmd
                 for item in cfile.get("env", []):
                     item_name = str(item.get("name") or "")

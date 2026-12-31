@@ -332,8 +332,9 @@ _NODE = object_field(
             enum=["prefill", "decode"],
         ),
         "pin": boolean_field(
-            "Pin this engine to its initial role so role switching and elastic autoscaling never "
-            "move or cordon it. Pairs with role, or pins the role discovery assigns"
+            "Keep this engine on its initial role so the role controller never switches it and "
+            "elastic autoscaling never scales or cordons it. Pairs with engines.nodes[].role, or "
+            "pins the discovered role."
         ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "

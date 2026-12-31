@@ -90,24 +90,24 @@ spec:
   engines:
     nodes:
       - node: gpu-a
-        gpus: 2
-      - node: gpu-b
-        gpus: 2
-      - node: gpu-c
         gpus: 4
         role: decode
         pin: true
+      - node: gpu-b
+        gpus: 2
+      - node: gpu-c
+        gpus: 2
     launch:
       - name: NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE
-        value: "2"
+        value: "1"
+      - name: NARWHAL_NODE_1_DATA_PARALLEL_SIZE
+        value: "4"
+      - name: NARWHAL_NODE_1_EXPERT_PARALLEL
+        value: "true"
       - name: NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE
         value: "2"
       - name: NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE
-        value: "1"
-      - name: NARWHAL_NODE_3_DATA_PARALLEL_SIZE
-        value: "4"
-      - name: NARWHAL_NODE_3_EXPERT_PARALLEL
-        value: "true"
+        value: "2"
 ```
 
 `narwhal deploy plan --target kubernetes --model <config.json>` validates every active prefill-to-decode pair against backend KV connector rules:

@@ -7,7 +7,7 @@ import json
 import math
 import time
 import urllib.parse
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +47,7 @@ class InFlightScale:
     active_before: int | None = None
     engine_entry: dict[str, Any] = field(default_factory=dict)
     started_at: str = ""
+    replacement_flip: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this in-flight scale record to a JSON-compatible dictionary."""
@@ -66,6 +67,7 @@ class InFlightScale:
             "active_before": self.active_before,
             "engine_entry": dict(self.engine_entry),
             "started_at": self.started_at,
+            "replacement_flip": self.replacement_flip,
         }
 
     @classmethod
@@ -103,6 +105,7 @@ class InFlightScale:
             ),
             engine_entry=dict(entry) if isinstance(entry, Mapping) else {},
             started_at=str(raw.get("started_at") or ""),
+            replacement_flip=bool(raw.get("replacement_flip", False)),
         )
 
 
@@ -268,9 +271,18 @@ def plan_scale_step(
     now: float,
     tracker: AutoscalingState,
     available_ceiling: int | None = None,
+    pinned_prefill: int = 0,
+    pinned_decode: int = 0,
 ) -> tuple[ScalePlan, float | None]:
     """Compute a clamped scaling decision honoring role floors and stabilization hysteresis."""
-    floor = max(2, settings.min_engines, min_prefill + min_decode, pinned_total)
+    floor = max(
+        2,
+        settings.min_engines,
+        min_prefill + min_decode,
+        pinned_total,
+        pinned_decode + min_prefill,
+        pinned_prefill + min_decode,
+    )
     max_bound = settings.max_engines
     if available_ceiling is not None:
         max_bound = min(max_bound, max(floor, available_ceiling))
@@ -441,6 +453,7 @@ def select_scale_in_victim(
     min_prefill: int,
     min_decode: int,
     prefer_highest_ordinal: bool = False,
+    allowed_iids: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """Choose one unpinned active engine eligible for scale-in without breaching role floors."""
     active_rows = [
@@ -452,6 +465,7 @@ def select_scale_in_victim(
         return None
     by_iid = {str(entry.get("iid")): dict(entry) for entry in fleet_engines if entry.get("iid")}
     allowed_shapes = set(swing_shapes)
+    allowed_ids = set(allowed_iids) if allowed_iids is not None else None
     prefill_count = sum(1 for row in active_rows if row.get("role") == "prefill")
     decode_count = sum(1 for row in active_rows if row.get("role") == "decode")
     unpinned_prefill = sum(
@@ -468,6 +482,8 @@ def select_scale_in_victim(
     candidates: list[tuple[Mapping[str, Any], dict[str, Any], str, bool]] = []
     for row in active_rows:
         iid = str(row["engine"])
+        if allowed_ids is not None and iid not in allowed_ids:
+            continue
         entry = by_iid.get(iid, {"iid": iid, "role": row.get("role", "decode")})
         if entry.get("pin"):
             continue
@@ -494,8 +510,13 @@ def select_scale_in_victim(
         candidates.sort(
             key=lambda item: (0 if item[3] else 1, -engine_ordinal(str(item[0]["engine"])))
         )
-        chosen_row, chosen_entry, _, _ = candidates[0]
-        return {**chosen_entry, "iid": str(chosen_row["engine"]), "role": chosen_row.get("role")}
+        chosen_row, chosen_entry, _, surplus = candidates[0]
+        return {
+            **chosen_entry,
+            "iid": str(chosen_row["engine"]),
+            "role": chosen_row.get("role"),
+            "needs_replacement_flip": not surplus,
+        }
 
     def rank(item: tuple[Mapping[str, Any], dict[str, Any], str, bool]) -> tuple[int, int]:
         row, _, _, surplus = item
@@ -509,8 +530,16 @@ def select_scale_in_victim(
         return (tier, -engine_ordinal(str(row["engine"])))
 
     candidates.sort(key=rank)
-    chosen_row, chosen_entry, _, _ = candidates[0]
-    return {**chosen_entry, "iid": str(chosen_row["engine"]), "role": chosen_row.get("role")}
+    chosen_row, chosen_entry, _, surplus = candidates[0]
+    return {
+        **chosen_entry,
+        "iid": str(chosen_row["engine"]),
+        "role": chosen_row.get("role"),
+        "needs_replacement_flip": not surplus,
+    }
+
+
+SCALE_IN_PATH = f"{actions.MEMBERSHIP_PATH}/scale-in"
 
 
 async def failover_safe_remove(
@@ -522,6 +551,7 @@ async def failover_safe_remove(
     deadline_s: float | None = 300.0,
     timeout_s: float = 300.0,
     poll_s: float = 0.5,
+    replacement_flip: bool = False,
 ) -> dict[str, Any]:
     """Drain and remove `iid` on the Lease-holding primary, resuming cleanly across failover."""
     started = time.monotonic()
@@ -595,15 +625,27 @@ async def failover_safe_remove(
                             "error": str(record.get("error") or f"{iid} passed its drain deadline"),
                         }
                     if iid not in leaving and state != "draining":
-                        path = f"{actions.MEMBERSHIP_PATH}/{urllib.parse.quote(iid, safe='')}"
-                        if deadline_s is not None:
-                            path = f"{path}?deadline_s={deadline_s:g}"
-                        response = await client.act(
-                            "DELETE",
-                            path,
-                            step_deadline,
-                            timeout=max(1.0, end - time.monotonic()),
-                        )
+                        if replacement_flip:
+                            payload: dict[str, Any] = {"engine": iid}
+                            if deadline_s is not None:
+                                payload["deadline_s"] = deadline_s
+                            response = await client.act(
+                                "POST",
+                                SCALE_IN_PATH,
+                                step_deadline,
+                                json=payload,
+                                timeout=max(1.0, end - time.monotonic()),
+                            )
+                        else:
+                            path = f"{actions.MEMBERSHIP_PATH}/{urllib.parse.quote(iid, safe='')}"
+                            if deadline_s is not None:
+                                path = f"{path}?deadline_s={deadline_s:g}"
+                            response = await client.act(
+                                "DELETE",
+                                path,
+                                step_deadline,
+                                timeout=max(1.0, end - time.monotonic()),
+                            )
                         body = actions._document(response)
                         if response.status_code == 404 or (
                             response.status_code == 200 and actions._left_membership(body, iid)
@@ -614,6 +656,12 @@ async def failover_safe_remove(
                                 if isinstance(remaining_engines, list)
                                 else max(0, len(membership.get("engines") or []) - 1)
                             )
+                            scale_in_meta = body.get("scale_in")
+                            flipped = (
+                                scale_in_meta.get("replacement_flip_iid")
+                                if isinstance(scale_in_meta, Mapping)
+                                else None
+                            )
                             return {
                                 "outcome": actions.OK,
                                 "engine": iid,
@@ -623,6 +671,7 @@ async def failover_safe_remove(
                                 "generation": int(body.get("generation") or generation),
                                 "active_engines": active_count,
                                 "failover_detected": failover_detected,
+                                **({"replacement_flip_iid": flipped} if flipped else {}),
                                 "error": None,
                             }
                         if response.status_code == 202:

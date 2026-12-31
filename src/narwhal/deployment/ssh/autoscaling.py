@@ -154,6 +154,16 @@ class SshAutoscaler:
         pinned_total = sum(
             1 for row in active_rows if bool(by_iid.get(str(row["engine"]), {}).get("pin"))
         )
+        pinned_prefill = sum(
+            1
+            for row in active_rows
+            if bool(by_iid.get(str(row["engine"]), {}).get("pin")) and row.get("role") == "prefill"
+        )
+        pinned_decode = sum(
+            1
+            for row in active_rows
+            if bool(by_iid.get(str(row["engine"]), {}).get("pin")) and row.get("role") == "decode"
+        )
         min_prefill = int(
             router_state.get("min_prefill")
             or (self.fleet_doc.get("controller") or {}).get("min_prefill")
@@ -170,6 +180,8 @@ class SshAutoscaler:
             self.settings,
             active_total=len(active_rows),
             pinned_total=pinned_total,
+            pinned_prefill=pinned_prefill,
+            pinned_decode=pinned_decode,
             min_prefill=min_prefill,
             min_decode=min_decode,
             now=self.clock(),
@@ -225,8 +237,10 @@ class SshAutoscaler:
                 }
             iid = str(victim["iid"])
             role = fleet_warm_standby._engine_role_for(iid, fleet_engines)
+            needs_flip = bool(victim.get("needs_replacement_flip", False))
+            clean_victim = {k: v for k, v in victim.items() if k != "needs_replacement_flip"}
             try:
-                resolved_entry = self._resolve_entry(victim)
+                resolved_entry = self._resolve_entry(clean_victim)
             except ValueError as exc:
                 return {
                     "mode": self.mode,
@@ -253,6 +267,7 @@ class SshAutoscaler:
                 active_before=len(active_rows),
                 engine_entry=resolved_entry,
                 started_at=fleet_autoscaling.utc_now(),
+                replacement_flip=needs_flip,
             )
             state_record.in_flight = op
             self.store.save(state_record)
@@ -370,6 +385,7 @@ class SshAutoscaler:
             started_holder=op.started_holder,
             timeout_s=self.scale_timeout_s,
             poll_s=self.poll_s,
+            replacement_flip=op.replacement_flip,
         )
         if removed.get("outcome") != fleet_actions.OK or not removed.get("left"):
             state_record.in_flight = None

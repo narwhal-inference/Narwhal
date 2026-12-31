@@ -445,6 +445,20 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
         and not isinstance(config.min_decode, bool)
     )
     role_floor = config.min_prefill + config.min_decode if valid_floors else 2
+    pinned = sum(1 for spec in config.engines if spec.pin)
+    pinned_prefill = sum(1 for spec in config.engines if spec.pin and spec.role is Role.PREFILL)
+    pinned_decode = sum(1 for spec in config.engines if spec.pin and spec.role is Role.DECODE)
+    min_viable = (
+        max(
+            2,
+            role_floor,
+            pinned,
+            pinned_decode + config.min_prefill,
+            pinned_prefill + config.min_decode,
+        )
+        if valid_floors
+        else max(2, pinned)
+    )
     if valid_bounds and policy.enabled:
         if policy.min_engines < 2:
             problems.append(
@@ -454,6 +468,11 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
             problems.append(
                 f"autoscaling.min_engines {policy.min_engines} is below "
                 f"controller.min_prefill plus controller.min_decode ({role_floor})"
+            )
+        elif len(config.engines) > 1 and policy.min_engines < min_viable:
+            problems.append(
+                f"autoscaling.min_engines {policy.min_engines} is below minimum viable "
+                f"engine count {min_viable} required by pinned engines and role floors"
             )
         if policy.max_engines < max(2, policy.min_engines):
             problems.append(
@@ -471,6 +490,16 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
             f"autoscaling.min_engines {policy.min_engines} is below "
             f"controller.min_prefill plus controller.min_decode ({role_floor})"
         )
+    elif (
+        valid_bounds
+        and policy.min_engines > 0
+        and len(config.engines) > 1
+        and policy.min_engines < min_viable
+    ):
+        problems.append(
+            f"autoscaling.min_engines {policy.min_engines} is below minimum viable "
+            f"engine count {min_viable} required by pinned engines and role floors"
+        )
     if valid_bounds and policy.max_engines > 0:
         if policy.min_engines > policy.max_engines:
             problems.append(
@@ -482,11 +511,20 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
                 f"autoscaling.max_engines {policy.max_engines} is below "
                 f"controller.min_prefill plus controller.min_decode ({role_floor})"
             )
-        pinned = sum(1 for spec in config.engines if spec.pin)
         if pinned > policy.max_engines:
             problems.append(
                 f"autoscaling.max_engines {policy.max_engines} is below pinned engine count "
                 f"{pinned}"
+            )
+        elif (
+            valid_floors
+            and len(config.engines) > 1
+            and policy.max_engines >= role_floor
+            and policy.max_engines < min_viable
+        ):
+            problems.append(
+                f"autoscaling.max_engines {policy.max_engines} is below minimum viable "
+                f"engine count {min_viable} required by pinned engines and role floors"
             )
     if seen_shapes and config.engines:
         resolved_hw = {
@@ -503,10 +541,22 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
             }
             pods = engine_set.engine_pods(counts)
             by_shape: dict[str, list[bool]] = {}
+            parallel_by_shape: dict[str, set[tuple[int, int, bool, bool, int]]] = {}
             for idx, spec in enumerate(config.engines, start=1):
                 pod = pods[f"engine-{idx}"]
                 group = pod.group if pod.group is not None else f"gpu{pod.gpus}"
                 by_shape.setdefault(group, []).append(spec.pin)
+                hw = resolved_hw[spec.iid]
+                parallel_by_shape.setdefault(group, set()).add(
+                    (
+                        hw.tensor_parallel,
+                        hw.data_parallel,
+                        hw.expert_parallel,
+                        hw.dwdp,
+                        hw.dcp_size,
+                    )
+                )
+            warm_enabled = config.warm_standby is not None and config.warm_standby.enabled
             for shape in policy.swing_shapes:
                 if not _AUTOSCALING_SHAPE.fullmatch(shape):
                     continue
@@ -518,6 +568,16 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
                     )
                 elif all(by_shape[shape]):
                     problems.append(f"autoscaling.swing_shapes targets pinned shape {shape!r}")
+                elif not warm_enabled and any(by_shape[shape]):
+                    problems.append(
+                        f"autoscaling.swing_shapes targets pinned shape {shape!r} mixing "
+                        "pinned and unpinned engines"
+                    )
+                elif not warm_enabled and len(parallel_by_shape.get(shape, set())) > 1:
+                    problems.append(
+                        f"autoscaling.swing_shapes targets shape {shape!r} with mixed parallel "
+                        "layouts"
+                    )
 
 
 def _check_warm_standby(config: FleetConfig, problems: list[str]) -> None:

@@ -205,3 +205,35 @@ def test_a_refused_deletion_of_the_engines_leaves_no_record_of_a_stop(
 
     assert api.deleted("StatefulSet") == []
     assert not marker.exists()
+
+
+def test_ports_free_detects_multi_dp_side_channel_rank_and_dp_rpc_listeners(accessed, tmp_path):
+    from narwhal.deployment.kubernetes import jobs
+
+    accessed.env.update(
+        {
+            "NARWHAL_ENGINE_BACKEND": "vllm",
+            "NARWHAL_NODE_1_DATA_PARALLEL_SIZE": "2",
+            "NARWHAL_NODE_1_ENGINE_PORT": "8001",
+            "NARWHAL_NODE_1_ATTEST_PORT": "9001",
+            "NARWHAL_NODE_1_KV_SIDE_CHANNEL_PORT": "5601",
+            "NARWHAL_NODE_1_UCX_TCP_PORT_RANGE": "20000-20099",
+        }
+    )
+
+    def probe_with(ports: list[int]) -> jobs.GateResult:
+        lines = [*(f"{placement.LISTENING} {port:04X}" for port in ports), placement.LISTENING_DONE]
+        return jobs.GateResult(
+            name="probe", pod={}, output="\n".join(lines), files={}, log=tmp_path / "probe.log"
+        )
+
+    # Free node passes.
+    accessed.nodes._ports_free("engine-1", probe_with([]))
+
+    # Listener on DP rank 1 side-channel port (5602 = 5601 + 1) is caught.
+    with pytest.raises(jobs.GateFailed, match="side channel port 5602"):
+        accessed.nodes._ports_free("engine-1", probe_with([5602]))
+
+    # Listener on default data-parallel RPC port (29551 = 29550 + 1) is caught.
+    with pytest.raises(jobs.GateFailed, match="data-parallel RPC port 29551"):
+        accessed.nodes._ports_free("engine-1", probe_with([29551]))

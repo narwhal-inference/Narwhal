@@ -2,8 +2,8 @@
 # Kubernetes, which
 # https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools
 # documents.
-# It holds the inputs for two elastic TP2 swing engines on gpu-a and gpu-b paired with one pinned
-# DEP4 decode engine on gpu-c. Each input has an example value under a Set: comment.
+# It holds the inputs for one pinned DEP4 decode engine on gpu-a paired with two elastic TP2 swing
+# engines on gpu-b and gpu-c. Each input has an example value under a Set: comment.
 # Because the two swing engines remain unpinned, draining or ejecting the pinned decode engine
 # promotes one surviving swing engine to decode without stalling.
 # Copy it to narwhal-fleet.yaml, set each value to your cluster's, and check it with narwhal deploy
@@ -24,28 +24,28 @@ spec:
       persistentVolumeClaim:
         # Set: the PersistentVolumeClaim that serves the staged checkpoint
         claimName: "models"
-    # Set: two elastic swing engines and one pinned wide-EP decode engine
+    # Set: one pinned wide-EP decode engine followed by two elastic swing engines
     nodes:
       - node: "gpu-a"
-        gpus: 2
-      - node: "gpu-b"
-        gpus: 2
-      - node: "gpu-c"
         gpus: 4
         role: "decode"
         pin: true
-    # Set: parallel layouts for the TP2 swing engines and DEP4 decode engine
+      - node: "gpu-b"
+        gpus: 2
+      - node: "gpu-c"
+        gpus: 2
+    # Set: parallel layouts for the DEP4 decode engine and TP2 swing engines
     launch:
       - name: "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE"
-        value: "2"
+        value: "1"
+      - name: "NARWHAL_NODE_1_DATA_PARALLEL_SIZE"
+        value: "4"
+      - name: "NARWHAL_NODE_1_EXPERT_PARALLEL"
+        value: "true"
       - name: "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE"
         value: "2"
       - name: "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE"
-        value: "1"
-      - name: "NARWHAL_NODE_3_DATA_PARALLEL_SIZE"
-        value: "4"
-      - name: "NARWHAL_NODE_3_EXPERT_PARALLEL"
-        value: "true"
+        value: "2"
   controller:
     # Set: minimum live prefill engines kept by the role controller
     minPrefill: 1

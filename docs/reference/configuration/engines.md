@@ -93,7 +93,7 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.nodes[].node` | | DNS subdomain name, at most 253 characters | Host name in `spec.ssh.hosts` on SSH deployments, or Kubernetes node name on cluster deployments. Required. |
 | `engines.nodes[].gpus` | | 1 to 64 | GPUs for this engine, overriding `engines.gpusPerEngine` and default even splits. |
 | `engines.nodes[].role` | | `prefill` or `decode` | Initial serving role for this engine: `prefill` or `decode`. Omit to let discovery assign initial roles. |
-| `engines.nodes[].pin` | | `true` or `false` | Pin this engine to its initial role so role switching and elastic autoscaling never move or cordon it. Pairs with role, or pins the role discovery assigns. |
+| `engines.nodes[].pin` | | `true` or `false` | Keep this engine on its initial role so the role controller never switches it and elastic autoscaling never scales or cordons it. Pairs with `engines.nodes[].role`, or pins the discovered role. |
 | `engines.nodes[].fabricInterface` | | Network interface name, 1 to 15 characters | The network interface that carries this engine's KV transfers, in place of `engines.fabricInterface` and the one discover derives. |
 | `engines.nodes[].rdma` | | Object | This engine's RDMA port settings, in place of `engines.rdma` and those discover derives. |
 | `engines.nodes[].rdma.gidIndex` | | 0 to 255 | The global identifier (GID) index of the HCA port. By default, discover selects the GID for RDMA over Converged Ethernet (RoCE) v2 that matches the fabric address, or GID 0 of an InfiniBand port. |

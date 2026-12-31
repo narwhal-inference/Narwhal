@@ -171,11 +171,11 @@ LAYOUTS = (
         target="kubernetes",
         title="an asymmetric expert-parallel decode and elastic swing pool on Kubernetes",
         machines_text=(
-            "two elastic TP2 swing engines on gpu-a and gpu-b paired with one pinned DEP4 decode "
-            "engine on gpu-c"
+            "one pinned DEP4 decode engine on gpu-a paired with two elastic TP2 swing engines on "
+            "gpu-b and gpu-c"
         ),
         engines=(0, 1, 2),
-        nodes=(_node("gpu-a", 2), _node("gpu-b", 2), _node("gpu-c", 4)),
+        nodes=(_node("gpu-a", 4), _node("gpu-b", 2), _node("gpu-c", 2)),
         examples=(
             NAMESPACE,
             MODEL_NAME,
@@ -183,22 +183,22 @@ LAYOUTS = (
             Example(
                 ("engines", "nodes"),
                 [
-                    {"node": "gpu-a", "gpus": 2},
+                    {"node": "gpu-a", "gpus": 4, "role": "decode", "pin": True},
                     {"node": "gpu-b", "gpus": 2},
-                    {"node": "gpu-c", "gpus": 4, "role": "decode", "pin": True},
+                    {"node": "gpu-c", "gpus": 2},
                 ],
-                "two elastic swing engines and one pinned wide-EP decode engine",
+                "one pinned wide-EP decode engine followed by two elastic swing engines",
             ),
             Example(
                 ("engines", "launch"),
                 [
-                    {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "2"},
+                    {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "1"},
+                    {"name": "NARWHAL_NODE_1_DATA_PARALLEL_SIZE", "value": "4"},
+                    {"name": "NARWHAL_NODE_1_EXPERT_PARALLEL", "value": "true"},
                     {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "2"},
-                    {"name": "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE", "value": "1"},
-                    {"name": "NARWHAL_NODE_3_DATA_PARALLEL_SIZE", "value": "4"},
-                    {"name": "NARWHAL_NODE_3_EXPERT_PARALLEL", "value": "true"},
+                    {"name": "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE", "value": "2"},
                 ],
-                "parallel layouts for the TP2 swing engines and DEP4 decode engine",
+                "parallel layouts for the DEP4 decode engine and TP2 swing engines",
             ),
             Example(
                 ("controller", "minPrefill"),

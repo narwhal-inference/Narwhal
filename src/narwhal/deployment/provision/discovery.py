@@ -8,7 +8,7 @@ import json
 import posixpath
 import re
 import shlex
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -891,6 +891,8 @@ def _assign_unassigned_roles(
     explicit_decode: int = 0,
     min_prefill: int = 1,
     min_decode: int = 1,
+    pinned_unassigned: Collection[str] = (),
+    total_engines: int | None = None,
 ) -> dict[str, str]:
     """Assign initial roles to unassigned engines while respecting explicit counts and floors."""
     nodes = [list(engines) for engines in placement if engines]
@@ -905,11 +907,24 @@ def _assign_unassigned_roles(
     spread_prefill = [engine for engine in ordered if spread[engine] == "prefill"]
     desired = need_prefill if explicit_prefill > 0 else max(len(spread_prefill), need_prefill)
     target = min(desired, max_prefill)
+    total_count = (
+        total_engines
+        if total_engines is not None
+        else len(ordered) + explicit_prefill + explicit_decode
+    )
+    pinned_set = set(pinned_unassigned)
     chosen: list[str] = []
+    if pinned_set and total_count <= min_prefill + min_decode:
+        for engine in ordered:
+            if len(chosen) >= target:
+                break
+            if engine in pinned_set:
+                chosen.append(engine)
     for engine in spread_prefill:
         if len(chosen) >= target:
             break
-        chosen.append(engine)
+        if engine not in chosen:
+            chosen.append(engine)
     for engine in ordered:
         if len(chosen) >= target:
             break
@@ -1146,12 +1161,19 @@ def build_records(
     explicit_prefill = sum(1 for role_val, _ in role_overrides.values() if role_val == "prefill")
     explicit_decode = sum(1 for role_val, _ in role_overrides.values() if role_val == "decode")
     min_prefill, min_decode = _configured_floors(env)
+    pinned_unassigned = {
+        role_iids[role_name]
+        for role_name, (explicit_role, explicit_pin) in role_overrides.items()
+        if explicit_role is None and (pin or explicit_pin)
+    }
     started = _assign_unassigned_roles(
         unassigned_placement,
         explicit_prefill=explicit_prefill,
         explicit_decode=explicit_decode,
         min_prefill=min_prefill,
         min_decode=min_decode,
+        pinned_unassigned=pinned_unassigned,
+        total_engines=len(engines),
     )
     for entry in engines:
         role_name = iid_to_role_name[entry["iid"]]

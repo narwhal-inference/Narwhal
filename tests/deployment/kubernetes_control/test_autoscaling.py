@@ -93,6 +93,52 @@ def _make_router_client(
                     "leaving": [row["engine"] for row in shared["rows"] if row.get("leaving")],
                 },
             )
+        if request.method == "POST" and path == "/narwhal/engines/scale-in":
+            body = json.loads(request.content.decode("utf-8")) if request.content else {}
+            iid = str(body.get("engine") or "")
+            target_row = next((row for row in shared["rows"] if row["engine"] == iid), None)
+            if target_row is None:
+                return httpx.Response(409, json={"error": f"unknown engine: {iid}"})
+            target_role = str(target_row["role"])
+            donor_role = "decode" if target_role == "prefill" else "prefill"
+            pinned = set(shared.get("pinned", ()))
+            donor = next(
+                (
+                    row
+                    for row in shared["rows"]
+                    if row["engine"] != iid
+                    and row["role"] == donor_role
+                    and row["engine"] not in pinned
+                ),
+                None,
+            )
+            flipped_iid = None
+            if donor is not None:
+                donor["role"] = target_role
+                flipped_iid = str(donor["engine"])
+                shared.setdefault("scale_in_flips", []).append((flipped_iid, target_role))
+            shared["rows"] = [row for row in shared["rows"] if row["engine"] != iid]
+            shared["generation"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "status": "removed",
+                    "engine": iid,
+                    "generation": shared["generation"],
+                    "engines": [
+                        {"iid": row["engine"], "role": row["role"]} for row in shared["rows"]
+                    ],
+                    "leaving": [row["engine"] for row in shared["rows"] if row.get("leaving")],
+                    "scale_in": {
+                        "victim_iid": iid,
+                        "victim_role": target_role,
+                        "replacement_flip_iid": flipped_iid,
+                        "drain_horizon_s": 0.0,
+                        "eviction_cost_blocks": 0,
+                        "reason": "prefill_with_decode_replacement",
+                    },
+                },
+            )
         if request.method == "DELETE" and path.startswith("/narwhal/engines/"):
             iid = path.rsplit("/", 1)[-1]
             if shared.get("fail_primary_after_delete") and pod == "router-0":
@@ -1043,3 +1089,294 @@ def test_router_start_overlays_autoscaling_onto_fleet_json(api, state, settings,
         disabled_dep.routers._fleet_bytes_with_autoscaling(json.dumps(overlaid).encode("utf-8"))
     )
     assert "autoscaling" not in stripped
+
+
+def test_statefulset_scale_in_targets_tail_ordinal_and_flips_donor_before_removing(
+    api, state, settings, make_controller
+):
+    fleet_obj, run_dir = _seed_serving_fleet(
+        api, state, settings, warm_standby=False, stabilization_s="0.0", swing_shapes=["gpu2"]
+    )
+    # Mixed-GPU scenario: n1=gpu4 pinned decode, n2=gpu2 decode, n3=gpu2 prefill.
+    limits_path = run_dir / "stages" / "fleet-limits" / "attempt-1" / "fleet.json"
+    fleet_doc = json.loads(limits_path.read_text(encoding="utf-8"))
+    fleet_doc["engines"][0]["role"] = "decode"
+    fleet_doc["engines"][0]["pin"] = True
+    fleet_doc["engines"][1]["role"] = "decode"
+    fleet_doc["engines"][2]["role"] = "prefill"
+    limits_path.write_text(json.dumps(fleet_doc), encoding="utf-8")
+
+    _put_lease(api, "router-0")
+    ctrl = make_controller()
+    shared: dict[str, Any] = {
+        "generation": 10,
+        "pinned": {"n1"},
+        "state": {
+            "min_prefill": 1,
+            "min_decode": 1,
+            "autoscaling": {"enabled": True, "desired_total": 2},
+        },
+        "rows": _rows(("n1", "decode"), ("n2", "decode"), ("n3", "prefill")),
+    }
+    scaler = k8s_autoscaling.Autoscaler(
+        ctrl,
+        router_client_factory=lambda h: _make_router_client(h, shared),
+        poll_s=0.01,
+        scale_timeout_s=5.0,
+    )
+
+    scaled_in = scaler.reconcile_fleet(fleet_obj)
+    assert scaled_in["outcome"] == fleet_actions.OK
+    assert scaled_in["action"] == "scale_in"
+    assert scaled_in["engine"] == "n3"
+    assert scaled_in["pod"] == "engine-gpu2-3"
+    assert api.get(STATEFUL_SET, "engine-gpu2")["spec"]["replicas"] == 1
+    assert shared["scale_in_flips"] == [("n2", "prefill")]
+    assert any(
+        method == "POST" and path == "/narwhal/engines/scale-in"
+        for _, method, path in shared["calls"]
+    )
+    assert not any(
+        method == "DELETE" and path == "/narwhal/engines/n2" for _, method, path in shared["calls"]
+    )
+    assert {r["engine"]: r["role"] for r in shared["rows"]} == {"n1": "decode", "n2": "prefill"}
+
+
+def test_same_gpu_asymmetric_ep_excludes_mixed_pin_and_mixed_parallel_statefulset(
+    api, state, settings, make_controller
+):
+    fleet_obj, run_dir = _seed_serving_fleet(
+        api, state, settings, warm_standby=False, stabilization_s="0.0", swing_shapes=["gpu2"]
+    )
+    # 4-GPU same-GPU asymmetric EP: n1=TP4 swing, n2=TP4 swing, n3=DEP4 pinned decode.
+    fleet_obj["spec"]["engines"]["nodes"] = [
+        {"node": "gpu-a", "gpus": 4},
+        {"node": "gpu-b", "gpus": 4},
+        {"node": "gpu-b", "gpus": 4, "role": "decode", "pin": True},
+    ]
+    fleet_obj["spec"]["engines"]["launch"] = [
+        {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "4"},
+        {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "4"},
+        {"name": "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE", "value": "1"},
+        {"name": "NARWHAL_NODE_3_DATA_PARALLEL_SIZE", "value": "4"},
+        {"name": "NARWHAL_NODE_3_EXPERT_PARALLEL", "value": "true"},
+    ]
+    fleet_obj["spec"]["autoscaling"] = {
+        "enabled": True,
+        "minEngines": 2,
+        "maxEngines": 4,
+        "scaleDownStabilizationS": "0.0",
+    }
+    api.put(FLEET, fleet_obj)
+    api.objects.pop(("statefulsets", "engine-gpu4"), None)
+    api.objects.pop(("statefulsets", "engine-gpu2"), None)
+    _put_sts(api, "engine", "gpu4", replicas=3, ordinal_start=1, gpus=4)
+    limits_path = run_dir / "stages" / "fleet-limits" / "attempt-1" / "fleet.json"
+    fleet_doc = {
+        "model": "served-model",
+        "controller": {"min_prefill": 1, "min_decode": 1},
+        "engines": [
+            {
+                "iid": "n1",
+                "url": f"http://engine-1.engines.{NAMESPACE}.svc:8001",
+                "attestation_url": f"http://engine-1.engines.{NAMESPACE}.svc:9001/v1/attestation",
+                "role": "prefill",
+                "hardware": {
+                    "accelerator": "B200",
+                    "accelerators_per_engine": 4,
+                    "tensor_parallel": 4,
+                },
+            },
+            {
+                "iid": "n2",
+                "url": f"http://engine-2.engines.{NAMESPACE}.svc:8002",
+                "attestation_url": f"http://engine-2.engines.{NAMESPACE}.svc:9002/v1/attestation",
+                "role": "decode",
+                "hardware": {
+                    "accelerator": "B200",
+                    "accelerators_per_engine": 4,
+                    "tensor_parallel": 4,
+                },
+            },
+            {
+                "iid": "n3",
+                "url": f"http://engine-3.engines.{NAMESPACE}.svc:8003",
+                "attestation_url": f"http://engine-3.engines.{NAMESPACE}.svc:9003/v1/attestation",
+                "role": "decode",
+                "pin": True,
+                "hardware": {
+                    "accelerator": "B200",
+                    "accelerators_per_engine": 4,
+                    "tensor_parallel": 1,
+                    "data_parallel": 4,
+                    "expert_parallel": True,
+                },
+            },
+        ],
+    }
+    limits_path.write_text(json.dumps(fleet_doc), encoding="utf-8")
+
+    ctrl = make_controller()
+    env = {
+        "NARWHAL_KUBERNETES_FLEET_UID": FLEET_UID,
+        "NARWHAL_KUBERNETES_NAMESPACE": NAMESPACE,
+        "NARWHAL_AUTOSCALING_ENABLED": "true",
+        "NARWHAL_AUTOSCALING_MIN_ENGINES": "2",
+        "NARWHAL_AUTOSCALING_MAX_ENGINES": "4",
+        "NARWHAL_NODE_1_KUBERNETES_NODE": "gpu-a",
+        "NARWHAL_NODE_2_KUBERNETES_NODE": "gpu-b",
+        "NARWHAL_NODE_3_KUBERNETES_NODE": "gpu-b",
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "4",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "4",
+        "NARWHAL_NODE_3_GPUS_PER_ENGINE": "4",
+        "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE": "1",
+        "NARWHAL_NODE_3_DATA_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_3_EXPERT_PARALLEL": "true",
+        "NARWHAL_NODE_3_PIN": "true",
+    }
+    deployment = ctrl.reconciler.deployment(run_dir, env)
+    scaler = k8s_autoscaling.Autoscaler(ctrl, poll_s=0.01)
+    assert (
+        scaler._swing_statefulsets(deployment.cluster(), deployment, (), fleet_doc["engines"]) == []
+    )
+    # Extra-slot synthesis must also skip the mixed-pin/mixed-parallel StatefulSet.
+    launches = {
+        f"engine-{n}": run_dir
+        / "stages"
+        / "engine-prepare"
+        / f"engine-{n}"
+        / "attempt-1"
+        / "launch"
+        for n in (1, 2, 3)
+    }
+    for n in (1, 2, 3):
+        plan_path = launches[f"engine-{n}"] / "launch.json"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        plan["kubernetes"]["gpus"] = 4
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    extra_slots, extra_ports = deployment.engine_stages._autoscaling_extra_slots(launches)
+    assert extra_slots == {}
+    assert extra_ports == {}
+
+
+def test_multi_dp_extra_slot_ports_avoid_side_channel_and_dp_rpc_collisions(
+    api, state, settings, make_controller
+):
+    fleet_obj, run_dir = _seed_serving_fleet(
+        api, state, settings, warm_standby=False, stabilization_s="0.0", swing_shapes=["gpu2"]
+    )
+    fleet_obj["spec"]["autoscaling"]["maxEngines"] = 5
+    fleet_obj["spec"]["engines"]["launch"] = [
+        {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "1"},
+        {"name": "NARWHAL_NODE_1_DATA_PARALLEL_SIZE", "value": "4"},
+        {"name": "NARWHAL_NODE_1_EXPERT_PARALLEL", "value": "true"},
+        {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "1"},
+        {"name": "NARWHAL_NODE_2_DATA_PARALLEL_SIZE", "value": "2"},
+        {"name": "NARWHAL_NODE_2_EXPERT_PARALLEL", "value": "true"},
+        {"name": "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE", "value": "1"},
+        {"name": "NARWHAL_NODE_3_DATA_PARALLEL_SIZE", "value": "2"},
+        {"name": "NARWHAL_NODE_3_EXPERT_PARALLEL", "value": "true"},
+    ]
+    api.put(FLEET, fleet_obj)
+    # Seed DP RPC port into engine-3's launch.json so extra-slot synthesis rewrites it.
+    prep3 = run_dir / "stages" / "engine-prepare" / "engine-3" / "attempt-1" / "launch"
+    plan3 = json.loads((prep3 / "launch.json").read_text(encoding="utf-8"))
+    plan3["args"] = [
+        "--port",
+        "8003",
+        "--data-parallel-size",
+        "2",
+        "--data-parallel-rpc-port",
+        "29553",
+    ]
+    plan3_text = json.dumps(plan3, indent=2) + "\n"
+    (prep3 / "launch.json").write_text(plan3_text, encoding="utf-8")
+    import hashlib
+
+    (prep3 / "kubernetes.json").write_text(
+        json.dumps({"plan_sha256": hashlib.sha256(plan3_text.encode("utf-8")).hexdigest()}),
+        encoding="utf-8",
+    )
+
+    ctrl = make_controller()
+    env = ctrl.env(fleet_obj)
+    deployment = ctrl.reconciler.deployment(run_dir, env)
+    launches = {
+        f"engine-{n}": run_dir
+        / "stages"
+        / "engine-prepare"
+        / f"engine-{n}"
+        / "attempt-1"
+        / "launch"
+        for n in (1, 2, 3)
+    }
+
+    extra_slots, extra_ports = deployment.engine_stages._autoscaling_extra_slots(launches)
+    assert extra_slots == {"engine-gpu2": [4, 5]}
+    # engine-1 (DP4): 5601..5604, engine-2 (DP2): 5605..5606, engine-3 (DP2): 5607..5608
+    # Extra slot 4 (DP2): 5609..5610, Extra slot 5 (DP2): 5611..5612
+    assert extra_ports[4]["sideChannel"] == 5609
+    assert extra_ports[5]["sideChannel"] == 5611
+
+    files_4, _ = deployment.engine_stages._launch_files_for_scaled_pod("engine-4", "engine-gpu2")
+    files_5, _ = deployment.engine_stages._launch_files_for_scaled_pod("engine-5", "engine-gpu2")
+    synth_4 = json.loads(files_4["launch.json"].decode("utf-8"))
+    synth_5 = json.loads(files_5["launch.json"].decode("utf-8"))
+    assert synth_4["side_channel_port"] == 5609
+    assert synth_5["side_channel_port"] == 5611
+    assert "--data-parallel-rpc-port" in synth_4["args"]
+    assert synth_4["args"][synth_4["args"].index("--data-parallel-rpc-port") + 1] == "29554"
+    assert synth_5["args"][synth_5["args"].index("--data-parallel-rpc-port") + 1] == "29555"
+
+    # Fleet-wide NARWHAL_DATA_PARALLEL_SIZE=2 also produces non-colliding cumulative offsets.
+    fleet_wide_env = {
+        **{k: v for k, v in env.items() if "DATA_PARALLEL_SIZE" not in k},
+        "NARWHAL_DATA_PARALLEL_SIZE": "2",
+    }
+    fw_dep = ctrl.reconciler.deployment(run_dir, fleet_wide_env)
+    fw_slots, fw_ports = fw_dep.engine_stages._autoscaling_extra_slots(launches)
+    assert fw_slots == {"engine-gpu2": [4, 5]}
+    # DP2 fleet-wide: e1=5601..5602, e2=5603..5604, e3=5605..5606, e4=5607..5608, e5=5609..5610
+    assert fw_ports[4]["sideChannel"] == 5607
+    assert fw_ports[5]["sideChannel"] == 5609
+
+
+def test_asymmetric_ep_reference_layout_prepares_trailing_swing_slot_engine_gpu2_4(
+    api, state, settings, make_controller
+):
+    import yaml
+
+    _, run_dir = _seed_serving_fleet(
+        api, state, settings, warm_standby=False, stabilization_s="0.0", swing_shapes=["gpu2"]
+    )
+    layout_path = Path(__file__).resolve().parents[3] / "deploy/layouts/asymmetric-ep/fleet.yaml"
+    doc = yaml.safe_load(layout_path.read_text(encoding="utf-8"))
+    doc["metadata"]["namespace"] = NAMESPACE
+    doc["metadata"]["uid"] = FLEET_UID
+    doc["spec"]["engines"]["image"] = ENGINE_IMAGE
+    doc["spec"]["engines"]["model"]["treeSha256"] = TREE
+    doc["spec"]["engines"]["resources"] = {"gpu": GPU}
+    doc["spec"]["autoscaling"] = {
+        "enabled": True,
+        "minEngines": 2,
+        "maxEngines": 4,
+        "swingShapes": ["gpu2"],
+    }
+    ctrl = make_controller()
+    env = ctrl.env(doc)
+    deployment = ctrl.reconciler.deployment(run_dir, env)
+    launches = {
+        f"engine-{n}": run_dir
+        / "stages"
+        / "engine-prepare"
+        / f"engine-{n}"
+        / "attempt-1"
+        / "launch"
+        for n in (1, 2, 3)
+    }
+    extra_slots, extra_ports = deployment.engine_stages._autoscaling_extra_slots(launches)
+    assert extra_slots == {"engine-gpu2": [4]}
+    # engine-1 (DEP4): 5601..5604, engine-2 (TP2): 5605, engine-3 (TP2): 5606, slot 4 (TP2): 5607
+    assert extra_ports[4]["sideChannel"] == 5607

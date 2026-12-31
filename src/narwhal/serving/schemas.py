@@ -1162,7 +1162,7 @@ class EngineSpecOut(BaseModel):
 
 
 class ScaleInIn(BaseModel):
-    """Scale-in request payload for draining one automatically selected engine."""
+    """Scale-in request payload for draining one selected or named engine."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1170,6 +1170,12 @@ class ScaleInIn(BaseModel):
         default=300.0,
         description="Seconds the drain may take before the engine passes its deadline. Must be "
         "above 0",
+    )
+    engine: str | None = Field(
+        default=None,
+        description="Optional engine ID to drain instead of auto-selecting a victim. When the "
+        "named engine is at its role floor, a surviving unpinned donor switches into its role "
+        "before draining",
     )
 
 
@@ -1182,7 +1188,7 @@ class ScaleInOut(BaseModel):
     )
     replacement_flip_iid: str | None = Field(
         default=None,
-        description="Decode engine switched to prefill before draining the victim, or null",
+        description="Surviving engine switched into the victim's role before draining, or null",
     )
     drain_horizon_s: float = Field(
         description="Estimated seconds for resident work on the victim engine to finish"

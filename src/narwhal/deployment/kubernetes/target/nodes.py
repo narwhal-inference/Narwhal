@@ -722,12 +722,16 @@ class Nodes:
         }
         n = node_number(role)
         env = self.deployment.topology_env()
+        dp = topology.engine_dp_size(env, n)
         wanted: dict[str, range] = {}
         for name, what in _ENGINE_PORTS:
             bound = int(discovery.value(env, n, name))
-            wanted[what] = range(bound, bound + 1)
+            width = dp if name == "KV_SIDE_CHANNEL_PORT" and dp > 1 else 1
+            wanted[what] = range(bound, bound + width)
         if nccl := discovery.nccl_port(env, n):
             wanted["NCCL port"] = range(int(nccl), int(nccl) + 1)
+        if rpc := discovery.dp_rpc_port(env, n):
+            wanted["data-parallel RPC port"] = range(int(rpc), int(rpc) + 1)
         low, high = discovery.value(env, n, "UCX_TCP_PORT_RANGE").split("-")
         wanted["UCX TCP port range"] = range(int(low), int(high) + 1)
         busy = [

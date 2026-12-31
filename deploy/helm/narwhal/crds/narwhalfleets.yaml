@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "a141cd99752212b97decd3812ccc36d86b079e071b0e5afc4dece88cec0e8839"
+    "narwhal-inference.com/schema-sha256": "6ead3c068c2026bb291deec66b66ac138a62111e05b87ab0d06b8064f77f75d8"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -413,7 +413,7 @@ spec:
                               - "decode"
                           pin:
                             type: "boolean"
-                            description: "Pin this engine to its initial role so role switching and elastic autoscaling never move or cordon it. Pairs with role, or pins the role discovery assigns"
+                            description: "Keep this engine on its initial role so the role controller never switches it and elastic autoscaling never scales or cordons it. Pairs with engines.nodes[].role, or pins the discovered role."
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"

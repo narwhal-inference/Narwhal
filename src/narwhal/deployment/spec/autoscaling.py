@@ -11,6 +11,7 @@ from typing import Any
 from ...types import RoleModel
 from ..launch_engine import engine_set
 from ..launch_engine.backend import engine_backend
+from . import warm_standby
 from .fleet_resource.identity import MAX_ENGINES
 
 ENABLED_ENV = "NARWHAL_AUTOSCALING_ENABLED"
@@ -112,15 +113,70 @@ def _fixed_role_model(backend_name: str | None, connector_name: str | None) -> b
         return False
 
 
-def configured_shapes(
+def _env_value(env: Mapping[str, str], node: int, field: str, default: str = "") -> str:
+    """Return a per-engine setting from `env`, falling back to the fleet-wide variable."""
+    return env.get(f"NARWHAL_NODE_{node}_{field}", env.get(f"NARWHAL_{field}", default))
+
+
+def parallel_shape_from_env(
+    env: Mapping[str, str], node: int, gpus: int
+) -> tuple[int, int, bool, bool, int]:
+    """Derive `(tp, dp, ep, dwdp, dcp)` for engine `node` with `gpus` from launch env vars."""
+    raw_dp = _env_value(env, node, "DATA_PARALLEL_SIZE", "").strip()
+    dp = int(raw_dp) if raw_dp.isascii() and raw_dp.isdecimal() and int(raw_dp) >= 1 else 1
+    raw_tp = _env_value(env, node, "TENSOR_PARALLEL_SIZE", "").strip()
+    if raw_tp.isascii() and raw_tp.isdecimal() and int(raw_tp) >= 1:
+        tp = int(raw_tp)
+    else:
+        tp = gpus // dp if gpus >= dp and gpus % dp == 0 else gpus
+    ep = _env_value(env, node, "EXPERT_PARALLEL", "").strip().lower() == "true"
+    dwdp = _env_value(env, node, "DWDP", "").strip().lower() == "true"
+    raw_dcp = _env_value(env, node, "DCP_SIZE", "").strip()
+    dcp = int(raw_dcp) if raw_dcp.isascii() and raw_dcp.isdecimal() and int(raw_dcp) >= 1 else 1
+    return (tp, dp, ep, dwdp, dcp)
+
+
+def _analyze_shapes(
+    counts: Mapping[str, int],
+    pinned_roles: set[str],
+    parallel_by_role: Mapping[str, tuple[int, int, bool, bool, int]],
+) -> tuple[dict[str, tuple[str, ...]], set[str], set[str], set[str]]:
+    """Return `(shape_map, all_pinned_shapes, mixed_pin_shapes, mixed_parallel_shapes)`."""
+    if not counts:
+        return {}, set(), set(), set()
+    pods = engine_set.engine_pods(counts)
+    grouped: dict[str, list[str]] = {}
+    for role, pod in pods.items():
+        shape = pod.group if pod.group is not None else f"gpu{pod.gpus}"
+        grouped.setdefault(shape, []).append(role)
+    shape_map = {shape: tuple(roles) for shape, roles in grouped.items()}
+    all_pinned = {
+        shape
+        for shape, roles in shape_map.items()
+        if roles and all(r in pinned_roles for r in roles)
+    }
+    mixed_pin = {
+        shape
+        for shape, roles in shape_map.items()
+        if roles and any(r in pinned_roles for r in roles) and shape not in all_pinned
+    }
+    mixed_parallel = {
+        shape
+        for shape, roles in shape_map.items()
+        if len({parallel_by_role[r] for r in roles if r in parallel_by_role}) > 1
+    }
+    return shape_map, all_pinned, mixed_pin, mixed_parallel
+
+
+def _inspect_spec_engines(
     engines_block: Mapping[str, Any],
     env: Mapping[str, str] | None = None,
-) -> tuple[dict[str, tuple[str, ...]], set[str]]:
-    """Derive engine shape groups and pinned shapes from `spec.engines` or `env`."""
+) -> tuple[dict[str, tuple[str, ...]], set[str], set[str], set[str], tuple[int, int, int]]:
+    """Extract shape groups, pin/parallel classifications, and pinned role counts from spec."""
     env = env or {}
     nodes = engines_block.get("nodes")
     if not isinstance(nodes, Sequence) or isinstance(nodes, (str, bytes)) or not nodes:
-        return {}, set()
+        return {}, set(), set(), set(), (0, 0, 0)
     default_per = engines_block.get("gpusPerEngine")
     launch_env = {
         str(item.get("name", "")): str(item.get("value", ""))
@@ -130,6 +186,9 @@ def configured_shapes(
     merged_env = {**launch_env, **env}
     counts: dict[str, int] = {}
     pinned_roles: set[str] = set()
+    parallel_by_role: dict[str, tuple[int, int, bool, bool, int]] = {}
+    pinned_prefill = 0
+    pinned_decode = 0
     fixed_all = _fixed_role_model(
         merged_env.get("NARWHAL_ENGINE_BACKEND"),
         merged_env.get("NARWHAL_ENGINE_CONNECTOR"),
@@ -138,31 +197,54 @@ def configured_shapes(
         role = f"engine-{idx}"
         if not isinstance(node, Mapping):
             continue
-        if (
+        is_pinned = (
             fixed_all
             or node.get("pin") is True
-            or merged_env.get(f"NARWHAL_NODE_{idx}_PIN") == "true"
-        ):
+            or merged_env.get(f"NARWHAL_NODE_{idx}_PIN", "").strip().lower() == "true"
+        )
+        if is_pinned:
             pinned_roles.add(role)
+            explicit_role = str(
+                node.get("role") or merged_env.get(f"NARWHAL_NODE_{idx}_ROLE") or ""
+            ).strip()
+            if explicit_role == "prefill":
+                pinned_prefill += 1
+            elif explicit_role == "decode":
+                pinned_decode += 1
         explicit = node.get("gpus")
         if explicit is not None and not isinstance(explicit, bool):
             counts[role] = int(explicit)
-            continue
-        raw_ids = merged_env.get(f"NARWHAL_NODE_{idx}_GPU_IDS", "")
-        ids = [part for part in raw_ids.split(",") if part.strip()]
-        if ids:
-            counts[role] = len(ids)
-        elif default_per is not None and not isinstance(default_per, bool):
-            counts[role] = int(default_per)
+        else:
+            raw_ids = merged_env.get(f"NARWHAL_NODE_{idx}_GPU_IDS", "")
+            ids = [part for part in raw_ids.split(",") if part.strip()]
+            if ids:
+                counts[role] = len(ids)
+            elif default_per is not None and not isinstance(default_per, bool):
+                counts[role] = int(default_per)
+        if role in counts:
+            parallel_by_role[role] = parallel_shape_from_env(merged_env, idx, counts[role])
+    pinned_counts = (len(pinned_roles), pinned_prefill, pinned_decode)
     if len(counts) != len(nodes):
-        return {}, set()
-    return _shapes_from_counts(counts, pinned_roles)
+        return {}, set(), set(), set(), pinned_counts
+    shape_map, all_pinned, mixed_pin, mixed_parallel = _analyze_shapes(
+        counts, pinned_roles, parallel_by_role
+    )
+    return shape_map, all_pinned, mixed_pin, mixed_parallel, pinned_counts
 
 
-def configured_shapes_from_env(
-    env: Mapping[str, str],
+def configured_shapes(
+    engines_block: Mapping[str, Any],
+    env: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], set[str]]:
-    """Derive engine shape groups and pinned shapes from stage environment variables."""
+    """Derive engine shape groups and pinned shapes from `spec.engines` or `env`."""
+    shape_map, all_pinned, mixed_pin, _, _ = _inspect_spec_engines(engines_block, env)
+    return shape_map, all_pinned | mixed_pin
+
+
+def _inspect_env_engines(
+    env: Mapping[str, str],
+) -> tuple[dict[str, tuple[str, ...]], set[str], set[str], set[str], tuple[int, int, int]]:
+    """Extract shape groups, pin/parallel classifications, and pinned role counts from env."""
     role_numbers = sorted(
         {
             int(match[1])
@@ -171,52 +253,63 @@ def configured_shapes_from_env(
         }
     )
     if not role_numbers:
-        return {}, set()
+        return {}, set(), set(), set(), (0, 0, 0)
     default_raw = env.get("NARWHAL_GPUS_PER_ENGINE", "").strip()
     default_per = int(default_raw) if default_raw.isdecimal() else None
     counts: dict[str, int] = {}
     pinned_roles: set[str] = set()
+    parallel_by_role: dict[str, tuple[int, int, bool, bool, int]] = {}
+    pinned_prefill = 0
+    pinned_decode = 0
     fixed_all = _fixed_role_model(
         env.get("NARWHAL_ENGINE_BACKEND"),
         env.get("NARWHAL_ENGINE_CONNECTOR"),
     )
     for n in role_numbers:
         role = f"engine-{n}"
-        if fixed_all or env.get(f"NARWHAL_NODE_{n}_PIN", "").strip().lower() == "true":
+        is_pinned = fixed_all or env.get(f"NARWHAL_NODE_{n}_PIN", "").strip().lower() == "true"
+        if is_pinned:
             pinned_roles.add(role)
+            explicit_role = env.get(f"NARWHAL_NODE_{n}_ROLE", "").strip()
+            if explicit_role == "prefill":
+                pinned_prefill += 1
+            elif explicit_role == "decode":
+                pinned_decode += 1
         raw_per = env.get(f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE", "").strip()
         if raw_per.isdecimal():
             counts[role] = int(raw_per)
-            continue
-        raw_ids = env.get(f"NARWHAL_NODE_{n}_GPU_IDS", "")
-        ids = [part for part in raw_ids.split(",") if part.strip()]
-        if ids:
-            counts[role] = len(ids)
-        elif default_per is not None:
-            counts[role] = default_per
+        else:
+            raw_ids = env.get(f"NARWHAL_NODE_{n}_GPU_IDS", "")
+            ids = [part for part in raw_ids.split(",") if part.strip()]
+            if ids:
+                counts[role] = len(ids)
+            elif default_per is not None:
+                counts[role] = default_per
+        if role in counts:
+            parallel_by_role[role] = parallel_shape_from_env(env, n, counts[role])
+    pinned_counts = (len(pinned_roles), pinned_prefill, pinned_decode)
     if len(counts) != len(role_numbers):
-        return {}, set()
-    return _shapes_from_counts(counts, pinned_roles)
+        return {}, set(), set(), set(), pinned_counts
+    shape_map, all_pinned, mixed_pin, mixed_parallel = _analyze_shapes(
+        counts, pinned_roles, parallel_by_role
+    )
+    return shape_map, all_pinned, mixed_pin, mixed_parallel, pinned_counts
+
+
+def configured_shapes_from_env(
+    env: Mapping[str, str],
+) -> tuple[dict[str, tuple[str, ...]], set[str]]:
+    """Derive engine shape groups and pinned shapes from stage environment variables."""
+    shape_map, all_pinned, mixed_pin, _, _ = _inspect_env_engines(env)
+    return shape_map, all_pinned | mixed_pin
 
 
 def _shapes_from_counts(
     counts: Mapping[str, int], pinned_roles: set[str]
 ) -> tuple[dict[str, tuple[str, ...]], set[str]]:
-    """Map shape group names to engine roles and identify fully pinned shape groups."""
-    if not counts:
-        return {}, set()
-    pods = engine_set.engine_pods(counts)
-    grouped: dict[str, list[str]] = {}
-    for role, pod in pods.items():
-        shape = pod.group if pod.group is not None else f"gpu{pod.gpus}"
-        grouped.setdefault(shape, []).append(role)
-    shape_map = {shape: tuple(roles) for shape, roles in grouped.items()}
-    pinned_shapes = {
-        shape
-        for shape, roles in shape_map.items()
-        if roles and all(r in pinned_roles for r in roles)
-    }
-    return shape_map, pinned_shapes
+    """Map shape group names to engine roles and identify shape groups containing pinned engines."""
+    shape_map, all_pinned, mixed_pin, _ = _analyze_shapes(counts, pinned_roles, {})
+    return shape_map, all_pinned | mixed_pin
 
 
 def validate_swing_shapes(
@@ -224,6 +317,8 @@ def validate_swing_shapes(
     *,
     known_shapes: Mapping[str, Sequence[str]] | None = None,
     pinned_shapes: set[str] | None = None,
+    mixed_pin_shapes: set[str] | None = None,
+    mixed_parallel_shapes: set[str] | None = None,
     field_name: str = "spec.autoscaling.swingShapes",
 ) -> tuple[str, ...]:
     """Validate swing shape names against syntax, uniqueness, known fleet shapes, and pins."""
@@ -243,11 +338,47 @@ def validate_swing_shapes(
                     f"{field_name}: unknown engine shape {name!r}; fleet shapes are "
                     f"{', '.join(known)}"
                 )
+            if mixed_pin_shapes and name in mixed_pin_shapes:
+                raise ValueError(
+                    f"{field_name}: shape {name!r} mixes pinned and unpinned engines in one "
+                    "StatefulSet and cannot swing; separate pinned engines into another "
+                    "GPU-count group"
+                )
             if pinned_shapes and name in pinned_shapes:
                 raise ValueError(
                     f"{field_name}: shape {name!r} has only pinned engines and cannot swing"
                 )
+            if mixed_parallel_shapes and name in mixed_parallel_shapes:
+                raise ValueError(
+                    f"{field_name}: shape {name!r} mixes multiple parallel layouts in one "
+                    "StatefulSet and cannot swing; separate distinct parallel layouts or "
+                    "enable spec.engines.warmStandby"
+                )
     return tuple(validated)
+
+
+def _trailing_ordinal_problem(
+    known_shapes: Mapping[str, Sequence[str]],
+    candidate_shapes: Sequence[str],
+    max_engines: int,
+) -> str | None:
+    """Return an error when no candidate swing shape has free trailing ordinals for scale-out."""
+    initial_nodes = sum(len(roles) for roles in known_shapes.values())
+    if max_engines <= initial_nodes or not candidate_shapes:
+        return None
+    used_ordinals = {int(role.split("-")[1]) for roles in known_shapes.values() for role in roles}
+    for shape in candidate_shapes:
+        roles = known_shapes.get(shape) or ()
+        if not roles:
+            continue
+        max_ordinal = max(int(role.split("-")[1]) for role in roles)
+        if (max_ordinal + 1) not in used_ordinals:
+            return None
+    return (
+        f"spec.autoscaling.maxEngines ({max_engines}) exceeds initial engines.nodes "
+        f"({initial_nodes}), but no eligible swing shape has free trailing ordinals; place swing "
+        "engines.nodes entries after pinned entries or enable spec.engines.warmStandby"
+    )
 
 
 def _role_floors_from_spec(spec: Mapping[str, Any]) -> tuple[int, int]:
@@ -275,7 +406,33 @@ def spec_problems(spec: Mapping[str, Any], env: Mapping[str, str] | None = None)
 
     min_prefill, min_decode = _role_floors_from_spec(spec)
     role_floor = min_prefill + min_decode
-    floor = max(MIN_FLEET_ENGINES, role_floor)
+    engines_block = spec.get("engines")
+    warm_enabled = (
+        isinstance(engines_block, Mapping)
+        and isinstance(engines_block.get("warmStandby"), Mapping)
+        and engines_block["warmStandby"].get("enabled") is True
+    )
+    is_ssh = isinstance(spec.get("ssh"), Mapping)
+    if isinstance(engines_block, Mapping):
+        known_shapes, all_pinned, mixed_pin, mixed_parallel, pinned_counts = _inspect_spec_engines(
+            engines_block, env
+        )
+    else:
+        known_shapes, all_pinned, mixed_pin, mixed_parallel, pinned_counts = (
+            {},
+            set(),
+            set(),
+            set(),
+            (0, 0, 0),
+        )
+    pinned_total, pinned_prefill, pinned_decode = pinned_counts
+    min_viable = max(
+        MIN_FLEET_ENGINES,
+        role_floor,
+        pinned_total,
+        pinned_decode + min_prefill,
+        pinned_prefill + min_decode,
+    )
 
     min_engines: int | None = None
     max_engines: int | None = None
@@ -295,6 +452,11 @@ def spec_problems(spec: Mapping[str, Any], env: Mapping[str, str] | None = None)
                     f"spec.autoscaling.minEngines ({min_engines}) is below "
                     f"spec.controller.minPrefill ({min_prefill}) plus "
                     f"spec.controller.minDecode ({min_decode}) ({role_floor})"
+                )
+            elif min_engines < min_viable:
+                problems.append(
+                    f"spec.autoscaling.minEngines ({min_engines}) is below minimum viable "
+                    f"engine floor ({min_viable}) required by pinned engines and role floors"
                 )
             elif min_engines > MAX_ENGINES:
                 problems.append(
@@ -323,10 +485,10 @@ def spec_problems(spec: Mapping[str, Any], env: Mapping[str, str] | None = None)
                     f"spec.autoscaling.maxEngines ({max_engines}) must be at least "
                     f"spec.autoscaling.minEngines ({min_engines})"
                 )
-            elif max_engines < floor:
+            elif max_engines < min_viable:
                 problems.append(
-                    f"spec.autoscaling.maxEngines ({max_engines}) is below minimum engine floor "
-                    f"{floor}"
+                    f"spec.autoscaling.maxEngines ({max_engines}) is below minimum viable "
+                    f"engine floor ({min_viable}) required by pinned engines and role floors"
                 )
     elif enabled:
         problems.append("set spec.autoscaling.maxEngines when autoscaling.enabled is true")
@@ -362,25 +524,37 @@ def spec_problems(spec: Mapping[str, Any], env: Mapping[str, str] | None = None)
             if poll <= 0.0:
                 problems.append(f"spec.autoscaling.pollIntervalS must be positive, got {poll}")
 
-    engines_block = spec.get("engines")
-    known_shapes, pinned_shapes = (
-        configured_shapes(engines_block, env) if isinstance(engines_block, Mapping) else ({}, set())
-    )
+    disallowed_parallel = mixed_parallel if not warm_enabled else set()
+    ineligible_shapes = all_pinned | mixed_pin | disallowed_parallel
+    validated_shapes: tuple[str, ...] = ()
     if "swingShapes" in block and block["swingShapes"] is not None:
         raw_shapes = block["swingShapes"]
         if not isinstance(raw_shapes, list):
             problems.append("spec.autoscaling.swingShapes must be a list of shape names")
         else:
             try:
-                validate_swing_shapes(
+                validated_shapes = validate_swing_shapes(
                     raw_shapes,
                     known_shapes=known_shapes,
-                    pinned_shapes=pinned_shapes,
+                    pinned_shapes=all_pinned,
+                    mixed_pin_shapes=mixed_pin,
+                    mixed_parallel_shapes=disallowed_parallel,
                 )
             except ValueError as exc:
                 problems.append(str(exc))
-    elif enabled and known_shapes and len(pinned_shapes) == len(known_shapes):
-        problems.append("spec.autoscaling.enabled requires at least one unpinned engine shape")
+    elif enabled and known_shapes and len(ineligible_shapes) == len(known_shapes):
+        problems.append(
+            "spec.autoscaling.enabled requires at least one unpinned engine shape with a "
+            "uniform parallel layout"
+        )
+    if enabled and not warm_enabled and not is_ssh and max_engines is not None and known_shapes:
+        candidate_shapes = (
+            list(validated_shapes)
+            if validated_shapes
+            else [s for s in known_shapes if s not in ineligible_shapes]
+        )
+        if trailing_err := _trailing_ordinal_problem(known_shapes, candidate_shapes, max_engines):
+            problems.append(trailing_err)
     return problems
 
 
@@ -409,6 +583,15 @@ def from_env(
         if min_decode is None:
             min_decode = int(controller.get("min_decode", 1))
     role_floor = min_prefill + min_decode
+    known_shapes, all_pinned, mixed_pin, mixed_parallel, pinned_counts = _inspect_env_engines(env)
+    pinned_total, pinned_prefill, pinned_decode = pinned_counts
+    min_viable = max(
+        MIN_FLEET_ENGINES,
+        role_floor,
+        pinned_total,
+        pinned_decode + min_prefill,
+        pinned_prefill + min_decode,
+    )
 
     raw_min = env.get(MIN_ENGINES_ENV, "").strip()
     if not raw_min:
@@ -423,6 +606,11 @@ def from_env(
             f"spec.autoscaling.minEngines ({min_engines}) is below controller.min_prefill "
             f"({min_prefill}) plus controller.min_decode ({min_decode}) ({role_floor})"
         )
+    if min_engines < min_viable:
+        raise ValueError(
+            f"spec.autoscaling.minEngines ({min_engines}) is below minimum viable engine floor "
+            f"({min_viable}) required by pinned engines and role floors"
+        )
     if min_engines > MAX_ENGINES:
         raise ValueError(
             f"spec.autoscaling.minEngines must be at most {MAX_ENGINES}, got {min_engines}"
@@ -436,6 +624,11 @@ def from_env(
         raise ValueError(
             f"spec.autoscaling.maxEngines ({max_engines}) must be at least "
             f"spec.autoscaling.minEngines ({min_engines})"
+        )
+    if max_engines < min_viable:
+        raise ValueError(
+            f"spec.autoscaling.maxEngines ({max_engines}) is below minimum viable engine floor "
+            f"({min_viable}) required by pinned engines and role floors"
         )
     if max_engines > MAX_ENGINES:
         raise ValueError(
@@ -475,14 +668,30 @@ def from_env(
     shapes_list = (
         [item.strip() for item in raw_shapes.split(",") if item.strip()] if raw_shapes else []
     )
-    known_shapes, pinned_shapes = configured_shapes_from_env(env)
+    warm_enabled = env.get(warm_standby.ENABLED_ENV, "").strip().lower() == "true"
+    disallowed_parallel = mixed_parallel if not warm_enabled else set()
+    ineligible_shapes = all_pinned | mixed_pin | disallowed_parallel
     swing_shapes = validate_swing_shapes(
         shapes_list,
         known_shapes=known_shapes,
-        pinned_shapes=pinned_shapes,
+        pinned_shapes=all_pinned,
+        mixed_pin_shapes=mixed_pin,
+        mixed_parallel_shapes=disallowed_parallel,
     )
-    if not swing_shapes and known_shapes and len(pinned_shapes) == len(known_shapes):
-        raise ValueError("spec.autoscaling.enabled requires at least one unpinned engine shape")
+    if not swing_shapes and known_shapes and len(ineligible_shapes) == len(known_shapes):
+        raise ValueError(
+            "spec.autoscaling.enabled requires at least one unpinned engine shape with a "
+            "uniform parallel layout"
+        )
+    is_k8s = any(re.fullmatch(r"NARWHAL_NODE_[1-9][0-9]*_KUBERNETES_NODE", key) for key in env)
+    if is_k8s and not warm_enabled and known_shapes:
+        candidate_shapes = (
+            list(swing_shapes)
+            if swing_shapes
+            else [s for s in known_shapes if s not in ineligible_shapes]
+        )
+        if trailing_err := _trailing_ordinal_problem(known_shapes, candidate_shapes, max_engines):
+            raise ValueError(trailing_err)
 
     return AutoscalingSettings(
         enabled=True,

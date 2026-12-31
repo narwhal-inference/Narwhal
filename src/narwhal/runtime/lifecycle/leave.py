@@ -145,8 +145,9 @@ async def scale_in_engine(
     *,
     deadline_s: float = 300.0,
     transport: httpx.AsyncBaseTransport | None = None,
+    target_iid: str | None = None,
 ) -> tuple[ScaleInPlan | None, str]:
-    """Select a low-residency victim, run any replacement flip, and begin draining it."""
+    """Select a victim (or target `target_iid`), run any replacement flip, and begin draining it."""
     if not math.isfinite(deadline_s) or deadline_s <= 0:
         router.lifecycle.membership_counts.leaves["refused"] += 1
         return None, "deadline_s must be positive"
@@ -160,6 +161,9 @@ async def scale_in_engine(
         if cfg.engine_contract is None or cfg.contract_missing():
             router.lifecycle.membership_counts.leaves["refused"] += 1
             return None, "removing an engine requires a complete engine_contract"
+        if target_iid is not None and target_iid not in router.membership:
+            router.lifecycle.membership_counts.leaves["refused"] += 1
+            return None, f"unknown engine: {target_iid}"
         held = sorted(iid for iid, rec in router.lifecycle.records.items() if rec.state != "active")
         if held:
             router.lifecycle.membership_counts.leaves["refused"] += 1
@@ -176,6 +180,7 @@ async def scale_in_engine(
             eviction_cost=lambda iid: router.residency.unbacked_eviction_blocks(
                 iid, surviving_peers=live_ids - {iid}
             ),
+            target_iid=target_iid,
         )
         if plan is None:
             router.lifecycle.membership_counts.leaves["refused"] += 1
@@ -186,14 +191,22 @@ async def scale_in_engine(
                     f"leaving would keep {len(router.membership) - 1} engine(s), fewer than "
                     f"min_prefill + min_decode = {floor}",
                 )
+            if target_iid is not None:
+                return (
+                    None,
+                    f"engine {target_iid} cannot leave without breaching role floors or pins",
+                )
             return None, "no eligible engine can leave without breaching role floors or pins"
         if refusal := leave_refusal(router, plan.victim_iid):
             router.lifecycle.membership_counts.leaves["refused"] += 1
             return None, refusal
         flipped_donor = None
+        flipped_from_role: Role | None = None
         if plan.replacement_flip_iid is not None:
+            target_role = plan.victim_role
+            donor_role = Role.DECODE if target_role is Role.PREFILL else Role.PREFILL
             donor = router.monitor.instances.get(plan.replacement_flip_iid)
-            if donor is None or donor.role is not Role.DECODE:
+            if donor is None or donor.role is not donor_role:
                 router.lifecycle.membership_counts.leaves["refused"] += 1
                 return None, f"replacement donor {plan.replacement_flip_iid} is unavailable"
             if router.role_switch.model is RoleModel.ENGINE:
@@ -203,14 +216,14 @@ async def scale_in_engine(
                         None,
                         f"replacement donor {donor.iid} is busy for an engine-side role switch",
                     )
-                error = await router.switch_role(donor.iid, Role.PREFILL)
+                error = await router.switch_role(donor.iid, target_role)
                 if error is not None:
                     router.lifecycle.membership_counts.leaves["refused"] += 1
                     return None, f"replacement role switch of {donor.iid} failed: {error}"
                 if not controls_fleet(router):
                     return None, "router control was fenced during scale-in"
                 moved = router.scheduler.roles.flip(
-                    Role.PREFILL,
+                    target_role,
                     "scale_in_replacement",
                     candidate=donor,
                     bypass_cooldown=True,
@@ -218,13 +231,17 @@ async def scale_in_engine(
                     notify=False,
                 )
                 if moved is None:
-                    await router.switch_role(donor.iid, Role.DECODE)
+                    await router.switch_role(donor.iid, donor_role)
                     router.lifecycle.membership_counts.leaves["refused"] += 1
-                    return None, f"replacement flip of {donor.iid} to prefill was blocked"
+                    return (
+                        None,
+                        f"replacement flip of {donor.iid} to {target_role.value} was blocked",
+                    )
                 flipped_donor = moved
+                flipped_from_role = donor_role
             else:
                 moved = router.scheduler.roles.flip(
-                    Role.PREFILL,
+                    target_role,
                     "scale_in_replacement",
                     candidate=donor,
                     bypass_cooldown=True,
@@ -232,18 +249,22 @@ async def scale_in_engine(
                 )
                 if moved is None:
                     router.lifecycle.membership_counts.leaves["refused"] += 1
-                    return None, f"replacement flip of {donor.iid} to prefill was blocked"
+                    return (
+                        None,
+                        f"replacement flip of {donor.iid} to {target_role.value} was blocked",
+                    )
                 flipped_donor = moved
+                flipped_from_role = donor_role
         try:
             record = await begin_leave(
                 router, plan.victim_iid, deadline_s=deadline_s, transport=transport
             )
         except LifecycleError as exc:
-            if flipped_donor is not None:
+            if flipped_donor is not None and flipped_from_role is not None:
                 if router.role_switch.model is RoleModel.ENGINE:
-                    await router.switch_role(flipped_donor.iid, Role.DECODE)
+                    await router.switch_role(flipped_donor.iid, flipped_from_role)
                 router.scheduler.roles.flip(
-                    Role.DECODE,
+                    flipped_from_role,
                     "scale_in_rollback",
                     candidate=flipped_donor,
                     bypass_cooldown=True,

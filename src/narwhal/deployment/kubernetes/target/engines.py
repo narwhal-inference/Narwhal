@@ -34,7 +34,7 @@ from ...pipeline import run_record
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Outcome
 from ...spec import autoscaling as spec_autoscaling
-from ...spec import warm_standby
+from ...spec import topology, warm_standby
 from ...spec.fleet_resource import engines as fleet_resource_engines
 from ...spec.fleet_resource import identity as fleet_resource
 from ...spec.inputs import node_number
@@ -241,12 +241,16 @@ class Engines:
         extra = auto.max_engines - len(launches)
         gpus_by_role: dict[str, int] = {}
         pinned_roles: set[str] = set()
+        parallel_by_role: dict[str, tuple[int, int, bool, bool, int]] = {}
         for role, launch_dir in launches.items():
             plan = json.loads((launch_dir / "launch.json").read_text(encoding="utf-8"))
             gpus_by_role[role] = int(plan["kubernetes"]["gpus"])
             n = node_number(role)
             if self.deployment.env.get(f"NARWHAL_NODE_{n}_PIN", "").strip().lower() == "true":
                 pinned_roles.add(role)
+            parallel_by_role[role] = spec_autoscaling.parallel_shape_from_env(
+                self.deployment.env, n, gpus_by_role[role]
+            )
         pods = engine_set.engine_pods(gpus_by_role)
         by_sts: dict[str, list[engine_set.EnginePod]] = {}
         for pod in pods.values():
@@ -255,25 +259,49 @@ class Engines:
         allowed_shapes = set(auto.swing_shapes)
         extra_slots: dict[str, list[int]] = {}
         extra_ports: dict[int, dict[str, Any]] = {}
+        extra_dp_by_ordinal: dict[int, int] = {}
         for sts_name, group_pods in sorted(by_sts.items()):
             group_pods.sort(key=lambda item: item.ordinal)
-            if all(item.role in pinned_roles for item in group_pods):
+            if any(item.role in pinned_roles for item in group_pods):
+                continue
+            if len({parallel_by_role[item.role] for item in group_pods}) > 1:
                 continue
             shape = group_pods[0].group or f"gpu{group_pods[0].gpus}"
             if allowed_shapes and shape not in allowed_shapes:
                 continue
-            next_start = group_pods[-1].ordinal + 1
+            template_ordinal = group_pods[-1].ordinal
+            template_dp = topology.engine_dp_size(self.deployment.env, template_ordinal)
+            next_start = template_ordinal + 1
             ordinals = [next_start + offset for offset in range(extra)]
             if any(ordinal in used_ordinals for ordinal in ordinals):
                 continue
             extra_slots[sts_name] = ordinals
             for ordinal in ordinals:
-                extra_ports[ordinal] = self._ports_for_ordinal(ordinal)
+                extra_dp_by_ordinal[ordinal] = template_dp
+                extra_ports[ordinal] = self._ports_for_ordinal(
+                    ordinal,
+                    template_ordinal=template_ordinal,
+                    extra_dp_by_ordinal=extra_dp_by_ordinal,
+                )
         return extra_slots, extra_ports
 
-    def _ports_for_ordinal(self, ordinal: int) -> dict[str, Any]:
+    def _ports_for_ordinal(
+        self,
+        ordinal: int,
+        *,
+        template_ordinal: int | None = None,
+        extra_dp_by_ordinal: Mapping[int, int] | None = None,
+    ) -> dict[str, Any]:
         """Resolve engine/attestation/side-channel/UCX ports for an autoscaled ordinal."""
-        resolved = dict(fleet_resource_engines.default_ports(ordinal))
+        port_env = dict(self.deployment.env)
+        if template_ordinal is not None:
+            template_dp = topology.engine_dp_size(self.deployment.env, template_ordinal)
+            for idx in range(template_ordinal + 1, ordinal + 1):
+                port_env.setdefault(f"NARWHAL_NODE_{idx}_DATA_PARALLEL_SIZE", str(template_dp))
+        if extra_dp_by_ordinal:
+            for idx, dp_val in extra_dp_by_ordinal.items():
+                port_env.setdefault(f"NARWHAL_NODE_{idx}_DATA_PARALLEL_SIZE", str(dp_val))
+        resolved = dict(fleet_resource_engines.default_ports(ordinal, env=port_env))
         for field_name, env_suffix in fleet_resource_engines.PORT_FIELDS:
             raw = self.deployment.env.get(f"NARWHAL_{env_suffix}", "").strip()
             if not raw:
@@ -1064,7 +1092,14 @@ class Engines:
             siblings = list(self.deployment.engines())
         if not siblings:
             raise ValueError(f"no prepared sibling launch directory found for {role}")
-        template_role = siblings[-1]
+        unpinned_siblings = [
+            item
+            for item in siblings
+            if self.deployment.env.get(f"NARWHAL_NODE_{node_number(item)}_PIN", "").strip().lower()
+            != "true"
+        ]
+        template_role = (unpinned_siblings or siblings)[-1]
+        template_ordinal = node_number(template_role)
         template_dir = self.deployment.recorded("engine-prepare", template_role) / "launch"
         group = (
             sts_name.removeprefix(f"{engine_set.STATEFULSET}-")
@@ -1077,7 +1112,7 @@ class Engines:
             ordinal,
             statefulset=sts_name,
             group=group,
-            ports=self._ports_for_ordinal(ordinal),
+            ports=self._ports_for_ordinal(ordinal, template_ordinal=template_ordinal),
         )
         return files, None
 
