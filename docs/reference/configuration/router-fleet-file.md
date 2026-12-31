@@ -192,9 +192,9 @@ Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand whil
 | Key | Default | Values | Meaning |
 | --- | --- | --- | --- |
 | `warm_standby.enabled` | `false` | `true` or `false` | Enable host-RAM checkpoint prestaging for warm-standby engine restore. |
-| `warm_standby.size_limit` | | Kubernetes memory quantity | Maximum host RAM reserved for prestaged checkpoint shards. Required when enabled. |
+| `warm_standby.size_limit` | | Positive Kubernetes memory quantity | Maximum host RAM reserved for prestaged checkpoint shards. Required when enabled. |
 | `warm_standby.min_host_ram_reserve_gib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB reserved for the operating system and secondary workloads. |
-| `warm_standby.tmpfs_path` | | Absolute directory path | Bounded `tmpfs` mount path on SSH hosts that caches read-only checkpoint shards. |
+| `warm_standby.tmpfs_path` | | Absolute directory path | Bounded host `tmpfs` mount path on SSH hosts or Kubernetes nodes that caches read-only checkpoint shards. |
 
 Set `warm_standby` to record host-RAM checkpoint prestaging settings for `narwhal fleet cordon` and `narwhal fleet restore`.
 

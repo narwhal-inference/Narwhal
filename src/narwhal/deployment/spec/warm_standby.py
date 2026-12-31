@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,6 +23,9 @@ DEFAULT_MIN_HOST_RAM_RESERVE_GIB = 32
 MAX_HOST_RAM_RESERVE_GIB = 1_048_576
 WARM_STANDBY_VOLUME = "warm-standby"
 WARM_STANDBY_MOUNT = "/narwhal-warm-standby"
+WARM_STANDBY_MODEL_SUBDIR = "model"
+WARM_STANDBY_MANIFEST = "manifest.json"
+WARM_STANDBY_POD_ENV = "NARWHAL_WARM_STANDBY"
 
 _GIB = 1024**3
 _QUANTITY_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(k|[MGTPE]|[KMGTPE]i)?$")
@@ -104,6 +108,16 @@ def validate_tmpfs_path(path: str, field_name: str = "spec.engines.warmStandby.t
     if ":" in path or "," in path:
         raise ValueError(f"{field_name}: {path!r} must not contain ':' or ','")
     return path
+
+
+def cache_model_dir(tmpfs_path: str) -> str:
+    """Return the model subdirectory beneath a warm-standby tmpfs mountpoint."""
+    return posixpath.join(tmpfs_path.rstrip("/"), WARM_STANDBY_MODEL_SUBDIR)
+
+
+def cache_manifest_path(tmpfs_path: str) -> str:
+    """Return the manifest JSON path beneath a warm-standby tmpfs mountpoint."""
+    return posixpath.join(tmpfs_path.rstrip("/"), WARM_STANDBY_MANIFEST)
 
 
 def from_env(env: Mapping[str, str]) -> WarmStandbySettings | None:
@@ -208,6 +222,7 @@ def validate_host_ram_headroom(
     observation: HostRamObservation,
     *,
     require_tmpfs: bool = False,
+    pods_on_node: int = 1,
 ) -> None:
     """Refuse checkpoint pinning when host RAM or tmpfs capacity violates warm-standby limits."""
     host = observation.host
@@ -219,14 +234,20 @@ def validate_host_ram_headroom(
             f"{host}: checkpoint size ({_fmt_gib(observation.checkpoint_bytes)}) exceeds "
             f"spec.engines.warmStandby.sizeLimit ({settings.size_limit})"
         )
-    required_cache = settings.size_limit_bytes
+    copies = 1 if settings.tmpfs_path else max(1, pods_on_node)
+    required_cache = settings.size_limit_bytes * copies
     reserve = settings.min_host_ram_reserve_bytes
     if observation.mem_available_bytes - required_cache < reserve:
+        allocation = (
+            f"{copies} x spec.engines.warmStandby.sizeLimit "
+            f"({settings.size_limit}, {_fmt_gib(required_cache)})"
+            if copies > 1
+            else f"spec.engines.warmStandby.sizeLimit ({settings.size_limit})"
+        )
         raise ValueError(
             f"{host}: host MemAvailable ({_fmt_gib(observation.mem_available_bytes)}) cannot pin "
-            f"spec.engines.warmStandby.sizeLimit ({settings.size_limit}) while keeping "
-            f"minHostRamReserveGib ({settings.min_host_ram_reserve_gib} GiB) free for the OS "
-            "and secondary workloads"
+            f"{allocation} while keeping minHostRamReserveGib "
+            f"({settings.min_host_ram_reserve_gib} GiB) free for the OS and secondary workloads"
         )
     if require_tmpfs:
         if observation.tmpfs_fstype is not None and observation.tmpfs_fstype != "tmpfs":

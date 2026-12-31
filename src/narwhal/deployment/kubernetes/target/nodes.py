@@ -580,17 +580,16 @@ class Nodes:
         observations: Mapping[str, Mapping[str, Any]],
         checkpoints: Mapping[str, Mapping[str, Any]],
     ) -> None:
-        """Validate node host-RAM headroom when `spec.engines.warmStandby` is enabled."""
+        """Validate per-node host-RAM headroom across all engine pods placed on each node."""
         ws = warm_standby.from_env(env)
         if ws is None:
             return
         inventory = self.inventory()
-        checked_nodes: set[str] = set()
-        for role, observed in observations.items():
-            node = self.deployment.node(role)
-            if node in checked_nodes:
-                continue
-            checked_nodes.add(node)
+        roles_by_node: dict[str, list[str]] = {}
+        for role in observations:
+            roles_by_node.setdefault(self.deployment.node(role), []).append(role)
+        for node, node_roles in roles_by_node.items():
+            observed = observations[node_roles[0]]
             fallback_mem: int | None = None
             raw_alloc = (inventory.get(node) or {}).get("memory")
             if isinstance(raw_alloc, str) and raw_alloc:
@@ -600,13 +599,21 @@ class Nodes:
                     fallback_mem = None
             host_mem = observed.get("host_memory")
             probe_map = host_mem if isinstance(host_mem, Mapping) else {}
+            checkpoint_bytes = max(
+                int((checkpoints.get(role) or {}).get("bytes_verified") or 0) for role in node_roles
+            )
             obs = warm_standby.observation_from_probe(
                 node,
                 probe_map,
                 fallback_mem_bytes=fallback_mem,
-                checkpoint_bytes=int((checkpoints.get(role) or {}).get("bytes_verified") or 0),
+                checkpoint_bytes=checkpoint_bytes,
             )
-            warm_standby.validate_host_ram_headroom(ws, obs, require_tmpfs=False)
+            warm_standby.validate_host_ram_headroom(
+                ws,
+                obs,
+                require_tmpfs=False,
+                pods_on_node=len(node_roles),
+            )
 
     def pinned_tree(self) -> str | None:
         """Read the checkpoint tree digest pinned by an earlier `discover`, or return None."""

@@ -24,8 +24,8 @@ from .patterns import (
     DOT_SEGMENT,
     ENGINE_IMAGE,
     FABRIC_INTERFACE,
+    POSITIVE_QUANTITY,
     PRINTABLE,
-    QUANTITY,
     RESOURCE,
     SHA256,
 )
@@ -394,9 +394,9 @@ _TOLERATION = object_field(
 
 
 _WARM_STANDBY = object_field(
-    "Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, mounts a "
-    "memory-backed emptyDir volume on engine pods. On SSH hosts, stages verified read-only "
-    "shards in a bounded tmpfs directory.",
+    "Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, the controller "
+    "mounts a memory-backed emptyDir volume or node tmpfsPath on engine pods. On SSH hosts, "
+    "narwhal deploy stages verified read-only shards in tmpfsPath.",
     {
         "enabled": boolean_field(
             "Keep verified read-only checkpoint shards in host RAM for warm restore",
@@ -406,7 +406,7 @@ _WARM_STANDBY = object_field(
             "Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when "
             "warmStandby.enabled is true",
             32,
-            pattern=QUANTITY,
+            pattern=POSITIVE_QUANTITY,
         ),
         "minHostRamReserveGib": integer_field(
             "Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover "
@@ -416,8 +416,9 @@ _WARM_STANDBY = object_field(
             default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
         ),
         "tmpfsPath": absolute_path_field(
-            "Bounded tmpfs checkpoint cache path on SSH engine hosts, such as "
-            "/mnt/narwhal-warm-standby",
+            "Bounded host tmpfs checkpoint cache path on SSH hosts or Kubernetes nodes, such as "
+            "/mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources "
+            "and modelHostPathPrefixes",
             host=True,
         ),
     },

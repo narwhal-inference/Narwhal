@@ -308,6 +308,27 @@ def _check_nfs_path(path: str, prefixes: Sequence[str]) -> None:
         raise ValueError(f"engines.modelVolume.nfs.path: {path} lies outside modelNfsPathPrefixes")
 
 
+def check_warm_standby_tmpfs_path(path: str, policy: VolumePolicy) -> None:
+    """Validate a Kubernetes `engines.warmStandby.tmpfsPath` against the cluster `VolumePolicy`."""
+    warm_standby.validate_tmpfs_path(path, "engines.warmStandby.tmpfsPath")
+    if "hostPath" not in policy.sources:
+        raise ValueError(
+            "engines.warmStandby.tmpfsPath: hostPath is off; the cluster admin turns it on by "
+            "listing hostPath in modelVolumeSources and prefixes in modelHostPathPrefixes"
+        )
+    if not policy.host_path_prefixes:
+        raise ValueError(
+            "engines.warmStandby.tmpfsPath: hostPath is off; the cluster admin turns it on by "
+            "listing prefixes in modelHostPathPrefixes"
+        )
+    if not any(
+        path == prefix or path.startswith(prefix + "/") for prefix in policy.host_path_prefixes
+    ):
+        raise ValueError(
+            f"engines.warmStandby.tmpfsPath: {path} lies outside modelHostPathPrefixes"
+        )
+
+
 def _check_host_path(path: str, prefixes: Sequence[str]) -> None:
     if not normalized(path):
         raise ValueError(
@@ -467,14 +488,13 @@ def spec_env(
         env[MODEL_VOLUME_ENV] = json.dumps(model_volume(engines), sort_keys=True)
     ws_block = block(engines, "warmStandby")
     if ws_block and ws_block.get("enabled"):
-        if "tmpfsPath" in ws_block:
-            raise ValueError(
-                "engines.warmStandby.tmpfsPath applies to SSH hosts only; Kubernetes uses a "
-                "memory-backed emptyDir sized by engines.warmStandby.sizeLimit"
-            )
         env[warm_standby.ENABLED_ENV] = "true"
         _set(env, warm_standby.SIZE_LIMIT_ENV, ws_block, "sizeLimit")
         _set(env, warm_standby.RESERVE_GIB_ENV, ws_block, "minHostRamReserveGib")
+        if "tmpfsPath" in ws_block:
+            tmpfs_path = str(ws_block["tmpfsPath"])
+            check_warm_standby_tmpfs_path(tmpfs_path, policy)
+            env[warm_standby.TMPFS_PATH_ENV] = tmpfs_path
         warm_standby.from_env(env)
     resources = block(engines, "resources")
     _set(env, GPU_RESOURCE_ENV, resources, "gpu")

@@ -145,23 +145,20 @@ class Preparation:
             ]
         }
         staged: dict[str, Any] = {"tree_sha256": expected, "hosts": hosts, "engines": engines}
-        ws = warm_standby.from_env(self.deployment.env)
-        if ws is not None and ws.tmpfs_path:
-            warm_hosts = self.prestage_warm_standby(context, expected, ws.tmpfs_path)
-            staged["warm_standby"] = {"tmpfs_path": ws.tmpfs_path, "hosts": warm_hosts}
         ssh_target.write_json(context.directory / "staged.json", staged)
         return Outcome({"staged_model": staged})
 
     def prestage_warm_standby(
         self, context: StageContext, expected: str, tmpfs_path: str
     ) -> dict[str, str]:
-        """Stage verified read-only checkpoint shards into `tmpfs_path` on every engine host."""
+        """Stage verified read-only checkpoint shards into `<tmpfs_path>/model` on engine hosts."""
         login = self.deployment.ssh(context)
         ssh = remote.ImageShell(
             login,
             lambda host: self.deployment.container_of(context, host, staging=True),
         )
-        parent = posixpath.dirname(tmpfs_path.rstrip("/")) or "/"
+        cache_dir = warm_standby.cache_model_dir(tmpfs_path)
+        manifest_path = warm_standby.cache_manifest_path(tmpfs_path)
         targets = self.model_targets()
         seen_hosts: dict[str, tuple[Host, str]] = {}
         for host, model_dir in targets:
@@ -170,26 +167,12 @@ class Preparation:
             login.run(
                 host,
                 context.stage,
-                "create the warm-standby tmpfs cache parent",
-                f"mkdir -p -- {shlex.quote(parent)}",
+                "ensure the warm-standby tmpfs cache directory exists",
+                f"mkdir -p -- {shlex.quote(tmpfs_path)}",
             )
 
         def stage_host(item: tuple[Host, str]) -> str:
             host, model_dir = item
-            checked = json.loads(
-                ssh.run(
-                    host,
-                    context.stage,
-                    "check the warm-standby checkpoint cache",
-                    _MODEL_HOST,
-                    feed=_sends(model_fetch.request("check", tmpfs_path, expected)),
-                )
-            )
-            if checked["status_sha256"] is not None:
-                self.deployment.announce(
-                    f"model: {host.id} holds the warm-standby checkpoint at {tmpfs_path}"
-                )
-                return str(checked["status_sha256"])
             copied = json.loads(
                 ssh.run(
                     host,
@@ -197,14 +180,37 @@ class Preparation:
                     "stage verified checkpoint shards into tmpfs",
                     _MODEL_HOST,
                     feed=_sends(
-                        model_fetch.request("copy", tmpfs_path, expected, source=model_dir)
+                        model_fetch.request(
+                            "copy",
+                            cache_dir,
+                            expected,
+                            source=model_dir,
+                            manifest_path=manifest_path,
+                        )
+                    ),
+                )
+            )
+            verified = json.loads(
+                ssh.run(
+                    host,
+                    context.stage,
+                    "verify the warm-standby checkpoint cache",
+                    _MODEL_HOST,
+                    feed=_sends(
+                        model_fetch.request(
+                            "verify",
+                            cache_dir,
+                            expected,
+                            manifest_path=manifest_path,
+                        )
                     ),
                 )
             )
             self.deployment.announce(
-                f"model: {host.id} {copied['action']} the warm-standby checkpoint at {tmpfs_path}"
+                f"model: {host.id} {copied['action']} and verified the warm-standby checkpoint "
+                f"at {cache_dir}"
             )
-            return str(copied["status_sha256"])
+            return str(verified["status_sha256"])
 
         return {
             host.id: status
@@ -230,6 +236,22 @@ class Preparation:
                 login, lambda host: self.deployment.container_of(context, host, gpus="auto")
             ),
         )
+        ws = warm_standby.from_env(self.deployment.env)
+        if ws is not None and ws.tmpfs_path:
+            expected = discovery.expected_tree(
+                self.deployment.env, node_number(self.deployment.engines()[0])
+            )
+            warm_hosts = self.prestage_warm_standby(context, expected, ws.tmpfs_path)
+            ssh_target.write_json(
+                context.directory / "warm-standby.json",
+                {
+                    "tmpfs_path": ws.tmpfs_path,
+                    "model_dir": warm_standby.cache_model_dir(ws.tmpfs_path),
+                    "manifest_path": warm_standby.cache_manifest_path(ws.tmpfs_path),
+                    "tree_sha256": expected,
+                    "hosts": warm_hosts,
+                },
+            )
         return Outcome({"topology": topology.product(ssh_target.read_json(out / "topology.json"))})
 
     def _check_homes(self, context: StageContext, ssh: SSH) -> None:

@@ -18,6 +18,7 @@ from narwhal.runtime.kubernetes_api import (
     KubernetesError,
 )
 
+from ....fleet import warm_standby as fleet_warm_standby
 from ...pipeline import run_record
 from ...pipeline.run_record import (
     FAILED,
@@ -187,7 +188,12 @@ class Reconciler:
             if (directory / run_record.RECORD).is_file():
                 check_directory(directory)
                 deployment = self.deployment(directory, env)
-                roles = deployment.start_roles()
+                cordoned_roles = deployment.engine_stages.cordoned_roles()
+                roles = {
+                    role: state
+                    for role, state in deployment.start_roles().items()
+                    if role not in cordoned_roles
+                }
                 env = deployment.topology_env()
             nodes = EngineNodes.read(
                 lambda name: self.controller.client.get(NODE, name), env, roles
@@ -462,6 +468,12 @@ class Reconciler:
         deployment = self.deployment(directory, env)
         deployment.progress = self.controller.progress
         deployment.key_check = self._key_check_due(directory, fleet)
+        if cordoned := fleet_warm_standby.CordonStore(directory).load():
+            log.log.info(
+                "reconcile keeps %d cordoned engine(s) stopped: %s",
+                len(cordoned),
+                ", ".join(sorted(cordoned)),
+            )
 
         def announce(line: str) -> None:
             self.controller.progress()

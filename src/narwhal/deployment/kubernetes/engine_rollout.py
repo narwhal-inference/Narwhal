@@ -33,6 +33,7 @@ from ...engines.attestation import AttestationDocument
 from ...engines.builds import NEXT, build_problem
 from ...engines.validation import validation_pairs
 from ...fleet import actions as fleet_actions
+from ...fleet import warm_standby as fleet_warm_standby
 from ...profiling import store as profile_store
 from ...profiling.calibration import (
     promote_build_evidence,
@@ -532,6 +533,8 @@ def _eligible(
     if deployment.dry or until not in (None, "router-start"):
         return None
     if not (deployment.directory / run_record.RECORD).is_file():
+        return None
+    if fleet_warm_standby.CordonStore(deployment.directory).load():
         return None
     record = run_record.read(deployment.directory)
     if record.get("target") != "kubernetes":

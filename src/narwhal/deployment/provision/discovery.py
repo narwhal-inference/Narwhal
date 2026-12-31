@@ -1238,7 +1238,9 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
                 observations[role].get("host_memory") or {},
                 checkpoint_bytes=int(checkpoints[role].get("bytes_verified") or 0),
             )
-            warm_standby.validate_host_ram_headroom(ws, obs, require_tmpfs=bool(ws.tmpfs_path))
+            warm_standby.validate_host_ram_headroom(
+                ws, obs, require_tmpfs=bool(ws.tmpfs_path), pods_on_node=len(host_roles)
+            )
     for line in check_hca_counters(hosts, env, observations):
         print(line, flush=True)
     fleet, launches, sources, derived = build_records(

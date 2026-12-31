@@ -27,7 +27,6 @@ def qualified(name: str) -> str:
 
 
 PLACEMENT_GATE = qualified("placement")
-CORDON_GATE = qualified("cordoned")
 ATTESTATION_PORT = qualified("attestation-port")
 GATE_LABEL = qualified("gate")
 CONFIG_SHA256 = qualified("config-sha256")

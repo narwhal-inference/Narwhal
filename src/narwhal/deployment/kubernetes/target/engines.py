@@ -7,7 +7,7 @@ import json
 import shlex
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from narwhal.files import digest as file_digest
@@ -29,8 +29,11 @@ from ...launch_engine.kubernetes import (
     CHECKED_ANNOTATION,
     POD_RECORDS,
 )
+from ...launch_engine.pod import CHECKPOINT_RECORD
+from ...pipeline import run_record
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Outcome
+from ...spec import warm_standby
 from ...spec.fleet_resource import identity as fleet_resource
 from ...spec.inputs import node_number
 from ...spec.role_env import (
@@ -47,6 +50,7 @@ from ..inputs import (
     MODEL_VOLUME,
     POD_INPUTS,
 )
+from . import contexts
 from . import deployment as kubernetes_target
 
 if TYPE_CHECKING:
@@ -85,6 +89,22 @@ class Engines:
 
     def __init__(self, deployment: KubernetesDeployment) -> None:
         self.deployment = deployment
+
+    def cordoned_roles(self) -> set[str]:
+        """Return engine role names currently marked cordoned in `CordonStore`."""
+        from ....fleet.warm_standby import CordonStore
+
+        try:
+            loaded = CordonStore(self.deployment.directory).load()
+        except (OSError, ValueError):
+            return set()
+        roles: set[str] = set()
+        for iid, entry in loaded.items():
+            if entry.role:
+                roles.add(entry.role)
+            elif iid.startswith("n") and iid[1:].isdigit():
+                roles.add(f"engine-{int(iid[1:])}")
+        return roles
 
     def job_env(
         self,
@@ -177,6 +197,17 @@ class Engines:
         """Apply desired engine manifests and prune obsolete engine resources from the cluster."""
         cluster = self.deployment.cluster(context)
         desired = self.engine_objects()
+        cordoned = self.cordoned_roles()
+        if cordoned:
+            sts_roles: dict[str, set[str]] = {}
+            for role in self.deployment.engines():
+                sts_roles.setdefault(self.statefulset_name(role), set()).add(role)
+            for document in desired:
+                if document.get("kind") == "StatefulSet":
+                    name = str((document.get("metadata") or {}).get("name") or "")
+                    members = sts_roles.get(name, set())
+                    if members and members.issubset(cordoned):
+                        document["spec"]["replicas"] = 0
         write_json(context.directory / "objects.json", kubernetes_target.redacted(desired))
         for document in desired:
             self.deployment.apply(cluster, document)
@@ -203,12 +234,15 @@ class Engines:
     def engine_start(self, context: StageContext) -> Outcome:
         """Pin the engine pod to its node, wait for readiness, and return its identity."""
         role = context.instance
+        previous = context.previous
+        recorded = (previous or {}).get("products", {}).get("engine_identity") if previous else None
+        if role in self.cordoned_roles() and isinstance(recorded, Mapping):
+            self.deployment.announce(f"engine-start[{role}]: skipping cordoned engine")
+            return Outcome({"engine_identity": dict(recorded)})
         pod_name = self.pod_name(role)
         sts_name = self.statefulset_name(role)
         cluster = self.deployment.cluster(context)
         launch = context.product("launch", role)
-        previous = context.previous
-        recorded = (previous or {}).get("products", {}).get("engine_identity") if previous else None
         pod = cluster.get(POD, pod_name)
         statefulset = self._observed_engines(context, sts_name)
         revision = statefulset.get("status", {}).get("updateRevision", "")
@@ -519,7 +553,9 @@ class Engines:
         )
 
     def engine_running(self, instance: str, recorded: Any) -> Any:
-        """Return `recorded` while the same pod and engine container run, or None."""
+        """Return `recorded` while the same pod runs or the engine is intentionally cordoned."""
+        if instance in self.cordoned_roles():
+            return recorded
         pod = self.deployment.cluster().get(POD, recorded["pod"])
         if (
             pod is None
@@ -602,7 +638,9 @@ class Engines:
         )
 
     def sidecar_running(self, instance: str, recorded: Any) -> Any:
-        """Return `recorded` while the same pod and sidecar container run, or None."""
+        """Return `recorded` while the same sidecar runs or the engine is intentionally cordoned."""
+        if instance in self.cordoned_roles():
+            return recorded
         pod = self.deployment.cluster().get(POD, recorded["pod"])
         if (
             pod is None
@@ -614,3 +652,249 @@ class Engines:
         if identity is None or any(identity[k] != recorded[k] for k in identity):
             return None
         return recorded
+
+    def restore_pod(
+        self,
+        role: str,
+        *,
+        expected_tree: str = "",
+        nonce: str = "",
+    ) -> dict[str, Any]:
+        """Start, live-verify checkpoint digest, annotate, and record one cordoned engine pod."""
+        pod_name = self.pod_name(role)
+        sts_name = self.statefulset_name(role)
+        cluster = self.deployment.cluster()
+        sts = cluster.get(STATEFUL_SET, sts_name)
+        if (
+            sts is not None
+            and self.deployment.controls(cluster, sts)
+            and int((sts.get("spec") or {}).get("replicas") or 0) == 0
+        ):
+            desired_replicas = max(
+                1,
+                sum(
+                    1
+                    for item in self.deployment.engines()
+                    if self.statefulset_name(item) == sts_name
+                ),
+            )
+            cluster.patch(
+                STATEFUL_SET,
+                sts_name,
+                [{"op": "replace", "path": "/spec/replicas", "value": desired_replicas}],
+            )
+        restore_ctx = contexts.FleetContext(
+            self.deployment.directory,
+            stage="restore",
+            instance=f"{role}-{nonce}" if nonce else role,
+        )
+        restore_ctx.directory = self.deployment.directory / "restore" / role
+        restore_ctx.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        context = cast(StageContext, restore_ctx)
+
+        pod: dict[str, Any] | None = self._wait_pod(context, pod_name, lambda _p: True)
+        assert pod is not None
+        self._pin(cluster, pod, role, pod_name)
+        identity: dict[str, Any] | None = None
+        seconds = self.deployment.limited(START_SECONDS)
+        deadline = self.deployment.clock() + seconds
+        while identity is None:
+            pod = cluster.get(POD, pod_name)
+            if pod is not None:
+                running = rollout.container_identity(pod, ENGINE_CONTAINER)
+                status = rollout.container(pod, ENGINE_CONTAINER) or {}
+                if running is not None and status.get("ready"):
+                    identity = running
+                    break
+                waiting = status.get("state", {}).get("waiting") or {}
+                if why := self.deployment.node_lost(cluster, self.deployment.node(role)):
+                    raise placement.NodeLost(
+                        f"{role} cannot restore: node {self.deployment.node(role)} {why}"
+                    )
+                if ended := jobs.disrupted(pod):
+                    self.deployment.announce(f"restore[{role}]: {ended}; pinning its replacement")
+                    self.deployment.remove(cluster, POD, pod_name)
+                    pod = self._wait_pod(
+                        context, pod_name, functools.partial(jobs.other_pod, pod["metadata"]["uid"])
+                    )
+                    self._pin(cluster, pod, role, pod_name)
+                    continue
+                cause = jobs.never_runs(pod, scheduled=True) or jobs.refused_check(pod)
+                if cause is None and waiting.get("reason") in IMAGE_FAILURES:
+                    cause = waiting.get("message", waiting["reason"])
+                if cause is not None:
+                    raise jobs.GateFailed(
+                        self.deployment.node(role),
+                        f"{role} restore",
+                        4,
+                        cause,
+                        context.directory / "logs",
+                    )
+            if self.deployment.clock() > deadline:
+                raise jobs.GateFailed(
+                    self.deployment.node(role),
+                    f"{role} restore",
+                    124,
+                    f"the engine container did not become ready within {seconds:g}s",
+                    context.directory / "logs",
+                )
+            self.deployment.pause(jobs.POLL_SECONDS)
+        if pod is None:
+            raise jobs.GateFailed(
+                self.deployment.node(role),
+                f"{role} restore",
+                4,
+                f"pod {pod_name} disappeared before identity capture",
+                context.directory / "logs",
+            )
+        node = str(pod.get("spec", {}).get("nodeName") or "")
+        if node != self.deployment.node(role):
+            raise jobs.GateFailed(
+                node or "cluster",
+                f"{role} restore placement",
+                1,
+                f"the scheduler placed {role} on {node}, expected {self.deployment.node(role)}",
+                context.directory / "logs",
+            )
+        uid = str(pod["metadata"]["uid"])
+        work = "/tmp/narwhal-check"
+        script = (
+            f"{_FETCH} --run /tmp/narwhal-in --into {POD_COPY} --seconds {START_SECONDS}\n"
+            f"cp -R /tmp/narwhal-in {work}\n"
+            f"narwhal-engine check --run {work} --pod-evidence {POD_COPY}\n"
+        )
+        self.deployment.gates.begin(context)
+        try:
+            result = self.deployment.gates.narwhal_gate(
+                context,
+                "engine-check",
+                script,
+                {
+                    "checked.json": f"{work}/checked.json",
+                    CHECKPOINT_RECORD: f"{POD_COPY}/{CHECKPOINT_RECORD}",
+                    f"{POD_RECORDS}/": f"{work}/{POD_RECORDS}",
+                },
+                self._launch_files(role),
+            )
+        finally:
+            self.deployment.gates.clean_up(context)
+        checked_text = (context.directory / "checked.json").read_text(encoding="utf-8")
+        checked = jobs.gate_json(result, checked_text, "checked.json", node)
+        if not isinstance(checked, dict) or checked.get("pod_uid") != uid:
+            raise jobs.GateFailed(
+                node,
+                f"{role} restore check",
+                1,
+                f"the records the sidecar served belong to pod {checked.get('pod_uid')!r}, not "
+                f"to pod {uid}",
+                result.log,
+            )
+        live_checkpoint = jobs.gate_json(
+            result,
+            (context.directory / CHECKPOINT_RECORD).read_text(encoding="utf-8"),
+            CHECKPOINT_RECORD,
+            node,
+        )
+        live_tree = str(live_checkpoint.get("model_tree_sha256") or "")
+        if expected_tree and live_tree != expected_tree:
+            raise ValueError(
+                f"live pod checkpoint digest {live_tree or 'missing'} differs from pinned "
+                f"model_tree_sha256 {expected_tree}"
+            )
+        ws = warm_standby.from_env(self.deployment.env)
+        live_ws = live_checkpoint.get("warm_standby")
+        if ws is not None:
+            ws_tree = (
+                str(live_ws.get("model_tree_sha256") or "") if isinstance(live_ws, Mapping) else ""
+            )
+            if not ws_tree or (expected_tree and ws_tree != expected_tree):
+                raise ValueError(
+                    f"live pod warm-standby cache digest {ws_tree or 'missing'} differs from "
+                    f"pinned model_tree_sha256 {expected_tree}"
+                )
+        self._give_check(cluster, role, uid, checked_text, pod_name)
+
+        sidecar_deadline = self.deployment.clock() + self.deployment.limited(START_SECONDS)
+        sidecar_identity: dict[str, Any] | None = None
+        while sidecar_identity is None:
+            live_pod = cluster.get(POD, pod_name) or {}
+            if live_pod.get("metadata", {}).get("uid") != uid:
+                raise jobs.GateFailed(
+                    node,
+                    f"{role} restore sidecar",
+                    4,
+                    f"pod {pod_name} is no longer the checked pod",
+                    context.directory / "logs",
+                )
+            found_sidecar = rollout.container_identity(live_pod, SIDECAR_CONTAINER)
+            if found_sidecar is not None and (
+                rollout.container(live_pod, SIDECAR_CONTAINER) or {}
+            ).get("ready"):
+                sidecar_identity = found_sidecar
+                break
+            if self.deployment.clock() > sidecar_deadline:
+                raise jobs.GateFailed(
+                    node,
+                    f"{role} restore sidecar",
+                    124,
+                    "the attestation sidecar did not become ready",
+                    context.directory / "logs",
+                )
+            self.deployment.pause(jobs.POLL_SECONDS)
+
+        launch_path = self.deployment.recorded("engine-prepare", role) / "launch" / "launch.json"
+        plan_sha = file_digest(launch_path)
+        engine_value = {
+            "pod": pod_name,
+            "pod_uid": uid,
+            "node": node,
+            "plan_sha256": plan_sha,
+            **identity,
+        }
+        sidecar_value = {
+            "pod": pod_name,
+            "pod_uid": uid,
+            "node": node,
+            **sidecar_identity,
+        }
+        self._record_restored_pod(role, engine_value, sidecar_value, checked_text)
+        return {
+            "pod": pod_name,
+            "pod_uid": uid,
+            "node": node,
+            "model_tree_sha256": live_tree,
+            "warm_standby": live_ws if isinstance(live_ws, Mapping) else None,
+        }
+
+    def _record_restored_pod(
+        self,
+        role: str,
+        engine_identity: Mapping[str, Any],
+        sidecar_identity: Mapping[str, Any],
+        checked_text: str,
+    ) -> None:
+        """Update recorded pod identities in `run.json` so Reconciler holds the restored engine."""
+        record_path = self.deployment.directory / run_record.RECORD
+        if not record_path.is_file():
+            return
+        with run_record.locked(self.deployment.directory):
+            rec = run_record.read(self.deployment.directory)
+            stages_map = rec.get("stages")
+            if not isinstance(stages_map, dict):
+                return
+            start_entry = stages_map.get(run_record.key("engine-start", role))
+            if isinstance(start_entry, dict):
+                start_entry.setdefault("products", {})["engine_identity"] = dict(engine_identity)
+            sidecar_entry = stages_map.get(run_record.key("sidecar-start", role))
+            if isinstance(sidecar_entry, dict):
+                sidecar_entry.setdefault("products", {})["sidecar_identity"] = dict(
+                    sidecar_identity
+                )
+            check_entry = stages_map.get(run_record.key("engine-check", role))
+            if isinstance(check_entry, dict) and check_entry.get("directory"):
+                checked_file = (
+                    self.deployment.directory / str(check_entry["directory"]) / "checked.json"
+                )
+                if checked_file.parent.is_dir():
+                    checked_file.write_text(checked_text, encoding="utf-8")
+            run_record.write(self.deployment.directory, rec)

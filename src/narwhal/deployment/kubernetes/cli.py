@@ -306,7 +306,14 @@ def permissive(fleets: Sequence[Mapping[str, Any]]) -> VolumePolicy:
     """Build a volume policy that permits every model volume in `fleets`."""
     prefixes, servers, drivers, exports = [], [], [], []
     for fleet in fleets:
-        source = ((fleet.get("spec") or {}).get("engines") or {}).get("modelVolume") or {}
+        engines = (fleet.get("spec") or {}).get("engines") or {}
+        if isinstance(engines, Mapping):
+            ws = engines.get("warmStandby")
+            if isinstance(ws, Mapping) and ws.get("tmpfsPath"):
+                ws_path = str(ws["tmpfsPath"])
+                if spec_fleet_env.normalized(ws_path):
+                    prefixes.append(ws_path)
+        source = engines.get("modelVolume") or {} if isinstance(engines, Mapping) else {}
         if not isinstance(source, Mapping):
             continue
         for kind, settings in source.items():
