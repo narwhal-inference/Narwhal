@@ -90,6 +90,8 @@ During `attest-capture`, each data-parallel `EngineCore` writes its cache layout
 
 The sidecar subscribes to per-rank KV-event sockets using `--dp-size` and merges resident blocks into one snapshot stream. `/metrics` scrapes sum per-rank KV capacity, and `narwhal-profile` scales decode concurrency across all data-parallel ranks.
 
+vLLM NIXL also validates asymmetric fleets that pair elastic tensor-parallel or data-expert-parallel swing engines (such as TP2, DEP2, TP8, or DEP8) with a decode-pinned wide expert-parallel engine (such as DEP4, DEP36, or DEP48). `narwhal deploy plan` and live attestation check KV shard divisibility (`tensor_parallel / dcp_size`), `dcp_size` divisibility, block sizes, and grouped-query attention KV head limits while allowing Multi-head Latent Attention checkpoints across asymmetric shard counts.
+
 ## Serve image inputs
 
 vLLM is the only backend tested with image content parts (`image_url`, `input_image`, and `image_pil`) on `/v1/chat/completions`.

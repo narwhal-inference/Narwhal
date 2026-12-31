@@ -337,7 +337,16 @@ class NarwhalRouter:
         self._defer_notify = 0
         self._notify_pending = False
         self.monitor.on_capacity_change = self._notify_capacity
-        self.scheduler.on_availability_change = self.dispatcher.notify
+        notify_dispatcher = self.dispatcher.notify
+
+        def _on_availability_change() -> None:
+            notify_dispatcher()
+            if self.scheduler.roles.below_decode_floor() or (
+                self.scheduler.prefill_live() < self.scheduler.min_prefill
+            ):
+                self.control_wakeup.set()
+
+        self.scheduler.on_availability_change = _on_availability_change
         self.retry_budget = RetryBudget(cfg.serving.retry_budget, cfg.serving.retry_replenish)
         wait_scale = cfg.serving.queue_timeout_s or cfg.slo.ttft_s
         waits = slo_histogram(
@@ -745,6 +754,11 @@ class NarwhalRouter:
             return
         self.dispatcher.notify()
         self.admission_queue.notify()
+        donor_iid = self.scheduler.roles.held_donor
+        if donor_iid is not None:
+            donor = self.monitor.instances.get(donor_iid)
+            if donor is not None and not donor.prefill and not donor.decode:
+                self.control_wakeup.set()
 
     @contextlib.contextmanager
     def defer_capacity_notify(self) -> Iterator[None]:

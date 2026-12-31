@@ -81,6 +81,37 @@ spec:
 
 When all engines request the same GPU count, the controller creates one `StatefulSet` named `engine` with pods `engine-1` onward. When GPU counts differ, the controller creates one `StatefulSet` per contiguous GPU-count group (`engine-gpu4`, `engine-gpu2`). Each group uses a distinct `narwhal-inference.com/engine-group` selector label and matching `ordinals.start`, so every pod name ends with its engine number (`engine-gpu4-1`, `engine-gpu2-2`). All engine pods share the `engines` headless Service, the namespace admission policy, and controller RBAC.
 
+### Run asymmetric expert-parallel pools
+
+You can pair a pinned wide expert-parallel decode engine with unpinned elastic swing engines by setting `role: decode` and `pin: true` on the decode entry in `spec.engines.nodes`. An annotated manifest lives at `deploy/layouts/asymmetric-ep/fleet.yaml` in the repository.
+
+```yaml
+spec:
+  engines:
+    nodes:
+      - node: gpu-a
+        gpus: 2
+      - node: gpu-b
+        gpus: 2
+      - node: gpu-c
+        gpus: 4
+        role: decode
+        pin: true
+    launch:
+      - name: NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE
+        value: "2"
+      - name: NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE
+        value: "2"
+      - name: NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE
+        value: "1"
+      - name: NARWHAL_NODE_3_DATA_PARALLEL_SIZE
+        value: "4"
+      - name: NARWHAL_NODE_3_EXPERT_PARALLEL
+        value: "true"
+```
+
+`narwhal deploy plan --target kubernetes --model <config.json>` validates every active `(prefill-capable, decode-capable)` shape pair against the backend KV connector rules (tensor-parallel divisibility, grouped-query attention KV head counts or Multi-head Latent Attention compatibility, block or page size, and decode context-parallel size). It also verifies that surviving swing engines can satisfy `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine drains or is ejected. At runtime, draining or ejecting the pinned decode engine wakes the role controller immediately and promotes a surviving swing engine to decode, bypassing decode cooldown and dwell timers.
+
 ### Pin the release
 
 Skip this step to use the chart's default images.

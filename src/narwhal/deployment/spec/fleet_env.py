@@ -494,6 +494,8 @@ def spec_env(
         prefix = f"NARWHAL_NODE_{n}_"
         _set(env, prefix + "KUBERNETES_NODE", node, "node")
         _set(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
+        _set(env, prefix + "ROLE", node, "role")
+        _set(env, prefix + "PIN", node, "pin")
         _set(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         rdma = block(node, "rdma")
         _set(env, prefix + "RDMA_GID_INDEX", rdma, "gidIndex")
@@ -599,6 +601,8 @@ def variable_fact(name: str) -> str | None:
 NODE_FIELDS = {
     "KUBERNETES_NODE": "node",
     "GPUS_PER_ENGINE": "gpus",
+    "ROLE": "role",
+    "PIN": "pin",
     "FABRIC_INTERFACE": "fabricInterface",
     "RDMA_GID_INDEX": "rdma.gidIndex",
     "RDMA_ROCE_MODE": "rdma.roceMode",

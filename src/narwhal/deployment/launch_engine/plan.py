@@ -403,6 +403,8 @@ def model_facts(model_dir: str) -> dict:
     )
     if routed_experts is not None:
         facts["num_routed_experts"] = routed_experts
+    if positive_int("kv_lora_rank") is not None:
+        facts["mla"] = True
     return facts
 
 

@@ -321,6 +321,19 @@ _NODE = object_field(
             1,
             MAX_GPUS_PER_ENGINE,
         ),
+        "role": string_field(
+            "Initial serving role for this engine: prefill or decode. Omit to let discovery "
+            "assign initial roles",
+            16,
+            enum=["prefill", "decode"],
+        ),
+        "pin": {
+            "type": "boolean",
+            "description": (
+                "Pin this engine to its declared role so the role controller never switches it. "
+                "Requires role"
+            ),
+        },
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -337,6 +350,12 @@ _NODE = object_field(
         ),
     },
     required=["node"],
+    rules=[
+        cel_rule(
+            "!has(self.pin) || !self.pin || has(self.role)",
+            "pin requires role to be set on the same engine entry",
+        )
+    ],
 )
 
 

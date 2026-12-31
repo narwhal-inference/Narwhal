@@ -96,6 +96,7 @@ class MooncakeConnector(SglangRendezvous):
         decode: EngineShape,
         *,
         kv_heads: int | None = None,
+        mla: bool = False,
     ) -> str | None:
         """Return why `prefill` cannot transfer KV cache to `decode` over Mooncake, or None."""
         prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel
@@ -103,6 +104,17 @@ class MooncakeConnector(SglangRendezvous):
             return "tensor-parallel sizes must be at least 1"
         if prefill.data_parallel < 1 or decode.data_parallel < 1:
             return "data-parallel sizes must be at least 1"
+        if prefill.dcp_size != 1 or decode.dcp_size != 1:
+            return "SGLang Mooncake does not support decode context parallelism (dcp_size)"
+        if (
+            prefill.block_size is not None
+            and decode.block_size is not None
+            and prefill.block_size != decode.block_size
+        ):
+            return (
+                f"SGLang Mooncake requires equal page sizes "
+                f"(got {prefill.block_size} and {decode.block_size})"
+            )
         if prefill_tp == decode_tp:
             return None
         smaller, larger = min(prefill_tp, decode_tp), max(prefill_tp, decode_tp)
@@ -111,4 +123,15 @@ class MooncakeConnector(SglangRendezvous):
                 f"SGLang Mooncake requires one tensor-parallel size to divide the other "
                 f"(got {smaller} and {larger})"
             )
+        if not mla and kv_heads is not None and kv_heads > 0:
+            if larger > kv_heads:
+                return (
+                    f"SGLang Mooncake requires the larger tensor-parallel size ({larger}) to be "
+                    f"at most the model's {kv_heads} KV heads"
+                )
+            if kv_heads % larger != 0:
+                return (
+                    f"SGLang Mooncake requires the model's {kv_heads} KV heads to be divisible by "
+                    f"{larger}"
+                )
         return None

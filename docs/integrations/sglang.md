@@ -101,6 +101,8 @@ The launcher rejects `DWDP` and `DCP_SIZE` above `1` on SGLang. During `attest-c
 
 Role switches require every data-parallel rank in `internal_states` to report the same role. Mooncake rendezvous distributes `bootstrap_room` values modulo `dp_size` across ranks, and `narwhal-profile` scales decode concurrency across all ranks.
 
+SGLang Mooncake supports asymmetric fleets that combine elastic swing engines with a decode-pinned expert-parallel pool when every active pair shares one page size, satisfies attention tensor-parallel divisibility, and stays within grouped-query attention KV head limits (or uses Multi-head Latent Attention).
+
 ## Attention backends and page size
 
 The launcher sets `--attention-backend triton`. SGLang falls back to Triton for prefill or decode attention whenever `--prefill-attention-backend` or `--decode-attention-backend` is unset. Discovery picks the page size and attention flags from the SGLang version and GPU model:

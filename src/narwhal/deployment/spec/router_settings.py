@@ -103,8 +103,8 @@ SETTINGS: tuple[Setting, ...] = (
         "controller.thresholds.dwell_s",
         "decimal",
         "0.0",
-        "Seconds an engine keeps its role after a change or a join; a move that restores "
-        "min_prefill skips it",
+        "Seconds an engine keeps its role after a change or a join. A move that restores "
+        "min_prefill or min_decode skips it",
     ),
     _s(
         "controller.thresholds.panic_ratio",

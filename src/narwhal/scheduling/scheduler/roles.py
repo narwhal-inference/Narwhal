@@ -466,7 +466,12 @@ class RoleChanges:
         """Switch a prefill engine to decode when live decode engines fall below `min_decode`."""
         if not self.below_decode_floor():
             return None
-        moved = self.flip(Role.DECODE, "decode_floor", bypass_cooldown=True)
+        moved = self.flip(
+            Role.DECODE,
+            "decode_floor",
+            bypass_cooldown=True,
+            bypass_dwell=True,
+        )
         if moved is None:
             return None
         self._decode_floor_restores += 1
