@@ -34,6 +34,21 @@ Each stack runs from a cold server start (`0 MiB` verified across all 8 B200 GPU
 
 Even though `Dynamo 8x` Aggregated has higher raw stationary capacity (`40+ req/s`), accepting all `14,127` `47.0 req/s` requests without admission control queued every request behind the spike, dropping SLO goodput during the spike to `8.54 req/s` (`2.34x` below Narwhal's `19.99 req/s`) and requiring `11.34 s` (`25.9x` longer than Narwhal's `0.44 s`) to drain back under `2.1 s` TTFT. On `Dynamo 4/4` Disaggregated, unbounded prefill queueing collapsed spike goodput to `1.98 req/s` (`10.1x` below Narwhal) and spilled `3.23 minutes` (`194.07 s`) into the `0.7x` recovery phase.
 
+### Mixed `P0` and `P2` priority admission and decode preemption (`v0.67.0`)
+
+`Narwhal` `v0.67.0` (`d328f64d8`) separates traffic into `P0` (`critical`), `P1` (`standard`), and `P2` (`background`) queues using the `x-narwhal-priority` request header. To measure priority isolation under `1.4x` overload, the `900 s` `p8k_1k` schedule ran with `50%` `P0` (`14,156`) and `50%` `P2` (`14,155`) requests. This shared `Qwen4-35B` deployment kept `--kv-offloading-size 64` enabled across all `8` engines.
+
+| Priority Class | Phase (`300 s`) | Offered | Within SLO (`%`) | Goodput (`req/s`) | `HTTP 200` | `HTTP 429` | Preempted | `HTTP 5xx` | `p50` / `p99` TTFT (ms) | `p50` / `p99` TPOT (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`P0` (`critical`)** | `baseline_0p7x` | `3,534` | **`94.71%`** | **`11.16`** | `3,443` | `91` | **`0`** | **`0`** | `1,117` / `2,307` | **`8.37` / `14.89`** |
+| **`P0` (`critical`)** | `spike_1p4x` | `7,063` | **`43.73%`** | **`10.30`** | `3,853` | `3,182` | **`0`** | `1` | `1,789` / `2,831` | **`9.15` / `19.74`** |
+| **`P0` (`critical`)** | `recover_0p7x` | `3,559` | **`90.67%`** | **`10.76`** | `3,350` | `195` | **`0`** | `14` | `1,178` / `2,588` | **`8.74` / `15.70`** |
+| **`P2` (`background`)** | `baseline_0p7x` | `3,533` | `36.26%` | `4.27` | `3,224` | `120` | `119` | `70` | `1,359` / `2,744` | `47.93` / `90.85` |
+| **`P2` (`background`)** | `spike_1p4x` | `7,064` | `7.38%` | `1.74` | `2,364` | `3,675` | **`1,022`** | `3` | `2,208` / `3,770` | `43.08` / `98.32` |
+| **`P2` (`background`)** | `recover_0p7x` | `3,558` | `35.19%` | `4.17` | `2,947` | `256` | `338` | `17` | `1,416` / `2,896` | `45.08` / `74.80` |
+
+Across `15` minutes, the router preempted **`0` of `14,156` `P0` requests** and aborted **`1,479` `P2` decode streams** (`1,022` during `spike_1p4x`). During the `47.0 req/s` spike, `P0` achieved **`5.92x` higher SLO goodput** than `P2` (`10.30` vs. `1.74 req/s`) and **`19.74 ms` `p99` TPOT**. When load returned to `23.5 req/s` at `t = 600 s`, aggregate TTFT recovered under `2.1 s` in **`0.21 s`** (`90.67%` `P0` attainment). Continuous `--kv-offloading-size 64` host-cache block writes added background PCIe traffic under `47.0 req/s` `8K/1K` prefills on this shared deployment.
+
 ---
 
 ## 2. Mid-flight worker `SIGKILL` recovery under steady `0.7x` load
@@ -123,7 +138,7 @@ Starting from a clean 8-engine deployment on `sha256:a9100101b17974bd0c03e449db4
 ```
 
 ```bash
-# Run against Narwhal:
+# Run against Narwhal (set x-narwhal-priority: critical and background across a 50/50 stream split for the mixed P0/P2 run):
 python3 tools/measurement/benchmark_runner.py \
   --base http://127.0.0.1:8000 \
   --router-token-env NARWHAL_ROUTER_TOKEN \
