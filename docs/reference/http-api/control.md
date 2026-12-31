@@ -29,7 +29,7 @@ Every route on this page requires the control token. See [Authentication](#authe
 
 ## Authentication
 
-A request to the router needs the router control token, the value of `NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of type `unauthenticated` and code `router_token_required`. Non-read requests (`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB (16 MiB on `PUT /narwhal/engine-builds/evidence`), returning HTTP 413 for larger payloads. For token setup, see [Security model](../../concepts/security.md).
+Control requests require `Authorization: Bearer <token>` matching `NARWHAL_ROUTER_TOKEN` on the router. Without it the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of type `unauthenticated` and code `router_token_required`. Non-read requests (`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB (16 MiB on `PUT /narwhal/engine-builds/evidence`), returning HTTP 413 for larger payloads. For token setup, see [Security model](../../concepts/security.md).
 
 `POST /v1/completions` and `POST /v1/chat/completions` accept requests without a token. These routes accept `GET`, `HEAD`, and `OPTIONS` without a token:
 

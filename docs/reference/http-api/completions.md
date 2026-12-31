@@ -65,7 +65,7 @@ With `stream: true`, the router relays the server-sent events of the decode engi
 - `expired`: The request deadline, `serving.request_timeout_s`, passed.
 - `failed`: The request failed for another reason, such as an engine failure.
 
-When `P0` decode pressure preempts an active `P2` stream, the router aborts upstream generation and finishes the stream with `finish_reason: "preempted"`, a `narwhal_resume` object (`preempted`, `generated_tokens`, and `reason`), and `data: [DONE]`. On non-streaming `P2` requests, the router returns HTTP 200 with `finish_reason: "preempted"` and the same `narwhal_resume` object.
+When `P0` decode pressure preempts an active `P2` stream, the router aborts upstream generation. It closes the stream with `finish_reason: "preempted"`, a `narwhal_resume` object (`preempted`, `generated_tokens`, and `reason`), and `data: [DONE]`. On non-streaming `P2` requests, the router returns HTTP 200 with `finish_reason: "preempted"` and the same `narwhal_resume` object.
 
 Without `stream`, the router reads the decode stream and returns one JSON object with one choice, in the form of the route. A decode stream with more than one output sequence fails the request with HTTP 502. When the decode stream omits `usage`, the router adds a `usage` object using the output tokens it counted and the prompt tokens the decode engine reported. If the engine did not report a prompt token count, the router uses its own prompt count or estimate. It omits `usage` when a media prompt's length comes only from an estimate, because pixel-based estimates are approximate.
 

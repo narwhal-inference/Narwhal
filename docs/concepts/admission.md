@@ -51,7 +51,7 @@ A queued request leaves without dispatching in three cases:
 
 The router supports three priority classes: `P0` for primary SLO traffic, `P1` for secondary traffic, and `P2` for background work. Untagged requests always default to `P0`.
 
-Configure `serving.priority_header` or `serving.priority_auth_env` to enable priority tagging. The router reads `P0`, `P1`, or `P2` from the configured lowercase HTTP header or the `narwhal_priority` body field, and strips `narwhal_priority` before forwarding requests to engines. When `serving.priority_auth_env` is set, the router verifies Bearer credentials against a shared secret or a JSON token-to-priority map. Authenticated callers can downgrade priority below their credential class, and can never upgrade above it.
+Configure `serving.priority_header` or `serving.priority_auth_env` to enable priority tagging. The router reads `P0`, `P1`, or `P2` from the configured lowercase HTTP header or `narwhal_priority` body field. It strips `narwhal_priority` before forwarding requests to engines. When `serving.priority_auth_env` is set, the router verifies Bearer credentials against a shared secret or a JSON token-to-priority map. Authenticated callers can downgrade priority below their credential class, and can never upgrade above it.
 
 The router enforces isolation across priority queues and admission checks:
 

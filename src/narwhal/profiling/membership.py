@@ -88,7 +88,7 @@ async def generation_problems(
                 except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     problems.append(
                         f"{spec.iid} profile generation unreadable: {exc}; "
-                        "restart its attestation sidecar if it answers HTTP 503"
+                        "restart its attestation sidecar if it returns HTTP 503"
                     )
                     continue
                 digest = generation.digest

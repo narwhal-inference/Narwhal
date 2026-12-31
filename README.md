@@ -144,7 +144,7 @@ See the [interactive SLA cliff and TCO explorer](https://narwhal-inference.com/e
 
 ## How engines change roles
 
-The role controller scores the current role split alongside each neighboring split that differs by one engine, using measured engine profiles, offered demand, and resident work. It switches an engine only when the worst projected SLO ratio improves and every role, lifecycle, and resident-work guard passes. New requests use the updated split. Resident requests finish on their assigned engines.
+The role controller scores the current split and each one-engine neighbor using measured profiles, offered demand, and resident work. It switches an engine only when the worst projected SLO ratio improves and every role, lifecycle, and resident-work guard passes. New requests use the updated split. Resident requests finish on their assigned engines.
 
 <p align="center">
   <a href="https://docs.narwhal-inference.com/concepts/role-control/"><img src="https://img.shields.io/badge/docs-Role%20control%20and%20capacity%20floors-0f766e" alt="Role control and capacity floors documentation"></a>

@@ -722,14 +722,12 @@ class _KubernetesRollDriver:
         found = remote.files(result.output).get("result.json")
         if found is None:
             raise jobs.GateOutputError(
-                f"Job {result.name} returned no result; its last lines: "
+                f"Job {result.name} did not return a result; last lines: "
                 f"{jobs.output_tail(result.output)}"
             )
         document = jobs.gate_json(result, found, "result")
         if not isinstance(document, dict):
-            raise jobs.GateOutputError(
-                f"Job {result.name} returned a result that is no JSON object"
-            )
+            raise jobs.GateOutputError(f"Job {result.name} returned a non-object JSON result")
         return document
 
     def router_status_and_builds(
@@ -913,7 +911,7 @@ class _KubernetesRollDriver:
                 c_files = {row["path"]: row["sha256"] for row in checkpoint["files"]}
                 if relative not in c_files:
                     raise shared_rollout.RollGateError(
-                        f"{role}: NARWHAL_MODEL_PATH names no file in the model volume"
+                        f"{role}: NARWHAL_MODEL_PATH does not match any file in the model volume"
                     )
                 merged.update(model_file=relative, model_file_sha256=c_files[relative])
             observations[role] = merged
@@ -1554,7 +1552,7 @@ class _KubernetesRollDriver:
             src_layout = cache_ctx.directory / "published" / "cache-layout.json"
             if not src_layout.is_file():
                 raise shared_rollout.RollGateError(
-                    f"{role}: sidecar attestation holds no cache-layout.json"
+                    f"{role}: sidecar attestation did not publish cache-layout.json"
                 )
             _copy_file_private(src_layout, role_dir / "cache-layout.json")
             self._check_cache_geometry(role, candidate, role_dir / "cache-layout.json")

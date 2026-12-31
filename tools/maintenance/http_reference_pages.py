@@ -187,7 +187,7 @@ COMPLETIONS = Page(
             "- `expired`: The request deadline, `serving.request_timeout_s`, passed.\n"
             "- `failed`: The request failed for another reason, such as an engine failure.\n\n"
             "When `P0` decode pressure preempts an active `P2` stream, the router aborts upstream "
-            'generation and finishes the stream with `finish_reason: "preempted"`, a '
+            'generation. It closes the stream with `finish_reason: "preempted"`, a '
             "`narwhal_resume` object (`preempted`, `generated_tokens`, and `reason`), and "
             "`data: [DONE]`. On non-streaming `P2` requests, the router returns HTTP 200 with "
             '`finish_reason: "preempted"` and the same `narwhal_resume` object.\n\n'
@@ -524,8 +524,8 @@ CONTROL = Page(
     lead=(
         (
             "Authentication",
-            "A request to the router needs the router control token, the value of "
-            "`NARWHAL_ROUTER_TOKEN` on the router, as `Authorization: Bearer <token>`. Without it "
+            "Control requests require `Authorization: Bearer <token>` matching "
+            "`NARWHAL_ROUTER_TOKEN` on the router. Without it "
             "the router returns HTTP 401 with `WWW-Authenticate: Bearer` and an `error` object of "
             "type `unauthenticated` and code `router_token_required`. Non-read requests "
             "(`GET`, `HEAD`, and `OPTIONS` excluded) accept bodies up to 64 KiB (16 MiB on "

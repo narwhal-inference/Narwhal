@@ -94,7 +94,7 @@ The `<namespace>-narwhal` admission policy and binding enforce Pod Security base
 - **Seccomp:** Requires `RuntimeDefault` or `Localhost`, except engine pods requesting an `amd.com` GPU resource (allowed unconfined for ROCm). The controller blocks ROCm probes on non-AMD resources and CUDA probes on AMD resources.
 - **Images:** Must be pinned by registry digest. Only the controller or policy admins may change images on controller or controller-managed pods (the controller replaces pods by deleting them).
 - **ServiceAccounts:** Only `<release>-controller` workloads (applied by policy admins) may use the controller ServiceAccount. Only the controller-managed router StatefulSet and pods may use `narwhal-router`.
-- **State claim:** Only the controller and its workloads may mount the state claim (controller mounts the root; others mount a `subPath` under `deploy/`). Users creating Jobs/pods cannot mount the state claim or controller token. Unchanged pod templates pass updates.
+- **State claim:** Only the controller and its workloads may mount the state claim (the controller mounts the root, while workloads mount a `subPath` under `deploy/`). Users creating Jobs/pods cannot mount the state claim or controller token. Unchanged pod templates pass updates.
 - **Immutability & ephemeral containers:** Blocks ephemeral containers on the controller and protected controller-managed pods (engine/router/gate/HAProxy labels, those ServiceAccounts, `hostNetwork`, or state claim). ServiceAccount, `hostNetwork`, volumes, and component labels cannot change.
 - **Job pods:** Only the Job controller may create or label pods with `job-name`, `batch.kubernetes.io/job-name`, or a Job owner.
 - **Volumes:** `model` must match the allow-lists below and mount read-only in every container. All other volumes must be ConfigMap, Secret, `emptyDir`, projected, downward API, or PersistentVolumeClaim.
@@ -105,7 +105,7 @@ Admission cannot stop a user acting as the controller. The router NetworkPolicy 
 
 Label the namespace `pod-security.kubernetes.io/enforce=privileged` if your cluster defaults to `baseline` (needed for engine `hostNetwork` and `IPC_LOCK`). The admission policy enforces baseline rules on all other pods.
 
-`helm uninstall` retains the admission policy/binding, state claim, and both Leases. After deleting all fleets, remove the policy and binding manually (and delete the state claim/namespace if not redeploying, as run directories hold salts and key-check HMACs):
+`helm uninstall` retains the admission policy/binding, state claim, and both Leases. After deleting all fleets, remove the policy and binding manually. If you will not redeploy, also delete the state claim and namespace because run directories hold salts and key-check HMACs:
 
 ```bash
 kubectl delete validatingadmissionpolicybinding <namespace>-narwhal
@@ -126,10 +126,11 @@ The released chart installs with default values. Store any overrides in the git-
 
 Key groups:
 
-- **Images and manifest:** `images.narwhal`, `images.host`, `images.haproxy`, `images.engines`, and `releaseManifest` (set with `--set-file releaseManifest=narwhal-release-manifest.json`, and invalid manifests block only fleets pinned via `spec.release`).
-- **Controller and sidecar:** `controller.runAsUser` / `controller.runAsGroup` (default `10001`), `controller.keyCheckPeriodSeconds` (`900`), `sidecarUser` (`10002`, must differ from `controller.runAsUser` and `10001`, shares primary group `controller.runAsGroup`).
-- **Storage, placement, and networking:** `state.*` (default PVC `narwhal-state`, `200Gi`), `haproxy.clusterDomain` (`cluster.local`), `haproxy.disruptionBudget.enabled`, `routers.disruptionBudget.enabled`, `runtimeClassNames`, `networkPolicy.enabled`, `networkPolicy.monitoring`, `networkPolicy.engineEgress`, and the model volume allow-lists under [Who may write the fleet](#who-may-write-the-fleet).
-- **Optional modes:** `directEngines`, `gateway.*` ([Gateway](#gateway)), and `monitoring.*` ([Monitoring](#monitoring)).
+- Images and manifest: `images.narwhal`, `images.host`, `images.haproxy`, `images.engines`, and `releaseManifest` (`--set-file releaseManifest=narwhal-release-manifest.json`, required only when pinning `spec.release`).
+- Controller and sidecar: `controller.runAsUser`, `controller.runAsGroup` (default `10001`), `controller.keyCheckPeriodSeconds` (`900`), and `sidecarUser` (`10002`, sharing primary group `controller.runAsGroup`).
+- Storage and placement: `state.*` (default PVC `narwhal-state`, `200Gi`), `runtimeClassNames`, and model volume allow-lists under [Who may write the fleet](#who-may-write-the-fleet).
+- Routing and networking: `haproxy.clusterDomain` (`cluster.local`), `haproxy.disruptionBudget.enabled`, `routers.disruptionBudget.enabled`, `networkPolicy.enabled`, `networkPolicy.monitoring`, and `networkPolicy.engineEgress`.
+- Optional modes: `directEngines`, `gateway.*` ([Gateway](#gateway)), and `monitoring.*` ([Monitoring](#monitoring)).
 
 ## Volumes
 
@@ -218,4 +219,4 @@ The test requires Docker and about 3 GB of free memory. It runs two llama.cpp di
 
 **Router drain.** The test drains both worker nodes concurrently. One router must stay ready throughout the drain, both must recover afterward, and a completion request must succeed.
 
-**Worker failure.** The test pauses one worker without involving the controller. After the node turns `NotReady`, the Service must drop that worker's HAProxy pod. Once kube-proxy on the surviving worker updates, every request must succeed, a replacement HAProxy pod must start on the surviving worker, and `EngineNodesReady` must report the paused node.
+**Worker failure.** The test pauses one worker without involving the controller. After the node turns `NotReady`, the Service must drop that worker's HAProxy pod. Once kube-proxy updates on the surviving worker, every request must succeed and a replacement HAProxy pod must start there. `EngineNodesReady` must also report the paused node.

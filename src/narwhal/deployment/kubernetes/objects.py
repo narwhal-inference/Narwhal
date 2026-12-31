@@ -504,8 +504,8 @@ def engines(
             for role in roles:
                 if role not in placement:
                     raise ValueError(
-                        f"placement names no node for {role}; every engine pod runs on the node "
-                        "discovery measured it on"
+                        f"placement is missing a node for {role}; every engine pod runs on the "
+                        "node discovery measured it on"
                     )
                 _name(placement[role], f"{role}'s node")
             spec["schedulingGates"] = [{"name": PLACEMENT_GATE}]
