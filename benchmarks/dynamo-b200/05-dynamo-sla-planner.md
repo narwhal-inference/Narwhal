@@ -119,7 +119,7 @@ Three structural findings stand out from the live `dynamo.planner` traces:
 
 ## Live elastic active-GPU scaling (`TP2 x 2..4`, `v0.67.0`)
 
-`Narwhal` `v0.67.0` (`d328f64d8`) extends in-place role switching to elastic active-GPU scaling between `4` and `8` GPUs (`TP2 x 2..4`). A `1,200 s` trace (`1,579` requests) runs `quiet_low_1` (`0.60 req/s`), `peak_d1k_8k` (`0.85 req/s`), `peak_p8k_1k` (`3.15 req/s`), and `quiet_low_2` (`0.60 req/s`). The fleet opens at `1P/1D` on `4` GPUs (`n1` and `n3`), keeping the other `4` GPUs stopped at `0 MiB`.
+`Narwhal` `v0.67.0` extends in-place role switching to elastic active-GPU scaling between `4` and `8` GPUs (`TP2 x 2..4`). A `1,200 s` trace (`1,579` requests) runs `quiet_low_1` (`0.60 req/s`), `peak_d1k_8k` (`0.85 req/s`), `peak_p8k_1k` (`3.15 req/s`), and `quiet_low_2` (`0.60 req/s`). The fleet opens at `1P/1D` on `4` GPUs (`n1` and `n3`), keeping the other `4` GPUs stopped at `0 MiB`.
 
 | Trace Elapsed (`s`) | Event | Engines & Roles | Actuation / Free Time (`s`) | Active GPUs | Stopped GPU HBM |
 | ---: | --- | --- | ---: | ---: | --- |

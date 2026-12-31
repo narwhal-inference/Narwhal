@@ -9,7 +9,7 @@ Status: **Complete** (Task 2, `#1367`).
 | Component | Image / Repository | Digest / Revision |
 | --- | --- | --- |
 | Model checkpoint | `Qwen/Qwen4-35B-A3B-FP8` | HF `96ea0a8503cae69ab63ba4710bce595e50d2998e`, `treeSha256` `487e3a0641fe1b938ae219ecc253b6c930668aaf9456e400eb3fbcc676f55dcb` (`54` files, `60,201,776,979` B) |
-| Narwhal revision | `narwhal-inference/Narwhal` | `v0.64.0` + `#1366` + `#1367` (`ade1eed074d40a0f07d8ea54333695c5dbbf3bf4`) |
+| Narwhal revision | `narwhal-inference/Narwhal` | `v0.67.0` (`78ea6d7d9e077c0e94819240a241e805a656d1de`) |
 | Upstream vLLM base image | `vllm/vllm-openai:qwen4` | `sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286` (`vllm 0.1.dev26393+gf247de72b`, `torch 2.14.0+cu132`, `transformers 5.24.1`) |
 | NVIDIA Dynamo runtime image | `nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.8.0-qwen4-35B-dev.1` | `sha256:bdee49fcb3fd1b44a3b2f398f8e5f5ad86565ae9584f96c06a589053bd71a809` (`ai-dynamo 1.8.0`, commit `e11d92ee44055cd09b620b5426d198527b927b3d`, `nixl 1.5.2`, `ucx 1.23.0`) |
 | Narwhal root-user wrapper | `FROM nvcr.io/nvidia/ai-dynamo/vllm-runtime@sha256:bdee49fc...` (`USER 0:0`, `ENV HOME=/root`) | `sha256:a9100101b17974bd0c03e449db40971529a894639cc9d2af8a86ce7f18b217b7` |

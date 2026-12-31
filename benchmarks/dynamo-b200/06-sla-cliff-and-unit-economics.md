@@ -82,7 +82,7 @@ On the `222.6 GiB` `235B` model (`TP2 x 4`), Narwhal's `p99` TPOT stays at `23.2
 
 ### Operational availability & recovery comparison
 
-| Operational Event | Narwhal (`v0.64.0`+) | NVIDIA Dynamo (`v1.8.0`) | Unit-Economics Impact |
+| Operational Event | Narwhal (`v0.67.0`) | NVIDIA Dynamo (`v1.8.0`) | Unit-Economics Impact |
 | --- | --- | --- | --- |
 | **Live `TP2` `235B` P/D role rebalance (`3–4` shifts / `45 min`)** | **`<= 0.2 ms`** post-drain HTTP flip (`8 / 8` GPUs active `100.0%` of trace) | **`191.6–574.9 s`** per resize (`1,531 s` = **`56.7%` of trace** in degraded rescaling) | **`1.57x`** token TCO (`6.83x` request goodput) advantage on Narwhal |
 | **`1.4x` traffic burst (`300 s`) & recovery** | **`0.44 s` `MTTR`**, `2,558 tok/s/GPU` (`$0.50 / 1M`) at `TPOT <= 15 ms` | **`11.34 s` `MTTR`** (`0` goodput at `15 ms`, `$1.18 / 1M` at `45 ms`) on `8x` agg, **`194.1 s` `MTTR`** (`$5.09 / 1M`) on `4/4` | **`2.34x–10.11x`** lower spike GPU waste |
@@ -106,7 +106,7 @@ At `$4.50 / GPU-hr`, `10,000` B200 GPUs cost **`$394.2M / yr`** (`$262.8M / yr` 
 
 ## 4. Elastic active-GPU scaling unit economics (`v0.67.0`, `--state-timeline`)
 
-Elastic scaling (`d328f64d8`) shrinks active GPU-hours during low-traffic windows and scales back to `8` GPUs via `POST /narwhal/engines` profile reuse. Both `1,200 s` diurnal runs start on `4` GPUs (`Qwen3-235B` `TP2 x 2`) or `2` GPUs (`Qwen4-35B` `TP1 x 2`). Each pool scales out to `8` GPUs around `t = 300 s` and scales back in after `t = 900 s`.
+Elastic scaling shrinks active GPU-hours during low-traffic windows and scales back to `8` GPUs via `POST /narwhal/engines` profile reuse. Both `1,200 s` diurnal runs start on `4` GPUs (`Qwen3-235B` `TP2 x 2`) or `2` GPUs (`Qwen4-35B` `TP1 x 2`). Each pool scales out to `8` GPUs around `t = 300 s` and scales back in after `t = 900 s`.
 
 | Model & Diurnal Trace (`1,200 s`) | `TTFT` / `TPOT` SLA | SLO Attainment (`%`) | Mean Active GPUs | Active vs. Fixed-8 GPU-Hours | Goodput (`tok/s` / Active GPU) | Elastic `TCO / 1M` | Fixed-8 `TCO / 1M` | TCO Change | `Wh / 1k` Goodput Tok |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

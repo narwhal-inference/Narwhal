@@ -22,7 +22,7 @@ The peak `32K`-context coding window schedules `1,973` turns (`3.29 req/s` mean 
 
 | Configuration (`TP2 x 4`) | Role Changes | Offered | Within SLO (`%`) | Goodput (`tok/s/GPU`) | Fleet Mult. | TCO / `1M` Goodput Tok | `Wh / 1k` Goodput Tok | Prefix Hit (`%`) | `p50` / `p95` / `p99` TTFT (ms) | `p50` / `p95` / `p99` TPOT (ms) | Main / Subagent `p99` TPOT (ms) | `200` / `429` / `5xx` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Narwhal Adaptive + Host KV (`128 GiB`, `v0.67.0`)** | **`3` in-place** | `1,973` | `1,778` (**`90.12%`**) | **`261.0`** | **`0.99x`** | **`$4.87`** | **`0.643`** | `47.8` | `279` / `1,349` / `1,782` | **`19.8` / `30.5` / `31.3`** | **`31.6` / `31.1`** | `1,778` / `195` / **`0`** |
+| **Narwhal Adaptive + Host KV (`128 GiB`)** | **`3` in-place** | `1,973` | `1,778` (**`90.12%`**) | **`261.0`** | **`0.99x`** | **`$4.87`** | **`0.643`** | `47.8` | `279` / `1,349` / `1,782` | **`19.8` / `30.5` / `31.3`** | **`31.6` / `31.1`** | `1,778` / `195` / **`0`** |
 | **Narwhal Adaptive (`NVLink cuda_ipc`)** | **`3` in-place** | `1,973` | `1,757` (**`89.05%`**) | **`257.5`** | **`1.00x`** | **`$4.94`** | **`0.660`** | `47.2` | `245` / `1,397` / `1,776` | **`19.4` / `29.8` / `30.6`** | **`31.9` / `30.3`** | `1,759` / `214` / **`0`** |
 | **Dynamo + Live SLA Planner (`cuda_ipc`)** | `0` triggered | `1,973` | `1,483` (`75.16%`) | `223.2` | `1.15x` | `$5.69` | `0.736` | `53.7` | `265` / `10,545` / **`12,299`** | `22.2` / `33.9` / `35.6` | `38.2` / `35.0` | `1,973` / `0` / `0` |
 | **Dynamo `4x TP2` Aggregated** | `0` | `1,973` | `1,466` (`74.30%`) | `225.4` | `1.14x` | `$5.66` | **`0.872`** | `58.2` | `141` / `820` / `1,305` | `16.5` / `47.4` / **`61.9`** | **`88.5`** / `52.7` | `1,973` / `0` / `0` |
@@ -58,7 +58,7 @@ Even at `0.84 req/s`, `Dynamo 4x TP2` Aggregated exhibits **`38.5 ms` aggregate 
 
 Passing `--kv-offloading-size 128` configures `128 GiB` of CPU DRAM per `TP2` engine through vLLM `MultiConnector` (`NixlConnector` plus `OffloadingConnector`). Startup profiling fits `host_cached_ttft` curves (`3.56` to `3.79 us/tok`), and the attestation sidecar indexes `128`-token `CPU` blocks.
 
-On the `1,973`-turn `32K` peak replay (`d328f64d8`), SLO attainment increases from `89.05%` to **`90.12%`** (`1,778 / 1,973`). Every admitted `HTTP 200` response meets both `TTFT <= 2.5 s` and `TPOT <= 35 ms` (`1,778 / 1,778`, `0` `5xx`). Three-tier routing serves `77` host-RAM hit turns (`1,258,752` host-cached tokens) alongside `398` HBM hit turns (`8,774,016` GPU-cached tokens). Offloaded prefix hits lower `kv_capacity` `HTTP 429` refusals from `117` to `76` (`195` total `429`s across all admission gates). Per-GPU goodput rises to **`261.0 tok/s/GPU`** at **`$4.87 / 1M`** goodput tokens and **`0.643 Wh/1k`** (`604.1 W` mean GPU power). The role controller runs `3` in-place `TP2` flips (`2P/2D -> 1P/3D -> 2P/2D -> 1P/3D`) in `0.0` to `0.5 ms` post-drain.
+On the `1,973`-turn `32K` peak replay, enabling host-RAM KV tiering raises SLO attainment from `89.05%` to **`90.12%`** (`1,778 / 1,973`). Every admitted `HTTP 200` response meets both `TTFT <= 2.5 s` and `TPOT <= 35 ms` (`1,778 / 1,778`, `0` `5xx`). Three-tier routing serves `77` host-RAM hit turns (`1,258,752` host-cached tokens) alongside `398` HBM hit turns (`8,774,016` GPU-cached tokens). Offloaded prefix hits lower `kv_capacity` `HTTP 429` refusals from `117` to `76` (`195` total `429`s across all admission gates). Per-GPU goodput rises to **`261.0 tok/s/GPU`** at **`$4.87 / 1M`** goodput tokens and **`0.643 Wh/1k`** (`604.1 W` mean GPU power). The role controller runs `3` in-place `TP2` flips (`2P/2D -> 1P/3D -> 2P/2D -> 1P/3D`) in `0.0` to `0.5 ms` post-drain.
 
 ---
 
@@ -98,7 +98,7 @@ Comparing Part 1 (`Qwen3-235B` `TP2 x 4`) and Part 2 (`Qwen4-35B` `TP1 x 8`) hig
 
 ### 4. Host-RAM KV cache tiering on `256K` hybrid sessions (`v0.67.0`, `--kv-offloading-size 64`)
 
-Setting `--kv-offloading-size 64` allocates `64 GiB` of host DRAM per `TP1` engine (`512 GiB` total) without sticky client session headers. On the `1,200 s` steady trace (`d328f64d8`), SLO attainment rises from `92.71%` and `96.73%` to **`99.93%`** (`4,578` of `4,581` turns). Three-tier routing serves `3,103` host-RAM hit turns (`318,450,816` host-cached tokens) and eliminates `kv_capacity` refusals (`0` `kv_capacity`, `1` `queue` `HTTP 429`).
+Setting `--kv-offloading-size 64` allocates `64 GiB` of host DRAM per `TP1` engine (`512 GiB` total) without sticky client session headers. On the `1,200 s` steady trace, SLO attainment rises from `92.71%` and `96.73%` to **`99.93%`** (`4,578` of `4,581` turns). Three-tier routing serves `3,103` host-RAM hit turns (`318,450,816` host-cached tokens) and eliminates `kv_capacity` refusals (`0` `kv_capacity`, `1` `queue` `HTTP 429`).
 
 Unit cost matches sticky `Dynamo 8x` Aggregated at **`$2.54 / 1M`** (`499.5 tok/s/GPU`) with `13.2%` lower energy (`0.264` vs. `0.304 Wh/1k`). Aggregate `p99` TPOT stays at `7.59 ms` (`7.59 ms` on main turns and `7.55 ms` on subagents). Under a stricter `TTFT <= 2.5 s` and `TPOT <= 12 ms` threshold, host-tiered `Narwhal` still reaches `97.56%` attainment (`4,469 / 4,581`).
 
