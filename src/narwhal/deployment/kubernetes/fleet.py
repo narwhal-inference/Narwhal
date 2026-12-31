@@ -15,13 +15,14 @@ from ..spec.fleet_resource import identity as fleet_resource
 
 FLEET_REQUEST = fleet_resource.FLEET_REQUEST
 WATCH_REQUEST = fleet_resource.WATCH_REQUEST
-VERBS = ("status", "drain", "readmit", "join", "remove", "restart", "reset")
-ACTIONS = ("drain", "readmit", "join", "remove", "restart", "reset")
+VERBS = ("status", "drain", "readmit", "join", "remove", "restart", "reset", "cordon", "restore")
+ACTIONS = ("drain", "readmit", "join", "remove", "restart", "reset", "cordon", "restore")
 ROUTER_ROLES = ("router", "standby-router")
 JOIN_RELEASE = "0.66.0"
 ROUTER_RESTART_RELEASE = "0.66.0"
 WAIT_RELEASE = "0.66.0"
 WATCH_RELEASE = "0.66.0"
+WARM_STANDBY_RELEASE = "0.68.0"
 NONCE = re.compile(r"[0-9a-f]{32}")
 ENGINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 ENTRY_IID = re.compile(r"[A-Za-z0-9._-]+")
@@ -59,6 +60,9 @@ class Request:
     allow_outage: bool = False
     wait: bool = False
     timeout_s: float | None = None
+    node: str | None = None
+    group: str | None = None
+    all_engines: bool = False
 
     def __post_init__(self) -> None:
         problems, canonical = _check_request(
@@ -71,6 +75,9 @@ class Request:
             self.allow_outage,
             self.wait,
             self.timeout_s,
+            self.node,
+            self.group,
+            self.all_engines,
         )
         if canonical is not None:
             object.__setattr__(self, "entry", canonical)
@@ -101,6 +108,12 @@ class Request:
             payload["wait"] = True
         if self.timeout_s is not None:
             payload["timeoutS"] = self.timeout_s
+        if self.node is not None:
+            payload["node"] = self.node
+        if self.group is not None:
+            payload["group"] = self.group
+        if self.all_engines:
+            payload["all"] = True
         return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
     @classmethod
@@ -123,10 +136,13 @@ class Request:
             "allowOutage",
             "wait",
             "timeoutS",
+            "node",
+            "group",
+            "all",
         }:
             raise ValueError(
                 f"{FLEET_REQUEST} holds only nonce, verb, engines, deadlineS, entry, wave, role, "
-                "allowOutage, wait and timeoutS"
+                "allowOutage, wait, timeoutS, node, group and all"
             )
         engines = found.get("engines", [])
         deadline = found.get("deadlineS")
@@ -136,6 +152,17 @@ class Request:
         allow_outage = found.get("allowOutage", False)
         wait = found.get("wait", False)
         timeout = found.get("timeoutS")
+        node = found.get("node")
+        group = found.get("group")
+        all_engines = found.get("all", False)
+        if not isinstance(wave, bool):
+            raise ValueError(f"{FLEET_REQUEST}: wave must be a boolean")
+        if not isinstance(allow_outage, bool):
+            raise ValueError(f"{FLEET_REQUEST}: allowOutage must be a boolean")
+        if not isinstance(wait, bool):
+            raise ValueError(f"{FLEET_REQUEST}: wait must be a boolean")
+        if not isinstance(all_engines, bool):
+            raise ValueError(f"{FLEET_REQUEST}: all must be a boolean")
         if (
             not isinstance(engines, list)
             or (
@@ -143,19 +170,18 @@ class Request:
                 and (isinstance(deadline, bool) or not isinstance(deadline, int | float))
             )
             or (entry is not None and not isinstance(entry, dict))
-            or not isinstance(wave, bool)
             or (role is not None and not isinstance(role, str))
-            or not isinstance(allow_outage, bool)
-            or not isinstance(wait, bool)
             or (
                 timeout is not None
                 and (isinstance(timeout, bool) or not isinstance(timeout, int | float))
             )
+            or (node is not None and not isinstance(node, str))
+            or (group is not None and not isinstance(group, str))
         ):
             raise ValueError(
                 f"{FLEET_REQUEST}: engines must be a list, deadlineS and timeoutS numbers of "
-                "seconds, entry must be an engine entry object, wave must be a boolean, "
-                "allowOutage must be a boolean, wait must be a boolean and role must be a string"
+                "seconds, entry must be an engine entry object, and role, node and group must "
+                "be strings"
             )
         return cls(
             str(found.get("nonce", "")) if isinstance(found.get("nonce"), str) else "",
@@ -168,6 +194,9 @@ class Request:
             allow_outage,
             wait,
             None if timeout is None else float(timeout),
+            node,
+            group,
+            all_engines,
         )
 
 
@@ -267,10 +296,24 @@ def check(
     allow_outage: bool = False,
     wait: bool = False,
     timeout_s: float | None = None,
+    node: str | None = None,
+    group: str | None = None,
+    all_engines: bool = False,
 ) -> list[str]:
     """Validate fleet request arguments and return any error messages."""
     return _check_request(
-        verb, engines, deadline_s, entry, wave, role, allow_outage, wait, timeout_s
+        verb,
+        engines,
+        deadline_s,
+        entry,
+        wave,
+        role,
+        allow_outage,
+        wait,
+        timeout_s,
+        node,
+        group,
+        all_engines,
     )[0]
 
 
@@ -284,6 +327,9 @@ def _check_request(
     allow_outage: bool = False,
     wait: bool = False,
     timeout_s: float | None = None,
+    node: str | None = None,
+    group: str | None = None,
+    all_engines: bool = False,
 ) -> tuple[list[str], dict[str, Any] | None]:
     """Validate fleet request fields and return `(problems, canonical_entry)`."""
     problems = []
@@ -349,8 +395,30 @@ def _check_request(
                 problems.append(
                     "restart engine ID must hold only letters, digits, '.', '_' and '-'"
                 )
+    elif verb == "cordon":
+        selectors = sum(bool(x) for x in (engines, node, group))
+        if selectors != 1:
+            problems.append("cordon names engines, node, or group")
+        if all_engines:
+            problems.append("all goes with restore only")
+    elif verb == "restore":
+        selectors = sum(bool(x) for x in (engines, node, group, all_engines))
+        if selectors != 1:
+            problems.append("restore names engines, node, group, or all")
     elif engines:
         problems.append(f"{verb} names no engine")
+    if verb not in ("cordon", "restore"):
+        if node is not None:
+            problems.append("node goes with cordon or restore only")
+        if group is not None:
+            problems.append("group goes with cordon or restore only")
+        if all_engines:
+            problems.append("all goes with restore only")
+    for label, selector_val in (("node", node), ("group", group)):
+        if selector_val is not None and (
+            not isinstance(selector_val, str) or not ENGINE.fullmatch(selector_val)
+        ):
+            problems.append(f"{label} must be a valid node or group name")
     if len(engines) > MAX_ENGINES or not all(
         isinstance(iid, str) and ENGINE.fullmatch(iid) for iid in engines
     ):
@@ -358,8 +426,8 @@ def _check_request(
     elif len(set(engines)) != len(engines):
         problems.append("engines names each engine once")
     if deadline_s is not None:
-        if verb not in ("drain", "remove", "restart"):
-            problems.append("deadlineS goes with drain, remove or restart only")
+        if verb not in ("drain", "remove", "restart", "cordon"):
+            problems.append("deadlineS goes with drain, remove, restart or cordon only")
         elif not (math.isfinite(deadline_s) and 0 < deadline_s <= MAX_DEADLINE_SECONDS):
             problems.append(f"deadlineS must be positive seconds, at most {MAX_DEADLINE_SECONDS:g}")
     if timeout_s is not None:
@@ -398,6 +466,8 @@ def required_controller_release(
 ) -> str:
     """Return the minimum controller release required for a fleet request."""
     _ = wave
+    if verb in ("cordon", "restore"):
+        return WARM_STANDBY_RELEASE
     if wait:
         return WAIT_RELEASE
     if verb == "restart" and role is not None:
@@ -414,6 +484,10 @@ def stale_controller_error(
     wait: bool = False,
 ) -> bool:
     """Return True when `error` indicates an older controller release refused `verb`."""
+    if verb in ("cordon", "restore"):
+        return "holds only nonce, verb, engines" in error or (
+            "verb must be one of" in error and f"not {verb!r}" in error
+        )
     if wait and verb in ("drain", "remove"):
         return "holds only nonce, verb, engines" in error or (
             "verb must be one of" in error and f"not {verb!r}" in error

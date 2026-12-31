@@ -38,7 +38,7 @@ from ..terminal.activity_view import notify_completion
 from ..terminal.confirm import add_yes_argument, confirm_blast_radius
 from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
-from . import actions, record, restart
+from . import actions, record, restart, warm_standby
 from .routers import NoController, RouterClient
 from .watch import READ_SECONDS, Reader
 
@@ -59,6 +59,10 @@ DESCRIPTIONS = {
     "remove": "Drain one engine and remove it from the router's membership.",
     "restart": "Drain and restart one engine, or restart one router with --role, and check "
     "readiness.",
+    "cordon": "Drain selected engines, stop their processes to release GPU memory, and keep "
+    "their warm host-RAM checkpoint cache and profiles.",
+    "restore": "Verify the warm host-RAM checkpoint cache, restart cordoned engines, check "
+    "attestation, and readmit them to placement.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -157,6 +161,37 @@ def add_commands(commands: Any) -> None:
             verb._one_of = (("engine", "ENGINE"), ("role", "--role"))
         if name == "readmit":
             verb.add_argument("engines", nargs="+", metavar="ENGINE", help="one or more engine IDs")
+        if name == "cordon":
+            verb.add_argument("engines", nargs="*", metavar="ENGINE", help="one or more engine IDs")
+            verb.add_argument(
+                "--node",
+                metavar="NODE",
+                help="host or node name whose engines to cordon",
+            )
+            verb.add_argument(
+                "--group",
+                metavar="GROUP",
+                help="node prefix or engine group selector whose engines to cordon",
+            )
+        if name == "restore":
+            verb.add_argument(
+                "engines", nargs="*", metavar="ENGINE", help="one or more cordoned engine IDs"
+            )
+            verb.add_argument(
+                "--node",
+                metavar="NODE",
+                help="host or node name whose cordoned engines to restore",
+            )
+            verb.add_argument(
+                "--group",
+                metavar="GROUP",
+                help="node prefix or engine group selector whose cordoned engines to restore",
+            )
+            verb.add_argument(
+                "--all",
+                action="store_true",
+                help="restore every cordoned engine",
+            )
         if name == "join":
             verb.add_argument(
                 "engine",
@@ -273,7 +308,7 @@ def add_commands(commands: Any) -> None:
             help="Kubernetes namespace for --target kubernetes "
             "(default: namespace from the fleet file or run directory)",
         )
-        if name in ("drain", "remove", "restart"):
+        if name in ("drain", "remove", "restart", "cordon"):
             verb.add_argument(
                 "--deadline",
                 type=_deadline,
@@ -300,6 +335,10 @@ def add_commands(commands: Any) -> None:
             if name == "remove"
             else ", for the restart to finish"
             if name == "restart"
+            else ", for the cordon drain and stop to finish"
+            if name == "cordon"
+            else ", for the restore and readmission to finish"
+            if name == "restore"
             else ""
         )
         verb.add_argument(
@@ -352,6 +391,29 @@ def _check(args: argparse.Namespace) -> None:
             raise ValueError("--deadline applies when restarting an engine, not --role")
         if getattr(args, "allow_outage", False) and getattr(args, "role", None) is None:
             raise ValueError("--allow-outage applies with --role only")
+    if args.action == "cordon":
+        selectors = sum(
+            bool(x)
+            for x in (
+                getattr(args, "engines", None),
+                getattr(args, "node", None),
+                getattr(args, "group", None),
+            )
+        )
+        if selectors != 1:
+            raise ValueError("cordon takes one of ENGINE..., --node NODE, or --group GROUP")
+    if args.action == "restore":
+        selectors = sum(
+            bool(x)
+            for x in (
+                getattr(args, "engines", None),
+                getattr(args, "node", None),
+                getattr(args, "group", None),
+                getattr(args, "all", False),
+            )
+        )
+        if selectors != 1:
+            raise ValueError("restore takes one of ENGINE..., --node NODE, --group GROUP, or --all")
     if args.target == "local":
         if getattr(args, "namespace", None) is not None:
             raise ValueError(
@@ -361,9 +423,9 @@ def _check(args: argparse.Namespace) -> None:
             raise ValueError(
                 "--router names a router on SSH hosts; --target local reads the run directory"
             )
-        if args.action == "restart":
+        if args.action in ("restart", "cordon", "restore"):
             raise ValueError(
-                "restart replaces an engine or router container or pod on ssh or kubernetes; "
+                f"{args.action} manages engine containers or pods on ssh or kubernetes; "
                 "for a local fleet, run narwhal deploy down --target local and "
                 "narwhal deploy run --target local"
             )
@@ -393,9 +455,10 @@ def _check(args: argparse.Namespace) -> None:
         raise ValueError(
             "join ENGINE needs --run, whose fleet file the routers loaded, or --entry FILE"
         )
-    if args.action == "restart" and (args.fleet is None or args.run is None):
+    if args.action in ("restart", "cordon", "restore") and (args.fleet is None or args.run is None):
         raise ValueError(
-            "restart needs --fleet and --run, the fleet file and run directory of narwhal deploy"
+            f"{args.action} needs --fleet and --run, the fleet file and run directory of "
+            "narwhal deploy"
         )
 
 
@@ -784,6 +847,19 @@ def _fleet_live_context(
     elif args.action == "join":
         target_label = str(getattr(args, "engine", None) or getattr(args, "entry", None) or "")
         steps = ("join",)
+    elif args.action == "cordon":
+        target_label = str(
+            getattr(args, "node", None) or getattr(args, "group", None) or ""
+        ) or ", ".join(getattr(args, "engines", None) or ())
+        steps = ("drain", "stop")
+    elif args.action == "restore":
+        target_label = (
+            "all"
+            if getattr(args, "all", False)
+            else str(getattr(args, "node", None) or getattr(args, "group", None) or "")
+            or ", ".join(getattr(args, "engines", None) or ())
+        )
+        steps = ("verify-cache", "start", "readmit")
     else:
         target_label = "fleet"
         steps = ("reset",)
@@ -861,9 +937,9 @@ def _ssh(
         else None
     )
 
-    if args.action == "restart":
+    if args.action in ("restart", "cordon", "restore"):
         if directory is None:
-            raise ValueError("restart needs the run directory of narwhal deploy run")
+            raise ValueError(f"{args.action} needs the run directory of narwhal deploy run")
 
         @contextlib.contextmanager
         def open_client() -> Iterator[RouterClient]:
@@ -876,6 +952,27 @@ def _ssh(
                 )
 
         with _fleet_live_context(args, console) as live_view:
+            on_prog = live_view.on_progress if live_view is not None else None
+            on_tick = live_view.on_drain_tick if live_view is not None else None
+            if args.action == "cordon":
+                return warm_standby.ssh_cordon(
+                    args,
+                    loaded=loaded,
+                    directory=directory,
+                    timeout_s=timeout,
+                    open_client=open_client,
+                    on_progress=on_prog,
+                    on_drain_tick=on_tick,
+                )
+            if args.action == "restore":
+                return warm_standby.ssh_restore(
+                    args,
+                    loaded=loaded,
+                    directory=directory,
+                    timeout_s=timeout,
+                    open_client=open_client,
+                    on_progress=on_prog,
+                )
             return restart.ssh_restart(
                 args,
                 loaded=loaded,
@@ -883,8 +980,8 @@ def _ssh(
                 timeout_s=timeout,
                 open_client=open_client,
                 urls=urls,
-                on_progress=live_view.on_progress if live_view is not None else None,
-                on_drain_tick=live_view.on_drain_tick if live_view is not None else None,
+                on_progress=on_prog,
+                on_drain_tick=on_tick,
                 emit_plain=live_view is None,
             )
 
@@ -1003,6 +1100,12 @@ def _kubernetes(
         extra["allow_outage"] = True
     if wait:
         extra["wait"] = True
+    if getattr(args, "node", None) is not None:
+        extra["node"] = str(args.node)
+    if getattr(args, "group", None) is not None:
+        extra["group"] = str(args.group)
+    if getattr(args, "all", False):
+        extra["all_engines"] = True
     with _fleet_live_context(args, console) as live_view:
         if live_view is not None:
             live_view.on_progress(
@@ -1556,13 +1659,16 @@ def _print(document: Mapping[str, Any], *, console: Console | None = None) -> No
         elif found is not None and membership is not None:
             print("Every engine matches the fleet file.")
         return
-    if document["action"] == "restart":
+    if document["action"] in ("restart", "cordon", "restore"):
         if active is not None:
             _print_restart_rich(active, document)
             return
+        formatter = (
+            restart.format_step if document["action"] == "restart" else warm_standby.format_step
+        )
         for step in document.get("steps") or []:
             if not step.get("printed"):
-                for line in restart.format_step(step):
+                for line in formatter(step):
                     print(line)
         return
     if active is not None:
@@ -2219,6 +2325,24 @@ def _confirm_fleet_action(args: argparse.Namespace) -> bool:
             ),
             assume_yes=assume_yes,
         )
+    if args.action == "cordon":
+        selector = (
+            f"--node {args.node}"
+            if getattr(args, "node", None)
+            else f"--group {args.group}"
+            if getattr(args, "group", None)
+            else " ".join(getattr(args, "engines", None) or ())
+        )
+        return confirm_blast_radius(
+            command="narwhal fleet",
+            action=f"cordon {selector}".strip(),
+            target_summary=_fleet_target_summary(args),
+            impact=(
+                "Drains selected engines from placement and stops their processes to release GPU "
+                "memory while preserving the warm host-RAM checkpoint cache."
+            ),
+            assume_yes=assume_yes,
+        )
     if args.action == "remove":
         engine_id = str((getattr(args, "engines", None) or [""])[0])
         return confirm_blast_radius(
@@ -2318,7 +2442,7 @@ def run(args: argparse.Namespace) -> int:
     _annotate_remove(document, None if args.run is None else args.run.resolve())
     _print(document, console=tty_console)
     if tty_console is not None and (
-        args.action == "restart"
+        args.action in ("restart", "cordon", "restore")
         or (args.action in ("drain", "remove") and bool(getattr(args, "wait", False)))
     ):
         notify_completion(
@@ -2326,7 +2450,7 @@ def run(args: argparse.Namespace) -> int:
             title=f"narwhal fleet {args.action}",
             status=str(document.get("outcome") or "done"),
         )
-    if args.action == "restart" and isinstance(document.get("steps"), list):
+    if args.action in ("restart", "cordon", "restore") and isinstance(document.get("steps"), list):
         document["steps"] = [
             {k: v for k, v in step.items() if k != "printed"} for step in document["steps"]
         ]

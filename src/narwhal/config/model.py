@@ -161,6 +161,28 @@ class HardwareSpec:
 
 
 @dataclass(frozen=True)
+class WarmStandbyConfig:
+    """Host-RAM checkpoint prestaging settings for warm engine cordon and restore."""
+
+    enabled: bool = False
+    size_limit: str = ""
+    min_host_ram_reserve_gib: int = 32
+    tmpfs_path: str = ""
+
+    def fields(self) -> dict[str, str | int | bool]:
+        """Return warm-standby fields as a dictionary."""
+        out: dict[str, str | int | bool] = {
+            "enabled": self.enabled,
+            "min_host_ram_reserve_gib": self.min_host_ram_reserve_gib,
+        }
+        if self.size_limit:
+            out["size_limit"] = self.size_limit
+        if self.tmpfs_path:
+            out["tmpfs_path"] = self.tmpfs_path
+        return out
+
+
+@dataclass(frozen=True)
 class ProfileValidationPolicy:
     """Maximum decode fit and cross-validation MAPE values accepted for engine profiles."""
 
@@ -251,6 +273,7 @@ class FleetConfig:
     engine_contract: EngineContract | None = None
     hardware: HardwareSpec | None = None
     autoscaling: AutoscalingConfig | None = None
+    warm_standby: WarmStandbyConfig | None = None
     profile_validation: ProfileValidationPolicy = field(default_factory=ProfileValidationPolicy)
     source_sha256: str = field(default="", compare=False, repr=False)
 

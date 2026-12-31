@@ -16,6 +16,7 @@ from ...engines.pod_identity import SERVICE_ACCOUNT
 from ...runtime.control_token import ROUTER_TOKEN_ENV
 from .. import credential_files
 from ..pipeline import stages
+from ..spec import warm_standby
 from ..spec.fleet_resource.identity import ATTESTATION_KEY_MOUNT, ATTESTATION_KEY_SECRET
 from . import checkpoint as checkpoint_module
 from . import pod
@@ -247,6 +248,7 @@ def pod_settings(env: dict[str, str], record: dict, plan: dict) -> dict:
     if runtime_class and not re.fullmatch(DNS_SUBDOMAIN, runtime_class):
         raise ValueError(f"set {RUNTIME_CLASS_ENV} to a RuntimeClass name, or leave it unset")
     secret = api_key_secret(env)
+    ws = warm_standby.from_env(env)
     hca, port = (None, None) if tcp else hca_device(record)
     budget = stages.seconds(
         "NARWHAL_STAGE_" + RUNTIME_CHECK_STAGE.upper().replace("-", "_") + "_TIMEOUT_SECONDS",
@@ -266,6 +268,7 @@ def pod_settings(env: dict[str, str], record: dict, plan: dict) -> dict:
         "sidecar_group": run_as(env)[1],
         **({"api_key_secret": secret} if secret is not None else {}),
         **({"runtime_class": runtime_class} if runtime_class else {}),
+        **({"warm_standby": {"size_limit": ws.size_limit}} if ws is not None else {}),
         "seccomp_unconfined": rocm_launch(record, gpu),
         "runtime_check_seconds": budget,
         "pod_files_sha256": {name: digest(path) for name, path in pod_files(plan).items()},
@@ -379,12 +382,40 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
         if plan["kv_events"] is not None
         else []
     )
+    ws = settings.get("warm_standby")
+    ws_rw = (
+        [{"name": warm_standby.WARM_STANDBY_VOLUME, "mountPath": warm_standby.WARM_STANDBY_MOUNT}]
+        if isinstance(ws, Mapping) and ws.get("size_limit")
+        else []
+    )
+    ws_ro = (
+        [
+            {
+                "name": warm_standby.WARM_STANDBY_VOLUME,
+                "mountPath": warm_standby.WARM_STANDBY_MOUNT,
+                "readOnly": True,
+            }
+        ]
+        if ws_rw
+        else []
+    )
+    ws_volume = (
+        [
+            {
+                "name": warm_standby.WARM_STANDBY_VOLUME,
+                "emptyDir": {"medium": "Memory", "sizeLimit": str(ws["size_limit"])},
+            }
+        ]
+        if ws_rw
+        else []
+    )
     engine_volume = {"name": "narwhal-engine", "mountPath": str(pod.ENGINE)}
     serving = [
         *delivered,
         {"name": "cache", "mountPath": "/root/.cache"},
         {"name": "shm", "mountPath": "/dev/shm"},
         *events,
+        *ws_ro,
     ]
     env = pod_env(run, plan)
     limits = {settings["gpu_resource"]: str(settings["gpus"])}
@@ -416,7 +447,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                 "image": plan["image"],
                 "command": command("checkpoint", str(settings["sidecar_user"])),
                 "env": env[: len(DOWNWARD_ENV)],
-                "volumeMounts": [*delivered, state(False)],
+                "volumeMounts": [*delivered, *ws_rw, state(False)],
                 "securityContext": {
                     "runAsUser": ENGINE_USER,
                     "runAsGroup": ENGINE_USER,
@@ -462,6 +493,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
                 [
                     hooks,
                     model,
+                    *ws_ro,
                     *events,
                     engine_volume,
                     state(False),
@@ -481,6 +513,7 @@ def pod_spec(run: Path, plan: dict, probe: list[str], maps: tuple[str, str, str]
             {"name": EVIDENCE_VOLUME, "emptyDir": {}},
             {"name": "cache", "emptyDir": {}},
             {"name": "shm", "emptyDir": {"medium": "Memory"}},
+            *ws_volume,
             *([{"name": "kv-events", "emptyDir": {}}] if plan["kv_events"] is not None else []),
             {"name": "narwhal-engine", "emptyDir": {"sizeLimit": ENGINE_VOLUME_LIMIT}},
             *credential_volume(plan, ENGINE_CREDENTIALS, plan_launcher(plan).api_key_env),

@@ -19,7 +19,7 @@ from ...runtime.control_token import ROUTER_TOKEN_ENV
 from .. import model_fetch
 from ..capacity import fabric_budget
 from ..launch_engine.plan import API_KEY_ENV
-from . import fleet_env, release_manifest, router_settings, topology
+from . import fleet_env, release_manifest, router_settings, topology, warm_standby
 from .fleet_env import stage_timeout_env, structural_problems
 from .fleet_resource import engines as fleet_resource_engines
 from .fleet_resource import identity as fleet_resource
@@ -132,6 +132,10 @@ FIELDS: tuple[tuple[str, str], ...] = (
     ("NARWHAL_ENGINE_IMAGE", "spec.engines.image"),
     ("NARWHAL_ENGINE_MODEL_NAME", "spec.engines.model.name"),
     ("NARWHAL_MODEL_TREE_SHA256", "spec.engines.model.treeSha256"),
+    (warm_standby.ENABLED_ENV, "spec.engines.warmStandby.enabled"),
+    (warm_standby.SIZE_LIMIT_ENV, "spec.engines.warmStandby.sizeLimit"),
+    (warm_standby.RESERVE_GIB_ENV, "spec.engines.warmStandby.minHostRamReserveGib"),
+    (warm_standby.TMPFS_PATH_ENV, "spec.engines.warmStandby.tmpfsPath"),
     ("NARWHAL_MODEL_PATH", "spec.engines.model.file, below spec.ssh.modelDir or the model volume"),
     ("NARWHAL_MODEL_SHA256", "spec.engines.model.fileSha256"),
     *(
@@ -295,6 +299,27 @@ def check_document(document: Mapping[str, Any], *, target: str) -> list[str]:
                 "set spec.engines.nodes[].gpus on every entry, or set spec.engines.gpusPerEngine "
                 "as the default"
             )
+        ws = engines.get("warmStandby")
+        if isinstance(ws, dict):
+            if ws.get("enabled") is True and not ws.get("sizeLimit"):
+                problems.append(
+                    "set spec.engines.warmStandby.sizeLimit when warmStandby.enabled is true"
+                )
+            if ws.get("sizeLimit"):
+                try:
+                    warm_standby.parse_quantity_bytes(str(ws["sizeLimit"]))
+                except ValueError as error:
+                    problems.append(str(error))
+            if ws.get("tmpfsPath") is not None:
+                if target == "kubernetes":
+                    problems.append(
+                        "remove spec.engines.warmStandby.tmpfsPath, which applies to SSH hosts only"
+                    )
+                else:
+                    try:
+                        warm_standby.validate_tmpfs_path(str(ws["tmpfsPath"]))
+                    except ValueError as error:
+                        problems.append(str(error))
     if target == "ssh" and isinstance(engines, dict):
         model = engines.get("model")
         if "image" not in engines:
@@ -653,6 +678,17 @@ def ssh_env(
     if fetch and secrets.get(MODEL_TOKEN):
         env[model_fetch.TOKEN_ENV] = MODEL_TOKEN_VARIABLE
         env[MODEL_TOKEN_VARIABLE] = str(secrets[MODEL_TOKEN])
+
+    ws = _block(engines, "warmStandby")
+    if ws and ws.get("enabled"):
+        env[warm_standby.ENABLED_ENV] = "true"
+        _put(env, warm_standby.SIZE_LIMIT_ENV, ws, "sizeLimit")
+        _put(env, warm_standby.RESERVE_GIB_ENV, ws, "minHostRamReserveGib")
+        _put(env, warm_standby.TMPFS_PATH_ENV, ws, "tmpfsPath")
+        try:
+            warm_standby.from_env(env)
+        except ValueError as error:
+            problems.append(str(error))
 
     shared_ports = _block(engines, "ports")
     for key, name in PORT_FIELDS:

@@ -55,6 +55,20 @@ Engine container image, served model checkpoint, and, on Kubernetes, the volume 
 - `engines.modelVolume.csi.readOnly`: the model volume is mounted read-only.
 - `engines.modelVolume.csi.volumeAttributes`: an attribute name holds at most 253 characters.
 
+### Warm standby
+
+Opt-in host-RAM checkpoint prestaging for cordoned engines. `discover` checks host `MemAvailable` and refuses to pin shards when free RAM would fall below `minHostRamReserveGib`.
+
+| Field | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `engines.warmStandby` | | Object | Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, mounts a memory-backed `emptyDir` volume on engine pods. On SSH hosts, stages verified read-only shards in a bounded tmpfs directory. |
+| `engines.warmStandby.enabled` | `false` | `true` or `false` | Keep verified read-only checkpoint shards in host RAM for warm restore. |
+| `engines.warmStandby.sizeLimit` | | Kubernetes quantity, at most 32 characters | Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when `warmStandby.enabled` is true. |
+| `engines.warmStandby.minHostRamReserveGib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover refuses to pin shards when headroom drops below this reserve. |
+| `engines.warmStandby.tmpfsPath` | | Absolute path, at most 4096 characters | Bounded tmpfs checkpoint cache path on SSH engine hosts, such as /mnt/narwhal-warm-standby. Must not hold a `.` or `..` segment. Must not be or lie in a node's system, kubelet or container runtime directory. SSH hosts only. |
+
+- `engines.warmStandby`: set `sizeLimit` when `warmStandby.enabled` is true.
+
 ### Placement and connection
 
 Node and GPU placement inputs for `discover`, plus the interface, ports, and API key used by engines and routers to connect. Omit `engines.nodes` to let `discover` derive the engine layout automatically.

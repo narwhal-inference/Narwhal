@@ -198,6 +198,52 @@ With `--role`, `restart` runs `stop`, `start`, and `verify` for `router` or `sta
 | `refused` | 1 | A precheck or the primary router refused the request before draining an engine or stopping a router. |
 | `failed` | 4 | No router controls the fleet or a router did not respond. A restart step failed. `restart` prints `Continue with: <command>`. |
 
+## `narwhal fleet cordon`
+
+Drain selected engines, stop their processes to release GPU memory, and keep their warm host-RAM checkpoint cache and profiles.
+
+```text
+narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
+                     [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
+                     [--namespace NAME] [--deadline SECONDS] [--yes] [--timeout SECONDS]
+                     [ENGINE ...]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ENGINE` | list of strings | | One or more engine IDs. |
+| `--node` | string | | Host or node name whose engines to cordon. |
+| `--group` | string | | Node prefix or engine group selector whose engines to cordon. |
+| `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
+| `--run` | path | existing run directory for the fleet | Deploy run directory with the loaded fleet manifest and action log. |
+| `--router` | string, repeatable | | Direct router base URL on SSH hosts, overriding fleet-file routers. Repeat for each router in a pair. |
+| `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
+| `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
+| `--yes`, `-y` | flag | | Skip interactive confirmation prompts for traffic-impacting actions. |
+| `--timeout` | float | 600 | Seconds allowed for each router request, for the cordon drain and stop to finish and for the response of the fleet controller. |
+
+## `narwhal fleet restore`
+
+Verify the warm host-RAM checkpoint cache, restart cordoned engines, check attestation, and readmit them to placement.
+
+```text
+narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] [--all]
+                      [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
+                      [--namespace NAME] [--timeout SECONDS] [ENGINE ...]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ENGINE` | list of strings | | One or more cordoned engine IDs. |
+| `--node` | string | | Host or node name whose cordoned engines to restore. |
+| `--group` | string | | Node prefix or engine group selector whose cordoned engines to restore. |
+| `--all` | flag | | Restore every cordoned engine. |
+| `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
+| `--run` | path | existing run directory for the fleet | Deploy run directory with the loaded fleet manifest and action log. |
+| `--router` | string, repeatable | | Direct router base URL on SSH hosts, overriding fleet-file routers. Repeat for each router in a pair. |
+| `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
+| `--timeout` | float | 600 | Seconds allowed for each router request, for the restore and readmission to finish and for the response of the fleet controller. |
+
 ## `narwhal fleet reset`
 
 Readmit each drained or blocked engine and join each engine that is in the fleet file and missing from the membership.

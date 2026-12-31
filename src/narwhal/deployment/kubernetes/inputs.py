@@ -30,7 +30,7 @@ from ..launch_engine.plan import API_KEY_ENV
 from ..pipeline.graph import INPUT as INPUT_FACT
 from ..pipeline.runner.contract import Input
 from ..provision import discovery
-from ..spec import fleet_env, router_settings
+from ..spec import fleet_env, router_settings, warm_standby
 from ..spec.fleet_env import VolumePolicy, check_model_volume, variable_fact
 from ..spec.fleet_resource import identity as fleet_resource
 from ..spec.fleet_resource.identity import (
@@ -77,6 +77,9 @@ POD_INPUTS = (
     SIDECAR_USER,
     RUN_AS_USER,
     RUN_AS_GROUP,
+    warm_standby.ENABLED_ENV,
+    warm_standby.SIZE_LIMIT_ENV,
+    warm_standby.RESERVE_GIB_ENV,
 )
 NODE_NAME = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_KUBERNETES_NODE")
 SIZE_ENTRY = re.compile(
@@ -513,6 +516,10 @@ def inputs(env: Mapping[str, str], *, policy: VolumePolicy | None = None) -> dic
             "treeSha256 for every engine"
         )
     problems.extend(router_settings.problems(env))
+    try:
+        warm_standby.from_env(env)
+    except ValueError as error:
+        problems.append(str(error))
     if problems:
         raise InputError(list(dict.fromkeys(problems)))
     facts: dict[str, dict[str, str]] = {

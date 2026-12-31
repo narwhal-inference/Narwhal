@@ -145,6 +145,8 @@ def document(config: FleetConfig) -> dict[str, Any]:
         out["hardware"] = config.hardware.fields()
     if config.autoscaling is not None:
         out["autoscaling"] = config.autoscaling.fields()
+    if config.warm_standby is not None:
+        out["warm_standby"] = config.warm_standby.fields()
     return versioned(FLEET, out)
 
 

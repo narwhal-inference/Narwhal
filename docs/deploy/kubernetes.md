@@ -133,6 +133,23 @@ kubectl create secret generic model-token --namespace narwhal \
           key: token
 ```
 
+### Keep checkpoints warm in host RAM
+
+Skip this step unless you cordon and restore engines for elastic capacity.
+
+Set `spec.engines.warmStandby` to mount a memory-backed `emptyDir` volume with `sizeLimit` on every engine pod:
+
+```yaml
+spec:
+  engines:
+    warmStandby:
+      enabled: true
+      sizeLimit: 96Gi
+      minHostRamReserveGib: 32
+```
+
+During `discover`, the controller checks node `MemAvailable` and refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`. Leaving `warmStandby` unset or `enabled: false` keeps engine pod manifests unchanged. See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) and [Engines and model](../reference/configuration/engines.md#warm-standby).
+
 ## Supply your own secrets
 
 Skip this step to let the controller generate fleet-owned Secrets `narwhal-router-token` (key `token`) and `narwhal-engine-key` (key `key`). The controller always generates the attestation key in `narwhal-attestation-key` (key `key`). See [Signed attestations](../concepts/attestation.md#signed-attestations).

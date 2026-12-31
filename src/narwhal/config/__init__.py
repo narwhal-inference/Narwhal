@@ -8,6 +8,7 @@ from .model import (
     FleetConfig,
     HardwareSpec,
     ProfileValidationPolicy,
+    WarmStandbyConfig,
 )
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "HardwareSpec",
     "ProfileValidationPolicy",
     "Thresholds",
+    "WarmStandbyConfig",
 ]

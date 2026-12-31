@@ -39,7 +39,7 @@ from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Cancelled, Interrupted, Outcome
 from ...provision import discovery
 from ...provision.engine_launch import check_hardware, load_launches, profiling_limits
-from ...spec import fleet_env, router_settings, topology
+from ...spec import fleet_env, router_settings, topology, warm_standby
 from ...spec.fleet_resource import identity as fleet_resource
 from ...spec.fleet_resource.identity import FABRIC_IMAGE_ENV
 from ...spec.hosts import Host
@@ -564,6 +564,7 @@ class Nodes:
             checkpoints[role] = checkpoint
             write_json(context.directory / "inspection" / f"{role}.json", observed)
             write_json(context.directory / "inspection" / f"{role}-checkpoint.json", checkpoint)
+        self._check_warm_standby_ram(env, observations, checkpoints)
         self._write_records(context, observations)
         values = derived.written()
         if not self.deployment.env.get(GPU_RESOURCE):
@@ -572,6 +573,40 @@ class Nodes:
         if unpinned:
             self.pin_tree(tree)
         return Outcome({"topology": derived.product()})
+
+    def _check_warm_standby_ram(
+        self,
+        env: Mapping[str, str],
+        observations: Mapping[str, Mapping[str, Any]],
+        checkpoints: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        """Validate node host-RAM headroom when `spec.engines.warmStandby` is enabled."""
+        ws = warm_standby.from_env(env)
+        if ws is None:
+            return
+        inventory = self.inventory()
+        checked_nodes: set[str] = set()
+        for role, observed in observations.items():
+            node = self.deployment.node(role)
+            if node in checked_nodes:
+                continue
+            checked_nodes.add(node)
+            fallback_mem: int | None = None
+            raw_alloc = (inventory.get(node) or {}).get("memory")
+            if isinstance(raw_alloc, str) and raw_alloc:
+                try:
+                    fallback_mem = warm_standby.parse_quantity_bytes(raw_alloc, "node memory")
+                except ValueError:
+                    fallback_mem = None
+            host_mem = observed.get("host_memory")
+            probe_map = host_mem if isinstance(host_mem, Mapping) else {}
+            obs = warm_standby.observation_from_probe(
+                node,
+                probe_map,
+                fallback_mem_bytes=fallback_mem,
+                checkpoint_bytes=int((checkpoints.get(role) or {}).get("bytes_verified") or 0),
+            )
+            warm_standby.validate_host_ram_headroom(ws, obs, require_tmpfs=False)
 
     def pinned_tree(self) -> str | None:
         """Read the checkpoint tree digest pinned by an earlier `discover`, or return None."""

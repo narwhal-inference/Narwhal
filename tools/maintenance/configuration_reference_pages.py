@@ -246,6 +246,10 @@ FILE_KEYS: dict[str, Key] = {
         "Object",
         "Capacity-weighted `P0` and `P1` fleet sizing policy. Optional.",
     ),
+    "warm_standby": Key(
+        "Object",
+        "Host-RAM checkpoint prestaging and headroom limits for warm-standby engines. Optional.",
+    ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
         "`http://HOST:PORT`, or an endpoint that the environment resolves",
@@ -521,6 +525,22 @@ FILE_KEYS: dict[str, Key] = {
             "Consecutive control ticks below the downscale margin required before confirming "
             "a scale-down."
         ),
+    ),
+    "warm_standby.enabled": Key(
+        "`true` or `false`",
+        "Enable host-RAM checkpoint prestaging for warm-standby engine restore.",
+    ),
+    "warm_standby.size_limit": Key(
+        "Kubernetes memory quantity",
+        "Maximum host RAM reserved for prestaged checkpoint shards. Required when enabled.",
+    ),
+    "warm_standby.min_host_ram_reserve_gib": Key(
+        "1 to 1048576",
+        "Minimum free host RAM in GiB reserved for the operating system and secondary workloads.",
+    ),
+    "warm_standby.tmpfs_path": Key(
+        "Absolute directory path",
+        "Bounded `tmpfs` mount path on SSH hosts that caches read-only checkpoint shards.",
     ),
 }
 
@@ -851,6 +871,14 @@ PAGES: tuple[Page, ...] = (
                 "spec:engines/image,model,modelVolume",
                 before="Engine container image, served model checkpoint, and, on Kubernetes, "
                 "the volume mounting that checkpoint.",
+                level=3,
+            ),
+            Section(
+                "Warm standby",
+                "spec:engines/warmStandby",
+                before="Opt-in host-RAM checkpoint prestaging for cordoned engines. "
+                "`discover` checks host `MemAvailable` and refuses to pin shards when free RAM "
+                "would fall below `minHostRamReserveGib`.",
                 level=3,
             ),
             Section(
@@ -1213,6 +1241,12 @@ PAGES: tuple[Page, ...] = (
                 "file:autoscaling",
                 after="Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand "
                 "while excluding `P2` arrivals, decode tokens, and refusals.",
+            ),
+            Section(
+                "`warm_standby`",
+                "file:warm_standby",
+                after="Set `warm_standby` to record host-RAM checkpoint prestaging settings for "
+                "`narwhal fleet cordon` and `narwhal fleet restore`.",
             ),
             Section(
                 "Effective configuration",

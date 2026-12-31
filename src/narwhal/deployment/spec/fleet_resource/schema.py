@@ -61,6 +61,7 @@ SSH_REQUIRED_FIELDS = ("spec.engines.image", "spec.engines.model.treeSha256")
 
 TARGET_ONLY = {
     "spec.ssh": "SSH",
+    "spec.engines.warmStandby.tmpfsPath": "SSH",
     "spec.engines.modelVolume": "Kubernetes",
     "spec.engines.resources": "Kubernetes",
     "spec.engines.nodeCount": "Kubernetes",
@@ -279,6 +280,8 @@ _STATUS = object_field(
                             "remove",
                             "restart",
                             "reset",
+                            "cordon",
+                            "restore",
                         ],
                     ),
                     "job": string_field("The router-check Job's name", 63),

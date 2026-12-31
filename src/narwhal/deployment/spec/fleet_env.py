@@ -18,7 +18,7 @@ from ..launch_engine.kubernetes import (
     RDMA_RESOURCE_ENV,
     RUNTIME_CLASS_ENV,
 )
-from . import router_settings
+from . import router_settings, warm_standby
 from .fleet_resource.crd import block, canonical, with_defaults
 from .fleet_resource.engines import PORT_FIELDS, default_ports
 from .fleet_resource.identity import (
@@ -465,6 +465,17 @@ def spec_env(
     if "modelVolume" in engines:
         check_model_volume(fleet, policy)
         env[MODEL_VOLUME_ENV] = json.dumps(model_volume(engines), sort_keys=True)
+    ws_block = block(engines, "warmStandby")
+    if ws_block and ws_block.get("enabled"):
+        if "tmpfsPath" in ws_block:
+            raise ValueError(
+                "engines.warmStandby.tmpfsPath applies to SSH hosts only; Kubernetes uses a "
+                "memory-backed emptyDir sized by engines.warmStandby.sizeLimit"
+            )
+        env[warm_standby.ENABLED_ENV] = "true"
+        _set(env, warm_standby.SIZE_LIMIT_ENV, ws_block, "sizeLimit")
+        _set(env, warm_standby.RESERVE_GIB_ENV, ws_block, "minHostRamReserveGib")
+        warm_standby.from_env(env)
     resources = block(engines, "resources")
     _set(env, GPU_RESOURCE_ENV, resources, "gpu")
     _set(env, RDMA_RESOURCE_ENV, resources, "rdma")
@@ -615,6 +626,10 @@ SHARED_FIELDS = {
     "GPUS_PER_ENGINE": "spec.engines.gpusPerEngine",
     "ENGINE_MODEL_NAME": "spec.engines.model.name",
     "MODEL_TREE_SHA256": "spec.engines.model.treeSha256",
+    "WARM_STANDBY_ENABLED": "spec.engines.warmStandby.enabled",
+    "WARM_STANDBY_SIZE_LIMIT": "spec.engines.warmStandby.sizeLimit",
+    "WARM_STANDBY_MIN_HOST_RAM_RESERVE_GIB": "spec.engines.warmStandby.minHostRamReserveGib",
+    "WARM_STANDBY_TMPFS_PATH": "spec.engines.warmStandby.tmpfsPath",
     "FABRIC_INTERFACE": "spec.engines.fabricInterface",
     "RDMA_GID_INDEX": "spec.engines.rdma.gidIndex",
     "RDMA_ROCE_MODE": "spec.engines.rdma.roceMode",

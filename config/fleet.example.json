@@ -56,6 +56,7 @@
     "p2_max_pressure": 0.0
   },
   "_autoscaling": "Add an autoscaling object to enable capacity-weighted P0/P1 engine sizing (advisory by default; P2 demand is excluded). Omit to keep fixed-fleet sizing.",
+  "_warm_standby": "Add a warm_standby object with enabled, size_limit, min_host_ram_reserve_gib, and optional tmpfs_path to keep verified checkpoint shards in host RAM across cordon and restore.",
   "profiles": {
     "path": "runs/profiles.json"
   }

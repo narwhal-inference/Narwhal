@@ -57,6 +57,7 @@ The `discover` stage writes [`engines`](#engines) and [`hardware`](#hardware) fr
 | `engine_contract` | | Object | Engine build and model layout that every engine must attest. Optional. |
 | `hardware` | | Object | Accelerator shape shared by every engine in a homogeneous fleet. Optional. |
 | `autoscaling` | | Object | Capacity-weighted `P0` and `P1` fleet sizing policy. Optional. |
+| `warm_standby` | | Object | Host-RAM checkpoint prestaging and headroom limits for warm-standby engines. Optional. |
 
 The reader rejects an unknown key at every level, so that a typo cannot fall back to a default. A key that starts with `_` is ignored.
 
@@ -185,6 +186,17 @@ A field that the backend does not attest must stay unset.
 | `autoscaling.scale_down_confirmations` | `3` | 1 or greater | Consecutive control ticks below the downscale margin required before confirming a scale-down. |
 
 Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand while excluding `P2` arrivals, decode tokens, and refusals.
+
+## `warm_standby`
+
+| Key | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `warm_standby.enabled` | `false` | `true` or `false` | Enable host-RAM checkpoint prestaging for warm-standby engine restore. |
+| `warm_standby.size_limit` | | Kubernetes memory quantity | Maximum host RAM reserved for prestaged checkpoint shards. Required when enabled. |
+| `warm_standby.min_host_ram_reserve_gib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB reserved for the operating system and secondary workloads. |
+| `warm_standby.tmpfs_path` | | Absolute directory path | Bounded `tmpfs` mount path on SSH hosts that caches read-only checkpoint shards. |
+
+Set `warm_standby` to record host-RAM checkpoint prestaging settings for `narwhal fleet cordon` and `narwhal fleet restore`.
 
 ## Effective configuration
 

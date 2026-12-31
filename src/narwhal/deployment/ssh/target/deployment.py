@@ -36,7 +36,7 @@ from ...pipeline.runner.runner import Runner
 from ...provision import discovery, images
 from ...provision.reuse import Read, host_fingerprint
 from ...remote import Container, ImageShell
-from ...spec import release_manifest, topology
+from ...spec import release_manifest, topology, warm_standby
 from ...spec.hosts import ROUTER_ROLES, SSH, Host, load_hosts, parallel
 from ...spec.inputs import (
     node_number,
@@ -533,6 +533,15 @@ class Deployment:
                         extra.append(parent)
                 elif path and path not in paths:
                     paths.append(path)
+        ws = warm_standby.from_env(self.env)
+        if ws is not None and ws.tmpfs_path and engines:
+            if staging:
+                parent = posixpath.dirname(ws.tmpfs_path.rstrip("/")) or "/"
+                for mount in (parent, ws.tmpfs_path):
+                    if mount not in extra:
+                        extra.append(mount)
+            elif ws.tmpfs_path not in paths:
+                paths.append(ws.tmpfs_path)
         return remote.Container(
             self._host_image(imaged, host),
             remote_dir,

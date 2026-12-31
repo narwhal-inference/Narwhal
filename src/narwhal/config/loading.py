@@ -26,6 +26,7 @@ from .model import (
     HardwareSpec,
     ProfileValidationPolicy,
     SharedDeviceAllocation,
+    WarmStandbyConfig,
     attested_contract_fields,
     checks_handshake,
 )
@@ -39,6 +40,7 @@ def _defaults(model: type) -> dict[str, Any]:
 _SLO = _defaults(SLO)
 _THRESHOLDS = _defaults(Thresholds)
 _AUTOSCALING = _defaults(AutoscalingConfig)
+_WARM_STANDBY = _defaults(WarmStandbyConfig)
 _PROFILE_VALIDATION = _defaults(ProfileValidationPolicy)
 _CONTRACT = _defaults(EngineContract)
 _FLEET = _defaults(FleetConfig)
@@ -81,6 +83,7 @@ def load(path: str | Path) -> FleetConfig:
     )
     hardware = _read_hardware(problems, raw.get("hardware"))
     autoscaling = _read_autoscaling(problems, raw.get("autoscaling"))
+    warm_standby = _read_warm_standby(problems, raw.get("warm_standby"))
     engine_contract = _read_contract(problems, raw.get("engine_contract"), sections["engine"])
     calibration_path = _read_str(
         problems,
@@ -104,6 +107,7 @@ def load(path: str | Path) -> FleetConfig:
         engine_contract=engine_contract,
         hardware=hardware,
         autoscaling=autoscaling,
+        warm_standby=warm_standby,
         profile_validation=profile_validation,
         **early,
         **_read_fleet_fields(problems, sections, _FLEET_FIELDS),
@@ -241,6 +245,19 @@ def _read_autoscaling(problems: list[str], raw: object) -> AutoscalingConfig | N
     )
 
 
+def _read_warm_standby(problems: list[str], raw: object) -> WarmStandbyConfig | None:
+    """Parse the optional `warm_standby` section from a raw fleet mapping."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        problems.append("warm_standby must be an object")
+        return None
+    _check_unknown(problems, "warm_standby", raw, _WARM_STANDBY_KEYS)
+    return WarmStandbyConfig(
+        **_read_fields(problems, "warm_standby", raw, _WARM_STANDBY_READS, _WARM_STANDBY)
+    )
+
+
 def _read_contract(
     problems: list[str], raw: object, engine_raw: dict[str, Any]
 ) -> EngineContract | None:
@@ -312,6 +329,7 @@ _KNOWN_KEYS = {
     "engine_contract",
     "hardware",
     "autoscaling",
+    "warm_standby",
 }
 
 _SLO_KEYS = {"ttft_s", "tpot_s", "router_overhead_s", "origin"}
@@ -483,6 +501,7 @@ _PROFILE_KEYS = {"path", "max_decode_fit_mape", "max_decode_cv_mape"}
 
 _ENGINE_CONTRACT_KEYS = {f.name for f in fields(EngineContract)}
 _AUTOSCALING_KEYS = {f.name for f in fields(AutoscalingConfig)}
+_WARM_STANDBY_KEYS = {f.name for f in fields(WarmStandbyConfig)}
 
 
 _HARDWARE_KEYS = {
@@ -624,6 +643,12 @@ _AUTOSCALING_READS: dict[str, Reader] = {
     "scale_up_confirmations": _read_int,
     "scale_down_confirmations": _read_int,
 }
+_WARM_STANDBY_READS: dict[str, Reader] = {
+    "enabled": _read_bool,
+    "size_limit": _read_str,
+    "min_host_ram_reserve_gib": _read_int,
+    "tmpfs_path": _read_str,
+}
 _CONTRACT_READS: dict[str, Reader] = {
     "engine_version": _read_str,
     "image_digest": _read_str,
@@ -724,4 +749,5 @@ def section_keys() -> dict[str, frozenset[str]]:
         "engine_contract": frozenset(_ENGINE_CONTRACT_KEYS),
         "hardware": frozenset(_HARDWARE_KEYS),
         "autoscaling": frozenset(_AUTOSCALING_KEYS),
+        "warm_standby": frozenset(_WARM_STANDBY_KEYS),
     }
