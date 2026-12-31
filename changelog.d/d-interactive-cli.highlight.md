@@ -1,1 +1,0 @@
-**Interactive CLI and operator console:** `narwhal` adds an interactive init stepper, multi-turn chat REPL, tabbed `fleet console`, workspace repairs, shell completion installer, and redacted YAML error diagnostics.

@@ -1,1 +1,0 @@
-**Live rolling upgrades and mixed-size fleets:** `narwhal deploy roll` upgrades engine images and Narwhal releases across SSH and Kubernetes while serving. Fleets support mixed tensor-parallel groups and egress policies.

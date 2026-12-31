@@ -1,1 +1,0 @@
-**Host-RAM KV tiering and speculative matching:** Three-tier routing prices GPU, host-RAM, and cold prefixes on vLLM `MultiConnector` and SGLang HiCache. Attainment on 8x B200 reaches 99.93% (35B 256K) and 90.12% (235B coding).
