@@ -79,6 +79,12 @@ class EngineLauncher(ABC):
         """Return the aggregate concurrent sequence limit for an engine launch record."""
         return self.sequence_limit(record["runtime"])
 
+    def parallel_role_problem(
+        self, *, expert_parallel: bool, pinned: bool, label: str
+    ) -> str | None:
+        """Return why an engine's parallel and role-pin settings are incompatible, or None."""
+        return None
+
     @abstractmethod
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None

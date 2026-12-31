@@ -26,7 +26,13 @@ from ...config import EngineSpec, FleetConfig
 from ...engines.attestation import ATTESTATION_PATH, RESIDENCY_PATH, EngineIdentityReader
 from ...engines.dialect import EngineDialect
 from ...engines.engine_key import EngineKey
-from ...engines.role_switch import RoleSwitcher, current_roles, restore_roles
+from ...engines.role_switch import (
+    RoleSwitcher,
+    current_roles,
+    restore_roles,
+    role_switch_disabled,
+)
+from ...engines.validation import can_consume, can_produce
 from ...observability.tools import ToolActivity
 from ...provenance import stamp
 from ...types import Role
@@ -65,7 +71,9 @@ def _profile_lanes(
     targets: list[EngineSpec], *, colocated: bool, paired: bool = False
 ) -> list[list[EngineSpec]]:
     """Group `targets` into lanes that run sequentially within each lane and in parallel."""
-    if colocated or (paired and any(spec.shared_device is not None for spec in targets)):
+    if colocated or (
+        paired and any(spec.shared_device is not None or spec.pin for spec in targets)
+    ):
         return [list(targets)]
     if paired:
         pairs = [list(targets[i : i + 2]) for i in range(0, len(targets), 2)]
@@ -127,13 +135,93 @@ def pool_size(
     return widest * legs * lanes + engines
 
 
+def _fixed_role(spec: EngineSpec, launch: Mapping[str, Any] | None = None) -> Role | None:
+    """Return `spec`'s fixed serving role when its launch disables role switching, else None."""
+    if role_switch_disabled(launch):
+        raw = launch.get("launch_role") if isinstance(launch, Mapping) else None
+        if raw in (Role.PREFILL.value, Role.DECODE.value):
+            return Role(raw)
+        return spec.role
+    return None
+
+
+def _peer_can_serve(
+    peer: EngineSpec, role: Role, launches: Mapping[str, dict] | None = None
+) -> bool:
+    """Return True when `peer` is allowed to serve `role` during paired profiling."""
+    fixed = _fixed_role(peer, (launches or {}).get(peer.iid))
+    if fixed is not None:
+        return fixed is role
+    return can_produce(peer) if role is Role.PREFILL else can_consume(peer)
+
+
+def _select_peer(
+    spec: EngineSpec,
+    candidates: list[EngineSpec],
+    needed_roles: tuple[Role, ...],
+    launches: Mapping[str, dict] | None = None,
+) -> EngineSpec | None:
+    """Pick the next engine after `spec` in `candidates` that can serve every needed role."""
+    if not candidates:
+        return None
+    start = next((i + 1 for i, engine in enumerate(candidates) if engine.iid == spec.iid), 0)
+    ordered = candidates[start:] + candidates[:start]
+    for peer in ordered:
+        if peer.iid == spec.iid:
+            continue
+        if all(_peer_can_serve(peer, role, launches) for role in needed_roles):
+            return peer
+    return None
+
+
 def _peer(spec: EngineSpec, engines: list[EngineSpec]) -> EngineSpec:
     index = next(i for i, engine in enumerate(engines) if engine.iid == spec.iid)
     return engines[(index + 1) % len(engines)]
 
 
+def _lane_peers(
+    spec: EngineSpec,
+    lane: list[EngineSpec],
+    engines: list[EngineSpec],
+    launches: Mapping[str, dict] | None = None,
+) -> dict[Role, EngineSpec]:
+    """Map each profiled role of `spec` to a peer engine serving the opposite role."""
+    fixed = _fixed_role(spec, (launches or {}).get(spec.iid))
+    roles = (fixed,) if fixed is not None else (Role.PREFILL, Role.DECODE)
+    needed_peer_roles = tuple(_other(role) for role in roles)
+    pool = lane if len(lane) > 1 else engines
+    shared = _select_peer(spec, pool, needed_peer_roles, launches)
+    if shared is None and pool is not engines:
+        shared = _select_peer(spec, engines, needed_peer_roles, launches)
+    if shared is not None:
+        return dict.fromkeys(roles, shared)
+    chosen: dict[Role, EngineSpec] = {}
+    for role in roles:
+        opposite = _other(role)
+        peer = _select_peer(spec, pool, (opposite,), launches)
+        if peer is None and pool is not engines:
+            peer = _select_peer(spec, engines, (opposite,), launches)
+        if peer is None:
+            peer = next(
+                (
+                    candidate
+                    for candidate in engines
+                    if candidate.iid != spec.iid
+                    and not role_switch_disabled((launches or {}).get(candidate.iid))
+                ),
+                None,
+            )
+        if peer is None:
+            raise ValueError(
+                f"{spec.iid}: no peer engine can serve {opposite.value} during profiling"
+            )
+        chosen[role] = peer
+    return chosen
+
+
 def _lane_peer(spec: EngineSpec, lane: list[EngineSpec], engines: list[EngineSpec]) -> EngineSpec:
-    return _peer(spec, lane) if len(lane) > 1 else _peer(spec, engines)
+    peers = _lane_peers(spec, lane, engines)
+    return next(iter(peers.values()))
 
 
 async def _reset_caches(
@@ -191,7 +279,7 @@ def _pair_roles(
     pairing: PairedTransport,
     switcher: RoleSwitcher,
     spec: EngineSpec,
-    peer: EngineSpec,
+    peer: EngineSpec | Mapping[Role, EngineSpec],
     launches: dict[str, dict],
     phases: Any = None,
     neighbour_load: NeighbourLoad | None = None,
@@ -201,11 +289,13 @@ def _pair_roles(
     """Build an async callback that switches `spec` and `peer` into paired roles."""
     engine_key = key or EngineKey(cfg)
     control_limits = httpx.Limits(keepalive_expiry=dialect.keepalive_expiry_s)
+    peers = dict(peer) if isinstance(peer, Mapping) else {Role.PREFILL: peer, Role.DECODE: peer}
 
     async def serve_as(role: Role) -> None:
         if phases is not None:
             await asyncio.to_thread(phases.wait, PHASE_WAIT_S)
-        own, other = (spec.url, launches.get(spec.iid)), (peer.url, launches.get(peer.iid))
+        partner = peers[role]
+        own, other = (spec.url, launches.get(spec.iid)), (partner.url, launches.get(partner.iid))
         producer, consumer = (own, other) if role is Role.PREFILL else (other, own)
         async with engine_key.client(
             timeout=cfg.health_timeout_s, limits=control_limits
@@ -213,12 +303,14 @@ def _pair_roles(
             if neighbour_load is not None:
                 await neighbour_load.pause()
             if switched is not None:
-                switched.update((spec.url, peer.url))
+                for base, launch in (own, other):
+                    if not role_switch_disabled(launch):
+                        switched.add(base)
             await switcher.place(control, producer, consumer)
-            await _reset_caches(control, dialect, (spec.url, peer.url), cfg.health_timeout_s)
-            pairing.pair(spec.url, role, peer.url, producer[1])
+            await _reset_caches(control, dialect, (spec.url, partner.url), cfg.health_timeout_s)
+            pairing.pair(spec.url, role, partner.url, producer[1])
             if neighbour_load is not None:
-                await neighbour_load.resume({peer.iid: _other(role)})
+                await neighbour_load.resume({partner.iid: _other(role)})
 
     return serve_as
 
@@ -634,7 +726,12 @@ def _used_engines(
         for spec in targets:
             used.update(peer.iid for peer in _colocated_peers(spec, cfg.engines, paired=paired)[1])
     elif paired:
-        used.update(_lane_peer(spec, lane, cfg.engines).iid for lane in lanes for spec in lane)
+        used.update(
+            peer.iid
+            for lane in lanes
+            for spec in lane
+            for peer in _lane_peers(spec, lane, cfg.engines).values()
+        )
     return used
 
 
@@ -903,16 +1000,26 @@ class _Profiler:
         engine_evidence["generation_evidence"] = generation.document
         samples = kept[1] if kept is not None and kept[0] == generation.process_digest else None
         roles = None
+        fixed_role = _fixed_role(spec, self.launches.get(spec.iid))
         if self.pairing is not None and self.switcher.engine_held:
-            peer = colocation.partner or _lane_peer(spec, lane, cfg.engines)
-            engine_evidence["peer"] = peer.iid
+            if colocation.partner is not None:
+                peer_map: dict[Role, EngineSpec] = {
+                    Role.PREFILL: colocation.partner,
+                    Role.DECODE: colocation.partner,
+                }
+            else:
+                peer_map = _lane_peers(spec, lane, cfg.engines, launches=self.launches)
+            distinct_peers = list(dict.fromkeys(peer.iid for peer in peer_map.values()))
+            engine_evidence["peer"] = distinct_peers[0]
+            if len(distinct_peers) > 1:
+                engine_evidence["peers"] = {role.value: p.iid for role, p in peer_map.items()}
             roles = _pair_roles(
                 cfg,
                 self.dialect,
                 self.pairing,
                 self.switcher,
                 spec,
-                peer,
+                peer_map,
                 self.launches,
                 self.phases,
                 load,
@@ -952,6 +1059,7 @@ class _Profiler:
             host_residency_client=self.residency_client,
             host_tokenizer=host_tokenizer,
             host_tier_enabled=host_tier_enabled,
+            fixed_role=fixed_role,
         )
         if load is not None:
             measured = await load.stop(drain=colocation.peerless)

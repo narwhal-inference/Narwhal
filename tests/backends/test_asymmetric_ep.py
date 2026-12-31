@@ -257,3 +257,20 @@ def test_directional_pair_validation_allows_decode_pinned_wide_ep_consumer():
         ("swing-2", "decode-ep"),
     ]
     assert transfer_pair_problems(kv, shapes, pairs=directed, kv_heads=8) == []
+
+
+def test_sglang_mooncake_rendezvous_and_directional_pairs_with_attn_dp():
+    kv = load_backend("sglang").connector("mooncake")
+    shapes = {
+        "n1": EngineShape(1, 64, data_parallel=4, expert_parallel=True),
+        "n2": EngineShape(2, 64, data_parallel=1),
+        "n3": EngineShape(2, 64, data_parallel=1),
+    }
+    directed = [("n2", "n1"), ("n3", "n1"), ("n2", "n3"), ("n3", "n2")]
+    assert transfer_pair_problems(kv, shapes, pairs=directed, kv_heads=8) == []
+    producer = {
+        "bootstrap": {"bootstrap_host": "192.0.2.10", "bootstrap_port": 8998},
+        "args": ["--tp-size", "4", "--attn-dp-size=4", "--ep-size", "4"],
+    }
+    rooms = [kv.rendezvous(producer)["bootstrap_room"] for _ in range(4)]
+    assert [room % 4 for room in rooms] == [0, 1, 2, 3]

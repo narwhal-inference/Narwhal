@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from ...engines.role_switch import ROLE_SWITCH_TIMEOUT_S, EngineHeldRoles
+from ...engines.role_switch import ROLE_SWITCH_TIMEOUT_S, EngineHeldRoles, role_switch_disabled
 from ...types import Role
 from .identity import server_info
 from .plan import ROLE_SWITCH_CONNECTORS
@@ -84,8 +84,14 @@ class SglangRoleSwitch(EngineHeldRoles):
     ) -> bool:
         """Switch an engine to `role` once idle and return True when the role changed."""
         state = await server_info(client, base)
-        if current_role(state) == role.value:
+        observed = current_role(state)
+        if observed == role.value:
             return False
+        if role_switch_disabled(launch):
+            raise ValueError(
+                f"{base} has role switching disabled (fixed in {observed or 'unknown'} role) "
+                f"and cannot switch to {role.value}"
+            )
         body: dict[str, Any] = {"new_role": role.value}
         if role is Role.DECODE and (memory := graph_memory(state, launch)) is not None:
             body["decode_cuda_graph_memory_gb"] = memory

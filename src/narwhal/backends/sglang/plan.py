@@ -245,6 +245,21 @@ def transfer_package(connector_name: str, packages: dict) -> str | None:
     return pinned[0] if len(pinned) == 1 and packages[pinned[0]] else None
 
 
+EP_PIN_ERROR = (
+    "SGLang 1.0 cannot run --enable-pd-role-switch with expert parallelism (--ep-size > 1); "
+    "set role and pin: true on expert-parallel SGLang engines"
+)
+
+
+def expert_parallel_pin_problem(
+    *, expert_parallel: bool, pinned: bool, label: str = ""
+) -> str | None:
+    """Return an error when expert-parallel SGLang is not pinned to a fixed role."""
+    if expert_parallel and not pinned:
+        return f"{label}: {EP_PIN_ERROR}" if label else EP_PIN_ERROR
+    return None
+
+
 def serve_args(
     record: dict,
     *,
@@ -261,6 +276,7 @@ def serve_args(
     ep = record.get("expert_parallel", False)
     dwdp = record.get("dwdp", False)
     dcp = record.get("dcp_size", 1)
+    raw_pin = record.get("pin", False)
     if type(dp) is not int or dp < 1:
         raise ValueError("data_parallel_size must be a positive integer")
     if type(ep) is not bool:
@@ -273,23 +289,37 @@ def serve_args(
         raise ValueError("dcp_size must be a positive integer")
     if dcp > 1:
         raise ValueError("SGLang does not support decode context parallelism (dcp_size)")
+    if type(raw_pin) is not bool:
+        raise ValueError("pin must be true or false")
+    pinned = raw_pin
+    if problem := expert_parallel_pin_problem(expert_parallel=ep, pinned=pinned):
+        raise ValueError(problem)
+    declared_role = record.get("serving_role")
+    if declared_role is None and record.get("role") in ("prefill", "decode"):
+        declared_role = record["role"]
+    if declared_role is not None and declared_role not in ("prefill", "decode"):
+        raise ValueError("serving_role must be prefill or decode")
     render_record = record
     parallel_args: tuple[str, ...] = ()
     if dp > 1 and ep:
-        # With --enable-dp-attention, SGLang divides --tp-size by --dp-size for attention TP.
+        # In SGLang 1.0, attention DP inside an EP world uses --attn-dp-size with --tp-size
+        # and --ep-size set to the full world (dp * tp); --enable-dp-attention was removed.
         world = dp * tp
         render_record = {**record, "tensor_parallel_size": world}
-        parallel_args = ("--dp-size", str(dp), "--ep-size", str(world), "--enable-dp-attention")
+        parallel_args = ("--attn-dp-size", str(dp), "--ep-size", str(world))
     elif dp > 1:
         parallel_args = ("--dp-size", str(dp))
     elif ep:
         parallel_args = ("--ep-size", str(tp))
     name = connector(runtime)
-    role = "prefill"
+    role_switch = not (pinned and ep)
+    role = (
+        declared_role if not role_switch and declared_role in ("prefill", "decode") else "prefill"
+    )
     transfer = {
         "transfer_backend": name,
         "launch_role": role,
-        "role_switch": True,
+        "role_switch": role_switch,
         "decode_cuda_graph_memory_gb": float(runtime["decode_cuda_graph_memory_gb"]),
         "max_running_requests_set": "max_sequences" in runtime,
     }
@@ -311,7 +341,7 @@ def serve_args(
                 role,
                 "--disaggregation-transfer-backend",
                 name,
-                "--enable-pd-role-switch",
+                *(("--enable-pd-role-switch",) if role_switch else ()),
             ),
             ("--disaggregation-decode-enable-radix-cache",)
             if switch(runtime, SETTINGS, "prefix_caching")

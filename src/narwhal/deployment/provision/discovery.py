@@ -475,10 +475,10 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
         kv = None
         fixed_roles = False
     try:
-        default_block = (
-            backend.engine_launcher().default_block_size if backend is not None else None
-        )
+        engine_launcher = backend.engine_launcher() if backend is not None else None
+        default_block = engine_launcher.default_block_size if engine_launcher is not None else None
     except ValueError:
+        engine_launcher = None
         default_block = None
     for n in numbers:
         ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
@@ -497,6 +497,14 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
         if layout_errors:
             problems.extend(layout_errors)
             continue
+        if engine_launcher is not None and (
+            ep_pin_err := engine_launcher.parallel_role_problem(
+                expert_parallel=ep,
+                pinned=fixed_roles or pin_val,
+                label=f"engine-{n}",
+            )
+        ):
+            problems.append(ep_pin_err)
         effective_tp = tp if tp is not None else 1
         problems.extend(
             model_parallel_problems(
@@ -546,6 +554,7 @@ def size_problems(
     counts: set[int] = set()
     layouts: set[tuple[int | None, int, bool, bool, int]] = set()
     engine_layouts: dict[int, tuple[int, int, bool, int]] = {}
+    ep_nodes: dict[int, bool] = {}
     role_pins: dict[str, tuple[str | None, bool]] = {}
     for n in numbers:
         role_val, pin_val, role_errors = node_role_pin(env, n)
@@ -574,6 +583,7 @@ def size_problems(
         if layout_errors:
             problems.extend(layout_errors)
             continue
+        ep_nodes[n] = ep
         wide = dp > 1 or ep or dwdp or dcp > 1
         if tp is None and not wide:
             continue
@@ -607,6 +617,17 @@ def size_problems(
         kv = None
         fixed_roles = False
     problems.extend(_role_floor_problems(env, role_pins, fixed_roles=fixed_roles))
+    try:
+        engine_launcher = backend.engine_launcher() if backend is not None else None
+    except ValueError:
+        engine_launcher = None
+    if engine_launcher is not None:
+        for n, ep in ep_nodes.items():
+            _, pin_val = role_pins[f"engine-{n}"]
+            if ep_pin_err := engine_launcher.parallel_role_problem(
+                expert_parallel=ep, pinned=fixed_roles or pin_val, label=f"engine-{n}"
+            ):
+                problems.append(ep_pin_err)
     has_mixed = len(counts) >= 2 or len(layouts) >= 2
     if has_mixed and not allow_mixed:
         found = [
@@ -1057,6 +1078,10 @@ def build_records(
             explicit_role, explicit_pin, role_errors = node_role_pin(env, node)
             if role_errors:
                 raise ValueError("; ".join(role_errors))
+            if ep_pin_err := engine.parallel_role_problem(
+                expert_parallel=ep, pinned=pin or explicit_pin, label=role
+            ):
+                raise ValueError(ep_pin_err)
             role_overrides[role] = (explicit_role, explicit_pin)
             transport = value(env, node, "TRANSFER_TRANSPORT", "ucx_tcp")
             net = value(env, node, "TRANSFER_NET_DEVICES", value(env, node, "FABRIC_INTERFACE"))
@@ -1179,6 +1204,10 @@ def build_records(
         role_name = iid_to_role_name[entry["iid"]]
         explicit_role, _ = role_overrides[role_name]
         entry["role"] = explicit_role if explicit_role is not None else started[entry["iid"]]
+        if entry.get("pin") or explicit_role is not None:
+            launches[role_name]["serving_role"] = entry["role"]
+        if entry.get("pin"):
+            launches[role_name]["pin"] = True
     effective_role_pins = {
         iid_to_role_name[entry["iid"]]: (entry["role"], bool(entry.get("pin"))) for entry in engines
     }

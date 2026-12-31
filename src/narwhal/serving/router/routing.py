@@ -22,7 +22,7 @@ from ...engines.attestation import attested_contract, attested_launch, expected_
 from ...engines.builds import EngineBuilds
 from ...engines.client import EngineClient, client_options
 from ...engines.fence import StaleLeaseEpoch
-from ...engines.role_switch import ROLE_SWITCH_TIMEOUT_S
+from ...engines.role_switch import ROLE_SWITCH_TIMEOUT_S, role_switch_disabled
 from ...engines.trust import EngineTrust
 from ...engines.wire import Dial, LocalFailure, dial_tcp, local_failure
 from ...observability.journal import RunJournal
@@ -673,6 +673,8 @@ class NarwhalRouter:
             ) as client:
                 launch = self.launches.get(iid)
                 if refresh:
+                    if role_switch_disabled(launch):
+                        return None
                     await switcher.refresh(client, url, role, launch, wait_releases=wait_releases)
                 else:
                     await switcher.switch(client, url, role, launch, wait_releases=wait_releases)
@@ -695,6 +697,8 @@ class NarwhalRouter:
         """Return True when the KV handoff path from `producer` to `consumer` is stale."""
         instances = self.monitor.instances
         if producer not in instances or consumer not in instances:
+            return False
+        if role_switch_disabled(self.launches.get(consumer)):
             return False
         return self.role_switch.stale_handoff(instances[producer].url, instances[consumer].url)
 

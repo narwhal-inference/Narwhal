@@ -31,11 +31,24 @@ class SglangRendezvous(RendezvousConnector):
             return raw
         args = producer.get("args")
         if isinstance(args, list):
+            dp = 1
+            attn_dp = 1
             for index, arg in enumerate(args):
-                if arg == "--dp-size" and index + 1 < len(args):
-                    value = args[index + 1]
-                    if isinstance(value, str) and value.isdigit() and int(value) > 1:
-                        return int(value)
+                if not isinstance(arg, str):
+                    continue
+                flag, equals, value = arg.partition("=")
+                if flag not in ("--dp-size", "--attn-dp-size"):
+                    continue
+                if not equals:
+                    value = args[index + 1] if index + 1 < len(args) else ""
+                if isinstance(value, str) and value.isdigit() and int(value) > 0:
+                    if flag == "--dp-size":
+                        dp = int(value)
+                    else:
+                        attn_dp = int(value)
+            effective = dp * attn_dp
+            if effective > 1:
+                return effective
         return 1
 
     def handoff_bound(self, lease_s: int) -> float:

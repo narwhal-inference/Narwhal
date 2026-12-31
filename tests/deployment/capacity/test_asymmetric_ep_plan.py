@@ -14,7 +14,12 @@ import yaml
 from narwhal.config import EngineContract, EngineSpec, FleetConfig, HardwareSpec
 from narwhal.config.loading import load as load_fleet
 from narwhal.deployment.attestation_contract.fleet import finalize_fleet
-from narwhal.deployment.capacity.fabric import Endpoint, Engine, _compatible_transfer_peer
+from narwhal.deployment.capacity.fabric import (
+    Endpoint,
+    Engine,
+    _compatible_transfer_peer,
+    decode_peers,
+)
 from narwhal.deployment.capacity.feasibility import ModelShape, settings, slo_targets
 from narwhal.deployment.kubernetes import inputs as k8s_inputs
 from narwhal.deployment.provision.discovery import (
@@ -23,6 +28,7 @@ from narwhal.deployment.provision.discovery import (
     parallel_config_problems,
     size_problems,
 )
+from narwhal.deployment.provision.engine_launch import selected_launch
 from narwhal.deployment.spec import fleet_env, fleet_spec
 from narwhal.deployment.spec.fleet_env import VolumePolicy
 from narwhal.deployment.spec.hosts import Host
@@ -144,7 +150,13 @@ def test_asymmetric_ep_reference_layout_validates_end_to_end():
         ),
         pytest.param(
             "sglang",
-            {"TENSOR_PARALLEL_SIZE": "1", "DATA_PARALLEL_SIZE": "8", "EXPERT_PARALLEL": "true"},
+            {
+                "TENSOR_PARALLEL_SIZE": "1",
+                "DATA_PARALLEL_SIZE": "8",
+                "EXPERT_PARALLEL": "true",
+                "ROLE": "prefill",
+                "PIN": "true",
+            },
             48,
             48,
             GQA_MOE_CONFIG,
@@ -227,6 +239,27 @@ def test_deploy_plan_rejects_incompatible_gqa_heads_page_sizes_and_survival_floo
     floor_problems = size_problems(single_swing, [1, 2])
     assert any("losing pinned decode engine engine-2" in p for p in floor_problems), floor_problems
 
+    unpinned_sglang_ep = {
+        "NARWHAL_ENGINE_BACKEND": "sglang",
+        "NARWHAL_NODE_1_GPUS_PER_ENGINE": "2",
+        "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE": "2",
+        "NARWHAL_NODE_2_GPUS_PER_ENGINE": "2",
+        "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE": "2",
+        "NARWHAL_NODE_3_GPUS_PER_ENGINE": "4",
+        "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE": "1",
+        "NARWHAL_NODE_3_DATA_PARALLEL_SIZE": "4",
+        "NARWHAL_NODE_3_EXPERT_PARALLEL": "true",
+        "NARWHAL_NODE_3_ROLE": "decode",
+    }
+    ep_size_problems = size_problems(unpinned_sglang_ep, [1, 2, 3])
+    assert any("cannot run --enable-pd-role-switch" in p for p in ep_size_problems), (
+        ep_size_problems
+    )
+    ep_parallel_problems = parallel_config_problems(unpinned_sglang_ep, MLA_MOE_CONFIG)
+    assert any("cannot run --enable-pd-role-switch" in p for p in ep_parallel_problems), (
+        ep_parallel_problems
+    )
+
 
 def test_fleet_config_validates_asymmetric_survival_floor_and_rejects_underprovisioned_swing():
     hw_swing = HardwareSpec("NVIDIA B200", 2, 2)
@@ -282,7 +315,7 @@ def test_build_records_preserves_pinned_decode_role_and_validates_asymmetric_ep(
         entry["num_routed_experts"] = 256
         entry["mla"] = True
 
-    fleet, _, _, _ = build_records(derive_hosts(env), env, obs, tmp_path / "discover")
+    fleet, launches_doc, _, _ = build_records(derive_hosts(env), env, obs, tmp_path / "discover")
 
     by_id = {entry["iid"]: entry for entry in fleet["engines"]}
     assert by_id["n3"]["role"] == "decode"
@@ -296,6 +329,13 @@ def test_build_records_preserves_pinned_decode_role_and_validates_asymmetric_ep(
         "data_parallel": 4,
         "expert_parallel": True,
     }
+    assert launches_doc["engines"]["engine-3"]["serving_role"] == "decode"
+    assert launches_doc["engines"]["engine-3"]["pin"] is True
+    assert "pin" not in launches_doc["engines"]["engine-1"]
+    selected = selected_launch(launches_doc, "engine-3", {"NARWHAL_FABRIC_INTERFACE": "eth0"})
+    assert selected["role"] == "engine-3"
+    assert selected["serving_role"] == "decode"
+    assert selected["pin"] is True
 
 
 def test_feasibility_and_slo_targets_exclude_decode_pinned_engine_from_prefill_pricing(tmp_path):
@@ -412,6 +452,28 @@ def test_fabric_compatible_transfer_peer_checks_full_parallel_shape(tmp_path):
 
     assert _compatible_transfer_peer(swing, dep36) is True
     assert _compatible_transfer_peer(swing, bad_dcp) is False
+
+    swing2 = Engine("engine-4", host, ep, "eth0", 8, tmp_path / "l4", {}, shared, False, True, 1)
+    pinned_dep = Engine(
+        "engine-2",
+        host,
+        ep,
+        "eth0",
+        1,
+        tmp_path / "l2",
+        {},
+        shared,
+        False,
+        True,
+        36,
+        expert_parallel=True,
+        serving_role="decode",
+        pin=True,
+    )
+    peers = decode_peers({"engine-1": swing, "engine-2": pinned_dep, "engine-4": swing2})
+    assert peers["engine-2"] in {"engine-1", "engine-4"}
+    assert peers["engine-1"] == "engine-4"
+    assert peers["engine-4"] == "engine-1"
 
 
 def test_live_attestation_and_finalize_fleet_support_asymmetric_wide_ep(tmp_path, monkeypatch):

@@ -656,6 +656,8 @@ def test_sglang_multi_dp_cache_events_keep_ipc_socket_dir(prepared, sglang_recor
             "tensor_parallel_size": 1,
             "data_parallel_size": 4,
             "expert_parallel": True,
+            "pin": True,
+            "serving_role": "decode",
             "runtime.kv_events": True,
         },
     )
