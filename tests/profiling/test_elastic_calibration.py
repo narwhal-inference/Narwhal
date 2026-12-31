@@ -126,18 +126,22 @@ def test_clone_homogeneous_accepts_measured_multi_gpu_fit_jitter_and_picks_conse
             "e0": {
                 "kv_capacity_tokens": 5764992,
                 "ttft_b": 7.34e-6,
+                "ttft_block_tokens": 128,
+                "ttft_split": 1e-4,
                 "tpot_intercept": 0.00446,
                 "decode_max_kv_tokens": 2110336,
             },
             "e1": {
                 "kv_capacity_tokens": 5764992,
                 "ttft_b": 7.60e-6,
+                "ttft_block_tokens": None,
                 "tpot_intercept": 0.00458,
                 "decode_max_kv_tokens": 2109769,
             },
             "e2": {
                 "kv_capacity_tokens": 5764992,
                 "ttft_b": 7.47e-6,
+                "ttft_block_tokens": None,
                 "tpot_intercept": 0.00450,
                 "decode_max_kv_tokens": 2110272,
             },

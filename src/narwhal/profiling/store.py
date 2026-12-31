@@ -69,7 +69,6 @@ def _reusable_homogeneous(profiles: Sequence[Profile]) -> bool:
             p.decode_max_requests,
             p.prefill_min_tokens,
             p.prefill_max_tokens,
-            p.ttft_block_tokens,
             p.cached_ttft_a is not None,
             p.host_cached_ttft_a is not None,
             p.decode_prefill_slowdown is not None,
