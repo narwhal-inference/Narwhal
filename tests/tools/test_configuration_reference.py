@@ -266,7 +266,7 @@ def test_every_condition_and_reason_is_documented():
 def test_every_secret_the_reader_takes_is_documented():
     from narwhal.deployment.spec import fleet_spec
 
-    keys = {*fleet_spec.SECRET_KEYS, fleet_spec.MODEL_TOKEN, fleet_spec.PASSWORDS}
+    keys = {*fleet_spec.SECRET_KEYS, fleet_spec.MODEL_TOKEN, fleet_spec.SSH_LOGIN_MAP}
     assert {key for key, _, _ in SECRETS} == keys
 
 

@@ -155,6 +155,27 @@ def test_invalid_reports_each_problem_as_invalid_input(capsys):
     assert [e["message"] for e in result["errors"]] == ["--fleet: missing"]
 
 
+def test_invalid_redacts_credentials_before_writing_json_mode_stderr(capsys, monkeypatch):
+    recorded: list[str] = []
+    monkeypatch.setattr(command_rows.results, "json_mode", lambda: True)
+    monkeypatch.setattr(
+        command_rows.results,
+        "record_error",
+        lambda code, message, **kwargs: recorded.append(message),
+    )
+
+    command_rows.invalid("plan", ["https://user:s3cr3t-pass@example.com/v1 token=top-secret-key"])
+    err = capsys.readouterr().err
+
+    assert len(recorded) == 1
+    assert "s3cr3t-pass" not in recorded[0]
+    assert "top-secret-key" not in recorded[0]
+    assert "[REDACTED]" in recorded[0]
+    assert "s3cr3t-pass" not in err
+    assert "top-secret-key" not in err
+    assert "[REDACTED]" in err
+
+
 def test_slo_row_prints_the_targets_fleet_limits_wrote(tmp_path, capsys):
     attempt = tmp_path / "stages/fleet-limits/attempt-1"
     attempt.mkdir(parents=True)

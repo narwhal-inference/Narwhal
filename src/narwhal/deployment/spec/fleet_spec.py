@@ -36,7 +36,7 @@ SECRET_KEYS = {
     "engineKey": API_KEY_ENV,
     "attestationKey": ATTESTATION_KEY_ENV,
 }
-PASSWORDS = "sshPasswords"
+SSH_LOGIN_MAP = "sshPasswords"
 MODEL_TOKEN = "modelToken"
 MODEL_TOKEN_VARIABLE = "FLEET_MODEL_TOKEN"
 LAUNCH_INPUTS = (
@@ -86,10 +86,10 @@ def _node(name: str) -> str:
 FIELDS: tuple[tuple[str, str], ...] = (
     ("NARWHAL_SSH_KNOWN_HOSTS", "spec.ssh.knownHosts"),
     ("NARWHAL_SSH_JUMP", "spec.ssh.jump"),
-    (_node("SSH_PASSWORD"), f"{PASSWORDS}.<host> in the secrets file"),
+    (_node("SSH_PASSWORD"), f"{SSH_LOGIN_MAP}.<host> in the secrets file"),
     (
         r"NARWHAL_(STANDBY_ROUTER|ROUTER|LOAD_BALANCER)_SSH_PASSWORD",
-        f"{PASSWORDS}.<host> in the secrets file",
+        f"{SSH_LOGIN_MAP}.<host> in the secrets file",
     ),
     (
         _node("SSH"),
@@ -373,17 +373,17 @@ def read_secrets(path: Path) -> dict[str, Any]:
         raise InputError([f"spec.ssh.secretsFile: {path} is not a text file"]) from None
     if not isinstance(document, dict):
         raise InputError([f"spec.ssh.secretsFile: {path} holds no mapping of secrets"])
-    known = ", ".join([*SECRET_KEYS, MODEL_TOKEN, PASSWORDS])
+    known = ", ".join([*SECRET_KEYS, MODEL_TOKEN, SSH_LOGIN_MAP])
     for number, (key, value) in enumerate(document.items(), start=1):
         if key in SECRET_KEYS or key == MODEL_TOKEN:
             if not isinstance(value, str):
                 problems.append(f"{path}: {key} must be a string")
-        elif key == PASSWORDS:
+        elif key == SSH_LOGIN_MAP:
             if not isinstance(value, dict) or not all(
                 isinstance(host, str) and isinstance(password, str)
                 for host, password in value.items()
             ):
-                problems.append(f"{path}: {PASSWORDS} maps host names to passwords")
+                problems.append(f"{path}: {SSH_LOGIN_MAP} maps host names to passwords")
         else:
             problems.append(
                 f"{path}: entry {number} is no secret a fleet reads; its keys are {known}"
@@ -720,9 +720,9 @@ def ssh_env(
     for key, name in SECRET_KEYS.items():
         if secrets.get(key):
             env[name] = str(secrets[key])
-    for host, password in (secrets.get(PASSWORDS) or {}).items():
+    for host, password in (secrets.get(SSH_LOGIN_MAP) or {}).items():
         if host not in hosts.destinations:
-            problems.append(f"secrets file: {PASSWORDS}.{host} names no host of spec.ssh.hosts")
+            problems.append(f"secrets file: {SSH_LOGIN_MAP}.{host} names no host of spec.ssh.hosts")
         elif password:
             env[hosts.variables.get(host, f"NARWHAL_{host}") + "_PASSWORD"] = str(password)
 
