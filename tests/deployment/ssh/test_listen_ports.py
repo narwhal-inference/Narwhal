@@ -499,3 +499,47 @@ def test_a_tls_listener_adds_its_port_to_the_load_balancer_host(paired_env):
     found = wanted(paired_env, derive_hosts(paired_env))
 
     assert (8443, "load-balancer") in {(p.number, p.process) for p in found["node-1"]}
+
+
+def test_multi_dp_wanted_reserves_side_channel_ranges_and_rpc_ports_without_clashes():
+    dep4_env = {
+        "NARWHAL_NODE_1_SSH": "deploy@host-a",
+        "NARWHAL_NODE_2_SSH": "deploy@host-a",
+        "NARWHAL_DATA_PARALLEL_SIZE": "4",
+    }
+    hosts = derive_hosts(dep4_env)
+    ports = wanted(dep4_env, hosts)["node-1"]
+    assert clashes(ports) == []
+    claimed = {(p.process, p.number) for p in ports}
+    assert {("engine-1", p) for p in range(5601, 5605)} <= claimed
+    assert {("engine-2", p) for p in range(5605, 5609)} <= claimed
+    assert ("engine-1", 29551) in claimed
+    assert ("engine-2", 29552) in claimed
+
+    # Mixed 1x DEP4 + 2x TP2 on one host has zero port overlap.
+    mixed_env = {
+        "NARWHAL_NODE_1_SSH": "deploy@host-a",
+        "NARWHAL_NODE_2_SSH": "deploy@host-a",
+        "NARWHAL_NODE_3_SSH": "deploy@host-a",
+        "NARWHAL_NODE_1_DATA_PARALLEL_SIZE": "4",
+    }
+    mixed_ports = wanted(mixed_env, derive_hosts(mixed_env))["node-1"]
+    assert clashes(mixed_ports) == []
+
+    # Pinning engine-2 inside engine-1's [5601..5604] side-channel range reports a clash.
+    colliding = {
+        **dep4_env,
+        "NARWHAL_NODE_1_KV_SIDE_CHANNEL_PORT": "5601",
+        "NARWHAL_NODE_2_KV_SIDE_CHANNEL_PORT": "5603",
+    }
+    problems = clashes(wanted(colliding, derive_hosts(colliding))["node-1"])
+    assert any("5603" in problem and "DP rank 2" in problem for problem in problems)
+
+    # Pinning the same --data-parallel-rpc-port on both multi-DP engines reports a clash.
+    rpc_clash = {
+        **dep4_env,
+        "NARWHAL_NODE_1_ENGINE_ARGS": json.dumps(["--data-parallel-rpc-port", "29600"]),
+        "NARWHAL_NODE_2_ENGINE_ARGS": json.dumps(["--data-parallel-rpc-port", "29600"]),
+    }
+    rpc_problems = clashes(wanted(rpc_clash, derive_hosts(rpc_clash))["node-1"])
+    assert any("29600" in problem and "data-parallel RPC" in problem for problem in rpc_problems)

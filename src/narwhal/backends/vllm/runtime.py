@@ -175,8 +175,22 @@ def runtime_cache_probe(plan_path: Path) -> None:
     finally:
         for worker in workers:
             worker.shutdown()
-    if len(captured) != config.parallel_config.tensor_parallel_size:
-        raise ValueError("cache sizing requires one allocation record per TP rank")
+    tp = int(config.parallel_config.tensor_parallel_size)
+    dp = int(getattr(config.parallel_config, "data_parallel_size", 1) or 1)
+    if dp == 1:
+        if len(captured) != tp:
+            raise ValueError("cache sizing requires one allocation record per TP rank")
+        ranks = captured
+    elif len(captured) == dp * tp:
+        ranks = captured
+    elif len(captured) == tp:
+        ranks = [
+            {**entry, "rank": dp_rank * tp + tp_rank, "dp_rank": dp_rank}
+            for dp_rank in range(dp)
+            for tp_rank, entry in enumerate(captured)
+        ]
+    else:
+        raise ValueError(f"cache sizing requires {dp * tp} parallel rank allocation records")
     value = {
         "schema_version": 1,
         "sizing": "runtime_padded_page_upper_bound",
@@ -187,7 +201,7 @@ def runtime_cache_probe(plan_path: Path) -> None:
         "launch_config_sha256": plan["launch_sha256"],
         "plan_sha256": digest(plan_path),
         "launcher_sha256": plan["launcher_sha256"],
-        "ranks": captured,
+        "ranks": ranks,
     }
     write_private(
         plan_path.parent / "cache-layout.pending.json", json.dumps(value, indent=2) + "\n"

@@ -329,6 +329,47 @@ def _check_pool_minimums(config: FleetConfig, problems: list[str]) -> None:
                 f"{config.min_decode} "
                 f"exceeds the fleet size {len(config.engines)}"
             )
+    valid_floors = (
+        isinstance(config.min_prefill, int)
+        and not isinstance(config.min_prefill, bool)
+        and isinstance(config.min_decode, int)
+        and not isinstance(config.min_decode, bool)
+        and config.min_prefill >= 1
+        and config.min_decode >= 1
+        and len(config.engines) > 1
+    )
+    if valid_floors:
+        prefill_capable = [e for e in config.engines if not (e.pin and e.role is Role.DECODE)]
+        decode_capable = [e for e in config.engines if not (e.pin and e.role is Role.PREFILL)]
+        if len(prefill_capable) < config.min_prefill:
+            problems.append(
+                f"only {len(prefill_capable)} engine(s) can serve prefill, fewer than "
+                f"controller.min_prefill ({config.min_prefill})"
+            )
+        if len(decode_capable) < config.min_decode:
+            problems.append(
+                f"only {len(decode_capable)} engine(s) can serve decode, fewer than "
+                f"controller.min_decode ({config.min_decode})"
+            )
+        pinned_decode = [e for e in config.engines if e.pin and e.role is Role.DECODE]
+        swing = [e for e in config.engines if not e.pin]
+        if pinned_decode and swing:
+            floor = config.min_prefill + config.min_decode
+            for engine in pinned_decode:
+                surviving = [e for e in config.engines if e.iid != engine.iid]
+                surviving_prefill = sum(not (e.pin and e.role is Role.DECODE) for e in surviving)
+                surviving_decode = sum(not (e.pin and e.role is Role.PREFILL) for e in surviving)
+                if (
+                    len(surviving) < floor
+                    or surviving_prefill < config.min_prefill
+                    or surviving_decode < config.min_decode
+                ):
+                    problems.append(
+                        f"losing pinned decode engine {engine.iid} leaves {len(surviving)} "
+                        f"surviving engine(s) ({surviving_prefill} prefill-capable, "
+                        f"{surviving_decode} decode-capable), below controller.min_prefill "
+                        f"({config.min_prefill}) + controller.min_decode ({config.min_decode})"
+                    )
 
 
 _AUTOSCALING_SHAPE = re.compile(r"^gpu[1-9][0-9]*(-s[1-9][0-9]*)?$")
@@ -559,7 +600,12 @@ def contract_problems(
 
 
 def _check_hardware_spec(
-    hardware: HardwareSpec, prefix: str, problems: list[str], *, kv_heads: int | None = None
+    hardware: HardwareSpec,
+    prefix: str,
+    problems: list[str],
+    *,
+    kv_heads: int | None = None,
+    mla: bool = False,
 ) -> bool:
     start = len(problems)
     if not hardware.accelerator:
@@ -606,7 +652,8 @@ def _check_hardware_spec(
                 f"{prefix}.tensor_parallel cannot exceed {prefix}.accelerators_per_engine"
             )
     if (
-        kv_heads is not None
+        not mla
+        and kv_heads is not None
         and kv_heads > 0
         and hardware.tensor_parallel >= 1
         and hardware.dcp_size >= 1
@@ -633,17 +680,26 @@ def _check_hardware(config: FleetConfig, problems: list[str]) -> None:
         if config.engine_contract is not None and config.engine_contract.kv_heads > 0
         else None
     )
+    mla = bool(
+        config.engine_contract is not None
+        and (
+            config.engine_contract.mla is True
+            or "MLA" in config.engine_contract.attention_backend.upper()
+        )
+    )
     valid = True
     if config.hardware is not None:
         valid = (
-            _check_hardware_spec(config.hardware, "hardware", problems, kv_heads=kv_heads) and valid
+            _check_hardware_spec(config.hardware, "hardware", problems, kv_heads=kv_heads, mla=mla)
+            and valid
         )
     with_own = [
         (engine.iid, engine.hardware) for engine in config.engines if engine.hardware is not None
     ]
     for iid, hardware in with_own:
         valid = (
-            _check_hardware_spec(hardware, f"{iid}.hardware", problems, kv_heads=kv_heads) and valid
+            _check_hardware_spec(hardware, f"{iid}.hardware", problems, kv_heads=kv_heads, mla=mla)
+            and valid
         )
     if config.hardware is None and with_own and len(with_own) != len(config.engines):
         missing = ", ".join(engine.iid for engine in config.engines if engine.hardware is None)
@@ -671,8 +727,16 @@ def _check_hardware(config: FleetConfig, problems: list[str]) -> None:
     producers = [e.iid for e in config.engines if not (e.pin and e.role is Role.DECODE)]
     consumers = [e.iid for e in config.engines if not (e.pin and e.role is Role.PREFILL)]
     pairs = [(a, b) for a in producers for b in consumers if a != b]
-    shapes = {iid: EngineShape(hw.tensor_parallel) for iid, hw in resolved.items()}
-    problems.extend(transfer_pair_problems(kv, shapes, pairs=pairs, kv_heads=kv_heads))
+    shapes = {
+        iid: EngineShape(
+            hw.tensor_parallel,
+            data_parallel=hw.data_parallel,
+            expert_parallel=hw.expert_parallel,
+            dcp_size=hw.dcp_size,
+        )
+        for iid, hw in resolved.items()
+    }
+    problems.extend(transfer_pair_problems(kv, shapes, pairs=pairs, kv_heads=kv_heads, mla=mla))
 
 
 def _check_shared_devices(config: FleetConfig, problems: list[str]) -> None:

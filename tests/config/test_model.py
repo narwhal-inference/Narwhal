@@ -16,6 +16,10 @@ IDENTITY_FIELDS = {
     "connector",
     "speculative_cache_compatible",
     "enforce_handshake_compat",
+    "dp_size",
+    "ep_size",
+    "dwdp",
+    "mla",
 }
 COMPLETENESS_FIELDS = sorted(EngineContract().fields().keys() - IDENTITY_FIELDS)
 
@@ -139,6 +143,27 @@ def test_contract_fingerprint_changes_with_every_field():
     prints = {replace(base, **{k: changed(v)}).fingerprint() for k, v in base.fields().items()}
 
     assert len(prints - {base.fingerprint()}) == len(base.fields())
+
+
+def test_residency_fingerprint_ignores_parallel_shape_while_preserving_tp_only_digest():
+    tp2 = EngineContract(
+        engine_version="0.34.0",
+        model_architecture="DeepseekV3ForCausalLM",
+        model_dtype="bfloat16",
+        kv_heads=8,
+        head_size=128,
+        hidden_layers=61,
+        kv_cache_dtype="fp8",
+        connector="NixlConnector",
+    )
+    dep4 = replace(tp2, dp_size=4, ep_size=8, dwdp=True)
+
+    assert tp2.residency_fingerprint() == tp2.fingerprint()
+    assert dep4.residency_fingerprint() == tp2.residency_fingerprint()
+    assert dep4.fingerprint() != tp2.fingerprint()
+    assert (
+        replace(tp2, kv_cache_dtype="auto").residency_fingerprint() != tp2.residency_fingerprint()
+    )
 
 
 @pytest.mark.parametrize(

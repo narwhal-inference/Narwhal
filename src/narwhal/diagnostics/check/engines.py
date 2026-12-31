@@ -13,6 +13,7 @@ from ...backends import load as load_backend
 from ...config import EngineSpec, FleetConfig
 from ...engines.attestation import (
     attested_launch,
+    expected_contract_for,
     fetch_spec_identity,
     model_disagreement,
     model_identity,
@@ -199,13 +200,14 @@ async def gate_contract(
                 rep.fail(f"{spec.iid} attestation unreadable: {type(exc).__name__}")
                 unsafe.add(spec.iid)
                 continue
-            failures = verify_attestation(payload, declared, identity)
+            expected = expected_contract_for(cfg, spec, declared)
+            failures = verify_attestation(payload, expected, identity)
             if failures:
                 rep.fail(f"{spec.iid} attestation: {'; '.join(failures)}")
                 unsafe.add(spec.iid)
             else:
                 rep.ok(
-                    f"{spec.iid} contract {declared.fingerprint()} attested for process "
+                    f"{spec.iid} contract {expected.fingerprint()} attested for process "
                     f"{identity.process_start_time_seconds:.6f}"
                 )
                 models[spec.iid] = model_identity(attested_launch(payload))

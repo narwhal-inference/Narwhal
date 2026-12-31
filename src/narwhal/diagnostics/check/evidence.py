@@ -15,7 +15,11 @@ from narwhal.files import write_private
 from ...backends import load as load_backend
 from ...config import FleetConfig
 from ...config.model import CONTRACT_LAYOUT_FLAGS
-from ...engines.attestation import fetch_spec_identity, verify_attestation
+from ...engines.attestation import (
+    expected_contract_for,
+    fetch_spec_identity,
+    verify_attestation,
+)
 from ...engines.engine_key import EngineKey
 from ...engines.validation import validation_pairs
 from ...profiling.generation import binding_digest, bound_profiles, generation_problem
@@ -24,7 +28,11 @@ from .report import Report
 
 
 async def pair_snapshot(
-    cfg: FleetConfig, iid: str, *, key: EngineKey | None = None
+    cfg: FleetConfig,
+    iid: str,
+    *,
+    key: EngineKey | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, object]:
     """Capture the attested identity and KV transfer counters for engine `iid`."""
     if cfg.engine_contract is None:
@@ -32,13 +40,16 @@ async def pair_snapshot(
     spec = next(spec for spec in cfg.engines if spec.iid == iid)
     if not spec.attestation_url:
         raise ValueError(f"{iid} has no attestation URL")
-    key = key or EngineKey(cfg)
-    identity = await fetch_spec_identity(cfg, spec, event_hooks=key.hooks())
-    async with httpx.AsyncClient(timeout=cfg.health_timeout_s, event_hooks=key.hooks()) as client:
+    key = key or EngineKey(cfg, transport=transport)
+    identity = await fetch_spec_identity(cfg, spec, transport=transport, event_hooks=key.hooks())
+    async with httpx.AsyncClient(
+        timeout=cfg.health_timeout_s, transport=transport, event_hooks=key.hooks()
+    ) as client:
         attestation = await client.get(spec.attestation_url)
         attestation.raise_for_status()
         payload = attestation.json()
-        failures = verify_attestation(payload, cfg.engine_contract, identity)
+        expected = expected_contract_for(cfg, spec, cfg.engine_contract)
+        failures = verify_attestation(payload, expected, identity)
         if failures:
             raise ValueError(f"{iid} attestation: {'; '.join(failures)}")
         reader = load_backend(cfg.backend).metrics

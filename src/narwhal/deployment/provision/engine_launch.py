@@ -232,7 +232,7 @@ def profiling_limits(launches: dict[str, dict], fleet: dict) -> dict:
     for role, record in launches.items():
         runtime = record.get("runtime", {})
         try:
-            limit = launcher(runtime.get("backend")).sequence_limit(runtime)
+            limit = launcher(runtime.get("backend")).engine_sequence_limit(record)
         except ValueError as error:
             raise ValueError(f"{role}: {error}") from None
         limits[f"n{role.removeprefix('engine-')}"] = limit

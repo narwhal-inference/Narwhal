@@ -165,7 +165,12 @@ def attested(run: Path, attempt: Path) -> tuple[dict, float | None]:
     if not isinstance(transfer_version, str) or not transfer_version:
         raise ValueError("Checked image lacks a pinned transfer package")
     image = engine_image(checked, identity)
+    mla = True if dimensions.get("use_mla") is True else None
     values = {
+        "dp_size": 0,
+        "ep_size": 0,
+        "dwdp": None,
+        "mla": mla,
         "engine_version": evidence.engine_version,
         "image_digest": image,
         "transfer_version": transfer_version,
@@ -189,6 +194,7 @@ def attested(run: Path, attempt: Path) -> tuple[dict, float | None]:
         ),
         "transfer_version": run / "launch.json",
         **dict.fromkeys(MODEL_FIELDS, dimension_source),
+        **({"mla": dimension_source} if mla else {}),
         **evidence.sources,
     }
     if native:

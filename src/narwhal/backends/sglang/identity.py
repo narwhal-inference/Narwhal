@@ -18,6 +18,7 @@ ATTESTED_FIELDS = frozenset(EngineContract().fields()) - {
     "kv_role",
     "transfer_mode",
     "enforce_handshake_compat",
+    "dwdp",
 }
 
 
@@ -41,6 +42,7 @@ class SglangIdentity(HostStartReader):
     engine_name = "SGLang"
     contract_fields = ATTESTED_FIELDS
     sequence_flag = "--max-running-requests"
+    dp_flag = "--dp-size"
     identity_needs_key = True
 
     async def version(

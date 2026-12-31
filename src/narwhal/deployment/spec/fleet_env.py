@@ -363,11 +363,20 @@ def model_volume(spec: Mapping[str, Any]) -> dict:
     return {kind: settings}
 
 
-def node_ports(engines: Mapping[str, Any], engine: int) -> dict[str, Any]:
+def node_ports(
+    engines: Mapping[str, Any], engine: int, *, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """Resolve ports for `engine` from defaults, shared `engines.ports`, and node overrides."""
     nodes = engines.get("nodes") or []
     own = block(nodes[engine - 1], "ports") if engine <= len(nodes) else {}
-    return {**default_ports(engine), **block(engines, "ports"), **own}
+    launch_env = (
+        env
+        if env is not None
+        else {
+            str(item["name"]): _text(item.get("value", "")) for item in engines.get("launch") or []
+        }
+    )
+    return {**default_ports(engine, env=launch_env), **block(engines, "ports"), **own}
 
 
 def check_router_margin(fleet: Mapping[str, Any], picker_margin: float) -> None:
@@ -525,8 +534,8 @@ def spec_env(
         prefix = f"NARWHAL_NODE_{n}_"
         _set(env, prefix + "KUBERNETES_NODE", node, "node")
         _set(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
-        if node.get("pin") is True:
-            env[prefix + "PIN"] = "true"
+        _set(env, prefix + "ROLE", node, "role")
+        _set(env, prefix + "PIN", node, "pin")
         _set(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         rdma = block(node, "rdma")
         _set(env, prefix + "RDMA_GID_INDEX", rdma, "gidIndex")
@@ -534,7 +543,7 @@ def spec_env(
         own = block(node, "ports")
         for field, name in PORT_FIELDS:
             _set(env, prefix + name, own, field)
-        resolved = node_ports(engines, n)
+        resolved = node_ports(engines, n, env=env)
         for field, name in PORT_FIELDS:
             if field not in own and field not in ports:
                 env[prefix + name] = _text(resolved[field])
@@ -645,6 +654,7 @@ def variable_fact(name: str) -> str | None:
 NODE_FIELDS = {
     "KUBERNETES_NODE": "node",
     "GPUS_PER_ENGINE": "gpus",
+    "ROLE": "role",
     "PIN": "pin",
     "FABRIC_INTERFACE": "fabricInterface",
     "RDMA_GID_INDEX": "rdma.gidIndex",

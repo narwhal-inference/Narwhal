@@ -82,6 +82,16 @@ vLLM transfers KV blocks sequentially through `nixl` over `ucx_tcp` or `ucx_rdma
 
 See [KV transfer and fabrics](kv-transfer.md) for Unified Communication X (UCX) port rules and RDMA configuration.
 
+## Expert-parallel and data-parallel serving
+
+Setting `NARWHAL_DATA_PARALLEL_SIZE` above `1` adds `--data-parallel-size` and a per-engine `--data-parallel-rpc-port` unless `NARWHAL_ENGINE_ARGS` sets one. Setting `NARWHAL_EXPERT_PARALLEL` to `true` adds `--enable-expert-parallel`. Setting `NARWHAL_DWDP` to `true` requires `NARWHAL_EXPERT_PARALLEL=true` and adds `--enable-dwdp`. Setting `NARWHAL_DCP_SIZE` above `1` adds `--decode-context-parallel-size`. Tensor-parallel-only launches keep their existing flags unchanged.
+
+During `attest-capture`, each data-parallel `EngineCore` writes its cache layout and merges all `dp_size * tp_size` ranks atomically. Attestation verifies every rank and records `dp_size`, `ep_size`, and `dwdp` in `engine_contract`.
+
+The sidecar subscribes to per-rank KV-event sockets using `--dp-size` and merges resident blocks into one snapshot stream. `/metrics` scrapes sum per-rank KV capacity, and `narwhal-profile` scales decode concurrency across all data-parallel ranks.
+
+vLLM NIXL supports asymmetric fleets that pair elastic swing engines with a decode-pinned wide expert-parallel engine. Swing engines use tensor-parallel (TP) or data- and expert-parallel (DEP) layouts such as TP2, DEP2, TP8, or DEP8. They pair with decode-pinned wide layouts such as DEP4, DEP36, or DEP48. `narwhal deploy plan` and live attestation check KV shard divisibility (`tensor_parallel / dcp_size`), `dcp_size` divisibility, and block sizes. They enforce grouped-query attention KV head limits and permit Multi-head Latent Attention (MLA) checkpoints across asymmetric shard counts.
+
 ## Serve image inputs
 
 vLLM is the only backend tested with image content parts (`image_url`, `input_image`, and `image_pil`) on `/v1/chat/completions`.

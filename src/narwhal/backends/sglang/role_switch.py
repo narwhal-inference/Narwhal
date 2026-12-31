@@ -22,24 +22,43 @@ RELEASE_WAIT_S = 45.0
 IDLE_POLL_S = 0.2
 
 
-def _scheduler(info: Any) -> dict[str, Any]:
+def _schedulers(info: Any) -> list[dict[str, Any]]:
     states = info.get("internal_states") if isinstance(info, dict) else None
-    state = states[0] if isinstance(states, list) and states else {}
-    return state if isinstance(state, dict) else {}
+    if not isinstance(states, list) or not states:
+        return []
+    if not all(isinstance(state, dict) for state in states):
+        return []
+    return states
 
 
 def current_role(info: Any) -> str | None:
-    """Extract `disaggregation_mode` (`prefill` or `decode`) from `/server_info`."""
-    mode = _scheduler(info).get("disaggregation_mode")
+    """Extract `disaggregation_mode` (`prefill` or `decode`) when all DP ranks agree."""
+    states = _schedulers(info)
+    if not states:
+        return None
+    modes = {state.get("disaggregation_mode") for state in states}
+    if len(modes) != 1:
+        return None
+    mode = next(iter(modes))
     return mode if mode in (Role.PREFILL.value, Role.DECODE.value) else None
 
 
 def graph_memory(info: Any, launch: Mapping[str, Any] | None) -> float | None:
     """Resolve `decode_cuda_graph_memory_gb` from `/server_info` or the launch record."""
-    value = _scheduler(info).get("decode_cuda_graph_memory_gb")
-    if not (isinstance(value, int | float) and value > 0) and launch is not None:
-        value = launch.get("decode_cuda_graph_memory_gb")
-    return float(value) if isinstance(value, int | float) and value > 0 else None
+    values = [
+        float(value)
+        for state in _schedulers(info)
+        if isinstance(value := state.get("decode_cuda_graph_memory_gb"), int | float)
+        and not isinstance(value, bool)
+        and value > 0
+    ]
+    if values:
+        return max(values)
+    if launch is not None:
+        fallback = launch.get("decode_cuda_graph_memory_gb")
+        if isinstance(fallback, int | float) and not isinstance(fallback, bool) and fallback > 0:
+            return float(fallback)
+    return None
 
 
 class SglangRoleSwitch(EngineHeldRoles):

@@ -51,6 +51,8 @@ class EngineLauncher(ABC):
     intra_host_environment: ClassVar[Mapping[str, str]] = {}
     # CLI flag for the NCCL rendezvous port, or None when the backend lacks one.
     nccl_port_flag: ClassVar[str | None] = None
+    # CLI flag for the data-parallel RPC port, or None when the backend lacks one.
+    dp_rpc_port_flag: ClassVar[str | None] = None
     attestation: ClassVar[ModuleType]
     dev: ClassVar[ModuleType]
 
@@ -70,6 +72,10 @@ class EngineLauncher(ABC):
     def sequence_limit(self, runtime: dict) -> int:
         """Return the concurrent sequence limit configured in a runtime record."""
         ...
+
+    def engine_sequence_limit(self, record: Mapping[str, Any]) -> int:
+        """Return the aggregate concurrent sequence limit for an engine launch record."""
+        return self.sequence_limit(record["runtime"])
 
     @abstractmethod
     def engine_env(

@@ -256,6 +256,34 @@ def serve_args(
 ) -> tuple[list[str], dict]:
     """Build SGLang serving arguments and disaggregated transfer metadata."""
     runtime = record["runtime"]
+    tp = record["tensor_parallel_size"]
+    dp = record.get("data_parallel_size", 1)
+    ep = record.get("expert_parallel", False)
+    dwdp = record.get("dwdp", False)
+    dcp = record.get("dcp_size", 1)
+    if type(dp) is not int or dp < 1:
+        raise ValueError("data_parallel_size must be a positive integer")
+    if type(ep) is not bool:
+        raise ValueError("expert_parallel must be true or false")
+    if type(dwdp) is not bool:
+        raise ValueError("dwdp must be true or false")
+    if dwdp:
+        raise ValueError("SGLang does not support distributed weight data parallelism (dwdp)")
+    if type(dcp) is not int or dcp < 1:
+        raise ValueError("dcp_size must be a positive integer")
+    if dcp > 1:
+        raise ValueError("SGLang does not support decode context parallelism (dcp_size)")
+    render_record = record
+    parallel_args: tuple[str, ...] = ()
+    if dp > 1 and ep:
+        # With --enable-dp-attention, SGLang divides --tp-size by --dp-size for attention TP.
+        world = dp * tp
+        render_record = {**record, "tensor_parallel_size": world}
+        parallel_args = ("--dp-size", str(dp), "--ep-size", str(world), "--enable-dp-attention")
+    elif dp > 1:
+        parallel_args = ("--dp-size", str(dp))
+    elif ep:
+        parallel_args = ("--ep-size", str(tp))
     name = connector(runtime)
     role = "prefill"
     transfer = {
@@ -266,10 +294,11 @@ def serve_args(
         "max_running_requests_set": "max_sequences" in runtime,
     }
     args = render(
-        record,
+        render_record,
         SETTINGS,
         (
             "common",
+            parallel_args,
             "block_size",
             ("--attention-backend", ATTENTION_BACKEND),
             "max_sequences",

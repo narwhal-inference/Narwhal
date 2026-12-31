@@ -124,6 +124,8 @@ class Engine:
     captures_cache: bool
     measures_transfer: bool
     data_parallel: int = 1
+    expert_parallel: bool = False
+    dcp_size: int = 1
 
     @property
     def parallel_ranks(self) -> int:
@@ -335,6 +337,8 @@ def read_engines(hosts: Sequence[Host], run: Path) -> dict[str, Engine]:
                 cache_capture(engine) is not None,
                 transfer_measurement(engine) is not None,
                 launch.get("data_parallel_size", 1),
+                bool(launch.get("expert_parallel", False)),
+                launch.get("dcp_size", 1),
             )
     return engines
 
@@ -463,8 +467,20 @@ def _compatible_transfer_peer(source: Engine, peer: Engine) -> bool:
     dst_block = dst_runtime.get("block_size")
     return (
         kv.transfer_pair_problem(
-            EngineShape(source.tensor_parallel, src_block if type(src_block) is int else None),
-            EngineShape(peer.tensor_parallel, dst_block if type(dst_block) is int else None),
+            EngineShape(
+                source.tensor_parallel,
+                src_block if type(src_block) is int else None,
+                data_parallel=source.data_parallel,
+                expert_parallel=source.expert_parallel,
+                dcp_size=source.dcp_size,
+            ),
+            EngineShape(
+                peer.tensor_parallel,
+                dst_block if type(dst_block) is int else None,
+                data_parallel=peer.data_parallel,
+                expert_parallel=peer.expert_parallel,
+                dcp_size=peer.dcp_size,
+            ),
         )
         is None
     )

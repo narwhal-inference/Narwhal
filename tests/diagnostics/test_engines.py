@@ -120,6 +120,89 @@ async def test_the_contract_gate_verifies_each_engine_attestation_against_the_co
     assert any(problem in line for line in rep.failed) if problem else rep.failed == []
 
 
+@pytest.mark.anyio
+async def test_gate_contract_verifies_asymmetric_tp2_and_dep4_fleet(transport, engine_routes):
+    from narwhal.config import EngineContract, EngineSpec, FleetConfig, HardwareSpec
+    from narwhal.scheduling.control import SLO
+    from narwhal.types import Role
+
+    shared = EngineContract(
+        engine_version="1.0.0",
+        connector="NixlConnector",
+        enforce_handshake_compat=True,
+    )
+    hw_tp2 = HardwareSpec("NVIDIA B200", 2, 2)
+    hw_dep4 = HardwareSpec("NVIDIA B200", 4, 1, data_parallel=4, expert_parallel=True)
+    cfg = FleetConfig(
+        model="m",
+        engines=[
+            EngineSpec(
+                "n1",
+                "http://n1",
+                Role.PREFILL,
+                attestation_url="http://sidecar/n1",
+                hardware=hw_tp2,
+            ),
+            EngineSpec(
+                "n2",
+                "http://n2",
+                Role.PREFILL,
+                attestation_url="http://sidecar/n2",
+                hardware=hw_tp2,
+            ),
+            EngineSpec(
+                "n3",
+                "http://n3",
+                Role.DECODE,
+                pin=True,
+                attestation_url="http://sidecar/n3",
+                hardware=hw_dep4,
+            ),
+        ],
+        slo=SLO(ttft_s=2.0, tpot_s=0.1),
+        engine_contract=shared,
+    )
+
+    def payload_for(dp_size: int, ep_size: int) -> dict:
+        contract = EngineContract(
+            engine_version="1.0.0",
+            connector="NixlConnector",
+            enforce_handshake_compat=True,
+            dp_size=dp_size,
+            ep_size=ep_size,
+        )
+        sources = {
+            k: "launch"
+            for k, v in contract.fields().items()
+            if isinstance(v, bool) or (v is not None and v != "" and v != 0)
+        }
+        return make_attestation(
+            AttestationDocument(contract, sources, {"model_sha256": "m-1"}),
+            EngineIdentity("1.0.0", 100.0),
+        )
+
+    routes = (
+        engine_routes("n1")
+        | engine_routes("n2")
+        | engine_routes("n3")
+        | {
+            "sidecar/n1": payload_for(0, 0),
+            "sidecar/n2": payload_for(0, 0),
+            "sidecar/n3": payload_for(4, 4),
+        }
+    )
+    rep = Report()
+    unsafe = await gate_contract(cfg, {"n1", "n2", "n3"}, rep, transport(routes))
+    assert unsafe == set()
+    assert rep.failed == []
+
+    bad_routes = routes | {"sidecar/n3": payload_for(2, 2)}
+    bad_rep = Report()
+    bad_unsafe = await gate_contract(cfg, {"n1", "n2", "n3"}, bad_rep, transport(bad_routes))
+    assert bad_unsafe == {"n3"}
+    assert any("contract.dp_size" in line for line in bad_rep.failed)
+
+
 @pytest.mark.parametrize(
     ("answer", "problem"),
     [

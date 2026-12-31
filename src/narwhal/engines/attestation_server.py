@@ -63,7 +63,7 @@ from .fence import (
 )
 from .host_process import process_clock
 from .pod_identity import pod_clock, read_pod
-from .residency import ResidencyIndex
+from .residency import DpResidencyIndex, ResidencyIndex
 from .residency_feed import ResidencyFeed
 from .residency_state import ResidencyState
 from .role_switch import ROLE_SWITCH_TIMEOUT_S
@@ -134,7 +134,7 @@ def build_app(
     engine_url: str | None = None,
     timeout_s: float = 5.0,
     transport: httpx.AsyncBaseTransport | None = None,
-    residency: ResidencyIndex | None = None,
+    residency: ResidencyIndex | DpResidencyIndex | None = None,
     reader: EngineIdentityReader | None = None,
     process: Callable[[], float] | None = None,
     hca: HcaPort | None = None,
@@ -297,7 +297,7 @@ def build_app(
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=503, detail=f"HCA port unreadable: {exc}") from exc
 
-    def require_residency() -> ResidencyIndex:
+    def require_residency() -> ResidencyIndex | DpResidencyIndex:
         if residency is None:
             raise HTTPException(status_code=404, detail="engine publishes no cache events")
         return residency
@@ -453,7 +453,7 @@ def watch_process(process: Callable[[], float]) -> None:
     threading.Thread(target=watch, name="engine-process-watch", daemon=True).start()
 
 
-def restore_residency(state: ResidencyState, index: ResidencyIndex) -> None:
+def restore_residency(state: ResidencyState, index: ResidencyIndex | DpResidencyIndex) -> None:
     """Restore saved residency state into an empty index and log the result to stderr."""
     try:
         restored = state.restore(index)
@@ -545,6 +545,13 @@ def build_parser() -> argparse.ArgumentParser:
         "Requires --kv-events",
     )
     parser.add_argument(
+        "--dp-size",
+        type=int,
+        default=None,
+        help="number of data-parallel cache-event streams when greater than one. "
+        "Requires --kv-events",
+    )
+    parser.add_argument(
         "--hca",
         metavar="DEVICE:PORT",
         help="HCA port used for KV transfers, such as mlx5_0:1. The HCA counter "
@@ -607,6 +614,11 @@ def main(
             parser.error("--host-kv-pool requires --kv-events")
         if not args.host_kv_pool.strip():
             parser.error("--host-kv-pool must be non-empty")
+    if args.dp_size is not None:
+        if args.kv_events is None:
+            parser.error("--dp-size requires --kv-events")
+        if args.dp_size < 1:
+            parser.error("--dp-size must be at least 1")
     if urlsplit(args.attestation_url).path != ATTESTATION_PATH:
         parser.error(f"--attestation-url must name the {ATTESTATION_PATH} route")
     headers = dict(engine_headers or {})
@@ -671,14 +683,26 @@ def main(
             )
     except (OSError, ValueError, httpx.HTTPError, subprocess.SubprocessError) as exc:
         return failure("narwhal-attest", f"attest engine {args.engine_base}", exc, 1)
-    residency = feed = None
+    residency: ResidencyIndex | DpResidencyIndex | None = None
+    feed: ResidencyFeed | None = None
     if args.kv_events is not None:
-        residency = ResidencyIndex(
-            args.model,
-            document.contract.fingerprint(),
-            min_block_tokens=backend.kv_events.min_block_tokens,
-            host_pool=args.host_kv_pool.strip() if args.host_kv_pool else None,
-        )
+        dp_size = args.dp_size if args.dp_size is not None else max(1, document.contract.dp_size)
+        host_pool = args.host_kv_pool.strip() if args.host_kv_pool else None
+        if dp_size > 1:
+            residency = DpResidencyIndex(
+                args.model,
+                document.contract.residency_fingerprint(),
+                dp_size=dp_size,
+                min_block_tokens=backend.kv_events.min_block_tokens,
+                host_pool=host_pool,
+            )
+        else:
+            residency = ResidencyIndex(
+                args.model,
+                document.contract.residency_fingerprint(),
+                min_block_tokens=backend.kv_events.min_block_tokens,
+                host_pool=host_pool,
+            )
         state = None
         if args.residency_state is not None:
             state = ResidencyState(args.residency_state, identity)
@@ -689,6 +713,7 @@ def main(
             f"ipc://{args.kv_events / REPLAY_SOCKET}",
             decoder=backend.kv_events,
             state=state,
+            dp_size=dp_size,
         )
         feed.start()
     if args.engine_pod_container is not None and process is not None:

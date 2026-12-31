@@ -12,7 +12,7 @@ import re
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from urllib.parse import urlsplit
@@ -58,6 +58,7 @@ class EngineIdentityReader(ABC):
     reports_process_start: ClassVar[bool] = True
     contract_fields: ClassVar[frozenset[str] | None] = None
     sequence_flag: ClassVar[str | None] = None
+    dp_flag: ClassVar[str | None] = None
     identity_needs_key: ClassVar[bool] = False
 
     @abstractmethod
@@ -82,6 +83,17 @@ class EngineIdentityReader(ABC):
     async def process_start(self, client: httpx.AsyncClient, base: str) -> float:
         """Read the process start time reported by the engine."""
         return (await self.read(client, base)).process_start_time_seconds
+
+    def data_parallel_size(self, attestation: Any) -> int:
+        """Extract the data-parallel size from attested launch arguments or contract."""
+        if self.dp_flag is not None:
+            value = attested_option(attestation, self.dp_flag)
+            if value is not None and value.isdigit() and int(value) > 0:
+                return int(value)
+        contract = attested_contract(attestation)
+        if contract is not None and contract.dp_size > 0:
+            return contract.dp_size
+        return 1
 
     def sequence_limit(self, attestation: Any) -> int | None:
         """Extract the sequence length limit from attested launch arguments."""
@@ -185,6 +197,8 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         *CONTRACT_LAYOUT_FLAGS,
         "speculative_cache_compatible",
         "enforce_handshake_compat",
+        "dwdp",
+        "mla",
     )
     for name in bool_fields:
         value = raw.get(name, defaults[name])
@@ -220,6 +234,10 @@ def read_contract(raw: Any, label: str = "attestation contract") -> EngineContra
         speculative_config=cast(str, values["speculative_config"]),
         speculative_cache_compatible=cast(bool | None, values["speculative_cache_compatible"]),
         enforce_handshake_compat=cast(bool | None, values["enforce_handshake_compat"]),
+        dp_size=cast(int, values["dp_size"]),
+        ep_size=cast(int, values["ep_size"]),
+        dwdp=cast(bool | None, values["dwdp"]),
+        mla=cast(bool | None, values["mla"]),
     )
     if not contract.engine_version:
         raise ValueError("contract.engine_version is required")
@@ -375,6 +393,29 @@ async def read_attestation(
     return response.json()
 
 
+def expected_contract_for(
+    cfg: FleetConfig,
+    spec: EngineSpec,
+    contract: EngineContract,
+) -> EngineContract:
+    """Bind per-engine parallel contract fields from `spec.hardware` on mixed-shape fleets."""
+    if (
+        cfg.hardware is not None
+        or spec.hardware is None
+        or contract.dp_size != 0
+        or contract.ep_size != 0
+        or contract.dwdp is not None
+    ):
+        return contract
+    hw = spec.hardware
+    return replace(
+        contract,
+        dp_size=hw.data_parallel if hw.data_parallel > 1 else 0,
+        ep_size=hw.parallel_ranks if hw.expert_parallel else 0,
+        dwdp=True if hw.dwdp else None,
+    )
+
+
 async def attest_identity(
     cfg: FleetConfig,
     spec: EngineSpec,
@@ -392,6 +433,10 @@ async def attest_identity(
     contract = cfg.engine_contract
     if contract is None:
         raise ValueError("attestation requires an engine contract")
+    expected = expected_contract_for(cfg, spec, contract)
+    expected_alternate = (
+        expected_contract_for(cfg, spec, alternate) if alternate is not None else None
+    )
     signed = [] if nonce is None else signature_failures(cfg, spec, payload, nonce)
     timeout = cfg.health_timeout_s if timeout_s is None else timeout_s
     read = fetch_spec_identity if identify is None else identify
@@ -399,7 +444,7 @@ async def attest_identity(
     keyed = dict(cfg.engine_headers() if headers is None else headers)
     if not (reader.identity_needs_key and keyed):
         identity = await read(cfg, spec, timeout_s=timeout, transport=transport, headers={})
-        failures = verify_attestation(payload, contract, identity, alternate=alternate)
+        failures = verify_attestation(payload, expected, identity, alternate=expected_alternate)
         return AttestedIdentity(identity, payload, tuple(signed + failures))
     if reader.reports_process_start or not spec.attestation_url:
         raise ValueError("an engine that guards its version must have a sidecar process start")
@@ -407,7 +452,7 @@ async def attest_identity(
     engine = payload.get("engine") if isinstance(payload, dict) else None
     attested = engine.get("version") if isinstance(engine, dict) else None
     claimed = EngineIdentity(attested if isinstance(attested, str) else "", start)
-    failures = signed + verify_attestation(payload, contract, claimed, alternate=alternate)
+    failures = signed + verify_attestation(payload, expected, claimed, alternate=expected_alternate)
     if trusted_start is not None and start != trusted_start:
         failures.append(
             f"engine process started at {start}, not at the {trusted_start} it was trusted for"
@@ -418,7 +463,7 @@ async def attest_identity(
     return AttestedIdentity(
         identity,
         payload,
-        tuple(verify_attestation(payload, contract, identity, alternate=alternate)),
+        tuple(verify_attestation(payload, expected, identity, alternate=expected_alternate)),
     )
 
 

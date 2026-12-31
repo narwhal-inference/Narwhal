@@ -119,6 +119,7 @@ class TransceiverConnector(KvConnector):
         decode: EngineShape,
         *,
         kv_heads: int | None = None,
+        mla: bool = False,
     ) -> str | None:
         """Return why `prefill` cannot send KV to `decode` via cache transceiver, or None."""
         prefill_tp, decode_tp = prefill.tensor_parallel, decode.tensor_parallel

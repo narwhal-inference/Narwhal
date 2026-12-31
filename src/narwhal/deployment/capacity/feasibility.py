@@ -705,6 +705,7 @@ def settings(env: Mapping[str, str]) -> Settings:
     )
     per_engine = topology.gpus_per_engine(env)
     layouts: list[tuple[int, int, int, bool, int]] = []
+    prefill_layouts: list[tuple[int, int, int, bool, int]] = []
     for n in priced:
         ids = [part for part in _value(env, n, "GPU_IDS").split(",") if part.strip()]
         raw_own = env.get(f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE", "").strip() if n else ""
@@ -731,10 +732,17 @@ def settings(env: Mapping[str, str]) -> Settings:
         else:
             tp = 1
             world = dp
-        layouts.append((max(1, world), tp, dp, ep, dcp))
+        layout = (max(1, world), tp, dp, ep, dcp)
+        layouts.append(layout)
+        role_raw = env.get(f"NARWHAL_NODE_{n}_ROLE", "").strip() if n else ""
+        pin_raw = env.get(f"NARWHAL_NODE_{n}_PIN", "").strip() if n else ""
+        if not (pin_raw == "true" and role_raw == "decode"):
+            prefill_layouts.append(layout)
     context = env.get("NARWHAL_CONTEXT_LENGTH", "")
     ttft = env.get("NARWHAL_TTFT_S")
-    min_gpus, min_tp, min_dp, min_ep, min_dcp = min(layouts, key=lambda item: (item[0], item[1]))
+    min_gpus, min_tp, min_dp, min_ep, min_dcp = min(
+        prefill_layouts or layouts, key=lambda item: (item[0], item[1])
+    )
     return Settings(
         float(ttft) if ttft else None,
         float(env.get("NARWHAL_ROUTER_OVERHEAD_S") or 0),
@@ -816,18 +824,31 @@ def slo_targets(
     if not isinstance(deadline, (int, float)) or not math.isfinite(deadline):
         raise ValueError("the routers' fleet names no first-token deadline")
     longest = _longest_input(calibration)
-    engines = {str(engine["iid"]) for engine in fleet.get("engines", [])}
+    engine_entries = [entry for entry in fleet.get("engines", []) if isinstance(entry, Mapping)]
+    engines = {str(engine["iid"]) for engine in engine_entries}
     rows = [row for row in ProfileStore(profiles).all_profiles() if row.iid in engines]
     if missing := sorted(engines - {row.iid for row in rows}):
         raise ValueError(
             f"cannot derive the SLO targets: no profile for {', '.join(missing)}; "
             "set spec.slo.ttftS and spec.slo.tpotS"
         )
-    prefill = max(rows, key=lambda row: row.prefill_time(longest))
+    prefill_iids = {
+        str(entry["iid"])
+        for entry in engine_entries
+        if not (bool(entry.get("pin")) and entry.get("role") == "decode")
+    }
+    decode_iids = {
+        str(entry["iid"])
+        for entry in engine_entries
+        if not (bool(entry.get("pin")) and entry.get("role") == "prefill")
+    }
+    prefill_rows = [row for row in rows if row.iid in prefill_iids] or rows
+    decode_rows = [row for row in rows if row.iid in decode_iids] or rows
+    prefill = max(prefill_rows, key=lambda row: row.prefill_time(longest))
     prefill_s = prefill.prefill_time(longest)
     budget = deadline + prefill_s + router_overhead_s
     cohorts: list[tuple[float, str, int, int]] = []
-    for row in rows:
+    for row in decode_rows:
         bounds = (
             row.decode_min_kv_tokens,
             row.decode_min_requests,

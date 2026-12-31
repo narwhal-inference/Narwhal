@@ -44,7 +44,7 @@ A router that starts or takes over without a state handoff moves decode engines 
 | `controller.thresholds.shrink` | `controller.thresholds.shrink` | `0.5` | 0 or greater, below `expand` | Pressure threshold for shrinking a role pool. |
 | `controller.thresholds.cooldownS` | `controller.thresholds.cooldown_s` | `10.0` | 0 or greater | Seconds after the router starts and after each move to decode during which a reactive move to decode is blocked. |
 | `controller.thresholds.sustainedIntervals` | `controller.thresholds.sustained_intervals` | `3` | 1 or greater | Minimum number of consecutive evaluations that a regular role change needs, and of consecutive controller calls that a panic must last. |
-| `controller.thresholds.dwellS` | `controller.thresholds.dwell_s` | `0.0` | 0 or greater | Seconds an engine keeps its role after a change or a join; a move that restores `min_prefill` skips it. |
+| `controller.thresholds.dwellS` | `controller.thresholds.dwell_s` | `0.0` | 0 or greater | Seconds an engine keeps its role after a change or a join. A move that restores `min_prefill` or `min_decode` skips it. |
 | `controller.thresholds.panicRatio` | `controller.thresholds.panic_ratio` | `0.0` | 0 to turn it off, or 1 or greater | Multiple of expand that decode load must reach, with prefill load at most shrink, for a move to decode to skip the cooldown. |
 | `controller.thresholds.flipResidentGuard` | `controller.thresholds.flip_resident_guard` | `0` | 0 or greater | Resident requests above which an engine keeps its role. |
 

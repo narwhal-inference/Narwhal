@@ -463,6 +463,25 @@ FILE_KEYS: dict[str, Key] = {
         "attests it.",
         "`true` for a backend that attests it",
     ),
+    "engine_contract.dp_size": Key(
+        "0 or greater",
+        "Attested data-parallel ranks per engine. Set to `0` when omitted.",
+    ),
+    "engine_contract.ep_size": Key(
+        "0 or greater",
+        "Attested expert-parallel world size (`dp_size * tp_size`). Set to `0` when omitted.",
+    ),
+    "engine_contract.dwdp": Key(
+        "`true`, `false` or `null`",
+        "Attested distributed weight data parallelism flag. Set to `null` when omitted.",
+    ),
+    "engine_contract.mla": Key(
+        "`true`, `false` or `null`",
+        (
+            "Attested Multi-head Latent Attention flag from model dimensions. "
+            "Set to `null` when omitted."
+        ),
+    ),
     "autoscaling.enabled": Key(
         "`true` or `false`",
         "Enable automatic swing engine reconciliation across warm standby or StatefulSets.",

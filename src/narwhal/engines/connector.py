@@ -45,10 +45,13 @@ HandoffPhase = Literal["prefill", "decode"]
 
 @dataclass(frozen=True)
 class EngineShape:
-    """Tensor-parallel size and optional KV block size for one engine."""
+    """Parallel layout and optional KV block size for one engine."""
 
     tensor_parallel: int
     block_size: int | None = None
+    data_parallel: int = 1
+    expert_parallel: bool = False
+    dcp_size: int = 1
 
 
 @dataclass(frozen=True)
@@ -187,10 +190,13 @@ class KvHandoff(ABC):
         decode: EngineShape,
         *,
         kv_heads: int | None = None,
+        mla: bool = False,
     ) -> str | None:
         """Return why `prefill` cannot transfer KV cache to `decode`, or None if supported."""
         if prefill.tensor_parallel < 1 or decode.tensor_parallel < 1:
             return "tensor-parallel sizes must be at least 1"
+        if prefill.data_parallel < 1 or decode.data_parallel < 1:
+            return "data-parallel sizes must be at least 1"
         if prefill.tensor_parallel != decode.tensor_parallel:
             smaller = min(prefill.tensor_parallel, decode.tensor_parallel)
             larger = max(prefill.tensor_parallel, decode.tensor_parallel)
@@ -204,6 +210,7 @@ def transfer_pair_problems(
     *,
     pairs: Sequence[tuple[str, str]] | None = None,
     kv_heads: int | None = None,
+    mla: bool = False,
 ) -> list[str]:
     """Validate every permitted `(prefill, decode)` engine pair against `connector`."""
     ids = sorted(shapes)
@@ -213,7 +220,9 @@ def transfer_pair_problems(
     for src, dst in checked:
         if src == dst or src not in shapes or dst not in shapes:
             continue
-        problem = connector.transfer_pair_problem(shapes[src], shapes[dst], kv_heads=kv_heads)
+        problem = connector.transfer_pair_problem(
+            shapes[src], shapes[dst], kv_heads=kv_heads, mla=mla
+        )
         if problem is not None:
             failures[(src, dst)] = problem
     problems: list[str] = []

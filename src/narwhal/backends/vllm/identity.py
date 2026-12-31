@@ -34,6 +34,7 @@ class VllmIdentity(EngineIdentityReader):
     """Identity reader for a vLLM engine."""
 
     sequence_flag = "--max-num-seqs"
+    dp_flag = "--data-parallel-size"
 
     async def version(
         self, client: httpx.AsyncClient, base: str, headers: Mapping[str, str] | None = None
@@ -63,6 +64,13 @@ class VllmIdentity(EngineIdentityReader):
         response = await client.get(f"{base.rstrip('/')}/metrics", headers=headers)
         response.raise_for_status()
         return parse_process_start(response.text)
+
+    def sequence_limit(self, attestation: Any) -> int | None:
+        """Return aggregate sequence limit (`--max-num-seqs * dp_size`) from attested launch."""
+        per_rank = super().sequence_limit(attestation)
+        if per_rank is None:
+            return None
+        return per_rank * self.data_parallel_size(attestation)
 
     def kv_lease(self, attestation: Any) -> int | None:
         """Extract `kv_lease_duration` in seconds from the attested NIXL transfer config."""

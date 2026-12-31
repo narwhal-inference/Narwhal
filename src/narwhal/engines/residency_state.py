@@ -12,7 +12,7 @@ import msgpack  # type: ignore[import-untyped]
 from ..contracts import RESIDENCY_STATE, validate_document, versioned
 from ..files import pending_names, private_replacement
 from .attestation import EngineIdentity
-from .residency import Records, ResidencyIndex
+from .residency import DpResidencyIndex, Records, ResidencyIndex
 
 SAVE_INTERVAL_S = 10.0
 RECORDS_PER_WRITE = 1024
@@ -53,7 +53,7 @@ class ResidencyState:
         self.saved: int | None = None
         self.failing = False
 
-    def restore(self, index: ResidencyIndex) -> bool:
+    def restore(self, index: ResidencyIndex | DpResidencyIndex) -> bool:
         """Load persisted residency state into `index` if it matches the bound engine process."""
         pending = pending_names(self.path.name)
         with contextlib.suppress(OSError):
@@ -76,7 +76,7 @@ class ResidencyState:
         self.saved = index.sequence
         return True
 
-    def save(self, index: ResidencyIndex) -> None:
+    def save(self, index: ResidencyIndex | DpResidencyIndex) -> None:
         """Persist the index atomically when known and advanced past the last saved sequence."""
         if index.sequence == self.saved:
             return

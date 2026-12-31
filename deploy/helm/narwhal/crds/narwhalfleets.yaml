@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "df2a96df168baff167b8ef41031cae5b372a64476d9ebd3e03d27fd052ba694f"
+    "narwhal-inference.com/schema-sha256": "a141cd99752212b97decd3812ccc36d86b079e071b0e5afc4dece88cec0e8839"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -404,9 +404,16 @@ spec:
                             description: "GPUs for this engine, overriding engines.gpusPerEngine and default even splits"
                             minimum: 1
                             maximum: 64
+                          role:
+                            type: "string"
+                            description: "Initial serving role for this engine: prefill or decode. Omit to let discovery assign initial roles"
+                            maxLength: 16
+                            enum:
+                              - "prefill"
+                              - "decode"
                           pin:
                             type: "boolean"
-                            description: "Keep this engine pinned to its initial role and excluded from elastic swing scaling"
+                            description: "Pin this engine to its initial role so role switching and elastic autoscaling never move or cordon it. Pairs with role, or pins the role discovery assigns"
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -565,7 +572,7 @@ spec:
                             maxLength: 128
                             pattern: "^NARWHAL_[A-Z0-9_]+$"
                             x-kubernetes-validations:
-                              - rule: "!self.matches(r'^NARWHAL_(NODE_[0-9]+_)?(KUBERNETES_.*|KUBECTL|HELM|ENGINE_(IMAGE|MODEL_NAME|PORT|LAUNCH_CONFIG)|ATTEST_PORT|KV_SIDE_CHANNEL_PORT|NCCL_PORT|UCX_TCP_PORT_RANGE|MODEL_(TREE_SHA256|PATH|SHA256|DIR|SOURCE(_.*)?)|URL|ATTESTATION_URL|IP|FABRIC_.*|RDMA_.*|RUN_DIR|ROUTER_.*|TTFT_S|TPOT_S|FIRST_TOKEN_MARGIN_S|PROFILE_.*|CALIBRATION_.*|STAGE_.*|TRIAL_.*|SSH.*|HOSTS|FLEET(_.*)?|LAUNCH_CONFIG|WHEEL.*|REQUIREMENTS.*|TOOLS_COMMIT|DEPLOYMENT_.*|ROLE|POD_.*|NODE_NAME|GPUS_PER_ENGINE|MEDIA_DOMAINS|WARM_STANDBY(_.*)?|AUTOSCALING(_.*)?|PIN|.*(SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY).*|(.*_)?(TOKENS?|KEYS?|CREDS)(_.*)?)$')"
+                              - rule: "!self.matches(r'^NARWHAL_(NODE_[0-9]+_)?(KUBERNETES_.*|KUBECTL|HELM|ENGINE_(IMAGE|MODEL_NAME|PORT|LAUNCH_CONFIG)|ATTEST_PORT|KV_SIDE_CHANNEL_PORT|NCCL_PORT|UCX_TCP_PORT_RANGE|MODEL_(TREE_SHA256|PATH|SHA256|DIR|SOURCE(_.*)?)|URL|ATTESTATION_URL|IP|FABRIC_.*|RDMA_.*|RUN_DIR|ROUTER_.*|TTFT_S|TPOT_S|FIRST_TOKEN_MARGIN_S|PROFILE_.*|CALIBRATION_.*|STAGE_.*|TRIAL_.*|SSH.*|HOSTS|FLEET(_.*)?|LAUNCH_CONFIG|WHEEL.*|REQUIREMENTS.*|TOOLS_COMMIT|DEPLOYMENT_.*|ROLE|PIN|POD_.*|NODE_NAME|GPUS_PER_ENGINE|MEDIA_DOMAINS|WARM_STANDBY(_.*)?|AUTOSCALING(_.*)?|.*(SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY).*|(.*_)?(TOKENS?|KEYS?|CREDS)(_.*)?)$')"
                                 message: "must not name a variable that another fleet field sets, or look like a credential: put credentials in engines.apiKeySecret or controlTokenSecret"
                           value:
                             type: "string"
@@ -688,7 +695,7 @@ spec:
                           maximum: 2147483647
                         dwellS:
                           type: "string"
-                          description: "Seconds an engine keeps its role after a change or a join; a move that restores min_prefill skips it. Default \"0.0\""
+                          description: "Seconds an engine keeps its role after a change or a join. A move that restores min_prefill or min_decode skips it. Default \"0.0\""
                           maxLength: 16
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                         panicRatio:

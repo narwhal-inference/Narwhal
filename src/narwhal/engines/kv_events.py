@@ -144,6 +144,10 @@ class KvEventDecoder(ABC):
         """Decode a raw event batch and emit None for each unsupported event type."""
         ...
 
+    def decode_batch_with_rank(self, payload: bytes) -> tuple[list[CacheEvent | None], int | None]:
+        """Decode a raw event batch and return any embedded data-parallel rank."""
+        return self.decode_batch(payload), None
+
 
 class MsgpackKvEvents(KvEventDecoder):
     """MessagePack decoder for engine KV cache event batches."""
@@ -172,15 +176,27 @@ class MsgpackKvEvents(KvEventDecoder):
             raise ValueError("stored-block token IDs must be integers")
         return tokens
 
-    def decode_batch(self, payload: bytes) -> list[CacheEvent | None]:
-        """Unpack a MessagePack batch and decode each cache event."""
+    def decode_batch_with_rank(self, payload: bytes) -> tuple[list[CacheEvent | None], int | None]:
+        """Unpack a MessagePack batch and return decoded cache events with any dp_rank."""
         try:
             batch = msgpack.unpackb(payload, raw=False, strict_map_key=False)
             if not isinstance(batch, list) or len(batch) < 2 or not isinstance(batch[1], list):
                 raise ValueError(f"event batch must be {self.batch_shape}")
-            return [self._event(item) for item in batch[1]]
+            dp_rank: int | None = None
+            if len(batch) >= 3 and batch[2] is not None:
+                raw_rank = batch[2]
+                if type(raw_rank) is not int or raw_rank < 0:
+                    raise ValueError(
+                        f"event batch dp_rank must be a non-negative integer, got {raw_rank!r}"
+                    )
+                dp_rank = raw_rank
+            return [self._event(item) for item in batch[1]], dp_rank
         except (msgpack.UnpackException, KeyError, TypeError) as exc:
             raise ValueError(f"malformed cache event batch: {exc}") from exc
+
+    def decode_batch(self, payload: bytes) -> list[CacheEvent | None]:
+        """Unpack a MessagePack batch and decode each cache event."""
+        return self.decode_batch_with_rank(payload)[0]
 
     def _event(self, item: Any) -> CacheEvent | None:
         if not isinstance(item, dict):

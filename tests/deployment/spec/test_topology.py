@@ -598,3 +598,38 @@ def test_check_distinct_gpus_allows_a_shared_gpu_that_one_host_leaves_unused(obs
 def test_check_distinct_gpus_allows_hosts_without_gpu_uuids(observation):
     machines = [topology.host_machine(a, observation(a), False) for a in ("10.0.0.1", "10.0.0.2")]
     topology.check_distinct_gpus(machines, None, "fix it")
+
+
+def test_default_ports_space_side_channel_ports_without_overlap_for_multi_dp_layouts(machines):
+    # TP-only (dp=1) keeps 5600 + n unchanged.
+    assert topology.default_ports(1)["KV_SIDE_CHANNEL_PORT"] == "5601"
+    assert topology.default_ports(2)["KV_SIDE_CHANNEL_PORT"] == "5602"
+    assert topology.default_ports(2, {})["KV_SIDE_CHANNEL_PORT"] == "5602"
+
+    # 2x DEP4 on one 8-GPU host: [5601..5604] and [5605..5608].
+    [host] = machines(("node-1", "10.0.0.1", 8, False), rdma=False)
+    dep4_env = {"NARWHAL_DATA_PARALLEL_SIZE": "4", "NARWHAL_EXPERT_PARALLEL": "true"}
+    dep4_engines = [
+        topology.Engine(1, 0, 0, ("0", "1", "2", "3")),
+        topology.Engine(2, 0, 1, ("4", "5", "6", "7")),
+    ]
+    derived_dep4 = topology.derive(dep4_env, [host], dep4_engines)
+    p1 = int(derived_dep4.values["NARWHAL_NODE_1_KV_SIDE_CHANNEL_PORT"])
+    p2 = int(derived_dep4.values["NARWHAL_NODE_2_KV_SIDE_CHANNEL_PORT"])
+    assert (p1, p2) == (5601, 5605)
+    assert set(range(p1, p1 + 4)).isdisjoint(range(p2, p2 + 4))
+
+    # 1x DEP4 + 2x TP2 on one 8-GPU host: [5601..5604], [5605], [5606].
+    mixed_env = {"NARWHAL_NODE_1_DATA_PARALLEL_SIZE": "4", "NARWHAL_NODE_1_EXPERT_PARALLEL": "true"}
+    mixed_engines = [
+        topology.Engine(1, 0, 0, ("0", "1", "2", "3")),
+        topology.Engine(2, 0, 1, ("4", "5")),
+        topology.Engine(3, 0, 2, ("6", "7")),
+    ]
+    derived_mixed = topology.derive(mixed_env, [host], mixed_engines)
+    m1 = int(derived_mixed.values["NARWHAL_NODE_1_KV_SIDE_CHANNEL_PORT"])
+    m2 = int(derived_mixed.values["NARWHAL_NODE_2_KV_SIDE_CHANNEL_PORT"])
+    m3 = int(derived_mixed.values["NARWHAL_NODE_3_KV_SIDE_CHANNEL_PORT"])
+    assert (m1, m2, m3) == (5601, 5605, 5606)
+    ranges = [set(range(m1, m1 + 4)), {m2}, {m3}]
+    assert len(set().union(*ranges)) == 6

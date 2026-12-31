@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from ...engines.validation import can_consume, can_produce
 from ...scheduling.scale_in import ScaleInPlan, select_scale_in_victim
 from ...types import Role, RoleModel
 from .. import state as handoff_state
@@ -52,6 +53,17 @@ def leave_refusal(router: NarwhalRouter, iid: str) -> str:
         return (
             f"leaving would keep {len(membership) - 1} engine(s), fewer than "
             f"min_prefill + min_decode = {floor}"
+        )
+    surviving = [spec for spec in membership if spec.iid != iid]
+    if sum(can_produce(spec) for spec in surviving) < router.scheduler.min_prefill:
+        return (
+            f"leaving would keep fewer than min_prefill = {router.scheduler.min_prefill} "
+            "prefill-capable engine(s)"
+        )
+    if sum(can_consume(spec) for spec in surviving) < router.scheduler.min_decode:
+        return (
+            f"leaving would keep fewer than min_decode = {router.scheduler.min_decode} "
+            "decode-capable engine(s)"
         )
     return ""
 
