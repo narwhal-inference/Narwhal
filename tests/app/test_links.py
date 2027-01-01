@@ -71,7 +71,7 @@ def test_a_lost_connection_opens_again_after_a_pause(held):
 
     line.fetch()
     for _ in range(3):
-        with pytest.raises(httpx.ReadError, match="gone"):
+        with pytest.raises(Trouble, match="SSH works, but no router answers at http://router"):
             line.fetch()
     assert log == ["open", "close"]
     clock.now = links.RETRY_S
@@ -160,10 +160,10 @@ def saved_tracker(saved, line, clock):
 
 
 def test_facts_of_the_connection_and_the_real_pace_reach_the_screen():
-    clock, line = Clock(), Scripted(answer(1), answer(5), answer(9))
+    clock, line = Clock(), Scripted(answer(1), answer(5), answer(9), answer(13))
     line.about = {"address": "http://router", "model": "big", "slots": 4, "secrets": (TOKEN,)}
     made = saved_tracker(PROD, line, clock)
-    for clock.now in (0.0, 2.0, 4.0):
+    for clock.now in (0.0, 2.0, 4.0, 6.0):
         assert made.poll()
 
     shown = made.snapshot()
@@ -241,3 +241,12 @@ def test_closing_ends_a_tunnel_that_is_still_opening(tmp_path):
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(tunnel, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    ("times", "step"),
+    [([], 1.0), ([0.0, 0.01], 1.0), ([0.0, 0.1, 2.1, 4.1, 6.1], 2.0)],
+    ids=["none", "first", "slow-start"],
+)
+def test_the_pace_ignores_a_slow_first_connection(times, step):
+    assert fleets._step(times) == step

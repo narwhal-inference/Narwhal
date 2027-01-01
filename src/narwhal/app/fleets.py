@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import math
 import os
 import shlex
 import signal
+import statistics
 import subprocess
 import threading
 import time
@@ -38,6 +40,7 @@ ROLE_MARKS = {"prefill": "P", "decode": "D"}
 RATES = ("requests_per_second", "output_tokens_per_second")
 LATENCIES = ("ttft_s", "tpot_s")
 CLOSE_S = 2.0
+SETTLED_SAMPLES = 4
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,12 @@ def every_source(
     return list(sources.values())
 
 
+def _step(times: list[float]) -> float:
+    if len(times) < SETTLED_SAMPLES:
+        return INTERVAL_S
+    return round(statistics.median(b - a for a, b in itertools.pairwise(times)), 2)
+
+
 class Tracker:
     def __init__(
         self,
@@ -304,7 +313,7 @@ class Tracker:
             "slots": about.get("slots") or source.slots,
             "target": source.target,
             "asks": bool(source.ask),
-            "step_s": round((times[-1] - times[0]) / (len(times) - 1), 2) if times[1:] else 1,
+            "step_s": _step(times),
             "command": source.command,
             "reachable": shown is not None and not trouble,
             "waiting": shown is None and not trouble,

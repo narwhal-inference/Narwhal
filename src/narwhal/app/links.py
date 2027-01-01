@@ -92,6 +92,9 @@ class Held:
             if self._open is not None:
                 raise
             self._fail(Trouble("unreachable", "the router did not answer in time"))
+        except httpx.TransportError:
+            place = self.about.get("address") or "its address"
+            self._fail(Trouble("unreachable", f"SSH works, but no router answers at {place}"))
         except (Trouble, httpx.HTTPError, OSError) as error:
             self._fail(error)
         except (ValueError, LookupError, TypeError, AttributeError) as error:
