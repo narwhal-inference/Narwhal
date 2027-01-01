@@ -103,8 +103,10 @@ def test_pool_size_and_engine_data_parallel_account_for_dp_ranks():
 
 
 @pytest.mark.anyio
-async def test_profile_instance_measures_aggregate_multi_dp_decode_capacity():
+async def test_profile_instance_measures_aggregate_multi_dp_decode_capacity(monkeypatch):
     backend = load("vllm")
+    now = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
     per_rank_kv = 20000
     line = 'vllm:cache_config_info{{block_size="16",engine="{r}",kv_cache_size_tokens="{kv}"}} 1\n'
     prom = (
@@ -126,6 +128,7 @@ async def test_profile_instance_measures_aggregate_multi_dp_decode_capacity():
             for idx in range(self._tokens):
                 finish = "length" if idx == self._tokens - 1 else None
                 payload = {"choices": [{"token_ids": [idx + 1], "finish_reason": finish}]}
+                now[0] += 0.01
                 await _Yield()
                 yield f"data: {json.dumps(payload)}\n\n".encode()
             yield b"data: [DONE]\n\n"
@@ -144,6 +147,7 @@ async def test_profile_instance_measures_aggregate_multi_dp_decode_capacity():
                 headers={"content-type": "text/event-stream"},
             )
         n = max(1, len(body["prompt"].split()))
+        now[0] += 0.01 + 1e-4 * n
         return httpx.Response(
             200,
             json={
@@ -185,8 +189,10 @@ async def test_profile_instance_measures_aggregate_multi_dp_decode_capacity():
 
 
 @pytest.mark.anyio
-async def test_profile_instance_fixed_decode_and_fixed_prefill_roles():
+async def test_profile_instance_fixed_decode_and_fixed_prefill_roles(monkeypatch):
     backend = load("sglang")
+    now = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
     prom = (
         'sglang:max_total_num_tokens{dp_rank="0",tp_rank="0"} 16384\n'
         'sglang:max_total_num_tokens{dp_rank="1",tp_rank="0"} 16384\n'
@@ -207,6 +213,7 @@ async def test_profile_instance_fixed_decode_and_fixed_prefill_roles():
             for idx in range(self._tokens):
                 finish = "length" if idx == self._tokens - 1 else None
                 payload = {"choices": [{"token_ids": [idx + 1], "finish_reason": finish}]}
+                now[0] += 0.01
                 await _Yield()
                 yield f"data: {json.dumps(payload)}\n\n".encode()
             yield b"data: [DONE]\n\n"
@@ -225,6 +232,7 @@ async def test_profile_instance_fixed_decode_and_fixed_prefill_roles():
                 headers={"content-type": "text/event-stream"},
             )
         n = max(1, len(body["prompt"].split()))
+        now[0] += 0.01 + 1e-4 * n
         return httpx.Response(
             200,
             json={
@@ -398,18 +406,6 @@ async def test_fleet_profiling_and_preflight_respect_fixed_decode_sglang_ep(tmp_
         connector="mooncake",
         profiles_path=tmp_path / "profiles.json",
     )
-    rep = Report()
-    slow = await gate_pace(
-        cfg,
-        {"n1", "n2", "n3"},
-        rep,
-        transport=httpx.MockTransport(pace_handler),
-    )
-    assert slow == set()
-    assert "e1" not in switched_hosts
-    assert any("n1 pace: pinned to decode" in line for line in rep.skipped)
-
-    # Verify gate_slo accepts n1's decode-only profile alongside swing profiles.
     store = ProfileStore(cfg.profiles_path)
     from narwhal.profiling.model import Profile
 
@@ -450,6 +446,21 @@ async def test_fleet_profiling_and_preflight_respect_fixed_decode_sglang_ep(tmp_
                 prefill_max_tokens=8192,
             )
         )
+
+    rep = Report()
+    slow = await gate_pace(
+        cfg,
+        {"n1", "n2", "n3"},
+        rep,
+        store=store,
+        transport=httpx.MockTransport(pace_handler),
+    )
+    assert slow == set()
+    assert "e1" not in switched_hosts
+    assert rep.failed == []
+    assert rep.skipped == []
+
+    # Verify gate_slo accepts n1's decode-only profile alongside swing profiles.
     slo_rep = Report()
     gate_slo(cfg, store, slo_rep)
     assert slo_rep.failed == []
