@@ -95,9 +95,9 @@ On Blackwell GPUs, tensor-parallel SGLang engines enable FlashInfer Multi-Node N
 
 ## Expert-parallel and data-parallel serving
 
-When `NARWHAL_DATA_PARALLEL_SIZE` is above `1` and `NARWHAL_EXPERT_PARALLEL` is `true`, the launcher sets `--tp-size` and `--ep-size` to `dp_size * tp_size` and passes `--attn-dp-size <dp_size>` for SGLang 1.0 (which removed `--enable-dp-attention`). Setting `NARWHAL_DATA_PARALLEL_SIZE` above `1` alone adds `--dp-size`. Setting `NARWHAL_EXPERT_PARALLEL` to `true` alone adds `--ep-size`. Tensor-parallel-only launches keep their existing flags unchanged.
+When `NARWHAL_DATA_PARALLEL_SIZE` is above `1` and `NARWHAL_EXPERT_PARALLEL` is `true`, the launcher sets `--tp-size` and `--ep-size` to `dp_size * tp_size`. On SGLang 1.0 (which removed `--enable-dp-attention`), it also passes `--attn-dp-size <dp_size>`. Setting `NARWHAL_DATA_PARALLEL_SIZE` above `1` alone adds `--dp-size`. Setting `NARWHAL_EXPERT_PARALLEL` to `true` alone adds `--ep-size`. Tensor-parallel-only launches keep their existing flags unchanged.
 
-SGLang 1.0 rejects `--enable-pd-role-switch` whenever `--ep-size` is above `1`. Expert-parallel SGLang engines must therefore be pinned to a fixed role (`role` and `pin: true`); Narwhal launches them directly in `--disaggregation-mode <role>`, omits `--enable-pd-role-switch`, and records `role_switch: false` in their attestation launch metadata. During profiling, calibration, and preflight, fixed-role engines are measured only in their pinned role and paired with a peer capable of serving the opposite role.
+SGLang 1.0 rejects `--enable-pd-role-switch` whenever `--ep-size` is above `1`, so expert-parallel SGLang engines require a fixed role (`role` and `pin: true`). Narwhal starts them in `--disaggregation-mode <role>`, omits `--enable-pd-role-switch`, and records `role_switch: false` in attestation metadata. Profiling, calibration, and preflight measure fixed-role engines only in their pinned role against an opposite-role peer.
 
 The launcher rejects `NARWHAL_DWDP=true` and `NARWHAL_DCP_SIZE` above `1` on SGLang. During `attest-capture`, Narwhal verifies `dp_size`, `attn_dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts (`dp_size * attn_dp_size`) and aggregates per-rank `max_running_requests` logs.
 

@@ -1173,9 +1173,8 @@ class ScaleInIn(BaseModel):
     )
     engine: str | None = Field(
         default=None,
-        description="Optional engine ID to drain instead of auto-selecting a victim. When the "
-        "named engine is at its role floor, a surviving unpinned donor switches into its role "
-        "before draining",
+        description="Optional engine ID to drain instead of auto-selecting a victim. At a role "
+        "floor, an unpinned donor switches into that role before draining",
     )
 
 

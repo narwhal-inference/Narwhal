@@ -261,7 +261,7 @@ Restore cordoned engines by engine ID, `--node`, `--group`, or `--all`:
 narwhal fleet restore --all --fleet narwhal-fleet.yaml --run runs/fleet
 ```
 
-On SSH hosts and Kubernetes nodes with `tmpfsPath`, `restore` re-hashes the host-RAM checkpoint directory against `model_tree_sha256` before startup. It refuses any engine whose cache is tampered, missing, or evicted.
+On SSH hosts and Kubernetes nodes with `tmpfsPath`, `restore` re-hashes the host-RAM checkpoint directory against `model_tree_sha256` before startup. It refuses any engine whose cache is tampered with, missing, or evicted.
 
 On Kubernetes pods using pod-scoped `emptyDir`, deleting a cordoned pod clears its `emptyDir` volume. When `restore` recreates the selected pod, the `checkpoint` init container copies shards from `/model` into `/narwhal-warm-standby/model`. It verifies `model_tree_sha256` and writes `manifest.json` before the engine loads weights from `/narwhal-warm-standby/model`.
 

@@ -394,9 +394,9 @@ PAGES: tuple[Page, ...] = (
                         "`init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), "
                         "`--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, "
                         "`--backend`, `--transport`, `--release`, `--release-manifest`, "
-                        "`--skip-signature-check`, `--force`, warm-standby options, "
-                        "autoscaling options, and `--node` with `--node-role` or `--node-pin`. "
-                        "It rejects SSH-only and local-only options.",
+                        "`--skip-signature-check`, and `--force`. It also accepts warm-standby "
+                        "options, autoscaling options, and `--node` with `--node-role` or "
+                        "`--node-pin`, and rejects SSH-only and local-only options.",
                         "`--fleet` must not exist unless `--force` is set, and its directory "
                         "must exist.",
                         "`--namespace` and `--model-claim` are valid Kubernetes names.",

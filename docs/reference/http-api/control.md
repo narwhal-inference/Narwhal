@@ -253,7 +253,7 @@ Scale-in request payload for draining one selected or named engine.
 | Field | Type | Default | Description |
 | --- | --- | :---: | --- |
 | `deadline_s` | number | `300.0` | Seconds the drain may take before the engine passes its deadline. Must be above 0. |
-| `engine` | string or null | | Optional engine ID to drain instead of auto-selecting a victim. When the named engine is at its role floor, a surviving unpinned donor switches into its role before draining. |
+| `engine` | string or null | | Optional engine ID to drain instead of auto-selecting a victim. At a role floor, an unpinned donor switches into that role before draining. |
 
 ### Response
 

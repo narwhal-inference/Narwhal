@@ -1306,7 +1306,7 @@ class Engines:
         sidecar_identity: Mapping[str, Any],
         checked_text: str,
     ) -> None:
-        """Update recorded pod identities in `run.json` so Reconciler holds the restored engine."""
+        """Update recorded pod identities in `run.json` so Reconciler tracks the restored engine."""
         record_path = self.deployment.directory / run_record.RECORD
         if not record_path.is_file():
             return
