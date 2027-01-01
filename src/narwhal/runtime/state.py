@@ -576,7 +576,7 @@ def _adopt_builds(
 
 
 def adopt_saved_membership(router: NarwhalRouter, path: Path) -> bool:
-    """Adopt a newer persisted membership and profiles for standby startup checks."""
+    """Load a newer saved engine list and profile set during standby router startup."""
     try:
         doc = load(path)
     except (ValueError, KeyError, TypeError) as exc:

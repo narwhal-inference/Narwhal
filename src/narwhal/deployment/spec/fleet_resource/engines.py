@@ -315,27 +315,21 @@ _NODE = object_field(
     "node, each with its own ports.",
     {
         "node": string_field(
-            "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster "
-            "deployments",
+            "Host name in spec.ssh.hosts on SSH hosts, or node name on Kubernetes",
             253,
             pattern=DNS_SUBDOMAIN,
         ),
         "gpus": integer_field(
-            "GPUs for this engine, overriding engines.gpusPerEngine and default even splits",
+            "This engine's GPU count, in place of engines.gpusPerEngine and the default even split",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
         "role": string_field(
-            "Initial serving role for this engine: prefill or decode. Omit to let discovery "
-            "assign initial roles",
+            "Initial role: prefill or decode (default: assigned by discover)",
             16,
             enum=["prefill", "decode"],
         ),
-        "pin": boolean_field(
-            "Keep this engine on its initial role so the role controller never switches it and "
-            "elastic autoscaling never scales or cordons it. Pairs with engines.nodes[].role, or "
-            "pins the discovered role."
-        ),
+        "pin": boolean_field("Keep this engine's role fixed and exclude it from autoscaling"),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -406,30 +400,26 @@ _TOLERATION = object_field(
 
 
 _WARM_STANDBY = object_field(
-    "Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, the controller "
-    "mounts a memory-backed emptyDir volume or node tmpfsPath on engine pods. On SSH hosts, "
-    "narwhal deploy stages verified read-only shards in tmpfsPath.",
+    "Host-RAM checkpoint cache for cordon and restore",
     {
         "enabled": boolean_field(
-            "Keep verified read-only checkpoint shards in host RAM for warm restore",
+            "Cache the checkpoint in host RAM",
             default=False,
         ),
         "sizeLimit": string_field(
-            "Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when "
-            "warmStandby.enabled is true",
+            "Host-RAM limit for the cached checkpoint, such as 96Gi",
             32,
             pattern=POSITIVE_QUANTITY,
         ),
         "minHostRamReserveGib": integer_field(
-            "Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover "
-            "refuses to pin shards when headroom drops below this reserve",
+            "Free host RAM in GiB to leave after caching the checkpoint",
             1,
             MAX_HOST_RAM_RESERVE_GIB,
             default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
         ),
         "tmpfsPath": absolute_path_field(
-            "Host tmpfs cache path on SSH or Kubernetes nodes, such as /mnt/narwhal-warm-standby. "
-            "On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes",
+            "Host tmpfs directory for cached checkpoints, such as /mnt/narwhal-warm-standby. On "
+            "Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes",
             host=True,
         ),
     },

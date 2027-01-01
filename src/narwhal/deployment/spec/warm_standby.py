@@ -1,4 +1,4 @@
-"""Host-RAM warm-standby configuration parsing, RAM headroom checks, and cache constants."""
+"""Parsing and host-RAM reserve checks for `spec.engines.warmStandby`."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ class WarmStandbySettings:
 
 @dataclass(frozen=True)
 class HostRamObservation:
-    """Observed host memory headroom and optional tmpfs mount capacity."""
+    """Measured free host RAM and optional `tmpfs` mount capacity."""
 
     host: str
     mem_available_bytes: int
@@ -192,7 +192,6 @@ def observe_local_host_memory(host: str, tmpfs_path: str = "") -> HostRamObserva
 
 
 def _mount_fstype(resolved_path: str) -> str | None:
-    """Find the filesystem type of the longest mount-point prefix matching `resolved_path`."""
     try:
         mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
     except OSError:
@@ -224,7 +223,7 @@ def validate_host_ram_headroom(
     require_tmpfs: bool = False,
     pods_on_node: int = 1,
 ) -> None:
-    """Refuse checkpoint pinning when host RAM or tmpfs capacity violates warm-standby limits."""
+    """Raise `ValueError` if free host RAM or `tmpfs` space is below warm-standby limits."""
     host = observation.host
     if (
         observation.checkpoint_bytes is not None

@@ -231,7 +231,6 @@ class Engines:
     def _autoscaling_extra_slots(
         self, launches: Mapping[str, Path]
     ) -> tuple[dict[str, list[int]], dict[int, dict[str, Any]]]:
-        """Compute extra swing ordinals and resolved ports up to `maxEngines` when enabled."""
         try:
             auto = spec_autoscaling.from_env(self.deployment.env)
         except ValueError:
@@ -292,7 +291,6 @@ class Engines:
         template_ordinal: int | None = None,
         extra_dp_by_ordinal: Mapping[int, int] | None = None,
     ) -> dict[str, Any]:
-        """Resolve engine/attestation/side-channel/UCX ports for an autoscaled ordinal."""
         port_env = dict(self.deployment.env)
         if template_ordinal is not None:
             template_dp = topology.engine_dp_size(self.deployment.env, template_ordinal)
@@ -812,7 +810,7 @@ class Engines:
         expected_tree: str = "",
         nonce: str = "",
     ) -> dict[str, Any]:
-        """Start, live-verify checkpoint digest, annotate, and record one cordoned engine pod."""
+        """Start one cordoned engine pod, check its checkpoint digest, and record its identity."""
         pod_name = self.pod_name(role)
         sts_name = self.statefulset_name(role)
         cluster = self.deployment.cluster()
@@ -1041,7 +1039,6 @@ class Engines:
         *,
         attestation_port: int,
     ) -> None:
-        """Annotate `ATTESTATION_PORT` and clear `PLACEMENT_GATE` for an unpinned swing pod."""
         spec = pod.get("spec") or {}
         gates = [gate.get("name") for gate in spec.get("schedulingGates") or ()]
         if PLACEMENT_GATE not in gates:
@@ -1076,7 +1073,6 @@ class Engines:
     def _launch_files_for_scaled_pod(
         self, role: str, sts_name: str
     ) -> tuple[dict[str, bytes], str | None]:
-        """Return launch files for `role`, synthesizing from a sibling slot when scaled out."""
         try:
             files = self._launch_files(role)
             launch_path = (
@@ -1128,7 +1124,7 @@ class Engines:
         timeout_s: float | None = None,
         poll_s: float = jobs.POLL_SECONDS,
     ) -> dict[str, Any]:
-        """Unblock gate, verify startup records, patch checked annotation, and await both ready."""
+        """Clear the placement gate, check startup records, and wait until pods are ready."""
         cluster = self.deployment.cluster()
         scale_ctx = contexts.FleetContext(
             self.deployment.directory,
@@ -1306,7 +1302,6 @@ class Engines:
         sidecar_identity: Mapping[str, Any],
         checked_text: str,
     ) -> None:
-        """Update recorded pod identities in `run.json` so Reconciler holds the restored engine."""
         record_path = self.deployment.directory / run_record.RECORD
         if not record_path.is_file():
             return

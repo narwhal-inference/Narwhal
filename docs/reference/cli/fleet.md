@@ -200,7 +200,7 @@ With `--role`, `restart` runs `stop`, `start`, and `verify` for `router` or `sta
 
 ## `narwhal fleet cordon`
 
-Drain selected engines, stop their processes to release GPU memory, and keep their warm host-RAM checkpoint cache and profiles.
+Drain and stop engines while keeping their host-RAM checkpoint cache and profiles.
 
 ```text
 narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
@@ -213,8 +213,8 @@ narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `ENGINE` | list of strings | | One or more engine IDs. |
-| `--node` | string | | Host or node name whose engines to cordon. |
-| `--group` | string | | Node prefix or engine group selector whose engines to cordon. |
+| `--node` | string | | Host or node to cordon. |
+| `--group` | string | | Node prefix or engine group to cordon. |
 | `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. |
 | `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` and print a warning. |
 | `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
@@ -223,15 +223,15 @@ narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--deadline` | float | 300 | Drain timeout in seconds, at most 86400. |
 | `--yes`, `-y` | flag | | Skip interactive confirmation prompts for traffic-impacting actions. |
-| `--timeout` | float | 600 | Seconds allowed for each router request, for the cordon drain and stop to finish and for the response of the fleet controller. |
+| `--timeout` | float | 600 | Seconds allowed for each router request, for the cordon to finish and for the response of the fleet controller. |
 
-The target rules of `status` apply, except `cordon` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. With `--target ssh`, `cordon` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--skip-signature-check` needs `--release-manifest`.
+The target rules of `status` apply, except `cordon` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. With `--target ssh`, `cordon` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--timeout` is positive. `--skip-signature-check` needs `--release-manifest`.
 
-On an interactive terminal, `cordon` prompts for confirmation unless `--yes` or `--format json` is set. It drains selected engines, stops their processes to release GPU memory, and keeps their host-RAM checkpoint cache and profiles.
+`cordon` prompts for confirmation on an interactive terminal unless `--yes` or `--format json` is set. It drains active requests from the selected engines, stops their processes to free GPU memory, and keeps the cached checkpoint and saved profiles.
 
 ## `narwhal fleet restore`
 
-Verify the warm host-RAM checkpoint cache, restart cordoned engines, check attestation, and readmit them to placement.
+Start cordoned engines from the host-RAM cache and return them to placement.
 
 ```text
 narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] [--all]
@@ -243,8 +243,8 @@ narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `ENGINE` | list of strings | | One or more cordoned engine IDs. |
-| `--node` | string | | Host or node name whose cordoned engines to restore. |
-| `--group` | string | | Node prefix or engine group selector whose cordoned engines to restore. |
+| `--node` | string | | Host or node to restore. |
+| `--group` | string | | Node prefix or engine group to restore. |
 | `--all` | flag | | Restore every cordoned engine. |
 | `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. |
 | `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` and print a warning. |
@@ -252,15 +252,15 @@ narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] 
 | `--run` | path | existing run directory for the fleet | Deploy run directory with the loaded fleet manifest and action log. |
 | `--router` | string, repeatable | | Direct router base URL on SSH hosts, overriding fleet-file routers. Repeat for each router in a pair. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
-| `--timeout` | float | 600 | Seconds allowed for each router request, for the restore and readmission to finish and for the response of the fleet controller. |
+| `--timeout` | float | 600 | Seconds allowed for each router request, for the restore to finish and for the response of the fleet controller. |
 
-The target rules of `status` apply, except `restore` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or `--all`. With `--target ssh`, `restore` requires a fleet file and a run directory. `--skip-signature-check` needs `--release-manifest`.
+The target rules of `status` apply, except `restore` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or `--all`. With `--target ssh`, `restore` requires a fleet file and a run directory. `--timeout` is positive. `--skip-signature-check` needs `--release-manifest`.
 
-`restore` verifies the host-RAM checkpoint cache digest, restarts each cordoned engine without reprofiling when pins match, checks attestation, and readmits it to placement.
+`restore` checks the cached checkpoint digest in host RAM, starts each selected engine, verifies attestation, and returns it to placement. It reuses saved profiles when the hardware and checkpoint digest still match.
 
 ## `narwhal fleet autoscale`
 
-Reconcile active SSH swing engines against router demand using warm-standby cordon and restore.
+Scale unpinned SSH engines from router demand using cordon and restore.
 
 ```text
 narwhal fleet autoscale [-h] [--format {text,json}] [--once] [--poll-interval SECONDS]
@@ -271,8 +271,8 @@ narwhal fleet autoscale [-h] [--format {text,json}] [--once] [--poll-interval SE
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--once` | flag | | Run one reconciliation cycle and exit. |
-| `--poll-interval` | float | | Seconds between reconciliation cycles, overriding spec.autoscaling.pollIntervalS. |
+| `--once` | flag | | Run one autoscaling check and exit. |
+| `--poll-interval` | float | | Seconds between autoscaling checks (overrides spec.autoscaling.pollIntervalS). |
 | `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. |
 | `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` and print a warning. |
 | `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
@@ -283,7 +283,7 @@ narwhal fleet autoscale [-h] [--format {text,json}] [--once] [--poll-interval SE
 
 `autoscale` runs the SSH autoscaling loop and rejects `--target local` and `--target kubernetes`. It requires `--fleet` and `--run`, and the fleet file must set `spec.autoscaling.enabled` to `true`. `--poll-interval` and `--timeout` are positive. `--skip-signature-check` needs `--release-manifest`.
 
-With `--once`, `autoscale` runs one reconciliation cycle and exits with status 0 when the cycle succeeds. Without `--once`, it polls on `--poll-interval` (or `spec.autoscaling.pollIntervalS`) until `SIGINT` or `SIGTERM` stops it cleanly.
+With `--once`, `autoscale` runs one autoscaling check and exits with status 0 on success. Without `--once`, it runs a check every `--poll-interval` seconds (default `spec.autoscaling.pollIntervalS`) until `SIGINT` or `SIGTERM` stops it.
 
 ## `narwhal fleet reset`
 

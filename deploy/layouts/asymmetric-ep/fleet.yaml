@@ -1,13 +1,12 @@
-# The reference layout for an asymmetric expert-parallel decode and elastic swing pool on
-# Kubernetes, which
-# https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools
-# documents.
-# It holds the inputs for one pinned DEP4 decode engine on gpu-a paired with two elastic TP2 swing
-# engines on gpu-b and gpu-c. Each input has an example value under a Set: comment.
-# Because the two swing engines remain unpinned, draining or ejecting the pinned decode engine
-# promotes one surviving swing engine to decode without stalling.
-# Copy it to narwhal-fleet.yaml, set each value to your cluster's, and check it with narwhal deploy
-# plan --target kubernetes --model <config.json>.
+# Reference layout for a pinned expert-parallel decode engine and unpinned engines on Kubernetes,
+# documented at
+# https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools.
+# It configures one pinned DEP4 decode engine on gpu-a and two unpinned TP2 engines on gpu-b and
+# gpu-c. Each field shows an example value under a Set: comment.
+# If the pinned decode engine on gpu-a fails or drains, the role controller switches one unpinned
+# engine to decode.
+# Copy this file to narwhal-fleet.yaml, replace the example values, and run narwhal deploy plan
+# --target kubernetes --model <config.json>.
 # Every field: https://docs.narwhal-inference.com/reference/configuration/narwhalfleet/
 
 apiVersion: "narwhal-inference.com/v1alpha1"
@@ -24,7 +23,7 @@ spec:
       persistentVolumeClaim:
         # Set: the PersistentVolumeClaim that serves the staged checkpoint
         claimName: "models"
-    # Set: one pinned wide-EP decode engine followed by two elastic swing engines
+    # Set: one pinned expert-parallel decode engine and two unpinned engines
     nodes:
       - node: "gpu-a"
         gpus: 4
@@ -34,7 +33,7 @@ spec:
         gpus: 2
       - node: "gpu-c"
         gpus: 2
-    # Set: parallel layouts for the DEP4 decode engine and TP2 swing engines
+    # Set: parallel sizes for the DEP4 decode engine and TP2 unpinned engines
     launch:
       - name: "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE"
         value: "1"
@@ -47,7 +46,7 @@ spec:
       - name: "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE"
         value: "2"
   controller:
-    # Set: minimum live prefill engines kept by the role controller
+    # Set: minimum active prefill engines
     minPrefill: 1
-    # Set: minimum live decode engines. Surviving swing engines cover failover
+    # Set: minimum active decode engines
     minDecode: 1

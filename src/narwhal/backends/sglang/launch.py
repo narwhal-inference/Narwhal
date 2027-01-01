@@ -59,7 +59,7 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
     def parallel_role_problem(
         self, *, expert_parallel: bool, pinned: bool, label: str
     ) -> str | None:
-        """Reject unpinned expert-parallel SGLang engines because SGLang 1.0 forbids role switch."""
+        """Return an error when an expert-parallel SGLang engine is not pinned to a role."""
         return policy.expert_parallel_pin_problem(
             expert_parallel=expert_parallel, pinned=pinned, label=label
         )

@@ -88,7 +88,6 @@ def _drain_horizon_s(scheduler: GlobalScheduler, inst: Instance) -> float:
 
 
 def _can_replace_role(scheduler: GlobalScheduler) -> bool:
-    """Return True when the scheduler can flip a surviving swing engine in place."""
     if scheduler.advisory or scheduler.builds is not None or scheduler.availability.switch_waits:
         return False
     if (
@@ -107,7 +106,7 @@ def select_scale_in_victim(
     eviction_cost: Callable[[str], int] | None = None,
     target_iid: str | None = None,
 ) -> ScaleInPlan | None:
-    """Select a scale-in victim (or validate `target_iid`) with replacement flip planning."""
+    """Select an unpinned engine to drain (or validate `target_iid`) and plan any role switch."""
     all_live = scheduler.live_instances()
     floor = scheduler.min_prefill + scheduler.min_decode
     if len(all_live) - 1 < floor or len(scheduler.monitor.instances) - 1 < floor:

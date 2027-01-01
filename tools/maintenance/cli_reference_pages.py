@@ -394,9 +394,9 @@ PAGES: tuple[Page, ...] = (
                         "`init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), "
                         "`--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, "
                         "`--backend`, `--transport`, `--release`, `--release-manifest`, "
-                        "`--skip-signature-check`, `--force`, warm-standby options, "
-                        "autoscaling options, and `--node` with `--node-role` or `--node-pin`. "
-                        "It rejects SSH-only and local-only options.",
+                        "`--skip-signature-check`, and `--force`. It also accepts warm-standby "
+                        "options, autoscaling options, and `--node` with `--node-role` or "
+                        "`--node-pin`, and rejects SSH-only and local-only options.",
                         "`--fleet` must not exist unless `--force` is set, and its directory "
                         "must exist.",
                         "`--namespace` and `--model-claim` are valid Kubernetes names.",
@@ -699,22 +699,23 @@ PAGES: tuple[Page, ...] = (
                     "The target rules of `status` apply, except `cordon` rejects `--target "
                     "local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. "
                     "With `--target ssh`, `cordon` requires a fleet file and a run directory. "
-                    "`--deadline` is positive and at most 86400. `--skip-signature-check` "
-                    "needs `--release-manifest`.\n\n"
-                    "On an interactive terminal, `cordon` prompts for confirmation unless "
-                    "`--yes` or `--format json` is set. It drains selected engines, stops "
-                    "their processes to release GPU memory, and keeps their host-RAM "
-                    "checkpoint cache and profiles.",
+                    "`--deadline` is positive and at most 86400. `--timeout` is positive. "
+                    "`--skip-signature-check` needs `--release-manifest`.\n\n"
+                    "`cordon` prompts for confirmation on an interactive terminal unless `--yes` "
+                    "or `--format json` is set. It drains active requests from the selected "
+                    "engines, stops their processes to free GPU memory, and keeps the cached "
+                    "checkpoint and saved profiles.",
                 ),
                 (
                     "restore",
                     "The target rules of `status` apply, except `restore` rejects `--target "
                     "local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or "
                     "`--all`. With `--target ssh`, `restore` requires a fleet file and a run "
-                    "directory. `--skip-signature-check` needs `--release-manifest`.\n\n"
-                    "`restore` verifies the host-RAM checkpoint cache digest, restarts each "
-                    "cordoned engine without reprofiling when pins match, checks attestation, "
-                    "and readmits it to placement.",
+                    "directory. `--timeout` is positive. `--skip-signature-check` needs "
+                    "`--release-manifest`.\n\n"
+                    "`restore` checks the cached checkpoint digest in host RAM, starts each "
+                    "selected engine, verifies attestation, and returns it to placement. It "
+                    "reuses saved profiles when the hardware and checkpoint digest still match.",
                 ),
                 (
                     "autoscale",
@@ -723,10 +724,10 @@ PAGES: tuple[Page, ...] = (
                     "fleet file must set `spec.autoscaling.enabled` to `true`. "
                     "`--poll-interval` and `--timeout` are positive. `--skip-signature-check` "
                     "needs `--release-manifest`.\n\n"
-                    "With `--once`, `autoscale` runs one reconciliation cycle and exits with "
-                    "status 0 when the cycle succeeds. Without `--once`, it polls on "
-                    "`--poll-interval` (or `spec.autoscaling.pollIntervalS`) until `SIGINT` "
-                    "or `SIGTERM` stops it cleanly.",
+                    "With `--once`, `autoscale` runs one autoscaling check and exits with "
+                    "status 0 on success. Without `--once`, it runs a check every "
+                    "`--poll-interval` seconds (default `spec.autoscaling.pollIntervalS`) until "
+                    "`SIGINT` or `SIGTERM` stops it.",
                 ),
                 (
                     "reset",

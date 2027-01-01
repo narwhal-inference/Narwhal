@@ -1,4 +1,4 @@
-"""Lightweight membership-only Kubernetes autoscaling reconciler for `NarwhalFleet`."""
+"""Kubernetes autoscaler for `NarwhalFleet` unpinned engines."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def resolve_router_lease(
     namespace: str,
     cluster_domain: str = "cluster.local",
 ) -> RouterLeaseHolder | None:
-    """Extract the active primary router pod and URL from Lease `narwhal-router`, or None."""
+    """Return the active primary router pod and URL from the `narwhal-router` Lease, or None."""
     if not isinstance(lease_obj, Mapping):
         return None
     spec = lease_obj.get("spec")
@@ -88,7 +88,6 @@ def resolve_router_lease(
 
 
 def _statefulset_ordinal_start(sts: Mapping[str, Any]) -> int:
-    """Return the starting ordinal configured on a Kubernetes engine `StatefulSet`."""
     ordinals = (sts.get("spec") or {}).get("ordinals")
     if isinstance(ordinals, Mapping) and isinstance(ordinals.get("start"), int):
         return int(ordinals["start"])
@@ -96,7 +95,6 @@ def _statefulset_ordinal_start(sts: Mapping[str, Any]) -> int:
 
 
 def _statefulset_shape(sts: Mapping[str, Any]) -> str:
-    """Extract the engine shape group name from a `StatefulSet`, or derive it from GPUs."""
     labels = (sts.get("metadata") or {}).get("labels") or {}
     group = labels.get(kubernetes_objects.ENGINE_GROUP_LABEL)
     if isinstance(group, str) and group:
@@ -118,7 +116,6 @@ def _statefulset_shape(sts: Mapping[str, Any]) -> str:
 
 
 def _statefulset_prepared_pods(sts: Mapping[str, Any]) -> set[str] | None:
-    """Return the set of pod names prepared in `narwhal-spec`, or None if unspecified."""
     volumes = (((sts.get("spec") or {}).get("template") or {}).get("spec") or {}).get("volumes")
     if not isinstance(volumes, Sequence):
         return None
@@ -146,7 +143,6 @@ def _statefulset_prepared_pods(sts: Mapping[str, Any]) -> set[str] | None:
 def _hardware_parallel_shape(
     entry: Mapping[str, Any],
 ) -> tuple[int, int, bool, bool, int] | None:
-    """Extract `(tp, dp, ep, dwdp, dcp)` from a fleet engine entry's `hardware` block."""
     hw = entry.get("hardware")
     if not isinstance(hw, Mapping):
         return None
@@ -159,7 +155,7 @@ def _hardware_parallel_shape(
 
 
 class Autoscaler:
-    """Membership-only Kubernetes autoscaler reconciling warm standby and swing StatefulSets."""
+    """Kubernetes autoscaler for warm-standby and `StatefulSet` unpinned engines."""
 
     def __init__(
         self,
@@ -196,7 +192,7 @@ class Autoscaler:
             self._status.setdefault(uid, dict(snapshot))
 
     def lease_holder(self, cluster_domain: str = "cluster.local") -> RouterLeaseHolder | None:
-        """Read Kubernetes Lease `narwhal-router` and return its active holder, or None."""
+        """Return the active holder of the `narwhal-router` Lease, or None."""
         try:
             lease_obj = self.controller.client.get(LEASE, kubernetes_objects.ROUTER_LEASE)
         except KubernetesError as exc:
@@ -211,7 +207,6 @@ class Autoscaler:
         )
 
     def _control_token(self, env: Mapping[str, str]) -> str:
-        """Read the router control token from the fleet's Secret, raising when unreadable."""
         raw_secret = env.get(fleet_resource.CONTROL_TOKEN_SECRET_ENV, "")
         secret_name, _, secret_key = raw_secret.partition("/")
         if not secret_name or not secret_key:
@@ -243,7 +238,6 @@ class Autoscaler:
     def _open_primary_resolver(
         self, env: Mapping[str, str], cluster_domain: str
     ) -> fleet_autoscaling.PrimaryResolver:
-        """Return an async `(holder_pod, RouterClient)` resolver for Lease `narwhal-router`."""
         token = self._control_token(env)
         hdrs = token_headers(token)
 
@@ -266,7 +260,7 @@ class Autoscaler:
         return resolve
 
     def reconcile_once(self) -> int:
-        """Run one autoscaling pass across all ready fleets held by the informer."""
+        """Run one autoscaling check across all ready fleets in the informer cache."""
         if not self.controller.lease.valid():
             return 0
         count = 0
@@ -300,7 +294,7 @@ class Autoscaler:
         settings: spec_autoscaling.AutoscalingSettings | None = None,
         env: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Reconcile one `NarwhalFleet` autoscaling target without running profiling gate Jobs."""
+        """Scale one `NarwhalFleet` toward desired engine count without running gate Jobs."""
         uid = fleets.uid(fleet)
         resolved_env = dict(env) if env is not None else self.controller.env(fleet)
         resolved_settings = settings or spec_autoscaling.from_env(resolved_env)
@@ -359,7 +353,6 @@ class Autoscaler:
         mode: str,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Execute one async autoscaling pass, resuming any in-flight scale across failover."""
         store = fleet_autoscaling.AutoscalingStore(directory)
         cordon_store = fleet_warm_standby.CordonStore(directory)
         state_record = store.load()
@@ -558,7 +551,6 @@ class Autoscaler:
         cordon_store: fleet_warm_standby.CordonStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Drain one eligible swing engine, stop its pod to 0 MiB GPU HBM, and record cordon."""
         fleet_engines = list(fleet_doc.get("engines") or [])
         victim = fleet_autoscaling.select_scale_in_victim(
             member_rows,
@@ -642,7 +634,6 @@ class Autoscaler:
         cordon_store: fleet_warm_standby.CordonStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Verify live checkpoint digest, restore one cordoned pod, and join the primary."""
         cordoned_list = cordon_store.list()
         allowed = set(settings.swing_shapes)
         selected = next(
@@ -755,7 +746,6 @@ class Autoscaler:
         store: fleet_autoscaling.AutoscalingStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Drain highest-ordinal swing pod on Lease holder and scale down its StatefulSet."""
         fleet_engines = list(fleet_doc.get("engines") or [])
         cluster = deployment.cluster()
         sts_list = self._swing_statefulsets(
@@ -873,7 +863,6 @@ class Autoscaler:
         store: fleet_autoscaling.AutoscalingStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Increment one swing StatefulSet's replicas, verify startup records, and join."""
         fleet_engines = list(fleet_doc.get("engines") or [])
         cluster = deployment.cluster()
         sts_list = self._swing_statefulsets(
@@ -978,7 +967,6 @@ class Autoscaler:
         cordon_store: fleet_warm_standby.CordonStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Resume a persisted scale operation across controller retry or router Lease failover."""
         _ = (fleet, directory)
         op = state_record.in_flight
         assert op is not None
@@ -1020,7 +1008,6 @@ class Autoscaler:
         desired_total: int,
         active_before: int,
     ) -> dict[str, Any]:
-        """Complete failover-safe router removal and stop the pod or decrement the StatefulSet."""
         removed = await fleet_autoscaling.failover_safe_remove(
             open_primary,
             op.engine,
@@ -1140,7 +1127,6 @@ class Autoscaler:
         desired_total: int,
         active_before: int,
     ) -> dict[str, Any]:
-        """Start, live-verify, annotate, await engine+sidecar ready, and join on primary."""
         cluster = deployment.cluster()
         if op.phase == "starting":
             expected_tree = str(
@@ -1315,7 +1301,6 @@ class Autoscaler:
         cordon_store: fleet_warm_standby.CordonStore,
         fleet_doc: Mapping[str, Any],
     ) -> None:
-        """Delete a drained engine pod to release GPU HBM and record it in `CordonStore`."""
         fleet_engines = list(fleet_doc.get("engines") or [])
         existing_cordoned = set(cordon_store.load()) | {op.engine}
         sts_members = {
@@ -1374,7 +1359,6 @@ class Autoscaler:
         swing_shapes: Sequence[str],
         fleet_engines: Sequence[Mapping[str, Any]],
     ) -> list[dict[str, Any]]:
-        """Return fleet-owned engine StatefulSets eligible for swing scaling."""
         component = {kubernetes_objects.COMPONENT_LABEL: kubernetes_objects.ENGINE}
         live_sets = [
             sts
@@ -1419,7 +1403,6 @@ class Autoscaler:
     def _statefulset_for_ordinal(
         statefulsets: Sequence[Mapping[str, Any]] | Any, ordinal: int
     ) -> str | None:
-        """Return the StatefulSet whose active ordinal range contains `ordinal`, or None."""
         for sts in statefulsets:
             start = _statefulset_ordinal_start(sts)
             replicas = int((sts.get("spec") or {}).get("replicas") or 0)
@@ -1436,7 +1419,6 @@ class Autoscaler:
         pod_name: str,
         ordinal: int,
     ) -> dict[str, Any]:
-        """Build or reuse the router `EngineSpec` entry for `pod_name` at `ordinal`."""
         iid = f"n{ordinal}"
         fleet_engines = list(fleet_doc.get("engines") or [])
         for existing in fleet_engines:
@@ -1468,7 +1450,6 @@ class Autoscaler:
         return entry
 
     def _publish_status(self, fleet: Mapping[str, Any], result: Mapping[str, Any]) -> None:
-        """Patch `status.autoscaling` on `fleet` when reconciliation produced status fields."""
         uid = fleets.uid(fleet)
         if "mode" not in result:
             return
@@ -1514,7 +1495,7 @@ class Autoscaler:
             self.controller.written[uid] = dict(written.get("status") or {})
 
     def autoscaling_work(self, stop: threading.Event) -> None:
-        """Run the background autoscaling reconciliation loop until `stop` is set."""
+        """Run the background autoscaling loop until `stop` is set."""
         while not stop.wait(controller_module.WORK_WAIT_SECONDS):
             try:
                 self.reconcile_once()

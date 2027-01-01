@@ -1,4 +1,4 @@
-"""Tests for the async SSH autoscaling reconciler across warm standby and failover."""
+"""Tests for the SSH autoscaler across warm standby and primary router failover."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ ROUTER_URLS = ["http://192.0.2.10:8000", "http://192.0.2.11:8000"]
 
 
 def _make_ssh_router_client(shared: dict[str, Any]) -> RouterClient:
-    """Build a real `RouterClient` backed by an `httpx.MockTransport` over shared router state."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         router_name = "router-0" if request.url.host == "192.0.2.10" else "router-1"

@@ -216,7 +216,6 @@ def _extract_slo(state: dict[str, Any], last_raw: Any) -> dict[str, float | None
 
 
 def _extract_cordoned(state: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Extract normalized warm-standby cordoned engine records from router or run state."""
     raw = state.get("cordoned")
     if not raw:
         return []
@@ -269,7 +268,6 @@ def _extract_autoscaling(
     active_total: int,
     cordoned_count: int,
 ) -> dict[str, Any] | None:
-    """Extract normalized autoscaling status from `/narwhal/state`, or return None when idle."""
     raw = state.get("autoscaling")
     if not isinstance(raw, Mapping):
         return None
@@ -354,7 +352,6 @@ def cordoned_badge(
 
 
 def _autoscaling_bounds(autoscaling: Mapping[str, Any]) -> str:
-    """Format `min..max` autoscaling engine bounds."""
     min_e = int(autoscaling.get("min_engines") or 0)
     max_e = int(autoscaling.get("max_engines") or 0)
     if max_e > 0:

@@ -915,7 +915,6 @@ def _assign_unassigned_roles(
     pinned_unassigned: Collection[str] = (),
     total_engines: int | None = None,
 ) -> dict[str, str]:
-    """Assign initial roles to unassigned engines while respecting explicit counts and floors."""
     nodes = [list(engines) for engines in placement if engines]
     ordered = [engine for engines in nodes for engine in engines]
     roles = dict.fromkeys(ordered, "decode")

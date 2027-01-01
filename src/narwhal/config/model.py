@@ -192,7 +192,7 @@ class HardwareSpec:
 
 @dataclass(frozen=True)
 class WarmStandbyConfig:
-    """Host-RAM checkpoint prestaging settings for warm engine cordon and restore."""
+    """Host-RAM checkpoint cache settings for warm engine cordon and restore."""
 
     enabled: bool = False
     size_limit: str = ""

@@ -1,4 +1,4 @@
-"""Elastic autoscaling configuration parsing, bounds validation, and swing-shape checks."""
+"""Parsing and validation for `spec.autoscaling` settings."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ _NODE_PIN_RE = re.compile(r"^NARWHAL_NODE_([1-9][0-9]*)_PIN$")
 
 @dataclass(frozen=True)
 class AutoscalingSettings:
-    """Validated NarwhalFleet `spec.autoscaling` bounds, hysteresis, and swing-shape settings."""
+    """Validated `spec.autoscaling` bounds, timers, and shape group settings."""
 
     enabled: bool
     min_engines: int
@@ -79,7 +79,6 @@ def parse_shape_name(shape: str, field_name: str = "spec.autoscaling.swingShapes
 
 
 def _parse_float(raw: object, field_name: str) -> float:
-    """Parse a finite decimal string or number for `field_name`."""
     if isinstance(raw, bool):
         raise ValueError(f"{field_name}: expected a number, got {raw!r}")
     try:
@@ -92,7 +91,6 @@ def _parse_float(raw: object, field_name: str) -> float:
 
 
 def _parse_int(raw: object, field_name: str) -> int:
-    """Parse an integer value or decimal string for `field_name`."""
     if isinstance(raw, bool):
         raise ValueError(f"{field_name}: expected an integer, got {raw!r}")
     if isinstance(raw, int):
@@ -104,7 +102,6 @@ def _parse_int(raw: object, field_name: str) -> int:
 
 
 def _fixed_role_model(backend_name: str | None, connector_name: str | None) -> bool:
-    """Return True when the configured backend connector pins every engine role."""
     try:
         backend = engine_backend(backend_name or None)
         connector = connector_name or backend.default_connector
@@ -114,7 +111,6 @@ def _fixed_role_model(backend_name: str | None, connector_name: str | None) -> b
 
 
 def _env_value(env: Mapping[str, str], node: int, field: str, default: str = "") -> str:
-    """Return a per-engine setting from `env`, falling back to the fleet-wide variable."""
     return env.get(f"NARWHAL_NODE_{node}_{field}", env.get(f"NARWHAL_{field}", default))
 
 
@@ -141,7 +137,6 @@ def _analyze_shapes(
     pinned_roles: set[str],
     parallel_by_role: Mapping[str, tuple[int, int, bool, bool, int]],
 ) -> tuple[dict[str, tuple[str, ...]], set[str], set[str], set[str]]:
-    """Return `(shape_map, all_pinned_shapes, mixed_pin_shapes, mixed_parallel_shapes)`."""
     if not counts:
         return {}, set(), set(), set()
     pods = engine_set.engine_pods(counts)
@@ -172,7 +167,6 @@ def _inspect_spec_engines(
     engines_block: Mapping[str, Any],
     env: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], set[str], set[str], set[str], tuple[int, int, int]]:
-    """Extract shape groups, pin/parallel classifications, and pinned role counts from spec."""
     env = env or {}
     nodes = engines_block.get("nodes")
     if not isinstance(nodes, Sequence) or isinstance(nodes, (str, bytes)) or not nodes:
@@ -244,7 +238,6 @@ def configured_shapes(
 def _inspect_env_engines(
     env: Mapping[str, str],
 ) -> tuple[dict[str, tuple[str, ...]], set[str], set[str], set[str], tuple[int, int, int]]:
-    """Extract shape groups, pin/parallel classifications, and pinned role counts from env."""
     role_numbers = sorted(
         {
             int(match[1])
@@ -307,7 +300,6 @@ def configured_shapes_from_env(
 def _shapes_from_counts(
     counts: Mapping[str, int], pinned_roles: set[str]
 ) -> tuple[dict[str, tuple[str, ...]], set[str]]:
-    """Map shape group names to engine roles and identify shape groups containing pinned engines."""
     shape_map, all_pinned, mixed_pin, _ = _analyze_shapes(counts, pinned_roles, {})
     return shape_map, all_pinned | mixed_pin
 
@@ -321,7 +313,7 @@ def validate_swing_shapes(
     mixed_parallel_shapes: set[str] | None = None,
     field_name: str = "spec.autoscaling.swingShapes",
 ) -> tuple[str, ...]:
-    """Validate swing shape names against syntax, uniqueness, known fleet shapes, and pins."""
+    """Check `swingShapes` names for syntax, duplicates, unknown groups, and pinned engines."""
     validated: list[str] = []
     seen: set[str] = set()
     for raw in shapes:
@@ -362,7 +354,6 @@ def _trailing_ordinal_problem(
     candidate_shapes: Sequence[str],
     max_engines: int,
 ) -> str | None:
-    """Return an error when no candidate swing shape has free trailing ordinals for scale-out."""
     initial_nodes = sum(len(roles) for roles in known_shapes.values())
     if max_engines <= initial_nodes or not candidate_shapes:
         return None
@@ -382,7 +373,6 @@ def _trailing_ordinal_problem(
 
 
 def _role_floors_from_spec(spec: Mapping[str, Any]) -> tuple[int, int]:
-    """Extract `(min_prefill, min_decode)` from `spec.controller`, defaulting to `(1, 1)`."""
     controller = spec.get("controller")
     if not isinstance(controller, Mapping):
         return 1, 1
@@ -394,7 +384,7 @@ def _role_floors_from_spec(spec: Mapping[str, Any]) -> tuple[int, int]:
 
 
 def spec_problems(spec: Mapping[str, Any], env: Mapping[str, str] | None = None) -> list[str]:
-    """Validate `spec.autoscaling` offline against role floors, bounds, and engine shapes."""
+    """Check `spec.autoscaling` against `minPrefill`, `minDecode`, bounds, and shape groups."""
     block = spec.get("autoscaling")
     if not isinstance(block, Mapping):
         return []

@@ -49,9 +49,9 @@ class EngineLauncher(ABC):
     kv_cache_dtypes: ClassVar[tuple[str, ...]]
     default_block_size: ClassVar[int | None] = None
     intra_host_environment: ClassVar[Mapping[str, str]] = {}
-    # CLI flag for the NCCL rendezvous port, or None when the backend lacks one.
+    # CLI flag for the NCCL rendezvous port, or None if the backend does not have one.
     nccl_port_flag: ClassVar[str | None] = None
-    # CLI flag for the data-parallel RPC port, or None when the backend lacks one.
+    # CLI flag for the data-parallel RPC port, or None if the backend does not have one.
     dp_rpc_port_flag: ClassVar[str | None] = None
     # Whether multi-DP engines can publish ZMQ cache events over IPC Unix sockets.
     multi_dp_ipc_kv_events: ClassVar[bool] = True

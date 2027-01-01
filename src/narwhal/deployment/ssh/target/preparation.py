@@ -151,7 +151,7 @@ class Preparation:
     def prestage_warm_standby(
         self, context: StageContext, expected: str, tmpfs_path: str
     ) -> dict[str, str]:
-        """Stage verified read-only checkpoint shards into `<tmpfs_path>/model` on engine hosts."""
+        """Copy verified read-only checkpoint files into `<tmpfs_path>/model` on each host."""
         login = self.deployment.ssh(context)
         ssh = remote.ImageShell(
             login,

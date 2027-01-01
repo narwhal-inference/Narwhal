@@ -1,4 +1,4 @@
-"""Tests for asymmetric wide-EP planning, feasibility, attestation, and reference layout."""
+"""Tests for asymmetric expert-parallel planning, feasibility, attestation, and layout."""
 
 from __future__ import annotations
 

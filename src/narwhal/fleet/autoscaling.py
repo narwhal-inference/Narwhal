@@ -1,4 +1,4 @@
-"""Shared elastic autoscaling state store, stabilization planner, and failover-safe actions."""
+"""Autoscaling state store, target-count planner, and primary router actions."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ PrimaryResolver = Callable[[], Awaitable[tuple[str, RouterClient] | None]]
 
 @dataclass(frozen=True)
 class InFlightScale:
-    """Persisted metadata for an in-progress scale-out or scale-in operation."""
+    """Saved state for an in-flight scale-out or scale-in."""
 
     direction: str
     engine: str
@@ -50,7 +50,7 @@ class InFlightScale:
     replacement_flip: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this in-flight scale record to a JSON-compatible dictionary."""
+        """Convert to a JSON-serializable dict."""
         return {
             "direction": self.direction,
             "engine": self.engine,
@@ -72,7 +72,7 @@ class InFlightScale:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> InFlightScale:
-        """Deserialize an `InFlightScale` record from a JSON mapping."""
+        """Parse from a JSON mapping."""
         entry = raw.get("engine_entry")
         target_replicas = raw.get("target_replicas")
         desired_total = raw.get("desired_total")
@@ -111,7 +111,7 @@ class InFlightScale:
 
 @dataclass
 class AutoscalingState:
-    """Persisted hysteresis and in-flight operation state for one fleet autoscaler."""
+    """Saved timers and in-flight operation for one fleet autoscaler."""
 
     scale_down_since: float | None = None
     in_flight: InFlightScale | None = None
@@ -121,7 +121,7 @@ class AutoscalingState:
     last_holder: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this autoscaling state to a JSON-compatible dictionary."""
+        """Convert to a JSON-serializable dict."""
         return {
             "scale_down_since": self.scale_down_since,
             "in_flight": self.in_flight.to_dict() if self.in_flight is not None else None,
@@ -133,7 +133,7 @@ class AutoscalingState:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> AutoscalingState:
-        """Deserialize an `AutoscalingState` from a JSON mapping."""
+        """Parse from a JSON mapping."""
         since = raw.get("scale_down_since")
         in_flight_raw = raw.get("in_flight")
         return cls(
@@ -155,14 +155,14 @@ class AutoscalingState:
 
 
 class AutoscalingStore:
-    """Owner-only JSON state store persisting autoscaling stabilization and in-flight ops."""
+    """State file for autoscaling timers and in-flight changes."""
 
     def __init__(self, run_directory: Path) -> None:
         self.run_directory = run_directory
         self.path = run_directory / record.DIRECTORY / AUTOSCALING_STATE_FILE
 
     def load(self) -> AutoscalingState:
-        """Load persisted autoscaling state, or return fresh defaults when absent."""
+        """Read saved autoscaling state, or return defaults when absent."""
         if not self.path.is_file():
             return AutoscalingState()
         try:
@@ -177,7 +177,7 @@ class AutoscalingStore:
         return AutoscalingState.from_dict(state)
 
     def save(self, state: AutoscalingState) -> Path:
-        """Persist `state` atomically to the private autoscaling state file."""
+        """Write `state` atomically to `fleet/autoscaling-state.json`."""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         document = {
             "schema": AUTOSCALING_STATE_SCHEMA,
@@ -190,7 +190,7 @@ class AutoscalingStore:
 
 @dataclass(frozen=True)
 class ScalePlan:
-    """Computed scaling decision for one autoscaling reconciliation cycle."""
+    """Target engine count and action for one autoscaling check."""
 
     action: str
     active_total: int
@@ -214,7 +214,7 @@ def desired_engine_count(
     active_total: int,
     pinned_total: int,
 ) -> int:
-    """Derive unclamped desired active engine count from router `/narwhal/state` metrics."""
+    """Compute the unclamped target active engine count from `/narwhal/state`."""
     snap = state.get("autoscaling")
     if isinstance(snap, Mapping):
         raw_desired = snap.get("desired_total")
@@ -274,7 +274,7 @@ def plan_scale_step(
     pinned_prefill: int = 0,
     pinned_decode: int = 0,
 ) -> tuple[ScalePlan, float | None]:
-    """Compute a clamped scaling decision honoring role floors and stabilization hysteresis."""
+    """Compute a target engine count within bounds, role minimums, and stabilization timers."""
     floor = max(
         2,
         settings.min_engines,
@@ -455,7 +455,7 @@ def select_scale_in_victim(
     prefer_highest_ordinal: bool = False,
     allowed_iids: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Choose one unpinned active engine eligible for scale-in without breaching role floors."""
+    """Select one active unpinned engine to drain while keeping `min_prefill` and `min_decode`."""
     active_rows = [
         row
         for row in member_rows
@@ -553,7 +553,7 @@ async def failover_safe_remove(
     poll_s: float = 0.5,
     replacement_flip: bool = False,
 ) -> dict[str, Any]:
-    """Drain and remove `iid` on the Lease-holding primary, resuming cleanly across failover."""
+    """Drain and remove `iid` on the primary router across primary failover."""
     started = time.monotonic()
     end = started + timeout_s
     last_error = f"no router holds the lease while removing {iid}"
@@ -713,7 +713,7 @@ async def failover_safe_join(
     timeout_s: float = 300.0,
     poll_s: float = 0.5,
 ) -> dict[str, Any]:
-    """Join or readmit `entry` on the Lease-holding primary, resuming cleanly across failover."""
+    """Join or readmit `entry` on the primary router across primary failover."""
     iid = str(entry["iid"])
     started = time.monotonic()
     end = started + timeout_s

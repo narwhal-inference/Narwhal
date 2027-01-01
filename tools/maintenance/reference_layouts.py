@@ -169,10 +169,9 @@ LAYOUTS = (
         name="asymmetric-ep",
         page="kubernetes",
         target="kubernetes",
-        title="an asymmetric expert-parallel decode and elastic swing pool on Kubernetes",
+        title="a pinned expert-parallel decode engine and unpinned engines on Kubernetes",
         machines_text=(
-            "one pinned DEP4 decode engine on gpu-a paired with two elastic TP2 swing engines on "
-            "gpu-b and gpu-c"
+            "one pinned DEP4 decode engine on gpu-a and two unpinned TP2 engines on gpu-b and gpu-c"
         ),
         engines=(0, 1, 2),
         nodes=(_node("gpu-a", 4), _node("gpu-b", 2), _node("gpu-c", 2)),
@@ -187,7 +186,7 @@ LAYOUTS = (
                     {"node": "gpu-b", "gpus": 2},
                     {"node": "gpu-c", "gpus": 2},
                 ],
-                "one pinned wide-EP decode engine followed by two elastic swing engines",
+                "one pinned expert-parallel decode engine and two unpinned engines",
             ),
             Example(
                 ("engines", "launch"),
@@ -198,17 +197,17 @@ LAYOUTS = (
                     {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "2"},
                     {"name": "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE", "value": "2"},
                 ],
-                "parallel layouts for the DEP4 decode engine and TP2 swing engines",
+                "parallel sizes for the DEP4 decode engine and TP2 unpinned engines",
             ),
             Example(
                 ("controller", "minPrefill"),
                 1,
-                "minimum live prefill engines kept by the role controller",
+                "minimum active prefill engines",
             ),
             Example(
                 ("controller", "minDecode"),
                 1,
-                "minimum live decode engines. Surviving swing engines cover failover",
+                "minimum active decode engines",
             ),
         ),
         explicit_nodes=True,
@@ -286,13 +285,13 @@ def header(layout: Layout) -> list[str]:
     if layout.kubernetes:
         if layout.explicit_nodes:
             paragraphs = [
-                f"The reference layout for {layout.title}, which {layout.url} documents.",
-                f"It holds the inputs for {layout.machines_text}. Each input has an example value "
-                "under a Set: comment.",
-                "Because the two swing engines remain unpinned, draining or ejecting the pinned "
-                "decode engine promotes one surviving swing engine to decode without stalling.",
-                "Copy it to narwhal-fleet.yaml, set each value to your cluster's, and check it "
-                "with narwhal deploy plan --target kubernetes --model <config.json>.",
+                f"Reference layout for {layout.title}, documented at {layout.url}.",
+                f"It configures {layout.machines_text}. Each field shows an example value under a "
+                "Set: comment.",
+                "If the pinned decode engine on gpu-a fails or drains, the role controller "
+                "switches one unpinned engine to decode.",
+                "Copy this file to narwhal-fleet.yaml, replace the example values, and run "
+                "narwhal deploy plan --target kubernetes --model <config.json>.",
                 f"Every field: {deploy_init.FLEET_PAGE}",
             ]
         else:

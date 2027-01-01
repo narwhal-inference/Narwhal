@@ -140,7 +140,6 @@ class Routers:
         return [*kubernetes_objects.routers(fleet, settings), *kubernetes_objects.haproxy(fleet)]
 
     def _fleet_bytes_with_autoscaling(self, raw: bytes) -> bytes:
-        """Overlay live `spec.autoscaling` settings onto `fleet.json` bytes for the routers."""
         auto = spec_autoscaling.from_env(self.deployment.env)
         document = json.loads(raw.decode("utf-8"))
         changed = False

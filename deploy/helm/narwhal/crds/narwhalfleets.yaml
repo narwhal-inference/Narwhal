@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "6ead3c068c2026bb291deec66b66ac138a62111e05b87ab0d06b8064f77f75d8"
+    "narwhal-inference.com/schema-sha256": "787c1b09ab3cd77041a5226f9fefa44aab25b33fe972cf5f062f91b522b32aeb"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -272,26 +272,26 @@ spec:
                           message: "set exactly one of persistentVolumeClaim, hostPath, nfs or csi"
                     warmStandby:
                       type: "object"
-                      description: "Host-RAM checkpoint cache for warm engine cordon and restore. On Kubernetes, the controller mounts a memory-backed emptyDir volume or node tmpfsPath on engine pods. On SSH hosts, narwhal deploy stages verified read-only shards in tmpfsPath."
+                      description: "Host-RAM checkpoint cache for cordon and restore"
                       properties:
                         enabled:
                           type: "boolean"
-                          description: "Keep verified read-only checkpoint shards in host RAM for warm restore"
+                          description: "Cache the checkpoint in host RAM"
                           default: false
                         sizeLimit:
                           type: "string"
-                          description: "Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when warmStandby.enabled is true"
+                          description: "Host-RAM limit for the cached checkpoint, such as 96Gi"
                           maxLength: 32
                           pattern: "^(0*[1-9][0-9]*(\\.[0-9]+)?|0+\\.0*[1-9][0-9]*)(k|[MGTPE]|[KMGTPE]i)?$"
                         minHostRamReserveGib:
                           type: "integer"
-                          description: "Minimum free host RAM in GiB kept for the OS and secondary workloads. Discover refuses to pin shards when headroom drops below this reserve"
+                          description: "Free host RAM in GiB to leave after caching the checkpoint"
                           minimum: 1
                           maximum: 1048576
                           default: 32
                         tmpfsPath:
                           type: "string"
-                          description: "Host tmpfs cache path on SSH or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes"
+                          description: "Host tmpfs directory for cached checkpoints, such as /mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes"
                           maxLength: 4096
                           pattern: "^(/[^/\\x00-\\x1f\\x7f-\\x9f]+)+$"
                           x-kubernetes-validations:
@@ -396,24 +396,24 @@ spec:
                         properties:
                           node:
                             type: "string"
-                            description: "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster deployments"
+                            description: "Host name in spec.ssh.hosts on SSH hosts, or node name on Kubernetes"
                             maxLength: 253
                             pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
                           gpus:
                             type: "integer"
-                            description: "GPUs for this engine, overriding engines.gpusPerEngine and default even splits"
+                            description: "This engine's GPU count, in place of engines.gpusPerEngine and the default even split"
                             minimum: 1
                             maximum: 64
                           role:
                             type: "string"
-                            description: "Initial serving role for this engine: prefill or decode. Omit to let discovery assign initial roles"
+                            description: "Initial role: prefill or decode (default: assigned by discover)"
                             maxLength: 16
                             enum:
                               - "prefill"
                               - "decode"
                           pin:
                             type: "boolean"
-                            description: "Keep this engine on its initial role so the role controller never switches it and elastic autoscaling never scales or cordons it. Pairs with engines.nodes[].role, or pins the discovered role."
+                            description: "Keep this engine's role fixed and exclude it from autoscaling"
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -1044,25 +1044,25 @@ spec:
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                 autoscaling:
                   type: "object"
-                  description: "Automatic swing engine scaling from live router demand. Coordinates with the primary router holding Lease narwhal-router without running gate Jobs."
+                  description: "Autoscaling for unpinned engines"
                   properties:
                     enabled:
                       type: "boolean"
-                      description: "Reconcile active swing engines automatically against router demand"
+                      description: "Scale unpinned engines from router demand"
                       default: false
                     minEngines:
                       type: "integer"
-                      description: "Minimum active engines kept in placement. Must be at least controller.minPrefill plus controller.minDecode"
+                      description: "Minimum active engines, at least controller.minPrefill plus controller.minDecode"
                       minimum: 2
                       maximum: 64
                     maxEngines:
                       type: "integer"
-                      description: "Maximum active engines allowed during scale-out"
+                      description: "Maximum active engines"
                       minimum: 2
                       maximum: 64
                     targetUtilization:
                       type: "string"
-                      description: "Target utilization fraction for swing engines, from 0 to 1"
+                      description: "Target utilization for unpinned engines, from 0 to 1"
                       maxLength: 16
                       pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                       default: "0.75"
@@ -1073,13 +1073,13 @@ spec:
                           message: "must be at most 1"
                     scaleDownStabilizationS:
                       type: "string"
-                      description: "Seconds demand must stay below target before scaling in or cordoning swing engines"
+                      description: "Seconds demand must stay below targetUtilization before scaling down"
                       maxLength: 16
                       pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                       default: "300.0"
                     pollIntervalS:
                       type: "string"
-                      description: "Seconds between autoscaling reconciliation checks"
+                      description: "Seconds between autoscaling checks"
                       maxLength: 16
                       pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                       default: "15.0"
@@ -1088,10 +1088,10 @@ spec:
                           message: "must be greater than 0"
                     swingShapes:
                       type: "array"
-                      description: "Engine shape group names eligible for swing scaling, such as gpu2"
+                      description: "Unpinned engine groups that autoscaling may resize, such as gpu2"
                       items:
                         type: "string"
-                        description: "One engine shape group name"
+                        description: "Engine group name"
                         maxLength: 32
                         pattern: "^gpu[1-9][0-9]*(-s[1-9][0-9]*)?$"
                       maxItems: 64
@@ -2449,42 +2449,42 @@ spec:
                     - "nonce"
                 autoscaling:
                   type: "object"
-                  description: "Latest autoscaling reconciliation state reported by the controller"
+                  description: "Autoscaling state"
                   properties:
                     mode:
                       type: "string"
-                      description: "Active actuation mode: warmStandby or statefulSet"
+                      description: "Scaling mode: warmStandby or statefulSet"
                       maxLength: 32
                       enum:
                         - "warmStandby"
                         - "statefulSet"
                     activeEngines:
                       type: "integer"
-                      description: "Active engines observed on the primary"
+                      description: "Active engines on the primary router"
                       minimum: 0
                       maximum: 1024
                     desiredEngines:
                       type: "integer"
-                      description: "Clamped target active engine count"
+                      description: "Target active engines"
                       minimum: 0
                       maximum: 1024
                     cordonedEngines:
                       type: "integer"
-                      description: "Engines currently cordoned in warm standby"
+                      description: "Cordoned engines in warm standby"
                       minimum: 0
                       maximum: 1024
                     leaseHolder:
                       type: "string"
-                      description: "Router pod holding Lease narwhal-router"
+                      description: "Primary router pod"
                       maxLength: 253
                     membershipGeneration:
                       type: "integer"
-                      description: "Last observed router membership generation"
+                      description: "Primary router's membership generation"
                       minimum: 0
                       maximum: 2147483647
                     lastAction:
                       type: "string"
-                      description: "Most recent autoscaling outcome"
+                      description: "Last autoscaling action"
                       maxLength: 64
                     lastActionTime:
                       type: "string"
@@ -2493,7 +2493,7 @@ spec:
                       format: "date-time"
                     error:
                       type: "string"
-                      description: "Last autoscaling error message"
+                      description: "Reason the last autoscaling check failed"
                       maxLength: 1024
           required:
             - "spec"

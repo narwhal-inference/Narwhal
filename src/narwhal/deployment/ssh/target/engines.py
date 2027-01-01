@@ -289,7 +289,6 @@ class Engines:
         )
 
     def _skipped_cordoned_roles(self) -> set[str]:
-        """Return cordoned engine roles that should remain stopped during this run."""
         from ....fleet.warm_standby import CordonStore
 
         try:

@@ -301,7 +301,6 @@ _SIDE_CHANNEL_PORT_SUFFIXES = (
 
 
 def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
-    """Update per-ordinal port variables in a rendered `container.env` string."""
     side_channel = str(ports["sideChannel"]) if ports.get("sideChannel") is not None else None
     ucx_range = str(ports["ucxTcpPortRange"]) if ports.get("ucxTcpPortRange") else None
     lines: list[str] = []
@@ -322,7 +321,6 @@ def _dp_rpc_rewrite(
     extra_ordinal: int,
     ports: Mapping[str, Any] | None = None,
 ) -> tuple[str | None, int | None, int | None]:
-    """Resolve `(flag, old_port, new_port)` for a template's data-parallel RPC port flag."""
     try:
         flag = plan_launcher(template_plan).dp_rpc_port_flag
     except ValueError:
@@ -350,7 +348,6 @@ def _dp_rpc_rewrite(
 def _rewrite_flag_port(
     args: list[str], flag: str | None, old_port: int | None, new_port: int | None
 ) -> list[str]:
-    """Rewrite `flag` port values (`--flag PORT` or `--flag=PORT`) in `args`."""
     if flag is None or old_port is None or new_port is None:
         return args
     old_str = str(old_port)
@@ -369,7 +366,6 @@ def _kv_events_rewrite(
     template_plan: Mapping[str, Any],
     extra_ordinal: int,
 ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
-    """Resolve `(flag, old_ep, old_replay, new_ep, new_replay)` for loopback TCP KV events."""
     events = template_plan.get("kv_events")
     if not isinstance(events, Mapping) or events.get("socket_dir"):
         return None, None, None, None, None
@@ -425,7 +421,6 @@ def _rewrite_kv_events_args(
     new_ep: str | None,
     new_replay: str | None,
 ) -> list[str]:
-    """Rewrite KV-event JSON config or endpoint flags in `args` for loopback TCP endpoints."""
     if not old_ep or not old_replay or not new_ep or not new_replay:
         return args
     out = list(args)
@@ -458,7 +453,6 @@ def _rewrite_nested_json_args(
     cmd: list[str],
     rewriter: Callable[[list[str]], list[str]],
 ) -> list[str]:
-    """Apply `rewriter` to any JSON-encoded string-list argument in `cmd`."""
     out = list(cmd)
     for idx, token in enumerate(out):
         if not token.startswith("["):
@@ -484,7 +478,6 @@ def _synthesize_slot_plan(
     namespace: str,
     ports: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, str, int | None, int, int, str, int | None, int | None]:
-    """Derive a per-ordinal launch plan and `container.env` from a sibling template plan."""
     resolved_ports = dict(default_ports(extra_ordinal))
     if ports:
         resolved_ports.update(ports)
@@ -569,7 +562,7 @@ def extra_slot_launch_files(
     group: str | None,
     ports: Mapping[str, Any] | None = None,
 ) -> dict[str, bytes]:
-    """Build `launch` directory bytes for an autoscaled swing ordinal from a sibling directory."""
+    """Build `launch` directory files for an added unpinned ordinal from a sibling directory."""
     _, template_plan, _ = _load(template_launch_dir)
     template_pod_name = (
         f"{statefulset}-{int(str(template_plan['role']).split('-')[1])}"

@@ -1,4 +1,4 @@
-"""Tests for scheduler-level pinned wide-EP decode failover and role-floor restoration."""
+"""Tests for scheduler failover when a pinned expert-parallel decode engine stops."""
 
 from __future__ import annotations
 
