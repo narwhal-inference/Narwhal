@@ -5,6 +5,7 @@ import {render} from 'ink';
 import {App} from '../src/app.js';
 import {against, bars, history, s, setLook, table, trend, widthOf} from '../src/draw.js';
 import {search} from '../src/pages/find.js';
+import {ARRIVED_MS, posing, swimmer} from '../src/swim.js';
 import type {Areas, Engine, Fleet, Hello, Incoming, Look, Outgoing, State} from '../src/protocol.js';
 
 const UP = '\u001B[A';
@@ -79,7 +80,7 @@ class Output extends EventEmitter {
     super();
   }
   write(text: string, ...rest: unknown[]) {
-    if (/[╭+]|Narwhal/.test(text)) this.last = text;
+    if (/[╭+\u2801-\u28ff]|Narwhal/.test(text)) this.last = text;
     const done = rest.at(-1);
     if (typeof done === 'function') done();
     return true;
@@ -188,6 +189,36 @@ test('the splash covers the loading and any key ends it early', async () => {
   await pause();
   assert.match(ui.text(), /╭[\s\S]*▸ a /);
   ui.close();
+});
+
+const real: Look['splash'] = JSON.parse(process.env['SPLASH_ART'] ?? '[]');
+const plainText = (rows: [string, string][][]) => rows.map(row => row.map(([text]) => text).join('').trimEnd()).join('\n');
+
+test('the narwhal swims in from outside the screen and ends in the pose of the logo', {skip: real.length === 0}, () => {
+  const draw = swimmer(real);
+  const frame = (time: number, columns = 80, rows = 23) => plainText(draw(posing(time, (columns - 25) * 2), columns, rows, 25, 3)).replaceAll('\u2800', ' ');
+  const logo = plainText(real.map(row => [[' '.repeat(25), ''], ...row])).split('\n').map(line => line.trimEnd());
+  assert.equal(frame(0).trim(), '');
+  assert.deepEqual(frame(ARRIVED_MS).split('\n').slice(3, 3 + real.length), logo);
+  const middle = frame(700).split('\n').map(line => line.length);
+  assert.ok(Math.max(...middle) > 55, 'the body is not stretched');
+  for (let time = 0; time <= ARRIVED_MS; time += 50) assert.equal(draw(posing(time, 10), 5, 2, 0, 0).length, 2);
+});
+
+test('the splash swims, then shows its text, and a key skips it', {skip: real.length === 0}, async () => {
+  const greeting = {...hello, look: {...look, splash: real}};
+  const ui = await open(state(fleet('a')), {columns: 100, rows: 30, splashMs: 60_000, greeting});
+  await pause(500);
+  assert.match(ui.text(), /[\u2801-\u28ff]/);
+  assert.doesNotMatch(ui.text(), /Disaggregated/);
+  await pause(ARRIVED_MS);
+  assert.match(ui.text(), /Narwhal 1\.0[\s\S]*Disaggregated LLM inference[\s\S]*1 fleet, 2 engines/);
+  assert.ok(ui.text().includes(real[5]!.map(([text]) => text).join('').trim()), 'the logo is not complete');
+  ui.close();
+  const other = await open(state(fleet('a')), {splashMs: 60_000, greeting});
+  await other.press('x');
+  assert.match(other.text(), /▸ a /);
+  other.close();
 });
 
 test('the splash ends by itself and never returns', async () => {

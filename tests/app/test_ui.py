@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from narwhal.app import host, node
+from narwhal.app import host, look, node
 from narwhal.dev import watch
 
 UI = Path(host.__file__).with_name("ui")
@@ -37,7 +37,11 @@ def sparkline_cases():
 )
 def test_the_screens_pass_their_own_tests():
     binary = str(node.find())
-    environment = {**os.environ, "SPARKLINE_CASES": json.dumps(sparkline_cases())}
+    environment = {
+        **os.environ,
+        "SPARKLINE_CASES": json.dumps(sparkline_cases()),
+        "SPLASH_ART": json.dumps(look.describe(ascii_only=False)["splash"]),
+    }
     subprocess.run([binary, "build.mjs", "--test"], cwd=UI, check=True, capture_output=True)
 
     done = subprocess.run(

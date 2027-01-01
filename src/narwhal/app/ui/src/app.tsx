@@ -4,15 +4,13 @@ import {setLook} from './draw.js';
 import {type PageProps, type Place, type Press, Pressed} from './nav.js';
 import {Area} from './pages/area.js';
 import {Find} from './pages/find.js';
-import {Splash} from './pages/splash.js';
+import {Splash, SPLASH_MS} from './pages/splash.js';
 import {Start} from './pages/start.js';
 import {Fleet, Home} from './pages/watch.js';
 import {type Area as AreaOf, type Hello, type Link, PROTOCOL, type Ran, type State, type View} from './protocol.js';
 
 const INTERRUPTED = 130;
 const outcome = ({name, status}: Ran) => (status === 0 ? '' : status === INTERRUPTED ? `You stopped narwhal ${name}` : `narwhal ${name} stopped with exit status ${status}`);
-
-const SPLASH_MS = 1100;
 
 export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number}) {
   const {exit, suspendTerminal} = useApp();

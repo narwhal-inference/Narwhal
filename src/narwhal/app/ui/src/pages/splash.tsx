@@ -1,30 +1,40 @@
 import {Box, useWindowSize} from 'ink';
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {emblem, Lines, type Row, s, splash, widthOf} from '../draw.js';
+import {ARRIVED_MS, drawable, posing, swimmer} from '../swim.js';
 
-const ROW_MS = 30;
+const FRAME_MS = 33;
+const TEXT_MS = ARRIVED_MS - 100;
+export const SPLASH_MS = ARRIVED_MS + 400;
 
 export function Splash({version, note, still}: {version: string; note: string; still: boolean}) {
   const {columns, rows} = useWindowSize();
-  const art = [splash(), emblem(), []].find(one => one.length + 5 <= rows && one.every(row => widthOf(row) <= columns))!;
-  const [drawn, setDrawn] = useState(still ? art.length : 0);
+  const height = Math.max(4, rows - 1);
+  const art = [splash(), emblem(), []].find(one => one.length + 5 <= height && one.every(row => widthOf(row) <= columns))!;
+  const swims = !still && art === splash() && drawable(art);
+  const draw = useMemo(() => (swims ? swimmer(art) : null), [swims, art]);
+  const [time, setTime] = useState(0);
+  const moving = draw !== null && time < ARRIVED_MS;
   useEffect(() => {
-    if (drawn >= art.length) return;
-    const timer = setTimeout(() => setDrawn(drawn + 1), ROW_MS);
-    return () => clearTimeout(timer);
-  }, [drawn, art.length]);
-  const width = Math.max(0, ...art.map(widthOf));
-  const pad = (row: Row): Row => [...row, s(' '.repeat(Math.max(0, width - widthOf(row))))];
+    if (!moving) return;
+    const start = performance.now();
+    const timer = setInterval(() => setTime(performance.now() - start), FRAME_MS);
+    return () => clearInterval(timer);
+  }, [moving]);
+
+  const left = Math.max(0, (columns - Math.max(0, ...art.map(widthOf))) >> 1);
+  const top = Math.max(0, (height - art.length - 5) >> 1);
+  const screen: Row[] = moving ? draw!(posing(time, (columns - left) * 2), columns, height, left, top) : Array.from({length: height}, (_, index) => (art[index - top] ? [s(' '.repeat(left)), ...art[index - top]!] : []));
+  const text: Row[] = [[], [s('Narwhal', 'brand'), s(` ${version}`, 'muted')], [s('Disaggregated LLM inference', 'muted')], [], [s(note, 'info')]];
+  if (!moving || time >= TEXT_MS) {
+    text.forEach((row, index) => {
+      const at = top + art.length + index;
+      if (row.length > 0 && at < height) screen[at] = [s(' '.repeat(Math.max(0, (columns - widthOf(row)) >> 1))), ...row];
+    });
+  }
   return (
-    <Box flexDirection="column" alignItems="center" justifyContent="center" width={columns} height={Math.max(4, rows - 1)}>
-      {art.length > 0 ? <Lines rows={art.map((row, index) => pad(index < drawn ? row : []))} /> : null}
-      <Box marginTop={1} flexShrink={0}>
-        <Lines rows={[[s('Narwhal', 'brand'), s(` ${version}`, 'muted')]]} />
-      </Box>
-      <Lines rows={[[s('Disaggregated LLM inference', 'muted')]]} />
-      <Box marginTop={1} flexShrink={0}>
-        <Lines rows={[[s(note || ' ', 'info')]]} />
-      </Box>
+    <Box flexDirection="column" width={columns} height={height} overflow="hidden">
+      <Lines rows={screen} />
     </Box>
   );
 }
