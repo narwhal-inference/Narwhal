@@ -665,7 +665,13 @@ def open_console_session(
                 fleet_cli.forwarded(forward_env, fleet_cli._logs(directory))
             )
             sockets, check_fn = reach.sockets, reach.check
-        client = RouterClient(urls, timeout_s=READ_SECONDS, headers=control_map, sockets=sockets)
+        client = RouterClient(
+            urls,
+            timeout_s=READ_SECONDS,
+            headers=control_map,
+            sockets=sockets,
+            one_fleet=bool(args.router),
+        )
         reader = stack.enter_context(Reader(client, check=check_fn))
 
         def fetch_ssh_logs(limit: int) -> tuple[list[deploy_logs.LogLine], str | None]:

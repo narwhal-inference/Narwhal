@@ -593,3 +593,34 @@ def test_cli_support_failure_renders_left_gutter_on_interactive_stderr(
     assert "narwhal: fleet status: no router controls the fleet" in err
     assert "│ Fix:" in err
     assert "│ Docs: https://docs.narwhal-inference.com/reference/cli/fleet/" in err
+
+
+@pytest.mark.parametrize(
+    ("operation", "detail", "hint"),
+    [
+        (
+            "dev watch /runs/dev: load instance",
+            "no fleet here; start one with narwhal deploy run --target local --run /runs/dev",
+            "narwhal deploy run --target local --run /runs/dev",
+        ),
+        (
+            "fleet status",
+            "name the fleet with --fleet, or its routers with --router for a fleet started by hand",
+            "Pass --fleet FILE, or --router URL for each router",
+        ),
+        (
+            "fleet explain",
+            "name the fleet with --fleet, --namespace or the --run directory that follows it",
+            "Pass --fleet FILE, --namespace NAME, or --run DIR",
+        ),
+    ],
+    ids=["no-local-fleet", "no-ssh-fleet", "no-kubernetes-fleet"],
+)
+def test_fix_hint_agrees_with_the_error(operation, detail, hint, capsys):
+    from narwhal.terminal.diagnostics import render_diagnostic
+
+    render_diagnostic(
+        command="narwhal", operation=operation, detail=detail, error=FileNotFoundError(detail)
+    )
+
+    assert f"Fix:  {hint}\n" in capsys.readouterr().err

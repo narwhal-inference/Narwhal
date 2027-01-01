@@ -588,6 +588,12 @@ def _fix_hint_for(
 ) -> str:
     """Build an actionable one-line `Fix` command or remediation hint."""
     lower = detail.lower()
+    if start := re.search(r"start one with (narwhal .+)$", detail):
+        return start[1]
+    if "name the fleet with --fleet" in lower:
+        if "--router" in lower:
+            return "Pass --fleet FILE, or --router URL for each router"
+        return "Pass --fleet FILE, --namespace NAME, or --run DIR"
     if (
         "write one with narwhal deploy init" in lower
         or "write it with narwhal deploy init" in lower

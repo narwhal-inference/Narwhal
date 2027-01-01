@@ -175,3 +175,58 @@ def test_refusal_names_the_status_and_the_message_and_reason_the_router_gives(re
     described = refusal(response)
 
     assert all(part in described for part in named)
+
+
+def pair(answers, **options):
+    sent = []
+
+    def handle(request):
+        sent.append(request.method)
+        origin = f"{request.url.scheme}://{request.url.netloc.decode()}"
+        status, body = answers[origin]
+        if status is None:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(status, json=body)
+
+    client = RouterClient(
+        list(answers), timeout_s=1.0, transport=httpx.MockTransport(handle), **options
+    )
+    return client, sent
+
+
+@pytest.mark.anyio
+async def test_one_fleet_refuses_routers_of_two_fleets_before_any_action():
+    client, sent = pair(
+        {HOLDER: (200, {"journal_run": "a"}), STANDBY: (200, {"journal_run": "b"})}, one_fleet=True
+    )
+
+    with pytest.raises(ValueError, match=f"{HOLDER}, {STANDBY}"):
+        async with client:
+            await client.act("POST", "/narwhal/lifecycle/drain", time.monotonic() + 1, json={})
+
+    assert set(sent) == {"GET"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "other",
+    [(503, REFUSAL), (200, {"journal_run": "a"}), (200, []), (401, {}), (None, None)],
+    ids=["standby", "same-router", "no-object", "other-token", "down"],
+)
+async def test_one_fleet_accepts_a_pair_and_two_urls_of_one_router(other):
+    client, _ = pair({HOLDER: (200, {"journal_run": "a"}), STANDBY: other}, one_fleet=True)
+
+    async with client:
+        response = await client.read("/narwhal/state", time.monotonic() + 1)
+
+    assert response.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_a_client_of_a_fleet_file_sends_no_extra_requests():
+    client, sent = pair({HOLDER: (200, {"journal_run": "a"}), STANDBY: (503, REFUSAL)})
+
+    async with client:
+        pass
+
+    assert sent == []
