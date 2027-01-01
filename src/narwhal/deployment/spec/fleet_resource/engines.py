@@ -321,20 +321,21 @@ _NODE = object_field(
             pattern=DNS_SUBDOMAIN,
         ),
         "gpus": integer_field(
-            "GPUs assigned to this engine. Overrides engines.gpusPerEngine and default even splits",
+            "Number of GPUs assigned to this engine. This value overrides engines.gpusPerEngine "
+            "and the default even GPU split",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
         "role": string_field(
-            "Initial serving role for this engine: prefill or decode. Omit to let discovery "
-            "assign the initial role",
+            "Initial serving role for this engine: prefill or decode. Omit this field to let "
+            "discover assign the initial role",
             16,
             enum=["prefill", "decode"],
         ),
         "pin": boolean_field(
-            "Pin this engine to its initial role. The role controller does not switch it, and "
-            "the autoscaler does not scale or cordon it. Set engines.nodes[].role explicitly, or "
-            "omit it to pin what discovery assigns."
+            "Pin this engine to its initial role. When true, the role controller does not switch "
+            "it. The autoscaler also does not cordon or remove it. Set engines.nodes[].role to "
+            "choose prefill or decode, or omit it to pin what discover assigns."
         ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
@@ -406,31 +407,32 @@ _TOLERATION = object_field(
 
 
 _WARM_STANDBY = object_field(
-    "Host-RAM checkpoint cache for warm cordon and restore. On Kubernetes, engine pods mount a "
-    "memory-backed emptyDir volume or node tmpfsPath. On SSH hosts, narwhal deploy caches verified "
-    "read-only shards in tmpfsPath.",
+    "Checkpoint cache in host RAM for warm cordon and restore. On Kubernetes, each engine pod "
+    "mounts a memory-backed emptyDir volume or a node tmpfsPath directory. On SSH hosts, narwhal "
+    "deploy copies verified read-only checkpoint files into tmpfsPath.",
     {
         "enabled": boolean_field(
-            "Cache verified read-only checkpoint shards in host RAM for warm restore",
+            "Cache verified read-only checkpoint files in host RAM for warm restore",
             default=False,
         ),
         "sizeLimit": string_field(
-            "Maximum host RAM reserved for cached checkpoint shards, such as 96Gi. Required when "
+            "Maximum host RAM reserved for cached checkpoint files, such as 96Gi. Required when "
             "warmStandby.enabled is true",
             32,
             pattern=POSITIVE_QUANTITY,
         ),
         "minHostRamReserveGib": integer_field(
-            "Minimum free host RAM in GiB kept for the OS and other processes. Discovery refuses "
-            "to cache shards if free RAM would drop below this limit",
+            "Minimum free host RAM in GiB kept for the operating system and other processes. The "
+            "discover stage fails if caching the checkpoint would leave less free RAM than this "
+            "limit",
             1,
             MAX_HOST_RAM_RESERVE_GIB,
             default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
         ),
         "tmpfsPath": absolute_path_field(
             "Host tmpfs directory on SSH hosts or Kubernetes nodes, such as "
-            "/mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources "
-            "and modelHostPathPrefixes",
+            "/mnt/narwhal-warm-standby. On Kubernetes, the chart must allow hostPath in "
+            "modelVolumeSources and modelHostPathPrefixes",
             host=True,
         ),
     },

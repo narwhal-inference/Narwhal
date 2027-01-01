@@ -150,7 +150,7 @@ async def scale_in_engine(
     transport: httpx.AsyncBaseTransport | None = None,
     target_iid: str | None = None,
 ) -> tuple[ScaleInPlan | None, str]:
-    """Select a victim (or target `target_iid`), run any replacement flip, and begin draining it."""
+    """Select an unpinned engine (or validate `target_iid`), switch a replacement, and drain it."""
     if not math.isfinite(deadline_s) or deadline_s <= 0:
         router.lifecycle.membership_counts.leaves["refused"] += 1
         return None, "deadline_s must be positive"

@@ -334,27 +334,35 @@ _STATUS = object_field(
             map_keys=["nonce"],
         ),
         "autoscaling": object_field(
-            "Latest autoscaling state reported by the controller",
+            "Latest autoscaling status reported by the controller",
             {
                 "mode": string_field(
-                    "Scaling mode: warmStandby or statefulSet",
+                    "Active scaling mode: warmStandby or statefulSet",
                     32,
                     enum=["warmStandby", "statefulSet"],
                 ),
-                "activeEngines": integer_field("Active engines on the primary router", 0, 1024),
+                "activeEngines": integer_field(
+                    "Number of active engines on the primary router", 0, 1024
+                ),
                 "desiredEngines": integer_field(
-                    "Target active engine count within minEngines and maxEngines", 0, 1024
+                    "Target number of active engines, clamped between minEngines and maxEngines",
+                    0,
+                    1024,
                 ),
-                "cordonedEngines": integer_field("Engines cordoned in warm standby", 0, 1024),
-                "leaseHolder": string_field("Router pod holding Lease narwhal-router", 253),
+                "cordonedEngines": integer_field(
+                    "Number of engines stopped in warm standby", 0, 1024
+                ),
+                "leaseHolder": string_field(
+                    "Name of the router pod that holds the narwhal-router Lease", 253
+                ),
                 "membershipGeneration": integer_field(
-                    "Latest observed router membership generation", 0, 2**31 - 1
+                    "Latest membership generation observed on the primary router", 0, 2**31 - 1
                 ),
-                "lastAction": string_field("Latest autoscaling outcome", 64),
+                "lastAction": string_field("Result of the latest autoscaling check", 64),
                 "lastActionTime": string_field(
-                    "When autoscaling last changed fleet size", TIME, format="date-time"
+                    "Timestamp of the latest fleet size change", TIME, format="date-time"
                 ),
-                "error": string_field("Latest autoscaling error", 1024),
+                "error": string_field("Error message from the latest autoscaling check", 1024),
             },
         ),
     },

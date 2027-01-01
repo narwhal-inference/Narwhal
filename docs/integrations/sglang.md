@@ -95,21 +95,21 @@ On Blackwell GPUs, tensor-parallel SGLang engines enable FlashInfer Multi-Node N
 
 ## Expert-parallel and data-parallel serving
 
-Set these launch variables to run data-parallel or expert-parallel SGLang engines (tensor-parallel-only launches leave flags unchanged):
+Set these launch variables to run data-parallel or expert-parallel SGLang engines. Launches that use tensor parallelism alone keep their default flags:
 
 | Launch variables | SGLang flags added |
 | --- | --- |
-| `NARWHAL_DATA_PARALLEL_SIZE` > `1` and `NARWHAL_EXPERT_PARALLEL=true` | `--tp-size` and `--ep-size` set to `dp_size * tp_size`, plus `--attn-dp-size <dp_size>` on SGLang 1.0+. |
+| `NARWHAL_DATA_PARALLEL_SIZE` > `1` and `NARWHAL_EXPERT_PARALLEL=true` | `--tp-size` and `--ep-size` set to `dp_size * tp_size`, plus `--attn-dp-size <dp_size>` on SGLang 1.0 and later. |
 | `NARWHAL_DATA_PARALLEL_SIZE` > `1` alone | `--dp-size`. |
 | `NARWHAL_EXPERT_PARALLEL=true` alone | `--ep-size`. |
 
 The launcher rejects `NARWHAL_DWDP=true` and `NARWHAL_DCP_SIZE` above `1` on SGLang.
 
-SGLang 1.0 rejects `--enable-pd-role-switch` when `--ep-size` is above `1`, so expert-parallel SGLang engines require `role` and `pin: true`. Narwhal starts them with `--disaggregation-mode <role>`, omits `--enable-pd-role-switch`, and records `role_switch: false` in attestation. Profiling, calibration, and preflight test fixed-role engines only in their pinned role against an opposite-role peer.
+SGLang 1.0 rejects `--enable-pd-role-switch` when `--ep-size` is above `1`. Because of this limit, expert-parallel SGLang engines require `role` and `pin: true`. Narwhal starts them with `--disaggregation-mode <role>`, omits `--enable-pd-role-switch`, and records `role_switch: false` in attestation. The `profile`, `calibrate`, and `preflight` stages test pinned engines only in their assigned role with an opposite-role peer.
 
-During `attest-capture`, Narwhal verifies `dp_size`, `attn_dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts (`dp_size * attn_dp_size`), and sums per-rank `max_running_requests`. Role switches on unpinned multi-DP engines require every rank in `internal_states` to report the same role. Mooncake spreads `bootstrap_room` values across DP ranks, and `narwhal-profile` scales decode concurrency across all ranks.
+During `attest-capture`, Narwhal checks `dp_size`, `attn_dp_size`, `ep_size`, `tp_size`, and the `internal_states` rank count (`dp_size * attn_dp_size`). It also sums `max_running_requests` across ranks. On unpinned data-parallel engines, a role switch succeeds only when every rank in `internal_states` reports the same role. Mooncake assigns `bootstrap_room` values evenly across data-parallel ranks, and `narwhal-profile` scales decode concurrency across all ranks.
 
-SGLang Mooncake also supports asymmetric pools that pair unpinned swing engines with a decode-pinned expert-parallel engine. For cross-pool KV pairing and failover rules, see [Run asymmetric expert-parallel pools](../deploy/kubernetes.md#run-asymmetric-expert-parallel-pools).
+With SGLang and Mooncake, a fleet can pair unpinned engines with a pinned expert-parallel decode engine. For KV compatibility and failover rules, see [Run asymmetric expert-parallel pools](../deploy/kubernetes.md#run-asymmetric-expert-parallel-pools).
 
 ## Attention backends and page size
 

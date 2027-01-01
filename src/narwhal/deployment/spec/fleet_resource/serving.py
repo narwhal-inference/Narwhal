@@ -253,7 +253,7 @@ TIMEOUTS = object_field(
 
 
 _TARGET_UTIL = decimal_field(
-    "Target utilization fraction for swing engines, from 0 to 1",
+    "Target utilization fraction for unpinned engines, from 0 to 1",
     positive=True,
     default=str(spec_autoscaling.DEFAULT_TARGET_UTILIZATION),
 )
@@ -264,28 +264,28 @@ _TARGET_UTIL["x-kubernetes-validations"] = [
 
 
 AUTOSCALING = object_field(
-    "Automatic swing-engine scaling from live router demand. On Kubernetes, the controller calls "
-    "the primary router holding Lease narwhal-router and skips gate Jobs.",
+    "Automatic scaling of unpinned engines based on router demand. On Kubernetes, the controller "
+    "calls the primary router that holds the narwhal-router Lease and reuses saved profiles.",
     {
         "enabled": boolean_field(
-            "Scale unpinned swing engines automatically from router demand",
+            "Add or remove unpinned engines automatically based on router demand",
             default=False,
         ),
         "minEngines": integer_field(
-            "Minimum active engines kept in placement. Must be at least controller.minPrefill "
-            "plus controller.minDecode",
+            "Minimum number of active engines kept in placement. Must be at least "
+            "controller.minPrefill plus controller.minDecode",
             spec_autoscaling.MIN_FLEET_ENGINES,
             MAX_ENGINES,
         ),
         "maxEngines": integer_field(
-            "Maximum active engines allowed during scale-out",
+            "Maximum number of active engines allowed when demand rises",
             spec_autoscaling.MIN_FLEET_ENGINES,
             MAX_ENGINES,
         ),
         "targetUtilization": _TARGET_UTIL,
         "scaleDownStabilizationS": decimal_field(
-            "Seconds demand must stay below targetUtilization before cordoning or removing a "
-            "swing engine",
+            "Seconds that demand must stay below targetUtilization before the autoscaler cordons "
+            "or removes an unpinned engine",
             positive=False,
             default=str(spec_autoscaling.DEFAULT_SCALE_DOWN_STABILIZATION_S),
         ),
@@ -295,7 +295,7 @@ AUTOSCALING = object_field(
             default=str(spec_autoscaling.DEFAULT_POLL_INTERVAL_S),
         ),
         "swingShapes": array_field(
-            "Unpinned engine shape groups to scale, such as gpu2",
+            "Unpinned engine shape groups that the autoscaler can add or remove, such as gpu2",
             string_field("One engine shape group name", 32, pattern=spec_autoscaling.SHAPE_PATTERN),
             MAX_ENGINES,
         ),

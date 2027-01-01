@@ -841,8 +841,8 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--autoscale",
         action="store_true",
-        help="enable elastic swing autoscaling in spec.autoscaling for --target ssh or "
-        "--target kubernetes",
+        help="enable automatic scaling of unpinned engines in spec.autoscaling for --target ssh "
+        "or --target kubernetes",
     )
     action.add_argument(
         "--min-engines",
@@ -859,12 +859,13 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--target-utilization",
         metavar="FRACTION",
-        help="target swing utilization fraction in spec.autoscaling.targetUtilization, from 0 to 1",
+        help="target utilization fraction for unpinned engines in "
+        "spec.autoscaling.targetUtilization, from 0 to 1",
     )
     action.add_argument(
         "--scale-down-stabilization",
         metavar="SECONDS",
-        help="scale-down stabilization window in seconds in "
+        help="seconds below target utilization before scale-down in "
         "spec.autoscaling.scaleDownStabilizationS",
     )
     action.add_argument(
@@ -877,7 +878,7 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="SHAPE[,SHAPE...]",
-        help="engine shape group names in spec.autoscaling.swingShapes, such as gpu2",
+        help="unpinned engine shape groups in spec.autoscaling.swingShapes, such as gpu2",
     )
     action.add_argument(
         "--node",

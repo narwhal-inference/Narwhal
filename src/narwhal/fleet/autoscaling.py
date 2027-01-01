@@ -455,7 +455,7 @@ def select_scale_in_victim(
     prefer_highest_ordinal: bool = False,
     allowed_iids: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Choose one unpinned active engine eligible for scale-in without breaching role floors."""
+    """Select one active unpinned engine to drain while keeping `min_prefill` and `min_decode`."""
     active_rows = [
         row
         for row in member_rows

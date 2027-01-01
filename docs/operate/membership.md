@@ -11,10 +11,10 @@ Use `narwhal fleet` commands to change engine membership on the primary router w
 | --- | --- | --- |
 | Add a configured engine | `narwhal fleet join <engine>` | Admits an engine from the router fleet file. |
 | Add an unconfigured engine | `narwhal fleet join --entry <file>` | Admits an engine from a standalone YAML or JSON entry. |
-| Drain and remove an engine | `narwhal fleet remove <engine>` | Drains in-flight work, then removes the engine from membership. |
-| Cordon engines to warm standby | `narwhal fleet cordon <engine>` | Drains traffic, stops the engine process, and keeps the host-RAM cache. |
-| Restore cordoned engines | `narwhal fleet restore <engine>` | Verifies the host-RAM cache, starts the engine, and readmits it. |
-| Autoscale SSH swing engines | `narwhal fleet autoscale` | Scales unpinned SSH swing engines through warm cordon and restore. |
+| Drain and remove an engine | `narwhal fleet remove <engine>` | Drains active requests, then removes the engine from membership. |
+| Cordon engines to warm standby | `narwhal fleet cordon <engine>` | Drains active requests, stops the engine, and keeps the host-RAM cache. |
+| Restore cordoned engines | `narwhal fleet restore <engine>` | Checks the host-RAM cache, starts the engine, and returns it to placement. |
+| Autoscale unpinned SSH engines | `narwhal fleet autoscale` | Adds or cordons unpinned SSH engines based on router demand. |
 | Reconcile to the fleet file | `narwhal fleet reset` | Joins missing configured engines and readmits `drained` or `blocked` members. |
 
 These commands update live membership without editing `narwhal-fleet.yaml`. When live membership differs from `narwhal-fleet.yaml`, `narwhal fleet status` reports `not in fleet file` or `not a member`.
@@ -94,12 +94,12 @@ If any step fails, the primary leaves live membership unchanged. `join` prints t
 
 ### Elastic homogeneous joins
 
-When a dedicated-GPU engine joins a homogeneous fleet under `engine_contract`, the primary skips reprofiling and full mesh calibration:
+When a dedicated-GPU engine joins a fleet where all engines share the same hardware and `engine_contract`, the primary router skips `profile` and full-fleet `calibrate`:
 
-- The primary verifies signed attestation against `engine_contract` and clones a measured entry from the saved profiles file in memory.
-- The primary validates the saved fleet calibration and checks a single-peer bidirectional KV handoff against `engine.first_token_timeout_s`.
-- Before admitting traffic, the role controller compares prefill and decode pressure and places an unpinned switchable engine in the bottlenecked role.
-- Standby takeover and `recovery.resume` synthesize elastic member profiles in memory from the homogeneous profile file on read-only mounts.
+- The primary router checks the signed attestation against `engine_contract`. It copies a measured profile from the saved profiles file in memory.
+- The primary router checks the saved calibration file. It runs one KV transfer test in both directions with an active peer within `engine.first_token_timeout_s`.
+- Before the new engine receives requests, the role controller compares prefill and decode load and assigns an unpinned engine to the busier role.
+- During failover or `--resume` startup, the router rebuilds profiles for added engines in memory from the read-only profiles file.
 
 ### Persistence of unconfigured members
 
@@ -122,9 +122,11 @@ The primary drains in-flight requests from an engine before removing it from mem
 - The target belongs to a shared-device group.
 - Removing the target drops membership below `min_prefill + min_decode`.
 
-### Automatic scale-in victim selection
+<a id="automatic-scale-in-victim-selection"></a>
 
-Send `POST /narwhal/engines/scale-in` when an autoscaler removes capacity without naming a specific engine:
+### Automatic scale-in selection
+
+Send `POST /narwhal/engines/scale-in` to drain one unpinned engine without naming an engine ID:
 
 ```bash
 curl -s -X POST http://<router>/narwhal/engines/scale-in \
@@ -133,12 +135,12 @@ curl -s -X POST http://<router>/narwhal/engines/scale-in \
   -d '{"deadline_s": 300}'
 ```
 
-The primary selects one unpinned victim engine before starting its drain:
+The primary router selects one unpinned engine to drain:
 
-- The primary ranks prefill engines ahead of decode engines by estimated drain horizon and unbacked GPU and local host-memory blocks.
-- When live prefill count equals `controller.min_prefill`, the primary flips the lowest-load eligible decode engine to prefill first.
-- The primary falls back to unpinned decode engines only when pins, advisory mode, or busy donors block every prefill drain and replacement flip.
-- The primary returns HTTP `200` when the victim leaves immediately, HTTP `202` while draining, or HTTP `409` when no engine qualifies.
+- It prefers prefill engines with the shortest estimated drain time and the fewest cached KV blocks in GPU or host memory.
+- If the fleet is at `controller.min_prefill`, the router first switches the least-busy unpinned decode engine to prefill.
+- If no decode engine can switch to prefill, the router selects an unpinned decode engine instead.
+- The router returns HTTP `200` if removal finishes immediately, HTTP `202` while the engine drains, or HTTP `409` if no engine qualifies.
 
 ### Drain and remove an engine
 
@@ -234,57 +236,65 @@ The primary recovers ejected engines automatically without operator action.
 
 ## Cordon and restore with warm standby
 
-When `spec.engines.warmStandby.enabled` is `true`, you can stop idle engines to free GPU memory while keeping checkpoint shards in host RAM. For manifest setup and `discover` RAM reserve checks, see [Keep checkpoints warm in host RAM](../deploy/kubernetes.md#keep-checkpoints-warm-in-host-ram) and [Engines and model](../reference/configuration/engines.md#warm-standby).
+When `spec.engines.warmStandby.enabled` is `true`, you can stop idle engines to free GPU memory and keep model files cached in host RAM. For manifest setup and free-RAM checks, see [Keep checkpoints warm in host RAM](../deploy/kubernetes.md#keep-checkpoints-warm-in-host-ram) and [Engines and model](../reference/configuration/engines.md#warm-standby).
 
 ### Cordon engines
 
-Select engines by engine ID, `--node`, or `--group`:
+1. Run `narwhal fleet cordon` with an engine ID, `--node`, or `--group`:
 
-```bash
-narwhal fleet cordon n2 --fleet narwhal-fleet.yaml --run runs/fleet
-```
+    ```bash
+    narwhal fleet cordon n2 --fleet narwhal-fleet.yaml --run runs/fleet
+    ```
 
-On Kubernetes, add `--target kubernetes`:
+    On Kubernetes, add `--target kubernetes`:
 
-```bash
-narwhal fleet cordon --node gpu-b --target kubernetes
-```
+    ```bash
+    narwhal fleet cordon --node gpu-b --target kubernetes
+    ```
 
-`cordon` drains in-flight requests from each selected engine, then stops the engine and sidecar processes. It keeps the host-RAM checkpoint cache and saved profiles, and records cordoned engines in `fleet/cordoned.json`.
+2. Wait for `cordon` to finish and exit with status `0`.
+
+`cordon` drains active requests from each selected engine. It then stops the engine and sidecar processes to free GPU memory. The cached checkpoint in host RAM and the saved profiles remain on disk, and `cordon` records the stopped engines in `fleet/cordoned.json`.
 
 ### Restore cordoned engines
 
-Select cordoned engines by engine ID, `--node`, `--group`, or `--all`:
+1. Run `narwhal fleet restore` with an engine ID, `--node`, `--group`, or `--all`:
 
-```bash
-narwhal fleet restore --all --fleet narwhal-fleet.yaml --run runs/fleet
-```
+    ```bash
+    narwhal fleet restore --all --fleet narwhal-fleet.yaml --run runs/fleet
+    ```
 
-On `tmpfsPath` mounts, `restore` hashes the cached shards against `model_tree_sha256` before startup. It refuses any engine whose cache is missing or modified. On Kubernetes pods using pod-scoped `emptyDir`, `restore` recreates the pod and its `checkpoint` init container restages and verifies `/narwhal-warm-standby/model` from `/model`.
+    On Kubernetes, add `--target kubernetes`.
 
-`restore` starts only the selected engines, checks attestation, and readmits them to placement. When the hardware fingerprint and checkpoint digest match the saved run, `restore` skips `profile` and `calibrate`.
+2. Check that `restore` exits with status `0` and returns each selected engine to `active` in `narwhal fleet status`.
 
-## Autoscale swing engines
+Before startup on `tmpfsPath` mounts, `restore` checks the SHA-256 digest of every cached file against `model_tree_sha256`. It refuses to start an engine if any cached file is missing or changed. On Kubernetes pods that use `emptyDir`, `restore` creates the pod again, and the `checkpoint` init container copies and checks `/model` in `/narwhal-warm-standby/model`.
 
-Set `spec.autoscaling.enabled` to `true` to scale unpinned swing engines from live `P0` and `P1` demand. The autoscaler ignores `P2` background traffic. Every scaling step stays within `minEngines`, `maxEngines`, and `controller.minPrefill` plus `controller.minDecode`.
+`restore` starts only the selected engines, checks their attestations, and returns them to placement. If the hardware and checkpoint digest match the saved run, `restore` reuses the saved profiles and calibration.
+
+<a id="autoscale-swing-engines"></a>
+
+## Autoscale unpinned engines
+
+Set `spec.autoscaling.enabled` to `true` to add or remove unpinned engines based on `P0` and `P1` demand. The autoscaler ignores `P2` background requests. Every change keeps the active engine count between `minEngines` and `maxEngines`, and at or above `controller.minPrefill` plus `controller.minDecode`.
 
 ### Scaling modes
 
-On Kubernetes, the controller reconciles fleet size automatically and reports progress in `status.autoscaling`:
+On Kubernetes, the controller adjusts fleet size automatically and writes the current state to `status.autoscaling`:
 
-| Mode | When used | Scale-in action | Scale-out action |
+| Mode | Condition | When demand drops | When demand rises |
 | --- | --- | --- | --- |
-| `warmStandby` | `spec.engines.warmStandby.enabled` is `true` | Drains and cordons an idle swing engine after `scaleDownStabilizationS`. | Verifies the host-RAM cache, restarts a cordoned engine, and joins it. |
-| `statefulSet` | `warmStandby` is off on Kubernetes | Drains the highest-ordinal swing pod, removes it, and lowers `StatefulSet` `spec.replicas`. | Raises `StatefulSet` `spec.replicas` and joins the new pod without running gate Jobs. |
+| `warmStandby` | `spec.engines.warmStandby.enabled` is `true` | Drains and cordons one unpinned engine after `scaleDownStabilizationS`. | Checks the host-RAM cache, starts one cordoned engine, and joins it. |
+| `statefulSet` | `warmStandby` is off on Kubernetes | Drains the highest-ordinal unpinned pod, removes it, and reduces `StatefulSet` `spec.replicas` by 1. | Increases `StatefulSet` `spec.replicas` by 1 and joins the new pod without gate Jobs. |
 
-On SSH hosts, run [`narwhal fleet autoscale`](../reference/cli/fleet.md#narwhal-fleet-autoscale) with `spec.engines.warmStandby.enabled` set to `true` to apply the same demand policy through warm cordon and restore:
+On SSH hosts, set `spec.engines.warmStandby.enabled` to `true` and run [`narwhal fleet autoscale`](../reference/cli/fleet.md#narwhal-fleet-autoscale):
 
 ```bash
 narwhal fleet autoscale --fleet narwhal-fleet.yaml --run runs/fleet
 ```
 
-Pass `--once` to run a single scaling check and exit.
+Add `--once` to run one check and exit.
 
 ### Router failover during scaling
 
-Before starting a drain or join, the autoscaler records the current primary router, target engine, and membership generation in `fleet/autoscaling-state.json`. If the primary restarts or loses Lease `narwhal-router` mid-scale, the next check connects to the new primary. It compares the saved membership generation and finishes or clears the step without stranding engines.
+Before the autoscaler drains or joins an engine, it writes the primary router name, target engine ID, and membership generation to `fleet/autoscaling-state.json`. If the primary router restarts or loses the `narwhal-router` Lease during the change, the next check connects to the new primary router. The autoscaler compares the saved membership generation and finishes or clears the step.

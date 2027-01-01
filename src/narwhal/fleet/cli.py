@@ -171,12 +171,12 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--node",
                 metavar="NODE",
-                help="host or node name whose engines to cordon",
+                help="host or node name of engines to cordon",
             )
             verb.add_argument(
                 "--group",
                 metavar="GROUP",
-                help="node prefix or engine group selector whose engines to cordon",
+                help="node prefix or engine group name of engines to cordon",
             )
         if name == "restore":
             verb.add_argument(
@@ -185,12 +185,12 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--node",
                 metavar="NODE",
-                help="host or node name whose cordoned engines to restore",
+                help="host or node name of cordoned engines to restore",
             )
             verb.add_argument(
                 "--group",
                 metavar="GROUP",
-                help="node prefix or engine group selector whose cordoned engines to restore",
+                help="node prefix or engine group name of cordoned engines to restore",
             )
             verb.add_argument(
                 "--all",
@@ -201,14 +201,14 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--once",
                 action="store_true",
-                help="run one reconciliation cycle and exit",
+                help="run one autoscaling check and exit",
             )
             verb.add_argument(
                 "--poll-interval",
                 type=positive_seconds,
                 metavar="SECONDS",
-                help="seconds between reconciliation cycles, overriding "
-                "spec.autoscaling.pollIntervalS",
+                help="seconds between autoscaling checks (overrides "
+                "spec.autoscaling.pollIntervalS)",
             )
         if name in ("cordon", "restore", "autoscale"):
             verb.add_argument(

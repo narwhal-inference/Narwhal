@@ -402,7 +402,7 @@ async def cordon_engines(
     on_progress: actions.ProgressCallback | None = None,
     on_drain_tick: actions.DrainTickCallback | None = None,
 ) -> dict[str, Any]:
-    """Drain selected engines to `Leaving -> Draining -> stopped` while preserving warm host RAM."""
+    """Drain the selected engines, stop their processes, and keep the host-RAM cache."""
     if not targets:
         raise ValueError("cordon needs at least one target engine")
     engine_ids = [str(item["iid"]) for item in targets]
@@ -567,7 +567,7 @@ async def restore_engines(
     poll_s: float | None = None,
     on_progress: actions.ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    """Re-verify warm host-RAM cache, restart cordoned engines, attest, and readmit to placement."""
+    """Check the host-RAM cache, start cordoned engines, and return them to placement."""
     if not cordoned_list:
         raise ValueError("restore needs at least one cordoned engine")
     engine_ids = [item.iid for item in cordoned_list]

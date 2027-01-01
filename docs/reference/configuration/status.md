@@ -71,16 +71,16 @@ State the controller observed. Per-instance detail stays in the run record.
 | `watch[].job` | Text, at most 63 characters | The router-check Job's name. |
 | `watch[].result` | Text, at most 32768 characters | The latest watch samples, as JSON. |
 | `watch[].error` | Text, at most 1024 characters | Reason the watch request failed. |
-| `autoscaling` | Object | Latest autoscaling state reported by the controller. |
-| `autoscaling.mode` | `warmStandby` or `statefulSet` | Scaling mode: `warmStandby` or `statefulSet`. |
-| `autoscaling.activeEngines` | 0 to 1024 | Active engines on the primary router. |
-| `autoscaling.desiredEngines` | 0 to 1024 | Target active engine count within `minEngines` and `maxEngines`. |
-| `autoscaling.cordonedEngines` | 0 to 1024 | Engines cordoned in warm standby. |
-| `autoscaling.leaseHolder` | Text, at most 253 characters | Router pod holding Lease narwhal-router. |
-| `autoscaling.membershipGeneration` | 0 or greater | Latest observed router membership generation. |
-| `autoscaling.lastAction` | Text, at most 64 characters | Latest autoscaling outcome. |
-| `autoscaling.lastActionTime` | RFC 3339 time | When autoscaling last changed fleet size. |
-| `autoscaling.error` | Text, at most 1024 characters | Latest autoscaling error. |
+| `autoscaling` | Object | Latest autoscaling status reported by the controller. |
+| `autoscaling.mode` | `warmStandby` or `statefulSet` | Active scaling mode: `warmStandby` or `statefulSet`. |
+| `autoscaling.activeEngines` | 0 to 1024 | Number of active engines on the primary router. |
+| `autoscaling.desiredEngines` | 0 to 1024 | Target number of active engines, clamped between `minEngines` and `maxEngines`. |
+| `autoscaling.cordonedEngines` | 0 to 1024 | Number of engines stopped in warm standby. |
+| `autoscaling.leaseHolder` | Text, at most 253 characters | Name of the router pod that holds the narwhal-router Lease. |
+| `autoscaling.membershipGeneration` | 0 or greater | Latest membership generation observed on the primary router. |
+| `autoscaling.lastAction` | Text, at most 64 characters | Result of the latest autoscaling check. |
+| `autoscaling.lastActionTime` | RFC 3339 time | Timestamp of the latest fleet size change. |
+| `autoscaling.error` | Text, at most 1024 characters | Error message from the latest autoscaling check. |
 
 - `fleetRequests[].verb` is one of `status`, `drain`, `readmit`, `join`, `remove`, `restart`, `reset`, `cordon` and `restore`.
 - `<stage>` is one of `access`, `model`, `discover`, `engine-prepare`, `install`, `engine-start`, `engine-check`, `cache-capture`, `transfer-measure`, `cache-groups`, `fabric-budget`, `fabric-edge`, `attest-capture`, `sidecar-start`, `sidecar-verify`, `finalize-fleet`, `profile`, `calibrate`, `fleet-limits`, `preflight` and `router-start`.

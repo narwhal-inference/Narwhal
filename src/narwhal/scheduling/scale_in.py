@@ -107,7 +107,7 @@ def select_scale_in_victim(
     eviction_cost: Callable[[str], int] | None = None,
     target_iid: str | None = None,
 ) -> ScaleInPlan | None:
-    """Select a scale-in victim (or validate `target_iid`) with replacement flip planning."""
+    """Select an unpinned engine to drain (or validate `target_iid`) and plan any role switch."""
     all_live = scheduler.live_instances()
     floor = scheduler.min_prefill + scheduler.min_decode
     if len(all_live) - 1 < floor or len(scheduler.monitor.instances) - 1 < floor:

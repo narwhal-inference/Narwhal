@@ -90,13 +90,13 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--warm-standby-size-limit` | string | | Host-RAM cache size limit in spec.engines.warmStandby.sizeLimit, such as 96Gi. |
 | `--warm-standby-tmpfs-path` | string | | Host tmpfs mount path in spec.engines.warmStandby.tmpfsPath. |
 | `--warm-standby-min-ram-reserve-gib` | integer | 32 | Minimum free host RAM reserve in GiB in spec.engines.warmStandby.minHostRamReserveGib. |
-| `--autoscale` | flag | | Enable elastic swing autoscaling in spec.autoscaling for `--target ssh` or `--target kubernetes`. |
+| `--autoscale` | flag | | Enable automatic scaling of unpinned engines in spec.autoscaling for `--target ssh` or `--target kubernetes`. |
 | `--min-engines` | integer | | Minimum active engine count in spec.autoscaling.minEngines. |
 | `--max-engines` | integer | | Maximum active engine count in spec.autoscaling.maxEngines. |
-| `--target-utilization` | string | | Target swing utilization fraction in spec.autoscaling.targetUtilization, from 0 to 1. |
-| `--scale-down-stabilization` | string | | Scale-down stabilization window in seconds in spec.autoscaling.scaleDownStabilizationS. |
+| `--target-utilization` | string | | Target utilization fraction for unpinned engines in spec.autoscaling.targetUtilization, from 0 to 1. |
+| `--scale-down-stabilization` | string | | Seconds below target utilization before scale-down in spec.autoscaling.scaleDownStabilizationS. |
 | `--autoscale-poll-interval` | string | | Autoscaling check interval in seconds in spec.autoscaling.pollIntervalS. |
-| `--swing-shape` | string, repeatable | | Engine shape group names in spec.autoscaling.swingShapes, such as gpu2. |
+| `--swing-shape` | string, repeatable | | Unpinned engine shape groups in spec.autoscaling.swingShapes, such as gpu2. |
 | `--node` | string, repeatable | | Explicit node names in spec.engines.nodes for `--target kubernetes`. |
 | `--node-role` | `ENGINE=ROLE`, repeatable | | Initial role (prefill or decode) for one spec.engines.nodes entry, such as 1=prefill. |
 | `--node-pin` | integer, repeatable | | Engine name or 1-based index to pin to its initial role (repeatable). |
@@ -118,7 +118,7 @@ With `--target ssh`:
 
 With `--target kubernetes`:
 
-- `init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), `--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, `--backend`, `--transport`, `--release`, `--release-manifest`, `--skip-signature-check`, and `--force`. It also accepts warm-standby options, autoscaling options, and `--node` with `--node-role` or `--node-pin`, and rejects SSH-only and local-only options.
+- `init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), `--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, `--backend`, `--transport`, `--release`, `--release-manifest`, `--skip-signature-check`, and `--force`. It also accepts warm-standby options, autoscaling options, and `--node` with `--node-role` or `--node-pin`. It rejects SSH-only and local-only options.
 - `--fleet` must not exist unless `--force` is set, and its directory must exist.
 - `--namespace` and `--model-claim` are valid Kubernetes names.
 - `--engines` is from 1 to 64 and conflicts with `--node`. `--gpus-per-engine` is at least 1.

@@ -84,7 +84,7 @@ See [KV transfer and fabrics](kv-transfer.md) for Unified Communication X (UCX) 
 
 ## Expert-parallel and data-parallel serving
 
-Set these launch variables to run data-parallel or expert-parallel vLLM engines (tensor-parallel-only launches leave flags unchanged):
+Set these launch variables to run data-parallel or expert-parallel vLLM engines. Launches that use tensor parallelism alone keep their default flags:
 
 | Launch variable | vLLM flags added |
 | --- | --- |
@@ -93,11 +93,11 @@ Set these launch variables to run data-parallel or expert-parallel vLLM engines 
 | `NARWHAL_DWDP=true` | `--enable-dwdp` (requires `NARWHAL_EXPERT_PARALLEL=true`). |
 | `NARWHAL_DCP_SIZE` > `1` | `--decode-context-parallel-size`. |
 
-During `attest-capture`, each data-parallel `EngineCore` writes its cache layout and merges all `dp_size * tp_size` ranks atomically. Attestation checks every rank and records `dp_size`, `ep_size`, and `dwdp` in `engine_contract`.
+During `attest-capture`, each data-parallel `EngineCore` writes its cache layout file and merges all `dp_size * tp_size` ranks. Attestation checks every rank and records `dp_size`, `ep_size`, and `dwdp` in `engine_contract`.
 
-The sidecar subscribes to per-rank KV-event streams with `--dp-size` and merges resident blocks into one snapshot stream. The router and `narwhal-profile` sum per-rank KV capacity from `/metrics`, and `narwhal-profile` scales decode concurrency across all data-parallel ranks.
+With `--dp-size`, the sidecar reads KV cache events from each rank and merges resident blocks into one stream. The router and `narwhal-profile` sum KV capacity across ranks from `/metrics`. `narwhal-profile` also scales decode concurrency by `dp_size`.
 
-vLLM NIXL supports asymmetric pools combining unpinned swing engines with a decode-pinned wide engine. Swing engines can run TP or DEP layouts (such as TP2 or DEP2) alongside DEP4 or DEP36 decode. For cross-pool KV pairing and failover rules, see [Run asymmetric expert-parallel pools](../deploy/kubernetes.md#run-asymmetric-expert-parallel-pools).
+With vLLM and NIXL, a fleet can pair unpinned TP2 or DEP2 engines with a pinned DEP4 or DEP36 decode engine. For KV compatibility and failover rules, see [Run asymmetric expert-parallel pools](../deploy/kubernetes.md#run-asymmetric-expert-parallel-pools).
 
 ## Serve image inputs
 

@@ -181,16 +181,16 @@ Validation outcome for a single joining engine.
 
 #### `scale_in`
 
-Selected scale-in victim, optional replacement flip, and drain cost estimates.
+Engine selected for scale-in, optional replacement role switch, and drain estimates.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `victim_iid` | string | Engine ID selected to drain and leave the fleet. |
-| `victim_role` | `prefill` or `decode` | Role of the selected engine when scale-in began. |
-| `replacement_flip_iid` | string or null | Surviving engine switched into the victim's role before draining, or null. |
-| `drain_horizon_s` | number | Estimated seconds for resident work on the victim engine to finish. |
-| `eviction_cost_blocks` | integer | Unique GPU and local host-RAM cache blocks lost when the victim leaves. |
-| `reason` | string | Selection rule that picked the victim engine. |
+| `victim_iid` | string | ID of the engine selected to drain and stop serving. |
+| `victim_role` | `prefill` or `decode` | Role of the selected engine when scale-in started. |
+| `replacement_flip_iid` | string or null | ID of the unpinned engine that switched to the selected engine's role before drain started, or null. |
+| `drain_horizon_s` | number | Estimated seconds for active requests on the selected engine to finish. |
+| `eviction_cost_blocks` | integer | Unique KV cache blocks in GPU and host RAM lost when the selected engine is removed. |
+| `reason` | string | Rule that selected the engine. |
 
 | Outcome | Status | Error type |
 | --- | :---: | --- |
@@ -248,12 +248,12 @@ Selects one eligible engine, drains its resident work, and removes it from the f
 
 ### Request body
 
-Scale-in request payload for draining one selected or named engine.
+Request body for `POST /narwhal/engines/scale-in` to drain one engine.
 
 | Field | Type | Default | Description |
 | --- | --- | :---: | --- |
-| `deadline_s` | number | `300.0` | Seconds the drain may take before the engine passes its deadline. Must be above 0. |
-| `engine` | string or null | | Optional engine ID to drain instead of auto-selecting a victim. At a role floor, an unpinned donor switches into that role before draining. |
+| `deadline_s` | number | `300.0` | Maximum seconds allowed for the engine to drain. Must be greater than 0. |
+| `engine` | string or null | | Optional engine ID to drain. When omitted, the router selects an unpinned engine automatically. If the fleet is at min_prefill or min_decode for that role, the router switches another unpinned engine to that role first. |
 
 ### Response
 

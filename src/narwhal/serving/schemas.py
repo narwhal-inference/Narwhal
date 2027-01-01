@@ -1162,40 +1162,42 @@ class EngineSpecOut(BaseModel):
 
 
 class ScaleInIn(BaseModel):
-    """Scale-in request payload for draining one selected or named engine."""
+    """Request body for `POST /narwhal/engines/scale-in` to drain one engine."""
 
     model_config = ConfigDict(extra="forbid")
 
     deadline_s: float = Field(
         default=300.0,
-        description="Seconds the drain may take before the engine passes its deadline. Must be "
-        "above 0",
+        description="Maximum seconds allowed for the engine to drain. Must be greater than 0",
     )
     engine: str | None = Field(
         default=None,
-        description="Optional engine ID to drain instead of auto-selecting a victim. At a role "
-        "floor, an unpinned donor switches into that role before draining",
+        description="Optional engine ID to drain. When omitted, the router selects an unpinned "
+        "engine automatically. If the fleet is at min_prefill or min_decode for that role, the "
+        "router switches another unpinned engine to that role first",
     )
 
 
 class ScaleInOut(BaseModel):
-    """Selected scale-in victim, optional replacement flip, and drain cost estimates."""
+    """Engine selected for scale-in, optional replacement role switch, and drain estimates."""
 
-    victim_iid: str = Field(description="Engine ID selected to drain and leave the fleet")
+    victim_iid: str = Field(description="ID of the engine selected to drain and stop serving")
     victim_role: Literal["prefill", "decode"] = Field(
-        description="Role of the selected engine when scale-in began"
+        description="Role of the selected engine when scale-in started"
     )
     replacement_flip_iid: str | None = Field(
         default=None,
-        description="Surviving engine switched into the victim's role before draining, or null",
+        description="ID of the unpinned engine that switched to the selected engine's role before "
+        "drain started, or null",
     )
     drain_horizon_s: float = Field(
-        description="Estimated seconds for resident work on the victim engine to finish"
+        description="Estimated seconds for active requests on the selected engine to finish"
     )
     eviction_cost_blocks: int = Field(
-        description="Unique GPU and local host-RAM cache blocks lost when the victim leaves"
+        description="Unique KV cache blocks in GPU and host RAM lost when the selected engine is "
+        "removed"
     )
-    reason: str = Field(description="Selection rule that picked the victim engine")
+    reason: str = Field(description="Rule that selected the engine")
 
 
 class JoinOut(BaseModel):

@@ -251,7 +251,7 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "warm_standby": Key(
         "Object",
-        "Host-RAM checkpoint cache and memory reserve limits for warm standby. Optional.",
+        "Checkpoint cache in host RAM and free-memory limits for warm standby. Optional.",
     ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
@@ -465,26 +465,26 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engine_contract.dp_size": Key(
         "0 or greater",
-        "Attested data-parallel ranks per engine. Set to `0` when omitted.",
+        "Attested number of data-parallel ranks per engine. Defaults to `0` when omitted.",
     ),
     "engine_contract.ep_size": Key(
         "0 or greater",
-        "Attested expert-parallel world size (`dp_size * tp_size`). Set to `0` when omitted.",
+        "Attested expert-parallel world size (`dp_size * tp_size`). Defaults to `0` when omitted.",
     ),
     "engine_contract.dwdp": Key(
         "`true`, `false` or `null`",
-        "Attested distributed weight data parallelism flag. Set to `null` when omitted.",
+        "Attested distributed weight data-parallelism flag. Defaults to `null` when omitted.",
     ),
     "engine_contract.mla": Key(
         "`true`, `false` or `null`",
         (
-            "Attested Multi-head Latent Attention flag from model dimensions. "
-            "Set to `null` when omitted."
+            "Attested Multi-head Latent Attention flag derived from model dimensions. "
+            "Defaults to `null` when omitted."
         ),
     ),
     "autoscaling.enabled": Key(
         "`true` or `false`",
-        "Scale unpinned swing engines automatically through warm standby or StatefulSets.",
+        "Add or remove unpinned engines automatically through warm standby or StatefulSets.",
     ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
@@ -554,24 +554,26 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.scale_down_stabilization_s": Key(
         "0 or greater",
-        "Seconds demand must stay below `autoscaling.target_utilization` before cordoning or "
-        "removing a swing engine.",
+        "Seconds that demand must stay below `autoscaling.target_utilization` before the "
+        "autoscaler cordons or removes an unpinned engine.",
     ),
     "autoscaling.poll_interval_s": Key(
         "Greater than 0",
-        "Seconds between autoscaling checks against the primary router.",
+        "Seconds between autoscaling checks on the primary router.",
     ),
     "autoscaling.swing_shapes": Key(
         "List of shape group names, such as `gpu2`",
-        "Unpinned engine shape groups to scale. Empty allows every unpinned shape.",
+        "Unpinned engine shape groups that the autoscaler can add or remove. When empty, all "
+        "unpinned groups can scale.",
     ),
     "warm_standby.enabled": Key(
         "`true` or `false`",
-        "Cache verified checkpoint shards in host RAM for warm restore.",
+        "Cache verified checkpoint files in host RAM for warm restore.",
     ),
     "warm_standby.size_limit": Key(
         "Positive Kubernetes memory quantity",
-        "Maximum host RAM reserved for cached checkpoint shards. Required when enabled.",
+        "Maximum host RAM reserved for cached checkpoint files. Required when "
+        "`warm_standby.enabled` is `true`.",
     ),
     "warm_standby.min_host_ram_reserve_gib": Key(
         "1 to 1048576",
@@ -579,7 +581,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "warm_standby.tmpfs_path": Key(
         "Absolute directory path",
-        "Host `tmpfs` directory on SSH hosts or Kubernetes nodes for cached checkpoint shards.",
+        "Absolute path to a host `tmpfs` directory on SSH hosts or Kubernetes nodes for cached "
+        "checkpoint files.",
     ),
 }
 
@@ -916,9 +919,9 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "Warm standby",
                 "spec:engines/warmStandby",
-                before="Host-RAM checkpoint cache for cordoned engines. `discover` checks host "
-                "`MemAvailable` and refuses to cache shards if free RAM would drop below "
-                "`minHostRamReserveGib`.",
+                before="Checkpoint cache in host RAM for cordoned engines. `discover` checks "
+                "`MemAvailable` on each host and fails if caching the checkpoint would leave less "
+                "than `minHostRamReserveGib` GiB of free RAM.",
                 level=3,
             ),
             Section(
@@ -1279,13 +1282,13 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "`autoscaling`",
                 "file:autoscaling",
-                after="Set `autoscaling` to scale unpinned swing engines from `P0` and `P1` "
-                "demand. The policy ignores `P2` traffic and refusals.",
+                after="Set `autoscaling` to add or remove unpinned engines based on `P0` and `P1` "
+                "demand. The policy ignores `P2` requests and overload refusals.",
             ),
             Section(
                 "`warm_standby`",
                 "file:warm_standby",
-                after="Set `warm_standby` to configure the host-RAM checkpoint cache for "
+                after="Set `warm_standby` to configure the host-RAM checkpoint cache used by "
                 "`narwhal fleet cordon` and `narwhal fleet restore`.",
             ),
             Section(
