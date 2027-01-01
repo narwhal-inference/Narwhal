@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 STATE_PATH = "/narwhal/state"
+ONE_FLEET_CHECK_S = 2.0
 
 
 class NoController(httpx.HTTPError):
@@ -32,6 +33,7 @@ class RouterClient:
         headers: dict[str, str] | None = None,
         retry_s: float = 0.5,
         sockets: Mapping[str, str | os.PathLike[str]] | None = None,
+        one_fleet: bool = False,
     ) -> None:
         if not urls:
             raise ValueError("a router client needs at least one router URL")
@@ -40,6 +42,8 @@ class RouterClient:
         if unknown := sorted(set(reached) - set(self.urls)):
             raise ValueError(f"a socket reaches no router of the client: {', '.join(unknown)}")
         self._retry_s = retry_s
+        self._one_fleet = one_fleet
+        self._timeout_s = timeout_s
         self._current = 0
         mounts: dict[str, httpx.AsyncBaseTransport | None] = {
             _origin(url): httpx.AsyncHTTPTransport(uds=path) for url, path in reached.items()
@@ -54,6 +58,12 @@ class RouterClient:
 
     async def __aenter__(self) -> RouterClient:
         await self._client.__aenter__()
+        if self._one_fleet and len(self.urls) > 1:
+            try:
+                await self._check_one_fleet()
+            except BaseException:
+                await self._client.aclose()
+                raise
         return self
 
     async def __aexit__(
@@ -63,6 +73,25 @@ class RouterClient:
         traceback: TracebackType | None,
     ) -> None:
         await self._client.__aexit__(kind, error, traceback)
+
+    async def _check_one_fleet(self) -> None:
+        answers = await self.each(STATE_PATH, min(self._timeout_s, ONE_FLEET_CHECK_S))
+        runs: dict[str, str] = {}
+        for url, response in answers:
+            if response is None or response.status_code != 200:
+                continue
+            try:
+                state = response.json()
+            except ValueError:
+                continue
+            run = state.get("journal_run") if isinstance(state, dict) else None
+            if isinstance(run, str) and run:
+                runs[url] = run
+        if len(set(runs.values())) > 1:
+            raise ValueError(
+                f"the --router URLs belong to different fleets: {', '.join(runs)}; "
+                "pass the routers of one fleet"
+            )
 
     @property
     def url(self) -> str:

@@ -943,7 +943,11 @@ async def _perform(
         else list(getattr(args, "engines", []))
     )
     async with RouterClient(
-        urls, timeout_s=timeout, headers=headers(token), sockets=sockets
+        urls,
+        timeout_s=timeout,
+        headers=headers(token),
+        sockets=sockets,
+        one_fleet=bool(getattr(args, "router", None)),
     ) as client:
         return await actions.perform(
             args.action,
@@ -998,7 +1002,7 @@ def _ssh(
         @contextlib.contextmanager
         def open_client() -> Iterator[RouterClient]:
             if args.router:
-                yield RouterClient(urls, timeout_s=timeout, headers=headers(token))
+                yield RouterClient(urls, timeout_s=timeout, headers=headers(token), one_fleet=True)
                 return
             with forwarded({**fleet_spec.workstation(os.environ), **loaded}, _logs(directory)) as r:
                 yield RouterClient(
@@ -1334,7 +1338,13 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
             env = {**fleet_spec.workstation(os.environ), **loaded}
             reach = stack.enter_context(forwarded(env, _logs(directory)))
             sockets, check = reach.sockets, reach.check
-        client = RouterClient(urls, timeout_s=READ_SECONDS, headers=headers(token), sockets=sockets)
+        client = RouterClient(
+            urls,
+            timeout_s=READ_SECONDS,
+            headers=headers(token),
+            sockets=sockets,
+            one_fleet=bool(args.router),
+        )
         reader = stack.enter_context(Reader(client, check=check))
         context = watch.Context(
             instance=directory or args.fleet,
@@ -1972,7 +1982,9 @@ def _explain(args: argparse.Namespace) -> int:
             urls = _urls(args, loaded)
             directory = None if args.run is None else args.run.resolve()
             if args.router:
-                router, state = asyncio.run(explain.fetch_state(urls, token, timeout))
+                router, state = asyncio.run(
+                    explain.fetch_state(urls, token, timeout, one_fleet=True)
+                )
             else:
                 env = {**fleet_spec.workstation(os.environ), **loaded}
                 with forwarded(env, _logs(directory)) as reach:
@@ -2638,6 +2650,7 @@ def _autoscale(args: argparse.Namespace) -> int:
                     timeout_s=timeout,
                     headers=headers(token),
                     sockets=sockets,
+                    one_fleet=bool(args.router),
                 )
 
             autoscaler = SshAutoscaler(

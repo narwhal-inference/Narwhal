@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 
 import httpx
@@ -11,6 +12,7 @@ from narwhal import command
 from narwhal.deployment.pipeline import run_record
 from narwhal.fleet import cli
 from narwhal.fleet.cli import relaunch_hint
+from narwhal.fleet.routers import RouterClient
 
 from .conftest import HOLDER, STANDBY, TOKEN
 
@@ -1893,3 +1895,22 @@ def test_fleet_cordon_and_restore_release_manifest_validation_and_skip_sig_warni
     err_restore = capsys.readouterr().err
     assert code_restore == 0
     assert "warning: skipping cosign signature check" in err_restore
+
+
+def test_drain_stops_when_the_routers_belong_to_two_fleets(monkeypatch, tmp_path, capsys):
+    sent = []
+
+    def handle(request):
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"journal_run": request.url.host})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+
+    status = command.main(["fleet", "drain", "d0", "--router", HOLDER, "--router", STANDBY])
+
+    assert status == 2
+    assert "different fleets" in capsys.readouterr().err
+    assert set(sent) == {("GET", "/narwhal/state")}
