@@ -499,6 +499,8 @@ test('an engine action asks first, runs, and reports its result', async () => {
   ui.deliver({type: 'acted', action: 'restart', fleet: '/runs/a', engine: 'n2', error: 'no spare engine'});
   await pause();
   await ui.see(/Restart n2 failed: no spare engine/);
+  ui.deliver({type: 'acted', action: 'restart', fleet: '/runs/a', engine: 'n2', error: `${'peers keep the memory '.repeat(12)}until the end`});
+  await ui.see(/until the end/);
   ui.close();
 });
 

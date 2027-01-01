@@ -227,6 +227,16 @@ export const menu = (items: [label: string, note: string][], at: number): Row[] 
   ]);
 };
 export const rule = (width: number): Row => [s(glyph.rule().repeat(Math.max(0, width)), 'rule')];
+export function wrap(text: string, token: string, width: number, most = 6): Row[] {
+  const lines: string[] = [''];
+  for (const word of text.split(/\s+/)) {
+    const last = lines.at(-1)!;
+    if (last && stringWidth(last) + 1 + stringWidth(word) > width) lines.push(word);
+    else lines[lines.length - 1] = last ? `${last} ${word}` : word;
+  }
+  return lines.slice(0, most).map(line => [s(line, token)]);
+}
+
 export function hints(keys: [key: string, label: string][], width = Infinity): Row {
   const kept = [...keys];
   const text = () => kept.map(([key, label]) => `${key} ${label}`).join('  ');

@@ -2,7 +2,7 @@ import {useWindowSize} from 'ink';
 import {useEffect, useState} from 'react';
 import {ACTIONS, allowed} from '../actions.js';
 import {attention, type Body, condition, figures, pillsOf, span, stack, TABS, tabs, totals} from '../bands.js';
-import {across, against, bars, type Cell, clip, extent, Frame, gauge, glyph, hints, history, inside, type Row, rate, s, seconds, slice} from '../draw.js';
+import {across, against, bars, type Cell, clip, extent, Frame, gauge, glyph, hints, history, inside, type Row, rate, s, seconds, slice, wrap} from '../draw.js';
 import {choice, clamp, type PageProps, problems, step, usePress} from '../nav.js';
 import type {Engine, Fleet as FleetState, View} from '../protocol.js';
 
@@ -203,8 +203,8 @@ export function Fleet(props: PageProps<'fleet'>) {
   const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select engine'], ['enter', 'logs'], ...acts.map((one): [string, string] => [ACTIONS[one]!.key, one]), ...(sick ? [['n', 'next problem'] as [string, string]] : []), ['esc', 'back'], ['/', 'find'], ['q', 'quit']];
   const question = asked ? ACTIONS[asked.action]! : null;
   const alone = asked && ACTIONS[asked.action]!.removes ? lastOf(engines, asked.engine) : '';
-  const line: Row = question ? [s(`${question.verb} ${asked!.engine} of ${fleet.name}? `, 'warn'), ...(alone ? [s(`It is the only ${alone} engine. Requests are refused until it returns.`, 'bad')] : [s(question.asks)]), s('  enter', 'keycap'), s(' yes  ', 'muted'), s('esc', 'keycap'), s(' no', 'muted')] : refused ? [s(refused, 'bad')] : status ? [s(status, 'info')] : hints(keys, width);
-  return <Frame path={['narwhal', fleet.name]} top={top(shown.at)} body={body} foot={[facts, line]} />;
+  const line: Row = question ? [s(`${question.verb} ${asked!.engine} of ${fleet.name}? `, 'warn'), ...(alone ? [s(`It is the only ${alone} engine. Requests are refused until it returns.`, 'bad')] : [s(question.asks)]), s('  enter', 'keycap'), s(' yes  ', 'muted'), s('esc', 'keycap'), s(' no', 'muted')] : status ? [s(status, 'info')] : hints(keys, width);
+  return <Frame path={['narwhal', fleet.name]} top={top(shown.at)} body={body} foot={[facts, ...(refused && !question ? wrap(refused, 'bad', width) : [line])]} />;
 }
 
 export {TABS};
