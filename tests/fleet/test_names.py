@@ -68,7 +68,7 @@ def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
         with pytest.raises(ValueError, match=f"{path[-1]} cannot use the saved fleet {name}"):
             names.expand(given, parser)
         return
-    if name == "east" and "--target" not in options:
+    if name == "east" and not {"--target", "--namespace"} <= options:
         with pytest.raises(ValueError, match="cannot use the saved fleet east"):
             names.expand(given, parser)
         return

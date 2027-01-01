@@ -166,6 +166,7 @@ convention = "pep257"
 "src/narwhal/observability/stack/**/*.py" = ["S"]
 "src/narwhal/app/*.py" = ["S", "D"]
 "src/narwhal/fleet/names*.py" = ["D"]
+"src/narwhal/fleet/remote.py" = ["S", "D"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -430,7 +430,7 @@ def test_root_and_subcommand_help_group_all_commands_across_themes(monkeypatch, 
         action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
     )
     all_root_commands = list(subparsers_action.choices)
-    assert len(all_root_commands) == 14
+    assert len(all_root_commands) == 15
 
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setenv("TERM", "xterm-256color")
