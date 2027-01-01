@@ -1,4 +1,4 @@
-"""Shared elastic autoscaling state store, stabilization planner, and failover-safe actions."""
+"""Autoscaling state store, target-count planner, and primary router actions."""
 
 from __future__ import annotations
 
@@ -190,7 +190,7 @@ class AutoscalingStore:
 
 @dataclass(frozen=True)
 class ScalePlan:
-    """Computed scaling decision for one autoscaling reconciliation cycle."""
+    """Target engine count and action for one autoscaling check."""
 
     action: str
     active_total: int
@@ -214,7 +214,7 @@ def desired_engine_count(
     active_total: int,
     pinned_total: int,
 ) -> int:
-    """Derive unclamped desired active engine count from router `/narwhal/state` metrics."""
+    """Compute the unclamped target active engine count from `/narwhal/state`."""
     snap = state.get("autoscaling")
     if isinstance(snap, Mapping):
         raw_desired = snap.get("desired_total")
@@ -274,7 +274,7 @@ def plan_scale_step(
     pinned_prefill: int = 0,
     pinned_decode: int = 0,
 ) -> tuple[ScalePlan, float | None]:
-    """Compute a clamped scaling decision honoring role floors and stabilization hysteresis."""
+    """Compute a target engine count within bounds, role minimums, and stabilization timers."""
     floor = max(
         2,
         settings.min_engines,
@@ -553,7 +553,7 @@ async def failover_safe_remove(
     poll_s: float = 0.5,
     replacement_flip: bool = False,
 ) -> dict[str, Any]:
-    """Drain and remove `iid` on the Lease-holding primary, resuming cleanly across failover."""
+    """Drain and remove `iid` on the primary router across primary failover."""
     started = time.monotonic()
     end = started + timeout_s
     last_error = f"no router holds the lease while removing {iid}"
@@ -713,7 +713,7 @@ async def failover_safe_join(
     timeout_s: float = 300.0,
     poll_s: float = 0.5,
 ) -> dict[str, Any]:
-    """Join or readmit `entry` on the Lease-holding primary, resuming cleanly across failover."""
+    """Join or readmit `entry` on the primary router across primary failover."""
     iid = str(entry["iid"])
     started = time.monotonic()
     end = started + timeout_s

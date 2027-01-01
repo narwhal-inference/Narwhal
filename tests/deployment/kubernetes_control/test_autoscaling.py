@@ -1,4 +1,4 @@
-"""Tests for the Kubernetes membership-only autoscaling reconciler and Lease failover."""
+"""Tests for the Kubernetes autoscaler and primary router Lease failover."""
 
 from __future__ import annotations
 
@@ -45,7 +45,6 @@ from .conftest import (
 def _make_router_client(
     holder: k8s_autoscaling.RouterLeaseHolder, shared: dict[str, Any]
 ) -> RouterClient:
-    """Build a real `RouterClient` backed by an `httpx.MockTransport` over shared state."""
     pod = holder.pod
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -314,7 +313,6 @@ def _install_engine_check_runner(
     tree_sha: str = TREE,
     warm_standby_tree: str | None = None,
 ) -> list[str]:
-    """Install a Job runner that handles key-check and engine-check Jobs on `FakeApi`."""
     gate_kinds: list[str] = []
     base_key_check = key_check()
 

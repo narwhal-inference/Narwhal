@@ -118,7 +118,6 @@ def _validate_kubernetes_model(value: str) -> str | None:
 
 
 def _validate_quantity(value: str) -> str | None:
-    """Validate a positive Kubernetes memory quantity such as `96Gi`."""
     try:
         spec_warm_standby.parse_quantity_bytes(value.strip())
     except ValueError as error:
@@ -127,7 +126,6 @@ def _validate_quantity(value: str) -> str | None:
 
 
 def _validate_optional_tmpfs(value: str) -> str | None:
-    """Validate an optional absolute non-system host tmpfs mount path."""
     stripped = value.strip()
     if not stripped:
         return None
@@ -139,7 +137,6 @@ def _validate_optional_tmpfs(value: str) -> str | None:
 
 
 def _validate_optional_reserve_gib(value: str) -> str | None:
-    """Validate an optional integer GiB host RAM reserve."""
     stripped = value.strip()
     if not stripped:
         return None
@@ -152,7 +149,6 @@ def _validate_optional_reserve_gib(value: str) -> str | None:
 
 
 def _validate_target_utilization(value: str) -> str | None:
-    """Validate an autoscaling target utilization fraction in `(0, 1]`."""
     err = validate_positive_float(value, maximum=1.0, label="Target utilization")
     return err
 
@@ -160,7 +156,6 @@ def _validate_target_utilization(value: str) -> str | None:
 def _validate_nonnegative_float(
     value: str, *, label: str, maximum: float = 9_999_999.0
 ) -> str | None:
-    """Validate a finite nonnegative decimal number within `[0, maximum]`."""
     stripped = value.strip()
     if not stripped:
         return f"{label} is required."
@@ -176,7 +171,6 @@ def _validate_nonnegative_float(
 
 
 def _validate_optional_swing_shapes(value: str) -> str | None:
-    """Validate an optional comma-separated list of engine shape names such as `gpu2`."""
     stripped = value.strip()
     if not stripped:
         return None
@@ -189,7 +183,6 @@ def _validate_optional_swing_shapes(value: str) -> str | None:
 
 
 def _validate_k8s_node_names(value: str) -> str | None:
-    """Validate 2 to 64 comma-separated Kubernetes node DNS subdomain names."""
     parts = [part.strip() for part in value.split(",") if part.strip()]
     if not 2 <= len(parts) <= 64:
         return "Enter between 2 and 64 comma-separated node names."
@@ -201,7 +194,6 @@ def _validate_k8s_node_names(value: str) -> str | None:
 
 
 def _format_nonnegative_decimal(value: str) -> str:
-    """Format a validated nonnegative decimal string for CRD fields."""
     stripped = value.strip()
     if float(stripped) == 0.0:
         return "0"
@@ -221,7 +213,6 @@ def _extract_advanced_config(
     list[int],
     list[dict[str, Any]] | None,
 ]:
-    """Extract optional warm-standby, autoscaling, and per-node settings from stepper values."""
     warm_block: dict[str, Any] | None = None
     if values.get(f"{prefix}_ws_enabled") == "enabled":
         size_limit = values.get(f"{prefix}_ws_size_limit", "96Gi").strip()
@@ -297,7 +288,6 @@ def _build_advanced_steps(
     default_nodes: Sequence[str],
     is_kubernetes: bool,
 ) -> list[Step]:
-    """Build optional interactive steps for warm standby, autoscaling, and per-node pins."""
     steps: list[Step] = [
         Step(
             key=f"{prefix}_ws_enabled",

@@ -88,7 +88,6 @@ def _drain_horizon_s(scheduler: GlobalScheduler, inst: Instance) -> float:
 
 
 def _can_replace_role(scheduler: GlobalScheduler) -> bool:
-    """Return True when the scheduler can flip a surviving swing engine in place."""
     if scheduler.advisory or scheduler.builds is not None or scheduler.availability.switch_waits:
         return False
     if (

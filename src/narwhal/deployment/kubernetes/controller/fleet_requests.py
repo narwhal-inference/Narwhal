@@ -670,7 +670,6 @@ class FleetRequests:
         directory: Path,
         request: kubernetes_fleet.Request,
     ) -> dict[str, Any]:
-        """Drain selected Kubernetes engine pods to 0 GPU HBM and record cordon state."""
         _ = fleet
         deployment.recorded("router-start")
         fleet_doc = json.loads(
@@ -831,7 +830,6 @@ class FleetRequests:
         expected_tree: str,
         nonce: str,
     ) -> dict[str, Any]:
-        """Start, live-verify checkpoint digest, and annotate one cordoned Kubernetes engine pod."""
         _ = (fleet, directory)
         return deployment.engine_stages.restore_pod(
             cordoned.role,
@@ -846,7 +844,6 @@ class FleetRequests:
         directory: Path,
         request: kubernetes_fleet.Request,
     ) -> dict[str, Any]:
-        """Re-verify digest pins, restart selected cordoned engines, and readmit to placement."""
         deployment.recorded("router-start")
         store = fleet_warm_standby.CordonStore(directory)
         selected = fleet_warm_standby.select_cordoned(

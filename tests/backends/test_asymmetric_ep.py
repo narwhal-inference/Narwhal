@@ -1,4 +1,4 @@
-"""Tests for asymmetric expert-parallel and elastic swing KV connector validation."""
+"""Tests for KV connector compatibility between pinned expert-parallel and unpinned engines."""
 
 from __future__ import annotations
 

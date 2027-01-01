@@ -40,7 +40,6 @@ if TYPE_CHECKING:
 
 
 def _peer_load_key(inst: Instance) -> tuple[int, int, str]:
-    """Order live peers least-loaded first so readmission avoids saturated peers."""
     return (
         len(inst.decode) + len(inst.prefill),
         inst.decode_tokens() + inst.prefill_tokens(),
@@ -600,7 +599,6 @@ class _Readmission:
         return None if error is None else f"transfer state refresh for {target} failed: {error}"
 
     def _busy_live_peer(self, source: str, target: str) -> bool:
-        """Return True when a live fleet peer in the probe pair currently serves requests."""
         for iid in (source, target):
             if iid in self.engines:
                 continue
@@ -610,7 +608,6 @@ class _Readmission:
         return False
 
     def _probe_budget_s(self, source: str, target: str) -> tuple[float, bool]:
-        """Return `(timeout_and_budget_s, busy_peer)` for a fabric validation probe."""
         base = self.cfg.first_token_timeout_s
         if not self._busy_live_peer(source, target):
             return base, False

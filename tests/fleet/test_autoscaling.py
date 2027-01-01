@@ -1,4 +1,4 @@
-"""Unit tests for shared fleet autoscaling planning, victim selection, and failover-safe removal."""
+"""Tests for autoscaling target planning, scale-in selection, and router failover."""
 
 from __future__ import annotations
 

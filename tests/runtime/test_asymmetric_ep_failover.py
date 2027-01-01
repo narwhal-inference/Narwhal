@@ -1,4 +1,4 @@
-"""Tests for router wakeup, PeerRelease, and leave safety on pinned wide-EP decode failover."""
+"""Tests for router wakeup, PeerRelease, and drain checks on pinned decode failover."""
 
 from __future__ import annotations
 

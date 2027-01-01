@@ -581,7 +581,6 @@ def _check_autoscaling(config: FleetConfig, problems: list[str]) -> None:
 
 
 def _check_warm_standby(config: FleetConfig, problems: list[str]) -> None:
-    """Validate optional `warm_standby` bounds, size limit, and tmpfs path."""
     warm = config.warm_standby
     if warm is None:
         return

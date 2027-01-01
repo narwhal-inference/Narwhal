@@ -149,7 +149,6 @@ class CordonStore:
 
 
 def _matches_group(entry: Mapping[str, Any], group: str) -> bool:
-    """Return True when `entry` belongs to rack or engine group `group`."""
     if str(entry.get("group") or "") == group:
         return True
     node = str(entry.get("node") or "")
@@ -289,7 +288,6 @@ def verify_tmpfs_manifest(
 
 
 def _resolve_local_artifact(raw_path: str, run_directory: Path) -> Path | None:
-    """Resolve a recorded profile or calibration path locally against `run_directory`."""
     if not raw_path:
         return None
     direct = Path(raw_path)
@@ -311,7 +309,7 @@ def profiles_reusable(
     profile_path: Path | None = None,
     calibration_path: Path | None = None,
 ) -> bool:
-    """Return True when hardware and digest pins match and cached profile artifacts stay intact."""
+    """Return True when hardware and checkpoint digests match and saved profile files exist."""
     if not current_tree_sha256 or cordoned.model_tree_sha256 != current_tree_sha256:
         return False
     if (
@@ -328,7 +326,6 @@ def profiles_reusable(
 def _engine_role_for(
     iid: str, fleet_engines: Sequence[Mapping[str, Any]], fallback_index: int = 1
 ) -> str:
-    """Resolve `engine-<n>` role name for `iid`."""
     mapped = restart.engine_role(iid, fleet_engines)
     if mapped is not None:
         return mapped[0]
@@ -857,7 +854,6 @@ async def restore_engines(
 
 
 def _read_json(path: Path) -> Any:
-    """Parse `path` as UTF-8 JSON, or return None on read or parse error."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -865,7 +861,6 @@ def _read_json(path: Path) -> Any:
 
 
 def _run_fleet_doc(directory: Path) -> dict[str, Any]:
-    """Load the deployed `fleet.json` document from `directory`."""
     found = run_record.read(directory)
     entry = (found.get("stages") or {}).get("fleet-limits")
     if not isinstance(entry, Mapping) or entry.get("status") != run_record.PASSED:
@@ -880,7 +875,6 @@ def _run_fleet_doc(directory: Path) -> dict[str, Any]:
 
 
 def _recorded_discovery_tree(directory: Path) -> str:
-    """Read the pinned `model_tree_sha256` from a completed `discover` stage, or return `""`."""
     found = run_record.read(directory)
     entry = (found.get("stages") or {}).get("discover")
     if not isinstance(entry, Mapping) or not entry.get("directory"):
@@ -892,7 +886,6 @@ def _recorded_discovery_tree(directory: Path) -> str:
 
 
 def _recorded_hardware_fingerprint(directory: Path, role: str) -> str:
-    """Compute the hardware fingerprint recorded for `role` during `discover`, or return `""`."""
     from ..deployment.provision.reuse import host_fingerprint
 
     found = run_record.read(directory)
@@ -914,7 +907,7 @@ def stop_ssh_engine_and_sidecar(
     release_file: Path | None = None,
     signed: bool = False,
 ) -> tuple[str, str | None]:
-    """Stop an SSH engine container and its attestation sidecar while keeping host-RAM cache."""
+    """Stop an SSH engine container and its sidecar while keeping the host-RAM cache."""
     host_id, reason = restart.stop_ssh_engine(
         directory, fleet_file, role, release_file=release_file, signed=signed
     )
@@ -944,7 +937,7 @@ def verify_ssh_warm_standby_cache(
     release_file: Path | None = None,
     signed: bool = False,
 ) -> dict[str, Any]:
-    """Re-verify the `model_tree_sha256` manifest on the SSH engine host before restore."""
+    """Check the `model_tree_sha256` manifest on the SSH engine host before restore."""
     from ..deployment.provision import discovery
 
     deployment = restart._load_ssh_deployment(
@@ -993,7 +986,7 @@ def start_ssh_cordoned_engine(
     release_file: Path | None = None,
     signed: bool = False,
 ) -> str:
-    """Restart a single cordoned SSH engine from host RAM without starting other cordoned ones."""
+    """Start one cordoned SSH engine from host RAM."""
     from ..deployment.pipeline import progress
     from ..deployment.pipeline.runner.contract import StageFailed
     from ..deployment.ssh.target import deployment as stage_run
@@ -1026,7 +1019,7 @@ def ssh_cordon(
     on_progress: actions.ProgressCallback | None = None,
     on_drain_tick: actions.DrainTickCallback | None = None,
 ) -> dict[str, Any]:
-    """Drain and stop selected SSH engines while preserving warm host-RAM caches and profiles."""
+    """Drain and stop selected SSH engines while keeping host-RAM caches and profiles."""
     fleet_file = Path(args.fleet)
     fleet_doc = _run_fleet_doc(directory)
     fleet_engines = fleet_doc["engines"]
@@ -1102,7 +1095,7 @@ def ssh_restore(
     open_client: Callable[[], Any],
     on_progress: actions.ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    """Re-verify warm host-RAM cache, restart cordoned SSH engines, and readmit to placement."""
+    """Check the host-RAM cache, start cordoned SSH engines, and return them to placement."""
     fleet_file = Path(args.fleet)
     store = CordonStore(directory)
     selected = select_cordoned(

@@ -25,7 +25,6 @@ SERVE = {"model": "/model", "served_name": "m", "host": "0.0.0.0", "port": 8000}
 
 
 def vllm_launcher() -> Any:
-    """Return the vLLM engine launcher."""
     return load("vllm").engine_launcher()
 
 
@@ -39,7 +38,6 @@ def serve_record(
     dcp: int = 1,
     evict_peers: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
-    """Build vLLM serving arguments for a parallel launch record."""
     launcher = vllm_launcher()
     launcher.validate_runtime(runtime_record)
     record: dict[str, Any] = {"runtime": runtime_record, "tensor_parallel_size": tp}
@@ -55,7 +53,6 @@ def serve_record(
 
 
 def dp_ranks(tp: int, dp: int, *, kind: str = "FullAttentionSpec") -> list[dict[str, Any]]:
-    """Build cache layout rank entries for `dp * tp` ranks."""
     entries: list[dict[str, Any]] = []
     for dp_rank in range(dp):
         for tp_rank in range(tp):
@@ -76,7 +73,6 @@ def vllm_dp_attempt(
     connector: dict[str, Any],
     ranks: list[dict[str, Any]],
 ) -> AttestationContext:
-    """Write vLLM attestation capture files for a multi-DP plan."""
     run = tmp_path / "run"
     attempt = tmp_path / "attempt"
     run.mkdir(parents=True, exist_ok=True)

@@ -19,7 +19,6 @@ from .conftest import HOLDER, TOKEN
 
 
 def _write_checkpoint(directory: Path) -> str:
-    """Create a small model checkpoint directory and return its `model_tree_sha256`."""
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "config.json").write_text('{"model_type": "llama"}\n', encoding="utf-8")
     (directory / "model-00001.safetensors").write_bytes(b"warm-standby-weights-shard-1")
@@ -27,7 +26,6 @@ def _write_checkpoint(directory: Path) -> str:
 
 
 def _fleet_entries() -> list[dict[str, Any]]:
-    """Return a four-engine mixed-rack fleet entry list for selector tests."""
     return [
         {"iid": "p0", "url": "http://p0:8000", "role": "prefill", "node": "rack1-tray0"},
         {"iid": "d0", "url": "http://d0:8000", "role": "decode", "node": "rack1-tray1"},

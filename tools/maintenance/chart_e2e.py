@@ -2417,7 +2417,6 @@ def router_drain(cluster: Cluster, model: dict, summary: Summary) -> None:
 
 
 def _seed_serving_stages(cluster: Cluster, fleet: Fleet) -> str | None:
-    """Seed `router-start` and `fleet-limits` for `until: access` fleets; return backup JSON."""
     rel = f"runs/{NAMESPACE}/{fleet.uid}/run.json"
     original = cluster.read_state(rel)
     if not original.strip():
@@ -2471,7 +2470,6 @@ def _seed_serving_stages(cluster: Cluster, fleet: Fleet) -> str | None:
 
 
 def _restore_serving_stages(cluster: Cluster, fleet: Fleet, original: str | None) -> None:
-    """Restore original `run.json` after `autoscaling_failover` when stages were seeded."""
     if original is None:
         return
     run_dir = f"{NODE_VOLUMES}/narwhal-state/runs/{NAMESPACE}/{fleet.uid}"
@@ -2496,7 +2494,6 @@ def _restore_serving_stages(cluster: Cluster, fleet: Fleet, original: str | None
 
 
 def _autoscaling_token_rbac(cluster: Cluster, *, create: bool) -> None:
-    """Grant or revoke controller read access on the custom controlTokenSecret for autoscaling."""
     role_name = "narwhal-autoscaling-token"
     if not create:
         cluster.kubectl("delete", "rolebinding", role_name, "--ignore-not-found", check=False)

@@ -21,7 +21,6 @@ ENGINE = EngineIdentity("0.34.0", 1500.0)
 
 
 def stored_event(block_hash: int, tokens: tuple[int, ...], *, size: int = 2) -> StoredBlocks:
-    """Build a root StoredBlocks event."""
     return StoredBlocks((block_hash,), None, tokens, size)
 
 

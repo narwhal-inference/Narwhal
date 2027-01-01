@@ -473,7 +473,6 @@ def _validate_engine_values(fleet: Fleet, values: Mapping[str, Any]) -> dict[str
 def _apply_warm_standby_volume(
     spec: dict[str, Any], size_limit: str | None, tmpfs_path: str | None = None
 ) -> None:
-    """Attach or verify the warm-standby emptyDir or hostPath volume on an engine pod spec."""
     if size_limit is None:
         return
     if tmpfs_path:

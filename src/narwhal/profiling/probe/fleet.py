@@ -142,7 +142,6 @@ def _fixed_role(
     engines: list[EngineSpec] | None = None,
     launches: Mapping[str, dict] | None = None,
 ) -> Role | None:
-    """Return `spec`'s fixed profiling role when launch or peer limits prevent role switching."""
     if role_switch_disabled(launch):
         raw = launch.get("launch_role") if isinstance(launch, Mapping) else None
         if raw in (Role.PREFILL.value, Role.DECODE.value):
@@ -162,7 +161,6 @@ def _fixed_role(
 def _peer_can_serve(
     peer: EngineSpec, role: Role, launches: Mapping[str, dict] | None = None
 ) -> bool:
-    """Return True when `peer` is allowed to serve `role` during paired profiling."""
     fixed = _fixed_role(peer, (launches or {}).get(peer.iid))
     if fixed is not None:
         return fixed is role
@@ -175,7 +173,6 @@ def _select_peer(
     needed_roles: tuple[Role, ...],
     launches: Mapping[str, dict] | None = None,
 ) -> EngineSpec | None:
-    """Pick the next engine after `spec` in `candidates` that can serve every needed role."""
     if not candidates:
         return None
     start = next((i + 1 for i, engine in enumerate(candidates) if engine.iid == spec.iid), 0)
@@ -199,7 +196,6 @@ def _lane_peers(
     engines: list[EngineSpec],
     launches: Mapping[str, dict] | None = None,
 ) -> dict[Role, EngineSpec]:
-    """Map each profiled role of `spec` to a peer engine serving the opposite role."""
     fixed = _fixed_role(spec, (launches or {}).get(spec.iid), engines=engines, launches=launches)
     roles = (fixed,) if fixed is not None else (Role.PREFILL, Role.DECODE)
     needed_peer_roles = tuple(_other(role) for role in roles)

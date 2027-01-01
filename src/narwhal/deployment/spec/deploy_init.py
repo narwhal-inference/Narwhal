@@ -730,7 +730,6 @@ STARTING = "documented starting value"
 def _format_decimal_setting(
     raw: str | int | float, field_name: str, *, allow_zero: bool = False
 ) -> str:
-    """Validate and format a finite decimal string for `NarwhalFleet` CRD decimal fields."""
     if isinstance(raw, bool):
         raise ValueError(f"{field_name}: expected a number, got {raw!r}")
     text = str(raw).strip()
@@ -757,7 +756,6 @@ def _apply_optional_spec(
     warm_standby: Mapping[str, Any] | None = None,
     autoscaling: Mapping[str, Any] | None = None,
 ) -> None:
-    """Attach optional `spec.engines.warmStandby` and `spec.autoscaling` blocks to `tree`."""
     if warm_standby and warm_standby.get("enabled"):
         size_limit = str(warm_standby.get("sizeLimit") or "").strip()
         if not size_limit:

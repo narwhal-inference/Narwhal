@@ -1,4 +1,4 @@
-"""Async SSH elastic autoscaling reconciler backed by warm-standby cordon and restore."""
+"""SSH autoscaler using warm-standby cordon and restore."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ..spec import warm_standby as spec_warm_standby
 
 
 class SshAutoscaler:
-    """Async SSH autoscaler driving warm-standby cordon/restore and router membership."""
+    """SSH autoscaler that cordons and restores warm-standby engines."""
 
     def __init__(
         self,
@@ -69,7 +69,6 @@ class SshAutoscaler:
         )
 
     async def _resolve_primary(self) -> tuple[str, RouterClient] | None:
-        """Locate the router currently holding the lease and return `(holder, client)`."""
         client = self.open_client()
         try:
             async with client:
@@ -83,14 +82,12 @@ class SshAutoscaler:
         return holder, self._client_for_url(primary_url)
 
     def _client_for_url(self, url: str) -> RouterClient:
-        """Build a fresh `RouterClient` bound to the resolved primary URL."""
         template = self.open_client()
         if url in template.urls:
             template._current = template.urls.index(url)
         return template
 
     def _stop_callback(self, iid: str, role: str) -> tuple[str, str | None]:
-        """Stop an SSH engine container and sidecar to release GPU HBM."""
         if self._stop_engine is not None:
             return self._stop_engine(iid, role)
         if self.fleet_file is None:
@@ -104,7 +101,6 @@ class SshAutoscaler:
         )
 
     def _verify_callback(self, cordoned: fleet_warm_standby.CordonedEngine) -> Mapping[str, Any]:
-        """Verify host-RAM checkpoint `model_tree_sha256` before warm restore."""
         if self._verify_cache is not None:
             return self._verify_cache(cordoned)
         if self.mode != "warmStandby":
@@ -120,7 +116,6 @@ class SshAutoscaler:
         )
 
     def _start_callback(self, cordoned: fleet_warm_standby.CordonedEngine, reuse_ok: bool) -> str:
-        """Restart an SSH engine process reusing cached profiles when pins match."""
         if self._start_engine is not None:
             return self._start_engine(cordoned, reuse_ok)
         if self.fleet_file is None:
@@ -135,11 +130,10 @@ class SshAutoscaler:
         )
 
     def _resolve_entry(self, entry: Mapping[str, Any]) -> dict[str, Any]:
-        """Expand `${NARWHAL_NODE_N_URL}` placeholders in `entry` using `self.env`."""
         return fleet_actions.resolve(entry, self.env)
 
     async def reconcile_once(self) -> dict[str, Any]:
-        """Execute one SSH autoscaling reconciliation step honoring floors and hysteresis."""
+        """Run one SSH autoscaling check within role minimums and stabilization timers."""
         if not self.settings.enabled:
             return {"action": "disabled", "mode": self.mode, "outcome": fleet_actions.OK}
         state_record = self.store.load()
@@ -361,7 +355,6 @@ class SshAutoscaler:
     async def _resume_in_flight(
         self, state_record: fleet_autoscaling.AutoscalingState
     ) -> dict[str, Any]:
-        """Resume an in-flight SSH scale-in or scale-out after interruption or failover."""
         op = state_record.in_flight
         assert op is not None
         desired_total = op.desired_total or 0
@@ -394,7 +387,6 @@ class SshAutoscaler:
         active_before: int,
         desired_total: int,
     ) -> dict[str, Any]:
-        """Drain and remove `op.engine` on the primary, stop the SSH engine, and record cordon."""
         removed = await fleet_autoscaling.failover_safe_remove(
             self._resolve_primary,
             op.engine,
@@ -504,7 +496,6 @@ class SshAutoscaler:
         active_before: int,
         desired_total: int,
     ) -> dict[str, Any]:
-        """Verify cache, restart the cordoned SSH engine without reprofiling, and join primary."""
         expected_tree = self.tree_sha256 or cordoned.model_tree_sha256
         try:
             join_entry = self._resolve_entry(op.engine_entry)
@@ -629,7 +620,7 @@ class SshAutoscaler:
         on_tick: Callable[[dict[str, Any]], None] | None = None,
         collect: bool = True,
     ) -> list[dict[str, Any]]:
-        """Run the SSH autoscaling loop on `poll_interval_s` cadence until stopped."""
+        """Run SSH autoscaling checks every `poll_interval_s` seconds until stopped."""
         results: list[dict[str, Any]] = []
         iterations = 0
         while True:
@@ -671,7 +662,7 @@ async def reconcile_ssh_autoscaling_step(
     scale_timeout_s: float = 300.0,
     poll_s: float = 0.5,
 ) -> dict[str, Any]:
-    """Run one SSH autoscaling reconciliation step and return its structured outcome."""
+    """Run one SSH autoscaling check and return its result dictionary."""
     autoscaler = SshAutoscaler(
         run_directory=run_directory,
         fleet_doc=fleet_doc,

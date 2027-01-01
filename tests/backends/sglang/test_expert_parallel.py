@@ -26,7 +26,6 @@ SERVE = {"model": "/model", "served_name": "m", "host": "0.0.0.0", "port": 8000}
 
 
 def sglang_launcher() -> Any:
-    """Return the SGLang engine launcher."""
     return load("sglang").engine_launcher()
 
 
@@ -41,7 +40,6 @@ def serve_record(
     pin: bool = False,
     serving_role: str | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
-    """Build SGLang serving arguments for a parallel launch record."""
     launcher = sglang_launcher()
     launcher.validate_runtime(runtime_record)
     record: dict[str, Any] = {"runtime": runtime_record, "tensor_parallel_size": tp}
@@ -67,7 +65,6 @@ def sglang_dp_context(
     server: dict[str, Any],
     startup_log: str,
 ) -> AttestationContext:
-    """Write SGLang attestation capture files and return the context."""
     run = tmp_path / "run"
     attempt = tmp_path / "attempt"
     run.mkdir(parents=True, exist_ok=True)

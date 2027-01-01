@@ -545,10 +545,10 @@ def test_main_passes_tcp_kv_events_and_replay_directly_to_residency_feed(
             captured.append((endpoints, dp_size))
 
         def start(self) -> None:
-            """Start nothing."""
+            pass
 
         def stop(self) -> None:
-            """Stop nothing."""
+            pass
 
     async def engine_identity(*args, **kwargs) -> EngineIdentity:
         return identity

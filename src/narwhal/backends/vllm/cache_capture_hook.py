@@ -14,7 +14,6 @@ PEER_RELEASE_POLL_S = 5.0
 
 
 def _write_once_file(path: Path, text: str, mismatch: str, mode: int = 0o644) -> None:
-    """Create `path` atomically with `text`, raising ValueError if existing content differs."""
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     except FileExistsError:

@@ -586,7 +586,6 @@ class Nodes:
         observations: Mapping[str, Mapping[str, Any]],
         checkpoints: Mapping[str, Mapping[str, Any]],
     ) -> None:
-        """Validate per-node host-RAM headroom across all engine pods placed on each node."""
         ws = warm_standby.from_env(env)
         if ws is None:
             return

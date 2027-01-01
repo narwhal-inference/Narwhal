@@ -2515,7 +2515,7 @@ def _confirm_fleet_action(args: argparse.Namespace) -> bool:
 
 
 def format_autoscale_tick(tick: Mapping[str, Any], *, timestamp: str | None = None) -> str:
-    """Format one SSH autoscaling reconciliation outcome as a structured summary line."""
+    """Format one SSH autoscaling check result as a single-line summary."""
     parts: list[str] = []
     if timestamp:
         parts.append(timestamp)
@@ -2549,7 +2549,6 @@ async def _run_autoscale_loop(
     *,
     on_tick: Any,
 ) -> list[dict[str, Any]]:
-    """Run `autoscaler.run(...)` until `SIGINT` or `SIGTERM` triggers graceful shutdown."""
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     installed: list[tuple[signal.Signals, Any]] = []
@@ -2579,7 +2578,6 @@ async def _run_autoscale_loop(
 
 
 def _autoscale(args: argparse.Namespace) -> int:
-    """Run `narwhal fleet autoscale` in single-tick or continuous signal-managed loop mode."""
     from ..deployment.spec import autoscaling as spec_autoscaling
     from ..deployment.spec import fleet_spec
     from ..deployment.spec import warm_standby as spec_warm_standby

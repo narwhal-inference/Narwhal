@@ -246,7 +246,6 @@ def _read_autoscaling(problems: list[str], raw: object) -> AutoscalingConfig | N
 
 
 def _read_warm_standby(problems: list[str], raw: object) -> WarmStandbyConfig | None:
-    """Parse the optional `warm_standby` section from a raw fleet mapping."""
     if raw is None:
         return None
     if not isinstance(raw, dict):

@@ -172,7 +172,6 @@ def hand_over(user: int) -> None:
 
 
 def _warm_standby_enabled() -> bool:
-    """Return True when warm-standby host-RAM caching is enabled for this pod."""
     return os.environ.get(WARM_STANDBY_ENV) == "1"
 
 
@@ -236,7 +235,6 @@ def _read_warm_manifest(path: Path) -> dict | None:
 
 
 def _stage_warm_standby(checkpoint_mod: ModuleType, expected: str) -> tuple[bool, dict]:
-    """Verify or stage `/narwhal-warm-standby/model` and return `(cache_hit, manifest)`."""
     ws_root = local(WARM_STANDBY)
     ws_model = local(WARM_STANDBY_MODEL)
     ws_manifest = local(WARM_STANDBY_MANIFEST)
@@ -295,7 +293,6 @@ def _stage_warm_standby(checkpoint_mod: ModuleType, expected: str) -> tuple[bool
 
 
 def _verify_warm_standby_for_serve(expected: str) -> None:
-    """Re-hash `/narwhal-warm-standby/model` and verify `manifest.json` against `expected`."""
     ws_model = local(WARM_STANDBY_MODEL)
     ws_manifest = local(WARM_STANDBY_MANIFEST)
     if not ws_model.is_dir() or ws_model.is_symlink():
@@ -322,7 +319,6 @@ def _verify_warm_standby_for_serve(expected: str) -> None:
 
 
 def _rewrite_model_args(arguments: list[str], target: str) -> list[str]:
-    """Rewrite `/model` argument references to `target` for warm-standby serving."""
     source = str(MODEL)
     prefix = source + "/"
     rewritten: list[str] = []
@@ -345,7 +341,7 @@ def _rewrite_model_args(arguments: list[str], target: str) -> list[str]:
 
 
 def checkpoint(user: int) -> int:
-    """Hash pod model files, stage warm-standby cache if enabled, and write checkpoint.json."""
+    """Hash model files, stage the warm-standby cache if enabled, and write `checkpoint.json`."""
     hand_over(user)
     plan, plan_sha256 = launch_plan()
     header = record_header(plan_sha256)

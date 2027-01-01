@@ -29,7 +29,6 @@ DIGEST_B = "b" * 64
 
 
 def _statefulset_pod_spec(documents: list[dict[str, Any]]) -> dict[str, Any]:
-    """Return the pod spec from the engine StatefulSet in `documents`."""
     sts = next(doc for doc in documents if doc["kind"] == "StatefulSet")
     return sts["spec"]["template"]["spec"]
 
@@ -129,22 +128,17 @@ def test_launch_engine_kubernetes_pod_spec_mounts_memory_emptydir_only_when_enab
 
 
 class _FakeNodesDeployment:
-    """Minimal deployment stub for `Nodes._check_warm_standby_ram`."""
-
     def __init__(self, env: dict[str, str], node_objects: dict[str, dict[str, Any]]) -> None:
         self._env = env
         self._node_objects = node_objects
 
     def topology_env(self) -> dict[str, str]:
-        """Return configured environment mapping."""
         return self._env
 
     def node(self, role: str) -> str:
-        """Map `engine-1` to `gpu-a`."""
         return "gpu-a" if role == "engine-1" else "gpu-b"
 
     def _cluster(self) -> Any:
-        """Return a cluster stub exposing `get`."""
         objects_by_name = self._node_objects
 
         class _ClusterStub:
@@ -223,8 +217,6 @@ def test_kubernetes_fleet_request_roundtrips_cordon_and_restore_selectors():
 
 
 class _StubCluster:
-    """In-memory cluster stub for Kubernetes controller cordon/restore tests."""
-
     def __init__(self, pods: set[str], statefulsets: dict[str, dict[str, Any]]) -> None:
         self.pods = set(pods)
         self.statefulsets = copy.deepcopy(statefulsets)
@@ -232,7 +224,6 @@ class _StubCluster:
         self.deleted_pods: list[str] = []
 
     def get(self, kind: str, name: str) -> dict[str, Any] | None:
-        """Return a pod or StatefulSet stub when present."""
         if kind == "pods":
             return {"metadata": {"name": name}} if name in self.pods else None
         if kind == "statefulsets":
@@ -240,7 +231,6 @@ class _StubCluster:
         return None
 
     def patch(self, kind: str, name: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
-        """Record a JSON patch against a StatefulSet."""
         self.patches.append((kind, name, ops))
         if kind == "statefulsets" and name in self.statefulsets:
             for op in ops:
@@ -249,7 +239,6 @@ class _StubCluster:
         return self.statefulsets.get(name, {})
 
     def delete(self, kind: str, name: str) -> None:
-        """Record a pod deletion."""
         if kind == "pods":
             self.pods.discard(name)
             self.deleted_pods.append(name)
@@ -262,7 +251,6 @@ def _make_controller_and_deployment(
     tree_sha: str = DIGEST_A,
     router_responses: list[dict[str, Any]] | None = None,
 ) -> tuple[FleetRequests, Any]:
-    """Construct a `FleetRequests` worker and deployment stub backed by `tmp_path`."""
     run_dir = tmp_path / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
     profiles_file = run_dir / "profiles.json"
