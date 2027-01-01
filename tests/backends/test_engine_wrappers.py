@@ -56,7 +56,9 @@ class FakeSocket:
         self.endpoint = endpoint
         self.closed = False
         self.monitor = None
+        self.monitor_calls = 0
     def get_monitor_socket(self, events):
+        self.monitor_calls += 1
         self.monitor = FakeMonitor()
         return self.monitor
     def close(self, linger=0):
@@ -340,6 +342,70 @@ def test_heartbeat_evicts_disconnected_endpoints_and_close_all_closes_monitors(s
     common.CommonKVReceiver.close_all_sockets()
     assert live_sock.closed
     assert live_sock.monitor.closed
+
+
+def test_unconnected_bootstrap_entry_is_not_falsely_evicted(sglang_tree):
+    sglang.keep_mooncake_registrations()
+    common = importlib.import_module("sglang.srt.disaggregation.common.conn")
+    mgr = common.CommonKVManager()
+    key = "10.0.0.4:5607_0_0_0"
+    mgr.connection_pool[key] = [{"rank_ip": "10.0.0.4", "rank_port": 40020}]
+
+    mgr._on_heartbeat_success("10.0.0.4:5607")
+    rx = common.CommonKVReceiver(mgr, "10.0.0.4:5607")
+    rx._setup_bootstrap_infos()
+
+    assert key in mgr.connection_pool
+    assert rx.fetches == 0
+    assert rx.bootstrap_infos == [{"rank_ip": "10.0.0.4", "rank_port": 40020}]
+
+
+def test_sibling_connection_pool_key_evicts_after_first_key_disconnects_endpoint(sglang_tree):
+    sglang.keep_mooncake_registrations()
+    common = importlib.import_module("sglang.srt.disaggregation.common.conn")
+    mgr = common.CommonKVManager()
+    rx_a = common.CommonKVReceiver(mgr, "10.0.0.2:5605", target_tp_rank=0)
+    rx_a.route_port = 40030
+    rx_a._setup_bootstrap_infos()
+    mgr.connection_pool["10.0.0.2:5605_0_0_1"] = [{"rank_ip": "10.0.0.2", "rank_port": 40030}]
+
+    old_sock = common.CommonKVReceiver._socket_cache["tcp://10.0.0.2:40030"]
+    old_sock.monitor.disconnected = True
+
+    rx_a.route_port = 40031
+    rx_a._setup_bootstrap_infos()
+    assert "tcp://10.0.0.2:40030" not in common.CommonKVReceiver._socket_cache
+
+    rx_b = common.CommonKVReceiver(mgr, "10.0.0.2:5605", target_tp_rank=1)
+    rx_b.route_port = 40031
+    rx_b._setup_bootstrap_infos()
+    assert rx_b.fetches == 1
+    assert rx_b.bootstrap_infos == [{"rank_ip": "10.0.0.2", "rank_port": 40031}]
+
+
+def test_disconnect_racing_with_connect_does_not_duplicate_or_leak_monitor(sglang_tree):
+    sglang.keep_mooncake_registrations()
+    common = importlib.import_module("sglang.srt.disaggregation.common.conn")
+    endpoint = "tcp://10.0.0.2:40040"
+    sock, _ = common.CommonKVReceiver._connect(endpoint)
+    first_monitor = sock.monitor
+    assert sock.monitor_calls == 1
+
+    orig_close = sock.close
+
+    def connect_during_close(linger=0):
+        common.CommonKVReceiver._connect(endpoint)
+        orig_close(linger=linger)
+
+    sock.close = connect_during_close
+    common.CommonKVReceiver.disconnect_endpoint(endpoint)
+
+    assert sock.monitor_calls == 1
+    assert first_monitor.closed
+    new_sock = common.CommonKVReceiver._socket_cache[endpoint]
+    assert new_sock is not sock
+    assert new_sock.monitor is not None
+    assert not new_sock.monitor.closed
 
 
 def test_sglang_warm_up_samples_on_each_rank(sglang_tree):

@@ -297,6 +297,7 @@ def keep_mooncake_registrations() -> None:
 
         net_addr = getattr(module, "NetworkAddress", None)
         monitors: dict[int, Any] = {}
+        disconnected_endpoints: set[str] = set()
 
         def tcp_endpoint(info: dict[str, Any]) -> str | None:
             ip, port = info.get("rank_ip"), info.get("rank_port")
@@ -317,32 +318,40 @@ def keep_mooncake_registrations() -> None:
             except Exception:
                 pass
 
-        def endpoint_disconnected(cls: Any, endpoint: str) -> bool:
+        def inspect_endpoint(cls: Any, endpoint: str) -> tuple[bool, Any]:
             with cls._global_lock:
                 sock = cls._socket_cache.get(endpoint)
                 if sock is None:
-                    return True
+                    return endpoint in disconnected_endpoints, None
                 mon = monitors.get(id(sock))
                 if mon is None:
-                    return False
+                    return False, None
                 try:
-                    return bool(mon.poll(0))
+                    return bool(mon.poll(0)), sock
                 except Exception:
-                    return True
+                    return True, sock
 
         def evict_stale_keys(kv_mgr: Any, keys: list[str]) -> None:
-            stale_endpoints: set[str] = set()
+            stale_sockets: dict[str, Any] = {}
             with kv_mgr.connection_lock:
                 for key in keys:
                     cached = kv_mgr.connection_pool.get(key)
                     if not cached:
                         continue
                     endpoints = [ep for info in cached if (ep := tcp_endpoint(info)) is not None]
-                    if endpoints and any(endpoint_disconnected(receiver, ep) for ep in endpoints):
+                    if not endpoints:
+                        continue
+                    inspected = [(ep, *inspect_endpoint(receiver, ep)) for ep in endpoints]
+                    if any(stale for _, stale, _ in inspected):
                         del kv_mgr.connection_pool[key]
-                        stale_endpoints.update(endpoints)
-            for ep in stale_endpoints:
-                receiver.disconnect_endpoint(ep)
+                        stale_sockets.update(
+                            {ep: sock for ep, _, sock in inspected if sock is not None}
+                        )
+            for ep, expected_sock in stale_sockets.items():
+                with receiver._global_lock:
+                    same_sock = receiver._socket_cache.get(ep) is expected_sock
+                if same_sock:
+                    receiver.disconnect_endpoint(ep)
 
         orig_connect = receiver._connect.__func__
         orig_disconnect = receiver.disconnect_endpoint.__func__
@@ -351,9 +360,10 @@ def keep_mooncake_registrations() -> None:
         orig_heartbeat = manager._on_heartbeat_success
 
         @classmethod  # type: ignore[misc]
-        def connect(cls: Any, endpoint: str, is_ipv6: bool = False) -> Any:
-            sock, sock_lock = orig_connect(cls, endpoint, is_ipv6=is_ipv6)
+        def connect(cls: Any, endpoint: str, *args: Any, **kwargs: Any) -> Any:
+            sock, sock_lock = orig_connect(cls, endpoint, *args, **kwargs)
             with cls._global_lock:
+                disconnected_endpoints.discard(endpoint)
                 if (
                     id(sock) not in monitors
                     and cls._socket_cache.get(endpoint) is sock
@@ -366,25 +376,45 @@ def keep_mooncake_registrations() -> None:
         def disconnect_endpoint(cls: Any, endpoint: str) -> None:
             with cls._global_lock:
                 sock = cls._socket_cache.get(endpoint)
-                mon = monitors.pop(id(sock), None) if sock is not None else None
             orig_disconnect(cls, endpoint)
+            mon = None
+            with cls._global_lock:
+                current = cls._socket_cache.get(endpoint)
+                if current is None:
+                    disconnected_endpoints.add(endpoint)
+                if sock is not None and current is not sock:
+                    mon = monitors.pop(id(sock), None)
             close_monitor(mon)
 
         @classmethod  # type: ignore[misc]
         def close_all_sockets(cls: Any) -> None:
             with cls._global_lock:
-                mons = list(monitors.values())
-                monitors.clear()
+                entries = list(cls._socket_cache.items())
             orig_close_all(cls)
+            mons: list[Any] = []
+            with cls._global_lock:
+                live_ids = {id(sock) for sock in cls._socket_cache.values()}
+                for endpoint, sock in entries:
+                    if cls._socket_cache.get(endpoint) is None:
+                        disconnected_endpoints.add(endpoint)
+                    if (
+                        id(sock) not in live_ids
+                        and (mon := monitors.pop(id(sock), None)) is not None
+                    ):
+                        mons.append(mon)
+                mons.extend(
+                    monitors.pop(sock_id) for sock_id in list(monitors) if sock_id not in live_ids
+                )
             for mon in mons:
                 close_monitor(mon)
 
         def setup_bootstrap_infos(self: Any) -> Any:
-            keys = [
-                f"{self.bootstrap_addr}_{self.prefill_dp_rank}_{cp_rank}_{self.target_tp_rank}"
-                for cp_rank in self.target_cp_ranks
-            ]
-            evict_stale_keys(self.kv_mgr, keys)
+            if hasattr(self.kv_mgr, "connection_pool") and hasattr(self, "target_cp_ranks"):
+                keys = [
+                    f"{self.bootstrap_addr}_{self.prefill_dp_rank}_{cp_rank}_{self.target_tp_rank}"
+                    for cp_rank in self.target_cp_ranks
+                ]
+                evict_stale_keys(self.kv_mgr, keys)
             return orig_setup(self)
 
         def on_heartbeat_success(self: Any, bootstrap_addr: str) -> Any:
