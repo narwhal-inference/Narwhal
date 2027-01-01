@@ -6,6 +6,28 @@ All notable changes to Narwhal are documented in this file. Releases after 0.52.
 
 <!-- towncrier release notes start -->
 
+## [0.68.0] - 2027-01-01
+
+### Highlights
+
+- **Warm standby and fleet autoscaling:** `spec.engines.warmStandby` and `spec.autoscaling` free GPU memory on idle engines and scale unpinned capacity from live demand, cutting 8x B200 vLLM Qwen3-235B diurnal GPU-hours by 31.3%.
+- **Expert-parallel and asymmetric pools:** vLLM and SGLang engines attest expert-parallel ranks and pair pinned wide-EP decode engines with unpinned pools, reaching 94.81% attainment on 8x B200 vLLM Qwen3-235B phase shifts.
+- **Scaling CLI and failover recovery:** `narwhal deploy init` and `narwhal fleet` add warm-standby and autoscaling controls, while router state persistence and least-loaded restore probes keep live membership intact across restarts.
+
+### Added
+
+- [`narwhal deploy init`](https://docs.narwhal-inference.com/reference/cli/deploy/#narwhal-deploy-init) adds stepper prompts and CLI flags for `spec.engines.warmStandby`, `spec.autoscaling`, and per-node `role` and `pin`. `narwhal fleet status`, `watch`, and `console` display cordoned engines and autoscaling state, and [`narwhal fleet autoscale`](https://docs.narwhal-inference.com/reference/cli/fleet/#narwhal-fleet-autoscale) runs the SSH autoscaler continuously or for a single check (`--once`).
+- `README.md`, `CONTRIBUTING.md`, the documentation footer, and the GitHub issue chooser link to the [Narwhal Discord server](https://discord.gg/FUATWZC4Px) for quick help and community chat.
+- [vLLM](https://docs.narwhal-inference.com/integrations/vllm/#expert-parallel-and-data-parallel-serving) and [SGLang](https://docs.narwhal-inference.com/integrations/sglang/#expert-parallel-and-data-parallel-serving) engines support data-parallel and expert-parallel serving, attesting all `dp_size * tp_size` ranks in `engine_contract`. Sidecars merge per-rank KV cache events (`--dp-size`), the router sums KV capacity across ranks, and `narwhal-profile` scales decode concurrency by `dp_size`.
+- `spec.engines.nodes[].role` and `spec.engines.nodes[].pin` fix an engine's role to [pair a pinned expert-parallel decode engine with unpinned engines](https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools). `narwhal deploy plan` and attestation check KV compatibility and role minimums, and the role controller switches an unpinned engine to decode on failover.
+- `spec.engines.warmStandby` caches checkpoints in host RAM after `discover` verifies `minHostRamReserveGib` of free memory. `narwhal fleet cordon` and `narwhal fleet restore` [stop idle engines to free GPU memory and restart them from host RAM](https://docs.narwhal-inference.com/operate/membership/#cordon-and-restore-with-warm-standby) while reusing saved profiles.
+- `spec.autoscaling` lets the Kubernetes controller and `narwhal fleet autoscale` [scale unpinned engines from router demand](https://docs.narwhal-inference.com/operate/membership/#autoscale-swing-engines) without rerunning profiling Jobs. In-flight scaling steps resume on the new primary after router lease failover.
+
+### Fixed
+
+- During `narwhal fleet restore`, the router tests KV transfer against the active peer with the fewest requests and retries once on HTTP `504`.
+- The router saves `recovery.state_path` when an async engine drain finishes, and `narwhal deploy` passes `--resume` to single-router SSH fleets so restarts keep live membership. Standby routers also load `recovery.state_path` on startup without blocking takeover from a lower-generation primary.
+
 ## [0.67.0] - 2026-12-31
 
 ### Highlights
@@ -942,7 +964,8 @@ Narwhal's initial public release routes LLM inference across prefill and decode 
 
 See the configuration reference for defaults and the measurement guide for deployment requirements.
 
-[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.67.0...HEAD
+[Unreleased]: https://github.com/narwhal-inference/Narwhal/compare/v0.68.0...HEAD
+[0.68.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.67.0...v0.68.0
 [0.67.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.66.0...v0.67.0
 [0.66.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.65.0...v0.66.0
 [0.65.0]: https://github.com/narwhal-inference/Narwhal/compare/v0.64.1...v0.65.0
