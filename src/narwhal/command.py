@@ -137,12 +137,15 @@ def _main(argv: list[str]) -> int:
     parser = build_parser()
     try:
         os.environ.update(names.environment(argv))
+        directory = names.folder(argv)
         argv = names.expand(argv, parser)
     except (OSError, ValueError) as error:
         if results.json_mode():
             raise
         return failure("narwhal", "fleets", error, 2)
     args = parser.parse_args(argv)
+    if directory is not None and args.command != "config":
+        names.enter(args, directory, parser, argv)
     if args.command == "deploy":
         raw = _raw_arguments.get()
         args._raw_argv = list(raw) if raw is not None else list(argv)

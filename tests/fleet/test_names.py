@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +15,6 @@ from narwhal.fleet import names
 from narwhal.fleet.names import SavedFleet
 
 LOCAL = SavedFleet("local", run="/runs/dev")
-SSH = SavedFleet("ssh", run="/runs/prod", fleet="/fleets/prod.yaml")
 CLUSTER = SavedFleet("kubernetes", namespace="narwhal-east")
 NEEDED = {
     "drain": ["n1"],
@@ -26,12 +27,37 @@ NEEDED = {
 }
 
 
+def deployed(home, name="prod-run"):
+    home.mkdir(exist_ok=True)
+    fleet = home / "narwhal-fleet.yaml"
+    fleet.write_text(
+        json.dumps(
+            {
+                "kind": "NarwhalFleet",
+                "spec": {
+                    "ssh": {
+                        "knownHosts": "ssh.known_hosts",
+                        "secretsFile": "secrets.yaml",
+                        "hosts": [],
+                        "monitoring": {"fleetName": name},
+                    }
+                },
+            }
+        )
+    )
+    (home / "ssh.known_hosts").write_text(f"{name}\n")
+    (home / "secrets.yaml").write_text("{}")
+    return SavedFleet("ssh", fleet=str(fleet), directory=str(home))
+
+
 @pytest.fixture(autouse=True)
 def saved(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("NARWHAL_ROUTER_TOKEN", raising=False)
     monkeypatch.chdir(tmp_path)
-    names.save({"studio": LOCAL, "prod": SSH, "east": CLUSTER})
+    home = tmp_path / "prod-home"
+    (home / ".narwhal/runs/prod-run").mkdir(parents=True)
+    names.save({"studio": LOCAL, "prod": deployed(home), "east": CLUSTER})
 
 
 @pytest.fixture
@@ -90,8 +116,8 @@ def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
         (
             ["deploy", "down", "--fleet=prod", "--yes"],
             [
-                *["deploy", "down", "--target", "ssh", "--fleet", "/fleets/prod.yaml"],
-                *["--run", "/runs/prod", "--yes"],
+                *["deploy", "down", "--target", "ssh", "--fleet", "HOME/narwhal-fleet.yaml"],
+                *["--run", "HOME/.narwhal/runs/prod-run", "--yes"],
             ],
         ),
         (
@@ -106,12 +132,14 @@ def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
         ),
         (
             ["config", "validate", "--fleet", "prod"],
-            ["config", "validate", "--fleet", "/fleets/prod.yaml"],
+            ["config", "validate", "--fleet", "HOME/narwhal-fleet.yaml"],
         ),
     ],
 )
-def test_expand_gives_the_options_of_the_command(argv, expected, parser):
-    assert names.expand(argv, parser) == expected
+def test_expand_gives_the_options_of_the_command(argv, expected, parser, tmp_path):
+    home = str(tmp_path / "prod-home")
+
+    assert names.expand(argv, parser) == [value.replace("HOME", home) for value in expected]
 
 
 def test_a_file_wins_over_a_name(tmp_path, parser):
@@ -158,7 +186,7 @@ def test_the_list_is_private_and_holds_locations_only():
     shown = names.path()
 
     assert stat.S_IMODE(shown.stat().st_mode) == 0o600
-    assert set(json.loads(shown.read_text())["fleets"]["prod"]) == {"target", "run", "fleet"}
+    assert set(json.loads(shown.read_text())["fleets"]["prod"]) == {"target", "fleet", "directory"}
 
 
 @pytest.mark.parametrize("text", ["{", "[]", '{"schema": "other", "schema_version": 1}'])
@@ -192,7 +220,7 @@ def test_add_list_and_forget(tmp_path, capsys):
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (["add", "prod", "--namespace", "x"], "prod already names /fleets/prod.yaml"),
+        (["add", "prod", "--namespace", "x"], "prod already names "),
         (["add", "Bad Name", "--namespace", "x"], "is not a fleet name"),
         (["add", "new", "missing.yaml"], "no fleet file or run directory"),
         (["add", "new"], "give a run directory"),
@@ -231,3 +259,77 @@ def test_observe_gets_the_address_and_token_of_a_local_fleet(monkeypatch, parser
     assert names.environment(argv) == {"NARWHAL_ROUTER_TOKEN": "ab" * 32}
     assert names.expand(argv, parser) == ["observe", "up", "--router-url", "http://127.0.0.1:1"]
     assert names.environment(["fleet", "status", "--fleet", "studio"]) == {}
+
+
+@pytest.fixture
+def started(monkeypatch):
+    from narwhal.deployment import cli as deploy_cli
+    from narwhal.fleet import cli as fleet_cli
+
+    seen = {}
+
+    def run(args):
+        store = Path(json.loads(args.fleet.read_text())["spec"]["ssh"]["knownHosts"])
+        seen.update(vars(args), cwd=Path.cwd(), known_hosts=store.read_text().strip())
+        return 0
+
+    monkeypatch.setattr(fleet_cli, "run", run)
+    monkeypatch.setattr(deploy_cli, "run", run)
+    return seen
+
+
+def test_a_name_never_reads_the_files_of_the_fleet_in_this_directory(
+    tmp_path, monkeypatch, started
+):
+    other = tmp_path / "other-home"
+    deployed(other, "other-run")
+    monkeypatch.chdir(other)
+
+    assert command.main(["fleet", "status", "--fleet", "prod"]) == 0
+    assert started["known_hosts"] == "prod-run"
+    assert started["cwd"] == tmp_path / "prod-home"
+
+
+def test_typed_paths_keep_their_directory_and_defaults_follow_the_fleet(
+    tmp_path, monkeypatch, started
+):
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    assert command.main(["fleet", "join", "--entry", "entry.json", "--fleet", "prod"]) == 0
+    assert started["entry"] == here / "entry.json"
+
+    monkeypatch.chdir(here)
+    assert command.main(["deploy", "tunnel", "--fleet", "prod"]) == 0
+    assert started["config"] == Path("config")
+
+
+def test_add_finds_the_directory_that_holds_the_files(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "prod-home"
+    (tmp_path / "files").mkdir()
+    moved = tmp_path / "files" / "fleet.yaml"
+    moved.write_text((home / "narwhal-fleet.yaml").read_text())
+
+    assert command.main(["fleets", "add", "moved", str(moved)]) == 2
+    assert "needs ssh.known_hosts and secrets.yaml, which" in capsys.readouterr().err
+    monkeypatch.chdir(home)
+    assert command.main(["fleets", "add", "moved", str(moved)]) == 0
+    assert names.load()["moved"].directory == str(home)
+
+
+def test_add_prefers_the_files_beside_the_fleet_file(tmp_path, monkeypatch):
+    other = tmp_path / "other-home"
+    deployed(other, "other-run")
+    monkeypatch.chdir(other)
+
+    beside = str(tmp_path / "prod-home" / "narwhal-fleet.yaml")
+    assert command.main(["fleets", "add", "again", beside]) == 0
+    assert names.load()["again"].directory == str(tmp_path / "prod-home")
+
+
+def test_a_deleted_directory_is_named(tmp_path, capsys):
+    shutil.rmtree(tmp_path / "prod-home")
+
+    assert command.main(["fleet", "status", "--fleet", "prod"]) == 2
+    assert "prod deploys from" in capsys.readouterr().err

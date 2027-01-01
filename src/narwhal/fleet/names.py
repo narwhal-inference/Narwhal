@@ -25,6 +25,7 @@ class SavedFleet:
     fleet: str = ""
     namespace: str = ""
     host: str = ""
+    directory: str = ""
 
     @property
     def location(self) -> str:
@@ -125,8 +126,9 @@ def _deployed(name: str, saved: SavedFleet, command: tuple[str, ...], takes: set
         given += ["--namespace", saved.namespace]
     else:
         raise _refusal(name, command)
-    if saved.run and "--run" in takes:
-        given += ["--run", saved.run]
+    run = _run_of(saved)
+    if run and "--run" in takes:
+        given += ["--run", run]
     return given
 
 
@@ -162,6 +164,40 @@ def expand(argv: list[str], parser: argparse.ArgumentParser) -> list[str]:
     return [*argv[:start], *use(name, saved, command, takes), *argv[end:]]
 
 
+def folder(argv: Sequence[str]) -> Path | None:
+    given = _given(argv)
+    if given is None or not NAME.fullmatch(given[2]) or Path(given[2]).exists():
+        return None
+    saved = load().get(given[2])
+    if saved is None or not saved.directory:
+        return None
+    directory = Path(saved.directory)
+    if not directory.is_dir():
+        raise FileNotFoundError(f"{given[2]} deploys from {directory}, which does not exist")
+    return directory
+
+
+def _absolute(value: Any) -> Any:
+    if isinstance(value, Path):
+        return value.absolute()
+    if type(value) in (list, tuple):
+        return type(value)(_absolute(one) for one in value)
+    return value
+
+
+def enter(
+    args: argparse.Namespace, directory: Path, parser: argparse.ArgumentParser, argv: Sequence[str]
+) -> None:
+    defaults = {id(action.default) for action in _leaf(parser, argv)[1]._actions}
+    for name, value in vars(args).items():
+        if id(value) not in defaults:
+            setattr(args, name, _absolute(value))
+    prior = getattr(args, "reuse_from", None)
+    if isinstance(prior, str) and Path(prior).is_dir():
+        args.reuse_from = str(Path(prior).absolute())
+    os.chdir(directory)
+
+
 def environment(argv: Sequence[str]) -> dict[str, str]:
     given = _given(argv)
     if given is None or "observe" not in argv[: given[0]] or os.environ.get(ROUTER_TOKEN_ENV):
@@ -195,12 +231,33 @@ def locate(location: str | None, namespace: str | None) -> SavedFleet:
     target = target_infer.target_of_manifest(found)
     if target == "local":
         return SavedFleet("local", run=str(found.resolve().parent))
-    run = _run_of(found)
-    return SavedFleet(target, run=run, fleet=str(found.resolve()))
+    return SavedFleet(target, fleet=str(found.resolve()), directory=str(_home(found, target)))
 
 
-def _run_of(fleet: Path) -> str:
+def _home(fleet: Path, target: str) -> Path:
+    from ..deployment.spec import fleet_spec
+
+    beside = fleet.resolve().parent
+    if target != "ssh":
+        return beside
+    ssh = (fleet_spec.read_document(fleet).get("spec") or {}).get("ssh") or {}
+    needed = [str(ssh[key]) for key in ("knownHosts", "secretsFile") if ssh.get(key)]
+    for directory in (beside, Path.cwd()):
+        if all((directory / name).is_file() for name in needed):
+            return directory
+    lost = " and ".join(name for name in needed if not (beside / name).is_file())
+    raise FileNotFoundError(
+        f"{fleet} needs {lost}, which is not beside it; run this in the directory that you "
+        "deploy the fleet from"
+    )
+
+
+def _run_of(saved: SavedFleet) -> str:
     from ..deployment.pipeline import command_rows
 
-    run: Any = command_rows.default_run(argparse.Namespace(fleet=fleet, run=None))
-    return str(Path(run).resolve()) if Path(run).is_dir() else ""
+    if not saved.fleet:
+        return ""
+    asked = argparse.Namespace(fleet=Path(saved.fleet), run=None, target=saved.target)
+    run: Any = command_rows.default_run(asked)
+    found = Path(saved.directory) / run
+    return str(found) if found.is_dir() else ""
