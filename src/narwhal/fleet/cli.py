@@ -42,7 +42,7 @@ from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart, warm_standby
 from . import autoscaling as fleet_autoscaling
-from .routers import NoController, RouterClient
+from .routers import NoController, RouterClient, _require_one_fleet
 from .watch import READ_SECONDS, Reader, enrich_state_with_run_stores
 
 TIMEOUT_SECONDS = 600.0
@@ -602,11 +602,14 @@ def _loaded(args: argparse.Namespace) -> dict[str, str]:
 ROUTERS = (("NARWHAL_ROUTER_URL", "router"), ("NARWHAL_STANDBY_ROUTER_URL", "standby-router"))
 
 
-def _urls(args: argparse.Namespace, loaded: Mapping[str, str]) -> list[str]:
-    """Resolve router base URLs from `--router` or the loaded fleet environment."""
-    return list(args.router) or [
+def _routers(args: argparse.Namespace, loaded: Mapping[str, str], token: str) -> list[str]:
+    """Resolve router base URLs, and refuse `--router` URLs that belong to different fleets."""
+    urls = list(args.router) or [
         loaded[name].rstrip("/") for name, _ in ROUTERS if loaded.get(name)
     ]
+    if token and args.router and len(set(urls)) > 1:
+        _require_one_fleet(urls, headers(token), open_client=RouterClient)
+    return urls
 
 
 def _logs(directory: Path | None) -> Path:
@@ -943,11 +946,7 @@ async def _perform(
         else list(getattr(args, "engines", []))
     )
     async with RouterClient(
-        urls,
-        timeout_s=timeout,
-        headers=headers(token),
-        sockets=sockets,
-        one_fleet=bool(getattr(args, "router", None)),
+        urls, timeout_s=timeout, headers=headers(token), sockets=sockets
     ) as client:
         return await actions.perform(
             args.action,
@@ -977,7 +976,7 @@ def _ssh(
 
     loaded = _loaded(args)
     token = _token(args, loaded)
-    urls = _urls(args, loaded)
+    urls = _routers(args, loaded, token)
     directory = None if args.run is None else args.run.resolve()
     engines = None if directory is None else run_engines(directory)
     env: Mapping[str, str] = (
@@ -1002,7 +1001,7 @@ def _ssh(
         @contextlib.contextmanager
         def open_client() -> Iterator[RouterClient]:
             if args.router:
-                yield RouterClient(urls, timeout_s=timeout, headers=headers(token), one_fleet=True)
+                yield RouterClient(urls, timeout_s=timeout, headers=headers(token))
                 return
             with forwarded({**fleet_spec.workstation(os.environ), **loaded}, _logs(directory)) as r:
                 yield RouterClient(
@@ -1330,7 +1329,7 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
             return {"router": k8s_reader.url, "namespace": namespace, **shown}
     loaded = _loaded(args)
     token = _token(args, loaded)
-    urls = _urls(args, loaded)
+    urls = _routers(args, loaded, token)
     with contextlib.ExitStack() as stack:
         sockets: Mapping[str, Path] | None = None
         check = None
@@ -1338,13 +1337,7 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
             env = {**fleet_spec.workstation(os.environ), **loaded}
             reach = stack.enter_context(forwarded(env, _logs(directory)))
             sockets, check = reach.sockets, reach.check
-        client = RouterClient(
-            urls,
-            timeout_s=READ_SECONDS,
-            headers=headers(token),
-            sockets=sockets,
-            one_fleet=bool(args.router),
-        )
+        client = RouterClient(urls, timeout_s=READ_SECONDS, headers=headers(token), sockets=sockets)
         reader = stack.enter_context(Reader(client, check=check))
         context = watch.Context(
             instance=directory or args.fleet,
@@ -1979,12 +1972,10 @@ def _explain(args: argparse.Namespace) -> int:
         else:
             loaded = _loaded(args)
             token = _token(args, loaded)
-            urls = _urls(args, loaded)
+            urls = _routers(args, loaded, token)
             directory = None if args.run is None else args.run.resolve()
             if args.router:
-                router, state = asyncio.run(
-                    explain.fetch_state(urls, token, timeout, one_fleet=True)
-                )
+                router, state = asyncio.run(explain.fetch_state(urls, token, timeout))
             else:
                 env = {**fleet_spec.workstation(os.environ), **loaded}
                 with forwarded(env, _logs(directory)) as reach:
@@ -2216,13 +2207,13 @@ def _run_fleet_ask_repl(args: argparse.Namespace, *, timeout: float, raw: bool) 
 
     loaded = _loaded(args)
     merged = {**os.environ, **loaded}
-    urls = _urls(args, loaded)
     cached_model: list[str | None] = [loaded.get("NARWHAL_ENGINE_MODEL_NAME")]
     headers_map = fleet_ask.api_headers_from(merged)
     token_str = ""
     with contextlib.suppress(ValueError):
         token_str = _token(args, loaded)
     control_map = headers(token_str) if token_str else {}
+    urls = _routers(args, loaded, token_str)
     directory = None if args.run is None else args.run.resolve()
     with contextlib.ExitStack() as stack:
         sockets: Mapping[str, Path] | None = None
@@ -2370,12 +2361,13 @@ def _ask_action(args: argparse.Namespace) -> int:
             else:
                 loaded = _loaded(args)
                 merged = {**os.environ, **loaded}
-                urls = _urls(args, loaded)
                 model = loaded.get("NARWHAL_ENGINE_MODEL_NAME")
                 headers_map = fleet_ask.api_headers_from(merged)
-                control_map: dict[str, str] = {}
+                token = ""
                 with contextlib.suppress(ValueError):
-                    control_map = headers(_token(args, loaded))
+                    token = _token(args, loaded)
+                control_map = headers(token) if token else {}
+                urls = _routers(args, loaded, token)
                 if args.router:
                     result = asyncio.run(
                         fleet_ask.ask_remote(
@@ -2633,7 +2625,7 @@ def _autoscale(args: argparse.Namespace) -> int:
             warm_standby._recorded_discovery_tree(directory)
         )
         token = _token(args, loaded)
-        urls = _urls(args, loaded)
+        urls = _routers(args, loaded, token)
         once = bool(getattr(args, "once", False))
 
         with contextlib.ExitStack() as stack:
@@ -2650,7 +2642,6 @@ def _autoscale(args: argparse.Namespace) -> int:
                     timeout_s=timeout,
                     headers=headers(token),
                     sockets=sockets,
-                    one_fleet=bool(args.router),
                 )
 
             autoscaler = SshAutoscaler(

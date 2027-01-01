@@ -276,3 +276,7 @@ def test_view_lists_engines_in_natural_order():
         "n11",
         "n12",
     ]
+
+
+def test_engine_order_is_total():
+    assert sorted(["n01", "n1a", "n1", "n"], key=watch._engine_order) == ["n", "n01", "n1", "n1a"]

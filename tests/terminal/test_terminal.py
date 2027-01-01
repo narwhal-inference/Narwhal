@@ -613,8 +613,20 @@ def test_cli_support_failure_renders_left_gutter_on_interactive_stderr(
             "name the fleet with --fleet, --namespace or the --run directory that follows it",
             "Pass --fleet FILE, --namespace NAME, or --run DIR",
         ),
+        (
+            "fleet status",
+            "the local fleet in /runs/dev is stopped; start it with "
+            "narwhal deploy run --target local --run /runs/dev",
+            "narwhal deploy run --target local --run /runs/dev",
+        ),
+        (
+            "fleet drain",
+            "the --router URLs belong to different fleets: http://a, http://b; "
+            "pass the routers of one fleet",
+            "Pass --router only for the routers of one fleet",
+        ),
     ],
-    ids=["no-local-fleet", "no-ssh-fleet", "no-kubernetes-fleet"],
+    ids=["no-local-fleet", "no-ssh-fleet", "no-kubernetes-fleet", "stopped-fleet", "two-fleets"],
 )
 def test_fix_hint_agrees_with_the_error(operation, detail, hint, capsys):
     from narwhal.terminal.diagnostics import render_diagnostic
