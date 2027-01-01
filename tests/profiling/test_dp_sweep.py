@@ -398,18 +398,6 @@ async def test_fleet_profiling_and_preflight_respect_fixed_decode_sglang_ep(tmp_
         connector="mooncake",
         profiles_path=tmp_path / "profiles.json",
     )
-    rep = Report()
-    slow = await gate_pace(
-        cfg,
-        {"n1", "n2", "n3"},
-        rep,
-        transport=httpx.MockTransport(pace_handler),
-    )
-    assert slow == set()
-    assert "e1" not in switched_hosts
-    assert any("n1 pace: pinned to decode" in line for line in rep.skipped)
-
-    # Verify gate_slo accepts n1's decode-only profile alongside swing profiles.
     store = ProfileStore(cfg.profiles_path)
     from narwhal.profiling.model import Profile
 
@@ -450,6 +438,21 @@ async def test_fleet_profiling_and_preflight_respect_fixed_decode_sglang_ep(tmp_
                 prefill_max_tokens=8192,
             )
         )
+
+    rep = Report()
+    slow = await gate_pace(
+        cfg,
+        {"n1", "n2", "n3"},
+        rep,
+        store=store,
+        transport=httpx.MockTransport(pace_handler),
+    )
+    assert slow == set()
+    assert "e1" not in switched_hosts
+    assert rep.failed == []
+    assert rep.skipped == []
+
+    # Verify gate_slo accepts n1's decode-only profile alongside swing profiles.
     slo_rep = Report()
     gate_slo(cfg, store, slo_rep)
     assert slo_rep.failed == []

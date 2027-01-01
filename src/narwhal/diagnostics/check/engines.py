@@ -333,7 +333,10 @@ async def gate_pace(
                 continue
             if pairing is not None:
                 if role_switch_disabled(launches.get(spec.iid)) and not can_produce(spec):
-                    rep.skip(f"{spec.iid} pace: pinned to decode")
+                    rep.ok(
+                        f"{spec.iid} pace: excluded by decode role pin "
+                        "(never prefills in production)"
+                    )
                     continue
                 peer = _pace_peer(
                     spec,
