@@ -131,6 +131,7 @@ SITE_HOOK = (
     "launch_engine.run_next_sitecustomize(__file__)\n"
 )
 MOONCAKE_MODULE = "sglang.srt.disaggregation.mooncake.conn"
+COMMON_MODULE = "sglang.srt.disaggregation.common.conn"
 METADATA_MODULE = "sglang.srt.disaggregation.utils"
 ROLE_SWITCH_MODULE = "sglang.srt.disaggregation.role_switch"
 DECODE_MODULE = "sglang.srt.disaggregation.decode"
@@ -141,6 +142,12 @@ REGISTRATION_TARGETS = (
         "MooncakeKVManager",
         ("_registerable_regions", "register_buffer_to_engine", "deregister_buffer_to_engine"),
     ),
+    (
+        COMMON_MODULE,
+        "CommonKVReceiver",
+        ("_connect", "disconnect_endpoint", "close_all_sockets", "_setup_bootstrap_infos"),
+    ),
+    (COMMON_MODULE, "CommonKVManager", ("_on_heartbeat_success",)),
     (METADATA_MODULE, "MetadataBuffers", ("__init__",)),
     (ROLE_SWITCH_MODULE, None, ("_reject_reason",)),
     (DECODE_MODULE, "DecodeTransferQueue", ("has_pending_deferred_releases",)),
@@ -270,11 +277,137 @@ def keep_mooncake_registrations() -> None:
 
         module._reject_reason = reject_reason
 
+    def patch_common(module: Any) -> None:
+        receiver = getattr(module, "CommonKVReceiver", None)
+        manager = getattr(module, "CommonKVManager", None)
+        zmq_mod = getattr(module, "zmq", None)
+        if (
+            receiver is None
+            or manager is None
+            or zmq_mod is None
+            or not hasattr(zmq_mod, "EVENT_DISCONNECTED")
+            or not all(hasattr(receiver, name) for name in REGISTRATION_TARGETS[1][2])
+            or not all(hasattr(manager, name) for name in REGISTRATION_TARGETS[2][2])
+        ):
+            report(
+                "stale prefill bootstrap endpoints are not evicted on peer role switches: "
+                "this SGLang has no matching CommonKVReceiver/CommonKVManager"
+            )
+            return
+
+        net_addr = getattr(module, "NetworkAddress", None)
+        monitors: dict[int, Any] = {}
+
+        def tcp_endpoint(info: dict[str, Any]) -> str | None:
+            ip, port = info.get("rank_ip"), info.get("rank_port")
+            if not ip or not port:
+                return None
+            if net_addr is not None:
+                return str(net_addr(ip, int(port)).to_tcp())
+            host = f"[{ip}]" if ":" in str(ip) and not str(ip).startswith("[") else str(ip)
+            return f"tcp://{host}:{int(port)}"
+
+        def close_monitor(monitor: Any) -> None:
+            if monitor is None:
+                return
+            try:
+                monitor.close(linger=0)
+            except TypeError:
+                monitor.close()
+            except Exception:
+                pass
+
+        def endpoint_disconnected(cls: Any, endpoint: str) -> bool:
+            with cls._global_lock:
+                sock = cls._socket_cache.get(endpoint)
+                if sock is None:
+                    return True
+                mon = monitors.get(id(sock))
+                if mon is None:
+                    return False
+                try:
+                    return bool(mon.poll(0))
+                except Exception:
+                    return True
+
+        def evict_stale_keys(kv_mgr: Any, keys: list[str]) -> None:
+            stale_endpoints: set[str] = set()
+            with kv_mgr.connection_lock:
+                for key in keys:
+                    cached = kv_mgr.connection_pool.get(key)
+                    if not cached:
+                        continue
+                    endpoints = [ep for info in cached if (ep := tcp_endpoint(info)) is not None]
+                    if endpoints and any(endpoint_disconnected(receiver, ep) for ep in endpoints):
+                        del kv_mgr.connection_pool[key]
+                        stale_endpoints.update(endpoints)
+            for ep in stale_endpoints:
+                receiver.disconnect_endpoint(ep)
+
+        orig_connect = receiver._connect.__func__
+        orig_disconnect = receiver.disconnect_endpoint.__func__
+        orig_close_all = receiver.close_all_sockets.__func__
+        orig_setup = receiver._setup_bootstrap_infos
+        orig_heartbeat = manager._on_heartbeat_success
+
+        @classmethod  # type: ignore[misc]
+        def connect(cls: Any, endpoint: str, is_ipv6: bool = False) -> Any:
+            sock, sock_lock = orig_connect(cls, endpoint, is_ipv6=is_ipv6)
+            with cls._global_lock:
+                if (
+                    id(sock) not in monitors
+                    and cls._socket_cache.get(endpoint) is sock
+                    and hasattr(sock, "get_monitor_socket")
+                ):
+                    monitors[id(sock)] = sock.get_monitor_socket(zmq_mod.EVENT_DISCONNECTED)
+            return sock, sock_lock
+
+        @classmethod  # type: ignore[misc]
+        def disconnect_endpoint(cls: Any, endpoint: str) -> None:
+            with cls._global_lock:
+                sock = cls._socket_cache.get(endpoint)
+                mon = monitors.pop(id(sock), None) if sock is not None else None
+            orig_disconnect(cls, endpoint)
+            close_monitor(mon)
+
+        @classmethod  # type: ignore[misc]
+        def close_all_sockets(cls: Any) -> None:
+            with cls._global_lock:
+                mons = list(monitors.values())
+                monitors.clear()
+            orig_close_all(cls)
+            for mon in mons:
+                close_monitor(mon)
+
+        def setup_bootstrap_infos(self: Any) -> Any:
+            keys = [
+                f"{self.bootstrap_addr}_{self.prefill_dp_rank}_{cp_rank}_{self.target_tp_rank}"
+                for cp_rank in self.target_cp_ranks
+            ]
+            evict_stale_keys(self.kv_mgr, keys)
+            return orig_setup(self)
+
+        def on_heartbeat_success(self: Any, bootstrap_addr: str) -> Any:
+            if hasattr(self, "connection_pool"):
+                prefix = f"{bootstrap_addr}_"
+                with self.connection_lock:
+                    keys = [key for key in self.connection_pool if key.startswith(prefix)]
+                if keys:
+                    evict_stale_keys(self, keys)
+            return orig_heartbeat(self, bootstrap_addr)
+
+        receiver._connect = connect
+        receiver.disconnect_endpoint = disconnect_endpoint
+        receiver.close_all_sockets = close_all_sockets
+        receiver._setup_bootstrap_infos = setup_bootstrap_infos
+        manager._on_heartbeat_success = on_heartbeat_success
+
     sys.meta_path.insert(
         0,
         PatchFinder(
             {
                 MOONCAKE_MODULE: patch_manager,
+                COMMON_MODULE: patch_common,
                 METADATA_MODULE: patch_metadata,
                 ROLE_SWITCH_MODULE: patch_role_switch,
             }
