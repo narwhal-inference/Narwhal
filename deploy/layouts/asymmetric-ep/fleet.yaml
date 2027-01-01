@@ -3,8 +3,8 @@
 # https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools.
 # It configures one pinned DEP4 decode engine on gpu-a and two unpinned TP2 engines on gpu-b and
 # gpu-c. Each field shows an example value under a Set: comment.
-# The two engines on gpu-b and gpu-c are unpinned. If the pinned decode engine on gpu-a fails or
-# drains, the role controller switches one unpinned engine to decode.
+# If the pinned decode engine on gpu-a fails or drains, the role controller switches one unpinned
+# engine to decode.
 # Copy this file to narwhal-fleet.yaml, replace the example values, and run narwhal deploy plan
 # --target kubernetes --model <config.json>.
 # Every field: https://docs.narwhal-inference.com/reference/configuration/narwhalfleet/
@@ -48,5 +48,5 @@ spec:
   controller:
     # Set: minimum active prefill engines kept by the role controller
     minPrefill: 1
-    # Set: minimum active decode engines. Unpinned engines switch to decode on failover
+    # Set: minimum active decode engines kept by the role controller
     minDecode: 1

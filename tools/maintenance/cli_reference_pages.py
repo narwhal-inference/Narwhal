@@ -396,7 +396,7 @@ PAGES: tuple[Page, ...] = (
                         "`--backend`, `--transport`, `--release`, `--release-manifest`, "
                         "`--skip-signature-check`, and `--force`. It also accepts warm-standby "
                         "options, autoscaling options, and `--node` with `--node-role` or "
-                        "`--node-pin`. It rejects SSH-only and local-only options.",
+                        "`--node-pin`, and rejects SSH-only and local-only options.",
                         "`--fleet` must not exist unless `--force` is set, and its directory "
                         "must exist.",
                         "`--namespace` and `--model-claim` are valid Kubernetes names.",
@@ -703,8 +703,8 @@ PAGES: tuple[Page, ...] = (
                     "needs `--release-manifest`.\n\n"
                     "On an interactive terminal, `cordon` asks for confirmation unless `--yes` "
                     "or `--format json` is set. It drains active requests from the selected "
-                    "engines. It then stops their processes to free GPU memory and keeps the "
-                    "cached checkpoint and saved profiles.",
+                    "engines, stops their processes to free GPU memory, and keeps the cached "
+                    "checkpoint and saved profiles.",
                 ),
                 (
                     "restore",
@@ -712,10 +712,10 @@ PAGES: tuple[Page, ...] = (
                     "local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or "
                     "`--all`. With `--target ssh`, `restore` requires a fleet file and a run "
                     "directory. `--skip-signature-check` needs `--release-manifest`.\n\n"
-                    "`restore` checks the SHA-256 digest of the cached checkpoint in host RAM. "
-                    "It then starts each selected engine, checks its attestation, and returns it "
-                    "to placement. When the hardware and checkpoint digest match the saved run, "
-                    "`restore` reuses the saved profiles.",
+                    "`restore` checks the cached checkpoint digest in host RAM, starts each "
+                    "selected engine, verifies attestation, and returns it to placement. It "
+                    "reuses saved profiles when the hardware and checkpoint digest match the "
+                    "saved run.",
                 ),
                 (
                     "autoscale",

@@ -207,7 +207,7 @@ LAYOUTS = (
             Example(
                 ("controller", "minDecode"),
                 1,
-                "minimum active decode engines. Unpinned engines switch to decode on failover",
+                "minimum active decode engines kept by the role controller",
             ),
         ),
         explicit_nodes=True,
@@ -288,9 +288,8 @@ def header(layout: Layout) -> list[str]:
                 f"Reference layout for {layout.title}, documented at {layout.url}.",
                 f"It configures {layout.machines_text}. Each field shows an example value under a "
                 "Set: comment.",
-                "The two engines on gpu-b and gpu-c are unpinned. If the pinned decode engine on "
-                "gpu-a fails or drains, the role controller switches one unpinned engine to "
-                "decode.",
+                "If the pinned decode engine on gpu-a fails or drains, the role controller "
+                "switches one unpinned engine to decode.",
                 "Copy this file to narwhal-fleet.yaml, replace the example values, and run "
                 "narwhal deploy plan --target kubernetes --model <config.json>.",
                 f"Every field: {deploy_init.FLEET_PAGE}",

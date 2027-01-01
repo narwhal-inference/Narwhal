@@ -1,1 +1,1 @@
-During `narwhal fleet restore`, the router tests KV transfer with the active peer that has the fewest requests. On HTTP `504`, the router retries once.
+During `narwhal fleet restore`, the router tests KV transfer against the active peer with the fewest requests and retries once on HTTP `504`.

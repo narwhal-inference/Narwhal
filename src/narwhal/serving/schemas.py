@@ -1168,13 +1168,13 @@ class ScaleInIn(BaseModel):
 
     deadline_s: float = Field(
         default=300.0,
-        description="Maximum seconds allowed for the engine to drain. Must be greater than 0",
+        description="Maximum seconds allowed for the engine to drain (above 0)",
     )
     engine: str | None = Field(
         default=None,
-        description="Optional engine ID to drain. When omitted, the router selects an unpinned "
-        "engine automatically. If the fleet is at min_prefill or min_decode for that role, the "
-        "router switches another unpinned engine to that role first",
+        description="Optional engine ID to drain instead of selecting an unpinned engine "
+        "automatically. At min_prefill or min_decode, the router switches another unpinned "
+        "engine into that role first",
     )
 
 

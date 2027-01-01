@@ -465,22 +465,19 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engine_contract.dp_size": Key(
         "0 or greater",
-        "Attested number of data-parallel ranks per engine. Defaults to `0` when omitted.",
+        "Attested data-parallel ranks per engine.",
     ),
     "engine_contract.ep_size": Key(
         "0 or greater",
-        "Attested expert-parallel world size (`dp_size * tp_size`). Defaults to `0` when omitted.",
+        "Attested expert-parallel world size (`dp_size * tp_size`).",
     ),
     "engine_contract.dwdp": Key(
         "`true`, `false` or `null`",
-        "Attested distributed weight data-parallelism flag. Defaults to `null` when omitted.",
+        "Attested distributed weight data-parallelism flag.",
     ),
     "engine_contract.mla": Key(
         "`true`, `false` or `null`",
-        (
-            "Attested Multi-head Latent Attention flag derived from model dimensions. "
-            "Defaults to `null` when omitted."
-        ),
+        "Attested Multi-head Latent Attention flag.",
     ),
     "autoscaling.enabled": Key(
         "`true` or `false`",
@@ -563,8 +560,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.swing_shapes": Key(
         "List of shape group names, such as `gpu2`",
-        "Unpinned engine shape groups that the autoscaler can add or remove. When empty, all "
-        "unpinned groups can scale.",
+        "Unpinned engine shape groups that the autoscaler can add or remove (empty allows all "
+        "unpinned groups).",
     ),
     "warm_standby.enabled": Key(
         "`true` or `false`",
@@ -572,8 +569,8 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "warm_standby.size_limit": Key(
         "Positive Kubernetes memory quantity",
-        "Maximum host RAM reserved for cached checkpoint files. Required when "
-        "`warm_standby.enabled` is `true`.",
+        "Maximum host RAM reserved for cached checkpoint files (required when "
+        "`warm_standby.enabled` is `true`).",
     ),
     "warm_standby.min_host_ram_reserve_gib": Key(
         "1 to 1048576",
@@ -919,9 +916,7 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "Warm standby",
                 "spec:engines/warmStandby",
-                before="Checkpoint cache in host RAM for cordoned engines. `discover` checks "
-                "`MemAvailable` on each host and fails if caching the checkpoint would leave less "
-                "than `minHostRamReserveGib` GiB of free RAM.",
+                before="Host-RAM checkpoint cache settings for cordoned engines.",
                 level=3,
             ),
             Section(
@@ -1282,15 +1277,10 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "`autoscaling`",
                 "file:autoscaling",
-                after="Set `autoscaling` to add or remove unpinned engines based on `P0` and `P1` "
-                "demand. The policy ignores `P2` requests and overload refusals.",
+                after="Autoscaling counts `P0` and `P1` demand only and ignores `P2` requests and "
+                "overload refusals.",
             ),
-            Section(
-                "`warm_standby`",
-                "file:warm_standby",
-                after="Set `warm_standby` to configure the host-RAM checkpoint cache used by "
-                "`narwhal fleet cordon` and `narwhal fleet restore`.",
-            ),
+            Section("`warm_standby`", "file:warm_standby"),
             Section(
                 "Effective configuration",
                 "effective:",

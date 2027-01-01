@@ -321,21 +321,20 @@ _NODE = object_field(
             pattern=DNS_SUBDOMAIN,
         ),
         "gpus": integer_field(
-            "Number of GPUs assigned to this engine. This value overrides engines.gpusPerEngine "
-            "and the default even GPU split",
+            "GPUs assigned to this engine, overriding engines.gpusPerEngine and the default even "
+            "GPU split",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
         "role": string_field(
-            "Initial serving role for this engine: prefill or decode. Omit this field to let "
-            "discover assign the initial role",
+            "Initial serving role for this engine: prefill or decode (default: assigned by "
+            "discover)",
             16,
             enum=["prefill", "decode"],
         ),
         "pin": boolean_field(
-            "Pin this engine to its initial role. When true, the role controller does not switch "
-            "it. The autoscaler also does not cordon or remove it. Set engines.nodes[].role to "
-            "choose prefill or decode, or omit it to pin what discover assigns."
+            "Prevent the role controller from switching this engine's initial role and prevent "
+            "the autoscaler from cordoning or removing it"
         ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
@@ -407,24 +406,20 @@ _TOLERATION = object_field(
 
 
 _WARM_STANDBY = object_field(
-    "Checkpoint cache in host RAM for warm cordon and restore. On Kubernetes, each engine pod "
-    "mounts a memory-backed emptyDir volume or a node tmpfsPath directory. On SSH hosts, narwhal "
-    "deploy copies verified read-only checkpoint files into tmpfsPath.",
+    "Checkpoint cache in host RAM for warm cordon and restore",
     {
         "enabled": boolean_field(
             "Cache verified read-only checkpoint files in host RAM for warm restore",
             default=False,
         ),
         "sizeLimit": string_field(
-            "Maximum host RAM reserved for cached checkpoint files, such as 96Gi. Required when "
-            "warmStandby.enabled is true",
+            "Maximum host RAM reserved for cached checkpoint files, such as 96Gi",
             32,
             pattern=POSITIVE_QUANTITY,
         ),
         "minHostRamReserveGib": integer_field(
-            "Minimum free host RAM in GiB kept for the operating system and other processes. The "
-            "discover stage fails if caching the checkpoint would leave less free RAM than this "
-            "limit",
+            "Minimum free host RAM in GiB that discover requires to remain after caching the "
+            "checkpoint",
             1,
             MAX_HOST_RAM_RESERVE_GIB,
             default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,

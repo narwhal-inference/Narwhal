@@ -252,8 +252,8 @@ Request body for `POST /narwhal/engines/scale-in` to drain one engine.
 
 | Field | Type | Default | Description |
 | --- | --- | :---: | --- |
-| `deadline_s` | number | `300.0` | Maximum seconds allowed for the engine to drain. Must be greater than 0. |
-| `engine` | string or null | | Optional engine ID to drain. When omitted, the router selects an unpinned engine automatically. If the fleet is at min_prefill or min_decode for that role, the router switches another unpinned engine to that role first. |
+| `deadline_s` | number | `300.0` | Maximum seconds allowed for the engine to drain (above 0). |
+| `engine` | string or null | | Optional engine ID to drain instead of selecting an unpinned engine automatically. At min_prefill or min_decode, the router switches another unpinned engine into that role first. |
 
 ### Response
 

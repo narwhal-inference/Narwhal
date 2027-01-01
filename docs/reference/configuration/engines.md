@@ -57,14 +57,14 @@ Engine container image, served model checkpoint, and, on Kubernetes, the volume 
 
 ### Warm standby
 
-Checkpoint cache in host RAM for cordoned engines. `discover` checks `MemAvailable` on each host and fails if caching the checkpoint would leave less than `minHostRamReserveGib` GiB of free RAM.
+Host-RAM checkpoint cache settings for cordoned engines.
 
 | Field | Default | Values | Meaning |
 | --- | --- | --- | --- |
-| `engines.warmStandby` | | Object | Checkpoint cache in host RAM for warm cordon and restore. On Kubernetes, each engine pod mounts a memory-backed `emptyDir` volume or a node `tmpfsPath` directory. On SSH hosts, narwhal deploy copies verified read-only checkpoint files into `tmpfsPath`. |
+| `engines.warmStandby` | | Object | Checkpoint cache in host RAM for warm cordon and restore. |
 | `engines.warmStandby.enabled` | `false` | `true` or `false` | Cache verified read-only checkpoint files in host RAM for warm restore. |
-| `engines.warmStandby.sizeLimit` | | Positive Kubernetes quantity, at most 32 characters | Maximum host RAM reserved for cached checkpoint files, such as 96Gi. Required when `warmStandby.enabled` is true. |
-| `engines.warmStandby.minHostRamReserveGib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB kept for the operating system and other processes. The discover stage fails if caching the checkpoint would leave less free RAM than this limit. |
+| `engines.warmStandby.sizeLimit` | | Positive Kubernetes quantity, at most 32 characters | Maximum host RAM reserved for cached checkpoint files, such as 96Gi. |
+| `engines.warmStandby.minHostRamReserveGib` | `32` | 1 to 1048576 | Minimum free host RAM in GiB that discover requires to remain after caching the checkpoint. |
 | `engines.warmStandby.tmpfsPath` | | Absolute path, at most 4096 characters | Host tmpfs directory on SSH hosts or Kubernetes nodes, such as /mnt/narwhal-warm-standby. On Kubernetes, the chart must allow `hostPath` in `modelVolumeSources` and `modelHostPathPrefixes`. Must not hold a `.` or `..` segment. Must not be or lie in a node's system, kubelet or container runtime directory. |
 
 - `engines.warmStandby`: set `sizeLimit` when `warmStandby.enabled` is true.
@@ -91,9 +91,9 @@ Node and GPU placement inputs for `discover`, plus the interface, ports, and API
 | `engines.ports.ucxTcpPortRange` | | `LOW-HIGH` port range | LOW-HIGH, the ports UCX TCP listeners take. |
 | `engines.nodes` | | List of 2 to 64 | Explicit engine entries, replacing what `discover` derives from hosts or cluster nodes. When omitted, each host or selected node runs the fewest engines needed for at least two engines (splitting GPUs evenly, or packing by `gpusPerEngine` on Kubernetes). |
 | `engines.nodes[].node` | | DNS subdomain name, at most 253 characters | Host name in `spec.ssh.hosts` on SSH deployments, or Kubernetes node name on cluster deployments. Required. |
-| `engines.nodes[].gpus` | | 1 to 64 | Number of GPUs assigned to this engine. This value overrides `engines.gpusPerEngine` and the default even GPU split. |
-| `engines.nodes[].role` | | `prefill` or `decode` | Initial serving role for this engine: `prefill` or `decode`. Omit this field to let discover assign the initial role. |
-| `engines.nodes[].pin` | | `true` or `false` | Pin this engine to its initial role. When true, the role controller does not switch it. The autoscaler also does not cordon or remove it. Set `engines.nodes[].role` to choose prefill or decode, or omit it to pin what discover assigns. |
+| `engines.nodes[].gpus` | | 1 to 64 | GPUs assigned to this engine, overriding `engines.gpusPerEngine` and the default even GPU split. |
+| `engines.nodes[].role` | | `prefill` or `decode` | Initial serving role for this engine: `prefill` or `decode` (default: assigned by discover). |
+| `engines.nodes[].pin` | | `true` or `false` | Prevent the role controller from switching this engine's initial role and prevent the autoscaler from cordoning or removing it. |
 | `engines.nodes[].fabricInterface` | | Network interface name, 1 to 15 characters | The network interface that carries this engine's KV transfers, in place of `engines.fabricInterface` and the one discover derives. |
 | `engines.nodes[].rdma` | | Object | This engine's RDMA port settings, in place of `engines.rdma` and those discover derives. |
 | `engines.nodes[].rdma.gidIndex` | | 0 to 255 | The global identifier (GID) index of the HCA port. By default, discover selects the GID for RDMA over Converged Ethernet (RoCE) v2 that matches the fabric address, or GID 0 of an InfiniBand port. |

@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "8bed92a26e9fca79d2e204cff32b43b867ff7e62152cbbe62de38045299b0888"
+    "narwhal-inference.com/schema-sha256": "9eada3bc0395c07c74ff3e95cbdb063694c1e5524367168a9c0187fbebee8696"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -272,7 +272,7 @@ spec:
                           message: "set exactly one of persistentVolumeClaim, hostPath, nfs or csi"
                     warmStandby:
                       type: "object"
-                      description: "Checkpoint cache in host RAM for warm cordon and restore. On Kubernetes, each engine pod mounts a memory-backed emptyDir volume or a node tmpfsPath directory. On SSH hosts, narwhal deploy copies verified read-only checkpoint files into tmpfsPath."
+                      description: "Checkpoint cache in host RAM for warm cordon and restore"
                       properties:
                         enabled:
                           type: "boolean"
@@ -280,12 +280,12 @@ spec:
                           default: false
                         sizeLimit:
                           type: "string"
-                          description: "Maximum host RAM reserved for cached checkpoint files, such as 96Gi. Required when warmStandby.enabled is true"
+                          description: "Maximum host RAM reserved for cached checkpoint files, such as 96Gi"
                           maxLength: 32
                           pattern: "^(0*[1-9][0-9]*(\\.[0-9]+)?|0+\\.0*[1-9][0-9]*)(k|[MGTPE]|[KMGTPE]i)?$"
                         minHostRamReserveGib:
                           type: "integer"
-                          description: "Minimum free host RAM in GiB kept for the operating system and other processes. The discover stage fails if caching the checkpoint would leave less free RAM than this limit"
+                          description: "Minimum free host RAM in GiB that discover requires to remain after caching the checkpoint"
                           minimum: 1
                           maximum: 1048576
                           default: 32
@@ -401,19 +401,19 @@ spec:
                             pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
                           gpus:
                             type: "integer"
-                            description: "Number of GPUs assigned to this engine. This value overrides engines.gpusPerEngine and the default even GPU split"
+                            description: "GPUs assigned to this engine, overriding engines.gpusPerEngine and the default even GPU split"
                             minimum: 1
                             maximum: 64
                           role:
                             type: "string"
-                            description: "Initial serving role for this engine: prefill or decode. Omit this field to let discover assign the initial role"
+                            description: "Initial serving role for this engine: prefill or decode (default: assigned by discover)"
                             maxLength: 16
                             enum:
                               - "prefill"
                               - "decode"
                           pin:
                             type: "boolean"
-                            description: "Pin this engine to its initial role. When true, the role controller does not switch it. The autoscaler also does not cordon or remove it. Set engines.nodes[].role to choose prefill or decode, or omit it to pin what discover assigns."
+                            description: "Prevent the role controller from switching this engine's initial role and prevent the autoscaler from cordoning or removing it"
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -1044,7 +1044,7 @@ spec:
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                 autoscaling:
                   type: "object"
-                  description: "Automatic scaling of unpinned engines based on router demand. On Kubernetes, the controller calls the primary router that holds the narwhal-router Lease and reuses saved profiles."
+                  description: "Automatic scaling of unpinned engines from live router demand"
                   properties:
                     enabled:
                       type: "boolean"
@@ -1052,7 +1052,7 @@ spec:
                       default: false
                     minEngines:
                       type: "integer"
-                      description: "Minimum number of active engines kept in placement. Must be at least controller.minPrefill plus controller.minDecode"
+                      description: "Minimum active engines kept in placement (at least controller.minPrefill plus controller.minDecode)"
                       minimum: 2
                       maximum: 64
                     maxEngines:

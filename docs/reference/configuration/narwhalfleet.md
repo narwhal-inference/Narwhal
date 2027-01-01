@@ -70,7 +70,7 @@ A local fleet file has `local` in place of `engines`, and of the other sections 
 | `controller` | [SLO and role control](role-control.md) | The role controller of the routers. |
 | `serving` | [Serving](serving.md) | Admission, the queue, retries and request limits of the routers. |
 | `recovery` | [Engine recovery](recovery.md) | Rules for ejecting and readmitting failing engines. |
-| `autoscaling` | This page | Automatic scaling of unpinned engines based on router demand. |
+| `autoscaling` | This page | Automatic scaling of unpinned engines from live router demand. |
 | `profiling` | [Profiling, calibration and fabric](measurement.md) | The profiling sweep. |
 | `profiles` | [Profiling, calibration and fabric](measurement.md) | Maximum fit errors accepted by the profile stage. |
 | `calibration` | [Profiling, calibration and fabric](measurement.md) | The first-token calibration. |
@@ -133,12 +133,12 @@ The router pair on Kubernetes.
 
 ## `spec.autoscaling`
 
-Automatic scaling of unpinned engines based on router demand. On Kubernetes, the controller calls the primary router that holds the narwhal-router Lease and reuses saved profiles.
+Automatic scaling of unpinned engines from live router demand.
 
 | Field | Default | Values | Meaning |
 | --- | --- | --- | --- |
 | `autoscaling.enabled` | `false` | `true` or `false` | Add or remove unpinned engines automatically based on router demand. |
-| `autoscaling.minEngines` | | 2 to 64 | Minimum number of active engines kept in placement. Must be at least `controller.minPrefill` plus `controller.minDecode`. |
+| `autoscaling.minEngines` | | 2 to 64 | Minimum active engines kept in placement (at least `controller.minPrefill` plus `controller.minDecode`). |
 | `autoscaling.maxEngines` | | 2 to 64 | Maximum number of active engines allowed when demand rises. |
 | `autoscaling.targetUtilization` | `"0.75"` | Decimal, greater than 0 | Target utilization fraction for unpinned engines, from 0 to 1. |
 | `autoscaling.scaleDownStabilizationS` | `"300.0"` | Decimal, 0 or greater | Seconds that demand must stay below `targetUtilization` before the autoscaler cordons or removes an unpinned engine. |

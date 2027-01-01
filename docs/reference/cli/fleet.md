@@ -227,7 +227,7 @@ narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
 
 The target rules of `status` apply, except `cordon` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. With `--target ssh`, `cordon` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--skip-signature-check` needs `--release-manifest`.
 
-On an interactive terminal, `cordon` asks for confirmation unless `--yes` or `--format json` is set. It drains active requests from the selected engines. It then stops their processes to free GPU memory and keeps the cached checkpoint and saved profiles.
+On an interactive terminal, `cordon` asks for confirmation unless `--yes` or `--format json` is set. It drains active requests from the selected engines, stops their processes to free GPU memory, and keeps the cached checkpoint and saved profiles.
 
 ## `narwhal fleet restore`
 
@@ -256,7 +256,7 @@ narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] 
 
 The target rules of `status` apply, except `restore` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or `--all`. With `--target ssh`, `restore` requires a fleet file and a run directory. `--skip-signature-check` needs `--release-manifest`.
 
-`restore` checks the SHA-256 digest of the cached checkpoint in host RAM. It then starts each selected engine, checks its attestation, and returns it to placement. When the hardware and checkpoint digest match the saved run, `restore` reuses the saved profiles.
+`restore` checks the cached checkpoint digest in host RAM, starts each selected engine, verifies attestation, and returns it to placement. It reuses saved profiles when the hardware and checkpoint digest match the saved run.
 
 ## `narwhal fleet autoscale`
 

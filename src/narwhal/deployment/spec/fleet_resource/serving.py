@@ -264,16 +264,15 @@ _TARGET_UTIL["x-kubernetes-validations"] = [
 
 
 AUTOSCALING = object_field(
-    "Automatic scaling of unpinned engines based on router demand. On Kubernetes, the controller "
-    "calls the primary router that holds the narwhal-router Lease and reuses saved profiles.",
+    "Automatic scaling of unpinned engines from live router demand",
     {
         "enabled": boolean_field(
             "Add or remove unpinned engines automatically based on router demand",
             default=False,
         ),
         "minEngines": integer_field(
-            "Minimum number of active engines kept in placement. Must be at least "
-            "controller.minPrefill plus controller.minDecode",
+            "Minimum active engines kept in placement (at least controller.minPrefill plus "
+            "controller.minDecode)",
             spec_autoscaling.MIN_FLEET_ENGINES,
             MAX_ENGINES,
         ),

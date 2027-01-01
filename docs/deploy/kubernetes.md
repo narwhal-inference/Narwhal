@@ -117,7 +117,7 @@ spec:
 - Both engines must use compatible KV block sizes or page sizes.
 - Enough unpinned engines must remain to meet `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine fails or drains.
 
-If the pinned decode engine fails or drains, the role controller switches an unpinned engine to decode immediately. It does not wait for the cooldown or dwell timers.
+If the pinned decode engine fails or drains, the role controller switches an unpinned engine to decode without waiting for cooldown or dwell timers.
 
 ### Pin the release
 
@@ -186,9 +186,9 @@ spec:
       minHostRamReserveGib: 32
 ```
 
-During `discover`, the controller checks `MemAvailable` on each node for all engines placed on that node. Discovery fails if caching the checkpoint would leave less than `minHostRamReserveGib` GiB of free host RAM.
+During `discover`, the controller checks `MemAvailable` on each node and fails if caching the checkpoint would leave less than `minHostRamReserveGib` GiB free.
 
-To keep cached files across pod restarts, set `tmpfsPath` to a `tmpfs` directory on the node. The Helm release must include `hostPath` in `modelVolumeSources` and list the path prefix in `modelHostPathPrefixes`.
+To keep cached files across pod restarts, set `tmpfsPath` to a node `tmpfs` directory allowed by `modelVolumeSources` and `modelHostPathPrefixes` in the Helm release.
 
 For cordon and restore commands, see [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby). For all fields, see [Engines and model](../reference/configuration/engines.md#warm-standby).
 
@@ -212,9 +212,9 @@ spec:
       - gpu2
 ```
 
-`narwhal deploy plan` checks `minEngines`, `maxEngines`, `targetUtilization`, and `swingShapes` offline. `minEngines` must be at least `controller.minPrefill` plus `controller.minDecode`. Every group in `swingShapes` must exist in the fleet and contain only unpinned engines.
+`narwhal deploy plan` checks `minEngines`, `maxEngines`, `targetUtilization`, and `swingShapes` offline. `minEngines` must be at least `controller.minPrefill` plus `controller.minDecode`, and `swingShapes` can list only unpinned groups in the fleet.
 
-If you set `spec.controlTokenSecret`, grant the controller ServiceAccount `get` access to that Secret. The autoscaler uses that token to call the primary router.
+If you set `spec.controlTokenSecret`, grant the controller ServiceAccount `get` access to that Secret so the autoscaler can call the primary router.
 
 For scaling modes and router failover, see [Autoscale unpinned engines](../operate/membership.md#autoscale-swing-engines). For all fields, see [NarwhalFleet](../reference/configuration/narwhalfleet.md#specautoscaling) and [NarwhalFleet status](../reference/configuration/status.md).
 
