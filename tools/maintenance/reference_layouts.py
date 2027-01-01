@@ -285,7 +285,7 @@ def header(layout: Layout) -> list[str]:
     if layout.kubernetes:
         if layout.explicit_nodes:
             paragraphs = [
-                f"Reference layout for {layout.title}, documented at {layout.url}.",
+                f"The reference layout for {layout.title}, which {layout.url} deploys.",
                 f"It configures {layout.machines_text}. Each field shows an example value under a "
                 "Set: comment.",
                 "If the pinned decode engine on gpu-a fails or drains, the role controller "

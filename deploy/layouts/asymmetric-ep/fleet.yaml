@@ -1,6 +1,7 @@
-# Reference layout for a pinned expert-parallel decode engine and unpinned engines on Kubernetes,
-# documented at
-# https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools.
+# The reference layout for a pinned expert-parallel decode engine and unpinned engines on
+# Kubernetes, which
+# https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools
+# deploys.
 # It configures one pinned DEP4 decode engine on gpu-a and two unpinned TP2 engines on gpu-b and
 # gpu-c. Each field shows an example value under a Set: comment.
 # If the pinned decode engine on gpu-a fails or drains, the role controller switches one unpinned
