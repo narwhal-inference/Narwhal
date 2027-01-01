@@ -251,7 +251,7 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "warm_standby": Key(
         "Object",
-        "Host-RAM checkpoint prestaging and headroom limits for warm-standby engines. Optional.",
+        "Host-RAM checkpoint cache and memory reserve limits for warm standby. Optional.",
     ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
@@ -484,7 +484,7 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.enabled": Key(
         "`true` or `false`",
-        "Enable automatic swing engine reconciliation across warm standby or StatefulSets.",
+        "Scale unpinned swing engines automatically through warm standby or StatefulSets.",
     ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
@@ -554,32 +554,32 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.scale_down_stabilization_s": Key(
         "0 or greater",
-        "Seconds sustained below target utilization before draining or cordoning a swing engine.",
+        "Seconds demand must stay below `autoscaling.target_utilization` before cordoning or "
+        "removing a swing engine.",
     ),
     "autoscaling.poll_interval_s": Key(
         "Greater than 0",
-        "Seconds between autoscaler checks against the Lease-holding primary router.",
+        "Seconds between autoscaling checks against the primary router.",
     ),
     "autoscaling.swing_shapes": Key(
         "List of shape group names, such as `gpu2`",
-        "Unpinned engine shape groups eligible for scaling. Empty permits every unpinned shape.",
+        "Unpinned engine shape groups to scale. Empty allows every unpinned shape.",
     ),
     "warm_standby.enabled": Key(
         "`true` or `false`",
-        "Enable host-RAM checkpoint prestaging for warm-standby engine restore.",
+        "Cache verified checkpoint shards in host RAM for warm restore.",
     ),
     "warm_standby.size_limit": Key(
         "Positive Kubernetes memory quantity",
-        "Maximum host RAM reserved for prestaged checkpoint shards. Required when enabled.",
+        "Maximum host RAM reserved for cached checkpoint shards. Required when enabled.",
     ),
     "warm_standby.min_host_ram_reserve_gib": Key(
         "1 to 1048576",
-        "Minimum free host RAM in GiB reserved for the operating system and secondary workloads.",
+        "Minimum free host RAM in GiB kept for the operating system and other processes.",
     ),
     "warm_standby.tmpfs_path": Key(
         "Absolute directory path",
-        "Bounded host `tmpfs` mount path on SSH hosts or Kubernetes nodes that caches read-only "
-        "checkpoint shards.",
+        "Host `tmpfs` directory on SSH hosts or Kubernetes nodes for cached checkpoint shards.",
     ),
 }
 
@@ -916,9 +916,9 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "Warm standby",
                 "spec:engines/warmStandby",
-                before="Opt-in host-RAM checkpoint prestaging for cordoned engines. "
-                "`discover` checks host `MemAvailable` and refuses to pin shards when free RAM "
-                "would fall below `minHostRamReserveGib`.",
+                before="Host-RAM checkpoint cache for cordoned engines. `discover` checks host "
+                "`MemAvailable` and refuses to cache shards if free RAM would drop below "
+                "`minHostRamReserveGib`.",
                 level=3,
             ),
             Section(
@@ -1279,13 +1279,13 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "`autoscaling`",
                 "file:autoscaling",
-                after="Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand "
-                "while excluding `P2` arrivals, decode tokens, and refusals.",
+                after="Set `autoscaling` to scale unpinned swing engines from `P0` and `P1` "
+                "demand. The policy ignores `P2` traffic and refusals.",
             ),
             Section(
                 "`warm_standby`",
                 "file:warm_standby",
-                after="Set `warm_standby` to record host-RAM checkpoint prestaging settings for "
+                after="Set `warm_standby` to configure the host-RAM checkpoint cache for "
                 "`narwhal fleet cordon` and `narwhal fleet restore`.",
             ),
             Section(

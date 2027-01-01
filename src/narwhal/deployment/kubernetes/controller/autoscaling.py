@@ -558,7 +558,7 @@ class Autoscaler:
         cordon_store: fleet_warm_standby.CordonStore,
         open_primary: fleet_autoscaling.PrimaryResolver,
     ) -> dict[str, Any]:
-        """Drain one eligible swing engine, stop its pod to 0 MiB GPU HBM, and record cordon."""
+        """Drain one swing engine, stop its pod to free GPU memory, and record the cordon."""
         fleet_engines = list(fleet_doc.get("engines") or [])
         victim = fleet_autoscaling.select_scale_in_victim(
             member_rows,

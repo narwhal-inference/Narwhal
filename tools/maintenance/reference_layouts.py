@@ -287,10 +287,10 @@ def header(layout: Layout) -> list[str]:
         if layout.explicit_nodes:
             paragraphs = [
                 f"The reference layout for {layout.title}, which {layout.url} documents.",
-                f"It holds the inputs for {layout.machines_text}. Each input has an example value "
-                "under a Set: comment.",
-                "Because the two swing engines remain unpinned, draining or ejecting the pinned "
-                "decode engine promotes one surviving swing engine to decode without stalling.",
+                f"It configures {layout.machines_text}. Each input has an example value under a "
+                "Set: comment.",
+                "The two swing engines stay unpinned. If the pinned decode engine drains or "
+                "fails, the role controller promotes one swing engine to decode.",
                 "Copy it to narwhal-fleet.yaml, set each value to your cluster's, and check it "
                 "with narwhal deploy plan --target kubernetes --model <config.json>.",
                 f"Every field: {deploy_init.FLEET_PAGE}",

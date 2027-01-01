@@ -224,7 +224,7 @@ def validate_host_ram_headroom(
     require_tmpfs: bool = False,
     pods_on_node: int = 1,
 ) -> None:
-    """Refuse checkpoint pinning when host RAM or tmpfs capacity violates warm-standby limits."""
+    """Refuse to cache shards when free host RAM or tmpfs capacity violates warm-standby limits."""
     host = observation.host
     if (
         observation.checkpoint_bytes is not None

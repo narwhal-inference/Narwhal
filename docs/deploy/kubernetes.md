@@ -83,7 +83,7 @@ When all engines request the same GPU count, the controller creates one `Statefu
 
 ### Run asymmetric expert-parallel pools
 
-Set `role: decode` and `pin: true` in `spec.engines.nodes` to pair a wide expert-parallel decode engine with elastic swing engines. See the annotated [asymmetric-ep reference manifest](https://github.com/narwhal-inference/Narwhal/blob/main/deploy/layouts/asymmetric-ep/fleet.yaml).
+Set `role: decode` and `pin: true` in `spec.engines.nodes` to pair a wide expert-parallel decode engine with unpinned swing engines. For a complete manifest, see [`deploy/layouts/asymmetric-ep/fleet.yaml`](https://github.com/narwhal-inference/Narwhal/blob/main/deploy/layouts/asymmetric-ep/fleet.yaml).
 
 ```yaml
 spec:
@@ -110,14 +110,14 @@ spec:
         value: "2"
 ```
 
-`narwhal deploy plan --target kubernetes --model <config.json>` validates every active prefill-to-decode pair against backend KV connector rules:
+`narwhal deploy plan --target kubernetes --model <config.json>` and live attestation check four rules across every prefill-to-decode pair:
 
-- Tensor-parallel divisibility and decode context-parallel size compatibility.
-- Grouped-query attention KV head limits, or Multi-head Latent Attention compatibility.
-- Matching block or page sizes across paired engines.
-- Survival floors so remaining swing engines still meet `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine leaves.
+- Compatible tensor-parallel and decode context-parallel shard counts (`tensor_parallel / dcp_size`).
+- Grouped-query attention KV head limits, or Multi-head Latent Attention (MLA) support across differing shard counts.
+- Matching KV block or page sizes.
+- Enough unpinned swing engines to keep `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine leaves.
 
-At runtime, draining or ejecting the pinned decode engine wakes the role controller immediately. The controller promotes a surviving swing engine to decode without waiting for cooldown or dwell timers.
+If the pinned decode engine drains or fails, the role controller promotes a swing engine to decode immediately, skipping cooldown and dwell timers.
 
 ### Pin the release
 
@@ -173,7 +173,7 @@ kubectl create secret generic model-token --namespace narwhal \
 
 ### Keep checkpoints warm in host RAM
 
-Skip this step unless you cordon and restore engines for elastic capacity.
+Skip this step unless you cordon and restore engines.
 
 Set `spec.engines.warmStandby` to mount a memory-backed `emptyDir` volume with `sizeLimit` on every engine pod:
 
@@ -186,13 +186,17 @@ spec:
       minHostRamReserveGib: 32
 ```
 
-During `discover`, the controller checks per-node `MemAvailable` against every engine placed on that node. It refuses to pin shards if free host RAM would fall below `minHostRamReserveGib`. Set `tmpfsPath` to a pre-mounted node `tmpfs` directory allowed by `modelVolumeSources` and `modelHostPathPrefixes` to retain cached shards across pod deletion. Leaving `warmStandby` unset or `enabled: false` keeps engine pod manifests unchanged. See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) and [Engines and model](../reference/configuration/engines.md#warm-standby).
+During `discover`, the controller checks per-node `MemAvailable` across all engines placed on that node. It refuses to cache shards if free host RAM would drop below `minHostRamReserveGib`.
+
+To keep cached shards across pod deletion, set `tmpfsPath` to a node `tmpfs` directory. Allow `hostPath` in `modelVolumeSources` and list the path prefix in `modelHostPathPrefixes`.
+
+See [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby) for runtime commands, and [Engines and model](../reference/configuration/engines.md#warm-standby) for all fields.
 
 ### Autoscale swing engines
 
 Skip this step to keep a fixed engine count.
 
-Set `spec.autoscaling` to adjust unpinned swing engines from live router demand:
+Set `spec.autoscaling` to scale unpinned swing engines from live router demand:
 
 ```yaml
 spec:
@@ -206,15 +210,11 @@ spec:
       - gpu2
 ```
 
-`narwhal deploy plan` validates `minEngines`, `maxEngines`, `targetUtilization`, and `swingShapes` offline before touching the cluster. The controller rejects `minEngines` below `controller.minPrefill` plus `controller.minDecode` and rejects pinned or unknown shapes in `swingShapes`.
+`narwhal deploy plan` validates `minEngines`, `maxEngines`, `targetUtilization`, and `swingShapes` offline. `minEngines` must be at least `controller.minPrefill` plus `controller.minDecode`, and `swingShapes` cannot list pinned or unknown shapes.
 
-While serving, the controller coordinates only with the router holding Lease `narwhal-router` and updates `status.autoscaling`. Membership changes reuse `/narwhal-state` profiles without spawning `discover`, `profile`, or `preflight` gate Jobs. When a fleet supplies a custom `spec.controlTokenSecret`, grant the controller ServiceAccount `get` access on that Secret so the autoscaler can call the primary router.
+If you set a custom `spec.controlTokenSecret`, grant the controller ServiceAccount `get` permission on that Secret so the autoscaler can call the primary router.
 
-- With `spec.engines.warmStandby.enabled` set to `true`, the controller cordons idle swing pods after `scaleDownStabilizationS` and restores them from host RAM on demand.
-- Without warm standby, the controller scales unpinned swing `StatefulSet` `spec.replicas` and runs live router `join` and `remove` calls.
-- If `router-0` fails over to `router-1` mid-scale, the controller switches to the new Lease holder and completes the transition without stranding pods.
-
-See [NarwhalFleet](../reference/configuration/narwhalfleet.md#specautoscaling) and [Autoscale swing engines](../operate/membership.md#autoscale-swing-engines).
+For scaling modes and router failover behavior, see [Autoscale swing engines](../operate/membership.md#autoscale-swing-engines). For all fields, see [NarwhalFleet](../reference/configuration/narwhalfleet.md#specautoscaling) and [NarwhalFleet status](../reference/configuration/status.md).
 
 ## Supply your own secrets
 

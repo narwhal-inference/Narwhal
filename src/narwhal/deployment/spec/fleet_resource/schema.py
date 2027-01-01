@@ -334,27 +334,27 @@ _STATUS = object_field(
             map_keys=["nonce"],
         ),
         "autoscaling": object_field(
-            "Latest autoscaling reconciliation state reported by the controller",
+            "Latest autoscaling state reported by the controller",
             {
                 "mode": string_field(
-                    "Active actuation mode: warmStandby or statefulSet",
+                    "Scaling mode: warmStandby or statefulSet",
                     32,
                     enum=["warmStandby", "statefulSet"],
                 ),
-                "activeEngines": integer_field("Active engines observed on the primary", 0, 1024),
-                "desiredEngines": integer_field("Clamped target active engine count", 0, 1024),
-                "cordonedEngines": integer_field(
-                    "Engines currently cordoned in warm standby", 0, 1024
+                "activeEngines": integer_field("Active engines on the primary router", 0, 1024),
+                "desiredEngines": integer_field(
+                    "Target active engine count within minEngines and maxEngines", 0, 1024
                 ),
+                "cordonedEngines": integer_field("Engines cordoned in warm standby", 0, 1024),
                 "leaseHolder": string_field("Router pod holding Lease narwhal-router", 253),
                 "membershipGeneration": integer_field(
-                    "Last observed router membership generation", 0, 2**31 - 1
+                    "Latest observed router membership generation", 0, 2**31 - 1
                 ),
-                "lastAction": string_field("Most recent autoscaling outcome", 64),
+                "lastAction": string_field("Latest autoscaling outcome", 64),
                 "lastActionTime": string_field(
                     "When autoscaling last changed fleet size", TIME, format="date-time"
                 ),
-                "error": string_field("Last autoscaling error message", 1024),
+                "error": string_field("Latest autoscaling error", 1024),
             },
         ),
     },

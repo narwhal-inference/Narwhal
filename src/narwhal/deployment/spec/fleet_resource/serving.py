@@ -264,11 +264,11 @@ _TARGET_UTIL["x-kubernetes-validations"] = [
 
 
 AUTOSCALING = object_field(
-    "Automatic swing engine scaling from live router demand. Coordinates with the primary "
-    "router holding Lease narwhal-router without running gate Jobs.",
+    "Automatic swing-engine scaling from live router demand. On Kubernetes, the controller calls "
+    "the primary router holding Lease narwhal-router and skips gate Jobs.",
     {
         "enabled": boolean_field(
-            "Reconcile active swing engines automatically against router demand",
+            "Scale unpinned swing engines automatically from router demand",
             default=False,
         ),
         "minEngines": integer_field(
@@ -284,17 +284,18 @@ AUTOSCALING = object_field(
         ),
         "targetUtilization": _TARGET_UTIL,
         "scaleDownStabilizationS": decimal_field(
-            "Seconds demand must stay below target before scaling in or cordoning swing engines",
+            "Seconds demand must stay below targetUtilization before cordoning or removing a "
+            "swing engine",
             positive=False,
             default=str(spec_autoscaling.DEFAULT_SCALE_DOWN_STABILIZATION_S),
         ),
         "pollIntervalS": decimal_field(
-            "Seconds between autoscaling reconciliation checks",
+            "Seconds between autoscaling checks",
             positive=True,
             default=str(spec_autoscaling.DEFAULT_POLL_INTERVAL_S),
         ),
         "swingShapes": array_field(
-            "Engine shape group names eligible for swing scaling, such as gpu2",
+            "Unpinned engine shape groups to scale, such as gpu2",
             string_field("One engine shape group name", 32, pattern=spec_autoscaling.SHAPE_PATTERN),
             MAX_ENGINES,
         ),

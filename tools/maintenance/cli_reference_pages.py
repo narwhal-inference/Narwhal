@@ -701,10 +701,10 @@ PAGES: tuple[Page, ...] = (
                     "With `--target ssh`, `cordon` requires a fleet file and a run directory. "
                     "`--deadline` is positive and at most 86400. `--skip-signature-check` "
                     "needs `--release-manifest`.\n\n"
-                    "On an interactive terminal, `cordon` prompts for confirmation unless "
-                    "`--yes` or `--format json` is set. It drains selected engines, stops "
-                    "their processes to release GPU memory, and keeps their host-RAM "
-                    "checkpoint cache and profiles.",
+                    "On an interactive terminal, `cordon` asks for confirmation unless `--yes` "
+                    "or `--format json` is set. It drains the selected engines and stops their "
+                    "processes to free GPU memory. It keeps the host-RAM checkpoint cache and "
+                    "saved profiles.",
                 ),
                 (
                     "restore",
@@ -712,9 +712,9 @@ PAGES: tuple[Page, ...] = (
                     "local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or "
                     "`--all`. With `--target ssh`, `restore` requires a fleet file and a run "
                     "directory. `--skip-signature-check` needs `--release-manifest`.\n\n"
-                    "`restore` verifies the host-RAM checkpoint cache digest, restarts each "
-                    "cordoned engine without reprofiling when pins match, checks attestation, "
-                    "and readmits it to placement.",
+                    "`restore` verifies the host-RAM checkpoint digest, starts each cordoned "
+                    "engine, checks attestation, and readmits it to placement. It reuses saved "
+                    "profiles when hardware and checkpoint digests match.",
                 ),
                 (
                     "autoscale",
@@ -723,10 +723,10 @@ PAGES: tuple[Page, ...] = (
                     "fleet file must set `spec.autoscaling.enabled` to `true`. "
                     "`--poll-interval` and `--timeout` are positive. `--skip-signature-check` "
                     "needs `--release-manifest`.\n\n"
-                    "With `--once`, `autoscale` runs one reconciliation cycle and exits with "
-                    "status 0 when the cycle succeeds. Without `--once`, it polls on "
-                    "`--poll-interval` (or `spec.autoscaling.pollIntervalS`) until `SIGINT` "
-                    "or `SIGTERM` stops it cleanly.",
+                    "With `--once`, `autoscale` runs one scaling check and exits with status 0 "
+                    "on success. Without `--once`, it polls every `--poll-interval` seconds "
+                    "(default `spec.autoscaling.pollIntervalS`) until `SIGINT` or `SIGTERM` "
+                    "stops it.",
                 ),
                 (
                     "reset",

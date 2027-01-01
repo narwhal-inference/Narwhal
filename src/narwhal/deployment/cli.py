@@ -870,7 +870,7 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--autoscale-poll-interval",
         metavar="SECONDS",
-        help="reconciliation poll interval in seconds in spec.autoscaling.pollIntervalS",
+        help="autoscaling check interval in seconds in spec.autoscaling.pollIntervalS",
     )
     action.add_argument(
         "--swing-shape",

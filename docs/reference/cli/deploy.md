@@ -95,7 +95,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--max-engines` | integer | | Maximum active engine count in spec.autoscaling.maxEngines. |
 | `--target-utilization` | string | | Target swing utilization fraction in spec.autoscaling.targetUtilization, from 0 to 1. |
 | `--scale-down-stabilization` | string | | Scale-down stabilization window in seconds in spec.autoscaling.scaleDownStabilizationS. |
-| `--autoscale-poll-interval` | string | | Reconciliation poll interval in seconds in spec.autoscaling.pollIntervalS. |
+| `--autoscale-poll-interval` | string | | Autoscaling check interval in seconds in spec.autoscaling.pollIntervalS. |
 | `--swing-shape` | string, repeatable | | Engine shape group names in spec.autoscaling.swingShapes, such as gpu2. |
 | `--node` | string, repeatable | | Explicit node names in spec.engines.nodes for `--target kubernetes`. |
 | `--node-role` | `ENGINE=ROLE`, repeatable | | Initial role (prefill or decode) for one spec.engines.nodes entry, such as 1=prefill. |
