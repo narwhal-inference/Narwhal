@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import pty
@@ -322,11 +323,14 @@ def test_a_command_keeps_the_look_and_ignores_modules_in_this_directory(tmp_path
     assert subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
 
 
+ASK = ("fleet", "ask", "--target", "local", "--run", "/runs/a")
+
+
 @pytest.fixture
 def with_fleet(source, monkeypatch):
     """Host of an app that follows one fleet, and the commands that it ran."""
     line = Scripted(answer(), repeat=True)
-    board = Board(lambda: [source()], connect=lambda _: line)
+    board = Board(lambda: [dataclasses.replace(source(), ask=ASK)], connect=lambda _: line)
     board.refresh()
     assert line.asked.wait(5)
     ran = []
@@ -351,8 +355,26 @@ def test_ask_runs_the_chat_of_the_chosen_fleet(with_fleet, capsys):
     app, ran = with_fleet
     app._run("ask", "/runs/a")
 
-    assert ran == [("fleet", "ask", "--target", "local", "--run", "/runs/a")]
+    assert ran == [ASK]
     assert "$ narwhal fleet ask --target local --run /runs/a" in capsys.readouterr().out
+
+
+def test_a_fleet_is_saved_from_the_app_and_a_mistake_is_answered(with_fleet, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    app, sent = with_fleet[0], []
+    monkeypatch.setattr(app, "_send", sent.append)
+
+    app._handle({"type": "save", "name": "lab", "location": "me@lab:runs/dev"})
+    app._handle({"type": "save", "name": "lab", "location": "me@lab:runs/other"})
+    app._handle({"type": "save", "name": "new", "location": "missing.yaml"})
+
+    answers = [one for one in sent if one["type"] == "saved"]
+    assert [(one["location"], one["error"][:22]) for one in answers] == [
+        ("me@lab:runs/dev", ""),
+        ("", "lab already names me@l"),
+        ("", "no fleet file or run d"),
+    ]
+    assert host.names.load()["lab"].host == "me@lab"
 
 
 def views(app, monkeypatch, *asked):

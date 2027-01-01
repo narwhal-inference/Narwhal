@@ -115,11 +115,12 @@ class RemoteRun:
         path, origin = folder / "router.sock", urlsplit(self.address)
         process = subprocess.Popen(
             [
-                *[*self._ssh, *OPTIONS, "-N", "-T"],
+                *[*self._ssh, *OPTIONS, "-T"],
                 *["-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindMask=0177"],
                 *["-L", f"{path}:{origin.hostname}:{origin.port}", "--", self.host],
+                "exec cat >/dev/null",
             ],
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             start_new_session=True,

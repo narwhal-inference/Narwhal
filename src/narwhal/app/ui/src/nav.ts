@@ -6,7 +6,8 @@ export type Place =
   | {page: 'home'}
   | {page: 'fleet'; fleet: string; name: string; engine?: string}
   | {page: 'area'; area: string; command?: string}
-  | {page: 'find'};
+  | {page: 'find'}
+  | {page: 'add'};
 
 export type PageProps<P extends Place['page']> = {
   place: Extract<Place, {page: P}>;
@@ -19,6 +20,8 @@ export type PageProps<P extends Place['page']> = {
   run: (name: string, fleet?: string) => void;
   view: View | null;
   look: (fleet: string, engine: string, name: string) => void;
+  save: (name: string, location: string) => void;
+  refused: string;
   say: (text: string) => void;
   memory: Record<string, unknown>;
 };
@@ -64,7 +67,7 @@ export function problems(state: State): Problem[] {
   return state.fleets.flatMap((fleet): Problem[] => {
     const at = {fleet: fleet.location, name: fleet.name};
     if (!fleet.reachable) {
-      if (fleet.waiting) return [];
+      if (fleet.waiting || fleet.trouble === 'stopped') return [];
       const silent = fleet.silent_s === null ? '' : ` for ${Math.round(fleet.silent_s)} s`;
       return [{...at, why: `${fleet.trouble}${silent}`, token: 'bad'}];
     }

@@ -4,7 +4,7 @@ import {choice, type PageProps, step, usePress} from '../nav.js';
 
 const START: [name: string, label: string, note: string][] = [
   ['start local', 'Start a fleet here', 'a small model on four engines'],
-  ['connect', 'Connect to a fleet', 'narwhal-fleet.yaml in this directory'],
+  ['add', 'Connect to a fleet', 'on this computer, over SSH, or on Kubernetes'],
   ['dev demo', 'Try the demo', 'watch engines change roles'],
 ];
 
@@ -20,6 +20,7 @@ export function Start({state, areas, version, status, go, run, memory}: PageProp
     const id = items[chosen.at]?.[0];
     if (by !== 0) chosen.move(by);
     else if (key.return && id?.startsWith('area ')) go({page: 'area', area: id.slice(5)});
+    else if (key.return && id === 'add') go({page: 'add'});
     else if (key.return && id) run(id);
   });
   const list = slice(items.length, chosen.at, inside(rows) - top.length - 4);
@@ -29,7 +30,7 @@ export function Start({state, areas, version, status, go, run, memory}: PageProp
       path={['narwhal']}
       top={top}
       body={[...shown, ...(list.more ? [extent(list.from, list.size, items.length, 'choices')] : [])]}
-      foot={[status ? [s(status, 'info')] : [s(items[chosen.at]?.[0].startsWith('area') === false ? 'Press enter to run it in this terminal' : '', 'muted')], hints([[glyph.up(), 'move'], ['enter', 'open'], ['/', 'find'], ['q', 'quit']])]}
+      foot={[status ? [s(status, 'info')] : [s(/^(start local|dev demo)$/.test(items[chosen.at]?.[0] ?? '') ? 'Press enter to run it in this terminal' : '', 'muted')], hints([[glyph.up(), 'move'], ['enter', 'open'], ['/', 'find'], ['q', 'quit']])]}
     />
   );
 }

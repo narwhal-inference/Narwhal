@@ -28,8 +28,11 @@ def answer(
 class Scripted:
     """Connection that gives prepared answers and signals its use."""
 
+    paced = False
+
     def __init__(self, *answers: Any, repeat: bool = False) -> None:
         self.answers, self.repeat = list(answers), repeat
+        self.about: dict[str, Any] = {}
         self.asked, self.closed = threading.Event(), threading.Event()
 
     def fetch(self) -> tuple[dict[str, Any], str]:

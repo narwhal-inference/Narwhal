@@ -165,10 +165,7 @@ RUNS: dict[str, tuple[Argv, ...]] = {
         ("deploy", "init", "--target", "local"),
         ("deploy", "run", "--target", "local"),
     ),
-    "connect": (("fleet", "watch"),),
 }
-
-FLEET_RUNS: dict[str, Argv] = {"ask": ("fleet", "ask", "--target", "local")}
 
 
 def describe(summaries: dict[str, str]) -> list[dict[str, Any]]:

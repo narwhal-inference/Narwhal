@@ -808,6 +808,12 @@ class Loaded:
     release: release_manifest.Manifest | None = None
 
 
+def _anchored(document: dict[str, Any], base: Path) -> dict[str, Any]:
+    spec = document["spec"]
+    files = {key: str(base / str(spec["ssh"][key])) for key in ("knownHosts", "secretsFile")}
+    return {**document, "spec": {**spec, "ssh": {**spec["ssh"], **files}}}
+
+
 def load(
     path: Path,
     *,
@@ -818,12 +824,15 @@ def load(
     release_file: Path | None = None,
     fetcher: Callable[[str], bytes] = release_manifest.fetch,
     signed: bool = False,
+    base: Path | None = None,
 ) -> Loaded:
     """Load and validate a `NarwhalFleet` file and build its `target` stage environment."""
     document = read_document(path)
     problems = check_document(document, target=target)
     if problems:
         raise InputError(problems)
+    if base is not None and target == "ssh":
+        document = _anchored(document, base)
     secrets: dict[str, Any] = {}
     if target == "ssh":
         secrets = read_secrets(Path(str(document["spec"]["ssh"]["secretsFile"])))

@@ -8,6 +8,7 @@ from typing import Any
 
 from ..deployment import logs as deploy_logs
 from ..fleet import explain as fleet_explain
+from ..fleet.names import SavedFleet
 from ..observability import journal_cli
 
 TAIL = 400
@@ -38,8 +39,8 @@ def _progress(seen: object, needed: object, show: Callable[[Any], str]) -> str |
     return show(seen) if needed is None else f"{show(seen)} of {show(needed)} needed"
 
 
-def explain(state: Mapping[str, Any], router: str) -> list[Row]:
-    document = fleet_explain.build_explanation(state, router=router, target="local")
+def explain(state: Mapping[str, Any], target: str) -> list[Row]:
+    document = fleet_explain.build_explanation(state, router="", target=target)
     scoring, evidence, guards = document["scoring"], document["evidence"], document["guards"]
     split, floors = document["split"], document["floors"]
     seconds, percent = fleet_explain._fmt_s, fleet_explain._fmt_pct
@@ -194,6 +195,14 @@ def journal(root: Path, engine: str) -> list[Row]:
             ]
         )
     return shown
+
+
+def elsewhere(view: str, name: str, saved: SavedFleet) -> str:
+    if saved.host:
+        return f"the {view} of this fleet is on {saved.host}; open narwhal there to read it"
+    if view == "logs":
+        return f"to read the logs of this fleet, run narwhal deploy logs --fleet {name}"
+    return "the request journal is on the router's host"
 
 
 FILES: dict[str, Callable[[Path, str], list[Row]]] = {"logs": logs, "journal": journal}

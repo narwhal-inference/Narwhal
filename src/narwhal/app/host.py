@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from .. import __version__
+from ..fleet import names
 from ..terminal.console import color_mode, theme_mode
 from ..terminal.help_formatter import _SENTENCE_SPLIT
 from . import areas, look, node
@@ -155,12 +156,10 @@ class Host:
         return INTERRUPTED if interrupted.is_set() else status
 
     def _commands(self, name: str, fleet: object) -> tuple[areas.Argv, ...]:
-        if name not in areas.FLEET_RUNS:
+        if name != "ask":
             return areas.RUNS.get(name, ())
         tracker = self._board.tracker(str(fleet))
-        if tracker is None:
-            return ()
-        return ((*areas.FLEET_RUNS[name], "--run", tracker.source.location),)
+        return (tracker.source.ask,) if tracker is not None and tracker.source.ask else ()
 
     def _run(self, name: str, fleet: object = None) -> None:
         status = 0
@@ -185,6 +184,19 @@ class Host:
             self._run(str(message.get("name")), message.get("fleet"))
         elif message.get("type") == "view":
             self._views.put(message)
+        elif message.get("type") == "save":
+            self._save(str(message.get("name")), str(message.get("location")))
+
+    def _save(self, name: str, location: str) -> None:
+        answer = {"type": "saved", "name": name, "location": "", "error": ""}
+        try:
+            answer["location"] = names.add(name, location or None).location
+        except (OSError, ValueError) as error:
+            answer["error"] = str(error)
+        else:
+            self._board.refresh()
+            self._send(self._board.snapshot())
+        self._send(answer)
 
     def _read_views(self) -> None:
         while (message := self._views.get()) is not None:

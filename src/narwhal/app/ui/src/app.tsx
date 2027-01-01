@@ -2,6 +2,7 @@ import {type Key, useApp, useInput} from 'ink';
 import {useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {setLook} from './draw.js';
 import {type PageProps, type Place, type Press, Pressed} from './nav.js';
+import {Add} from './pages/add.js';
 import {Area} from './pages/area.js';
 import {Find} from './pages/find.js';
 import {Splash, SPLASH_MS} from './pages/splash.js';
@@ -21,6 +22,7 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
   const [stack, setStack] = useState<Place[]>([{page: 'home'}]);
   const [status, setStatus] = useState('');
   const [view, setView] = useState<View | null>(null);
+  const [refused, setRefused] = useState('');
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   const memory = useRef<Record<string, unknown>>({});
   const resume = useRef<(() => void) | null>(null);
@@ -37,6 +39,13 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
         } else if (message.type === 'areas') setAreas(message.areas);
         else if (message.type === 'state') setState(message);
         else if (message.type === 'view') setView(message);
+        else if (message.type === 'saved') {
+          setRefused(message.error);
+          if (message.error) return;
+          memory.current['home:fleets'] = {id: message.location, at: 0};
+          setStack([{page: 'home'}]);
+          setStatus(`${message.name} is saved`);
+        }
         else {
           setStatus(outcome(message));
           resume.current?.();
@@ -66,11 +75,12 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     const [next] = keys.current;
     if (!next || !hello) return;
     const [input, key] = next;
+    const typing = here.page === 'find' || here.page === 'add';
     if (loading) {
       if (input === 'q') exit();
       else if (!seen) setSeen(true);
-    } else if (here.page !== 'find' && input === 'q') exit();
-    else if (here.page !== 'find' && (input === '/' || (key.ctrl && input === 'k'))) setStack([...stack, {page: 'find'}]);
+    } else if (!typing && input === 'q') exit();
+    else if (!typing && (input === '/' || (key.ctrl && input === 'k'))) setStack([...stack, {page: 'find'}]);
     else page.current(input, key);
     keys.current.shift();
     redraw();
@@ -90,6 +100,11 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     status,
     view,
     look,
+    refused,
+    save: (name: string, location: string) => {
+      setRefused('');
+      link.send({type: 'save', name, location});
+    },
     memory: memory.current,
     say: setStatus,
     back: () => {
@@ -98,6 +113,7 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     },
     go: (place: Place, replace = false) => {
       setStatus('');
+      setRefused('');
       if (place.page === 'fleet' && place.engine) memory.current[`fleet:${place.fleet}`] = {id: place.engine, at: 0};
       if (place.page === 'area' && place.command) memory.current[`area:${place.area}`] = {id: place.command, at: 0};
       setStack(places => [...(replace ? places.slice(0, -1) : places), place]);
@@ -120,6 +136,8 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
         <Fleet key={key} place={here} {...shared} />
       ) : here.page === 'area' ? (
         <Area key={key} place={here} {...shared} />
+      ) : here.page === 'add' ? (
+        <Add key={key} place={here} {...shared} />
       ) : here.page === 'find' ? (
         <Find key={key} place={here} {...shared} />
       ) : state.fleets.length === 0 ? (
