@@ -1,0 +1,1 @@
+**Expert-parallel and asymmetric pools:** vLLM and SGLang engines attest expert-parallel ranks and pair pinned wide-EP decode engines with unpinned pools, reaching 94.81% attainment on 8x B200 vLLM Qwen3-235B phase shifts.
