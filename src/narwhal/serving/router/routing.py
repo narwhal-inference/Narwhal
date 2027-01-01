@@ -129,6 +129,7 @@ class NarwhalRouter:
         self._clock = clock
         self.profiles = ProfileStore(cfg.profiles_path)
         self.membership = Membership.initial(cfg.engines)
+        self.speculative_membership_base: Membership | None = None
         self.residency = ResidencySubscriptions(self.membership.specs)
         self.monitor = InstanceMonitor(
             clock=clock,
@@ -420,13 +421,20 @@ class NarwhalRouter:
         for spec in added:
             self.scheduler.roles.joined(spec.iid)
 
-    def adopt_membership(self, membership: Membership) -> None:
+    def adopt_membership(
+        self, membership: Membership, *, replace_speculative: bool = False
+    ) -> None:
         """Install a membership snapshot from a saved control-plane handoff."""
         current = self.membership
-        if membership.generation < current.generation:
+        floor = (
+            self.speculative_membership_base.generation
+            if replace_speculative and self.speculative_membership_base is not None
+            else current.generation
+        )
+        if membership.generation < floor:
             raise ValueError(
                 f"saved membership generation {membership.generation} precedes this router's "
-                f"generation {current.generation}"
+                f"generation {floor}"
             )
         removed = [
             spec

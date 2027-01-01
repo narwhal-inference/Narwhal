@@ -111,6 +111,8 @@ async def begin_leave(
 
 def complete_leaves(router: NarwhalRouter) -> list[str]:
     """Remove drained, idle leaving engines from membership and return their IDs."""
+    if not controls_fleet(router):
+        return []
     manager = router.lifecycle
     manager.refresh()
     monitor = router.monitor
@@ -136,6 +138,7 @@ def complete_leaves(router: NarwhalRouter) -> list[str]:
             process_start=process_start,
         )
     if done:
+        handoff_state.persist(router)
         router.control_wakeup.set()
     return done
 
