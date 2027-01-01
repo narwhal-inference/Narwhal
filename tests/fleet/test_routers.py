@@ -226,3 +226,12 @@ def test_a_handover_during_the_check_is_read_again():
     sent = check({HOLDER: [CONTROLS_A, (503, REFUSAL)], STANDBY: [CONTROLS_B]})
 
     assert len(sent) == 4
+
+
+@pytest.mark.parametrize("silent", [HOLDER, STANDBY])
+def test_two_controlling_routers_stay_refused_when_one_then_goes_silent(silent):
+    answers = {HOLDER: [CONTROLS_A], STANDBY: [CONTROLS_B]}
+    answers[silent].append((None, None))
+
+    with pytest.raises(ValueError, match="different fleets"):
+        check(answers)

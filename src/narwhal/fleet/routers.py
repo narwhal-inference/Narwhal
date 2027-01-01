@@ -162,33 +162,42 @@ def _run_id(response: httpx.Response | None) -> str:
     return run if isinstance(run, str) else ""
 
 
+def _unconfirmed(url: str, cause: str) -> None:
+    print(
+        f"narwhal: warning: cannot confirm that {url} belongs to the same fleet: {cause}",
+        file=sys.stderr,
+    )
+
+
 def _require_one_fleet(
     urls: Sequence[str],
     headers: Mapping[str, str],
     *,
     open_client: Callable[..., RouterClient] = RouterClient,
 ) -> None:
-    async def read() -> list[tuple[str, httpx.Response | None]]:
+    async def read() -> dict[str, httpx.Response | None]:
         async with open_client(urls, timeout_s=ONE_FLEET_CHECK_S, headers=dict(headers)) as client:
-            answers = await client.each(STATE_PATH, ONE_FLEET_CHECK_S)
-            if len({_run_id(response) for _, response in answers} - {""}) > 1:
-                answers = await client.each(STATE_PATH, ONE_FLEET_CHECK_S)
-            return answers
+            first = dict(await client.each(STATE_PATH, ONE_FLEET_CHECK_S))
+            if len(_controlling(first)) < 2:
+                return first
+            again = dict(await client.each(STATE_PATH, ONE_FLEET_CHECK_S))
+            settled = all(again[url] is not None for url in _controlling(first))
+            return again if settled else first
 
     answers = asyncio.run(read())
-    controlling = {url: run for url, response in answers if (run := _run_id(response))}
+    controlling = _controlling(answers)
     if len(set(controlling.values())) > 1:
         raise ValueError(
             f"the --router URLs belong to different fleets: {', '.join(controlling)}; "
             "pass the routers of one fleet"
         )
-    for url, response in answers:
+    for url, response in answers.items():
         if url not in controlling and (response is None or response.status_code != 503):
-            cause = "no answer" if response is None else f"HTTP {response.status_code}"
-            print(
-                f"narwhal: warning: cannot confirm that {url} belongs to the same fleet: {cause}",
-                file=sys.stderr,
-            )
+            _unconfirmed(url, "no answer" if response is None else f"HTTP {response.status_code}")
+
+
+def _controlling(answers: Mapping[str, httpx.Response | None]) -> dict[str, str]:
+    return {url: run for url, response in answers.items() if (run := _run_id(response))}
 
 
 def _origin(url: str) -> str:
