@@ -5,15 +5,17 @@ import contextlib
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import termios
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
 from .. import __version__
+from ..terminal.console import color_mode, theme_mode
 from ..terminal.help_formatter import _SENTENCE_SPLIT
 from . import areas, look, node
 from .fleets import Board
@@ -35,6 +37,9 @@ PASSED_ON = (
     "INK_SCREEN_READER",
 )
 RESTORE = "\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[0m"
+INTERRUPTED = 128 + signal.SIGINT
+STOP_S = 10
+CLOSE_S = 2
 
 
 def summaries() -> dict[str, str]:
@@ -64,6 +69,25 @@ def environment(source: Mapping[str, str], reads: int, writes: int) -> dict[str,
     }
 
 
+def _command(argv: areas.Argv) -> list[str]:
+    chosen = (("--theme", theme_mode()), ("--color", color_mode()))
+    look_flags = [part for flag, mode in chosen if mode != "auto" for part in (flag, mode)]
+    return [sys.executable, "-P", "-m", "narwhal.command", *look_flags, *argv]
+
+
+@contextlib.contextmanager
+def _signals() -> Iterator[None]:
+    def leave(number: int, _frame: object) -> None:
+        raise SystemExit(128 + number)
+
+    held = {number: signal.signal(number, leave) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, handler in held.items():
+            signal.signal(number, handler)
+
+
 def usable() -> bool:
     return (
         sys.stdin.isatty()
@@ -79,6 +103,7 @@ class Host:
         self._lock = threading.Lock()
         self._asked: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._out: TextIO | None = None
+        self._ready = False
         self._areas: list[dict[str, Any]] = []
         self._reading = threading.Thread(target=self._read_areas, daemon=True)
 
@@ -110,14 +135,28 @@ class Host:
             "areas": self._areas,
         }
 
+    @staticmethod
+    def _call(argv: areas.Argv) -> int:
+        interrupted = threading.Event()
+        before = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
+        try:
+            process = subprocess.Popen(_command(argv))
+            try:
+                status = process.wait()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        process.wait(STOP_S)
+        finally:
+            signal.signal(signal.SIGINT, before)
+        return INTERRUPTED if interrupted.is_set() else status
+
     def _run(self, name: object) -> None:
         status = 0
         for argv in areas.RUNS.get(str(name), ()):
             print(f"$ narwhal {' '.join(argv)}\n", flush=True)
-            with contextlib.suppress(KeyboardInterrupt):
-                status = subprocess.run(
-                    [sys.executable, "-m", "narwhal.command", *argv], check=False
-                ).returncode
+            status = self._call(argv)
             if status:
                 break
         with contextlib.suppress(EOFError, KeyboardInterrupt):
@@ -128,52 +167,67 @@ class Host:
 
     def _handle(self, message: dict[str, Any]) -> None:
         if message.get("type") == "ready":
+            self._ready = True
             self._send(self._hello())
             self._send(self._board.snapshot())
         elif message.get("type") == "run":
             self._run(message.get("name"))
 
-    def run(self) -> int:
+    def _serve(self) -> None:
+        while True:
+            try:
+                message = self._asked.get(timeout=PUSH_S)
+                if message is None:
+                    return
+                self._handle(message)
+            except queue.Empty:
+                self._send(self._board.snapshot())
+            except KeyboardInterrupt:
+                continue
+
+    def run(self) -> int | None:
         reads, down = os.pipe()
         up, writes = os.pipe()
         saved = termios.tcgetattr(sys.stdin)
-        child = subprocess.Popen(
-            [str(self._binary), *node.HEAP, str(UI)],
-            pass_fds=(reads, writes),
-            env=environment(os.environ, reads, writes),
-        )
-        os.close(reads)
-        os.close(writes)
+        try:
+            child = subprocess.Popen(
+                [str(self._binary), *node.HEAP, str(UI)],
+                pass_fds=(reads, writes),
+                env=environment(os.environ, reads, writes),
+            )
+        except OSError:
+            for end in (down, up):
+                os.close(end)
+            return None
+        finally:
+            os.close(reads)
+            os.close(writes)
         self._reading.start()
         self._board.start()
         self._out = os.fdopen(down, "w", encoding="utf-8")
         threading.Thread(
             target=self._listen, args=(os.fdopen(up, encoding="utf-8"),), daemon=True
         ).start()
-        try:
-            while True:
+        with _signals():
+            try:
+                self._serve()
+                status = child.wait()
+            finally:
+                self._board.stop()
+                with contextlib.suppress(OSError):
+                    self._out.close()
                 try:
-                    message = self._asked.get(timeout=PUSH_S)
-                except queue.Empty:
-                    self._send(self._board.snapshot())
-                    continue
-                except KeyboardInterrupt:
-                    continue
-                if message is None:
-                    break
-                self._handle(message)
-            status = child.wait()
-        finally:
-            self._board.stop()
-            with contextlib.suppress(OSError):
-                self._out.close()
-            if child.poll() is None:
-                child.terminate()
-                child.wait()
-            if child.returncode:
-                sys.stdout.write(RESTORE)
-                sys.stdout.flush()
-                termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
+                    child.wait(CLOSE_S)
+                except subprocess.TimeoutExpired:
+                    child.terminate()
+                    child.wait()
+                if child.returncode:
+                    with contextlib.suppress(OSError, termios.error):
+                        sys.stdout.write(RESTORE if self._ready else "")
+                        sys.stdout.flush()
+                        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
+        if not self._ready:
+            return None
         if status:
             print(f"narwhal: the app stopped (exit {status})", file=sys.stderr)
             return 1
@@ -183,7 +237,7 @@ class Host:
 def open_app(
     *,
     find: Callable[[], Path | None] = node.find,
-    start: Callable[[Path], int] | None = None,
+    start: Callable[[Path], int | None] | None = None,
 ) -> int | None:
     if not usable():
         return None

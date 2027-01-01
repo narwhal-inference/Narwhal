@@ -1,3 +1,4 @@
+import {stripVTControlCharacters} from 'node:util';
 import {Box, Text, useWindowSize} from 'ink';
 import type {ReactNode} from 'react';
 import stringWidth from 'string-width';
@@ -26,7 +27,10 @@ export const glyph = {
   ticks: () => pick('▁▂▃▄▅▆▇█', '.,:-=+*#'),
 };
 
-export const s = (text: string | number, token = ''): Segment => [String(text), token];
+const UNSAFE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+const clean = (text: string) => (UNSAFE.test(text) ? stripVTControlCharacters(text).replace(new RegExp(UNSAFE, 'gu'), ' ') : text);
+
+export const s = (text: string | number, token = ''): Segment => [clean(String(text)), token];
 export const widthOf = (row: Row) => row.reduce((total, [text]) => total + stringWidth(text), 0);
 export const pad = (row: Row, width: number, right = false): Row => {
   const gap = s(' '.repeat(Math.max(0, width - widthOf(row))));
@@ -44,7 +48,33 @@ export const Line = ({row}: {row: Row}) => (
         ))}
   </Text>
 );
-export const Lines = ({rows}: {rows: Row[]}) => rows.map((row, index) => <Line key={index} row={row} />);
+export const Lines = ({rows}: {rows: Row[]}) => (
+  <Box flexDirection="column" flexShrink={0}>
+    {rows.map((row, index) => (
+      <Line key={index} row={row} />
+    ))}
+  </Box>
+);
+
+export const inside = (rows: number, status: string) => Math.max(4, rows - 1) - 2 - (status ? 2 : 0);
+
+export function slice(count: number, at: number, room: number): {from: number; size: number; more: boolean} {
+  const more = count > room;
+  const size = more ? Math.max(1, room - 1) : count;
+  return {from: Math.max(0, Math.min(at - size + 1, count - size)), size, more};
+}
+
+export const extent = (from: number, size: number, count: number, noun: string): Row => [s(`  ${from + 1}-${from + size} of ${count} ${noun}`, 'muted')];
+
+export function clip(text: string, width: number): string {
+  if (stringWidth(text) <= width) return text;
+  let kept = '';
+  for (const glyph of text) {
+    if (stringWidth(kept + glyph) > width - 1) break;
+    kept += glyph;
+  }
+  return `${kept}${look.ascii ? '.' : '…'}`;
+}
 
 function join(cells: Row[]): Row {
   return cells.flatMap((cell, index) => (index === 0 ? cell : [s('   '), ...cell]));
@@ -60,7 +90,7 @@ export function table(columns: Column[], rows: Cell[][], width: number): Row[] {
   const shown = columns.map((_, index) => index).filter(index => !columns[index]!.flex || spare >= 6);
   return [
     join(shown.map(index => pad([s(title(columns[index]!, sizes[index]!), 'strong')], sizes[index]!, columns[index]!.right))),
-    [s(glyph.rule().repeat(width))],
+    [s(glyph.rule().repeat(Math.max(0, width)))],
     ...rows.map(row =>
       join(
         shown.map(index => {
@@ -199,7 +229,7 @@ export function Frame({path, keys, status, children}: {path: string[]; keys: [ke
       <Box flexDirection="column" flexGrow={1} overflow="hidden" borderStyle={look.ascii ? 'classic' : 'round'} borderTop={false} borderBottom={false} borderColor={look.tokens['border']?.color} paddingX={1}>
         {children}
         {status ? (
-          <Box marginTop={1}>
+          <Box marginTop={1} flexShrink={0}>
             <Line row={[s(glyph.cursor(), 'info'), s(status, 'muted')]} />
           </Box>
         ) : null}

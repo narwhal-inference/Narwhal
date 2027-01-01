@@ -1,19 +1,22 @@
 from __future__ import annotations
 
+import contextlib
+import math
 import os
+import shlex
 import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
 from ..dev import lifecycle, watch
 from ..redaction import Redactor
-from ..runtime.control_token import ROUTER_TOKEN_ENV, token_problem
+from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, token_problem
 
 INTERVAL_S = 1.0
 DISCOVER_S = 5.0
@@ -25,8 +28,9 @@ STATE_MARKS = {
     "cordoned": "C",
 }
 ROLE_MARKS = {"prefill": "P", "decode": "D"}
-SERIES = ("requests_per_second", "output_tokens_per_second")
-FETCH_ERRORS = (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, AttributeError)
+RATES = ("requests_per_second", "output_tokens_per_second")
+LATENCIES = ("ttft_s", "tpot_s")
+Answer = tuple[dict[str, Any], str]
 
 
 @dataclass(frozen=True)
@@ -34,20 +38,68 @@ class Source:
     name: str
     location: str
     address: str
-    tokens: tuple[str, ...]
+    tokens: tuple[str, ...] = field(repr=False)
     model: str | None = None
     slots: int | None = None
     slo: tuple[float | None, float | None] = (None, None)
+    command: str = ""
+    problem: str = ""
 
 
-def _fetch(source: Source) -> tuple[dict[str, Any], str]:
-    for at, token in enumerate(source.tokens, 1):
-        try:
-            return watch.http_fetch(source.address, token)
-        except httpx.HTTPStatusError as error:
-            if error.response.status_code != 401 or at == len(source.tokens):
-                raise
-    raise ValueError("the fleet has no router token")
+class Trouble(Exception):
+    def __init__(self, label: str, detail: str) -> None:
+        super().__init__(detail)
+        self.label = label
+
+
+class Line(Protocol):
+    def fetch(self) -> Answer: ...
+
+    def close(self) -> None: ...
+
+
+class RouterLine:
+    def __init__(self, source: Source) -> None:
+        self._url, self._tokens = source.address, list(source.tokens)
+        self._client = httpx.Client(timeout=watch.FETCH_TIMEOUT_S, trust_env=False)
+
+    def _get(self, path: str) -> httpx.Response:
+        if not self._tokens:
+            raise Trouble("no token", "the fleet has no router token")
+        while True:
+            found = self._client.get(self._url + path, headers=headers(self._tokens[0]))
+            if found.status_code != 401 or len(self._tokens) == 1:
+                break
+            del self._tokens[0]
+        if found.status_code in (401, 403):
+            raise Trouble("token refused", "the router refused the control token")
+        if not found.is_success:
+            raise Trouble("router error", f"the router answered HTTP {found.status_code}")
+        return found
+
+    def fetch(self) -> Answer:
+        return self._get("/narwhal/state").json(), self._get("/metrics").text
+
+    def close(self) -> None:
+        self._client.close()
+
+
+def _trouble(error: Exception) -> tuple[str, str]:
+    if isinstance(error, Trouble):
+        return error.label, str(error)
+    if isinstance(error, httpx.HTTPError | OSError):
+        return "unreachable", str(error) or type(error).__name__
+    return "unreadable", f"the router state is not usable: {error or type(error).__name__}"
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite(one) for key, one in value.items()}
+    if isinstance(value, list):
+        return [_finite(one) for one in value]
+    return value
 
 
 def _tokens(root: Path) -> tuple[str, ...]:
@@ -60,36 +112,38 @@ def _tokens(root: Path) -> tuple[str, ...]:
 
 
 def _names(roots: Iterable[Path]) -> dict[Path, str]:
-    listed = list(roots)
-    counted = Counter(root.name for root in listed)
+    names = {root: [root.name, f"{root.parent.parent.name}/{root.name}"] for root in roots}
+    counted = Counter(name for both in names.values() for name in both)
     return {
-        root: root.name if counted[root.name] == 1 else f"{root.parent.parent.name}/{root.name}"
-        for root in listed
+        root: next((name for name in both if counted[name] == 1), str(root))
+        for root, both in names.items()
     }
+
+
+def _local(root: Path, name: str) -> Source:
+    command = f"narwhal dev watch --run {shlex.quote(str(root))}"
+    try:
+        config = lifecycle.read(root / "instance.json")
+        context = watch.local_context(root, config)
+        slo = (context.ttft_slo_s, context.tpot_slo_s)
+        return Source(
+            name,
+            str(root),
+            context.router,
+            _tokens(root),
+            context.model,
+            context.slots,
+            slo,
+            command,
+        )
+    except Exception as error:
+        detail = str(error) or type(error).__name__
+        return Source(name, str(root), "", (), command=command, problem=detail)
 
 
 def local_sources(roots: Iterable[Path] | None = None) -> list[Source]:
     found = lifecycle._started_elsewhere(Path("/"), record=False) if roots is None else list(roots)
-    sources = []
-    for root, name in _names(found).items():
-        try:
-            config = lifecycle.instance(root)
-            context = watch.local_context(root, config)
-            tokens = _tokens(root)
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        sources.append(
-            Source(
-                name,
-                str(root),
-                context.router,
-                tokens,
-                context.model,
-                context.slots,
-                (context.ttft_slo_s, context.tpot_slo_s),
-            )
-        )
-    return sources
+    return [_local(root, name) for root, name in _names(found).items()]
 
 
 class Tracker:
@@ -97,69 +151,81 @@ class Tracker:
         self,
         source: Source,
         *,
-        fetch: Callable[[Source], tuple[dict[str, Any], str]] = _fetch,
+        connect: Callable[[Source], Line] = RouterLine,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.source = source
-        self._fetch, self._clock = fetch, clock
+        self._connect, self._clock = connect, clock
+        self._line: Line | None = None
         self._lock = threading.Lock()
         self._window: deque[watch.Sample] = deque()
-        self._frames: deque[dict[str, Any] | None] = deque(maxlen=watch.TREND_FRAMES)
+        self._frames: deque[dict[str, float | None]] = deque(maxlen=watch.TREND_FRAMES)
         self._marks: deque[dict[str, str]] = deque(maxlen=watch.TREND_FRAMES)
         self._switched: deque[float] = deque(maxlen=watch.RECENT_SWITCHES)
         self._counted: int | None = None
         self._shown: dict[str, Any] | None = None
         self._answered: float | None = None
-        self._error = ""
+        self._problem = ("unreadable", source.problem) if source.problem else ("", "")
 
     def poll(self) -> None:
         at = self._clock()
         try:
-            state, metrics = self._fetch(self.source)
-            sample = watch.parse(at, state, metrics, self.source.address)
+            if self._line is None:
+                self._line = self._connect(self.source)
+            state, metrics = self._line.fetch()
+            self._record(watch.parse(at, state, metrics, self.source.address))
+        except Exception as error:
+            label, detail = _trouble(error)
             with self._lock:
-                self._record(sample)
-        except FETCH_ERRORS as error:
-            with self._lock:
-                self._error = Redactor().text(str(error) or type(error).__name__)
-                self._frames.append(None)
+                self._problem = label, Redactor(self.source.tokens).text(detail)
+                self._frames.append({})
                 self._marks.append({})
 
+    def close(self) -> None:
+        if self._line is not None:
+            self._line.close()
+
     def _record(self, sample: watch.Sample) -> None:
-        if self._window and watch.restarted(self._window[-1], sample):
-            self._window.clear()
-            self._switched.clear()
-            self._counted = None
-        self._window.append(sample)
-        while len(self._window) > 2 and sample.at - self._window[0].at > watch.WINDOW_S:
-            self._window.popleft()
-        shown = watch.view(watch._baseline(self._window, sample, watch.WINDOW_S), sample)
+        fresh = bool(self._window) and watch.restarted(self._window[-1], sample)
+        window = deque([] if fresh else self._window)
+        window.append(sample)
+        while len(window) > 2 and sample.at - window[0].at > watch.WINDOW_S:
+            window.popleft()
+        shown = _finite(watch.view(watch._baseline(window, sample, watch.WINDOW_S), sample))
         total = shown["role_switches"]
-        if self._counted is not None and total > self._counted:
-            self._switched.extend([sample.at] * min(total - self._counted, watch.RECENT_SWITCHES))
-        self._counted = total
-        self._shown, self._answered, self._error = shown, sample.at, ""
-        self._frames.append(shown)
-        self._marks.append(
-            {
-                e["iid"]: ROLE_MARKS.get(e["role"] or "", "-") + STATE_MARKS.get(e["state"], "-")
-                for e in shown["engines"]
-            }
-        )
+        frame = {key: shown[key]["p95"] for key in LATENCIES} | {key: shown[key] for key in RATES}
+        marks = {
+            e["iid"]: ROLE_MARKS.get(e["role"] or "", "-") + STATE_MARKS.get(e["state"], "-")
+            for e in shown["engines"]
+        }
+        with self._lock:
+            if fresh:
+                self._switched.clear()
+                self._counted = None
+            if self._counted is not None and total > self._counted:
+                seen = min(total - self._counted, watch.RECENT_SWITCHES)
+                self._switched.extend([sample.at] * seen)
+            self._window, self._counted, self._shown = window, total, shown
+            self._answered, self._problem = sample.at, ("", "")
+            self._frames.append(frame)
+            self._marks.append(marks)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             shown, frames, now = self._shown, list(self._frames), self._clock()
-            source, error, marks = self.source, self._error, list(self._marks)
-            answered, switched = self._answered, list(self._switched)
+            source, marks = self.source, list(self._marks)
+            (trouble, error), answered = self._problem, self._answered
+            switched = list(self._switched)
         base = {
             "name": source.name,
             "location": source.location,
             "address": source.address,
             "model": source.model,
             "slots": source.slots,
-            "reachable": shown is not None and not error,
-            "waiting": shown is None and not error,
+            "command": source.command,
+            "reachable": shown is not None and not trouble,
+            "waiting": shown is None and not trouble,
+            "trouble": trouble,
             "error": error,
             "silent_s": None if answered is None else round(now - answered, 1),
         }
@@ -171,15 +237,14 @@ class Tracker:
         ages: list[int | None] = [None] * (len(recent) - len(known)) + list(known)
         return {
             **base,
-            "engines": [self._engine(engine, shown, marks) for engine in shown["engines"]],
+            "engines": [self._engine(engine, marks) for engine in shown["engines"]],
             "figures": {
                 **{
-                    key: {**shown[key], "series": [f and f[key]["p95"] for f in frames]}
-                    for key in ("ttft_s", "tpot_s")
+                    key: {**shown[key], "series": [f.get(key) for f in frames]} for key in LATENCIES
                 },
                 **{
-                    key: {"value": shown[key], "series": [f and f[key] for f in frames]}
-                    for key in SERIES
+                    key: {"value": shown[key], "series": [f.get(key) for f in frames]}
+                    for key in RATES
                 },
             },
             "slo": {
@@ -200,18 +265,13 @@ class Tracker:
         }
 
     @staticmethod
-    def _engine(
-        engine: dict[str, Any], shown: dict[str, Any], marks: list[dict[str, str]]
-    ) -> dict[str, Any]:
+    def _engine(engine: dict[str, Any], marks: list[dict[str, str]]) -> dict[str, Any]:
         seen = [frame.get(engine["iid"], "  ") for frame in marks]
-        detail = shown["engine_detail"].get(engine["iid"]) or {}
         return {
-            "id": engine["iid"],
+            "id": str(engine["iid"]),
             "role": engine["role"] or "-",
-            "requests": engine["requests"],
+            "requests": engine["requests"] or 0,
             "state": engine["state"],
-            "load": detail.get("load"),
-            "cached": detail.get("cached_entries"),
             "roles": "".join(mark[0] for mark in seen),
             "states": "".join(mark[1] for mark in seen),
         }
@@ -222,16 +282,17 @@ class Board:
         self,
         discover: Callable[[], list[Source]] = local_sources,
         *,
-        fetch: Callable[[Source], tuple[dict[str, Any], str]] = _fetch,
+        connect: Callable[[Source], Line] = RouterLine,
         interval_s: float = INTERVAL_S,
         discover_s: float = DISCOVER_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._discover, self._fetch, self._clock = discover, fetch, clock
+        self._discover, self._connect, self._clock = discover, connect, clock
         self._interval_s, self._discover_s = interval_s, discover_s
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._trackers: dict[str, tuple[Tracker, threading.Event]] = {}
+        self._problem = ""
         self.found = threading.Event()
 
     def start(self) -> None:
@@ -249,7 +310,12 @@ class Board:
             self._stop.wait(self._discover_s)
 
     def refresh(self) -> None:
-        sources = {source.location: source for source in self._discover()}
+        try:
+            sources = {source.location: source for source in self._discover()}
+        except Exception as error:
+            self._problem = str(error) or type(error).__name__
+            return
+        self._problem = ""
         with self._lock:
             for location in [k for k in self._trackers if k not in sources]:
                 self._trackers.pop(location)[1].set()
@@ -259,26 +325,34 @@ class Board:
                     continue
                 if held is not None:
                     held[1].set()
-                tracker, gone = (
-                    Tracker(source, fetch=self._fetch, clock=self._clock),
-                    threading.Event(),
-                )
-                self._trackers[location] = (tracker, gone)
-                threading.Thread(
-                    target=self._follow, args=(tracker, gone), name="app-poll", daemon=True
-                ).start()
+                self._trackers[location] = self._track(source)
         self.found.set()
 
+    def _track(self, source: Source) -> tuple[Tracker, threading.Event]:
+        tracker = Tracker(source, connect=self._connect, clock=self._clock)
+        gone = threading.Event()
+        if not source.problem:
+            threading.Thread(
+                target=self._follow, args=(tracker, gone), name="app-poll", daemon=True
+            ).start()
+        return tracker, gone
+
     def _follow(self, tracker: Tracker, gone: threading.Event) -> None:
-        while not gone.is_set():
-            tracker.poll()
-            gone.wait(self._interval_s)
+        with contextlib.closing(tracker):
+            while not gone.is_set():
+                tracker.poll()
+                gone.wait(self._interval_s)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             trackers = [tracker for tracker, _ in self._trackers.values()]
         fleets = sorted(
             (tracker.snapshot() for tracker in trackers),
-            key=lambda fleet: watch._engine_order(fleet["name"]),
+            key=lambda fleet: (watch._engine_order(fleet["name"]), fleet["location"]),
         )
-        return {"type": "state", "searched": self.found.is_set(), "fleets": fleets}
+        return {
+            "type": "state",
+            "searched": self.found.is_set(),
+            "error": self._problem,
+            "fleets": fleets,
+        }

@@ -26,12 +26,20 @@ def test_every_command_belongs_to_one_area():
     assert sorted(listed) == sorted(leaves(command.build_parser()))
 
 
-def test_every_command_the_app_runs_parses():
+def parses(parser, argv):
+    try:
+        parser.parse_args(argv)
+    except SystemExit:
+        return False
+    return True
+
+
+def test_the_app_runs_every_command_that_needs_no_option(capsys):
     parser = command.build_parser()
 
-    for argvs in areas.RUNS.values():
-        for argv in argvs:
-            parser.parse_args(list(argv))
+    assert {name for name in leaves(parser) if parses(parser, name.split())} == set(areas.PLAIN)
+    assert all(parses(parser, list(argv)) for argvs in areas.RUNS.values() for argv in argvs)
+    assert set(areas.PLAIN) >= areas.CHANGES
 
 
 def test_every_listed_command_has_a_whole_sentence_as_its_summary():

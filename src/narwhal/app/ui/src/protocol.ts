@@ -6,11 +6,11 @@ export const PROTOCOL = 1;
 export type Style = {color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean; underline?: boolean};
 export type Segment = [text: string, token: string];
 export type Look = {tokens: Record<string, Style>; emblem: Segment[][]; ascii: boolean; muted: boolean};
-export type Command = {name: string; summary: string; runs: boolean};
+export type Command = {name: string; summary: string; runs: boolean; changes: boolean};
 export type Area = {id: string; title: string; note: string; commands: Command[]};
 export type Hello = {type: 'hello'; protocol: number; version: string; look: Look; areas: Area[]};
 export type Series = (number | null)[];
-export type Engine = {id: string; role: string; requests: number; state: string; load: number | null; cached: number | null; roles: string; states: string};
+export type Engine = {id: string; role: string; requests: number; state: string; roles: string; states: string};
 export type Spread = {p50: number | null; p95: number | null; series: Series};
 export type Rate = {value: number | null; series: Series};
 export type Fleet = {
@@ -19,8 +19,10 @@ export type Fleet = {
   address: string;
   model: string | null;
   slots: number | null;
+  command: string;
   reachable: boolean;
   waiting: boolean;
+  trouble: string;
   error: string;
   silent_s: number | null;
   engines: Engine[];
@@ -35,7 +37,7 @@ export type Fleet = {
   controller?: string | null;
   window_s?: number | null;
 };
-export type State = {type: 'state'; searched: boolean; fleets: Fleet[]};
+export type State = {type: 'state'; searched: boolean; error: string; fleets: Fleet[]};
 export type Ran = {type: 'ran'; name: string; status: number};
 export type Incoming = Hello | State | Ran;
 export type Outgoing = {type: 'ready'} | {type: 'run'; name: string};

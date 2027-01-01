@@ -111,23 +111,57 @@ AREAS = (
     ),
 )
 
+PLAIN = (
+    "fleet status",
+    "fleet watch",
+    "fleet explain",
+    "fleet console",
+    "fleet reset",
+    "fleet cordon",
+    "fleet restore",
+    "fleet autoscale",
+    "dev watch",
+    "deploy status",
+    "deploy logs",
+    "deploy init",
+    "deploy plan",
+    "deploy run",
+    "deploy down",
+    "deploy roll",
+    "deploy access",
+    "deploy tunnel",
+    "fleet ask",
+    "dev ask",
+    "dev demo",
+    "journal summary",
+    "journal tail",
+    "what-if",
+    "card list",
+    "doctor",
+    "observe up",
+    "observe status",
+    "observe down",
+)
+CHANGES = frozenset(
+    {
+        "fleet reset",
+        "fleet cordon",
+        "fleet restore",
+        "fleet autoscale",
+        "deploy run",
+        "deploy down",
+        "deploy roll",
+        "observe up",
+        "observe down",
+    }
+)
 RUNS: dict[str, tuple[Argv, ...]] = {
-    "deploy init": (("deploy", "init"),),
-    "dev demo": (("dev", "demo"),),
-    "what-if": (("what-if",),),
-    "card list": (("card", "list"),),
-    "doctor": (("doctor",),),
-    "observe status": (("observe", "status"),),
+    **{name: (tuple(name.split()),) for name in PLAIN},
     "start local": (
         ("deploy", "init", "--target", "local"),
         ("deploy", "run", "--target", "local"),
     ),
     "connect": (("fleet", "watch"),),
-}
-
-SUMMARIES = {
-    "start local": "Start a fleet on this computer",
-    "connect": "Connect to the fleet in this directory",
 }
 
 
@@ -138,7 +172,12 @@ def describe(summaries: dict[str, str]) -> list[dict[str, Any]]:
             "title": area.title,
             "note": area.note,
             "commands": [
-                {"name": name, "summary": summaries.get(name, ""), "runs": name in RUNS}
+                {
+                    "name": name,
+                    "summary": summaries.get(name, ""),
+                    "runs": name in RUNS,
+                    "changes": name in CHANGES,
+                }
                 for name in area.commands
             ],
         }

@@ -17,8 +17,9 @@ import pytest
 from narwhal import command
 from narwhal.app import host, node
 from narwhal.app.fleets import Board
+from narwhal.terminal import console
 
-from .conftest import TOKEN, answer
+from .conftest import TOKEN, Scripted, answer
 
 ENTER_SCREEN, LEAVE_SCREEN = b"\x1b[?1049h", b"\x1b[?1049l"
 
@@ -53,9 +54,14 @@ class Session:
     def type(self, *keys: bytes) -> None:
         """Send each key once the screen is still."""
         for key in keys:
+            self.settle()
             os.write(self.fd, key)
-            while select.select([self.fd], [], [], 0.2)[0]:
-                self.read()
+        self.settle()
+
+    def settle(self) -> None:
+        """Read until the process writes nothing for a fifth of a second."""
+        while select.select([self.fd], [], [], 0.2)[0]:
+            self.read()
 
     def finish(self, seconds: float = 10) -> int:
         """Read until the process exits and return its exit status."""
@@ -166,7 +172,8 @@ def test_the_app_receives_no_credential(source, stand_in, tmp_path, monkeypatch)
     monkeypatch.setenv("NARWHAL_ENGINE_API_KEY", "engine-secret")
     monkeypatch.setattr(host.termios, "tcgetattr", lambda _: [])
     monkeypatch.setattr(host, "PUSH_S", 0.05)
-    board = Board(lambda: [source()], fetch=lambda _: answer(), interval_s=0.01)
+    line = Scripted(answer(), repeat=True)
+    board = Board(lambda: [source()], connect=lambda _: line, interval_s=0.01)
 
     assert host.Host(binary, board).run() == 0
 
@@ -178,9 +185,142 @@ def test_the_app_receives_no_credential(source, stand_in, tmp_path, monkeypatch)
     assert not [name for name in environment if "TOKEN" in name or "KEY" in name]
 
 
+STANDS_IN = """
+import sys
+from narwhal.app import host, node
+from narwhal.app.fleets import Board
+host._command = lambda argv: [sys.executable, "-c", {code!r}, *argv]
+host.areas.RUNS["doctor"] = (("one",), ("two",))
+raise SystemExit(host.Host(node.find(), Board(lambda: [])).run())
+"""
+SLOW_TO_STOP = """
+import signal, sys, threading
+print("running", sys.argv[1], flush=True)
+stopped = threading.Event()
+def stop(number, _):
+    threading.Event().wait(1)
+    print("cleaned up after", signal.Signals(number).name, flush=True)
+    stopped.set()
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+while not stopped.wait(0.05):
+    pass
+"""
+
+
+def start_command(code):
+    """Open the app and run the doctor entry, which the code replaces."""
+    session = Session(STANDS_IN.format(code=code))
+    session.until(b"No fleet is running")
+    session.type(b"/", b"doctor", b"\r", b"\r")
+    return session
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@needs_node
+def test_ctrl_c_lets_a_command_clean_up_and_returns_to_the_app():
+    session = start_command(SLOW_TO_STOP)
+    session.until(b"running one")
+
+    session.type(b"\x03")
+    session.until(b"Press Enter to return")
+    session.type(b"\x03")
+    session.until(b"You stopped narwhal doctor")
+    os.write(session.fd, b"q")
+
+    assert session.finish() == 0
+    assert b"cleaned up after SIGINT" in session.output
+    assert b"running two" not in session.output
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@needs_node
+def test_a_failed_command_stops_the_ones_after_it():
+    session = start_command("import sys; print('running', sys.argv[1]); sys.exit(3)")
+    session.until(b"Press Enter to return")
+    os.write(session.fd, b"\n")
+    session.until(b"narwhal doctor stopped with exit status 3")
+    os.write(session.fd, b"q")
+
+    assert session.finish() == 0
+    assert b"running two" not in session.output
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@needs_node
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_stops_the_command_and_the_app(number):
+    session = start_command(SLOW_TO_STOP)
+    session.until(b"running one")
+
+    os.kill(session.pid, number)
+
+    assert session.finish() == 128 + number
+    assert b"cleaned up after SIGTERM" in session.output
+    assert b"Error" not in session.output
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@needs_node
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_restores_the_terminal(number):
+    session = Session(OPEN)
+    session.until(b"No fleet is running")
+
+    os.kill(session.pid, number)
+
+    assert session.finish() == 128 + number
+    assert session.output.count(ENTER_SCREEN) == session.output.count(LEAVE_SCREEN) == 1
+    assert termios.tcgetattr(session.fd)[3] & termios.ICANON
+
+
+@pytest.mark.parametrize("code", ["sys.exit(1)", "sys.exit(0)", None])
+def test_a_node_that_cannot_start_the_app_gives_no_status(stand_in, tmp_path, monkeypatch, code):
+    monkeypatch.setattr(host.termios, "tcgetattr", lambda _: [])
+    monkeypatch.setattr(host.termios, "tcsetattr", lambda *_: None)
+    binary = stand_in(code) if code else tmp_path / "missing"
+
+    assert host.Host(binary, Board(lambda: [])).run() is None
+
+
+def test_an_interrupt_between_commands_does_not_end_the_app(stand_in, monkeypatch):
+    monkeypatch.setattr(host.termios, "tcgetattr", lambda _: [])
+    binary = stand_in('writes.write(\'{"type":"ready"}\\n\')\nreads.readline()\n')
+    app = host.Host(binary, Board(lambda: []))
+    handled = []
+
+    def handle(message):
+        handled.append(message)
+        app._ready = True
+        app._send({"type": "hello"})
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(app, "_handle", handle)
+
+    assert app.run() == 0
+    assert handled == [{"type": "ready"}]
+
+
+def test_a_command_keeps_the_look_and_ignores_modules_in_this_directory(tmp_path, monkeypatch):
+    (tmp_path / "yaml.py").write_text("raise SystemExit('the wrong yaml')")
+    monkeypatch.chdir(tmp_path)
+    token = console.set_theme_mode("light")
+    try:
+        argv = host._command(("card", "list", "--format", "json"))
+    finally:
+        console.reset_theme_mode(token)
+
+    assert argv[4:6] == ["--theme", "light"]
+    assert subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
+
+
 def test_the_app_cannot_name_a_command_of_its_own(monkeypatch, capsys):
     ran = []
-    monkeypatch.setattr(host.subprocess, "run", lambda *args, **_: ran.append(args))
+    monkeypatch.setattr(host.subprocess, "Popen", lambda *args, **_: ran.append(args))
     monkeypatch.setattr("builtins.input", lambda *_: "")
 
     host.Host(None, Board(lambda: []))._run("deploy down --delete")

@@ -1,17 +1,17 @@
-import {useInput, useWindowSize} from 'ink';
+import {useWindowSize} from 'ink';
 import {useState} from 'react';
-import {Frame, glyph, Lines, menu, type Row, s} from '../draw.js';
-import {clamp, type PageProps, type Place} from '../nav.js';
+import {extent, Frame, glyph, inside, Lines, menu, type Row, s, slice} from '../draw.js';
+import {clamp, type PageProps, type Place, usePress} from '../nav.js';
 import type {Area, State} from '../protocol.js';
 
 export type Hit = {label: string; note: string; place: Place};
 
 export function search(text: string, state: State, areas: Area[]): Hit[] {
   const all: Hit[] = [
-    ...state.fleets.map((fleet): Hit => ({label: fleet.name, note: 'fleet', place: {page: 'fleet', fleet: fleet.name}})),
+    ...state.fleets.map((fleet): Hit => ({label: fleet.name, note: `fleet, ${fleet.location}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name}})),
     ...areas.map((area): Hit => ({label: area.title, note: area.note, place: {page: 'area', area: area.id}})),
     ...areas.flatMap(area => area.commands.map((command): Hit => ({label: command.name, note: command.summary, place: {page: 'area', area: area.id, command: command.name}}))),
-    ...state.fleets.flatMap(fleet => fleet.engines.map((engine): Hit => ({label: `${fleet.name}/${engine.id}`, note: `${engine.role} engine, ${engine.state}`, place: {page: 'fleet', fleet: fleet.name, engine: engine.id}}))),
+    ...state.fleets.flatMap(fleet => fleet.engines.map((engine): Hit => ({label: `${fleet.name}/${engine.id}`, note: `${engine.role} engine, ${engine.state}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name, engine: engine.id}}))),
   ];
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   const score = (hit: Hit): number => {
@@ -31,13 +31,12 @@ export function Find({state, areas, go, back}: PageProps<'find'>) {
   const {rows} = useWindowSize();
   const [text, setText] = useState('');
   const [at, setAt] = useState(0);
-  const visible = Math.max(3, rows - 7);
   const hits = search(text, state, areas);
   const choose = (from: Hit[], index: number) => {
     const hit = from[clamp(index, from.length)];
     if (hit) go(hit.place, true);
   };
-  useInput((input, key) => {
+  usePress((input, key) => {
     if (key.escape) back();
     else if (key.upArrow || key.downArrow) setAt(clamp(at + (key.downArrow ? 1 : -1), hits.length));
     else if (key.return) choose(hits, at);
@@ -52,11 +51,11 @@ export function Find({state, areas, go, back}: PageProps<'find'>) {
     }
   });
   const index = clamp(at, hits.length);
-  const from = Math.max(0, Math.min(index - visible + 1, hits.length - visible));
-  const shown: Row[] = hits.length > 0 ? menu(hits.slice(from, from + visible).map(hit => [hit.label, hit.note]), index - from) : [[s('Nothing matches', 'muted')]];
+  const {from, size, more} = slice(hits.length, index, inside(rows, '') - 2);
+  const shown: Row[] = hits.length > 0 ? menu(hits.slice(from, from + size).map(hit => [hit.label, hit.note]), index - from) : [[s('Nothing matches', 'muted')]];
   return (
     <Frame path={['narwhal', 'find']} keys={[[glyph.up(), 'choose'], ['enter', 'open'], ['esc', 'close']]}>
-      <Lines rows={[[s(`${glyph.cursor()}/`, 'warn'), s(text || 'fleet, engine, or action', text ? '' : 'muted'), s(text ? glyph.caret() : '')], [], ...shown]} />
+      <Lines rows={[[s(`${glyph.cursor()}/`, 'warn'), s(text || 'fleet, engine, or action', text ? '' : 'muted'), s(text ? glyph.caret() : '')], [], ...shown, ...(more ? [extent(from, size, hits.length, 'matches')] : [])]} />
     </Frame>
   );
 }

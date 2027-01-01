@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,26 @@ def answer(
         {"pools": {"prefill": list(prefill), "decode": ["n9"]}, **state},
         f"narwhal_served_total {served}\nnarwhal_output_tokens_total {served * 10}\n",
     )
+
+
+class Scripted:
+    """Connection that gives prepared answers and signals its use."""
+
+    def __init__(self, *answers: Any, repeat: bool = False) -> None:
+        self.answers, self.repeat = list(answers), repeat
+        self.asked, self.closed = threading.Event(), threading.Event()
+
+    def fetch(self) -> tuple[dict[str, Any], str]:
+        """Give or raise the next answer."""
+        self.asked.set()
+        found = self.answers[0] if self.repeat else self.answers.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def close(self) -> None:
+        """Signal that the connection closed."""
+        self.closed.set()
 
 
 @pytest.fixture

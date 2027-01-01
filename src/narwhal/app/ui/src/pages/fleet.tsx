@@ -1,7 +1,6 @@
-import {useInput, useWindowSize} from 'ink';
-import {useState} from 'react';
-import {against, type Cell, Frame, gauge, glyph, history, Lines, pills, rate, type Row, s, seconds, spark, table} from '../draw.js';
-import {clamp, type PageProps, step} from '../nav.js';
+import {useWindowSize} from 'ink';
+import {against, type Cell, extent, Frame, gauge, glyph, history, inside, Lines, pills, rate, type Row, s, seconds, slice, spark, table} from '../draw.js';
+import {choice, type PageProps, step, usePress} from '../nav.js';
 import type {Engine, Fleet as FleetState, Series} from '../protocol.js';
 import {split} from './home.js';
 
@@ -58,32 +57,43 @@ function summary(fleet: FleetState): Row[] {
   return fleet.controller ? [...rows, [s('controller  ', 'muted'), s(fleet.controller)]] : rows;
 }
 
-export function Fleet({place, state, status, back}: PageProps<'fleet'>) {
+const LEAST = 3;
+
+export function Fleet({place, state, status, back, memory}: PageProps<'fleet'>) {
   const {columns, rows} = useWindowSize();
-  const room = columns - 4;
-  const fleet = state.fleets.find(one => one.name === place.fleet);
+  const width = columns - 4;
+  const fleet = state.fleets.find(one => one.location === place.fleet);
   const engines = fleet?.engines ?? [];
-  const [chosen, setChosen] = useState(place.engine ?? '');
-  const at = clamp(engines.findIndex(engine => engine.id === chosen), engines.length);
-  const shown = Math.max(3, Math.min(engines.length, rows - 18));
-  useInput((input, key) => {
-    const by = step(input, key, shown);
-    if (by !== 0 && engines.length > 0) {
-      const next = engines[clamp(at + by, engines.length)]!.id;
-      place.engine = next;
-      setChosen(next);
-    } else if (key.escape || key.leftArrow) back();
+  const chosen = choice(memory, `fleet:${place.fleet}`, engines.map(engine => engine.id));
+  const room = inside(rows, status);
+  const numbers = fleet ? figures(fleet, width) : [];
+  const totals = fleet ? summary(fleet) : [];
+  let spare = room - 4 - Math.min(engines.length, LEAST + 1);
+  const wanted = (block: Row[]) => {
+    const fits = block.length > 0 && spare > block.length;
+    if (fits) spare -= block.length + 1;
+    return fits;
+  };
+  const withNumbers = wanted(numbers);
+  const withTotals = wanted(totals);
+  const gap: Row[] = spare > 0 ? [[]] : [];
+  spare -= gap.length;
+  const withCommand = wanted([[]]);
+  const list = slice(engines.length, chosen.at, Math.min(engines.length, LEAST + 1) + Math.max(0, spare));
+  usePress((input, key) => {
+    const by = step(input, key, list.size);
+    if (by !== 0) chosen.move(by);
+    else if (key.escape || key.leftArrow) back();
   });
   const keys: [string, string][] = [[glyph.up(), 'engine'], ['esc', 'back'], ['/', 'find'], ['q', 'quit']];
   if (!fleet) {
     return (
-      <Frame path={['narwhal', place.fleet]} keys={keys.slice(1)} status={status}>
-        <Lines rows={[[s(place.fleet, 'strong')], [s('This fleet stopped.', 'muted')]]} />
+      <Frame path={['narwhal', place.name]} keys={keys.slice(1)} status={status}>
+        <Lines rows={[[s(place.name, 'strong'), s(`   ${place.fleet}`, 'muted')], [s('This fleet stopped.', 'muted')]]} />
       </Frame>
     );
   }
   const {prefill, decode} = split(fleet);
-  const from = Math.max(0, Math.min(at - shown + 1, engines.length - shown));
   const most = Math.max(fleet.slots ?? 1, ...engines.map(engine => engine.requests));
   const note = [fleet.slots ? `${fleet.slots} slots per engine` : '', fleet.window_s ? `figures cover the last ${Math.round(fleet.window_s)} s` : ''].filter(Boolean).join('   ');
   const head: Row[] = [
@@ -92,20 +102,20 @@ export function Fleet({place, state, status, back}: PageProps<'fleet'>) {
       ? [...pills(prefill, decode), s(note ? `   ${note}` : '', 'muted')]
       : fleet.waiting
         ? [s('connecting', 'muted')]
-        : [s(`router unreachable${fleet.silent_s === null ? '' : ` for ${Math.round(fleet.silent_s)} s`}: ${fleet.error}`, 'bad')],
+        : [s(`${fleet.trouble}${fleet.silent_s === null ? '' : ` for ${Math.round(fleet.silent_s)} s`}: ${fleet.error}`, 'bad')],
   ];
-  const listed = engines.slice(from, from + shown).map((engine, index) => engineRow(engine, from + index === at, most));
+  const listed = engines.slice(list.from, list.from + list.size).map((engine, index) => engineRow(engine, list.from + index === chosen.at, most));
   return (
     <Frame path={['narwhal', fleet.name]} keys={keys} status={status}>
       <Lines
         rows={[
           ...head,
-          engines.length > shown ? [s(`engines ${from + 1}-${from + shown} of ${engines.length}`, 'muted')] : [],
-          ...(engines.length > 0 ? table([{name: 'engine'}, {name: 'role'}, {name: 'requests'}, {name: 'state'}, {flex: true, name: w => (w > 15 ? `role, last ${w} s` : 'role')}], listed, room) : []),
-          [],
-          ...figures(fleet, room),
-          ...(rows >= 30 ? [[]] : []),
-          ...summary(fleet),
+          ...gap,
+          ...(engines.length > 0 ? table([{name: 'engine'}, {name: 'role'}, {name: 'requests'}, {name: 'state'}, {flex: true, name: w => (w > 15 ? `role, last ${w} s` : 'role')}], listed, width) : []),
+          ...(list.more ? [extent(list.from, list.size, engines.length, 'engines')] : []),
+          ...(withNumbers ? [[], ...numbers] : []),
+          ...(withTotals ? [[], ...totals] : []),
+          ...(withCommand ? [[], [s(fleet.command, 'muted')]] : []),
         ]}
       />
     </Frame>
