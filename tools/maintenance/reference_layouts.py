@@ -202,12 +202,12 @@ LAYOUTS = (
             Example(
                 ("controller", "minPrefill"),
                 1,
-                "minimum active prefill engines kept by the role controller",
+                "minimum active prefill engines",
             ),
             Example(
                 ("controller", "minDecode"),
                 1,
-                "minimum active decode engines kept by the role controller",
+                "minimum active decode engines",
             ),
         ),
         explicit_nodes=True,

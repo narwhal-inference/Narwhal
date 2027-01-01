@@ -1,4 +1,4 @@
-"""Warm-standby cordon and restore workflows, cordoned state store, and autoscaler helpers."""
+"""Cordon and restore operations for warm-standby engines."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ _MODEL_HOST_CMD = "python3 -c " + shlex.quote(model_fetch.HOST_SCRIPT)
 
 @dataclass(frozen=True)
 class CordonedEngine:
-    """Recorded metadata for one cordoned engine whose host-RAM cache stays warm."""
+    """Saved record for a cordoned engine."""
 
     iid: str
     role: str
@@ -51,7 +51,7 @@ class CordonedEngine:
     gpu_footprint_mib: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this cordoned engine record to a JSON-compatible dictionary."""
+        """Convert to a JSON-serializable dict."""
         return {
             "iid": self.iid,
             "role": self.role,
@@ -71,7 +71,7 @@ class CordonedEngine:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> CordonedEngine:
-        """Deserialize a `CordonedEngine` record from a JSON mapping."""
+        """Parse from a JSON mapping."""
         entry = raw.get("engine_entry")
         return cls(
             iid=str(raw.get("iid") or ""),
@@ -92,7 +92,7 @@ class CordonedEngine:
 
 
 class CordonStore:
-    """Private JSON state store tracking cordoned engines in a run directory."""
+    """State file for cordoned engines in a run directory."""
 
     def __init__(self, run_directory: Path) -> None:
         self.run_directory = run_directory
@@ -122,7 +122,7 @@ class CordonStore:
         return self.load().get(iid)
 
     def save(self, entries: Mapping[str, CordonedEngine]) -> Path:
-        """Persist `entries` atomically to the owner-only cordoned state file."""
+        """Write `entries` atomically to `fleet/cordoned.json`."""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         document = {
             "schema": CORDON_SCHEMA,

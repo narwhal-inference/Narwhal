@@ -1162,40 +1162,38 @@ class EngineSpecOut(BaseModel):
 
 
 class ScaleInIn(BaseModel):
-    """Request body for `POST /narwhal/engines/scale-in` to drain one engine."""
+    """Drain deadline and optional target engine for a scale-in request."""
 
     model_config = ConfigDict(extra="forbid")
 
     deadline_s: float = Field(
         default=300.0,
-        description="Maximum seconds allowed for the engine to drain (above 0)",
+        description="Drain timeout in seconds (above 0)",
     )
     engine: str | None = Field(
         default=None,
-        description="Optional engine ID to drain instead of selecting an unpinned engine "
-        "automatically. At min_prefill or min_decode, the router switches another unpinned "
-        "engine into that role first",
+        description="Engine ID to drain instead of picking one automatically. At "
+        "`min_prefill` or `min_decode`, the router switches another unpinned engine into "
+        "that role first",
     )
 
 
 class ScaleInOut(BaseModel):
-    """Engine selected for scale-in, optional replacement role switch, and drain estimates."""
+    """Selected engine, optional role switch, and drain estimates for scale-in."""
 
-    victim_iid: str = Field(description="ID of the engine selected to drain and stop serving")
+    victim_iid: str = Field(description="Engine ID selected to drain")
     victim_role: Literal["prefill", "decode"] = Field(
-        description="Role of the selected engine when scale-in started"
+        description="Role of that engine when scale-in started"
     )
     replacement_flip_iid: str | None = Field(
         default=None,
-        description="ID of the unpinned engine that switched to the selected engine's role before "
-        "drain started, or null",
+        description="Engine ID switched into `victim_role` before draining, or null",
     )
     drain_horizon_s: float = Field(
-        description="Estimated seconds for active requests on the selected engine to finish"
+        description="Estimated seconds for in-flight requests on the engine to finish"
     )
     eviction_cost_blocks: int = Field(
-        description="Unique KV cache blocks in GPU and host RAM lost when the selected engine is "
-        "removed"
+        description="Unique GPU and host-RAM KV blocks lost by removing the engine"
     )
     reason: str = Field(description="Rule that selected the engine")
 
@@ -1241,8 +1239,8 @@ class MembershipOut(BaseModel):
     )
     scale_in: ScaleInOut | None = Field(
         default=None,
-        description="Victim selection plan for a scale-in request. Null on other requests or "
-        "when no eligible engine could leave",
+        description="Result of a scale-in request. Null on other requests or when no "
+        "unpinned engine can be removed",
     )
 
 

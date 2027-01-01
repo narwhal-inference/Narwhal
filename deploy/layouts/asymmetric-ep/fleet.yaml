@@ -46,7 +46,7 @@ spec:
       - name: "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE"
         value: "2"
   controller:
-    # Set: minimum active prefill engines kept by the role controller
+    # Set: minimum active prefill engines
     minPrefill: 1
-    # Set: minimum active decode engines kept by the role controller
+    # Set: minimum active decode engines
     minDecode: 1

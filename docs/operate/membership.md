@@ -14,7 +14,7 @@ Use `narwhal fleet` commands to change engine membership on the primary router w
 | Drain and remove an engine | `narwhal fleet remove <engine>` | Drains active requests, then removes the engine from membership. |
 | Cordon engines to warm standby | `narwhal fleet cordon <engine>` | Drains active requests, stops the engine, and keeps the host-RAM cache. |
 | Restore cordoned engines | `narwhal fleet restore <engine>` | Checks the host-RAM cache, starts the engine, and returns it to placement. |
-| Autoscale unpinned SSH engines | `narwhal fleet autoscale` | Adds or cordons unpinned SSH engines based on router demand. |
+| Autoscale unpinned SSH engines | `narwhal fleet autoscale` | Restores or cordons unpinned SSH engines from router demand. |
 | Reconcile to the fleet file | `narwhal fleet reset` | Joins missing configured engines and readmits `drained` or `blocked` members. |
 
 These commands update live membership without editing `narwhal-fleet.yaml`. When live membership differs from `narwhal-fleet.yaml`, `narwhal fleet status` reports `not in fleet file` or `not a member`.
@@ -94,12 +94,12 @@ If any step fails, the primary leaves live membership unchanged. `join` prints t
 
 ### Elastic homogeneous joins
 
-When a dedicated-GPU engine joins a fleet where all engines share the same hardware and `engine_contract`, the primary router skips `profile` and full-fleet `calibrate`:
+When a dedicated-GPU engine joins a homogeneous fleet with matching hardware and `engine_contract`, the primary skips profiling and full-fleet calibration:
 
-- The primary router checks the signed attestation against `engine_contract` and copies a measured profile in memory.
-- The primary router checks the saved calibration file and tests KV transfer in both directions with one active peer.
-- Before the new engine receives requests, the role controller compares prefill and decode load and assigns an unpinned engine to the busier role.
-- During failover or `--resume` startup, the router rebuilds profiles for added engines in memory from the read-only profiles file.
+- Verifies the signed attestation against `engine_contract` and clones an existing profile in memory.
+- Verifies the saved calibration file and runs bidirectional KV handoffs with one active peer.
+- Assigns an unpinned engine to whichever role has higher load before serving requests on it.
+- Rebuilds cloned profiles in memory from the read-only profiles file on failover or `--resume` startup.
 
 ### Persistence of unconfigured members
 
@@ -270,13 +270,13 @@ When `spec.engines.warmStandby.enabled` is `true`, you can stop idle engines to 
 
 On `tmpfsPath` mounts, `restore` checks every cached file against `model_tree_sha256` and refuses startup if a file is missing or changed. On Kubernetes pods that use `emptyDir`, `restore` recreates the pod, and the `checkpoint` init container copies and checks `/model` in `/narwhal-warm-standby/model`.
 
-`restore` starts only the selected engines, checks their attestations, and returns them to placement. If the hardware and checkpoint digest match the saved run, `restore` reuses the saved profiles and calibration.
+`restore` starts only the selected engines, checks their attestations, and returns them to placement, reusing profiles and calibration when hardware and checkpoint digests still match.
 
 <a id="autoscale-swing-engines"></a>
 
 ## Autoscale unpinned engines
 
-Set `spec.autoscaling.enabled` to `true` to add or remove unpinned engines from `P0` and `P1` demand (`P2` background requests do not trigger scaling). Every change keeps the active engine count within `minEngines` and `maxEngines`, and at least `controller.minPrefill` plus `controller.minDecode`.
+Set `spec.autoscaling.enabled` to `true` to scale unpinned engines from `P0` and `P1` demand (`P2` traffic is ignored). Every change keeps the active engine count within `minEngines` and `maxEngines`, and at least `controller.minPrefill` plus `controller.minDecode`.
 
 ### Scaling modes
 

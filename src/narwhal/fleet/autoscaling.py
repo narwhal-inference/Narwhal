@@ -30,7 +30,7 @@ PrimaryResolver = Callable[[], Awaitable[tuple[str, RouterClient] | None]]
 
 @dataclass(frozen=True)
 class InFlightScale:
-    """Persisted metadata for an in-progress scale-out or scale-in operation."""
+    """Saved state for an in-flight scale-out or scale-in."""
 
     direction: str
     engine: str
@@ -50,7 +50,7 @@ class InFlightScale:
     replacement_flip: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this in-flight scale record to a JSON-compatible dictionary."""
+        """Convert to a JSON-serializable dict."""
         return {
             "direction": self.direction,
             "engine": self.engine,
@@ -72,7 +72,7 @@ class InFlightScale:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> InFlightScale:
-        """Deserialize an `InFlightScale` record from a JSON mapping."""
+        """Parse from a JSON mapping."""
         entry = raw.get("engine_entry")
         target_replicas = raw.get("target_replicas")
         desired_total = raw.get("desired_total")
@@ -111,7 +111,7 @@ class InFlightScale:
 
 @dataclass
 class AutoscalingState:
-    """Persisted hysteresis and in-flight operation state for one fleet autoscaler."""
+    """Saved timers and in-flight operation for one fleet autoscaler."""
 
     scale_down_since: float | None = None
     in_flight: InFlightScale | None = None
@@ -121,7 +121,7 @@ class AutoscalingState:
     last_holder: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this autoscaling state to a JSON-compatible dictionary."""
+        """Convert to a JSON-serializable dict."""
         return {
             "scale_down_since": self.scale_down_since,
             "in_flight": self.in_flight.to_dict() if self.in_flight is not None else None,
@@ -133,7 +133,7 @@ class AutoscalingState:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> AutoscalingState:
-        """Deserialize an `AutoscalingState` from a JSON mapping."""
+        """Parse from a JSON mapping."""
         since = raw.get("scale_down_since")
         in_flight_raw = raw.get("in_flight")
         return cls(
@@ -155,14 +155,14 @@ class AutoscalingState:
 
 
 class AutoscalingStore:
-    """Owner-only JSON state store persisting autoscaling stabilization and in-flight ops."""
+    """State file for autoscaling timers and in-flight changes."""
 
     def __init__(self, run_directory: Path) -> None:
         self.run_directory = run_directory
         self.path = run_directory / record.DIRECTORY / AUTOSCALING_STATE_FILE
 
     def load(self) -> AutoscalingState:
-        """Load persisted autoscaling state, or return fresh defaults when absent."""
+        """Read saved autoscaling state, or return defaults when absent."""
         if not self.path.is_file():
             return AutoscalingState()
         try:
@@ -177,7 +177,7 @@ class AutoscalingStore:
         return AutoscalingState.from_dict(state)
 
     def save(self, state: AutoscalingState) -> Path:
-        """Persist `state` atomically to the private autoscaling state file."""
+        """Write `state` atomically to `fleet/autoscaling-state.json`."""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         document = {
             "schema": AUTOSCALING_STATE_SCHEMA,

@@ -135,7 +135,7 @@ PATTERNS: dict[str, str] = {
     r"^[A-Za-z_][A-Za-z0-9_]*$": "Variable name",
     r"^(|[a-z0-9][a-z0-9_.-]{0,62})$": "Empty, or a fleet name of 1 to 63 characters",
     r"^(|https?://[^\s/@?#]+:[0-9]+(/[^\s?#]*)?)$": "Empty, or `http(s)://HOST:PORT[/PATH]`",
-    spec_autoscaling.SHAPE_PATTERN: "Engine shape group name, such as `gpu2`",
+    spec_autoscaling.SHAPE_PATTERN: "Engine group name, such as `gpu2`",
 }
 
 # Router settings, as the fleet file reader checks them.
@@ -251,7 +251,7 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "warm_standby": Key(
         "Object",
-        "Checkpoint cache in host RAM and free-memory limits for warm standby. Optional.",
+        "Host-RAM checkpoint cache settings for cordon and restore. Optional.",
     ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
@@ -465,23 +465,23 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "engine_contract.dp_size": Key(
         "0 or greater",
-        "Attested data-parallel ranks per engine.",
+        "Data-parallel ranks per engine.",
     ),
     "engine_contract.ep_size": Key(
         "0 or greater",
-        "Attested expert-parallel world size (`dp_size * tp_size`).",
+        "Expert-parallel world size (`dp_size * tp_size`).",
     ),
     "engine_contract.dwdp": Key(
         "`true`, `false` or `null`",
-        "Attested distributed weight data-parallelism flag.",
+        "True when the engine runs distributed weight data parallelism.",
     ),
     "engine_contract.mla": Key(
         "`true`, `false` or `null`",
-        "Attested Multi-head Latent Attention flag.",
+        "True when the model uses Multi-head Latent Attention.",
     ),
     "autoscaling.enabled": Key(
         "`true` or `false`",
-        "Add or remove unpinned engines automatically through warm standby or StatefulSets.",
+        "Scale unpinned engines from router demand.",
     ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
@@ -551,35 +551,32 @@ FILE_KEYS: dict[str, Key] = {
     ),
     "autoscaling.scale_down_stabilization_s": Key(
         "0 or greater",
-        "Seconds that demand must stay below `autoscaling.target_utilization` before the "
-        "autoscaler cordons or removes an unpinned engine.",
+        "Seconds demand must stay below `autoscaling.target_utilization` before scaling down.",
     ),
     "autoscaling.poll_interval_s": Key(
         "Greater than 0",
-        "Seconds between autoscaling checks on the primary router.",
+        "Seconds between autoscaling checks.",
     ),
     "autoscaling.swing_shapes": Key(
-        "List of shape group names, such as `gpu2`",
-        "Unpinned engine shape groups that the autoscaler can add or remove (empty allows all "
-        "unpinned groups).",
+        "List of engine group names, such as `gpu2`",
+        "Unpinned engine groups that autoscaling may resize (empty allows all unpinned groups).",
     ),
     "warm_standby.enabled": Key(
         "`true` or `false`",
-        "Cache verified checkpoint files in host RAM for warm restore.",
+        "Cache the checkpoint in host RAM.",
     ),
     "warm_standby.size_limit": Key(
         "Positive Kubernetes memory quantity",
-        "Maximum host RAM reserved for cached checkpoint files (required when "
-        "`warm_standby.enabled` is `true`).",
+        "Host-RAM limit for the cached checkpoint (required when `warm_standby.enabled` is "
+        "`true`).",
     ),
     "warm_standby.min_host_ram_reserve_gib": Key(
         "1 to 1048576",
-        "Minimum free host RAM in GiB kept for the operating system and other processes.",
+        "Free host RAM in GiB to leave after caching the checkpoint.",
     ),
     "warm_standby.tmpfs_path": Key(
         "Absolute directory path",
-        "Absolute path to a host `tmpfs` directory on SSH hosts or Kubernetes nodes for cached "
-        "checkpoint files.",
+        "Host `tmpfs` directory for cached checkpoints.",
     ),
 }
 

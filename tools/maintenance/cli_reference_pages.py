@@ -699,9 +699,9 @@ PAGES: tuple[Page, ...] = (
                     "The target rules of `status` apply, except `cordon` rejects `--target "
                     "local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. "
                     "With `--target ssh`, `cordon` requires a fleet file and a run directory. "
-                    "`--deadline` is positive and at most 86400. `--skip-signature-check` "
-                    "needs `--release-manifest`.\n\n"
-                    "On an interactive terminal, `cordon` asks for confirmation unless `--yes` "
+                    "`--deadline` is positive and at most 86400. `--timeout` is positive. "
+                    "`--skip-signature-check` needs `--release-manifest`.\n\n"
+                    "`cordon` prompts for confirmation on an interactive terminal unless `--yes` "
                     "or `--format json` is set. It drains active requests from the selected "
                     "engines, stops their processes to free GPU memory, and keeps the cached "
                     "checkpoint and saved profiles.",
@@ -711,11 +711,11 @@ PAGES: tuple[Page, ...] = (
                     "The target rules of `status` apply, except `restore` rejects `--target "
                     "local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or "
                     "`--all`. With `--target ssh`, `restore` requires a fleet file and a run "
-                    "directory. `--skip-signature-check` needs `--release-manifest`.\n\n"
+                    "directory. `--timeout` is positive. `--skip-signature-check` needs "
+                    "`--release-manifest`.\n\n"
                     "`restore` checks the cached checkpoint digest in host RAM, starts each "
                     "selected engine, verifies attestation, and returns it to placement. It "
-                    "reuses saved profiles when the hardware and checkpoint digest match the "
-                    "saved run.",
+                    "reuses saved profiles when the hardware and checkpoint digest still match.",
                 ),
                 (
                     "autoscale",

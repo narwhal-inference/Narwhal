@@ -818,74 +818,72 @@ def _init_options(action: argparse.ArgumentParser) -> None:
     action.add_argument(
         "--warm-standby",
         action="store_true",
-        help="enable host-RAM warm standby in spec.engines.warmStandby for --target ssh or "
+        help="enable host-RAM checkpoint caching in spec.engines.warmStandby for --target ssh or "
         "--target kubernetes",
     )
     action.add_argument(
         "--warm-standby-size-limit",
         metavar="SIZE",
-        help="host-RAM cache size limit in spec.engines.warmStandby.sizeLimit, such as 96Gi",
+        help="host-RAM limit in spec.engines.warmStandby.sizeLimit, such as 96Gi",
     )
     action.add_argument(
         "--warm-standby-tmpfs-path",
         metavar="PATH",
-        help="host tmpfs mount path in spec.engines.warmStandby.tmpfsPath",
+        help="host tmpfs directory in spec.engines.warmStandby.tmpfsPath",
     )
     action.add_argument(
         "--warm-standby-min-ram-reserve-gib",
         type=int,
         metavar="GIB",
-        help="minimum free host RAM reserve in GiB in "
-        "spec.engines.warmStandby.minHostRamReserveGib (default: 32)",
+        help="free host RAM in GiB to leave in spec.engines.warmStandby.minHostRamReserveGib "
+        "(default: 32)",
     )
     action.add_argument(
         "--autoscale",
         action="store_true",
-        help="enable automatic scaling of unpinned engines in spec.autoscaling for --target ssh "
-        "or --target kubernetes",
+        help="enable autoscaling in spec.autoscaling for --target ssh or --target kubernetes",
     )
     action.add_argument(
         "--min-engines",
         type=int,
         metavar="N",
-        help="minimum active engine count in spec.autoscaling.minEngines",
+        help="minimum active engines in spec.autoscaling.minEngines",
     )
     action.add_argument(
         "--max-engines",
         type=int,
         metavar="N",
-        help="maximum active engine count in spec.autoscaling.maxEngines",
+        help="maximum active engines in spec.autoscaling.maxEngines",
     )
     action.add_argument(
         "--target-utilization",
         metavar="FRACTION",
-        help="target utilization fraction for unpinned engines in "
-        "spec.autoscaling.targetUtilization, from 0 to 1",
+        help="target utilization from 0 to 1 in spec.autoscaling.targetUtilization",
     )
     action.add_argument(
         "--scale-down-stabilization",
         metavar="SECONDS",
-        help="seconds below target utilization before scale-down in "
+        help="seconds below target utilization before scaling down in "
         "spec.autoscaling.scaleDownStabilizationS",
     )
     action.add_argument(
         "--autoscale-poll-interval",
         metavar="SECONDS",
-        help="autoscaling check interval in seconds in spec.autoscaling.pollIntervalS",
+        help="seconds between autoscaling checks in spec.autoscaling.pollIntervalS",
     )
     action.add_argument(
         "--swing-shape",
         action="append",
         default=[],
         metavar="SHAPE[,SHAPE...]",
-        help="unpinned engine shape groups in spec.autoscaling.swingShapes, such as gpu2",
+        help="unpinned engine groups to scale in spec.autoscaling.swingShapes, such as gpu2",
     )
     action.add_argument(
         "--node",
         action="append",
         default=[],
         metavar="NAME[,NAME...]",
-        help="explicit node names in spec.engines.nodes for --target kubernetes",
+        help="node names for spec.engines.nodes on --target kubernetes",
     )
     action.add_argument(
         "--node-role",
@@ -893,7 +891,8 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="ENGINE=ROLE",
-        help="initial role (prefill or decode) for one spec.engines.nodes entry, such as 1=prefill",
+        help="initial role (prefill or decode) for one engine in spec.engines.nodes, such as "
+        "1=prefill",
     )
     action.add_argument(
         "--node-pin",
@@ -901,7 +900,7 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="ENGINE",
-        help="engine name or 1-based index to pin to its initial role (repeatable)",
+        help="pin an engine by name or 1-based index in spec.engines.nodes (repeatable)",
     )
 
 

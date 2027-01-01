@@ -315,27 +315,21 @@ _NODE = object_field(
     "node, each with its own ports.",
     {
         "node": string_field(
-            "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster "
-            "deployments",
+            "Host name in spec.ssh.hosts on SSH hosts, or node name on Kubernetes",
             253,
             pattern=DNS_SUBDOMAIN,
         ),
         "gpus": integer_field(
-            "GPUs assigned to this engine, overriding engines.gpusPerEngine and the default even "
-            "GPU split",
+            "This engine's GPU count, in place of engines.gpusPerEngine and the default even split",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
         "role": string_field(
-            "Initial serving role for this engine: prefill or decode (default: assigned by "
-            "discover)",
+            "Initial role: prefill or decode (default: assigned by discover)",
             16,
             enum=["prefill", "decode"],
         ),
-        "pin": boolean_field(
-            "Prevent the role controller from switching this engine's initial role and prevent "
-            "the autoscaler from cordoning or removing it"
-        ),
+        "pin": boolean_field("Keep this engine's role fixed and exclude it from autoscaling"),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -406,28 +400,26 @@ _TOLERATION = object_field(
 
 
 _WARM_STANDBY = object_field(
-    "Checkpoint cache in host RAM for warm cordon and restore",
+    "Host-RAM checkpoint cache for cordon and restore",
     {
         "enabled": boolean_field(
-            "Cache verified read-only checkpoint files in host RAM for warm restore",
+            "Cache the checkpoint in host RAM",
             default=False,
         ),
         "sizeLimit": string_field(
-            "Maximum host RAM reserved for cached checkpoint files, such as 96Gi",
+            "Host-RAM limit for the cached checkpoint, such as 96Gi",
             32,
             pattern=POSITIVE_QUANTITY,
         ),
         "minHostRamReserveGib": integer_field(
-            "Minimum free host RAM in GiB that discover requires to remain after caching the "
-            "checkpoint",
+            "Free host RAM in GiB to leave after caching the checkpoint",
             1,
             MAX_HOST_RAM_RESERVE_GIB,
             default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
         ),
         "tmpfsPath": absolute_path_field(
-            "Host tmpfs directory on SSH hosts or Kubernetes nodes, such as "
-            "/mnt/narwhal-warm-standby. On Kubernetes, the chart must allow hostPath in "
-            "modelVolumeSources and modelHostPathPrefixes",
+            "Host tmpfs directory for cached checkpoints, such as /mnt/narwhal-warm-standby. On "
+            "Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes",
             host=True,
         ),
     },

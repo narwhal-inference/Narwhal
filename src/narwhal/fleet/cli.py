@@ -62,12 +62,9 @@ DESCRIPTIONS = {
     "remove": "Drain one engine and remove it from the router's membership.",
     "restart": "Drain and restart one engine, or restart one router with --role, and check "
     "readiness.",
-    "cordon": "Drain selected engines, stop their processes to release GPU memory, and keep "
-    "their warm host-RAM checkpoint cache and profiles.",
-    "restore": "Verify the warm host-RAM checkpoint cache, restart cordoned engines, check "
-    "attestation, and readmit them to placement.",
-    "autoscale": "Reconcile active SSH swing engines against router demand using warm-standby "
-    "cordon and restore.",
+    "cordon": "Drain and stop engines while keeping their host-RAM checkpoint cache and profiles.",
+    "restore": "Start cordoned engines from the host-RAM cache and return them to placement.",
+    "autoscale": "Scale unpinned SSH engines from router demand using cordon and restore.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -171,12 +168,12 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--node",
                 metavar="NODE",
-                help="host or node name of engines to cordon",
+                help="host or node to cordon",
             )
             verb.add_argument(
                 "--group",
                 metavar="GROUP",
-                help="node prefix or engine group name of engines to cordon",
+                help="node prefix or engine group to cordon",
             )
         if name == "restore":
             verb.add_argument(
@@ -185,12 +182,12 @@ def add_commands(commands: Any) -> None:
             verb.add_argument(
                 "--node",
                 metavar="NODE",
-                help="host or node name of cordoned engines to restore",
+                help="host or node to restore",
             )
             verb.add_argument(
                 "--group",
                 metavar="GROUP",
-                help="node prefix or engine group name of cordoned engines to restore",
+                help="node prefix or engine group to restore",
             )
             verb.add_argument(
                 "--all",
@@ -366,9 +363,9 @@ def add_commands(commands: Any) -> None:
             if name == "remove"
             else ", for the restart to finish"
             if name == "restart"
-            else ", for the cordon drain and stop to finish"
+            else ", for the cordon to finish"
             if name == "cordon"
-            else ", for the restore and readmission to finish"
+            else ", for the restore to finish"
             if name == "restore"
             else ""
         )
@@ -2485,8 +2482,8 @@ def _confirm_fleet_action(args: argparse.Namespace) -> bool:
             action=f"cordon {selector}".strip(),
             target_summary=_fleet_target_summary(args),
             impact=(
-                "Drains selected engines from placement and stops their processes to release GPU "
-                "memory while preserving the warm host-RAM checkpoint cache."
+                "Drains and stops the selected engines while keeping checkpoints cached in host "
+                "RAM."
             ),
             assume_yes=assume_yes,
         )

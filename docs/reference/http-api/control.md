@@ -129,7 +129,7 @@ Versioned fleet membership document and join outcome.
 | `error` | string | Reason the request failed. Empty on success. |
 | `join` | object or null | Result of a join request. Null on other requests, on HTTP 422 body errors, and on HTTP 503 before the router checks the entry. |
 | `pair` | list of objects or null | Join results for both engines in a pair join (prefill first, then decode). Null on other requests, on HTTP 422 for an entry, and on HTTP 503 before the router checks the entries. |
-| `scale_in` | object or null | Victim selection plan for a scale-in request. Null on other requests or when no eligible engine could leave. |
+| `scale_in` | object or null | Result of a scale-in request. Null on other requests or when no unpinned engine can be removed. |
 
 #### `engines[]`
 
@@ -181,15 +181,15 @@ Validation outcome for a single joining engine.
 
 #### `scale_in`
 
-Engine selected for scale-in, optional replacement role switch, and drain estimates.
+Selected engine, optional role switch, and drain estimates for scale-in.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `victim_iid` | string | ID of the engine selected to drain and stop serving. |
-| `victim_role` | `prefill` or `decode` | Role of the selected engine when scale-in started. |
-| `replacement_flip_iid` | string or null | ID of the unpinned engine that switched to the selected engine's role before drain started, or null. |
-| `drain_horizon_s` | number | Estimated seconds for active requests on the selected engine to finish. |
-| `eviction_cost_blocks` | integer | Unique KV cache blocks in GPU and host RAM lost when the selected engine is removed. |
+| `victim_iid` | string | Engine ID selected to drain. |
+| `victim_role` | `prefill` or `decode` | Role of that engine when scale-in started. |
+| `replacement_flip_iid` | string or null | Engine ID switched into `victim_role` before draining, or null. |
+| `drain_horizon_s` | number | Estimated seconds for in-flight requests on the engine to finish. |
+| `eviction_cost_blocks` | integer | Unique GPU and host-RAM KV blocks lost by removing the engine. |
 | `reason` | string | Rule that selected the engine. |
 
 | Outcome | Status | Error type |
@@ -248,12 +248,12 @@ Selects one eligible engine, drains its resident work, and removes it from the f
 
 ### Request body
 
-Request body for `POST /narwhal/engines/scale-in` to drain one engine.
+Drain deadline and optional target engine for a scale-in request.
 
 | Field | Type | Default | Description |
 | --- | --- | :---: | --- |
-| `deadline_s` | number | `300.0` | Maximum seconds allowed for the engine to drain (above 0). |
-| `engine` | string or null | | Optional engine ID to drain instead of selecting an unpinned engine automatically. At min_prefill or min_decode, the router switches another unpinned engine into that role first. |
+| `deadline_s` | number | `300.0` | Drain timeout in seconds (above 0). |
+| `engine` | string or null | | Engine ID to drain instead of picking one automatically. At `min_prefill` or `min_decode`, the router switches another unpinned engine into that role first. |
 
 ### Response
 

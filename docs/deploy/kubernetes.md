@@ -112,10 +112,10 @@ spec:
 
 `narwhal deploy plan --target kubernetes --model <config.json>` and attestation check four rules for every prefill-to-decode pair:
 
-- One engine's KV shard count (`tensor_parallel / dcp_size`) and `dcp_size` must divide the other engine's values evenly.
+- KV shard counts (`tensor_parallel / dcp_size`) and `dcp_size` values must divide evenly between paired engines.
 - Unless the model uses Multi-head Latent Attention (MLA), the larger KV shard count must divide evenly into the model's KV head count.
-- Both engines must use compatible KV block sizes or page sizes.
-- Enough unpinned engines must remain to meet `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine fails or drains.
+- Paired engines must use compatible KV block or page sizes.
+- Enough unpinned engines must remain to cover `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine fails or drains.
 
 If the pinned decode engine fails or drains, the role controller switches an unpinned engine to decode without waiting for cooldown or dwell timers.
 
@@ -198,7 +198,7 @@ For cordon and restore commands, see [Cordon and restore with warm standby](../o
 
 Skip this step to keep a fixed number of engines.
 
-Set `spec.autoscaling` to add or remove unpinned engines automatically based on router demand:
+Set `spec.autoscaling` to scale unpinned engines from router demand:
 
 ```yaml
 spec:

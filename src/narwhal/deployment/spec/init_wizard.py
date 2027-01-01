@@ -294,7 +294,7 @@ def _build_advanced_steps(
             title="Warm standby cache",
             kind="choice",
             options=TOGGLE_CHOICES,
-            notes=("Keep verified read-only checkpoint shards in host RAM for fast warm restore.",),
+            notes=("Cache the checkpoint in host RAM for cordon and restore.",),
         )
     ]
     if values.get(f"{prefix}_ws_enabled") == "enabled":
@@ -333,7 +333,7 @@ def _build_advanced_steps(
             title="Elastic autoscaling",
             kind="choice",
             options=TOGGLE_CHOICES,
-            notes=("Scale unpinned swing engines automatically from router demand.",),
+            notes=("Scale unpinned engines from router demand.",),
         )
     )
     if values.get(f"{prefix}_auto_enabled") == "enabled":
@@ -396,7 +396,7 @@ def _build_advanced_steps(
                     key=f"{prefix}_auto_shapes",
                     title="Autoscaling swingShapes",
                     kind="text",
-                    label="swingShapes (comma-separated, blank for all eligible)",
+                    label="swingShapes (comma-separated, blank for all unpinned)",
                     default="",
                     validator=_validate_optional_swing_shapes,
                 ),
@@ -409,7 +409,7 @@ def _build_advanced_steps(
             title="Per-node roles and pins",
             kind="choice",
             options=NODE_CONFIG_CHOICES,
-            notes=("Set initial prefill/decode role and pin flags on spec.engines.nodes[].",),
+            notes=("Set initial roles and pins in spec.engines.nodes.",),
         )
     )
     if values.get(f"{prefix}_nodes_configure") == NODE_CONFIG_CHOICES[1]:
