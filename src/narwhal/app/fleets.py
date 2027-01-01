@@ -17,6 +17,7 @@ import httpx
 from ..dev import lifecycle, watch
 from ..redaction import Redactor
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, token_problem
+from . import views
 
 INTERVAL_S = 1.0
 DISCOVER_S = 5.0
@@ -185,6 +186,21 @@ class Tracker:
         if self._line is not None:
             self._line.close()
 
+    def view(self, name: str, engine: str) -> list[views.Row]:
+        secrets = Redactor(self.source.tokens)
+        try:
+            if name in views.FILES:
+                rows = views.FILES[name](Path(self.source.location), engine)
+            else:
+                with self._lock:
+                    latest = self._window[-1].state if self._window else None
+                if latest is None:
+                    return [[("the fleet has not answered yet", "muted")]]
+                rows = views.explain(latest, self.source.address)
+        except Exception as error:
+            rows = [[(str(error) or type(error).__name__, "bad")]]
+        return [[(secrets.text(text), token) for text, token in row] for row in rows]
+
     def _record(self, sample: watch.Sample) -> None:
         fresh = bool(self._window) and watch.restarted(self._window[-1], sample)
         window = deque([] if fresh else self._window)
@@ -222,6 +238,7 @@ class Tracker:
             "address": source.address,
             "model": source.model,
             "slots": source.slots,
+            "target": "local",
             "command": source.command,
             "reachable": shown is not None and not trouble,
             "waiting": shown is None and not trouble,
@@ -256,6 +273,7 @@ class Tracker:
             "unserved": shown["unserved"],
             "attainment": shown["slo_attainment"],
             "switches": shown["role_switches"],
+            "lease": shown["ha"] and {key: shown["ha"][key] for key in ("role", "epoch")},
             "recent": [
                 {"engine": flip["iid"], "to": flip["to"], "age_s": age}
                 for flip, age in zip(recent, ages, strict=True)
@@ -342,6 +360,11 @@ class Board:
             while not gone.is_set():
                 tracker.poll()
                 gone.wait(self._interval_s)
+
+    def tracker(self, location: str) -> Tracker | None:
+        with self._lock:
+            held = self._trackers.get(location)
+        return held[0] if held is not None else None
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

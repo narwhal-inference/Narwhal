@@ -1,6 +1,6 @@
 import type {Key} from 'ink';
 import {createContext, useContext, useLayoutEffect} from 'react';
-import type {Area, State} from './protocol.js';
+import type {Area, State, View} from './protocol.js';
 
 export type Place =
   | {page: 'home'}
@@ -16,7 +16,9 @@ export type PageProps<P extends Place['page']> = {
   status: string;
   go: (place: Place, replace?: boolean) => void;
   back: () => void;
-  run: (name: string) => void;
+  run: (name: string, fleet?: string) => void;
+  view: View | null;
+  look: (fleet: string, engine: string, name: string) => void;
   say: (text: string) => void;
   memory: Record<string, unknown>;
 };

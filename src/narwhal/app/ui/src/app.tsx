@@ -1,22 +1,28 @@
 import {type Key, useApp, useInput} from 'ink';
-import {useEffect, useReducer, useRef, useState} from 'react';
+import {useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {setLook} from './draw.js';
 import {type PageProps, type Place, type Press, Pressed} from './nav.js';
 import {Area} from './pages/area.js';
-import {Fleet} from './pages/fleet.js';
 import {Find} from './pages/find.js';
-import {Home} from './pages/home.js';
-import {type Hello, type Link, PROTOCOL, type Ran, type State} from './protocol.js';
+import {Splash} from './pages/splash.js';
+import {Start} from './pages/start.js';
+import {Fleet, Home} from './pages/watch.js';
+import {type Area as AreaOf, type Hello, type Link, PROTOCOL, type Ran, type State, type View} from './protocol.js';
 
 const INTERRUPTED = 130;
 const outcome = ({name, status}: Ran) => (status === 0 ? '' : status === INTERRUPTED ? `You stopped narwhal ${name}` : `narwhal ${name} stopped with exit status ${status}`);
 
-export function App({link}: {link: Link}) {
+const SPLASH_MS = 1100;
+
+export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number}) {
   const {exit, suspendTerminal} = useApp();
   const [hello, setHello] = useState<Hello | null>(null);
+  const [areas, setAreas] = useState<AreaOf[] | null>(null);
+  const [seen, setSeen] = useState(splashMs === 0);
   const [state, setState] = useState<State>({type: 'state', searched: false, error: '', fleets: []});
   const [stack, setStack] = useState<Place[]>([{page: 'home'}]);
   const [status, setStatus] = useState('');
+  const [view, setView] = useState<View | null>(null);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   const memory = useRef<Record<string, unknown>>({});
   const resume = useRef<(() => void) | null>(null);
@@ -30,7 +36,9 @@ export function App({link}: {link: Link}) {
           if (message.protocol !== PROTOCOL) exit(new Error(`protocol ${message.protocol} is not ${PROTOCOL}`));
           setLook(message.look);
           setHello(message);
-        } else if (message.type === 'state') setState(message);
+        } else if (message.type === 'areas') setAreas(message.areas);
+        else if (message.type === 'state') setState(message);
+        else if (message.type === 'view') setView(message);
         else {
           setStatus(outcome(message));
           resume.current?.();
@@ -41,7 +49,17 @@ export function App({link}: {link: Link}) {
     link.send({type: 'ready'});
   }, [link, exit]);
 
+  const greeted = hello !== null;
+  useEffect(() => {
+    if (!greeted || seen) return;
+    const timer = setTimeout(() => setSeen(true), splashMs);
+    return () => clearTimeout(timer);
+  }, [greeted, seen, splashMs]);
+
+  const look = useCallback((fleet: string, engine: string, name: string) => link.send({type: 'view', fleet, engine, name}), [link]);
   const here = stack.at(-1)!;
+  const ready = areas !== null && (state.searched || state.error !== '');
+  const loading = !seen || !ready;
   useInput((input, key) => {
     keys.current.push([input, key]);
     if (keys.current.length === 1) redraw();
@@ -50,19 +68,30 @@ export function App({link}: {link: Link}) {
     const [next] = keys.current;
     if (!next || !hello) return;
     const [input, key] = next;
-    if (here.page !== 'find' && input === 'q') exit();
+    if (loading) {
+      if (input === 'q') exit();
+      else if (!seen) setSeen(true);
+    } else if (here.page !== 'find' && input === 'q') exit();
     else if (here.page !== 'find' && (input === '/' || (key.ctrl && input === 'k'))) setStack([...stack, {page: 'find'}]);
     else page.current(input, key);
     keys.current.shift();
     redraw();
   });
   if (!hello) return null;
+  if (loading) {
+    const engines = state.fleets.reduce((sum, fleet) => sum + fleet.engines.length, 0);
+    const count = (value: number, noun: string) => `${value} ${noun}${value === 1 ? '' : 's'}`;
+    const note = !state.searched ? 'Looking for fleets' : state.fleets.length === 0 ? 'Ready' : `${count(state.fleets.length, 'fleet')}${engines > 0 ? `, ${count(engines, 'engine')}` : ''}`;
+    return <Splash version={hello.version} note={note} still={splashMs === 0} />;
+  }
 
   const shared = {
     state,
-    areas: hello.areas,
+    areas,
     version: hello.version,
     status,
+    view,
+    look,
     memory: memory.current,
     say: setStatus,
     back: () => {
@@ -75,13 +104,13 @@ export function App({link}: {link: Link}) {
       if (place.page === 'area' && place.command) memory.current[`area:${place.area}`] = {id: place.command, at: 0};
       setStack(places => [...(replace ? places.slice(0, -1) : places), place]);
     },
-    run: (name: string) => {
+    run: (name: string, fleet?: string) => {
       setStatus('');
       void suspendTerminal(
         () =>
           new Promise<void>(done => {
             resume.current = done;
-            link.send({type: 'run', name});
+            link.send({type: 'run', name, ...(fleet ? {fleet} : {})});
           }),
       );
     },
@@ -95,6 +124,8 @@ export function App({link}: {link: Link}) {
         <Area key={key} place={here} {...shared} />
       ) : here.page === 'find' ? (
         <Find key={key} place={here} {...shared} />
+      ) : state.fleets.length === 0 ? (
+        <Start key="start" place={here} {...shared} />
       ) : (
         <Home key={key} place={here} {...shared} />
       )}

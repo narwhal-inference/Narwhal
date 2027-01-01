@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 
 import pytest
@@ -165,7 +166,10 @@ def test_the_app_receives_no_credential(source, stand_in, tmp_path, monkeypatch)
     seen = tmp_path / "seen.json"
     binary = stand_in(
         'writes.write(\'{"type":"ready"}\\n\')\n'
-        "got = [reads.readline(), reads.readline(), reads.readline()]\n"
+        "got = []\n"
+        "kinds = lambda: [json.loads(line)['type'] for line in got]\n"
+        "while kinds().count('state') < 3 or 'areas' not in kinds():\n"
+        "    got.append(reads.readline())\n"
         f"json.dump([got, dict(os.environ), sys.argv], open({str(seen)!r}, 'w'))\n"
     )
     monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
@@ -178,8 +182,8 @@ def test_the_app_receives_no_credential(source, stand_in, tmp_path, monkeypatch)
     assert host.Host(binary, board).run() == 0
 
     messages, environment, _ = json.loads(seen.read_text())
-    assert [json.loads(line)["type"] for line in messages] == ["hello", "state", "state"]
-    assert "127.0.0.1:1" in messages[-1]
+    assert [json.loads(line)["type"] for line in messages][:2] == ["hello", "state"]
+    assert "127.0.0.1:1" in "".join(messages)
     assert TOKEN not in seen.read_text()
     assert "engine-secret" not in seen.read_text()
     assert not [name for name in environment if "TOKEN" in name or "KEY" in name]
@@ -318,14 +322,65 @@ def test_a_command_keeps_the_look_and_ignores_modules_in_this_directory(tmp_path
     assert subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
 
 
-def test_the_app_cannot_name_a_command_of_its_own(monkeypatch, capsys):
+@pytest.fixture
+def with_fleet(source, monkeypatch):
+    """Host of an app that follows one fleet, and the commands that it ran."""
+    line = Scripted(answer(), repeat=True)
+    board = Board(lambda: [source()], connect=lambda _: line)
+    board.refresh()
+    assert line.asked.wait(5)
     ran = []
-    monkeypatch.setattr(host.subprocess, "Popen", lambda *args, **_: ran.append(args))
+    monkeypatch.setattr(host.Host, "_call", lambda _, argv: ran.append(argv) or 0)
     monkeypatch.setattr("builtins.input", lambda *_: "")
+    yield host.Host(None, board), ran
+    board.stop()
 
-    host.Host(None, Board(lambda: []))._run("deploy down --delete")
+
+@pytest.mark.parametrize(
+    ("name", "fleet"),
+    [("deploy down --delete", None), ("ask", "/etc"), ("ask", None), ("ask --run x", "/runs/a")],
+)
+def test_the_app_cannot_name_a_command_or_a_directory_of_its_own(with_fleet, name, fleet):
+    app, ran = with_fleet
+    app._run(name, fleet)
 
     assert ran == []
+
+
+def test_ask_runs_the_chat_of_the_chosen_fleet(with_fleet, capsys):
+    app, ran = with_fleet
+    app._run("ask", "/runs/a")
+
+    assert ran == [("fleet", "ask", "--target", "local", "--run", "/runs/a")]
+    assert "$ narwhal fleet ask --target local --run /runs/a" in capsys.readouterr().out
+
+
+def views(app, monkeypatch, *asked):
+    """Give the app view requests, let it read them, and return what it sent."""
+    sent, done = [], threading.Event()
+    monkeypatch.setattr(app, "_send", lambda message: (sent.append(message), done.set()))
+    for fleet, name in asked:
+        app._handle({"type": "view", "fleet": fleet, "engine": "", "name": name})
+    reader = threading.Thread(target=app._read_views, daemon=True)
+    reader.start()
+    assert done.wait(5)
+    app._views.put(None)
+    reader.join(5)
+    assert not reader.is_alive()
+    return [(one["fleet"], one["name"], one["rows"]) for one in sent]
+
+
+def test_the_newest_view_request_wins(with_fleet, monkeypatch):
+    [(fleet, name, rows)] = views(
+        with_fleet[0], monkeypatch, ("/runs/a", "logs"), ("/runs/a", "explain")
+    )
+
+    assert (fleet, name) == ("/runs/a", "explain")
+    assert rows[0] == [("split", "strong")]
+
+
+def test_a_view_of_an_unknown_directory_is_empty(with_fleet, monkeypatch):
+    assert views(with_fleet[0], monkeypatch, ("/etc", "logs")) == [("/etc", "logs", [])]
 
 
 @pytest.mark.parametrize(

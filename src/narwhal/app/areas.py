@@ -164,6 +164,8 @@ RUNS: dict[str, tuple[Argv, ...]] = {
     "connect": (("fleet", "watch"),),
 }
 
+FLEET_RUNS: dict[str, Argv] = {"ask": ("fleet", "ask", "--target", "local")}
+
 
 def describe(summaries: dict[str, str]) -> list[dict[str, Any]]:
     return [

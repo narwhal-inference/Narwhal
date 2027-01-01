@@ -8,7 +8,7 @@ from rich.color import ColorType
 from rich.console import Console
 from rich.style import Style
 
-from ..logo import SMALL
+from ..logo import LARGE, SMALL
 from ..terminal.console import NarwhalTheme, active_theme, no_color_active
 
 ATTRIBUTES = (("bold", "bold"), ("dim", "dimColor"), ("underline", "underline"))
@@ -32,6 +32,16 @@ def token(style: str) -> dict[str, Any]:
     return found
 
 
+def _art(rows: tuple[tuple[str, str], ...]) -> list[list[list[str]]]:
+    return [
+        [
+            ["".join(glyph for glyph, _ in run), {"t": "logo_tusk", "b": "logo_body"}.get(part, "")]
+            for part, run in itertools.groupby(zip(glyphs, parts, strict=True), lambda c: c[1])
+        ]
+        for glyphs, parts in rows
+    ]
+
+
 def describe(
     theme: NarwhalTheme | None = None, *, ascii_only: bool | None = None
 ) -> dict[str, Any]:
@@ -45,11 +55,10 @@ def describe(
     if not muted:
         tokens["chosen"] = {**tokens["info"], "bold": True}
     plain = bool(Console().options.ascii_only) if ascii_only is None else ascii_only
-    emblem = [
-        [
-            ["".join(glyph for glyph, _ in run), {"t": "logo_tusk", "b": "logo_body"}.get(part, "")]
-            for part, run in itertools.groupby(zip(glyphs, parts, strict=True), lambda c: c[1])
-        ]
-        for glyphs, parts in SMALL
-    ]
-    return {"tokens": tokens, "emblem": [] if plain else emblem, "ascii": plain, "muted": muted}
+    return {
+        "tokens": tokens,
+        "emblem": [] if plain else _art(SMALL),
+        "splash": [] if plain else _art(LARGE),
+        "ascii": plain,
+        "muted": muted,
+    }

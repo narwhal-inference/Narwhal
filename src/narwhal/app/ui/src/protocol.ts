@@ -5,10 +5,11 @@ export const PROTOCOL = 1;
 
 export type Style = {color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean; underline?: boolean};
 export type Segment = [text: string, token: string];
-export type Look = {tokens: Record<string, Style>; emblem: Segment[][]; ascii: boolean; muted: boolean};
+export type Look = {tokens: Record<string, Style>; emblem: Segment[][]; splash: Segment[][]; ascii: boolean; muted: boolean};
 export type Command = {name: string; summary: string; runs: boolean; changes: boolean};
 export type Area = {id: string; title: string; note: string; commands: Command[]};
-export type Hello = {type: 'hello'; protocol: number; version: string; look: Look; areas: Area[]};
+export type Hello = {type: 'hello'; protocol: number; version: string; look: Look};
+export type Areas = {type: 'areas'; areas: Area[]};
 export type Series = (number | null)[];
 export type Engine = {id: string; role: string; requests: number; state: string; roles: string; states: string};
 export type Spread = {p50: number | null; p95: number | null; series: Series};
@@ -19,6 +20,7 @@ export type Fleet = {
   address: string;
   model: string | null;
   slots: number | null;
+  target: string;
   command: string;
   reachable: boolean;
   waiting: boolean;
@@ -33,14 +35,16 @@ export type Fleet = {
   unserved?: number;
   attainment?: number | null;
   switches?: number;
+  lease?: {role: string | null; epoch: number | null} | null;
   recent?: {engine: string; to: string; age_s: number | null}[];
   controller?: string | null;
   window_s?: number | null;
 };
 export type State = {type: 'state'; searched: boolean; error: string; fleets: Fleet[]};
 export type Ran = {type: 'ran'; name: string; status: number};
-export type Incoming = Hello | State | Ran;
-export type Outgoing = {type: 'ready'} | {type: 'run'; name: string};
+export type View = {type: 'view'; fleet: string; engine: string; name: string; rows: Segment[][]};
+export type Incoming = Hello | Areas | State | Ran | View;
+export type Outgoing = {type: 'ready'} | {type: 'run'; name: string; fleet?: string} | {type: 'view'; fleet: string; engine: string; name: string};
 export type Link = {listen(handler: (message: Incoming) => void, closed: () => void): void; send(message: Outgoing): void};
 
 export function pipes(reads: number, writes: number): Link {

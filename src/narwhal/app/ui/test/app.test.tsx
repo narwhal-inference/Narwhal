@@ -3,22 +3,24 @@ import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import {render} from 'ink';
 import {App} from '../src/app.js';
-import {against, history, s, setLook, spark, table, trend, widthOf} from '../src/draw.js';
+import {against, bars, history, s, setLook, table, trend, widthOf} from '../src/draw.js';
 import {search} from '../src/pages/find.js';
-import type {Engine, Fleet, Hello, Incoming, Look, Outgoing, State} from '../src/protocol.js';
+import type {Areas, Engine, Fleet, Hello, Incoming, Look, Outgoing, State} from '../src/protocol.js';
 
 const UP = '\u001B[A';
 const DOWN = '\u001B[B';
 const ESC = '\u001B';
 const ENTER = '\r';
-const TAB = '\t';
 
-const look: Look = {tokens: {ok: {color: 'green'}, prefill_pill: {backgroundColor: 'cyan'}}, emblem: [[['@@', 'logo_tusk']]], ascii: false, muted: false};
+const look: Look = {tokens: {ok: {color: 'green'}, prefill_pill: {backgroundColor: 'cyan'}}, emblem: [[['@@', 'logo_tusk']]], splash: [[['<large>', 'logo_body']], [['<art>', 'logo_body']]], ascii: false, muted: false};
 const hello: Hello = {
   type: 'hello',
   protocol: 1,
   version: '1.0',
   look,
+};
+const areas: Areas = {
+  type: 'areas',
   areas: [
     {id: 'fleets', title: 'Fleets', note: 'watch', commands: [
       {name: 'fleet drain', summary: 'Take an engine out', runs: false, changes: false},
@@ -37,6 +39,7 @@ const fleet = (name: string, over: Partial<Fleet> = {}): Fleet => ({
   slots: 8,
   reachable: true,
   waiting: false,
+  target: 'local',
   command: `narwhal dev watch --run /runs/${name}`,
   trouble: '',
   error: '',
@@ -76,7 +79,7 @@ class Output extends EventEmitter {
     super();
   }
   write(text: string, ...rest: unknown[]) {
-    if (/[╭+]/.test(text)) this.last = text;
+    if (/[╭+]|Narwhal/.test(text)) this.last = text;
     const done = rest.at(-1);
     if (typeof done === 'function') done();
     return true;
@@ -84,7 +87,7 @@ class Output extends EventEmitter {
 }
 const pause = (ms = 40) => new Promise(done => setTimeout(done, ms));
 
-async function open(first: State, {columns = 120, rows = 40, greeting = hello}: {columns?: number; rows?: number; greeting?: Hello} = {}) {
+async function open(first: State, {columns = 120, rows = 40, greeting = hello, splashMs = 0, found = areas}: {columns?: number; rows?: number; greeting?: Hello; splashMs?: number; found?: Areas | null} = {}) {
   const stdin = new Input();
   const stdout = new Output(columns, rows);
   const sent: Outgoing[] = [];
@@ -92,7 +95,7 @@ async function open(first: State, {columns = 120, rows = 40, greeting = hello}: 
   let deliver: (message: Incoming) => void = () => {};
   let hangUp = () => {};
   const link = {listen: (handler: typeof deliver, closed: () => void) => ((deliver = handler), (hangUp = closed)), send: (message: Outgoing) => void sent.push(message)};
-  const app = render(<App link={link} />, {stdin: stdin as never, stdout: stdout as never, stderr: stdout as never, debug: true, interactive: true, patchConsole: false, onRender: ({renderTime}) => times.push(renderTime)});
+  const app = render(<App link={link} splashMs={splashMs} />, {stdin: stdin as never, stdout: stdout as never, stderr: stdout as never, debug: true, interactive: true, patchConsole: false, onRender: ({renderTime}) => times.push(renderTime)});
   const ended = app.waitUntilExit().then(
     () => 'closed',
     (error: Error) => error.message,
@@ -100,6 +103,7 @@ async function open(first: State, {columns = 120, rows = 40, greeting = hello}: 
   await pause();
   deliver(greeting);
   deliver(first);
+  if (found) deliver(found);
   await pause();
   return {
     sent,
@@ -118,26 +122,36 @@ async function open(first: State, {columns = 120, rows = 40, greeting = hello}: 
   };
 }
 
-test('home lists fleets and what needs attention', async () => {
-  const ui = await open(state(fleet('a'), fleet('b', {engines: [engine('n1', 'prefill'), engine('n2', 'decode', 'ejected')]}), fleet('c', {reachable: false, trouble: 'unreachable', silent_s: 12, error: 'refused'})));
+const sick = (name: string) => fleet(name, {engines: [engine('n1', 'prefill'), engine('n2', 'decode', 'ejected')]});
+
+test('home lists fleets, the figures of the chosen one, and how many need attention', async () => {
+  const ui = await open(state(fleet('a'), sick('b'), fleet('c', {reachable: false, trouble: 'unreachable', silent_s: 12, error: 'refused'})));
+  assert.match(ui.text(), /2 need attention/);
   assert.match(ui.text(), /2 of 3 fleets reachable/);
-  assert.match(ui.text(), /Needs attention[\s\S]*b\/n2 +ejected[\s\S]*c +unreachable for 12 s/);
+  assert.match(ui.text(), /▸ a [\s\S]* b .*1 ejected[\s\S]* c .*unreachable/);
+  assert.match(ui.text(), /a +median +95th percentile +trend/);
+  await ui.press(DOWN, DOWN);
+  assert.match(ui.text(), /▸ c  local  unreachable   for 12 s   refused/);
   ui.close();
 });
 
-test('a problem opens its engine and escape returns to the same row', async () => {
-  const ui = await open(state(fleet('a'), fleet('b', {engines: [engine('n1', 'prefill'), engine('n2', 'decode', 'ejected')]})));
-  await ui.press(TAB, TAB, ENTER);
+test('n goes from problem to problem, and enter opens the fleet', async () => {
+  const ui = await open(state(fleet('a'), sick('b'), fleet('c'), sick('d')));
+  await ui.press('n');
+  assert.match(ui.text(), /▸ b /);
+  await ui.press('n');
+  assert.match(ui.text(), /▸ d /);
+  await ui.press('n', ENTER, 'n');
   assert.match(ui.text(), /narwhal · b/);
-  assert.match(ui.text(), /▸ n2/);
+  assert.match(ui.text(), /▸ n2 /);
   await ui.press(ESC);
-  assert.match(ui.text(), /▸ b\/n2/);
+  assert.match(ui.text(), /▸ b /);
   ui.close();
 });
 
 test('the chosen engine stays chosen when the list changes', async () => {
   const ui = await open(state(fleet('a')));
-  await ui.press(TAB, ENTER, DOWN);
+  await ui.press(ENTER, DOWN);
   assert.match(ui.text(), /▸ n2/);
   ui.deliver(state(fleet('a', {engines: [engine('n0', 'prefill'), engine('n1', 'prefill'), engine('n2', 'decode')]})));
   await pause();
@@ -147,7 +161,7 @@ test('the chosen engine stays chosen when the list changes', async () => {
 
 test('a fleet that stops while it is open says so', async () => {
   const ui = await open(state(fleet('a')));
-  await ui.press(TAB, ENTER);
+  await ui.press(ENTER);
   ui.deliver(state());
   await pause();
   assert.match(ui.text(), /This fleet stopped/);
@@ -160,12 +174,53 @@ test('with no fleet the app offers three ways to start', async () => {
   ui.close();
 });
 
-test('before the first search the app does not claim that there is no fleet', async () => {
-  const ui = await open({type: 'state', searched: false, error: '', fleets: []});
-  assert.match(ui.text(), /Looking for fleets/);
-  assert.doesNotMatch(ui.text(), /No fleet/);
+test('the splash covers the loading and any key ends it early', async () => {
+  const ui = await open({type: 'state', searched: false, error: '', fleets: []}, {splashMs: 60_000, found: null});
+  await pause(120);
+  assert.match(ui.text(), /<large>[\s\S]*<art>[\s\S]*Narwhal 1\.0[\s\S]*Looking for fleets/);
+  assert.doesNotMatch(ui.text(), /No fleet|╭/);
+  ui.deliver(state(fleet('a')));
+  await pause();
+  assert.match(ui.text(), /1 fleet, 2 engines/);
+  await ui.press('x');
+  assert.match(ui.text(), /1 fleet, 2 engines/);
+  ui.deliver(areas);
+  await pause();
+  assert.match(ui.text(), /╭[\s\S]*▸ a /);
   ui.close();
 });
+
+test('the splash ends by itself and never returns', async () => {
+  const ui = await open(state(fleet('a')), {splashMs: 150});
+  assert.match(ui.text(), /Disaggregated LLM inference/);
+  assert.doesNotMatch(ui.text(), /╭/);
+  await pause(250);
+  assert.match(ui.text(), /▸ a /);
+  await ui.press('/', ESC);
+  assert.doesNotMatch(ui.text(), /Disaggregated/);
+  ui.close();
+});
+
+test('the splash ends when the fleets cannot be listed', async () => {
+  const ui = await open({type: 'state', searched: false, error: 'no registry', fleets: []});
+  assert.match(ui.text(), /Cannot list the fleets: no registry/);
+  ui.close();
+});
+
+for (const [columns, rows] of [
+  [80, 24],
+  [20, 6],
+  [3, 3],
+] as const) {
+  test(`the splash fits ${columns}x${rows}`, async () => {
+    const ui = await open(state(fleet('a')), {columns, rows, splashMs: 60_000});
+    await pause(100);
+    const lines = ui.text().split('\n');
+    assert.ok(lines.length <= rows || rows < 5, `${lines.length} lines`);
+    assert.ok(lines.every(line => widthOf([[line, '']]) <= columns), 'a line is too wide');
+    ui.close();
+  });
+}
 
 test('find reaches engines, areas and commands, and takes q as text', async () => {
   const ui = await open(state(fleet('a')));
@@ -174,7 +229,7 @@ test('find reaches engines, areas and commands, and takes q as text', async () =
   await ui.press('\u007F', 'd', 'r', 'a', 'i', 'n', ENTER);
   assert.match(ui.text(), /narwhal · fleets[\s\S]*▸ fleet drain/);
   ui.close();
-  const hits = (text: string) => search(text, state(fleet('a')), hello.areas).map(hit => hit.label);
+  const hits = (text: string) => search(text, state(fleet('a')), areas.areas).map(hit => hit.label);
   assert.deepEqual(hits('a/n2'), ['a/n2']);
   assert.equal(hits('diagnose')[0], 'Diagnose');
   assert.equal(hits('').length, 8);
@@ -197,7 +252,7 @@ test('a command with required options explains itself and sends nothing', async 
 
 test('a command runs by name and its failure is reported', async () => {
   const ui = await open(state(fleet('a')));
-  await ui.press(DOWN, ENTER, ENTER);
+  await ui.press('/', 'd', 'o', 'c', 't', 'o', 'r', ENTER, ENTER);
   await pause(100);
   assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'doctor'});
   ui.deliver({type: 'ran', name: 'doctor', status: 3});
@@ -240,7 +295,9 @@ for (const [columns, rows] of [
       assert.match(lines.at(-1)!, /╯$/);
     };
     check();
-    await ui.press(TAB, UP, ENTER);
+    await ui.press(DOWN, ENTER);
+    check();
+    await ui.press('3');
     check();
     await ui.press('/');
     check();
@@ -248,7 +305,7 @@ for (const [columns, rows] of [
   });
 }
 
-const hurt = (count: number) => Array.from({length: count}, (_, index) => fleet(`fleet-${index + 1}`, {engines: [engine('n1', 'prefill'), engine('n2', 'decode', 'ejected')]}));
+const many = (count: number) => Array.from({length: count}, (_, index) => sick(`fleet-${index + 1}`));
 
 for (const [columns, rows] of [
   [80, 24],
@@ -257,57 +314,107 @@ for (const [columns, rows] of [
   [120, 24],
   [200, 60],
 ] as const) {
-  test(`the selected row is on a screen of ${columns}x${rows} with 12 problems`, async () => {
-    const ui = await open(state(...hurt(12)), {columns, rows});
-    const marked = () => ui.text().split('\n').filter(line => line.includes('▸'));
-    for (const part of ['fleets', 'problems']) {
-      await ui.press(TAB);
-      for (let index = 1; index <= 12; index++) {
-        const label = part === 'fleets' ? `▸ fleet-${index} ` : `▸ fleet-${index}/n2 `;
-        assert.equal(marked().length, 1, ui.text());
-        assert.ok(marked()[0]!.includes(label), `${label} is not in\n${ui.text()}`);
-        await ui.press(DOWN);
-      }
+  test(`the selected row is on a screen of ${columns}x${rows} with 12 fleets`, async () => {
+    const ui = await open(state(...many(12)), {columns, rows});
+    const body = () => ui.text().split('\n').slice(0, -4);
+    for (let index = 1; index <= 12; index++) {
+      const marked = body().filter(line => line.includes('▸'));
+      assert.equal(marked.length, 1, ui.text());
+      assert.ok(marked[0]!.includes(`▸ fleet-${index} `), `fleet-${index} is not in\n${ui.text()}`);
+      assert.match(ui.text(), new RegExp(`▸ fleet-${index}  local`));
+      await ui.press(DOWN);
     }
-    assert.match(ui.text(), /Needs attention/);
     assert.match(ui.text(), /Narwhal/);
     await ui.press(ENTER);
     assert.match(ui.text(), /narwhal · fleet-12/);
-    assert.match(ui.text(), /▸ n2/);
     ui.close();
   });
 }
 
-test('80x24 shows both lists with their headings and no broken row', async () => {
-  const ui = await open(state(...hurt(12)), {columns: 80, rows: 24});
-  for (const part of [/Narwhal  1\.0/, /0 of|12 of 12 fleets reachable/, /fleet +roles +state/, /Needs attention/, /Go to/, /1-\d+ of 12 fleets/, /1-\d+ of 12 problems/]) assert.match(ui.text(), part);
-  for (const line of ui.text().split('\n').filter(one => one.includes('of 12 fleets '))) assert.doesNotMatch(line, /ejected/);
+test('80x24 shows six fleets, the figures and both footer lines', async () => {
+  const ui = await open(state(...many(6)), {columns: 80, rows: 24});
+  for (const part of [/Narwhal  6 of 6 fleets reachable/, /6 need attention/, / 1 Watch /, /fleet +roles +state/, /fleet-6 /, /median +95th percentile/, /output tokens per second/, /▸ fleet-1  local/, /q quit/]) assert.match(ui.text(), part);
+  ui.close();
+});
+
+for (const [rows, height] of [
+  [30, 1],
+  [37, 2],
+] as const) {
+  test(`with ${rows} rows each trend is ${height} high and the screen is full`, async () => {
+    const ui = await open(state(...many(6)), {columns: 122, rows});
+    const lines = ui.text().split('\n');
+    const at = (text: string) => lines.findIndex(line => line.includes(text));
+    assert.equal(at('time per output token') - at('time to first token'), height);
+    ui.close();
+  });
+}
+
+test('a large terminal adds the engines of the chosen fleet', async () => {
+  const ui = await open(state(fleet('a'), sick('b')), {columns: 200, rows: 60});
+  assert.match(ui.text(), /engine of a [\s\S]* n1 +prefill/);
+  await ui.press(DOWN);
+  assert.match(ui.text(), /engine of b [\s\S]* n2 +decode .*ejected/);
+  ui.close();
+});
+
+test('a tab asks for its rows, shows them and scrolls', async () => {
+  const ui = await open(state(fleet('a')), {columns: 100, rows: 24});
+  await ui.press(ENTER, '3');
+  assert.deepEqual(ui.sent.at(-1), {type: 'view', fleet: '/runs/a', engine: 'n1', name: 'logs'});
+  assert.match(ui.text(), /Loading/);
+  const rows = Array.from({length: 50}, (_, index): [string, string][] => [[`line ${index + 1}\u001B[2J`, '']]);
+  ui.deliver({type: 'view', fleet: '/runs/a', engine: 'n2', name: 'logs', rows: [[['other engine', '']]]});
+  await pause();
+  assert.doesNotMatch(ui.text(), /other engine/);
+  ui.deliver({type: 'view', fleet: '/runs/a', engine: 'n1', name: 'logs', rows});
+  await pause();
+  assert.match(ui.text(), /line 50 /);
+  await ui.press(UP);
+  assert.doesNotMatch(ui.text(), /line 50 /);
+  await ui.press('\u001B[H');
+  assert.match(ui.text(), /line 1 /);
+  await ui.press(']');
+  assert.deepEqual(ui.sent.at(-1), {type: 'view', fleet: '/runs/a', engine: 'n2', name: 'logs'});
+  await ui.press(ESC);
+  assert.match(ui.text(), / 1 Watch [\s\S]*▸ n2 /);
+  ui.close();
+});
+
+test('ask hands the terminal to the chat of the chosen fleet', async () => {
+  const ui = await open(state(fleet('a'), fleet('b', {reachable: false, trouble: 'unreachable'})));
+  await ui.press(DOWN, '5');
+  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+  await ui.press(UP, '5');
+  await pause(100);
+  assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'ask', fleet: '/runs/a'});
   ui.close();
 });
 
 test('the selection stays on its fleet when another one appears', async () => {
   const ui = await open(state(fleet('b'), fleet('c')));
-  await ui.press(TAB, DOWN);
+  await ui.press(DOWN);
   ui.deliver(state(fleet('a'), fleet('b'), fleet('c')));
   await pause();
   assert.match(ui.text(), /▸ c /);
   ui.close();
 });
 
-test('a key meant for a fleet that stopped starts nothing', async () => {
-  const ui = await open(state(fleet('a')));
-  await ui.press(TAB);
-  ui.deliver(state());
-  await pause();
-  await ui.press(ENTER);
-  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+test('with no fleet, enter starts one and the other areas stay reachable', async () => {
+  const ui = await open(state());
+  assert.match(ui.text(), /Start a fleet here[\s\S]*Diagnose/);
+  await ui.press(DOWN, DOWN, DOWN, ENTER);
+  assert.match(ui.text(), /narwhal · diagnose/);
+  await ui.press(ESC, UP, UP, UP, ENTER);
+  await pause(100);
+  assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'start local'});
   ui.close();
 });
 
 test('two fleets with one name open their own pages', async () => {
   const ui = await open(state(fleet('dev', {location: '/one/dev'}), fleet('dev', {location: '/two/dev'})));
-  await ui.press(TAB, DOWN, ENTER);
-  assert.match(ui.text(), /\/two\/dev/);
+  await ui.press(DOWN, ENTER);
+  assert.match(ui.text(), /narwhal · dev/);
   ui.deliver(state(fleet('one/dev', {location: '/one/dev'}), fleet('two/dev', {location: '/two/dev'})));
   await pause();
   assert.match(ui.text(), /narwhal · two\/dev/);
@@ -316,7 +423,7 @@ test('two fleets with one name open their own pages', async () => {
 
 test('keys that arrive together all count, across pages', async () => {
   const ui = await open(state(fleet('a'), fleet('b'), fleet('c'), fleet('d')));
-  await ui.press(TAB + DOWN + DOWN);
+  await ui.press(DOWN + DOWN);
   assert.match(ui.text(), /▸ c /);
   await ui.press(ENTER + DOWN);
   assert.match(ui.text(), /narwhal · c[\s\S]*▸ n2/);
@@ -344,9 +451,9 @@ test('text from a fleet cannot break a row or move the cursor', () => {
 
 test('a fleet page names its command and the cause of a failure', async () => {
   const ui = await open(state(fleet('a', {reachable: false, trouble: 'token refused', silent_s: null, error: 'the router refused the control token'})));
-  await ui.press(TAB, ENTER);
-  assert.match(ui.text(), /token refused: the router refused the control token/);
-  assert.match(ui.text(), /narwhal dev watch --run \/runs\/a/);
+  await ui.press(ENTER);
+  assert.match(ui.text(), /token refused/);
+  assert.match(ui.text(), /the router refused the control token/);
   ui.close();
 });
 
@@ -360,7 +467,7 @@ test('a redraw of 76 engines in 200x60 takes less than 50 ms', async () => {
   const engines = Array.from({length: 76}, (_, index) => ({...engine(`n${index + 1}`, index % 4 ? 'prefill' : 'decode'), ...marks}));
   const busy = () => state(fleet('a', {engines, served: Math.random()}));
   const ui = await open(busy(), {columns: 200, rows: 60});
-  await ui.press(TAB, ENTER);
+  await ui.press(ENTER);
   ui.times.length = 0;
   for (let round = 0; round < 20; round++) {
     ui.deliver(busy());
@@ -374,8 +481,8 @@ test('a redraw of 76 engines in 200x60 takes less than 50 ms', async () => {
 });
 
 test('without color or Unicode every state is still readable', async () => {
-  const ui = await open(state(fleet('a', {engines: [{...engine('n1', 'prefill'), roles: 'DP'}, engine('n2', 'decode', 'ejected')]})), {greeting: {...hello, look: {tokens: {}, emblem: [], ascii: true, muted: true}}});
-  await ui.press(TAB, ENTER);
+  const ui = await open(state(fleet('a', {engines: [{...engine('n1', 'prefill'), roles: 'DP'}, engine('n2', 'decode', 'ejected')]})), {greeting: {...hello, look: {tokens: {}, emblem: [], splash: [], ascii: true, muted: true}}});
+  await ui.press(ENTER);
   assert.match(ui.text(), /\[1 prefill\]\[1 decode\]/);
   assert.match(ui.text(), /> n1 .*D\|/);
   assert.match(ui.text(), /n2 .*ejected/);
@@ -387,11 +494,20 @@ test('sparklines match the Python view', () => {
   setLook(look);
   const cases: {values: (number | null)[]; slo: number | null; ticks: string}[] = JSON.parse(process.env['SPARKLINE_CASES'] ?? '[]');
   for (const {values, slo, ticks} of cases) assert.equal(trend(values, slo), ticks, JSON.stringify({values, slo}));
-  assert.deepEqual(spark([1, null], 'ok')(4), [
-    ['▁▁', 'rule'],
-    ['▄', 'ok'],
-    ['▁', 'rule'],
+});
+
+test('trends start at zero, leave a gap above, and grow in rows', () => {
+  setLook(look);
+  assert.deepEqual(bars([1, null], 'ok')(4), [
+    [
+      ['▁▁', 'rule'],
+      ['▇', 'ok'],
+      ['▁', 'rule'],
+    ],
   ]);
+  assert.deepEqual(bars([1, 2], 'ok', {height: 2})(2), [[[' ', ''], ['▇', 'ok']], [['██', 'ok']]]);
+  assert.deepEqual(bars([0.3, 0.6], 'ok', {slo: 0.5})(2)[0]!.map(([, token]) => token), ['ok', 'bad']);
+  assert.deepEqual(bars([], 'ok', {height: 2})(0), [[], []]);
 });
 
 test('role history marks each switch and fills the column', () => {

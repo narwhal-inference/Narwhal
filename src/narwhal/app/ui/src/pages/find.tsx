@@ -1,6 +1,6 @@
 import {useWindowSize} from 'ink';
 import {useState} from 'react';
-import {extent, Frame, glyph, inside, Lines, menu, type Row, s, slice} from '../draw.js';
+import {extent, Frame, glyph, hints, inside, menu, type Row, s, slice} from '../draw.js';
 import {clamp, type PageProps, type Place, usePress} from '../nav.js';
 import type {Area, State} from '../protocol.js';
 
@@ -51,11 +51,14 @@ export function Find({state, areas, go, back}: PageProps<'find'>) {
     }
   });
   const index = clamp(at, hits.length);
-  const {from, size, more} = slice(hits.length, index, inside(rows, '') - 2);
+  const {from, size, more} = slice(hits.length, index, inside(rows) - 5);
   const shown: Row[] = hits.length > 0 ? menu(hits.slice(from, from + size).map(hit => [hit.label, hit.note]), index - from) : [[s('Nothing matches', 'muted')]];
   return (
-    <Frame path={['narwhal', 'find']} keys={[[glyph.up(), 'choose'], ['enter', 'open'], ['esc', 'close']]}>
-      <Lines rows={[[s(`${glyph.cursor()}/`, 'warn'), s(text || 'fleet, engine, or action', text ? '' : 'muted'), s(text ? glyph.caret() : '')], [], ...shown, ...(more ? [extent(from, size, hits.length, 'matches')] : [])]} />
-    </Frame>
+    <Frame
+      path={['narwhal', 'find']}
+      top={[[s(`${glyph.cursor()}/`, 'warn'), s(text || 'fleet, engine, or action', text ? '' : 'muted'), s(text ? glyph.caret() : '')]]}
+      body={[...shown, ...(more ? [extent(from, size, hits.length, 'matches')] : [])]}
+      foot={[[s(hits[index] ? `${hits.length} ${hits.length === 1 ? 'match' : 'matches'}` : '', 'muted')], hints([[glyph.up(), 'choose'], ['enter', 'open'], ['esc', 'close']])]}
+    />
   );
 }

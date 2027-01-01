@@ -1,6 +1,5 @@
 import {stripVTControlCharacters} from 'node:util';
 import {Box, Text, useWindowSize} from 'ink';
-import type {ReactNode} from 'react';
 import stringWidth from 'string-width';
 import type {Look, Segment, Series} from './protocol.js';
 
@@ -8,11 +7,12 @@ export type Row = Segment[];
 export type Cell = Row | ((width: number) => Row);
 export type Column = {name: string | ((width: number) => string); right?: boolean; flex?: boolean};
 
-let look: Look = {tokens: {}, emblem: [], ascii: false, muted: true};
+let look: Look = {tokens: {}, emblem: [], splash: [], ascii: false, muted: true};
 export const setLook = (next: Look) => {
   look = next;
 };
 export const emblem = () => look.emblem;
+export const splash = () => look.splash;
 export const plain = () => look.ascii || look.muted;
 
 const pick = (fancy: string, ascii: string) => (look.ascii ? ascii : fancy);
@@ -55,8 +55,6 @@ export const Lines = ({rows}: {rows: Row[]}) => (
     ))}
   </Box>
 );
-
-export const inside = (rows: number, status: string) => Math.max(4, rows - 1) - 2 - (status ? 2 : 0);
 
 export function slice(count: number, at: number, room: number): {from: number; size: number; more: boolean} {
   const more = count > room;
@@ -118,9 +116,10 @@ function upper(ordered: number[], slo: number | null): number {
   return Math.max(ordered[Math.trunc(0.85 * (count - 1))]!, inliers.at(-1) ?? 0);
 }
 
-export function trend(values: Series, slo: number | null = null): string {
+type Scale = {low: number; high: number};
+function scale(values: Series, slo: number | null, zero = false): Scale | null {
   const ordered = values.filter(value => value !== null).sort((a, b) => a - b);
-  if (ordered.length === 0) return ' '.repeat(values.length);
+  if (ordered.length === 0) return null;
   const first = ordered[0]!;
   const last = ordered.at(-1)!;
   let low = first;
@@ -128,19 +127,21 @@ export function trend(values: Series, slo: number | null = null): string {
   if (slo !== null && slo > 0) {
     low = Math.min(0, first);
     high = Math.max(slo, high);
+  } else if (zero) {
+    low = Math.min(0, first);
   } else if (high <= low && last > first) {
     low = first > 0 ? 0 : low;
     high = first > 0 ? first * 2 : last;
   }
+  return {low, high};
+}
+const share = (value: number, {low, high}: Scale) => Math.max(0, Math.min(1, (value - low) / (high - low)));
+
+export function trend(values: Series, slo: number | null = null): string {
+  const size = scale(values, slo);
+  if (size === null) return ' '.repeat(values.length);
   const ticks = glyph.ticks();
-  return values
-    .map(value => {
-      if (value === null) return ' ';
-      if (high <= low) return ticks[3];
-      const at = Math.max(0, Math.min(1, (value - low) / (high - low)));
-      return ticks[Math.trunc(at * 7 + 0.5)];
-    })
-    .join('');
+  return values.map(value => (value === null ? ' ' : size.high <= size.low ? ticks[3] : ticks[Math.trunc(share(value, size) * 7 + 0.5)])).join('');
 }
 
 export const against = (value: number | null, slo: number | null | undefined): string =>
@@ -158,13 +159,24 @@ function merge(cells: Segment[]): Row {
 
 const empty = (width: number): Row => (width > 0 ? [s((look.ascii ? '.' : look.muted ? '·' : '▁').repeat(width), 'rule')] : []);
 
-export const spark =
-  (values: Series, token: string, slo: number | null = null) =>
-  (width: number): Row => {
-    const seen = values.slice(-width);
-    const ticks = trend(seen, slo);
-    const cells = seen.map((value, index): Segment => (value === null ? s(empty(1)[0]![0], 'rule') : s(ticks[index]!, slo ? against(value, slo) : token)));
-    return [...empty(width - seen.length), ...merge(cells)];
+export const bars =
+  (values: Series, token: string, {slo = null, height = 1}: {slo?: number | null; height?: number} = {}) =>
+  (width: number): Row[] => {
+    const seen = values.slice(-Math.max(0, width));
+    const size = scale(seen, slo, true);
+    const ticks = glyph.ticks();
+    const most = 8 * height - 1;
+    const level = (value: number) => (size === null ? 0 : size.high <= size.low ? (value > 0 ? most : 1) : Math.max(1, Math.round(share(value, size) * most)));
+    return Array.from({length: height}, (_, index) => {
+      const floor = (height - 1 - index) * 8;
+      const blank: Row = floor === 0 ? empty(width - seen.length) : width > seen.length ? [s(' '.repeat(width - seen.length))] : [];
+      const cells = seen.map((value): Segment => {
+        if (value === null) return floor === 0 ? s(empty(1)[0]![0], 'rule') : s(' ');
+        const fill = Math.min(8, level(value) - floor);
+        return fill <= 0 ? s(' ') : s(ticks[fill - 1]!, slo ? against(value, slo) : token);
+      });
+      return [...blank, ...merge(cells)];
+    });
   };
 
 export const history =
@@ -214,27 +226,31 @@ export const menu = (items: [label: string, note: string][], at: number): Row[] 
     s(note, 'muted'),
   ]);
 };
+export const rule = (width: number): Row => [s(glyph.rule().repeat(Math.max(0, width)), 'rule')];
+export const hints = (keys: [key: string, label: string][]): Row => [s(keys.map(([key, label]) => `${key} ${label}`).join('  '), 'muted')];
 
-export function Frame({path, keys, status, children}: {path: string[]; keys: [key: string, label: string][]; status?: string; children: ReactNode}) {
+export const inside = (rows: number) => Math.max(4, rows - 1) - 2;
+export const across = (columns: number) => Math.max(0, columns - 4);
+
+export function Frame({path, top, body, foot}: {path: string[]; top: Row[]; body: Row[]; foot: Row[]}) {
   const {columns, rows} = useWindowSize();
+  const width = across(columns);
   const edge = (left: string, right: string, label: string): Row => {
-    const text = stringWidth(label) + 4 > columns ? '' : ` ${label} `;
+    const text = stringWidth(label) + 4 > columns ? '' : label && ` ${label} `;
     const room = Math.max(0, columns - 2 - stringWidth(text));
     return [s(left + glyph.rule().repeat(room >> 1) + text + glyph.rule().repeat(room - (room >> 1)) + right, 'border')];
   };
   const corner = look.ascii ? ['+', '+', '+', '+'] : ['╭', '╮', '╰', '╯'];
+  const room = inside(rows) - foot.length - 1;
+  const upper = [...top, ...(top.length > 0 ? [rule(width)] : []), ...body].slice(0, Math.max(0, room));
+  const gap: Row[] = Array.from({length: Math.max(0, room - upper.length)}, () => []);
   return (
     <Box flexDirection="column" width={columns} height={Math.max(4, rows - 1)}>
       <Line row={edge(corner[0]!, corner[1]!, path.join(` ${glyph.dot()} `))} />
       <Box flexDirection="column" flexGrow={1} overflow="hidden" borderStyle={look.ascii ? 'classic' : 'round'} borderTop={false} borderBottom={false} borderColor={look.tokens['border']?.color} paddingX={1}>
-        {children}
-        {status ? (
-          <Box marginTop={1} flexShrink={0}>
-            <Line row={[s(glyph.cursor(), 'info'), s(status, 'muted')]} />
-          </Box>
-        ) : null}
+        <Lines rows={[...upper, ...gap, rule(width), ...foot]} />
       </Box>
-      <Line row={edge(corner[2]!, corner[3]!, keys.map(([key, label]) => `[${key}] ${label}`).join(' '))} />
+      <Line row={edge(corner[2]!, corner[3]!, '')} />
     </Box>
   );
 }

@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import queue
+import shlex
 import signal
 import subprocess
 import sys
@@ -101,14 +102,16 @@ class Host:
     def __init__(self, binary: Path, board: Board) -> None:
         self._binary, self._board = binary, board
         self._lock = threading.Lock()
+        self._views: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._asked: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._out: TextIO | None = None
         self._ready = False
-        self._areas: list[dict[str, Any]] = []
-        self._reading = threading.Thread(target=self._read_areas, daemon=True)
+        self._started = threading.Event()
 
-    def _read_areas(self) -> None:
-        self._areas = areas.describe(summaries())
+    def _send_areas(self) -> None:
+        described = areas.describe(summaries())
+        self._started.wait()
+        self._send({"type": "areas", "areas": described})
 
     def _send(self, message: dict[str, Any]) -> None:
         with self._lock, contextlib.suppress(OSError, ValueError):
@@ -125,14 +128,13 @@ class Host:
                         self._asked.put(message)
         self._asked.put(None)
 
-    def _hello(self) -> dict[str, Any]:
-        self._reading.join()
+    @staticmethod
+    def _hello() -> dict[str, Any]:
         return {
             "type": "hello",
             "protocol": PROTOCOL,
             "version": __version__,
             "look": look.describe(),
-            "areas": self._areas,
         }
 
     @staticmethod
@@ -152,10 +154,18 @@ class Host:
             signal.signal(signal.SIGINT, before)
         return INTERRUPTED if interrupted.is_set() else status
 
-    def _run(self, name: object) -> None:
+    def _commands(self, name: str, fleet: object) -> tuple[areas.Argv, ...]:
+        if name not in areas.FLEET_RUNS:
+            return areas.RUNS.get(name, ())
+        tracker = self._board.tracker(str(fleet))
+        if tracker is None:
+            return ()
+        return ((*areas.FLEET_RUNS[name], "--run", tracker.source.location),)
+
+    def _run(self, name: str, fleet: object = None) -> None:
         status = 0
-        for argv in areas.RUNS.get(str(name), ()):
-            print(f"$ narwhal {' '.join(argv)}\n", flush=True)
+        for argv in self._commands(name, fleet):
+            print(f"$ narwhal {shlex.join(argv)}\n", flush=True)
             status = self._call(argv)
             if status:
                 break
@@ -170,8 +180,21 @@ class Host:
             self._ready = True
             self._send(self._hello())
             self._send(self._board.snapshot())
+            self._started.set()
         elif message.get("type") == "run":
-            self._run(message.get("name"))
+            self._run(str(message.get("name")), message.get("fleet"))
+        elif message.get("type") == "view":
+            self._views.put(message)
+
+    def _read_views(self) -> None:
+        while (message := self._views.get()) is not None:
+            while not self._views.empty():
+                if (message := self._views.get()) is None:
+                    return
+            asked = {key: str(message.get(key) or "") for key in ("fleet", "engine", "name")}
+            tracker = self._board.tracker(asked["fleet"])
+            rows = tracker.view(asked["name"], asked["engine"]) if tracker is not None else []
+            self._send({"type": "view", **asked, "rows": rows})
 
     def _serve(self) -> None:
         while True:
@@ -202,7 +225,8 @@ class Host:
         finally:
             os.close(reads)
             os.close(writes)
-        self._reading.start()
+        for name, job in (("app-areas", self._send_areas), ("app-views", self._read_views)):
+            threading.Thread(target=job, name=name, daemon=True).start()
         self._board.start()
         self._out = os.fdopen(down, "w", encoding="utf-8")
         threading.Thread(
@@ -214,6 +238,8 @@ class Host:
                 status = child.wait()
             finally:
                 self._board.stop()
+                self._started.set()
+                self._views.put(None)
                 with contextlib.suppress(OSError):
                     self._out.close()
                 try:
