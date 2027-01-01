@@ -249,6 +249,7 @@ def test_what_if_defaults_to_discovered_workspace_card_when_card_flag_is_omitted
     assert "DeepSeek" in out_doc["data"]["card"]["model"]
 
 
+@pytest.mark.timeout(20)
 def test_what_if_headless_tty_modes_render_rich_tables_and_braille_plots(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
