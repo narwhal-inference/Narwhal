@@ -68,7 +68,7 @@ def parser():
 def leaves(parser, path=()):
     groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     if not groups:
-        yield path, {o for a in parser._actions for o in a.option_strings}
+        yield path, frozenset(o for a in parser._actions for o in a.option_strings)
     for group in groups:
         for name, child in group.choices.items():
             yield from leaves(child, (*path, name))
@@ -81,7 +81,9 @@ FLEET_COMMANDS = [
 ]
 
 
-@pytest.mark.parametrize(("path", "options"), FLEET_COMMANDS, ids=lambda v: " ".join(v)[:30])
+@pytest.mark.parametrize(
+    ("path", "options"), FLEET_COMMANDS, ids=[" ".join(path) for path, _ in FLEET_COMMANDS]
+)
 @pytest.mark.parametrize("name", ["studio", "prod", "east"])
 def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
     path, options, name, parser, monkeypatch
