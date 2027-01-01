@@ -1,7 +1,7 @@
 import type {Row} from './draw.js';
 
-export type Pose = {curl: number; turn: number; x: number; y: number; beat: number; phase: number};
-type Dot = {x: number; y: number; token: string; s: number; n: number; part: 'head' | 'body' | 'tail'; next: number[]};
+export type Pose = {curl: (along: number) => number; turn: number; x: number; y: number; beat: number; phase: number};
+type Dot = {x: number; y: number; token: string; s: number; n: number; part: 'head' | 'body' | 'tail'; belly: number; next: number[]};
 type Point = [x: number, y: number];
 
 const BITS = [
@@ -12,7 +12,10 @@ const CENTER: Point = [20, 31];
 const RADIUS = 20;
 const NECK = -0.35;
 const ROOT = 2.5;
-const STRAIGHT = -0.016;
+const STRAIGHT = -0.019;
+const BELLY: Point = [28, 31];
+const BELLY_END = 44;
+const BELLY_GAP = 6.5;
 const STEPS = 48;
 const LENGTH = (ROOT - NECK) * RADIUS;
 
@@ -34,7 +37,9 @@ function dots(art: Row[]): Dot[] {
           const raw = Math.atan2(oy, ox);
           const angle = raw < -2.6 ? raw + 2 * Math.PI : raw;
           index.set(`${x},${y}`, found.length);
-          found.push({x, y, token, s: (angle - NECK) * RADIUS, n: Math.hypot(ox, oy) - RADIUS, part: angle < NECK ? 'head' : angle > ROOT ? 'tail' : 'body', next: []});
+          const s = (angle - NECK) * RADIUS;
+          const out = Math.hypot(ox, oy);
+          found.push({x, y, token, s, n: out - RADIUS, part: angle < NECK ? 'head' : angle > ROOT ? 'tail' : 'body', belly: 0, next: []});
         }),
       );
     });
@@ -45,42 +50,61 @@ function dots(art: Row[]): Dot[] {
       if (near !== undefined) dot.next.push(near);
     }
   }
+  const near = found.map((): number[] => []);
+  found.forEach((dot, from) => dot.next.forEach(to => (near[from]!.push(to), near[to]!.push(from))));
+  const line = [index.get(BELLY.join(',')) ?? -1].filter(one => one >= 0);
+  const seen = new Set(line);
+  for (const one of line) {
+    const dot = found[one]!;
+    dot.belly = Math.max(0, Math.min(1, dot.s / BELLY_END)) ** 2 * BELLY_GAP;
+    for (const other of near[one]!) if (!seen.has(other)) line.push(other), seen.add(other);
+  }
   return found;
 }
+
+const mean = (points: Point[]): Point => [points.reduce((sum, [x]) => sum + x, 0) / points.length, points.reduce((sum, [, y]) => sum + y, 0) / points.length];
 
 export function swimmer(art: Row[]) {
   const all = dots(art);
   const neck = at(CENTER, NECK, RADIUS);
   const root = at(CENTER, ROOT, RADIUS);
   const full = 1 / RADIUS;
+  const size = LENGTH / STEPS;
+  const middle = mean(all.map(({x, y}) => [x, y]));
 
-  const place = ({curl, turn, beat, phase}: Pose): Point[] => {
+  const place = ({curl, turn, x, y, beat, phase}: Pose): Point[] => {
     const spine: Point[] = [neck];
     const angles: number[] = [0];
-    const bend = (s: number) => (STRAIGHT + (full - STRAIGHT) * curl) * s + beat * (s / LENGTH) * Math.sin((s / LENGTH) * 4 - phase);
+    let angle = 0;
     for (let step = 1; step <= STEPS; step++) {
-      const s = (step / STEPS) * LENGTH;
-      const along = NECK + Math.PI / 2 + bend(s - LENGTH / STEPS / 2);
-      spine.push(at(spine[step - 1]!, along, LENGTH / STEPS));
-      angles.push(bend(s));
+      const along = (step - 0.5) / STEPS;
+      const wave = beat * Math.cos(along * 3.4 - phase) * (0.35 + 0.65 * along);
+      const bend = (STRAIGHT + (full - STRAIGHT) * curl(along) + wave * full) * size;
+      spine.push(at(spine[step - 1]!, NECK + Math.PI / 2 + angle + bend / 2, size));
+      angle += bend;
+      angles.push(angle);
     }
     const end = spine[STEPS]!;
-    const sway = angles[STEPS]! - full * LENGTH;
-    const placed = all.map((dot): Point => {
+    const sway = angle - full * LENGTH;
+    const [endCos, endSin] = [Math.cos(sway), Math.sin(sway)];
+    const shaped = all.map((dot): Point => {
       if (dot.part === 'head') return [dot.x, dot.y];
       if (dot.part === 'tail') {
-        const [x, y] = [dot.x - root[0], dot.y - root[1]];
-        return [end[0] + x * Math.cos(sway) - y * Math.sin(sway), end[1] + x * Math.sin(sway) + y * Math.cos(sway)];
+        const [dx, dy] = [dot.x - root[0], dot.y - root[1]];
+        return [end[0] + dx * endCos - dy * endSin, end[1] + dx * endSin + dy * endCos];
       }
-      const step = Math.max(0, Math.min(STEPS - 1, Math.floor((dot.s / LENGTH) * STEPS)));
-      const part = (dot.s / LENGTH) * STEPS - step;
-      const base = spine[step]!;
-      const after = spine[step + 1]!;
-      const angle = NECK + angles[step]! + (angles[step + 1]! - angles[step]!) * part;
-      return at([base[0] + (after[0] - base[0]) * part, base[1] + (after[1] - base[1]) * part], angle, dot.n);
+      const where = Math.max(0, Math.min(STEPS - 1e-6, dot.s / size));
+      const step = Math.floor(where);
+      const rest = where - step;
+      const [base, after] = [spine[step]!, spine[step + 1]!];
+      const turned = NECK + angles[step]! + (angles[step + 1]! - angles[step]!) * rest;
+      return at([base[0] + (after[0] - base[0]) * rest, base[1] + (after[1] - base[1]) * rest], turned, dot.n + dot.belly * Math.max(0, 1 - curl(where / STEPS)));
     });
     const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
-    return placed.map(([x, y]) => [neck[0] + (x - neck[0]) * cos - (y - neck[1]) * sin, neck[1] + (x - neck[0]) * sin + (y - neck[1]) * cos]);
+    const turned = shaped.map(([px, py]): Point => [px * cos - py * sin, px * sin + py * cos]);
+    const [cx, cy] = mean(turned);
+    const [dx, dy] = [Math.round(middle[0] + x - cx), Math.round(middle[1] + y - cy)];
+    return turned.map(([px, py]) => [px + dx, py + dy]);
   };
 
   return (pose: Pose, columns: number, rows: number, left: number, top: number): Row[] => {
@@ -93,7 +117,7 @@ export function swimmer(art: Row[]) {
       masks[row * columns + column]! |= BITS[px & 1]![py & 3]!;
       tokens[row * columns + column] ||= token;
     };
-    const placed = place(pose).map(([x, y]): Point => [x + pose.x + left * 2, y + pose.y + top * 4]);
+    const placed = place(pose).map(([x, y]): Point => [x + left * 2, y + top * 4]);
     all.forEach((dot, index) => {
       const [x, y] = placed[index]!;
       mark(x, y, dot.token);
@@ -117,25 +141,35 @@ export function swimmer(art: Row[]) {
   };
 }
 
-const SWIM_MS = 1300;
-const CURL_FROM_MS = 1000;
-const CURL_MS = 650;
-const LEVEL = -0.8;
-const BEAT = 0.45;
-const BEATS_PER_S = 2.2;
-const BOB = 2.5;
-const NOSE = 12;
-export const ARRIVED_MS = CURL_FROM_MS + CURL_MS;
+const SWIM_MS = 1700;
+const CURL_FROM_MS = 930;
+const CURL_MS = 760;
+const LAG_MS = 170;
+const LEVEL = -0.62;
+const BEAT = 0.5;
+const BEATS_PER_S = 1.9;
+const AHEAD = 36;
+export const ARRIVED_MS = CURL_FROM_MS + CURL_MS + LAG_MS;
 
-const part = (time: number, from: number, length: number) => Math.max(0, Math.min(1, (time - from) / length));
+const ease = (time: number) => {
+  const part = Math.max(0, Math.min(1, time / CURL_MS));
+  return part ** 3 * (part * (part * 6 - 15) + 10);
+};
 
 export function posing(time: number, distance: number): Pose {
-  const left = 1 - part(time, 0, SWIM_MS);
-  const back = part(time, CURL_FROM_MS, CURL_MS) - 1;
-  const curl = 1 + 2.2 * back ** 3 + 1.2 * back ** 2;
-  const loose = Math.max(0, 1 - curl);
+  const left = 1 - Math.max(0, Math.min(1, time / SWIM_MS));
+  const since = time - CURL_FROM_MS;
+  const loose = Math.max(0, 1 - ease(since));
   const phase = (time / 1000) * BEATS_PER_S * 2 * Math.PI;
-  return {curl, turn: LEVEL * (1 - curl), x: (distance + NOSE) * left ** 2, y: BOB * loose * Math.sin(phase / 2), beat: BEAT * loose, phase};
+  const far = (distance + AHEAD) * left ** 2.4;
+  return {
+    curl: along => ease(since - LAG_MS * (1 - along)),
+    turn: LEVEL * (1 - ease(since - LAG_MS * 0.6)),
+    x: far,
+    y: 5 * left ** 2 + 1.2 * loose * Math.sin(phase),
+    beat: BEAT * loose,
+    phase,
+  };
 }
 
 export const drawable = (art: Row[]) => dots(art).length > 0;

@@ -205,6 +205,35 @@ test('the narwhal swims in from outside the screen and ends in the pose of the l
   for (let time = 0; time <= ARRIVED_MS; time += 50) assert.equal(draw(posing(time, 10), 5, 2, 0, 0).length, 2);
 });
 
+test('the narwhal glides: no lurch, no pop, and nothing below the screen', {skip: real.length === 0}, () => {
+  const draw = swimmer(real);
+  const dots = (time: number) => {
+    const found: [number, number][] = [];
+    draw(posing(time, 110), 140, 43, 25, 3).forEach((row, line) =>
+      [...row.map(([text]) => text).join('')].forEach((glyph, column) => {
+        const mask = glyph.codePointAt(0)! - 0x2800;
+        for (let bit = 0; bit < 8; bit++) if (mask > 0 && mask & (1 << bit)) found.push([column * 2 + (bit > 2 && bit !== 6 ? 1 : 0), line * 4 + (bit > 5 ? 3 : bit % 3)]);
+      }),
+    );
+    return found;
+  };
+  const middle = (time: number) => {
+    const all = dots(time);
+    assert.ok(all.every(([, y]) => y < 23 * 4), `a dot is below 23 rows at ${time} ms`);
+    return all.reduce((sum, [x]) => sum + x, 0) / all.length;
+  };
+  let last = middle(300);
+  let speed = Infinity;
+  for (let time = 360; time <= ARRIVED_MS; time += 60) {
+    const now = middle(time);
+    const moved = last - now;
+    assert.ok(moved > -2, `it moves back ${-moved} dots at ${time} ms`);
+    assert.ok(moved < speed + 3.5, `it speeds up from ${speed} to ${moved} dots at ${time} ms`);
+    [last, speed] = [now, moved];
+  }
+  assert.ok(speed < 1, 'it still moves when it arrives');
+});
+
 test('the splash swims, then shows its text, and a key skips it', {skip: real.length === 0}, async () => {
   const greeting = {...hello, look: {...look, splash: real}};
   const ui = await open(state(fleet('a')), {columns: 100, rows: 30, splashMs: 60_000, greeting});
