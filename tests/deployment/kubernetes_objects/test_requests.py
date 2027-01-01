@@ -307,7 +307,7 @@ def test_fleet_request_enforces_size_limit_on_join_entry():
         ("status", ("n1",), None, None, "status names no engine"),
         ("readmit", ("n 1",), None, None, "engine IDs"),
         ("readmit", ("n1", "n1"), None, None, "each engine once"),
-        ("readmit", ("n1",), 10.0, None, "drain, remove or restart only"),
+        ("readmit", ("n1",), 10.0, None, "drain, remove, restart or cordon only"),
         ("drain", ("n1",), 0.0, None, "positive seconds"),
         ("drain", ("n1",), math.inf, None, "positive seconds"),
         ("remove", (), None, None, "remove names one engine"),

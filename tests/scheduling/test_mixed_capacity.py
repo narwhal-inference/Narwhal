@@ -618,3 +618,179 @@ def test_all_decode_engines_pinned_holds_cleanly_on_mixed_fleet(mixed_fleet, clo
     )
     assert all(c.prefill <= 1 for c in snapshot.candidates)
     assert ctrl.step() is None
+
+
+def test_single_role_ep_profiles_capacity_weights_demand_and_scoring(
+    mixed_fleet, clock, make_profile, request_for
+):
+    from narwhal.profiling.model import has_decode_model, has_prefill_model
+    from narwhal.scheduling.capacity import (
+        decode_token_weights,
+        decode_weights,
+        prefill_weights,
+        reference_prompts,
+    )
+
+    prefill_only = {
+        "ttft_a": 0.0,
+        "ttft_b": 0.0005,
+        "ttft_c": 0.01,
+        "tpot_slope": 0.0,
+        "tpot_request_slope": 0.0,
+        "tpot_intercept": 0.0,
+        "kv_capacity_tokens": 200_000,
+        "decode_min_requests": 1,
+        "decode_max_requests": 2,
+        "decode_min_kv_tokens": 1,
+        "decode_max_kv_tokens": 2,
+        "prefill_min_tokens": 256,
+        "prefill_max_tokens": 4096,
+    }
+    decode_only = {
+        "ttft_a": 0.0,
+        "ttft_b": 0.0,
+        "ttft_c": 0.0,
+        "tpot_slope": 5e-7,
+        "tpot_intercept": 0.01,
+        "kv_capacity_tokens": 200_000,
+        "decode_min_requests": 1,
+        "decode_max_requests": 128,
+        "decode_min_kv_tokens": 1,
+        "decode_max_kv_tokens": 200_000,
+        "prefill_min_tokens": None,
+        "prefill_max_tokens": None,
+    }
+    swing = SMALL_ENGINE | {"prefill_min_tokens": 128, "prefill_max_tokens": 8192}
+
+    p_ep = make_profile("p_ep", **prefill_only)
+    d_ep = make_profile("d_ep", **decode_only)
+    s1 = make_profile("s1", **swing)
+    s2 = make_profile("s2", **swing)
+    profiles = (p_ep, d_ep, s1, s2)
+
+    assert (has_prefill_model(p_ep), has_decode_model(p_ep)) == (True, False)
+    assert (has_prefill_model(d_ep), has_decode_model(d_ep)) == (False, True)
+    assert (has_prefill_model(s1), has_decode_model(s1)) == (True, True)
+
+    # Decode-only None prefill bounds must not collapse reference_prompts to (1024,).
+    assert reference_prompts(profiles) == (256, 1024, 4096)
+
+    # Prefill weights: 2x p_ep + 1x s1 + 1x s2 over 3 prefill-capable engines -> 1.5, 0.75, 0.75;
+    # decode-only d_ep receives 0.0.
+    pw = prefill_weights(profiles)
+    assert pw["d_ep"] == 0.0
+    assert pw["p_ep"] == pytest.approx(1.5)
+    assert pw["s1"] == pytest.approx(0.75)
+    assert pw["s2"] == pytest.approx(0.75)
+    assert sum(pw.values()) == pytest.approx(3.0)
+
+    # Decode token & throughput weights: 2x d_ep + 1x s1 + 1x s2 over 3 decode-capable engines;
+    # prefill-only p_ep receives 0.0.
+    dtw = decode_token_weights(profiles, 0.05)
+    assert dtw["p_ep"] == 0.0
+    assert dtw["d_ep"] == pytest.approx(1.5)
+    assert dtw["s1"] == pytest.approx(0.75)
+    assert dtw["s2"] == pytest.approx(0.75)
+    assert sum(dtw.values()) == pytest.approx(3.0)
+
+    dw = decode_weights(profiles, 0.05)
+    assert dw["p_ep"] == 0.0
+    assert dw["d_ep"] > dw["s1"] == pytest.approx(dw["s2"])
+    assert sum(dw.values()) == pytest.approx(3.0)
+
+    # Edge cases: pools with no capable profile return all 0.0 weights.
+    assert prefill_weights((d_ep,)) == {"d_ep": 0.0}
+    assert decode_weights((p_ep,), 0.05) == {"p_ep": 0.0}
+    assert decode_token_weights((p_ep,), 0.05) == {"p_ep": 0.0}
+
+    # Live DemandModel pricing, resident sampling, pool_load, and SplitScorer.
+    scheduler, ctrl = mixed_fleet(
+        [
+            ("p_ep", Role.PREFILL, prefill_only),
+            ("d_ep", Role.DECODE, decode_only),
+            ("s1", Role.PREFILL, swing),
+            ("s2", Role.DECODE, swing),
+        ],
+        pinned=frozenset({"p_ep", "d_ep"}),
+    )
+    model = ctrl.demand
+    model.started_at = clock() - 10.0
+
+    # 40 arrivals of 1024 tokens / 256 output over 10 s = 4.0 req/s (powers of 2 avoid bucket
+    # rounding). Prefill-capable combined rate = 2.0 (p_ep) + 1.0 (s1) + 1.0 (s2) = 4.0 req/s
+    # across 3 prefill-capable engines -> 3.0 average prefill-capable engines.
+    # Decode-capable average rps = mean(d_ep, s1, s2) (NOT diluted by p_ep's 0.0).
+    for _ in range(40):
+        model.saw_arrival(1024, wanted_len=256)
+    priced = model.price_profiles(
+        clock(),
+        window_s=60.0,
+        step_s=1.0,
+        profiles=profiles,
+        prefill_iids={"p_ep", "s1"},
+    )
+    decode_only_priced = model.price_profiles(
+        clock(),
+        window_s=60.0,
+        step_s=1.0,
+        profiles=(d_ep, s1, s2),
+        prefill_iids={"s1"},
+    )
+    assert priced.complete is True
+    assert priced.prefill_engines == pytest.approx(3.0 * 1.024)
+    assert priced.arrivals_beyond_profile == 0
+    expected_mean_rps = sum(p.decode_rps(0.05, 1024 + 128.0, 256.0) for p in (d_ep, s1, s2)) / 3.0
+    assert priced.decode_engines == pytest.approx(4.0 / expected_mean_rps)
+    assert priced.decode_engines == pytest.approx(decode_only_priced.decode_engines)
+
+    # Arrival past p_ep's prefill_max_tokens (4096) is counted against prefill-capable profiles.
+    model.saw_arrival(5000, wanted_len=200)
+    beyond = model.price_profiles(
+        clock(),
+        window_s=60.0,
+        step_s=1.0,
+        profiles=profiles,
+        prefill_iids={"p_ep", "s1"},
+    )
+    assert beyond.arrivals_beyond_profile == 1
+
+    # Resident decode sampling ignores prefill-only p_ep (even for non-live fallback mean_live_cap).
+    scheduler.monitor.dispatched("d_ep", request_for("r-dep", 80_000, "decode"))
+    model.sample()
+    assert model.resident_demand(clock(), 60.0) == pytest.approx(1.5)
+
+    # Draining decode engine not in live_instances uses mean_live_cap over decode-capable only.
+    scheduler.drain("d_ep")
+    model.residency.clear()
+    model.sample()
+    # Remaining live decode-capable engines are s1 and s2 (each 40k cap); d_ep has 80k cap -> 2.0x.
+    assert model.resident_demand(clock(), 60.0) == pytest.approx(2.0)
+    scheduler.finish_drain("d_ep")
+
+    # pool_load, SplitScorer.capture, and SplitScorer.score_join stay finite and well-scaled.
+    assert scheduler.pool_load(Role.PREFILL) == 0.0
+    assert scheduler.pool_load(Role.DECODE) >= 0.0
+    prefill_est, decode_est = model.estimate(clock(), window_s=60.0, step_s=1.0)
+    assert prefill_est > 0.0
+    assert decode_est > 0.0
+    snap = ctrl.scorer.capture(
+        clock(),
+        ctrl.last_demand,
+        utilization=0.8,
+        observed_load=(0.0, 0.0),
+        window_s=60.0,
+        step_s=1.0,
+    )
+    current = snap.score(2)
+    assert current.prefill_capacity == pytest.approx(2.25)
+    assert current.decode_capacity == pytest.approx(dw["d_ep"] + dw["s2"])
+    join_scores = ctrl.scorer.score_join(
+        clock(),
+        profile=make_profile("s3", **swing),
+        utilization=0.8,
+        observed_load=(0.0, 0.0),
+        window_s=60.0,
+        step_s=1.0,
+    )
+    assert join_scores[Role.PREFILL].prefill_capacity is not None
+    assert join_scores[Role.DECODE].decode_capacity is not None

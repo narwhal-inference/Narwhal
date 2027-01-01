@@ -264,7 +264,13 @@ def model_contract(config: dict) -> dict[str, Any]:
     architectures = config.get("architectures") or []
     if not architectures or not isinstance(architectures[0], str):
         raise ValueError("model config names no architecture")
-    return {"contract": values, "model_architecture": architectures[0]}
+    kv_lora_rank = text.get("kv_lora_rank")
+    mla = isinstance(kv_lora_rank, int) and not isinstance(kv_lora_rank, bool) and kv_lora_rank > 0
+    return {
+        "contract": values,
+        "model_architecture": architectures[0],
+        **({"use_mla": True} if mla else {}),
+    }
 
 
 def config_model_dimensions(run: Path, plan: dict, out: Path) -> Path:

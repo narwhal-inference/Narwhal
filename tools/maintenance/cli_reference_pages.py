@@ -384,18 +384,24 @@ PAGES: tuple[Page, ...] = (
                         "`--skip-signature-check` needs `--release-manifest`.",
                         "The variable in `--model-token-env` is set and not empty.",
                         "`--gpus-per-engine` is at least 1.",
+                        "`--warm-standby` requires `--warm-standby-size-limit`, and "
+                        "`--autoscale` requires `--min-engines` and `--max-engines`.",
+                        "`--node-role` and `--node-pin` set per-node `role` and `pin` on "
+                        "`spec.engines.nodes[]`.",
                     )
                     + "\n\nWith `--target kubernetes`:\n\n"
                     + _list(
                         "`init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), "
                         "`--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, "
                         "`--backend`, `--transport`, `--release`, `--release-manifest`, "
-                        "`--skip-signature-check` and `--force`, and rejects SSH-only and "
-                        "local-only options.",
+                        "`--skip-signature-check`, and `--force`. It also accepts warm-standby "
+                        "options, autoscaling options, and `--node` with `--node-role` or "
+                        "`--node-pin`, and rejects SSH-only and local-only options.",
                         "`--fleet` must not exist unless `--force` is set, and its directory "
                         "must exist.",
                         "`--namespace` and `--model-claim` are valid Kubernetes names.",
-                        "`--engines` is from 1 to 64, and `--gpus-per-engine` is at least 1.",
+                        "`--engines` is from 1 to 64 and conflicts with `--node`. "
+                        "`--gpus-per-engine` is at least 1.",
                         "`--skip-signature-check` needs `--release-manifest`.",
                     )
                     + "\n\nWith `--target local`:\n\n"
@@ -689,6 +695,41 @@ PAGES: tuple[Page, ...] = (
                     "`Continue with: <command>`.\n\n" + RESTART_OUTCOMES,
                 ),
                 (
+                    "cordon",
+                    "The target rules of `status` apply, except `cordon` rejects `--target "
+                    "local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. "
+                    "With `--target ssh`, `cordon` requires a fleet file and a run directory. "
+                    "`--deadline` is positive and at most 86400. `--timeout` is positive. "
+                    "`--skip-signature-check` needs `--release-manifest`.\n\n"
+                    "`cordon` prompts for confirmation on an interactive terminal unless `--yes` "
+                    "or `--format json` is set. It drains active requests from the selected "
+                    "engines, stops their processes to free GPU memory, and keeps the cached "
+                    "checkpoint and saved profiles.",
+                ),
+                (
+                    "restore",
+                    "The target rules of `status` apply, except `restore` rejects `--target "
+                    "local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or "
+                    "`--all`. With `--target ssh`, `restore` requires a fleet file and a run "
+                    "directory. `--timeout` is positive. `--skip-signature-check` needs "
+                    "`--release-manifest`.\n\n"
+                    "`restore` checks the cached checkpoint digest in host RAM, starts each "
+                    "selected engine, verifies attestation, and returns it to placement. It "
+                    "reuses saved profiles when the hardware and checkpoint digest still match.",
+                ),
+                (
+                    "autoscale",
+                    "`autoscale` runs the SSH autoscaling loop and rejects `--target local` "
+                    "and `--target kubernetes`. It requires `--fleet` and `--run`, and the "
+                    "fleet file must set `spec.autoscaling.enabled` to `true`. "
+                    "`--poll-interval` and `--timeout` are positive. `--skip-signature-check` "
+                    "needs `--release-manifest`.\n\n"
+                    "With `--once`, `autoscale` runs one autoscaling check and exits with "
+                    "status 0 on success. Without `--once`, it runs a check every "
+                    "`--poll-interval` seconds (default `spec.autoscaling.pollIntervalS`) until "
+                    "`SIGINT` or `SIGTERM` stops it.",
+                ),
+                (
                     "reset",
                     "The target rules of `status` apply. With `--target ssh`, `reset` needs a "
                     "run directory, from `--run` or the default. `--timeout` is positive.",
@@ -734,7 +775,7 @@ PAGES: tuple[Page, ...] = (
         intro="\n\n".join(
             (
                 "`narwhal fleet` inspects a deployed fleet and manages placement or membership. "
-                "Its twelve commands are "
+                "Its fifteen commands are "
                 + _links(
                     "narwhal fleet",
                     "status",
@@ -743,6 +784,9 @@ PAGES: tuple[Page, ...] = (
                     "join",
                     "remove",
                     "restart",
+                    "cordon",
+                    "restore",
+                    "autoscale",
                     "reset",
                     "watch",
                     "explain",
@@ -1269,6 +1313,8 @@ PAGES: tuple[Page, ...] = (
                         "A backend whose engine does not report its process start requires one "
                         "of `--engine-container`, `--engine-pid` and `--engine-pod-container`.",
                         "`--kv-events` requires `--model`.",
+                        "`--kv-events-replay` is required when `--kv-events` is a `tcp://` "
+                        "endpoint and rejected otherwise.",
                         "`--residency-state` requires `--kv-events`.",
                         "`--hca` is `DEVICE:PORT`, with a port from 1 to 999.",
                         "`--hca-host` requires `--hca` and is not blank.",

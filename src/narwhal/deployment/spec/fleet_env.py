@@ -18,7 +18,7 @@ from ..launch_engine.kubernetes import (
     RDMA_RESOURCE_ENV,
     RUNTIME_CLASS_ENV,
 )
-from . import router_settings
+from . import autoscaling, router_settings, warm_standby
 from .fleet_resource.crd import block, canonical, with_defaults
 from .fleet_resource.engines import PORT_FIELDS, default_ports
 from .fleet_resource.identity import (
@@ -308,6 +308,27 @@ def _check_nfs_path(path: str, prefixes: Sequence[str]) -> None:
         raise ValueError(f"engines.modelVolume.nfs.path: {path} lies outside modelNfsPathPrefixes")
 
 
+def check_warm_standby_tmpfs_path(path: str, policy: VolumePolicy) -> None:
+    """Validate a Kubernetes `engines.warmStandby.tmpfsPath` against the cluster `VolumePolicy`."""
+    warm_standby.validate_tmpfs_path(path, "engines.warmStandby.tmpfsPath")
+    if "hostPath" not in policy.sources:
+        raise ValueError(
+            "engines.warmStandby.tmpfsPath: hostPath is off; the cluster admin turns it on by "
+            "listing hostPath in modelVolumeSources and prefixes in modelHostPathPrefixes"
+        )
+    if not policy.host_path_prefixes:
+        raise ValueError(
+            "engines.warmStandby.tmpfsPath: hostPath is off; the cluster admin turns it on by "
+            "listing prefixes in modelHostPathPrefixes"
+        )
+    if not any(
+        path == prefix or path.startswith(prefix + "/") for prefix in policy.host_path_prefixes
+    ):
+        raise ValueError(
+            f"engines.warmStandby.tmpfsPath: {path} lies outside modelHostPathPrefixes"
+        )
+
+
 def _check_host_path(path: str, prefixes: Sequence[str]) -> None:
     if not normalized(path):
         raise ValueError(
@@ -342,11 +363,20 @@ def model_volume(spec: Mapping[str, Any]) -> dict:
     return {kind: settings}
 
 
-def node_ports(engines: Mapping[str, Any], engine: int) -> dict[str, Any]:
+def node_ports(
+    engines: Mapping[str, Any], engine: int, *, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """Resolve ports for `engine` from defaults, shared `engines.ports`, and node overrides."""
     nodes = engines.get("nodes") or []
     own = block(nodes[engine - 1], "ports") if engine <= len(nodes) else {}
-    return {**default_ports(engine), **block(engines, "ports"), **own}
+    launch_env = (
+        env
+        if env is not None
+        else {
+            str(item["name"]): _text(item.get("value", "")) for item in engines.get("launch") or []
+        }
+    )
+    return {**default_ports(engine, env=launch_env), **block(engines, "ports"), **own}
 
 
 def check_router_margin(fleet: Mapping[str, Any], picker_margin: float) -> None:
@@ -465,6 +495,16 @@ def spec_env(
     if "modelVolume" in engines:
         check_model_volume(fleet, policy)
         env[MODEL_VOLUME_ENV] = json.dumps(model_volume(engines), sort_keys=True)
+    ws_block = block(engines, "warmStandby")
+    if ws_block and ws_block.get("enabled"):
+        env[warm_standby.ENABLED_ENV] = "true"
+        _set(env, warm_standby.SIZE_LIMIT_ENV, ws_block, "sizeLimit")
+        _set(env, warm_standby.RESERVE_GIB_ENV, ws_block, "minHostRamReserveGib")
+        if "tmpfsPath" in ws_block:
+            tmpfs_path = str(ws_block["tmpfsPath"])
+            check_warm_standby_tmpfs_path(tmpfs_path, policy)
+            env[warm_standby.TMPFS_PATH_ENV] = tmpfs_path
+        warm_standby.from_env(env)
     resources = block(engines, "resources")
     _set(env, GPU_RESOURCE_ENV, resources, "gpu")
     _set(env, RDMA_RESOURCE_ENV, resources, "rdma")
@@ -494,6 +534,8 @@ def spec_env(
         prefix = f"NARWHAL_NODE_{n}_"
         _set(env, prefix + "KUBERNETES_NODE", node, "node")
         _set(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
+        _set(env, prefix + "ROLE", node, "role")
+        _set(env, prefix + "PIN", node, "pin")
         _set(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         rdma = block(node, "rdma")
         _set(env, prefix + "RDMA_GID_INDEX", rdma, "gidIndex")
@@ -501,7 +543,7 @@ def spec_env(
         own = block(node, "ports")
         for field, name in PORT_FIELDS:
             _set(env, prefix + name, own, field)
-        resolved = node_ports(engines, n)
+        resolved = node_ports(engines, n, env=env)
         for field, name in PORT_FIELDS:
             if field not in own and field not in ports:
                 env[prefix + name] = _text(resolved[field])
@@ -518,6 +560,18 @@ def spec_env(
         _set(env, name, slo, field)
     _set(env, MARGIN, spec, "firstTokenMarginS")
     env.update(router_settings.env(spec))
+    if auto_problems := autoscaling.spec_problems(spec, env):
+        raise ValueError("; ".join(auto_problems))
+    auto_block = block(spec, "autoscaling")
+    if auto_block and auto_block.get("enabled"):
+        env[autoscaling.ENABLED_ENV] = "true"
+        _set(env, autoscaling.MIN_ENGINES_ENV, auto_block, "minEngines")
+        _set(env, autoscaling.MAX_ENGINES_ENV, auto_block, "maxEngines")
+        _set(env, autoscaling.TARGET_UTILIZATION_ENV, auto_block, "targetUtilization")
+        _set(env, autoscaling.SCALE_DOWN_STABILIZATION_ENV, auto_block, "scaleDownStabilizationS")
+        _set(env, autoscaling.POLL_INTERVAL_ENV, auto_block, "pollIntervalS")
+        _joined(env, autoscaling.SWING_SHAPES_ENV, auto_block, "swingShapes")
+        autoscaling.from_env(env)
     profiling = block(spec, "profiling")
     for name, field in zip(
         PROFILE[:3], ("prefillLens", "decodeInputLens", "decodeConcurrency"), strict=True
@@ -584,6 +638,7 @@ VARIABLE_FACTS: tuple[tuple[str, str | None], ...] = (
     *((name, "profiling") for name in PROFILE),
     *((name, "calibration") for name in CALIBRATION),
     (r"NARWHAL_STAGE_([A-Z0-9_]+_)?TIMEOUT_SECONDS", None),
+    (r"NARWHAL_AUTOSCALING_[A-Z0-9_]+", "autoscaling"),
     (r"NARWHAL_[A-Z0-9_]+", "discovery"),
 )
 
@@ -599,6 +654,8 @@ def variable_fact(name: str) -> str | None:
 NODE_FIELDS = {
     "KUBERNETES_NODE": "node",
     "GPUS_PER_ENGINE": "gpus",
+    "ROLE": "role",
+    "PIN": "pin",
     "FABRIC_INTERFACE": "fabricInterface",
     "RDMA_GID_INDEX": "rdma.gidIndex",
     "RDMA_ROCE_MODE": "rdma.roceMode",
@@ -615,6 +672,17 @@ SHARED_FIELDS = {
     "GPUS_PER_ENGINE": "spec.engines.gpusPerEngine",
     "ENGINE_MODEL_NAME": "spec.engines.model.name",
     "MODEL_TREE_SHA256": "spec.engines.model.treeSha256",
+    "WARM_STANDBY_ENABLED": "spec.engines.warmStandby.enabled",
+    "WARM_STANDBY_SIZE_LIMIT": "spec.engines.warmStandby.sizeLimit",
+    "WARM_STANDBY_MIN_HOST_RAM_RESERVE_GIB": "spec.engines.warmStandby.minHostRamReserveGib",
+    "WARM_STANDBY_TMPFS_PATH": "spec.engines.warmStandby.tmpfsPath",
+    "AUTOSCALING_ENABLED": "spec.autoscaling.enabled",
+    "AUTOSCALING_MIN_ENGINES": "spec.autoscaling.minEngines",
+    "AUTOSCALING_MAX_ENGINES": "spec.autoscaling.maxEngines",
+    "AUTOSCALING_TARGET_UTILIZATION": "spec.autoscaling.targetUtilization",
+    "AUTOSCALING_SCALE_DOWN_STABILIZATION_S": "spec.autoscaling.scaleDownStabilizationS",
+    "AUTOSCALING_POLL_INTERVAL_S": "spec.autoscaling.pollIntervalS",
+    "AUTOSCALING_SWING_SHAPES": "spec.autoscaling.swingShapes",
     "FABRIC_INTERFACE": "spec.engines.fabricInterface",
     "RDMA_GID_INDEX": "spec.engines.rdma.gidIndex",
     "RDMA_ROCE_MODE": "spec.engines.rdma.roceMode",

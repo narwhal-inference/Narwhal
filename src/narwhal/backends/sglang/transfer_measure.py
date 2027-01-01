@@ -106,6 +106,12 @@ def measure(args: argparse.Namespace) -> dict:
         )
     decode_memory = float(memory) if memory else None
 
+    no_switch = bool(getattr(args, "no_role_switch", False))
+    if no_switch:
+        if found != "decode":
+            raise ValueError("--decode must already serve decode when --no-role-switch is set")
+        return send_handoffs(args, call)
+
     def restore() -> str | None:
         try:
             if scheduler(args.decode).get("disaggregation_mode") != found:
@@ -192,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt-tokens", type=int, required=True)
     parser.add_argument("--handoffs", type=int, default=8)
     parser.add_argument("--decode-cuda-graph-memory-gb", type=float, default=None)
+    parser.add_argument("--no-role-switch", action="store_true", default=False)
     parser.add_argument("--api-key-env", default="NARWHAL_ENGINE_API_KEY")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args(argv)

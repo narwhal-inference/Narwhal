@@ -592,3 +592,53 @@ def test_watch_and_wait_options_run_end_to_end_against_the_api_server(
     clock.sleep(kubernetes_fleet.REQUEST_INTERVAL_SECONDS + 1.0)
     _, wave_doc = session.fleet_request("drain", (), 120.0, 30.0, wave=True, wait=True)
     assert (wave_doc["outcome"], wave_doc["wave"]) == ("ok", True)
+
+
+def test_crd_enforces_autoscaling_cel_rules_and_accepts_status_autoscaling(client, fleet):
+    from narwhal.runtime.kubernetes_api import KubernetesError
+
+    bad_floor = copy.deepcopy(fleet)
+    bad_floor["spec"]["controller"] = {"minPrefill": 2, "minDecode": 2}
+    bad_floor["spec"]["autoscaling"] = {"enabled": True, "minEngines": 3, "maxEngines": 6}
+    with pytest.raises(KubernetesError, match="minPrefill"):
+        client.create(FLEET, bad_floor)
+
+    bad_bounds = copy.deepcopy(fleet)
+    bad_bounds["spec"]["autoscaling"] = {"enabled": True, "minEngines": 5, "maxEngines": 3}
+    with pytest.raises(KubernetesError, match="maxEngines"):
+        client.create(FLEET, bad_bounds)
+
+    valid = copy.deepcopy(fleet)
+    valid["spec"]["autoscaling"] = {
+        "enabled": True,
+        "minEngines": 2,
+        "maxEngines": 6,
+        "targetUtilization": "0.75",
+        "scaleDownStabilizationS": "300.0",
+        "swingShapes": ["gpu2"],
+    }
+    created = client.create(FLEET, valid)
+    updated = client.patch(
+        FLEET,
+        created["metadata"]["name"],
+        [
+            {
+                "op": "add",
+                "path": "/status",
+                "value": {
+                    "autoscaling": {
+                        "mode": "statefulSet",
+                        "activeEngines": 2,
+                        "desiredEngines": 3,
+                        "cordonedEngines": 0,
+                        "leaseHolder": "router-0",
+                        "membershipGeneration": 5,
+                        "lastAction": "scale_out",
+                    }
+                },
+            }
+        ],
+        status=True,
+    )
+    assert updated["status"]["autoscaling"]["leaseHolder"] == "router-0"
+    assert updated["status"]["autoscaling"]["desiredEngines"] == 3

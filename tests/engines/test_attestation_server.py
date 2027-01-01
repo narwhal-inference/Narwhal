@@ -356,6 +356,47 @@ async def test_a_guarded_engine_receives_the_key_only_from_its_bound_process(
     "argv",
     [
         pytest.param(["--kv-events", "events"], id="kv-events-without-model"),
+        pytest.param(
+            ["--kv-events", "tcp://127.0.0.1:27000", "--model", "m"],
+            id="tcp-kv-events-without-replay",
+        ),
+        pytest.param(
+            [
+                "--kv-events",
+                "events",
+                "--kv-events-replay",
+                "tcp://127.0.0.1:27004",
+                "--model",
+                "m",
+            ],
+            id="path-kv-events-with-replay",
+        ),
+        pytest.param(
+            ["--kv-events-replay", "tcp://127.0.0.1:27004"],
+            id="replay-without-kv-events",
+        ),
+        pytest.param(
+            [
+                "--kv-events",
+                "tcp://127.0.0.1",
+                "--kv-events-replay",
+                "tcp://127.0.0.1:27004",
+                "--model",
+                "m",
+            ],
+            id="tcp-kv-events-missing-port",
+        ),
+        pytest.param(
+            [
+                "--kv-events",
+                "tcp://127.0.0.1:27000",
+                "--kv-events-replay",
+                "ipc:///tmp/replay.sock",
+                "--model",
+                "m",
+            ],
+            id="tcp-kv-events-non-tcp-replay",
+        ),
         pytest.param(["--residency-state", "state"], id="residency-state-without-kv-events"),
         pytest.param(["--pod", "name-only"], id="pod"),
         pytest.param(["--port", "70000"], id="port"),
@@ -492,3 +533,35 @@ def test_main_rejects_host_kv_pool_without_kv_events(document, tmp_path, attesta
         main(argv)
     assert exc.value.code == 2
     assert "--host-kv-pool requires --kv-events" in capsys.readouterr().err
+
+
+def test_main_passes_tcp_kv_events_and_replay_directly_to_residency_feed(
+    document, identity, tmp_path, attestation_key, monkeypatch
+):
+    captured: list[tuple[tuple[str, ...], int]] = []
+
+    class Feed:
+        def __init__(self, index, *endpoints, state, dp_size, **options) -> None:
+            captured.append((endpoints, dp_size))
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    async def engine_identity(*args, **kwargs) -> EngineIdentity:
+        return identity
+
+    monkeypatch.setattr(attestation_server, "fetch_engine_identity", engine_identity)
+    monkeypatch.setattr(attestation_server, "ResidencyFeed", Feed)
+    monkeypatch.setattr(attestation_server.uvicorn, "run", lambda app, **options: None)
+    argv = [
+        *base_argv(written_document(document, tmp_path), attestation_key),
+        *("--kv-events", "tcp://127.0.0.1:27000"),
+        *("--kv-events-replay", "tcp://127.0.0.1:27004"),
+        *("--model", "m", "--dp-size", "4"),
+    ]
+
+    assert main(argv) == 0
+    assert captured == [(("tcp://127.0.0.1:27000", "tcp://127.0.0.1:27004"), 4)]

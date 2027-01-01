@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import secrets
@@ -33,7 +34,9 @@ from ...terminal.stepper import (
     validate_positive_float,
 )
 from ..launch_engine.backend import engine_backend
-from . import deploy_init
+from . import autoscaling as spec_autoscaling
+from . import deploy_init, fleet_spec
+from . import warm_standby as spec_warm_standby
 
 FLEET_FILE = "narwhal-fleet.yaml"
 SECRETS_FILE = "narwhal-fleet-secrets.yaml"
@@ -42,8 +45,15 @@ LOCAL_FLEET_FILE = "fleet.yaml"
 TARGETS = ("local", "ssh", "kubernetes")
 TRANSPORTS = ("auto", "ucx_tcp", "ucx_rdma")
 ROUTER_MODES = ("single", "router-pair")
-WRITE_MODES = ("offline draft manifest", "inspect hosts over SSH now", "cancel")
+CONFIGURE_ADVANCED = "configure warm standby, autoscaling, or node pins"
+FINAL_WRITE_MODES = ("offline draft manifest", "inspect hosts over SSH now", "cancel")
+WRITE_MODES = (*FINAL_WRITE_MODES, CONFIGURE_ADVANCED)
 CONFIRM_CHOICES = ("write", "cancel")
+K8S_CONFIRM_CHOICES = (*CONFIRM_CHOICES, CONFIGURE_ADVANCED)
+TOGGLE_CHOICES = ("disabled", "enabled")
+NODE_CONFIG_CHOICES = ("skip (auto)", "configure per-node role and pin")
+NODE_ROLE_CHOICES = ("auto", "prefill", "decode")
+PIN_CHOICES = ("false", "true")
 PAIR_MIN_HOSTS = 3
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -107,6 +117,337 @@ def _validate_kubernetes_model(value: str) -> str | None:
     return None
 
 
+def _validate_quantity(value: str) -> str | None:
+    try:
+        spec_warm_standby.parse_quantity_bytes(value.strip())
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _validate_optional_tmpfs(value: str) -> str | None:
+    stripped = value.strip()
+    if not stripped:
+        return None
+    try:
+        spec_warm_standby.validate_tmpfs_path(stripped)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _validate_optional_reserve_gib(value: str) -> str | None:
+    stripped = value.strip()
+    if not stripped:
+        return None
+    return validate_int_range(
+        stripped,
+        minimum=1,
+        maximum=spec_warm_standby.MAX_HOST_RAM_RESERVE_GIB,
+        label="Host RAM reserve (GiB)",
+    )
+
+
+def _validate_target_utilization(value: str) -> str | None:
+    err = validate_positive_float(value, maximum=1.0, label="Target utilization")
+    return err
+
+
+def _validate_nonnegative_float(
+    value: str, *, label: str, maximum: float = 9_999_999.0
+) -> str | None:
+    stripped = value.strip()
+    if not stripped:
+        return f"{label} is required."
+    try:
+        parsed = float(stripped)
+    except ValueError:
+        return f"{label} must be a number."
+    if not math.isfinite(parsed) or parsed < 0.0:
+        return f"{label} must be 0 or greater."
+    if parsed > maximum:
+        return f"{label} must be at most {maximum:g}."
+    return None
+
+
+def _validate_optional_swing_shapes(value: str) -> str | None:
+    stripped = value.strip()
+    if not stripped:
+        return None
+    parts = [part.strip() for part in stripped.split(",") if part.strip()]
+    try:
+        spec_autoscaling.validate_swing_shapes(parts)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _validate_k8s_node_names(value: str) -> str | None:
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not 2 <= len(parts) <= 64:
+        return "Enter between 2 and 64 comma-separated node names."
+    for part in parts:
+        err = validate_dns_subdomain(part, label=f"Node '{part}'")
+        if err is not None:
+            return err
+    return None
+
+
+def _format_nonnegative_decimal(value: str) -> str:
+    stripped = value.strip()
+    if float(stripped) == 0.0:
+        return "0"
+    return format_positive_decimal(stripped)
+
+
+def _extract_advanced_config(
+    values: Mapping[str, str],
+    *,
+    prefix: str,
+    default_nodes: Sequence[str],
+    is_kubernetes: bool,
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    dict[int, str],
+    list[int],
+    list[dict[str, Any]] | None,
+]:
+    warm_block: dict[str, Any] | None = None
+    if values.get(f"{prefix}_ws_enabled") == "enabled":
+        size_limit = values.get(f"{prefix}_ws_size_limit", "96Gi").strip()
+        if size_limit and _validate_quantity(size_limit) is None:
+            warm_block = {"enabled": True, "sizeLimit": size_limit}
+            tmpfs_path = values.get(f"{prefix}_ws_tmpfs_path", "").strip()
+            if tmpfs_path and _validate_optional_tmpfs(tmpfs_path) is None:
+                warm_block["tmpfsPath"] = tmpfs_path
+            raw_reserve = values.get(f"{prefix}_ws_reserve_gib", "32").strip()
+            if raw_reserve and _validate_optional_reserve_gib(raw_reserve) is None:
+                reserve_gib = int(raw_reserve)
+                if reserve_gib != spec_warm_standby.DEFAULT_MIN_HOST_RAM_RESERVE_GIB:
+                    warm_block["minHostRamReserveGib"] = reserve_gib
+
+    auto_block: dict[str, Any] | None = None
+    if values.get(f"{prefix}_auto_enabled") == "enabled":
+        raw_min = values.get(f"{prefix}_auto_min", "2").strip()
+        raw_max = values.get(f"{prefix}_auto_max", str(max(2, len(default_nodes)))).strip()
+        if raw_min.isdigit() and raw_max.isdigit():
+            min_e, max_e = int(raw_min), int(raw_max)
+            if 2 <= min_e <= max_e <= 64:
+                auto_block = {"enabled": True, "minEngines": min_e, "maxEngines": max_e}
+                raw_util = values.get(f"{prefix}_auto_util", "0.75").strip()
+                if raw_util and _validate_target_utilization(raw_util) is None:
+                    auto_block["targetUtilization"] = format_positive_decimal(raw_util)
+                raw_stab = values.get(f"{prefix}_auto_stab", "300").strip()
+                if (
+                    raw_stab
+                    and _validate_nonnegative_float(raw_stab, label="Stabilization") is None
+                ):
+                    auto_block["scaleDownStabilizationS"] = _format_nonnegative_decimal(raw_stab)
+                raw_poll = values.get(f"{prefix}_auto_poll", "15").strip()
+                if raw_poll and validate_positive_float(raw_poll) is None:
+                    auto_block["pollIntervalS"] = format_positive_decimal(raw_poll)
+                raw_shapes = values.get(f"{prefix}_auto_shapes", "").strip()
+                if raw_shapes and _validate_optional_swing_shapes(raw_shapes) is None:
+                    auto_block["swingShapes"] = [
+                        part.strip() for part in raw_shapes.split(",") if part.strip()
+                    ]
+
+    node_roles: dict[int, str] = {}
+    node_pins: list[int] = []
+    k8s_nodes: list[dict[str, Any]] | None = None
+    if values.get(f"{prefix}_nodes_configure") == NODE_CONFIG_CHOICES[1]:
+        if is_kubernetes:
+            raw_names = values.get(f"{prefix}_node_names", ",".join(default_nodes))
+            active_nodes = [part.strip() for part in raw_names.split(",") if part.strip()]
+        else:
+            active_nodes = list(default_nodes)
+        for idx in range(1, len(active_nodes) + 1):
+            chosen_role = values.get(f"{prefix}_node_{idx}_role", "auto")
+            if chosen_role in ("prefill", "decode"):
+                node_roles[idx] = chosen_role
+            if values.get(f"{prefix}_node_{idx}_pin") == "true":
+                node_pins.append(idx)
+        if is_kubernetes and len(active_nodes) >= 2:
+            k8s_nodes = []
+            for idx, node_name in enumerate(active_nodes, start=1):
+                entry: dict[str, Any] = {"node": node_name}
+                if idx in node_roles:
+                    entry["role"] = node_roles[idx]
+                if idx in node_pins:
+                    entry["pin"] = True
+                k8s_nodes.append(entry)
+
+    return warm_block, auto_block, node_roles, node_pins, k8s_nodes
+
+
+def _build_advanced_steps(
+    values: Mapping[str, str],
+    *,
+    prefix: str,
+    default_nodes: Sequence[str],
+    is_kubernetes: bool,
+) -> list[Step]:
+    steps: list[Step] = [
+        Step(
+            key=f"{prefix}_ws_enabled",
+            title="Warm standby cache",
+            kind="choice",
+            options=TOGGLE_CHOICES,
+            notes=("Cache the checkpoint in host RAM for cordon and restore.",),
+        )
+    ]
+    if values.get(f"{prefix}_ws_enabled") == "enabled":
+        steps.extend(
+            [
+                Step(
+                    key=f"{prefix}_ws_size_limit",
+                    title="Warm standby size limit",
+                    kind="text",
+                    label="sizeLimit (e.g. 96Gi)",
+                    default="96Gi",
+                    validator=_validate_quantity,
+                ),
+                Step(
+                    key=f"{prefix}_ws_tmpfs_path",
+                    title="Warm standby tmpfs path",
+                    kind="text",
+                    label="tmpfsPath (optional, blank to skip)",
+                    default="",
+                    validator=_validate_optional_tmpfs,
+                ),
+                Step(
+                    key=f"{prefix}_ws_reserve_gib",
+                    title="Warm standby RAM reserve",
+                    kind="text",
+                    label="minHostRamReserveGib (default 32)",
+                    default=str(spec_warm_standby.DEFAULT_MIN_HOST_RAM_RESERVE_GIB),
+                    validator=_validate_optional_reserve_gib,
+                ),
+            ]
+        )
+
+    steps.append(
+        Step(
+            key=f"{prefix}_auto_enabled",
+            title="Elastic autoscaling",
+            kind="choice",
+            options=TOGGLE_CHOICES,
+            notes=("Scale unpinned engines from router demand.",),
+        )
+    )
+    if values.get(f"{prefix}_auto_enabled") == "enabled":
+        min_raw = values.get(f"{prefix}_auto_min", "2").strip()
+        min_val = int(min_raw) if min_raw.isdigit() else 2
+        default_max = str(max(min_val, len(default_nodes), 2))
+
+        def _validate_max_engines(value: str) -> str | None:
+            return validate_int_range(value, minimum=min_val, maximum=64, label="maxEngines")
+
+        steps.extend(
+            [
+                Step(
+                    key=f"{prefix}_auto_min",
+                    title="Autoscaling minEngines",
+                    kind="text",
+                    label="minEngines (2-64)",
+                    default="2",
+                    validator=lambda v: validate_int_range(
+                        v, minimum=2, maximum=64, label="minEngines"
+                    ),
+                ),
+                Step(
+                    key=f"{prefix}_auto_max",
+                    title="Autoscaling maxEngines",
+                    kind="text",
+                    label=f"maxEngines ({min_val}-64)",
+                    default=default_max,
+                    validator=_validate_max_engines,
+                ),
+                Step(
+                    key=f"{prefix}_auto_util",
+                    title="Autoscaling targetUtilization",
+                    kind="text",
+                    label="targetUtilization (0-1, default 0.75)",
+                    default=str(spec_autoscaling.DEFAULT_TARGET_UTILIZATION),
+                    validator=_validate_target_utilization,
+                ),
+                Step(
+                    key=f"{prefix}_auto_stab",
+                    title="Scale-down stabilization",
+                    kind="text",
+                    label="scaleDownStabilizationS (seconds, default 300)",
+                    default="300",
+                    validator=lambda v: _validate_nonnegative_float(
+                        v, label="scaleDownStabilizationS"
+                    ),
+                ),
+                Step(
+                    key=f"{prefix}_auto_poll",
+                    title="Autoscaling poll interval",
+                    kind="text",
+                    label="pollIntervalS (seconds, default 15)",
+                    default="15",
+                    validator=lambda v: validate_positive_float(
+                        v, maximum=9_999_999.0, label="pollIntervalS"
+                    ),
+                ),
+                Step(
+                    key=f"{prefix}_auto_shapes",
+                    title="Autoscaling swingShapes",
+                    kind="text",
+                    label="swingShapes (comma-separated, blank for all unpinned)",
+                    default="",
+                    validator=_validate_optional_swing_shapes,
+                ),
+            ]
+        )
+
+    steps.append(
+        Step(
+            key=f"{prefix}_nodes_configure",
+            title="Per-node roles and pins",
+            kind="choice",
+            options=NODE_CONFIG_CHOICES,
+            notes=("Set initial roles and pins in spec.engines.nodes.",),
+        )
+    )
+    if values.get(f"{prefix}_nodes_configure") == NODE_CONFIG_CHOICES[1]:
+        if is_kubernetes:
+            steps.append(
+                Step(
+                    key=f"{prefix}_node_names",
+                    title="Explicit node names",
+                    kind="text",
+                    label="Node names (comma-separated, 2-64)",
+                    default=",".join(default_nodes),
+                    validator=_validate_k8s_node_names,
+                )
+            )
+            raw_names = values.get(f"{prefix}_node_names", ",".join(default_nodes))
+            active_nodes = [part.strip() for part in raw_names.split(",") if part.strip()]
+        else:
+            active_nodes = list(default_nodes)
+        for idx, node_label in enumerate(active_nodes, start=1):
+            steps.append(
+                Step(
+                    key=f"{prefix}_node_{idx}_role",
+                    title=f"Engine {idx} ({node_label}) role",
+                    kind="choice",
+                    options=NODE_ROLE_CHOICES,
+                )
+            )
+            steps.append(
+                Step(
+                    key=f"{prefix}_node_{idx}_pin",
+                    title=f"Engine {idx} ({node_label}) pin",
+                    kind="choice",
+                    options=PIN_CHOICES,
+                )
+            )
+    return steps
+
+
 def _build_local_manifest(
     template_name: str,
     engine_count: int,
@@ -161,17 +502,28 @@ def _build_ssh_manifest(
     router_pair: bool,
     ttft_s: str,
     tpot_s: str,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    node_roles: Mapping[int, str] | None = None,
+    node_pins: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """Build the `NarwhalFleet` dictionary for an SSH deployment without embedding secrets."""
     parsed_model = deploy_init.Model.read(model)
     host_entries = [
         {"name": f"host-{idx + 1}", "destination": dest} for idx, dest in enumerate(hosts)
     ]
-    node_entries = (
+    node_entries: list[dict[str, Any]] = (
         [{"node": host_entries[0]["name"]}, {"node": host_entries[0]["name"]}]
         if len(host_entries) == 1
         else [{"node": entry["name"]} for entry in host_entries]
     )
+    roles_map = dict(node_roles or {})
+    pins_set = set(node_pins or ())
+    for idx, node_entry in enumerate(node_entries, start=1):
+        if idx in roles_map:
+            node_entry["role"] = roles_map[idx]
+        if idx in pins_set:
+            node_entry["pin"] = True
     model_block: dict[str, Any] = {
         "name": parsed_model.name,
         "treeSha256": "0" * 64,
@@ -184,6 +536,14 @@ def _build_ssh_manifest(
     launch_entries: list[dict[str, str]] = [{"name": "NARWHAL_ENGINE_BACKEND", "value": backend}]
     if transport != "auto":
         launch_entries.append({"name": "NARWHAL_TRANSFER_TRANSPORT", "value": transport})
+    engines_block: dict[str, Any] = {
+        "image": "registry.example.com/narwhal-engine@sha256:" + "0" * 64,
+        "model": model_block,
+        "nodes": node_entries,
+        "launch": launch_entries,
+    }
+    if warm_standby and warm_standby.get("enabled"):
+        engines_block["warmStandby"] = dict(warm_standby)
     ssh_block: dict[str, Any] = {
         "knownHosts": known_hosts,
         "secretsFile": secrets_filename,
@@ -200,27 +560,25 @@ def _build_ssh_manifest(
             "url": "http://192.0.2.13:8080",
         }
         ssh_block["lease"] = {"witnessHost": host_entries[2]["name"]}
+    spec_block: dict[str, Any] = {
+        "release": {
+            "version": narwhal.__version__,
+            "manifestSha256": "0" * 64,
+        },
+        "engines": engines_block,
+        "slo": {
+            "ttftS": format_positive_decimal(ttft_s),
+            "tpotS": format_positive_decimal(tpot_s),
+        },
+        "ssh": ssh_block,
+    }
+    if autoscaling and autoscaling.get("enabled"):
+        spec_block["autoscaling"] = dict(autoscaling)
     return {
         "apiVersion": "narwhal-inference.com/v1alpha1",
         "kind": "NarwhalFleet",
         "metadata": {"name": "fleet"},
-        "spec": {
-            "release": {
-                "version": narwhal.__version__,
-                "manifestSha256": "0" * 64,
-            },
-            "engines": {
-                "image": "registry.example.com/narwhal-engine@sha256:" + "0" * 64,
-                "model": model_block,
-                "nodes": node_entries,
-                "launch": launch_entries,
-            },
-            "slo": {
-                "ttftS": format_positive_decimal(ttft_s),
-                "tpotS": format_positive_decimal(tpot_s),
-            },
-            "ssh": ssh_block,
-        },
+        "spec": spec_block,
     }
 
 
@@ -236,6 +594,10 @@ def _write_ssh_draft(
     router_pair: bool,
     ttft_s: str,
     tpot_s: str,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    node_roles: Mapping[int, str] | None = None,
+    node_pins: Sequence[int] | None = None,
 ) -> tuple[Path, Path]:
     """Write the SSH `narwhal-fleet.yaml` and mode-`0600` companion secrets file under `base`."""
     out = base / FLEET_FILE
@@ -252,7 +614,14 @@ def _write_ssh_draft(
         router_pair=router_pair,
         ttft_s=ttft_s,
         tpot_s=tpot_s,
+        warm_standby=warm_standby,
+        autoscaling=autoscaling,
+        node_roles=node_roles,
+        node_pins=node_pins,
     )
+    problems = fleet_spec.check_document(manifest, target="ssh")
+    if problems:
+        raise ValueError("; ".join(problems))
     generated_secrets = {
         deploy_init.ROUTER_TOKEN_KEY: secrets.token_hex(32),
         deploy_init.ATTESTATION_KEY_KEY: secrets.token_hex(32),
@@ -271,12 +640,15 @@ def _write_kubernetes_draft(
     namespace: str,
     model: str,
     model_claim: str,
-    engines: int,
+    engines: int | None,
     gpus_per_engine: int,
     backend: str,
     transport: str,
     ttft_s: str,
     tpot_s: str,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    nodes: Sequence[Mapping[str, Any]] | None = None,
 ) -> Path:
     """Write a schema-valid Kubernetes `narwhal-fleet.yaml` manifest under `base`."""
     out = base / FLEET_FILE
@@ -287,10 +659,13 @@ def _write_kubernetes_draft(
         model_claim=model_claim,
         backend=backend,
         transport=None if transport == "auto" else transport,
-        engines=engines,
+        engines=None if nodes else engines,
         gpus_per_engine=gpus_per_engine,
         ttft_s=format_positive_decimal(ttft_s),
         tpot_s=format_positive_decimal(tpot_s),
+        warm_standby=warm_standby,
+        autoscaling=autoscaling,
+        nodes=nodes,
     )
     return written.out
 
@@ -421,7 +796,7 @@ def _build_ssh_steps(
             ),
             sort_keys=False,
         )
-    return [
+    steps = [
         Step(
             key="ssh_name",
             title="Fleet name",
@@ -499,6 +874,66 @@ def _build_ssh_steps(
             code_preview=preview_yaml,
         ),
     ]
+    if values.get("ssh_confirm") == CONFIGURE_ADVANCED:
+        default_ssh_nodes = (
+            ["host-1", "host-1"]
+            if len(hosts) == 1
+            else [f"host-{idx + 1}" for idx in range(len(hosts))]
+        )
+        steps.extend(
+            _build_advanced_steps(
+                values,
+                prefix="ssh",
+                default_nodes=default_ssh_nodes,
+                is_kubernetes=False,
+            )
+        )
+        warm_block, auto_block, node_roles, node_pins, _ = _extract_advanced_config(
+            values,
+            prefix="ssh",
+            default_nodes=default_ssh_nodes,
+            is_kubernetes=False,
+        )
+        final_notes = list(preview_notes)
+        final_yaml = ""
+        if (
+            hosts
+            and _validate_ssh_model(model) is None
+            and validate_positive_float(ttft_s) is None
+            and validate_positive_float(tpot_s) is None
+        ):
+            doc = _build_ssh_manifest(
+                name=name,
+                hosts=hosts,
+                known_hosts=known_hosts,
+                secrets_filename=SECRETS_FILE,
+                model=model,
+                backend=backend,
+                transport=transport,
+                router_pair=router_pair,
+                ttft_s=ttft_s,
+                tpot_s=tpot_s,
+                warm_standby=warm_block,
+                autoscaling=auto_block,
+                node_roles=node_roles or None,
+                node_pins=node_pins or None,
+            )
+            final_yaml = yaml.safe_dump(doc, sort_keys=False)
+            final_notes.extend(
+                f"Warning: {problem}" for problem in fleet_spec.check_document(doc, target="ssh")
+            )
+        steps.append(
+            Step(
+                key="ssh_final_confirm",
+                title="Write mode",
+                kind="choice",
+                options=FINAL_WRITE_MODES,
+                notes=tuple(final_notes),
+                code_title=f"YAML preview ({FLEET_FILE}):",
+                code_preview=final_yaml,
+            )
+        )
+    return steps
 
 
 def _build_kubernetes_steps(
@@ -565,7 +1000,7 @@ def _build_kubernetes_steps(
             return str(exc)
         return None
 
-    return [
+    steps = [
         Step(
             key="k8s_namespace",
             title="Kubernetes namespace",
@@ -638,12 +1073,67 @@ def _build_kubernetes_steps(
             key="k8s_confirm",
             title="Confirm Kubernetes NarwhalFleet",
             kind="choice",
-            options=CONFIRM_CHOICES,
+            options=K8S_CONFIRM_CHOICES,
             notes=summary_notes,
             code_title=f"YAML preview ({FLEET_FILE}):",
             code_preview=preview_yaml,
         ),
     ]
+    if values.get("k8s_confirm") == CONFIGURE_ADVANCED:
+        default_k8s_nodes = [f"node-{idx}" for idx in range(1, max(2, engines) + 1)]
+        steps.extend(
+            _build_advanced_steps(
+                values,
+                prefix="k8s",
+                default_nodes=default_k8s_nodes,
+                is_kubernetes=True,
+            )
+        )
+        warm_block, auto_block, _, _, k8s_nodes = _extract_advanced_config(
+            values,
+            prefix="k8s",
+            default_nodes=default_k8s_nodes,
+            is_kubernetes=True,
+        )
+        final_notes = list(summary_notes)
+        final_yaml = ""
+        try:
+            if validate_positive_float(ttft_s) is None and validate_positive_float(tpot_s) is None:
+                tree, _, _ = deploy_init.build_kubernetes_tree(
+                    namespace=namespace,
+                    model=model,
+                    model_claim=claim,
+                    backend=backend,
+                    transport=None if transport == "auto" else transport,
+                    engines=None if k8s_nodes else engines,
+                    gpus_per_engine=gpus_per_engine,
+                    ttft_s=format_positive_decimal(ttft_s),
+                    tpot_s=format_positive_decimal(tpot_s),
+                    warm_standby=warm_block,
+                    autoscaling=auto_block,
+                    nodes=k8s_nodes,
+                )
+                doc = {
+                    "apiVersion": "narwhal-inference.com/v1alpha1",
+                    "kind": "NarwhalFleet",
+                    "metadata": {"name": "fleet", "namespace": namespace},
+                    "spec": tree.root,
+                }
+                final_yaml = yaml.safe_dump(doc, sort_keys=False)
+        except ValueError as exc:
+            final_notes.append(f"Warning: {exc}")
+        steps.append(
+            Step(
+                key="k8s_final_confirm",
+                title="Confirm Kubernetes NarwhalFleet",
+                kind="choice",
+                options=CONFIRM_CHOICES,
+                notes=tuple(final_notes),
+                code_title=f"YAML preview ({FLEET_FILE}):",
+                code_preview=final_yaml,
+            )
+        )
+    return steps
 
 
 def _wizard_console(stream: TextIO, theme: NarwhalTheme) -> Console:
@@ -786,21 +1276,44 @@ def run_init_wizard(
         return 0
 
     if target == "kubernetes":
-        if chosen.get("k8s_confirm") != "write":
+        k8s_confirm = chosen.get("k8s_confirm")
+        k8s_action = (
+            chosen.get("k8s_final_confirm") if k8s_confirm == CONFIGURE_ADVANCED else k8s_confirm
+        )
+        if k8s_action != "write":
             active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
             return 130
+        k8s_engines = int(chosen["k8s_engines"])
+        default_k8s_nodes = [f"node-{idx}" for idx in range(1, max(2, k8s_engines) + 1)]
+        if k8s_confirm == CONFIGURE_ADVANCED:
+            warm_block, auto_block, _, _, k8s_nodes = _extract_advanced_config(
+                chosen,
+                prefix="k8s",
+                default_nodes=default_k8s_nodes,
+                is_kubernetes=True,
+            )
+        else:
+            warm_block, auto_block, k8s_nodes = None, None, None
         k8s_writer = kubernetes_writer or _write_kubernetes_draft
+        k8s_extra: dict[str, Any] = {}
+        if warm_block is not None:
+            k8s_extra["warm_standby"] = warm_block
+        if auto_block is not None:
+            k8s_extra["autoscaling"] = auto_block
+        if k8s_nodes is not None:
+            k8s_extra["nodes"] = k8s_nodes
         out = k8s_writer(
             base,
             namespace=chosen["k8s_namespace"],
             model=chosen["k8s_model"],
             model_claim=chosen["k8s_claim"],
-            engines=int(chosen["k8s_engines"]),
+            engines=None if k8s_nodes else k8s_engines,
             gpus_per_engine=int(chosen["k8s_gpus_per_engine"]),
             backend=chosen["k8s_backend"],
             transport=chosen["k8s_transport"],
             ttft_s=chosen["k8s_ttft_s"],
             tpot_s=chosen["k8s_tpot_s"],
+            **k8s_extra,
         )
         _stamp_completion(
             active_console,
@@ -815,7 +1328,12 @@ def run_init_wizard(
         )
         return 0
 
-    write_mode = chosen.get("ssh_confirm", "cancel")
+    ssh_confirm = chosen.get("ssh_confirm", "cancel")
+    write_mode = (
+        chosen.get("ssh_final_confirm", "cancel")
+        if ssh_confirm == CONFIGURE_ADVANCED
+        else ssh_confirm
+    )
     if write_mode == "cancel":
         active_console.print(Text("Cancelled. No files written.", style=resolved_theme.warn))
         return 130
@@ -823,7 +1341,30 @@ def run_init_wizard(
     router_pair = chosen["ssh_router_mode"] == "router-pair" and len(hosts) >= PAIR_MIN_HOSTS
     ttft_s = format_positive_decimal(chosen["ssh_ttft_s"])
     tpot_s = format_positive_decimal(chosen["ssh_tpot_s"])
-    if write_mode == WRITE_MODES[1]:
+    default_ssh_nodes = (
+        ["host-1", "host-1"]
+        if len(hosts) == 1
+        else [f"host-{idx + 1}" for idx in range(len(hosts))]
+    )
+    if ssh_confirm == CONFIGURE_ADVANCED:
+        warm_block, auto_block, node_roles, node_pins, _ = _extract_advanced_config(
+            chosen,
+            prefix="ssh",
+            default_nodes=default_ssh_nodes,
+            is_kubernetes=False,
+        )
+    else:
+        warm_block, auto_block, node_roles, node_pins = None, None, {}, []
+    ssh_extra: dict[str, Any] = {}
+    if warm_block is not None:
+        ssh_extra["warm_standby"] = warm_block
+    if auto_block is not None:
+        ssh_extra["autoscaling"] = auto_block
+    if node_roles:
+        ssh_extra["node_roles"] = node_roles
+    if node_pins:
+        ssh_extra["node_pins"] = node_pins
+    if write_mode == FINAL_WRITE_MODES[1]:
         online_payload: dict[str, Any] = {
             "name": chosen["ssh_name"],
             "hosts": hosts,
@@ -834,6 +1375,7 @@ def run_init_wizard(
             "router_pair": router_pair,
             "ttft_s": ttft_s,
             "tpot_s": tpot_s,
+            **ssh_extra,
         }
         if ssh_online_writer is not None:
             return ssh_online_writer(online_payload)
@@ -856,6 +1398,7 @@ def run_init_wizard(
                 tpot_s=tpot_s,
                 signed=True,
                 step=step_cb,
+                **ssh_extra,
             )
         results.add_artifact("fleet", written.out)
         results.add_artifact("secrets", written.secrets)
@@ -880,6 +1423,7 @@ def run_init_wizard(
         router_pair=router_pair,
         ttft_s=ttft_s,
         tpot_s=tpot_s,
+        **ssh_extra,
     )
     _stamp_completion(
         active_console,

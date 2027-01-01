@@ -10,7 +10,7 @@ import os
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -69,7 +69,13 @@ TREND_FRAMES = 240
 TICKS = "▁▂▃▄▅▆▇█"
 ASCII_TICKS = ".,:-=+*#"
 ROLE_STYLES = {"prefill": "cyan", "decode": "magenta"}
-STATE_STYLES = {"live": "green", "draining": "yellow", "ejected": "red", "quarantined": "red"}
+STATE_STYLES = {
+    "live": "green",
+    "draining": "yellow",
+    "cordoned": "blue",
+    "ejected": "red",
+    "quarantined": "red",
+}
 Fetch = Callable[[str], tuple[dict[str, Any], str]]
 
 
@@ -209,6 +215,260 @@ def _extract_slo(state: dict[str, Any], last_raw: Any) -> dict[str, float | None
     return {"ttft_s": ttft_s, "tpot_s": tpot_s}
 
 
+def _extract_cordoned(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw = state.get("cordoned")
+    if not raw:
+        return []
+    entries: dict[str, dict[str, Any]] = {}
+    items: Sequence[Any]
+    if isinstance(raw, Mapping):
+        items = [
+            {"iid": key, **(val if isinstance(val, Mapping) else {})} for key, val in raw.items()
+        ]
+    elif isinstance(raw, Sequence) and not isinstance(raw, str | bytes):
+        items = raw
+    else:
+        return []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            iid = item.strip()
+            entries[iid] = {
+                "iid": iid,
+                "node": "",
+                "warm_standby": True,
+                "warm_standby_path": "",
+                "cordoned_at": "",
+                "gpu_footprint_mib": 0,
+            }
+        elif isinstance(item, Mapping):
+            iid = str(item.get("iid") or item.get("engine") or "").strip()
+            if not iid:
+                continue
+            ws_path = str(item.get("warm_standby_path") or "")
+            raw_ws = item.get("warm_standby")
+            warm_flag = bool(raw_ws) if isinstance(raw_ws, bool) else True
+            raw_mib = item.get("gpu_footprint_mib")
+            gpu_mib = (
+                int(raw_mib) if isinstance(raw_mib, int) and not isinstance(raw_mib, bool) else 0
+            )
+            entries[iid] = {
+                "iid": iid,
+                "node": str(item.get("node") or ""),
+                "warm_standby": warm_flag,
+                "warm_standby_path": ws_path,
+                "cordoned_at": str(item.get("cordoned_at") or ""),
+                "gpu_footprint_mib": gpu_mib,
+            }
+    return [entries[iid] for iid in sorted(entries)]
+
+
+def _extract_autoscaling(
+    state: Mapping[str, Any],
+    *,
+    active_total: int,
+    cordoned_count: int,
+) -> dict[str, Any] | None:
+    raw = state.get("autoscaling")
+    if not isinstance(raw, Mapping):
+        return None
+    enabled = bool(raw.get("enabled"))
+    raw_transition = raw.get("transition") or raw.get("in_flight")
+    transition: dict[str, Any] | None = None
+    if isinstance(raw_transition, Mapping) and (
+        raw_transition.get("direction")
+        or raw_transition.get("engine")
+        or raw_transition.get("phase")
+    ):
+        transition = {
+            "direction": str(raw_transition.get("direction") or ""),
+            "engine": str(raw_transition.get("engine") or ""),
+            "phase": str(raw_transition.get("phase") or ""),
+            "mode": str(raw_transition.get("mode") or ""),
+        }
+    stab_s = _positive_float(raw.get("stabilization_remaining_s"))
+    last = raw.get("last_decision") if isinstance(raw.get("last_decision"), Mapping) else None
+    cool_s = _positive_float(
+        raw.get("cooldown_remaining_s")
+        if raw.get("cooldown_remaining_s") is not None
+        else (last.get("cooldown_remaining_s") if last is not None else None)
+    )
+    if not enabled and transition is None and stab_s is None:
+        return None
+    raw_min = raw.get("min_engines")
+    raw_max = raw.get("max_engines")
+    raw_active = raw.get("active_total")
+    raw_desired = raw.get("desired_total")
+    raw_cordoned = raw.get("cordoned_engines")
+    ha = state.get("ha") if isinstance(state.get("ha"), Mapping) else None
+    lease_holder = str(raw.get("lease_holder") or (ha.get("holder") if ha else "") or "")
+    action = str(raw.get("action") or (last.get("action") if last is not None else "") or "")
+    reason = str(raw.get("reason") or (last.get("reason") if last is not None else "") or "")
+    return {
+        "enabled": enabled,
+        "advisory": bool(raw.get("advisory", False)),
+        "active_total": (
+            int(raw_active)
+            if isinstance(raw_active, int) and not isinstance(raw_active, bool)
+            else active_total
+        ),
+        "desired_total": (
+            int(raw_desired)
+            if isinstance(raw_desired, int) and not isinstance(raw_desired, bool)
+            else active_total
+        ),
+        "min_engines": (
+            int(raw_min) if isinstance(raw_min, int) and not isinstance(raw_min, bool) else 0
+        ),
+        "max_engines": (
+            int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 0
+        ),
+        "cordoned_engines": (
+            int(raw_cordoned)
+            if isinstance(raw_cordoned, int) and not isinstance(raw_cordoned, bool)
+            else cordoned_count
+        ),
+        "action": action or None,
+        "reason": reason or None,
+        "transition": transition,
+        "stabilization_remaining_s": stab_s,
+        "cooldown_remaining_s": cool_s,
+        "lease_holder": lease_holder or None,
+    }
+
+
+def cordoned_badge(
+    count: int,
+    *,
+    no_color: bool = False,
+    ascii_only: bool = False,
+    theme: NarwhalTheme | None = None,
+) -> Text:
+    """Format a warm-standby cordoned engine count badge with `NO_COLOR` ASCII fallback."""
+    _ = theme
+    if no_color:
+        return Text(f"[~{count} cordoned]", no_wrap=True)
+    glyph = "~" if ascii_only else "◇"
+    return Text(f" {glyph} {count} cordoned ", style="bold white on blue", no_wrap=True)
+
+
+def _autoscaling_bounds(autoscaling: Mapping[str, Any]) -> str:
+    min_e = int(autoscaling.get("min_engines") or 0)
+    max_e = int(autoscaling.get("max_engines") or 0)
+    if max_e > 0:
+        return f"{min_e}..{max_e}"
+    if min_e > 0:
+        return f"min {min_e}"
+    return "-"
+
+
+def autoscaling_text(autoscaling: Mapping[str, Any] | None) -> str | None:
+    """Format a plain-text single-line autoscaling status summary, or return None."""
+    if not isinstance(autoscaling, Mapping):
+        return None
+    mode = (
+        "advisory"
+        if autoscaling.get("enabled") and autoscaling.get("advisory")
+        else "enabled"
+        if autoscaling.get("enabled")
+        else "off"
+    )
+    active = int(autoscaling.get("active_total") or 0)
+    desired = int(autoscaling.get("desired_total") or 0)
+    bounds = _autoscaling_bounds(autoscaling)
+    parts = [f"{mode}", f"active {active}/{desired} desired ({bounds})"]
+    cordoned = int(autoscaling.get("cordoned_engines") or 0)
+    if cordoned > 0:
+        parts.append(f"cordoned {cordoned}")
+    transition = autoscaling.get("transition")
+    if isinstance(transition, Mapping):
+        t_dir = str(transition.get("direction") or "scaling")
+        t_eng = str(transition.get("engine") or "")
+        t_phase = str(transition.get("phase") or "")
+        desc = " ".join(tok for tok in (t_dir, t_eng) if tok)
+        if t_phase:
+            desc += f" ({t_phase})"
+        if desc:
+            parts.append(desc)
+    stab = _positive_float(autoscaling.get("stabilization_remaining_s"))
+    cool = _positive_float(autoscaling.get("cooldown_remaining_s"))
+    if stab is not None:
+        parts.append(f"stabilizing {stab:.0f}s")
+    elif cool is not None:
+        parts.append(f"cooldown {cool:.0f}s")
+    action = str(autoscaling.get("action") or "")
+    reason = str(autoscaling.get("reason") or "")
+    if action and action != "hold" and not transition:
+        parts.append(f"{action}: {reason}" if reason else action)
+    holder = str(autoscaling.get("lease_holder") or "")
+    if holder:
+        parts.append(f"lease {holder}")
+    return "  ".join(parts)
+
+
+def autoscaling_line(
+    autoscaling: Mapping[str, Any],
+    *,
+    palette: NarwhalTheme,
+    muted: bool,
+    ascii_only: bool,
+) -> Text:
+    """Format a styled, `NO_COLOR`-safe autoscaling status line for watch, console, and status."""
+    overflow_mode: OverflowMethod = "crop" if ascii_only else "ellipsis"
+    line = Text(no_wrap=True, overflow=overflow_mode)
+    if autoscaling.get("enabled") and autoscaling.get("advisory"):
+        badge_txt, badge_st = chip("AUTOSCALE ADVISORY", "yellow", no_color=muted)
+    elif autoscaling.get("enabled"):
+        badge_txt, badge_st = chip("AUTOSCALE ON", "green", no_color=muted)
+    else:
+        badge_txt, badge_st = chip("AUTOSCALE OFF", "white", no_color=muted)
+    line.append(badge_txt, style=badge_st)
+
+    active = int(autoscaling.get("active_total") or 0)
+    desired = int(autoscaling.get("desired_total") or 0)
+    bounds = _autoscaling_bounds(autoscaling)
+    arrow = "->" if ascii_only else "→"
+    strong = "" if muted else palette.strong
+    dim = "" if muted else palette.muted
+    warn = "" if muted else palette.warn
+    info = "" if muted else palette.info
+
+    line.append("  active ", style=dim)
+    if active != desired:
+        line.append(f"{active}{arrow}{desired}", style=warn or strong)
+    else:
+        line.append(f"{active}/{desired}", style=strong)
+    line.append(f" ({bounds})", style=dim)
+
+    transition = autoscaling.get("transition")
+    if isinstance(transition, Mapping):
+        t_dir = str(transition.get("direction") or "scaling")
+        t_eng = str(transition.get("engine") or "")
+        t_phase = str(transition.get("phase") or "")
+        desc = " ".join(tok for tok in (t_dir, t_eng) if tok)
+        if t_phase:
+            desc += f" ({t_phase})"
+        if desc:
+            line.append(f"  {desc}", style=warn)
+
+    stab = _positive_float(autoscaling.get("stabilization_remaining_s"))
+    cool = _positive_float(autoscaling.get("cooldown_remaining_s"))
+    if stab is not None:
+        line.append(f"  stabilizing {stab:.0f}s", style=warn)
+    elif cool is not None:
+        line.append(f"  cooldown {cool:.0f}s", style=warn)
+
+    action = str(autoscaling.get("action") or "")
+    reason = str(autoscaling.get("reason") or "")
+    if action and action != "hold" and not transition:
+        summary = f"{action}: {reason}" if reason else action
+        line.append(f"  {summary}", style=info)
+
+    holder = str(autoscaling.get("lease_holder") or "")
+    if holder:
+        line.append(f"  lease {holder}", style=dim)
+    return line
+
+
 def view(old: Sample | None, new: Sample) -> dict[str, Any]:
     """Build one watch frame of engine states, latency, throughput, and role switches."""
     state = new.state
@@ -219,22 +479,38 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
     residency = state.get("residency") or {}
     ejected, draining = set(state.get("ejected") or []), set(state.get("draining") or [])
     quarantined = set(state.get("quarantined") or [])
-    engine_ids = sorted(set(roles) | set(resident))
-    engines = [
-        {
-            "iid": iid,
-            "role": roles.get(iid),
-            "requests": sum((resident.get(iid) or {}).values()),
-            "state": "ejected"
-            if iid in ejected
-            else "quarantined"
-            if iid in quarantined
-            else "draining"
-            if iid in draining
-            else "live",
-        }
-        for iid in engine_ids
-    ]
+    live_ids = set(roles) | set(resident)
+    cordoned_entries = [entry for entry in _extract_cordoned(state) if entry["iid"] not in live_ids]
+    cordoned_by_id = {entry["iid"]: entry for entry in cordoned_entries}
+    engine_ids = sorted(live_ids | set(cordoned_by_id))
+    engines: list[dict[str, Any]] = []
+    for iid in engine_ids:
+        if iid in cordoned_by_id:
+            engines.append(
+                {
+                    "iid": iid,
+                    "role": "standby",
+                    "requests": 0,
+                    "state": "cordoned",
+                    "warm_standby": bool(cordoned_by_id[iid].get("warm_standby", True)),
+                }
+            )
+        else:
+            engines.append(
+                {
+                    "iid": iid,
+                    "role": roles.get(iid),
+                    "requests": sum((resident.get(iid) or {}).values()),
+                    "state": "ejected"
+                    if iid in ejected
+                    else "quarantined"
+                    if iid in quarantined
+                    else "draining"
+                    if iid in draining
+                    else "live",
+                }
+            )
+    active_count = sum(1 for eng in engines if eng["state"] == "live")
     engine_detail = {
         iid: {
             "prefill_requests": int((resident.get(iid) or {}).get("prefill", 0)),
@@ -279,6 +555,10 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
     return {
         "status": "observed",
         "engines": engines,
+        "cordoned": cordoned_entries,
+        "autoscaling": _extract_autoscaling(
+            state, active_total=active_count, cordoned_count=len(cordoned_entries)
+        ),
         "engine_detail": engine_detail,
         "ttft_s": _spread(old, new, "ttft"),
         "tpot_s": _spread(old, new, "tpot"),
@@ -354,15 +634,23 @@ def render(shown: dict[str, Any], router: str, title: str = "narwhal dev watch")
     counts = {
         role: sum(e["role"] == role for e in shown["engines"]) for role in ("prefill", "decode")
     }
+    cordoned_n = sum(1 for e in shown["engines"] if e.get("state") == "cordoned")
+    cordoned_part = f", {cordoned_n} cordoned" if cordoned_n else ""
     window = shown["window_s"]
+
+    def _state_label(engine: Mapping[str, Any]) -> str:
+        if engine.get("state") == "cordoned":
+            return "cordoned (warm-standby)" if engine.get("warm_standby", True) else "cordoned"
+        return str(engine["state"])
+
     lines = [
         f"{title}  {router}",
-        f"{counts['prefill']} prefill, {counts['decode']} decode"
+        f"{counts['prefill']} prefill, {counts['decode']} decode{cordoned_part}"
         + ("" if window is None else f"   figures cover the last {window:.0f} s"),
         "",
         "engine  role     requests  state",
         *(
-            f"{e['iid']:<7} {e['role'] or '-':<8} {e['requests']:>8}  {e['state']}"
+            f"{e['iid']:<7} {e['role'] or '-':<8} {e['requests']:>8}  {_state_label(e)}"
             for e in shown["engines"]
         ),
         "",
@@ -381,6 +669,11 @@ def render(shown: dict[str, Any], router: str, title: str = "narwhal dev watch")
         f"refused, rejected or expired {shown['unserved']}",
         f"role switches {shown['role_switches']}"
         + "".join(f"   {flip['iid']} to {flip['to']}" for flip in shown["recent_switches"]),
+        *(
+            [f"autoscaling  {auto_line}"]
+            if (auto_line := autoscaling_text(shown.get("autoscaling"))) is not None
+            else []
+        ),
         *(
             [f"controller  {line}"]
             if (line := decision_text(shown.get("controller"))) is not None
@@ -763,6 +1056,8 @@ def history_cells(
         if no_color or ascii_only:
             if role is None and eng_state is None:
                 cells.append((" ", ""))
+            elif eng_state == "cordoned":
+                cells.append(("~", ""))
             elif before is not None and role is not None and before != role:
                 cells.append(("|", ""))
             elif eng_state == "draining":
@@ -775,6 +1070,8 @@ def history_cells(
                 cells.append(("D", ""))
             else:
                 cells.append(("-", ""))
+        elif eng_state == "cordoned":
+            cells.append(("░", palette.info or "blue"))
         elif role is None:
             cells.append((" ", ""))
         elif before is not None and before != role:
@@ -1009,6 +1306,7 @@ class _WatchPanel(Panel):
         state_styles = {
             "live": "" if muted else palette.ok,
             "draining": "" if muted else palette.warn,
+            "cordoned": "" if muted else palette.info,
             "ejected": "" if muted else palette.bad,
             "quarantined": "" if muted else palette.bad,
         }
@@ -1017,6 +1315,7 @@ class _WatchPanel(Panel):
         filtered = _filter_engines(all_engines, filter_query)
         self.filtered_engines = len(filtered)
         counts = {role: sum(e["role"] == role for e in all_engines) for role in ROLE_STYLES}
+        cordoned_n = sum(1 for e in all_engines if e.get("state") == "cordoned")
         window = shown.get("window_s")
 
         heading = Text.assemble(
@@ -1032,6 +1331,11 @@ class _WatchPanel(Panel):
         pills = split_pills(counts["prefill"], counts["decode"], no_color=muted, theme=palette)
         split = Text(no_wrap=True, overflow=overflow_mode)
         split.append_text(pills)
+        if cordoned_n > 0:
+            split.append(" ")
+            split.append_text(
+                cordoned_badge(cordoned_n, no_color=muted, ascii_only=ascii_only, theme=palette)
+            )
         if paused:
             split.append(" ")
             p_txt, p_st = chip("PAUSED", "yellow", no_color=muted)
@@ -1172,6 +1476,16 @@ class _WatchPanel(Panel):
         )
 
         tail_blocks: list[Any] = [figures, totals, switches]
+        autoscaling_info = shown.get("autoscaling")
+        if isinstance(autoscaling_info, Mapping):
+            tail_blocks.append(
+                autoscaling_line(
+                    autoscaling_info,
+                    palette=palette,
+                    muted=muted,
+                    ascii_only=ascii_only,
+                )
+            )
         if show_controller:
             tail_blocks.append(
                 _controller_drawer(
@@ -1316,28 +1630,48 @@ class _WatchPanel(Panel):
             for engine in visible_slice:
                 raw_role = engine["role"]
                 role = raw_role or "-"
-                if muted:
-                    role_label = f"[{role}]" if role in ROLE_STYLES else role
-                    role_cell = Text(role_label)
-                else:
-                    st = role_styles.get(role, palette.muted)
-                    if engine["iid"] in switched:
-                        st = f"bold reverse {st}".strip()
-                    role_cell = Text(role, style=st)
-                load_grid = Table.grid(padding=(0, 1))
-                bar_color = role_styles.get(role, "white")
-                bar_widget: Any = (
-                    _no_color_load_bar(engine["requests"], scale, width=12)
-                    if muted
-                    else ProgressBar(
-                        total=scale,
-                        completed=engine["requests"],
-                        width=12,
-                        complete_style=bar_color,
-                        finished_style=bar_color,
+                is_cordoned = engine.get("state") == "cordoned"
+                cordon_glyph = "~" if (ascii_only or muted) else "◇"
+                if is_cordoned:
+                    role_cell = (
+                        Text("[~standby]")
+                        if muted
+                        else Text(f"{cordon_glyph} standby", style=palette.info)
                     )
-                )
-                load_grid.add_row(bar_widget, Text(str(engine["requests"]), justify="right"))
+                    warm_label = (
+                        "0 (warm RAM)" if engine.get("warm_standby", True) else "0 (stopped)"
+                    )
+                    load_cell: Any = Text(warm_label, style="" if muted else palette.muted)
+                    state_cell = (
+                        Text("[~cordoned]")
+                        if muted
+                        else Text(f"{cordon_glyph} cordoned", style=palette.info)
+                    )
+                else:
+                    if muted:
+                        role_label = f"[{role}]" if role in ROLE_STYLES else role
+                        role_cell = Text(role_label)
+                    else:
+                        st = role_styles.get(role, palette.muted)
+                        if engine["iid"] in switched:
+                            st = f"bold reverse {st}".strip()
+                        role_cell = Text(role, style=st)
+                    load_grid = Table.grid(padding=(0, 1))
+                    bar_color = role_styles.get(role, "white")
+                    bar_widget: Any = (
+                        _no_color_load_bar(engine["requests"], scale, width=12)
+                        if muted
+                        else ProgressBar(
+                            total=scale,
+                            completed=engine["requests"],
+                            width=12,
+                            complete_style=bar_color,
+                            finished_style=bar_color,
+                        )
+                    )
+                    load_grid.add_row(bar_widget, Text(str(engine["requests"]), justify="right"))
+                    load_cell = load_grid
+                    state_cell = Text(engine["state"], style=state_styles.get(engine["state"], ""))
                 frame_roles: list[str | None] = []
                 frame_states: list[str | None] = []
                 for frame in frames:
@@ -1350,8 +1684,8 @@ class _WatchPanel(Panel):
                 row: list[Any] = [
                     engine["iid"],
                     role_cell,
-                    load_grid,
-                    Text(engine["state"], style=state_styles.get(engine["state"], "")),
+                    load_cell,
+                    state_cell,
                 ]
                 if show_engine_detail:
                     info = details.get(engine["iid"]) or {}
@@ -1386,6 +1720,7 @@ class _WatchPanel(Panel):
                 if show_controller
                 else (1 if decision_text(shown.get("controller")) else 0)
             )
+            auto_lines = 1 if isinstance(shown.get("autoscaling"), Mapping) else 0
             load_lines = 1 if (workload is not None or note) else 0
             help_lines = 4 if show_help else 0
             eng_header_lines = 2 + edge_overhead
@@ -1395,6 +1730,7 @@ class _WatchPanel(Panel):
                 + eng_header_lines
                 + figures_lines
                 + 2
+                + auto_lines
                 + drawer_lines
                 + load_lines
                 + help_lines

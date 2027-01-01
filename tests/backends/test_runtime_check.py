@@ -285,3 +285,38 @@ def test_dev_import_check_fails_when_the_engine_import_fails(fp, name, returncod
 
     with pytest.raises(ValueError, match=problem):
         load(name).engine_launcher().check_dev_imports({})
+
+
+def test_verdict_accepts_loopback_tcp_kv_events_without_socket_dir():
+    from narwhal.deployment.launch_engine.verdict import verdict
+
+    kv_events = {
+        "endpoint": "tcp://127.0.0.1:27000",
+        "replay_endpoint": "tcp://127.0.0.1:27004",
+    }
+    plan = {**vllm_plan(), "kv_events": kv_events}
+    lines = [
+        TAG + json.dumps({"vllm_api_version": "0.35.0", "ucx_version": "1.22.0"}),
+        "NARWHAL_TOKENIZER_READY=1",
+        "NARWHAL_CACHE_SETTINGS=" + json.dumps({"prefix_caching": True, "kv_events": kv_events}),
+    ]
+
+    judged = verdict(reader("vllm"), plan, {}, "\n".join(lines))
+
+    assert judged["evidence"]["kv_events"] == kv_events
+
+    wrong = [
+        *lines[:2],
+        "NARWHAL_CACHE_SETTINGS="
+        + json.dumps(
+            {
+                "prefix_caching": True,
+                "kv_events": {
+                    "endpoint": "tcp://127.0.0.1:27032",
+                    "replay_endpoint": "tcp://127.0.0.1:27036",
+                },
+            }
+        ),
+    ]
+    with pytest.raises(ValueError, match="cache-event endpoints differ"):
+        verdict(reader("vllm"), plan, {}, "\n".join(wrong))

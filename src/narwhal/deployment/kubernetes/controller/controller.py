@@ -30,7 +30,17 @@ from ..graph import KUBERNETES_GRAPH
 from ..placement import EngineNodes
 from ..target import deployment as kubernetes_target
 from ..target.deployment import FLEET
-from . import exports, fleet_requests, fleets, grafana, passes, publish, reconcile, watches
+from . import (
+    autoscaling,
+    exports,
+    fleet_requests,
+    fleets,
+    grafana,
+    passes,
+    publish,
+    reconcile,
+    watches,
+)
 from .fencing import FencedCluster, Leadership
 from .log import log
 from .settings import Settings
@@ -113,6 +123,7 @@ class Controller:
         self.fleet_requests = fleet_requests.FleetRequests(self)
         self.watches = watches.Watches(self)
         self.grafana = grafana.GrafanaAdmin(self)
+        self.autoscaler = autoscaling.Autoscaler(self)
 
     def elect(self) -> bool:
         """Acquire or renew the controller Lease and return True when leadership holds."""
@@ -197,6 +208,7 @@ class Controller:
             self.fleet_requests.forget(old)
             self.watch_records.pop(old, None)
             self.watches.forget(old)
+            self.autoscaler.forget(old)
         if running is not None and running.uid in gone:
             running.stop.cancel(*STAGES)
         if event.type == "DELETED":
@@ -357,6 +369,7 @@ class Controller:
                 ("exports", self.exports.export_work),
                 ("fleet-requests", self.fleet_requests.fleet_work),
                 ("watches", self.watches.watch_work),
+                ("autoscaler", self.autoscaler.autoscaling_work),
             )
         ]
 

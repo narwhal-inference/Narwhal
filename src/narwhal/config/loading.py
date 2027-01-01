@@ -26,6 +26,7 @@ from .model import (
     HardwareSpec,
     ProfileValidationPolicy,
     SharedDeviceAllocation,
+    WarmStandbyConfig,
     attested_contract_fields,
     checks_handshake,
 )
@@ -39,6 +40,7 @@ def _defaults(model: type) -> dict[str, Any]:
 _SLO = _defaults(SLO)
 _THRESHOLDS = _defaults(Thresholds)
 _AUTOSCALING = _defaults(AutoscalingConfig)
+_WARM_STANDBY = _defaults(WarmStandbyConfig)
 _PROFILE_VALIDATION = _defaults(ProfileValidationPolicy)
 _CONTRACT = _defaults(EngineContract)
 _FLEET = _defaults(FleetConfig)
@@ -81,6 +83,7 @@ def load(path: str | Path) -> FleetConfig:
     )
     hardware = _read_hardware(problems, raw.get("hardware"))
     autoscaling = _read_autoscaling(problems, raw.get("autoscaling"))
+    warm_standby = _read_warm_standby(problems, raw.get("warm_standby"))
     engine_contract = _read_contract(problems, raw.get("engine_contract"), sections["engine"])
     calibration_path = _read_str(
         problems,
@@ -104,6 +107,7 @@ def load(path: str | Path) -> FleetConfig:
         engine_contract=engine_contract,
         hardware=hardware,
         autoscaling=autoscaling,
+        warm_standby=warm_standby,
         profile_validation=profile_validation,
         **early,
         **_read_fleet_fields(problems, sections, _FLEET_FIELDS),
@@ -241,6 +245,18 @@ def _read_autoscaling(problems: list[str], raw: object) -> AutoscalingConfig | N
     )
 
 
+def _read_warm_standby(problems: list[str], raw: object) -> WarmStandbyConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        problems.append("warm_standby must be an object")
+        return None
+    _check_unknown(problems, "warm_standby", raw, _WARM_STANDBY_KEYS)
+    return WarmStandbyConfig(
+        **_read_fields(problems, "warm_standby", raw, _WARM_STANDBY_READS, _WARM_STANDBY)
+    )
+
+
 def _read_contract(
     problems: list[str], raw: object, engine_raw: dict[str, Any]
 ) -> EngineContract | None:
@@ -258,7 +274,7 @@ def _read_contract(
         if handshake_raw is None and not handshake_checked
         else _read_bool(problems, "engine_contract.enforce_handshake_compat", handshake_raw)
     )
-    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible"):
+    for name in (*CONTRACT_LAYOUT_FLAGS, "speculative_cache_compatible", "dwdp", "mla"):
         value = raw.get(name)
         if value is not None and not isinstance(value, bool):
             problems.append(f"engine_contract.{name} must be a boolean or null")
@@ -269,6 +285,8 @@ def _read_contract(
         hybrid_kv_cache_manager=raw.get("hybrid_kv_cache_manager"),
         speculative_cache_compatible=raw.get("speculative_cache_compatible"),
         enforce_handshake_compat=handshake,
+        dwdp=raw.get("dwdp"),
+        mla=raw.get("mla"),
     )
 
 
@@ -312,6 +330,7 @@ _KNOWN_KEYS = {
     "engine_contract",
     "hardware",
     "autoscaling",
+    "warm_standby",
 }
 
 _SLO_KEYS = {"ttft_s", "tpot_s", "router_overhead_s", "origin"}
@@ -483,6 +502,7 @@ _PROFILE_KEYS = {"path", "max_decode_fit_mape", "max_decode_cv_mape"}
 
 _ENGINE_CONTRACT_KEYS = {f.name for f in fields(EngineContract)}
 _AUTOSCALING_KEYS = {f.name for f in fields(AutoscalingConfig)}
+_WARM_STANDBY_KEYS = {f.name for f in fields(WarmStandbyConfig)}
 
 
 _HARDWARE_KEYS = {
@@ -522,6 +542,15 @@ def _read_str(problems: list[str], name: str, value: object) -> str:
         problems.append(f"{name} must be a string")
         return ""
     return value
+
+
+def _read_str_tuple(problems: list[str], name: str, value: object) -> tuple[str, ...]:
+    if isinstance(value, tuple) and all(isinstance(item, str) for item in value):
+        return value
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        problems.append(f"{name} must be a list of strings")
+        return ()
+    return tuple(value)
 
 
 def _read_int(problems: list[str], name: str, value: object) -> int:
@@ -611,6 +640,7 @@ _PROFILE_VALIDATION_READS: dict[str, Reader] = {
     "max_decode_cv_mape": _read_float,
 }
 _AUTOSCALING_READS: dict[str, Reader] = {
+    "enabled": _read_bool,
     "advisory": _read_bool,
     "min_engines": _read_int,
     "max_engines": _read_int,
@@ -620,9 +650,18 @@ _AUTOSCALING_READS: dict[str, Reader] = {
     "refusal_count_trigger": _read_int,
     "scale_up_cooldown_s": _read_float,
     "scale_down_cooldown_s": _read_float,
+    "scale_down_stabilization_s": _read_float,
+    "poll_interval_s": _read_float,
     "hysteresis_margin": _read_float,
     "scale_up_confirmations": _read_int,
     "scale_down_confirmations": _read_int,
+    "swing_shapes": _read_str_tuple,
+}
+_WARM_STANDBY_READS: dict[str, Reader] = {
+    "enabled": _read_bool,
+    "size_limit": _read_str,
+    "min_host_ram_reserve_gib": _read_int,
+    "tmpfs_path": _read_str,
 }
 _CONTRACT_READS: dict[str, Reader] = {
     "engine_version": _read_str,
@@ -640,6 +679,8 @@ _CONTRACT_READS: dict[str, Reader] = {
     "kv_role": _read_str,
     "transfer_mode": _read_str,
     "speculative_config": _read_str,
+    "dp_size": _read_int,
+    "ep_size": _read_int,
 }
 _EARLY_FLEET_FIELDS: tuple[tuple[str, str, Reader], ...] = (
     ("advisory", "controller", _read_bool),
@@ -724,4 +765,5 @@ def section_keys() -> dict[str, frozenset[str]]:
         "engine_contract": frozenset(_ENGINE_CONTRACT_KEYS),
         "hardware": frozenset(_HARDWARE_KEYS),
         "autoscaling": frozenset(_AUTOSCALING_KEYS),
+        "warm_standby": frozenset(_WARM_STANDBY_KEYS),
     }

@@ -63,6 +63,8 @@ class Layout:
     nodes: tuple[Mapping[str, Any], ...] = ()
     hosts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     examples: tuple[Example, ...] = ()
+    explicit_nodes: bool = False
+    guide_path: str = ""
 
     @property
     def kubernetes(self) -> bool:
@@ -72,6 +74,8 @@ class Layout:
     @property
     def url(self) -> str:
         """URL of the deploy page of the layout."""
+        if self.guide_path:
+            return f"{deploy_init.DOCS}{self.guide_path}"
         return f"{PAGES}{self.page}/"
 
 
@@ -161,9 +165,57 @@ LAYOUTS = (
         nodes=(_node("gpu-a", 2), _node("gpu-b", 2)),
         examples=(NAMESPACE, MODEL_NAME, CLAIM),
     ),
+    Layout(
+        name="asymmetric-ep",
+        page="kubernetes",
+        target="kubernetes",
+        title="a pinned expert-parallel decode engine and unpinned engines on Kubernetes",
+        machines_text=(
+            "one pinned DEP4 decode engine on gpu-a and two unpinned TP2 engines on gpu-b and gpu-c"
+        ),
+        engines=(0, 1, 2),
+        nodes=(_node("gpu-a", 4), _node("gpu-b", 2), _node("gpu-c", 2)),
+        examples=(
+            NAMESPACE,
+            MODEL_NAME,
+            CLAIM,
+            Example(
+                ("engines", "nodes"),
+                [
+                    {"node": "gpu-a", "gpus": 4, "role": "decode", "pin": True},
+                    {"node": "gpu-b", "gpus": 2},
+                    {"node": "gpu-c", "gpus": 2},
+                ],
+                "one pinned expert-parallel decode engine and two unpinned engines",
+            ),
+            Example(
+                ("engines", "launch"),
+                [
+                    {"name": "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE", "value": "1"},
+                    {"name": "NARWHAL_NODE_1_DATA_PARALLEL_SIZE", "value": "4"},
+                    {"name": "NARWHAL_NODE_1_EXPERT_PARALLEL", "value": "true"},
+                    {"name": "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE", "value": "2"},
+                    {"name": "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE", "value": "2"},
+                ],
+                "parallel sizes for the DEP4 decode engine and TP2 unpinned engines",
+            ),
+            Example(
+                ("controller", "minPrefill"),
+                1,
+                "minimum active prefill engines",
+            ),
+            Example(
+                ("controller", "minDecode"),
+                1,
+                "minimum active decode engines",
+            ),
+        ),
+        explicit_nodes=True,
+        guide_path="deploy/kubernetes/#run-asymmetric-expert-parallel-pools",
+    ),
 )
 BY_NAME = {layout.name: layout for layout in LAYOUTS}
-KUBERNETES = tuple(layout for layout in LAYOUTS if layout.kubernetes)
+KUBERNETES = tuple(layout for layout in LAYOUTS if layout.kubernetes and not layout.explicit_nodes)
 
 
 def release() -> deploy_init.Release:
@@ -231,18 +283,30 @@ def _wrap(text: str) -> list[str]:
 def header(layout: Layout) -> list[str]:
     """Comment lines at the top of the fleet file of a layout."""
     if layout.kubernetes:
-        paragraphs = [
-            f"The reference layout for {layout.title}, which {layout.url} deploys.",
-            f"It holds the inputs a fleet needs for {layout.machines_text}. Each input has an "
-            "example value under a Set: comment.",
-            "discover derives the engines from every Ready, schedulable node that offers the GPU "
-            "resource. The first discover pins the checkpoint's tree digest. fleet-limits "
-            "derives the SLO targets. The controller generates the router token and engine key "
-            "Secrets, which the fleet owns.",
-            "Copy it to narwhal-fleet.yaml, set each value to your cluster's, and check it with "
-            "narwhal deploy plan --target kubernetes.",
-            f"Every field: {deploy_init.FLEET_PAGE}",
-        ]
+        if layout.explicit_nodes:
+            paragraphs = [
+                f"The reference layout for {layout.title}, which {layout.url} deploys.",
+                f"It configures {layout.machines_text}. Each field shows an example value under a "
+                "Set: comment.",
+                "If the pinned decode engine on gpu-a fails or drains, the role controller "
+                "switches one unpinned engine to decode.",
+                "Copy this file to narwhal-fleet.yaml, replace the example values, and run "
+                "narwhal deploy plan --target kubernetes --model <config.json>.",
+                f"Every field: {deploy_init.FLEET_PAGE}",
+            ]
+        else:
+            paragraphs = [
+                f"The reference layout for {layout.title}, which {layout.url} deploys.",
+                f"It holds the inputs a fleet needs for {layout.machines_text}. Each input has an "
+                "example value under a Set: comment.",
+                "discover derives the engines from every Ready, schedulable node that offers the "
+                "GPU resource. The first discover pins the checkpoint's tree digest. fleet-limits "
+                "derives the SLO targets. The controller generates the router token and engine "
+                "key Secrets, which the fleet owns.",
+                "Copy it to narwhal-fleet.yaml, set each value to your cluster's, and check it "
+                "with narwhal deploy plan --target kubernetes.",
+                f"Every field: {deploy_init.FLEET_PAGE}",
+            ]
     else:
         paragraphs = [
             f"The reference layout for {layout.title}, which {layout.url} deploys.",

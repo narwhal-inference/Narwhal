@@ -129,7 +129,7 @@ Versioned fleet membership document and join outcome.
 | `error` | string | Reason the request failed. Empty on success. |
 | `join` | object or null | Result of a join request. Null on other requests, on HTTP 422 body errors, and on HTTP 503 before the router checks the entry. |
 | `pair` | list of objects or null | Join results for both engines in a pair join (prefill first, then decode). Null on other requests, on HTTP 422 for an entry, and on HTTP 503 before the router checks the entries. |
-| `scale_in` | object or null | Victim selection plan for a scale-in request. Null on other requests or when no eligible engine could leave. |
+| `scale_in` | object or null | Result of a scale-in request. Null on other requests or when no unpinned engine can be removed. |
 
 #### `engines[]`
 
@@ -181,16 +181,16 @@ Validation outcome for a single joining engine.
 
 #### `scale_in`
 
-Selected scale-in victim, optional replacement flip, and drain cost estimates.
+Selected engine, optional role switch, and drain estimates for scale-in.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `victim_iid` | string | Engine ID selected to drain and leave the fleet. |
-| `victim_role` | `prefill` or `decode` | Role of the selected engine when scale-in began. |
-| `replacement_flip_iid` | string or null | Decode engine switched to prefill before draining the victim, or null. |
-| `drain_horizon_s` | number | Estimated seconds for resident work on the victim engine to finish. |
-| `eviction_cost_blocks` | integer | Unique GPU and local host-RAM cache blocks lost when the victim leaves. |
-| `reason` | string | Selection rule that picked the victim engine. |
+| `victim_iid` | string | Engine ID selected to drain. |
+| `victim_role` | `prefill` or `decode` | Role of that engine when scale-in started. |
+| `replacement_flip_iid` | string or null | Engine ID switched into `victim_role` before draining, or null. |
+| `drain_horizon_s` | number | Estimated seconds for in-flight requests on the engine to finish. |
+| `eviction_cost_blocks` | integer | Unique GPU and host-RAM KV blocks lost by removing the engine. |
+| `reason` | string | Rule that selected the engine. |
 
 | Outcome | Status | Error type |
 | --- | :---: | --- |
@@ -248,11 +248,12 @@ Selects one eligible engine, drains its resident work, and removes it from the f
 
 ### Request body
 
-Scale-in request payload for draining one automatically selected engine.
+Drain deadline and optional target engine for a scale-in request.
 
 | Field | Type | Default | Description |
 | --- | --- | :---: | --- |
-| `deadline_s` | number | `300.0` | Seconds the drain may take before the engine passes its deadline. Must be above 0. |
+| `deadline_s` | number | `300.0` | Drain timeout in seconds (above 0). |
+| `engine` | string or null | | Engine ID to drain instead of picking one automatically. At `min_prefill` or `min_decode`, the router switches another unpinned engine into that role first. |
 
 ### Response
 

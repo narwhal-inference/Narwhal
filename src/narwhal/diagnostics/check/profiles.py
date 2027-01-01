@@ -9,6 +9,7 @@ import httpx
 from ...backends import load as load_backend
 from ...config import FleetConfig
 from ...engines.engine_key import EngineKey
+from ...engines.validation import can_produce
 from ...profiling.calibration import CalibrationCheck
 from ...profiling.generation import (
     bound_profiles,
@@ -280,8 +281,14 @@ def _first_token_budget(
     prefills = {
         spec.iid: profile.prefill_time(longest)
         for spec in cfg.engines
-        if (profile := store.get(spec.iid)) is not None
+        if can_produce(spec) and (profile := store.get(spec.iid)) is not None
     }
+    if not prefills:
+        prefills = {
+            spec.iid: profile.prefill_time(longest)
+            for spec in cfg.engines
+            if (profile := store.get(spec.iid)) is not None
+        }
     if not prefills:
         return
     slowest = max(prefills, key=lambda iid: prefills[iid])

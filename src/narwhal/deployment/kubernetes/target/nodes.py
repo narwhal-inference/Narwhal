@@ -34,12 +34,18 @@ from ...launch_engine.kubernetes import (
     API_KEY_SECRET_ENV,
     SIDECAR_IMAGE_ENV,
 )
-from ...launch_engine.plan import API_KEY_ENV, gpu_transport
+from ...launch_engine.plan import (
+    API_KEY_ENV,
+    gpu_transport,
+    kv_events_tcp_endpoints,
+    kv_events_tcp_ports,
+    publishes_kv_events,
+)
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Cancelled, Interrupted, Outcome
 from ...provision import discovery
 from ...provision.engine_launch import check_hardware, load_launches, profiling_limits
-from ...spec import fleet_env, router_settings, topology
+from ...spec import fleet_env, router_settings, topology, warm_standby
 from ...spec.fleet_resource import identity as fleet_resource
 from ...spec.fleet_resource.identity import FABRIC_IMAGE_ENV
 from ...spec.hosts import Host
@@ -564,6 +570,7 @@ class Nodes:
             checkpoints[role] = checkpoint
             write_json(context.directory / "inspection" / f"{role}.json", observed)
             write_json(context.directory / "inspection" / f"{role}-checkpoint.json", checkpoint)
+        self._check_warm_standby_ram(env, observations, checkpoints)
         self._write_records(context, observations)
         values = derived.written()
         if not self.deployment.env.get(GPU_RESOURCE):
@@ -572,6 +579,46 @@ class Nodes:
         if unpinned:
             self.pin_tree(tree)
         return Outcome({"topology": derived.product()})
+
+    def _check_warm_standby_ram(
+        self,
+        env: Mapping[str, str],
+        observations: Mapping[str, Mapping[str, Any]],
+        checkpoints: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        ws = warm_standby.from_env(env)
+        if ws is None:
+            return
+        inventory = self.inventory()
+        roles_by_node: dict[str, list[str]] = {}
+        for role in observations:
+            roles_by_node.setdefault(self.deployment.node(role), []).append(role)
+        for node, node_roles in roles_by_node.items():
+            observed = observations[node_roles[0]]
+            fallback_mem: int | None = None
+            raw_alloc = (inventory.get(node) or {}).get("memory")
+            if isinstance(raw_alloc, str) and raw_alloc:
+                try:
+                    fallback_mem = warm_standby.parse_quantity_bytes(raw_alloc, "node memory")
+                except ValueError:
+                    fallback_mem = None
+            host_mem = observed.get("host_memory")
+            probe_map = host_mem if isinstance(host_mem, Mapping) else {}
+            checkpoint_bytes = max(
+                int((checkpoints.get(role) or {}).get("bytes_verified") or 0) for role in node_roles
+            )
+            obs = warm_standby.observation_from_probe(
+                node,
+                probe_map,
+                fallback_mem_bytes=fallback_mem,
+                checkpoint_bytes=checkpoint_bytes,
+            )
+            warm_standby.validate_host_ram_headroom(
+                ws,
+                obs,
+                require_tmpfs=False,
+                pods_on_node=len(node_roles),
+            )
 
     def pinned_tree(self) -> str | None:
         """Read the checkpoint tree digest pinned by an earlier `discover`, or return None."""
@@ -680,12 +727,30 @@ class Nodes:
         }
         n = node_number(role)
         env = self.deployment.topology_env()
+        dp = topology.engine_dp_size(env, n)
         wanted: dict[str, range] = {}
         for name, what in _ENGINE_PORTS:
             bound = int(discovery.value(env, n, name))
-            wanted[what] = range(bound, bound + 1)
+            width = dp if name == "KV_SIDE_CHANNEL_PORT" and dp > 1 else 1
+            wanted[what] = range(bound, bound + width)
         if nccl := discovery.nccl_port(env, n):
             wanted["NCCL port"] = range(int(nccl), int(nccl) + 1)
+        if rpc := discovery.dp_rpc_port(env, n):
+            wanted["data-parallel RPC port"] = range(int(rpc), int(rpc) + 1)
+        engine_launcher = engine_backend(env.get("NARWHAL_ENGINE_BACKEND")).engine_launcher()
+        runtime_switches = {
+            name.lower(): discovery.value(env, n, name) == "true"
+            for name in ("PREFIX_CACHING", "KV_EVENTS")
+            if discovery.value(env, n, name) in ("true", "false")
+        }
+        if (
+            dp > 1
+            and not engine_launcher.multi_dp_ipc_kv_events
+            and publishes_kv_events(engine_launcher, runtime_switches)
+        ):
+            kv_ports = kv_events_tcp_ports(kv_events_tcp_endpoints(n, dp), dp)
+            if kv_ports:
+                wanted["cache-event TCP port"] = range(min(kv_ports), max(kv_ports) + 1)
         low, high = discovery.value(env, n, "UCX_TCP_PORT_RANGE").split("-")
         wanted["UCX TCP port range"] = range(int(low), int(high) + 1)
         busy = [

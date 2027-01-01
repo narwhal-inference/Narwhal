@@ -19,7 +19,7 @@ from ...runtime.control_token import ROUTER_TOKEN_ENV
 from .. import model_fetch
 from ..capacity import fabric_budget
 from ..launch_engine.plan import API_KEY_ENV
-from . import fleet_env, release_manifest, router_settings, topology
+from . import autoscaling, fleet_env, release_manifest, router_settings, topology, warm_standby
 from .fleet_env import stage_timeout_env, structural_problems
 from .fleet_resource import engines as fleet_resource_engines
 from .fleet_resource import identity as fleet_resource
@@ -132,6 +132,17 @@ FIELDS: tuple[tuple[str, str], ...] = (
     ("NARWHAL_ENGINE_IMAGE", "spec.engines.image"),
     ("NARWHAL_ENGINE_MODEL_NAME", "spec.engines.model.name"),
     ("NARWHAL_MODEL_TREE_SHA256", "spec.engines.model.treeSha256"),
+    (warm_standby.ENABLED_ENV, "spec.engines.warmStandby.enabled"),
+    (warm_standby.SIZE_LIMIT_ENV, "spec.engines.warmStandby.sizeLimit"),
+    (warm_standby.RESERVE_GIB_ENV, "spec.engines.warmStandby.minHostRamReserveGib"),
+    (warm_standby.TMPFS_PATH_ENV, "spec.engines.warmStandby.tmpfsPath"),
+    (autoscaling.ENABLED_ENV, "spec.autoscaling.enabled"),
+    (autoscaling.MIN_ENGINES_ENV, "spec.autoscaling.minEngines"),
+    (autoscaling.MAX_ENGINES_ENV, "spec.autoscaling.maxEngines"),
+    (autoscaling.TARGET_UTILIZATION_ENV, "spec.autoscaling.targetUtilization"),
+    (autoscaling.SCALE_DOWN_STABILIZATION_ENV, "spec.autoscaling.scaleDownStabilizationS"),
+    (autoscaling.POLL_INTERVAL_ENV, "spec.autoscaling.pollIntervalS"),
+    (autoscaling.SWING_SHAPES_ENV, "spec.autoscaling.swingShapes"),
     ("NARWHAL_MODEL_PATH", "spec.engines.model.file, below spec.ssh.modelDir or the model volume"),
     ("NARWHAL_MODEL_SHA256", "spec.engines.model.fileSha256"),
     *(
@@ -149,6 +160,8 @@ FIELDS: tuple[tuple[str, str], ...] = (
     (_node("RDMA_ROCE_MODE"), "spec.engines.nodes[<n-1>].rdma.roceMode"),
     ("NARWHAL_GPUS_PER_ENGINE", "spec.engines.gpusPerEngine"),
     (_node("GPUS_PER_ENGINE"), "spec.engines.nodes[<n-1>].gpus"),
+    (_node("ROLE"), "spec.engines.nodes[<n-1>].role"),
+    (_node("PIN"), "spec.engines.nodes[<n-1>].pin"),
     (_node("KUBERNETES_NODE"), "spec.engines.nodes[<n-1>].node"),
     ("NARWHAL_KUBERNETES_NAMESPACE", "metadata.namespace"),
     (fleet_resource.HAPROXY_IMAGE_ENV, "spec.images.haproxy"),
@@ -275,6 +288,8 @@ def check_document(document: Mapping[str, Any], *, target: str) -> list[str]:
     slo = spec.get("slo") if isinstance(spec, dict) else None
     if isinstance(slo, dict) and ("ttftS" in slo) != ("tpotS" in slo):
         problems.append("set both spec.slo.ttftS and spec.slo.tpotS, or neither")
+    if isinstance(spec, dict):
+        problems.extend(autoscaling.spec_problems(spec))
     if target == "ssh" and isinstance(spec, dict) and "ssh" not in spec:
         problems.append("set spec.ssh: the hosts and the router")
     if target == "ssh" and isinstance(spec, dict) and "release" not in spec:
@@ -295,6 +310,22 @@ def check_document(document: Mapping[str, Any], *, target: str) -> list[str]:
                 "set spec.engines.nodes[].gpus on every entry, or set spec.engines.gpusPerEngine "
                 "as the default"
             )
+        ws = engines.get("warmStandby")
+        if isinstance(ws, dict):
+            if ws.get("enabled") is True and not ws.get("sizeLimit"):
+                problems.append(
+                    "set spec.engines.warmStandby.sizeLimit when warmStandby.enabled is true"
+                )
+            if ws.get("sizeLimit"):
+                try:
+                    warm_standby.parse_quantity_bytes(str(ws["sizeLimit"]))
+                except ValueError as error:
+                    problems.append(str(error))
+            if ws.get("tmpfsPath") is not None:
+                try:
+                    warm_standby.validate_tmpfs_path(str(ws["tmpfsPath"]))
+                except ValueError as error:
+                    problems.append(str(error))
     if target == "ssh" and isinstance(engines, dict):
         model = engines.get("model")
         if "image" not in engines:
@@ -654,6 +685,17 @@ def ssh_env(
         env[model_fetch.TOKEN_ENV] = MODEL_TOKEN_VARIABLE
         env[MODEL_TOKEN_VARIABLE] = str(secrets[MODEL_TOKEN])
 
+    ws = _block(engines, "warmStandby")
+    if ws and ws.get("enabled"):
+        env[warm_standby.ENABLED_ENV] = "true"
+        _put(env, warm_standby.SIZE_LIMIT_ENV, ws, "sizeLimit")
+        _put(env, warm_standby.RESERVE_GIB_ENV, ws, "minHostRamReserveGib")
+        _put(env, warm_standby.TMPFS_PATH_ENV, ws, "tmpfsPath")
+        try:
+            warm_standby.from_env(env)
+        except ValueError as error:
+            problems.append(str(error))
+
     shared_ports = _block(engines, "ports")
     for key, name in PORT_FIELDS:
         _put(env, f"NARWHAL_{name}", shared_ports, key)
@@ -663,15 +705,21 @@ def ssh_env(
     _put(env, "NARWHAL_RDMA_ROCE_MODE", rdma, "roceMode")
     _put(env, fleet_resource.GPUS_PER_ENGINE_ENV, engines, "gpusPerEngine")
     problems.extend(fleet_env.gpu_ids_problems(engines))
+    launch_env = {
+        str(item.get("name", "")): _text(item.get("value", ""))
+        for item in engines.get("launch") or []
+    }
     for n, node in enumerate(nodes, start=1):
         prefix = f"NARWHAL_NODE_{n}_"
         _put(env, prefix + "GPUS_PER_ENGINE", node, "gpus")
+        _put(env, prefix + "ROLE", node, "role")
+        _put(env, prefix + "PIN", node, "pin")
         _put(env, prefix + "FABRIC_INTERFACE", node, "fabricInterface")
         node_rdma = _block(node, "rdma")
         _put(env, prefix + "RDMA_GID_INDEX", node_rdma, "gidIndex")
         _put(env, prefix + "RDMA_ROCE_MODE", node_rdma, "roceMode")
         ports = _block(node, "ports")
-        defaults = fleet_resource_engines.default_ports(n)
+        defaults = fleet_resource_engines.default_ports(n, env=launch_env)
         for key, name in PORT_FIELDS:
             if key in ports:
                 env[prefix + name] = _text(ports[key])
@@ -683,6 +731,20 @@ def ssh_env(
         _put(env, name, slo, key)
     _put(env, MARGIN, spec, "firstTokenMarginS")
     env.update(router_settings.env(spec))
+    problems.extend(autoscaling.spec_problems(spec, env))
+    auto_block = _block(spec, "autoscaling")
+    if auto_block and auto_block.get("enabled"):
+        env[autoscaling.ENABLED_ENV] = "true"
+        _put(env, autoscaling.MIN_ENGINES_ENV, auto_block, "minEngines")
+        _put(env, autoscaling.MAX_ENGINES_ENV, auto_block, "maxEngines")
+        _put(env, autoscaling.TARGET_UTILIZATION_ENV, auto_block, "targetUtilization")
+        _put(env, autoscaling.SCALE_DOWN_STABILIZATION_ENV, auto_block, "scaleDownStabilizationS")
+        _put(env, autoscaling.POLL_INTERVAL_ENV, auto_block, "pollIntervalS")
+        _put(env, autoscaling.SWING_SHAPES_ENV, auto_block, "swingShapes")
+        try:
+            autoscaling.from_env(env)
+        except ValueError as error:
+            problems.append(str(error))
     profiling = _block(spec, "profiling")
     for name, key in zip(
         PROFILE,

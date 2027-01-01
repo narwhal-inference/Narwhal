@@ -63,7 +63,7 @@ from .fence import (
 )
 from .host_process import process_clock
 from .pod_identity import pod_clock, read_pod
-from .residency import ResidencyIndex
+from .residency import DpResidencyIndex, ResidencyIndex
 from .residency_feed import ResidencyFeed
 from .residency_state import ResidencyState
 from .role_switch import ROLE_SWITCH_TIMEOUT_S
@@ -134,7 +134,7 @@ def build_app(
     engine_url: str | None = None,
     timeout_s: float = 5.0,
     transport: httpx.AsyncBaseTransport | None = None,
-    residency: ResidencyIndex | None = None,
+    residency: ResidencyIndex | DpResidencyIndex | None = None,
     reader: EngineIdentityReader | None = None,
     process: Callable[[], float] | None = None,
     hca: HcaPort | None = None,
@@ -297,7 +297,7 @@ def build_app(
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=503, detail=f"HCA port unreadable: {exc}") from exc
 
-    def require_residency() -> ResidencyIndex:
+    def require_residency() -> ResidencyIndex | DpResidencyIndex:
         if residency is None:
             raise HTTPException(status_code=404, detail="engine publishes no cache events")
         return residency
@@ -453,7 +453,7 @@ def watch_process(process: Callable[[], float]) -> None:
     threading.Thread(target=watch, name="engine-process-watch", daemon=True).start()
 
 
-def restore_residency(state: ResidencyState, index: ResidencyIndex) -> None:
+def restore_residency(state: ResidencyState, index: ResidencyIndex | DpResidencyIndex) -> None:
     """Restore saved residency state into an empty index and log the result to stderr."""
     try:
         restored = state.restore(index)
@@ -523,9 +523,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--kv-events",
-        type=Path,
-        help="directory of the engine's cache-event sockets, events.sock and replay.sock. The "
-        "residency routes respond only when it is set",
+        metavar="DIR_OR_ENDPOINT",
+        help="directory of cache-event sockets (events.sock and replay.sock) or a tcp:// "
+        "publisher endpoint. The residency routes respond only when it is set",
+    )
+    parser.add_argument(
+        "--kv-events-replay",
+        metavar="ENDPOINT",
+        help="tcp:// replay endpoint for --kv-events. Required when --kv-events is a tcp:// "
+        "endpoint",
     )
     parser.add_argument(
         "--model",
@@ -542,6 +548,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--host-kv-pool",
         metavar="ID",
         help="shared host or rack KV cache pool identifier reported on host-tier residency routes. "
+        "Requires --kv-events",
+    )
+    parser.add_argument(
+        "--dp-size",
+        type=int,
+        default=None,
+        help="number of data-parallel cache-event streams when greater than one. "
         "Requires --kv-events",
     )
     parser.add_argument(
@@ -585,6 +598,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _valid_tcp_endpoint(value: str) -> bool:
+    if not value.startswith("tcp://"):
+        return False
+    parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "tcp"
+        and bool(parsed.hostname)
+        and port is not None
+        and 1 <= port <= 65535
+        and not parsed.path
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -598,8 +630,27 @@ def main(
         parser.error("--pod must be NAMESPACE/NAME")
     if not 0 <= args.port <= 65535:
         parser.error(f"--port must be between 0 and 65535, got {args.port}")
-    if args.kv_events is not None and not args.model:
-        parser.error("--kv-events requires --model")
+    if args.kv_events is not None:
+        if not args.kv_events.strip():
+            parser.error("--kv-events must be non-empty")
+        if not args.model:
+            parser.error("--kv-events requires --model")
+        if args.kv_events.startswith("tcp://"):
+            if not _valid_tcp_endpoint(args.kv_events):
+                parser.error(
+                    f"--kv-events must be a valid tcp://HOST:PORT endpoint, got {args.kv_events!r}"
+                )
+            if args.kv_events_replay is None:
+                parser.error("--kv-events with a tcp:// endpoint requires --kv-events-replay")
+            if not _valid_tcp_endpoint(args.kv_events_replay):
+                parser.error(
+                    "--kv-events-replay must be a valid tcp://HOST:PORT endpoint, "
+                    f"got {args.kv_events_replay!r}"
+                )
+        elif args.kv_events_replay is not None:
+            parser.error("--kv-events-replay requires --kv-events to be a tcp:// endpoint")
+    elif args.kv_events_replay is not None:
+        parser.error("--kv-events-replay requires --kv-events")
     if args.residency_state is not None and args.kv_events is None:
         parser.error("--residency-state requires --kv-events")
     if args.host_kv_pool is not None:
@@ -607,6 +658,11 @@ def main(
             parser.error("--host-kv-pool requires --kv-events")
         if not args.host_kv_pool.strip():
             parser.error("--host-kv-pool must be non-empty")
+    if args.dp_size is not None:
+        if args.kv_events is None:
+            parser.error("--dp-size requires --kv-events")
+        if args.dp_size < 1:
+            parser.error("--dp-size must be at least 1")
     if urlsplit(args.attestation_url).path != ATTESTATION_PATH:
         parser.error(f"--attestation-url must name the {ATTESTATION_PATH} route")
     headers = dict(engine_headers or {})
@@ -671,24 +727,44 @@ def main(
             )
     except (OSError, ValueError, httpx.HTTPError, subprocess.SubprocessError) as exc:
         return failure("narwhal-attest", f"attest engine {args.engine_base}", exc, 1)
-    residency = feed = None
+    residency: ResidencyIndex | DpResidencyIndex | None = None
+    feed: ResidencyFeed | None = None
     if args.kv_events is not None:
-        residency = ResidencyIndex(
-            args.model,
-            document.contract.fingerprint(),
-            min_block_tokens=backend.kv_events.min_block_tokens,
-            host_pool=args.host_kv_pool.strip() if args.host_kv_pool else None,
-        )
+        dp_size = args.dp_size if args.dp_size is not None else max(1, document.contract.dp_size)
+        host_pool = args.host_kv_pool.strip() if args.host_kv_pool else None
+        if dp_size > 1:
+            residency = DpResidencyIndex(
+                args.model,
+                document.contract.residency_fingerprint(),
+                dp_size=dp_size,
+                min_block_tokens=backend.kv_events.min_block_tokens,
+                host_pool=host_pool,
+            )
+        else:
+            residency = ResidencyIndex(
+                args.model,
+                document.contract.residency_fingerprint(),
+                min_block_tokens=backend.kv_events.min_block_tokens,
+                host_pool=host_pool,
+            )
         state = None
         if args.residency_state is not None:
             state = ResidencyState(args.residency_state, identity)
             restore_residency(state, residency)
+        if args.kv_events.startswith("tcp://"):
+            pub_endpoint = args.kv_events
+            replay_endpoint = args.kv_events_replay
+        else:
+            events_dir = Path(args.kv_events)
+            pub_endpoint = f"ipc://{events_dir / EVENTS_SOCKET}"
+            replay_endpoint = f"ipc://{events_dir / REPLAY_SOCKET}"
         feed = ResidencyFeed(
             residency,
-            f"ipc://{args.kv_events / EVENTS_SOCKET}",
-            f"ipc://{args.kv_events / REPLAY_SOCKET}",
+            pub_endpoint,
+            replay_endpoint,
             decoder=backend.kv_events,
             state=state,
+            dp_size=dp_size,
         )
         feed.start()
     if args.engine_pod_container is not None and process is not None:

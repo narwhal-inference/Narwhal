@@ -106,6 +106,54 @@ def inspected(run: Path, plan: dict, out: Path, name: str, image_arguments: list
     )
 
 
+def parallel_sizes(args: list[str]) -> tuple[int, int]:
+    """Extract positive `(tensor_parallel_size, data_parallel_size)` from serving `args`."""
+    tp = int(args[args.index("--tensor-parallel-size") + 1])
+    dp = int(args[args.index("--data-parallel-size") + 1]) if "--data-parallel-size" in args else 1
+    if tp < 1 or dp < 1:
+        raise ValueError("parallel sizes must be positive integers")
+    return tp, dp
+
+
+def verify_layout_ranks(
+    ranks: list[dict],
+    tp: int,
+    dp: int,
+    *,
+    tp_only_error: str,
+    multi_rank_label: str,
+) -> None:
+    """Verify that `ranks` covers all `dp * tp` ranks and consistent per-DP groups."""
+    expected = dp * tp
+    rank_ids = [value for rank in ranks if type(value := rank.get("rank")) is int]
+    if (
+        len(ranks) != expected
+        or len(rank_ids) != expected
+        or sorted(rank_ids) != list(range(expected))
+    ):
+        if dp == 1:
+            raise ValueError(tp_only_error)
+        raise ValueError(
+            f"{multi_rank_label} requires all {expected} parallel ranks (dp={dp} * tp={tp}) "
+            "exactly once"
+        )
+    if dp > 1 and any("dp_rank" in rank for rank in ranks):
+        if not all(
+            type(rank.get("dp_rank")) is int and 0 <= rank["dp_rank"] < dp for rank in ranks
+        ):
+            raise ValueError(
+                f"{multi_rank_label} requires integer dp_rank in 0..{dp - 1} on every rank"
+            )
+        counts: dict[int, int] = {}
+        for rank in ranks:
+            dp_rank = rank["dp_rank"]
+            counts[dp_rank] = counts.get(dp_rank, 0) + 1
+        if len(counts) != dp or any(count != tp for count in counts.values()):
+            raise ValueError(
+                f"{multi_rank_label} requires {tp} ranks for each dp_rank in 0..{dp - 1}"
+            )
+
+
 def registration_layout(run: Path, plan: dict, out: Path) -> None:
     """Inspect and record whether the connector registers cross-layer KV blocks."""
     require_checked(run, plan)
@@ -125,9 +173,14 @@ def registration_layout(run: Path, plan: dict, out: Path) -> None:
     ):
         if record[field] != expected:
             raise ValueError("cache layout record differs from this image, model or launch input")
-    tp = int(plan["args"][plan["args"].index("--tensor-parallel-size") + 1])
-    if sorted(rank["rank"] for rank in record["ranks"]) != list(range(tp)):
-        raise ValueError("cache layout record requires every TP rank exactly once")
+    tp, dp = parallel_sizes(plan["args"])
+    verify_layout_ranks(
+        record["ranks"],
+        tp,
+        dp,
+        tp_only_error="cache layout record requires every TP rank exactly once",
+        multi_rank_label="cache layout record",
+    )
     output = inspected(run, plan, out, "cache-registration", [name])
     records = [
         result
@@ -247,12 +300,16 @@ def capture_cache(run: Path, plan: dict) -> None:
 
 
 def require_live_layout(record: dict, run: Path, plan: dict) -> None:
-    """Verify that `record` matches `plan` and includes every TP rank once."""
+    """Verify that `record` matches `plan` and includes every parallel rank once."""
     require_cache_binding(record, run, plan)
-    tp = int(plan["args"][plan["args"].index("--tensor-parallel-size") + 1])
-    ranks = record["ranks"]
-    if sorted(rank["rank"] for rank in ranks) != list(range(tp)):
-        raise ValueError("live cache capture requires every TP rank exactly once")
+    tp, dp = parallel_sizes(plan["args"])
+    verify_layout_ranks(
+        record["ranks"],
+        tp,
+        dp,
+        tp_only_error="live cache capture requires every TP rank exactly once",
+        multi_rank_label="live cache capture",
+    )
 
 
 def cache_layout_capture(run: Path, plan: dict, out: Path) -> Path:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from narwhal.deployment.spec import autoscaling as spec_autoscaling
 from narwhal.deployment.spec.fleet_resource import patterns
 
 
@@ -81,6 +82,7 @@ PATTERNS: dict[str, str] = {
     patterns.ENGINE_IMAGE: "`sha256:<hex>` or `<repository>@sha256:<hex>`",
     patterns.RESOURCE: "Extended resource name, `<domain>/<name>`",
     patterns.QUANTITY: "Kubernetes quantity",
+    patterns.POSITIVE_QUANTITY: "Positive Kubernetes quantity",
     patterns.CPU_QUANTITY: "Kubernetes CPU quantity, such as `500m`",
     patterns.FABRIC_INTERFACE: "Network interface name, 1 to 15 characters",
     patterns.DESTINATION: "SSH destination",
@@ -133,6 +135,7 @@ PATTERNS: dict[str, str] = {
     r"^[A-Za-z_][A-Za-z0-9_]*$": "Variable name",
     r"^(|[a-z0-9][a-z0-9_.-]{0,62})$": "Empty, or a fleet name of 1 to 63 characters",
     r"^(|https?://[^\s/@?#]+:[0-9]+(/[^\s?#]*)?)$": "Empty, or `http(s)://HOST:PORT[/PATH]`",
+    spec_autoscaling.SHAPE_PATTERN: "Engine group name, such as `gpu2`",
 }
 
 # Router settings, as the fleet file reader checks them.
@@ -245,6 +248,10 @@ FILE_KEYS: dict[str, Key] = {
     "autoscaling": Key(
         "Object",
         "Capacity-weighted `P0` and `P1` fleet sizing policy. Optional.",
+    ),
+    "warm_standby": Key(
+        "Object",
+        "Host-RAM checkpoint cache settings for cordon and restore. Optional.",
     ),
     "engines[].iid": Key("Text, unique in the fleet", "Engine ID, such as `n1`. Required."),
     "engines[].url": Key(
@@ -456,6 +463,26 @@ FILE_KEYS: dict[str, Key] = {
         "attests it.",
         "`true` for a backend that attests it",
     ),
+    "engine_contract.dp_size": Key(
+        "0 or greater",
+        "Data-parallel ranks per engine.",
+    ),
+    "engine_contract.ep_size": Key(
+        "0 or greater",
+        "Expert-parallel world size (`dp_size * tp_size`).",
+    ),
+    "engine_contract.dwdp": Key(
+        "`true`, `false` or `null`",
+        "True when the engine runs distributed weight data parallelism.",
+    ),
+    "engine_contract.mla": Key(
+        "`true`, `false` or `null`",
+        "True when the model uses Multi-head Latent Attention.",
+    ),
+    "autoscaling.enabled": Key(
+        "`true` or `false`",
+        "Scale unpinned engines from router demand.",
+    ),
     "autoscaling.advisory": Key(
         "`true` or `false`",
         "Report engine count targets without changing fleet membership.",
@@ -521,6 +548,35 @@ FILE_KEYS: dict[str, Key] = {
             "Consecutive control ticks below the downscale margin required before confirming "
             "a scale-down."
         ),
+    ),
+    "autoscaling.scale_down_stabilization_s": Key(
+        "0 or greater",
+        "Seconds demand must stay below `autoscaling.target_utilization` before scaling down.",
+    ),
+    "autoscaling.poll_interval_s": Key(
+        "Greater than 0",
+        "Seconds between autoscaling checks.",
+    ),
+    "autoscaling.swing_shapes": Key(
+        "List of engine group names, such as `gpu2`",
+        "Unpinned engine groups that autoscaling may resize (empty allows all unpinned groups).",
+    ),
+    "warm_standby.enabled": Key(
+        "`true` or `false`",
+        "Cache the checkpoint in host RAM.",
+    ),
+    "warm_standby.size_limit": Key(
+        "Positive Kubernetes memory quantity",
+        "Host-RAM limit for the cached checkpoint (required when `warm_standby.enabled` is "
+        "`true`).",
+    ),
+    "warm_standby.min_host_ram_reserve_gib": Key(
+        "1 to 1048576",
+        "Free host RAM in GiB to leave after caching the checkpoint.",
+    ),
+    "warm_standby.tmpfs_path": Key(
+        "Absolute directory path",
+        "Host `tmpfs` directory for cached checkpoints.",
     ),
 }
 
@@ -826,6 +882,7 @@ PAGES: tuple[Page, ...] = (
             Section("`spec.release`", "spec:release"),
             Section("`spec.images`", "spec:images"),
             Section("`spec.routers`", "spec:routers"),
+            Section("`spec.autoscaling`", "spec:autoscaling"),
             Section("`spec.controlTokenSecret`", "spec:controlTokenSecret"),
             Section("`spec.haproxy`", "spec:haproxy"),
             Section(
@@ -851,6 +908,12 @@ PAGES: tuple[Page, ...] = (
                 "spec:engines/image,model,modelVolume",
                 before="Engine container image, served model checkpoint, and, on Kubernetes, "
                 "the volume mounting that checkpoint.",
+                level=3,
+            ),
+            Section(
+                "Warm standby",
+                "spec:engines/warmStandby",
+                before="Host-RAM checkpoint cache settings for cordoned engines.",
                 level=3,
             ),
             Section(
@@ -1211,9 +1274,10 @@ PAGES: tuple[Page, ...] = (
             Section(
                 "`autoscaling`",
                 "file:autoscaling",
-                after="Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand "
-                "while excluding `P2` arrivals, decode tokens, and refusals.",
+                after="Autoscaling counts `P0` and `P1` demand only and ignores `P2` requests and "
+                "overload refusals.",
             ),
+            Section("`warm_standby`", "file:warm_standby"),
             Section(
                 "Effective configuration",
                 "effective:",

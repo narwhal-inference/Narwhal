@@ -6,7 +6,7 @@ import math
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 
-from ..profiling.model import Profile
+from ..profiling.model import Profile, has_decode_model
 from ..types import Instance, Phase, Request, Role
 from .capacity import (
     decode_token_weights,
@@ -262,8 +262,9 @@ class SplitSnapshot:
             ),
             self.profiles,
         )
+        decode_profiles = tuple(p for p in profiles if has_decode_model(p))
         correction = self.decode_correction
-        pending_covered = bool(profiles)
+        pending_covered = bool(decode_profiles)
         if include_resident:
             for input_len, output_len in self.pending_decode_shapes:
                 context = input_len + output_len / 2.0
@@ -275,35 +276,37 @@ class SplitSnapshot:
                         correction=correction,
                     )
                     and p.covers_decode(1, context)
-                    for p in profiles
+                    for p in decode_profiles
                 ):
                     pending_covered = False
         capacity = (
-            math.fsum(p.max_tokens(self.tpot_slo / correction, active_requests) for p in profiles)
-            / len(profiles)
-            if profiles
+            math.fsum(
+                p.max_tokens(self.tpot_slo / correction, active_requests) for p in decode_profiles
+            )
+            / len(decode_profiles)
+            if decode_profiles
             else None
         )
-        kv = [p.kv_capacity_tokens for p in profiles]
+        kv = [p.kv_capacity_tokens for p in decode_profiles]
         kv_capacity = (
             float(min(value for value in kv if value is not None))
             if kv and all(value is not None for value in kv)
             else None
         )
         request_limit = (
-            min(p.decode_request_limit(tokens / requests) for p in profiles)
-            if requests > 0 and profiles
+            min(p.decode_request_limit(tokens / requests) for p in decode_profiles)
+            if requests > 0 and decode_profiles
             else None
         )
         covered = not include_resident or (
-            bool(profiles)
+            bool(decode_profiles)
             and pending_covered
             and all(
                 profile.covers_output(length)
-                for profile in profiles
+                for profile in decode_profiles
                 for length in self.offered_outputs
             )
-            and all(p.covers_decode(active_requests, active_tokens) for p in profiles)
+            and all(p.covers_decode(active_requests, active_tokens) for p in decode_profiles)
         )
         if include_resident and prefill > self.current_prefill:
             covered = covered and self.resident_profile_covered
@@ -319,17 +322,19 @@ class SplitSnapshot:
                 tpot_ratio,
                 self.decode_pressure * self.current_decode / decode,
             )
-            if profiles:
+            if decode_profiles:
                 interval = (
                     math.fsum(
                         p.token_interval(math.ceil(active_tokens), active_requests)
-                        for p in profiles
+                        for p in decode_profiles
                     )
-                    / len(profiles)
+                    / len(decode_profiles)
                     * correction
                 )
                 floor = (
-                    math.fsum(p.token_interval(0) for p in profiles) / len(profiles) * correction
+                    math.fsum(p.token_interval(0) for p in decode_profiles)
+                    / len(decode_profiles)
+                    * correction
                 )
                 modeled = (
                     interval / self.tpot_slo
@@ -1272,26 +1277,29 @@ class SplitScorer:
             requests = snapshot.resident_decode_requests / resident_engines
             active_requests = 1.0 if 0 < requests < 1 else requests
             active_tokens = tokens / requests if 0 < requests < 1 else tokens
+            decode_profiles = tuple(row for row in all_profiles if has_decode_model(row))
             covered = (
-                bool(all_profiles)
-                and all(row.covers_decode(active_requests, active_tokens) for row in all_profiles)
+                bool(decode_profiles)
+                and all(
+                    row.covers_decode(active_requests, active_tokens) for row in decode_profiles
+                )
                 if snapshot.resident_decode_requests > 0
                 else True
             )
-            if not covered and all_profiles:
+            if not covered and decode_profiles:
                 tpot_ratio = float("inf")
-            elif all_profiles:
+            elif decode_profiles:
                 interval = (
                     math.fsum(
                         row.token_interval(math.ceil(active_tokens), active_requests)
-                        for row in all_profiles
+                        for row in decode_profiles
                     )
-                    / len(all_profiles)
+                    / len(decode_profiles)
                     * eff_correction
                 )
                 floor = (
-                    math.fsum(row.token_interval(0) for row in all_profiles)
-                    / len(all_profiles)
+                    math.fsum(row.token_interval(0) for row in decode_profiles)
+                    / len(decode_profiles)
                     * eff_correction
                 )
                 modeled = (

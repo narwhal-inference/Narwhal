@@ -93,7 +93,8 @@ async def take_control(
     tasks: list[asyncio.Task[None]] = []
     claimed = False
     if lease is not None:
-        if standby.peer and not standby.claim_first:
+        speculative = getattr(router, "speculative_membership_base", None) is not None
+        if standby.peer and (not standby.claim_first or speculative):
             router.standby = True
         else:
             claimed = _claim(router, lease, standby.peer)

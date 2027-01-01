@@ -81,6 +81,44 @@ spec:
 
 When all engines request the same GPU count, the controller creates one `StatefulSet` named `engine` with pods `engine-1` onward. When GPU counts differ, the controller creates one `StatefulSet` per contiguous GPU-count group (`engine-gpu4`, `engine-gpu2`). Each group uses a distinct `narwhal-inference.com/engine-group` selector label and matching `ordinals.start`, so every pod name ends with its engine number (`engine-gpu4-1`, `engine-gpu2-2`). All engine pods share the `engines` headless Service, the namespace admission policy, and controller RBAC.
 
+### Run asymmetric expert-parallel pools
+
+Set `role: decode` and `pin: true` in `spec.engines.nodes` to pair a pinned expert-parallel decode engine with unpinned engines. For a complete manifest, see [`deploy/layouts/asymmetric-ep/fleet.yaml`](https://github.com/narwhal-inference/Narwhal/blob/main/deploy/layouts/asymmetric-ep/fleet.yaml).
+
+```yaml
+spec:
+  engines:
+    nodes:
+      - node: gpu-a
+        gpus: 4
+        role: decode
+        pin: true
+      - node: gpu-b
+        gpus: 2
+      - node: gpu-c
+        gpus: 2
+    launch:
+      - name: NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE
+        value: "1"
+      - name: NARWHAL_NODE_1_DATA_PARALLEL_SIZE
+        value: "4"
+      - name: NARWHAL_NODE_1_EXPERT_PARALLEL
+        value: "true"
+      - name: NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE
+        value: "2"
+      - name: NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE
+        value: "2"
+```
+
+`narwhal deploy plan --target kubernetes --model <config.json>` and attestation check four rules for every prefill-to-decode pair:
+
+- KV shard counts (`tensor_parallel / dcp_size`) and `dcp_size` values must divide evenly between paired engines.
+- Unless the model uses Multi-head Latent Attention (MLA), the larger KV shard count must divide evenly into the model's KV head count.
+- Paired engines must use compatible KV block or page sizes.
+- Enough unpinned engines must remain to cover `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine fails or drains.
+
+If the pinned decode engine fails or drains, the role controller switches an unpinned engine to decode without waiting for cooldown or dwell timers.
+
 ### Pin the release
 
 Skip this step to use the chart's default images.
@@ -132,6 +170,53 @@ kubectl create secret generic model-token --namespace narwhal \
           name: model-token
           key: token
 ```
+
+### Keep checkpoints warm in host RAM
+
+Skip this step unless you cordon and restore engines.
+
+Set `spec.engines.warmStandby` to mount a memory-backed `emptyDir` volume with `sizeLimit` on each engine pod:
+
+```yaml
+spec:
+  engines:
+    warmStandby:
+      enabled: true
+      sizeLimit: 96Gi
+      minHostRamReserveGib: 32
+```
+
+During `discover`, the controller checks `MemAvailable` on each node and fails if caching the checkpoint would leave less than `minHostRamReserveGib` GiB free.
+
+To keep cached files across pod restarts, set `tmpfsPath` to a node `tmpfs` directory allowed by `modelVolumeSources` and `modelHostPathPrefixes` in the Helm release.
+
+For cordon and restore commands, see [Cordon and restore with warm standby](../operate/membership.md#cordon-and-restore-with-warm-standby). For all fields, see [Engines and model](../reference/configuration/engines.md#warm-standby).
+
+<a id="autoscale-swing-engines"></a>
+
+### Autoscale unpinned engines
+
+Skip this step to keep a fixed number of engines.
+
+Set `spec.autoscaling` to scale unpinned engines from router demand:
+
+```yaml
+spec:
+  autoscaling:
+    enabled: true
+    minEngines: 2
+    maxEngines: 8
+    targetUtilization: "0.75"
+    scaleDownStabilizationS: "300.0"
+    swingShapes:
+      - gpu2
+```
+
+`narwhal deploy plan` checks `minEngines`, `maxEngines`, `targetUtilization`, and `swingShapes` offline. `minEngines` must be at least `controller.minPrefill` plus `controller.minDecode`, and `swingShapes` can list only unpinned groups in the fleet.
+
+If you set `spec.controlTokenSecret`, grant the controller ServiceAccount `get` access to that Secret so the autoscaler can call the primary router.
+
+For scaling modes and router failover, see [Autoscale unpinned engines](../operate/membership.md#autoscale-swing-engines). For all fields, see [NarwhalFleet](../reference/configuration/narwhalfleet.md#specautoscaling) and [NarwhalFleet status](../reference/configuration/status.md).
 
 ## Supply your own secrets
 

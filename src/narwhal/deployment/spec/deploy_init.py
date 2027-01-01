@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
@@ -33,7 +34,9 @@ from ..launch_engine.plan import (
     unloadable_dtype,
 )
 from ..provision import discovery, images
+from . import autoscaling as spec_autoscaling
 from . import release_manifest, topology
+from . import warm_standby as spec_warm_standby
 from .fleet_resource import identity as fleet_resource
 from .hosts import SSH, Host, parallel
 from .topology import PROBE, RDMA, SERVING_ENGINES, TCP, Engine, Machine, host_machine, layout
@@ -724,7 +727,131 @@ def yaml_lines(
 STARTING = "documented starting value"
 
 
-def fleet_spec(derived: Derivation) -> _Tree:
+def _format_decimal_setting(
+    raw: str | int | float, field_name: str, *, allow_zero: bool = False
+) -> str:
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name}: expected a number, got {raw!r}")
+    text = str(raw).strip()
+    try:
+        parsed = float(text)
+    except ValueError:
+        raise ValueError(f"{field_name}: expected a number, got {raw!r}") from None
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field_name}: must be a finite number, got {raw!r}")
+    if parsed < 0.0 or (not allow_zero and parsed <= 0.0):
+        cmp = "nonnegative" if allow_zero else "positive"
+        raise ValueError(f"{field_name}: must be {cmp}, got {raw!r}")
+    if parsed > 9_999_999.0:
+        raise ValueError(f"{field_name}: must be at most 9999999, got {raw!r}")
+    if re.fullmatch(r"(0|[1-9][0-9]{0,6})(\.[0-9]{1,6})?", text):
+        return text
+    formatted = f"{parsed:.6f}".rstrip("0").rstrip(".")
+    return formatted or ("0" if allow_zero else "0.000001")
+
+
+def _apply_optional_spec(
+    tree: _Tree,
+    *,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+) -> None:
+    if warm_standby and warm_standby.get("enabled"):
+        size_limit = str(warm_standby.get("sizeLimit") or "").strip()
+        if not size_limit:
+            raise ValueError(
+                "spec.engines.warmStandby.sizeLimit is required when warmStandby is enabled"
+            )
+        spec_warm_standby.parse_quantity_bytes(size_limit)
+        tree.put(
+            ("engines", "warmStandby", "enabled"),
+            True,
+            "--warm-standby: keep verified checkpoint shards in host RAM",
+        )
+        tree.put(
+            ("engines", "warmStandby", "sizeLimit"),
+            size_limit,
+            "--warm-standby-size-limit",
+        )
+        tmpfs_path = str(warm_standby.get("tmpfsPath") or "").strip()
+        if tmpfs_path:
+            spec_warm_standby.validate_tmpfs_path(tmpfs_path)
+            tree.put(
+                ("engines", "warmStandby", "tmpfsPath"),
+                tmpfs_path,
+                "--warm-standby-tmpfs-path",
+            )
+        raw_reserve = warm_standby.get("minHostRamReserveGib")
+        if raw_reserve is not None:
+            if isinstance(raw_reserve, bool) or not isinstance(raw_reserve, int):
+                raise ValueError(
+                    "spec.engines.warmStandby.minHostRamReserveGib must be an integer GiB value"
+                )
+            if not 1 <= raw_reserve <= spec_warm_standby.MAX_HOST_RAM_RESERVE_GIB:
+                raise ValueError(
+                    "spec.engines.warmStandby.minHostRamReserveGib must lie from 1 to "
+                    f"{spec_warm_standby.MAX_HOST_RAM_RESERVE_GIB}"
+                )
+            tree.put(
+                ("engines", "warmStandby", "minHostRamReserveGib"),
+                raw_reserve,
+                "--warm-standby-min-ram-reserve-gib",
+            )
+
+    if autoscaling and autoscaling.get("enabled"):
+        raw_min = autoscaling.get("minEngines")
+        raw_max = autoscaling.get("maxEngines")
+        if raw_min is None or raw_max is None:
+            raise ValueError(
+                "spec.autoscaling.minEngines and spec.autoscaling.maxEngines are required "
+                "when autoscaling is enabled"
+            )
+        if isinstance(raw_min, bool) or not isinstance(raw_min, int):
+            raise ValueError("spec.autoscaling.minEngines must be an integer")
+        if isinstance(raw_max, bool) or not isinstance(raw_max, int):
+            raise ValueError("spec.autoscaling.maxEngines must be an integer")
+        tree.put(
+            ("autoscaling", "enabled"),
+            True,
+            "--autoscale: reconcile swing engines against router demand",
+        )
+        tree.put(("autoscaling", "minEngines"), raw_min, "--min-engines")
+        tree.put(("autoscaling", "maxEngines"), raw_max, "--max-engines")
+        if autoscaling.get("targetUtilization") is not None:
+            util = _format_decimal_setting(
+                autoscaling["targetUtilization"], "spec.autoscaling.targetUtilization"
+            )
+            tree.put(("autoscaling", "targetUtilization"), util, "--target-utilization")
+        if autoscaling.get("scaleDownStabilizationS") is not None:
+            stab = _format_decimal_setting(
+                autoscaling["scaleDownStabilizationS"],
+                "spec.autoscaling.scaleDownStabilizationS",
+                allow_zero=True,
+            )
+            tree.put(
+                ("autoscaling", "scaleDownStabilizationS"),
+                stab,
+                "--scale-down-stabilization",
+            )
+        if autoscaling.get("pollIntervalS") is not None:
+            poll = _format_decimal_setting(
+                autoscaling["pollIntervalS"], "spec.autoscaling.pollIntervalS"
+            )
+            tree.put(("autoscaling", "pollIntervalS"), poll, "--autoscale-poll-interval")
+        raw_shapes = autoscaling.get("swingShapes")
+        if raw_shapes:
+            validated_shapes = list(spec_autoscaling.validate_swing_shapes(list(raw_shapes)))
+            tree.put(("autoscaling", "swingShapes"), validated_shapes, "--swing-shape")
+
+
+def fleet_spec(
+    derived: Derivation,
+    *,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    node_roles: Mapping[int, str] | None = None,
+    node_pins: Sequence[int] | None = None,
+) -> _Tree:
     """Build the `NarwhalFleet` `spec` tree for `derived` engines, model, and SLO defaults."""
     tree = _Tree(("spec",))
     release = derived.release
@@ -759,17 +886,48 @@ def fleet_spec(derived: Derivation) -> _Tree:
                 derived.revision,
                 "the commit main named when init fetched the tree; a branch can move",
             )
+    roles_map = dict(node_roles or {})
+    pins_set = set(node_pins or ())
+    total_engines = len(derived.engines)
+    for num, role in roles_map.items():
+        if not 1 <= num <= total_engines:
+            raise ValueError(
+                f"--node-role: engine {num} is out of range for {total_engines} derived engines"
+            )
+        if role not in ("prefill", "decode"):
+            raise ValueError(f"--node-role: role for engine {num} must be prefill or decode")
+    for num in pins_set:
+        if not 1 <= num <= total_engines:
+            raise ValueError(
+                f"--node-pin: engine {num} is out of range for {total_engines} derived engines"
+            )
+    write_nodes = bool(derived.placed or roles_map or pins_set)
     if derived.placed:
         tree.put(("engines", "gpusPerEngine"), len(derived.engines[0].gpu_ids), derived.placed)
+    if write_nodes:
         for index, engine in enumerate(derived.engines):
             host = derived.machines[engine.machine]
             share = len(engine.gpu_ids)
-            tree.put(
-                ("engines", "nodes", index, "node"),
-                host.name,
+            node_source = (
                 f"{derived.placed}: engine-{engine.n} takes {share} of the "
-                f"{len(host.gpus)} GPUs of {host.label}",
+                f"{len(host.gpus)} GPUs of {host.label}"
+                if derived.placed
+                else f"discovery: engine-{engine.n} on {host.label}"
             )
+            tree.put(("engines", "nodes", index, "node"), host.name, node_source)
+            ordinal = index + 1
+            if ordinal in roles_map:
+                tree.put(
+                    ("engines", "nodes", index, "role"),
+                    roles_map[ordinal],
+                    f"--node-role {ordinal}={roles_map[ordinal]}",
+                )
+            if ordinal in pins_set:
+                tree.put(
+                    ("engines", "nodes", index, "pin"),
+                    True,
+                    f"--node-pin {ordinal}",
+                )
     if derived.bridged:
         tree.note(("engines",), _bridged(derived))
     elif derived.interface:
@@ -788,6 +946,7 @@ def fleet_spec(derived: Derivation) -> _Tree:
         tree.launch("NARWHAL_MODEL_DTYPE", DEFAULT_MODEL_DTYPE, derived.dtype_source)
     for name, value in backend_launch_defaults(derived.backend or DEFAULT_BACKEND):
         tree.launch(name, value, f"{STARTING} for the {derived.backend or DEFAULT_BACKEND} backend")
+    _apply_optional_spec(tree, warm_standby=warm_standby, autoscaling=autoscaling)
     _run_settings(tree, derived)
     return tree
 
@@ -1053,6 +1212,134 @@ def fleet_text(tree: _Tree, namespace: str, header: Sequence[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def parse_engine_ordinal(raw: str) -> int:
+    """Parse a 1-based engine ordinal from `1` or `engine-1`."""
+    cleaned = raw.strip()
+    match = re.fullmatch(r"(?:engine-)?([1-9][0-9]*)", cleaned)
+    if match is None:
+        raise ValueError(f"{raw!r}: use a 1-based engine number such as 1 or engine-1")
+    return int(match[1])
+
+
+def parse_node_role(raw: str) -> tuple[int, str]:
+    """Parse an `ENGINE=ROLE` assignment (`prefill` or `decode`) into `(ordinal, role)`."""
+    engine_raw, sep, role_raw = raw.partition("=")
+    if not sep:
+        raise ValueError(f"{raw!r}: use ENGINE=ROLE such as 1=prefill or engine-2=decode")
+    ordinal = parse_engine_ordinal(engine_raw)
+    role = role_raw.strip().lower()
+    if role not in ("prefill", "decode"):
+        raise ValueError(f"{raw!r}: role must be prefill or decode")
+    return ordinal, role
+
+
+def optional_init_options(
+    args: Any,
+    *,
+    target: str,
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    dict[int, str],
+    set[int],
+    list[dict[str, Any]] | None,
+    list[str],
+]:
+    """Extract warm-standby, autoscaling, and per-node options from `deploy init` args."""
+    refused: list[str] = []
+    warm_enabled = bool(getattr(args, "warm_standby", False))
+    warm_size = getattr(args, "warm_standby_size_limit", None)
+    warm_tmpfs = getattr(args, "warm_standby_tmpfs_path", None)
+    warm_reserve = getattr(args, "warm_standby_min_ram_reserve_gib", None)
+    warm_any = any(v is not None for v in (warm_size, warm_tmpfs, warm_reserve))
+    warm_block: dict[str, Any] | None = None
+    if warm_enabled or warm_any:
+        if not warm_enabled:
+            refused.append("give --warm-standby with --warm-standby-* options")
+        elif not warm_size:
+            refused.append("--warm-standby requires --warm-standby-size-limit SIZE")
+        else:
+            warm_block = {"enabled": True, "sizeLimit": str(warm_size).strip()}
+            if warm_tmpfs:
+                warm_block["tmpfsPath"] = str(warm_tmpfs).strip()
+            if warm_reserve is not None:
+                warm_block["minHostRamReserveGib"] = int(warm_reserve)
+
+    auto_enabled = bool(getattr(args, "autoscale", False))
+    min_eng = getattr(args, "min_engines", None)
+    max_eng = getattr(args, "max_engines", None)
+    target_util = getattr(args, "target_utilization", None)
+    scale_stab = getattr(args, "scale_down_stabilization", None)
+    poll_int = getattr(args, "autoscale_poll_interval", None)
+    swing_raw = list(getattr(args, "swing_shape", None) or ())
+    swing_shapes = [part.strip() for item in swing_raw for part in item.split(",") if part.strip()]
+    auto_any = any(
+        v is not None for v in (min_eng, max_eng, target_util, scale_stab, poll_int)
+    ) or bool(swing_shapes)
+    auto_block: dict[str, Any] | None = None
+    if auto_enabled or auto_any:
+        if not auto_enabled:
+            refused.append("give --autoscale with autoscaling options")
+        elif min_eng is None or max_eng is None:
+            refused.append("--autoscale requires --min-engines N and --max-engines N")
+        else:
+            auto_block = {
+                "enabled": True,
+                "minEngines": int(min_eng),
+                "maxEngines": int(max_eng),
+            }
+            if target_util is not None:
+                auto_block["targetUtilization"] = str(target_util).strip()
+            if scale_stab is not None:
+                auto_block["scaleDownStabilizationS"] = str(scale_stab).strip()
+            if poll_int is not None:
+                auto_block["pollIntervalS"] = str(poll_int).strip()
+            if swing_shapes:
+                auto_block["swingShapes"] = swing_shapes
+
+    node_roles: dict[int, str] = {}
+    for ordinal, role in getattr(args, "node_role", None) or ():
+        if ordinal in node_roles and node_roles[ordinal] != role:
+            refused.append(f"--node-role: conflicting roles for engine {ordinal}")
+        else:
+            node_roles[ordinal] = role
+    node_pins = set(getattr(args, "node_pin", None) or ())
+
+    raw_nodes = list(getattr(args, "node", None) or ())
+    explicit_names = [
+        part.strip() for item in raw_nodes for part in item.split(",") if part.strip()
+    ]
+    k8s_nodes: list[dict[str, Any]] | None = None
+    if target == "kubernetes":
+        if explicit_names:
+            k8s_nodes = []
+            for index, node_name in enumerate(explicit_names, start=1):
+                entry: dict[str, Any] = {"node": node_name}
+                if index in node_roles:
+                    entry["role"] = node_roles[index]
+                if index in node_pins:
+                    entry["pin"] = True
+                k8s_nodes.append(entry)
+            refused.extend(
+                f"--node-role: engine {ordinal} exceeds {len(explicit_names)} --node entries"
+                for ordinal in sorted(node_roles)
+                if ordinal > len(explicit_names)
+            )
+            refused.extend(
+                f"--node-pin: engine {ordinal} exceeds {len(explicit_names)} --node entries"
+                for ordinal in sorted(node_pins)
+                if ordinal > len(explicit_names)
+            )
+        elif node_roles or node_pins:
+            refused.append(
+                "--node-role and --node-pin require --node NAME entries on --target kubernetes"
+            )
+    elif explicit_names:
+        refused.append("--node applies to --target kubernetes only")
+
+    return warm_block, auto_block, node_roles, node_pins, k8s_nodes, refused
+
+
 def next_plan(out: Path, release_file: Path | None = None, unsigned: bool = False) -> str:
     """Build the follow-up `narwhal deploy plan` command string for `out`."""
     command = "narwhal deploy plan"
@@ -1117,6 +1404,9 @@ def build_kubernetes_tree(
     ttft_s: str | None = None,
     tpot_s: str | None = None,
     release: Release | None = None,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    nodes: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[_Tree, str, str]:
     """Build and validate a `_Tree`, served model name, and YAML text for Kubernetes."""
     from ...backends import names as registered_backends
@@ -1133,6 +1423,12 @@ def build_kubernetes_tree(
     if not clean_claim or len(clean_claim) > 253 or not _DNS_SUBDOMAIN.fullmatch(clean_claim):
         raise ValueError(
             f"--model-claim {model_claim}: give a Kubernetes PersistentVolumeClaim DNS name"
+        )
+    if nodes and engines is not None:
+        raise ValueError("give explicit nodes or --engines (spec.engines.nodeCount), not both")
+    if nodes and not 2 <= len(nodes) <= fleet_resource.MAX_ENGINES:
+        raise ValueError(
+            f"spec.engines.nodes must hold from 2 to {fleet_resource.MAX_ENGINES} entries"
         )
     if engines is not None and not 1 <= engines <= fleet_resource.MAX_ENGINES:
         raise ValueError(
@@ -1204,7 +1500,25 @@ def build_kubernetes_tree(
             KUBERNETES_RDMA_RESOURCE,
             "--transport ucx_rdma: RDMA device-plugin extended resource",
         )
-    if engines is not None:
+    if nodes:
+        for index, entry in enumerate(nodes):
+            node_name = str(entry.get("node") or "").strip()
+            if not node_name or len(node_name) > 253 or not _DNS_SUBDOMAIN.fullmatch(node_name):
+                raise ValueError(
+                    f"spec.engines.nodes[{index}].node: {node_name!r} is not a valid node DNS name"
+                )
+            tree.put(("engines", "nodes", index, "node"), node_name, "--node")
+            if entry.get("role"):
+                role_val = str(entry["role"]).strip()
+                if role_val not in ("prefill", "decode"):
+                    raise ValueError(
+                        f"spec.engines.nodes[{index}].role: choose prefill or decode, "
+                        f"not {role_val!r}"
+                    )
+                tree.put(("engines", "nodes", index, "role"), role_val, "--node-role")
+            if entry.get("pin") is True:
+                tree.put(("engines", "nodes", index, "pin"), True, "--node-pin")
+    elif engines is not None:
         tree.put(("engines", "nodeCount"), engines, "--engines")
     if gpus_per_engine is not None:
         tree.put(("engines", "gpusPerEngine"), gpus_per_engine, "--gpus-per-engine")
@@ -1215,6 +1529,7 @@ def build_kubernetes_tree(
     if ttft_s is not None and tpot_s is not None:
         tree.put(("slo", "ttftS"), ttft_s, "TTFT target in seconds")
         tree.put(("slo", "tpotS"), tpot_s, "TPOT target in seconds")
+    _apply_optional_spec(tree, warm_standby=warm_standby, autoscaling=autoscaling)
 
     header = [
         "narwhal deploy init wrote this NarwhalFleet for a Kubernetes cluster.",
@@ -1260,6 +1575,9 @@ def kubernetes_init(
     fetcher: Callable[[str], bytes] = release_manifest.fetch,
     signed: bool = False,
     force: bool = False,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    nodes: Sequence[Mapping[str, Any]] | None = None,
 ) -> Written:
     """Generate, validate, and write a Kubernetes `NarwhalFleet` YAML manifest to `out`."""
     _check_out(out, force=force)
@@ -1277,6 +1595,9 @@ def kubernetes_init(
         ttft_s=ttft_s,
         tpot_s=tpot_s,
         release=resolved,
+        warm_standby=warm_standby,
+        autoscaling=autoscaling,
+        nodes=nodes,
     )
     out.write_text(rendered, encoding="utf-8")
     secret_names = sorted(str(entry["name"]) for entry in fleet_resource.GENERATED_SECRETS)
@@ -1296,7 +1617,9 @@ def kubernetes_init(
         next_steps=[validate_cmd, plan_cmd],
     )
     placement = (
-        f"{engines} {'node' if engines == 1 else 'nodes'}"
+        f"{len(nodes)} explicit {'node' if len(nodes) == 1 else 'nodes'}"
+        if nodes
+        else f"{engines} {'node' if engines == 1 else 'nodes'}"
         if engines is not None
         else "derived from Ready GPU nodes"
     )
@@ -1347,11 +1670,17 @@ def ssh_init(
     interface: str | None = None,
     ttft_s: str | None = None,
     tpot_s: str | None = None,
+    warm_standby: Mapping[str, Any] | None = None,
+    autoscaling: Mapping[str, Any] | None = None,
+    node_roles: Mapping[int, str] | None = None,
+    node_pins: Sequence[int] | None = None,
     fetcher: Callable[[str], bytes] = release_manifest.fetch,
     signed: bool = False,
     step: Callable[[str], None] = lambda _: None,
 ) -> Written:
     """Inspect the SSH hosts and write the fleet file and its secrets file."""
+    from . import fleet_spec as spec_validator
+
     secrets_file = secrets_path(out)
     _check_out(out, secrets_file)
     if name is not None and not FLEET_LABEL.fullmatch(name):
@@ -1390,11 +1719,26 @@ def ssh_init(
     )
     derived.name = name or ""
     derived.router_pair = router_pair
-    tree = fleet_spec(derived)
+    tree = fleet_spec(
+        derived,
+        warm_standby=warm_standby,
+        autoscaling=autoscaling,
+        node_roles=node_roles,
+        node_pins=node_pins,
+    )
     if ttft_s is not None and tpot_s is not None:
         tree.put(("slo", "ttftS"), ttft_s, "TTFT target in seconds")
         tree.put(("slo", "tpotS"), tpot_s, "TPOT target in seconds")
     ssh_section(tree, derived, known_hosts=known_hosts, jump=jump, secrets_file=secrets_file)
+    document = {
+        "apiVersion": fleet_resource.API_VERSION,
+        "kind": fleet_resource.KIND,
+        "metadata": {"name": fleet_resource.NAME},
+        "spec": tree.root,
+    }
+    problems = spec_validator.check_document(document, target="ssh")
+    if problems:
+        raise ValueError("; ".join(problems))
     generated = {
         ROUTER_TOKEN_KEY: token_hex(32),
         ATTESTATION_KEY_KEY: token_hex(32),

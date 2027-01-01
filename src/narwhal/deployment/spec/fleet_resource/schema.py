@@ -28,6 +28,7 @@ from .rules import (
     string_field,
 )
 from .serving import (
+    AUTOSCALING,
     CALIBRATION,
     FABRIC,
     HAPROXY,
@@ -103,6 +104,7 @@ _SPEC = object_field(
             "Rules for ejecting and readmitting failing engines. Omitted fields keep the "
             "router's defaults",
         ),
+        "autoscaling": AUTOSCALING,
         "profiling": PROFILING,
         "profiles": router_settings.schema(
             "profiles",
@@ -149,6 +151,26 @@ _SPEC = object_field(
             "self.engines.apiKeySecret.name != self.controlTokenSecret.name || "
             "self.engines.apiKeySecret.key != self.controlTokenSecret.key",
             SHARED_SECRET,
+        ),
+        cel_rule(
+            "!has(self.autoscaling) || !has(self.autoscaling.minEngines) || "
+            "self.autoscaling.minEngines >= "
+            "((has(self.controller) && has(self.controller.minPrefill) "
+            "? self.controller.minPrefill : 1) + "
+            "(has(self.controller) && has(self.controller.minDecode) "
+            "? self.controller.minDecode : 1))",
+            "autoscaling.minEngines must be at least controller.minPrefill plus "
+            "controller.minDecode",
+        ),
+        cel_rule(
+            "!has(self.autoscaling) || !has(self.autoscaling.maxEngines) || "
+            "self.autoscaling.maxEngines >= "
+            "((has(self.controller) && has(self.controller.minPrefill) "
+            "? self.controller.minPrefill : 1) + "
+            "(has(self.controller) && has(self.controller.minDecode) "
+            "? self.controller.minDecode : 1))",
+            "autoscaling.maxEngines must be at least controller.minPrefill plus "
+            "controller.minDecode",
         ),
     ],
 )
@@ -279,6 +301,8 @@ _STATUS = object_field(
                             "remove",
                             "restart",
                             "reset",
+                            "cordon",
+                            "restore",
                         ],
                     ),
                     "job": string_field("The router-check Job's name", 63),
@@ -308,6 +332,32 @@ _STATUS = object_field(
             ),
             4,
             map_keys=["nonce"],
+        ),
+        "autoscaling": object_field(
+            "Autoscaling state",
+            {
+                "mode": string_field(
+                    "Scaling mode: warmStandby or statefulSet",
+                    32,
+                    enum=["warmStandby", "statefulSet"],
+                ),
+                "activeEngines": integer_field("Active engines on the primary router", 0, 1024),
+                "desiredEngines": integer_field(
+                    "Target active engines",
+                    0,
+                    1024,
+                ),
+                "cordonedEngines": integer_field("Cordoned engines in warm standby", 0, 1024),
+                "leaseHolder": string_field("Primary router pod", 253),
+                "membershipGeneration": integer_field(
+                    "Primary router's membership generation", 0, 2**31 - 1
+                ),
+                "lastAction": string_field("Last autoscaling action", 64),
+                "lastActionTime": string_field(
+                    "When autoscaling last changed fleet size", TIME, format="date-time"
+                ),
+                "error": string_field("Reason the last autoscaling check failed", 1024),
+            },
         ),
     },
 )

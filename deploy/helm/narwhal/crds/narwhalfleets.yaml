@@ -7,7 +7,7 @@ metadata:
     "app.kubernetes.io/name": "narwhal"
     "app.kubernetes.io/part-of": "narwhal"
   annotations:
-    "narwhal-inference.com/schema-sha256": "50b0672d7a1f15ba119125e4bdbe4d1f7741903f8e4df3d0b6e7c1dec58bda19"
+    "narwhal-inference.com/schema-sha256": "787c1b09ab3cd77041a5226f9fefa44aab25b33fe972cf5f062f91b522b32aeb"
 spec:
   group: "narwhal-inference.com"
   names:
@@ -270,6 +270,38 @@ spec:
                       x-kubernetes-validations:
                         - rule: "[has(self.persistentVolumeClaim), has(self.hostPath), has(self.nfs), has(self.csi)].filter(set, set).size() == 1"
                           message: "set exactly one of persistentVolumeClaim, hostPath, nfs or csi"
+                    warmStandby:
+                      type: "object"
+                      description: "Host-RAM checkpoint cache for cordon and restore"
+                      properties:
+                        enabled:
+                          type: "boolean"
+                          description: "Cache the checkpoint in host RAM"
+                          default: false
+                        sizeLimit:
+                          type: "string"
+                          description: "Host-RAM limit for the cached checkpoint, such as 96Gi"
+                          maxLength: 32
+                          pattern: "^(0*[1-9][0-9]*(\\.[0-9]+)?|0+\\.0*[1-9][0-9]*)(k|[MGTPE]|[KMGTPE]i)?$"
+                        minHostRamReserveGib:
+                          type: "integer"
+                          description: "Free host RAM in GiB to leave after caching the checkpoint"
+                          minimum: 1
+                          maximum: 1048576
+                          default: 32
+                        tmpfsPath:
+                          type: "string"
+                          description: "Host tmpfs directory for cached checkpoints, such as /mnt/narwhal-warm-standby. On Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes"
+                          maxLength: 4096
+                          pattern: "^(/[^/\\x00-\\x1f\\x7f-\\x9f]+)+$"
+                          x-kubernetes-validations:
+                            - rule: "!self.matches(r'(^|/)\\.\\.?(/|$)')"
+                              message: "must not hold a . or .. segment"
+                            - rule: "!self.matches(r'^/(proc|sys|dev|run|var/run|etc|boot|root|home|host|var/log|var/snap|opt/cni|var/lib/(kubelet|etcd|containerd|docker|containers|cri-o|crio|rancher|k0s|cni))(/|$)|^/(var|var/lib|opt)$')"
+                              message: "must not be or lie in a node's system, kubelet or container runtime directory"
+                      x-kubernetes-validations:
+                        - rule: "!(has(self.enabled) && self.enabled) || has(self.sizeLimit)"
+                          message: "set sizeLimit when warmStandby.enabled is true"
                     resources:
                       type: "object"
                       description: "The device plugins' extended resources, and the engine pods' RuntimeClass"
@@ -364,14 +396,24 @@ spec:
                         properties:
                           node:
                             type: "string"
-                            description: "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster deployments"
+                            description: "Host name in spec.ssh.hosts on SSH hosts, or node name on Kubernetes"
                             maxLength: 253
                             pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
                           gpus:
                             type: "integer"
-                            description: "GPUs for this engine, overriding engines.gpusPerEngine and default even splits"
+                            description: "This engine's GPU count, in place of engines.gpusPerEngine and the default even split"
                             minimum: 1
                             maximum: 64
+                          role:
+                            type: "string"
+                            description: "Initial role: prefill or decode (default: assigned by discover)"
+                            maxLength: 16
+                            enum:
+                              - "prefill"
+                              - "decode"
+                          pin:
+                            type: "boolean"
+                            description: "Keep this engine's role fixed and exclude it from autoscaling"
                           fabricInterface:
                             type: "string"
                             description: "The network interface that carries this engine's KV transfers, in place of engines.fabricInterface and the one discover derives"
@@ -530,7 +572,7 @@ spec:
                             maxLength: 128
                             pattern: "^NARWHAL_[A-Z0-9_]+$"
                             x-kubernetes-validations:
-                              - rule: "!self.matches(r'^NARWHAL_(NODE_[0-9]+_)?(KUBERNETES_.*|KUBECTL|HELM|ENGINE_(IMAGE|MODEL_NAME|PORT|LAUNCH_CONFIG)|ATTEST_PORT|KV_SIDE_CHANNEL_PORT|NCCL_PORT|UCX_TCP_PORT_RANGE|MODEL_(TREE_SHA256|PATH|SHA256|DIR|SOURCE(_.*)?)|URL|ATTESTATION_URL|IP|FABRIC_.*|RDMA_.*|RUN_DIR|ROUTER_.*|TTFT_S|TPOT_S|FIRST_TOKEN_MARGIN_S|PROFILE_.*|CALIBRATION_.*|STAGE_.*|TRIAL_.*|SSH.*|HOSTS|FLEET(_.*)?|LAUNCH_CONFIG|WHEEL.*|REQUIREMENTS.*|TOOLS_COMMIT|DEPLOYMENT_.*|ROLE|POD_.*|NODE_NAME|GPUS_PER_ENGINE|MEDIA_DOMAINS|.*(SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY).*|(.*_)?(TOKENS?|KEYS?|CREDS)(_.*)?)$')"
+                              - rule: "!self.matches(r'^NARWHAL_(NODE_[0-9]+_)?(KUBERNETES_.*|KUBECTL|HELM|ENGINE_(IMAGE|MODEL_NAME|PORT|LAUNCH_CONFIG)|ATTEST_PORT|KV_SIDE_CHANNEL_PORT|NCCL_PORT|UCX_TCP_PORT_RANGE|MODEL_(TREE_SHA256|PATH|SHA256|DIR|SOURCE(_.*)?)|URL|ATTESTATION_URL|IP|FABRIC_.*|RDMA_.*|RUN_DIR|ROUTER_.*|TTFT_S|TPOT_S|FIRST_TOKEN_MARGIN_S|PROFILE_.*|CALIBRATION_.*|STAGE_.*|TRIAL_.*|SSH.*|HOSTS|FLEET(_.*)?|LAUNCH_CONFIG|WHEEL.*|REQUIREMENTS.*|TOOLS_COMMIT|DEPLOYMENT_.*|ROLE|PIN|POD_.*|NODE_NAME|GPUS_PER_ENGINE|MEDIA_DOMAINS|WARM_STANDBY(_.*)?|AUTOSCALING(_.*)?|.*(SECRET|PASSWORD|PASSWD|CREDENTIAL|APIKEY).*|(.*_)?(TOKENS?|KEYS?|CREDS)(_.*)?)$')"
                                 message: "must not name a variable that another fleet field sets, or look like a credential: put credentials in engines.apiKeySecret or controlTokenSecret"
                           value:
                             type: "string"
@@ -653,7 +695,7 @@ spec:
                           maximum: 2147483647
                         dwellS:
                           type: "string"
-                          description: "Seconds an engine keeps its role after a change or a join; a move that restores min_prefill skips it. Default \"0.0\""
+                          description: "Seconds an engine keeps its role after a change or a join. A move that restores min_prefill or min_decode skips it. Default \"0.0\""
                           maxLength: 16
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
                         panicRatio:
@@ -1000,6 +1042,65 @@ spec:
                           description: "Latency ratio to the other engines that drifts. Default \"1.5\""
                           maxLength: 16
                           pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                autoscaling:
+                  type: "object"
+                  description: "Autoscaling for unpinned engines"
+                  properties:
+                    enabled:
+                      type: "boolean"
+                      description: "Scale unpinned engines from router demand"
+                      default: false
+                    minEngines:
+                      type: "integer"
+                      description: "Minimum active engines, at least controller.minPrefill plus controller.minDecode"
+                      minimum: 2
+                      maximum: 64
+                    maxEngines:
+                      type: "integer"
+                      description: "Maximum active engines"
+                      minimum: 2
+                      maximum: 64
+                    targetUtilization:
+                      type: "string"
+                      description: "Target utilization for unpinned engines, from 0 to 1"
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                      default: "0.75"
+                      x-kubernetes-validations:
+                        - rule: "double(self) > 0.0"
+                          message: "must be greater than 0"
+                        - rule: "double(self) <= 1.0"
+                          message: "must be at most 1"
+                    scaleDownStabilizationS:
+                      type: "string"
+                      description: "Seconds demand must stay below targetUtilization before scaling down"
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                      default: "300.0"
+                    pollIntervalS:
+                      type: "string"
+                      description: "Seconds between autoscaling checks"
+                      maxLength: 16
+                      pattern: "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"
+                      default: "15.0"
+                      x-kubernetes-validations:
+                        - rule: "double(self) > 0.0"
+                          message: "must be greater than 0"
+                    swingShapes:
+                      type: "array"
+                      description: "Unpinned engine groups that autoscaling may resize, such as gpu2"
+                      items:
+                        type: "string"
+                        description: "Engine group name"
+                        maxLength: 32
+                        pattern: "^gpu[1-9][0-9]*(-s[1-9][0-9]*)?$"
+                      maxItems: 64
+                      x-kubernetes-list-type: "atomic"
+                  x-kubernetes-validations:
+                    - rule: "!(has(self.enabled) && self.enabled) || (has(self.minEngines) && has(self.maxEngines))"
+                      message: "set minEngines and maxEngines when autoscaling.enabled is true"
+                    - rule: "!has(self.minEngines) || !has(self.maxEngines) || self.maxEngines >= self.minEngines"
+                      message: "maxEngines must be at least minEngines"
                 profiling:
                   type: "object"
                   description: "The profiling sweep. The sweep drops the lengths that do not fit an engine's live context"
@@ -1721,6 +1822,10 @@ spec:
                   message: "a cluster pulls spec.images.haproxy, so name it by registry digest, not image ID"
                 - rule: "!has(self.engines.apiKeySecret) || !has(self.controlTokenSecret) || self.engines.apiKeySecret.name != self.controlTokenSecret.name || self.engines.apiKeySecret.key != self.controlTokenSecret.key"
                   message: "controlTokenSecret must not name the Secret and key of engines.apiKeySecret; keep the control token in its own Secret"
+                - rule: "!has(self.autoscaling) || !has(self.autoscaling.minEngines) || self.autoscaling.minEngines >= ((has(self.controller) && has(self.controller.minPrefill) ? self.controller.minPrefill : 1) + (has(self.controller) && has(self.controller.minDecode) ? self.controller.minDecode : 1))"
+                  message: "autoscaling.minEngines must be at least controller.minPrefill plus controller.minDecode"
+                - rule: "!has(self.autoscaling) || !has(self.autoscaling.maxEngines) || self.autoscaling.maxEngines >= ((has(self.controller) && has(self.controller.minPrefill) ? self.controller.minPrefill : 1) + (has(self.controller) && has(self.controller.minDecode) ? self.controller.minDecode : 1))"
+                  message: "autoscaling.maxEngines must be at least controller.minPrefill plus controller.minDecode"
             status:
               type: "object"
               description: "State the controller observed. Per-instance detail stays in the run record."
@@ -2283,6 +2388,8 @@ spec:
                           - "remove"
                           - "restart"
                           - "reset"
+                          - "cordon"
+                          - "restore"
                       job:
                         type: "string"
                         description: "The router-check Job's name"
@@ -2340,6 +2447,54 @@ spec:
                   x-kubernetes-list-type: "map"
                   x-kubernetes-list-map-keys:
                     - "nonce"
+                autoscaling:
+                  type: "object"
+                  description: "Autoscaling state"
+                  properties:
+                    mode:
+                      type: "string"
+                      description: "Scaling mode: warmStandby or statefulSet"
+                      maxLength: 32
+                      enum:
+                        - "warmStandby"
+                        - "statefulSet"
+                    activeEngines:
+                      type: "integer"
+                      description: "Active engines on the primary router"
+                      minimum: 0
+                      maximum: 1024
+                    desiredEngines:
+                      type: "integer"
+                      description: "Target active engines"
+                      minimum: 0
+                      maximum: 1024
+                    cordonedEngines:
+                      type: "integer"
+                      description: "Cordoned engines in warm standby"
+                      minimum: 0
+                      maximum: 1024
+                    leaseHolder:
+                      type: "string"
+                      description: "Primary router pod"
+                      maxLength: 253
+                    membershipGeneration:
+                      type: "integer"
+                      description: "Primary router's membership generation"
+                      minimum: 0
+                      maximum: 2147483647
+                    lastAction:
+                      type: "string"
+                      description: "Last autoscaling action"
+                      maxLength: 64
+                    lastActionTime:
+                      type: "string"
+                      description: "When autoscaling last changed fleet size"
+                      maxLength: 64
+                      format: "date-time"
+                    error:
+                      type: "string"
+                      description: "Reason the last autoscaling check failed"
+                      maxLength: 1024
           required:
             - "spec"
           x-kubernetes-validations:

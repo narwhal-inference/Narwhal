@@ -10,7 +10,6 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
-from narwhal.files import digest as file_digest
 from narwhal.runtime.kubernetes_api import (
     CONFIG_MAP,
     DEPLOYMENT,
@@ -29,6 +28,7 @@ from ...pipeline import deployment_status, run_record, target_stages
 from ...pipeline.run_record import PASSED
 from ...pipeline.runner.context import StageContext
 from ...pipeline.runner.contract import Held, Outcome, Unobserved
+from ...spec import autoscaling as spec_autoscaling
 from ...spec.fleet_resource.identity import ROUTERS_ENV
 from .. import jobs, placement, rollout
 from .. import objects as kubernetes_objects
@@ -139,19 +139,35 @@ class Routers:
         )
         return [*kubernetes_objects.routers(fleet, settings), *kubernetes_objects.haproxy(fleet)]
 
+    def _fleet_bytes_with_autoscaling(self, raw: bytes) -> bytes:
+        auto = spec_autoscaling.from_env(self.deployment.env)
+        document = json.loads(raw.decode("utf-8"))
+        changed = False
+        if auto is not None:
+            desired = auto.to_fleet_config()
+            if document.get("autoscaling") != desired:
+                document["autoscaling"] = desired
+                changed = True
+        elif "autoscaling" in document:
+            document.pop("autoscaling", None)
+            changed = True
+        if not changed:
+            return raw
+        return (json.dumps(document, indent=2) + "\n").encode("utf-8")
+
     def router_start(self, context: StageContext) -> Outcome:
         """Apply router and HAProxy manifests, wait for rollout, and verify router responses."""
         cluster = self.deployment.cluster(context)
         fleet_path = self.deployment.measurement.limits_file(context)
         limits = context.outputs("fleet-limits")
-        fleet = limits / "fleet.json"
         engines = {
             role: context.product("engine_identity", role) for role in self.deployment.engines()
         }
         files = {name: (limits / name).read_bytes() for name in ROUTER_FILES}
+        files["fleet.json"] = self._fleet_bytes_with_autoscaling(files["fleet.json"])
         objects = self.router_objects(fleet_path, files)
         state = {
-            "fleet_sha256": file_digest(fleet),
+            "fleet_sha256": hashlib.sha256(files["fleet.json"]).hexdigest(),
             "fleet": fleet_path,
             "engines": engines,
             "objects_sha256": hashlib.sha256(

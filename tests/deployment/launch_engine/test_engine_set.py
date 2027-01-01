@@ -360,3 +360,375 @@ def test_engine_sets_preserves_single_set_schema_for_homogeneous_fleet(engine_ru
     runs = [engine_run(1), engine_run(2)]
 
     assert engine_sets(runs) == statefulset_values(runs)
+
+
+def test_engine_sets_preprepares_extra_swing_ordinal_pins_and_projected_maps(engine_run, tmp_path):
+    from narwhal.deployment.launch_engine.engine_set import engine_sets
+
+    run1 = engine_run(
+        1,
+        record_settings={"gpu_ids": ["0", "1", "2", "3"], "tensor_parallel_size": 4},
+        env_settings={
+            "NARWHAL_NODE_1_URL": "http://engine-gpu4-1.engines.serving.svc:8000",
+            "NARWHAL_NODE_1_ATTESTATION_URL": (
+                "http://engine-gpu4-1.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+    run2 = engine_run(
+        2,
+        record_settings={"gpu_ids": ["0", "1"], "tensor_parallel_size": 2},
+        env_settings={
+            "NARWHAL_NODE_2_URL": "http://engine-gpu2-2.engines.serving.svc:8000",
+            "NARWHAL_NODE_2_ATTESTATION_URL": (
+                "http://engine-gpu2-2.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+    run3 = engine_run(
+        3,
+        record_settings={"gpu_ids": ["2", "3"], "tensor_parallel_size": 2},
+        env_settings={
+            "NARWHAL_NODE_3_URL": "http://engine-gpu2-3.engines.serving.svc:8000",
+            "NARWHAL_NODE_3_ATTESTATION_URL": (
+                "http://engine-gpu2-3.engines.serving.svc:8010/v1/attestation"
+            ),
+        },
+    )
+
+    values = engine_sets([run1, run2, run3], extra_slots={"engine-gpu2": [4]})
+    tp2_set = values["sets"][1]
+    assert tp2_set["count"] == 2
+    assert tp2_set["preparedPods"] == ["engine-gpu2-2", "engine-gpu2-3", "engine-gpu2-4"]
+
+    for vol_name in ("narwhal-spec", "narwhal-hooks", "narwhal-pod", "narwhal-launch"):
+        vol = next(v for v in tp2_set["podTemplate"]["volumes"] if v["name"] == vol_name)
+        paths = [
+            item["path"] for s in vol["projected"]["sources"] for item in s["configMap"]["items"]
+        ]
+        assert any(p.startswith("engine-gpu2-4/") for p in paths), (vol_name, paths)
+
+    engine_c = next(c for c in tp2_set["podTemplate"]["containers"] if c["name"] == "engine")
+    pins = json.loads(engine_c["command"][-2].replace("$$", "$"))
+    assert sorted(pins) == ["engine-gpu2-2", "engine-gpu2-3", "engine-gpu2-4"]
+
+    spec_cm = next(
+        cm
+        for cm in tp2_set["configMaps"]
+        if cm["metadata"]["name"].startswith("narwhal-spec-engine-4-")
+    )
+    (tmp_path / "engine.json").write_text(spec_cm["data"]["engine.json"], encoding="utf-8")
+    namespace: dict = {}
+    exec(LAUNCHER_DEFINITIONS, namespace)
+    started = []
+    namespace["launch"](
+        str(tmp_path),
+        pins,
+        "engine",
+        {"NARWHAL_ROLE": "engine-gpu2-4", "NARWHAL_POD_IP": "10.1.0.9"},
+        lambda program, argv, environ: started.append((argv, environ)),
+    )
+    assert len(started) == 1
+    launch_vol = next(v for v in tp2_set["podTemplate"]["volumes"] if v["name"] == "narwhal-launch")
+    launch_cm_name = next(
+        s["configMap"]["name"]
+        for s in launch_vol["projected"]["sources"]
+        if any(item["path"] == "engine-gpu2-4/launch.json" for item in s["configMap"]["items"])
+    )
+    launch_cm = next(cm for cm in tp2_set["configMaps"] if cm["metadata"]["name"] == launch_cm_name)
+    extra_plan = json.loads(launch_cm["data"]["launch.json"])
+    assert extra_plan["role"] == "engine-4"
+    assert extra_plan["endpoint"] == "http://engine-gpu2-4.engines.serving.svc:8004"
+    assert (
+        extra_plan["attestation_url"]
+        == "http://engine-gpu2-4.engines.serving.svc:9004/v1/attestation"
+    )
+
+
+def test_engine_sets_extra_slot_rewrites_sglang_and_trtllm_ports(engine_run):
+    import hashlib
+
+    from narwhal.deployment.launch_engine.engine_set import _synthesize_slot_plan, engine_sets
+
+    sglang_plan = {
+        "role": "engine-1",
+        "name": "narwhal-engine-1",
+        "endpoint": "http://engine-1.engines.serving.svc:8001",
+        "attestation_url": "http://engine-1.engines.serving.svc:9001/v1/attestation",
+        "attestation_port": 9001,
+        "side_channel_port": 11001,
+        "nccl_port": 21001,
+        "args": ["--port", "8001", "--nccl-port", "21001"],
+        "env_sha256": "old",
+    }
+    sglang_env = "NARWHAL_SGLANG_BOOTSTRAP_PORT=11001\nUCX_TCP_PORT_RANGE=20000-20099\n"
+    extra_plan, _, extra_env, _, _, _, _, old_nccl, new_nccl = _synthesize_slot_plan(
+        sglang_plan,
+        sglang_env,
+        extra_ordinal=3,
+        extra_pod_name="engine-3",
+        service="engines",
+        namespace="serving",
+        ports={"engine": 8003, "attestation": 9003, "sideChannel": 11003, "nccl": 21003},
+    )
+    assert old_nccl == 21001
+    assert new_nccl == 21003
+    assert extra_plan["nccl_port"] == 21003
+    assert extra_plan["args"] == ["--port", "8003", "--nccl-port", "21003"]
+    assert "NARWHAL_SGLANG_BOOTSTRAP_PORT=11003" in extra_env
+
+    trtllm_env = "NARWHAL_TRTLLM_TRANSFER_PORT=11001\n"
+    _, _, trt_extra_env, *_ = _synthesize_slot_plan(
+        sglang_plan,
+        trtllm_env,
+        extra_ordinal=4,
+        extra_pod_name="engine-4",
+        service="engines",
+        namespace="serving",
+        ports={"sideChannel": 11004},
+    )
+    assert "NARWHAL_TRTLLM_TRANSFER_PORT=11004" in trt_extra_env
+
+    run1 = engine_run(1)
+    run2 = engine_run(2)
+    run2_manifest = json.loads((run2 / "kubernetes.json").read_text(encoding="utf-8"))
+    run2_plan = json.loads((run2 / "launch.json").read_text(encoding="utf-8"))
+    run2_plan["nccl_port"] = 21002
+    run2_plan["args"] = [*run2_plan.get("args", []), "--nccl-port", "21002"]
+    run2_plan_text = json.dumps(run2_plan)
+    (run2 / "launch.json").write_text(run2_plan_text, encoding="utf-8")
+    run2_manifest["plan_sha256"] = hashlib.sha256(run2_plan_text.encode("utf-8")).hexdigest()
+    for c in run2_manifest["podSpec"]["containers"]:
+        if c["name"] == "engine":
+            c["command"] = [*c["command"], "--nccl-port", "21002"]
+            c.setdefault("env", []).append(
+                {"name": "NARWHAL_SGLANG_BOOTSTRAP_PORT", "value": "11002"}
+            )
+    (run2 / "kubernetes.json").write_text(json.dumps(run2_manifest), encoding="utf-8")
+    run1_manifest = json.loads((run1 / "kubernetes.json").read_text(encoding="utf-8"))
+    for c in run1_manifest["podSpec"]["containers"]:
+        if c["name"] == "engine":
+            c["command"] = [*c["command"], "--nccl-port", "21001"]
+            c.setdefault("env", []).append(
+                {"name": "NARWHAL_SGLANG_BOOTSTRAP_PORT", "value": "11001"}
+            )
+    (run1 / "kubernetes.json").write_text(json.dumps(run1_manifest), encoding="utf-8")
+
+    values = engine_sets(
+        [run1, run2],
+        extra_slots={"engine": [3]},
+        extra_ports={3: {"sideChannel": 11003, "nccl": 21003}},
+    )
+    spec_cm = next(
+        cm
+        for cm in values["configMaps"]
+        if cm["metadata"]["name"].startswith("narwhal-spec-engine-3-")
+    )
+    engine_spec = json.loads(spec_cm["data"]["engine.json"])
+    assert "--nccl-port" in engine_spec["command"]
+    nccl_idx = engine_spec["command"].index("--nccl-port")
+    assert engine_spec["command"][nccl_idx + 1] == "21003"
+    env_map = {item["name"]: item["value"] for item in engine_spec.get("env", [])}
+    assert env_map["NARWHAL_SGLANG_BOOTSTRAP_PORT"] == "11003"
+
+
+def test_engine_sets_extra_slot_rewrites_dp_rpc_port_in_launch_and_spec(engine_run):
+    import hashlib
+
+    from narwhal.deployment.launch_engine.engine_set import _synthesize_slot_plan, engine_sets
+
+    dp_plan = {
+        "role": "engine-2",
+        "name": "narwhal-engine-2",
+        "endpoint": "http://engine-2.engines.serving.svc:8002",
+        "attestation_url": "http://engine-2.engines.serving.svc:9002/v1/attestation",
+        "attestation_port": 9002,
+        "side_channel_port": 5603,
+        "args": [
+            "--port",
+            "8002",
+            "--data-parallel-size",
+            "2",
+            "--data-parallel-rpc-port",
+            "29552",
+        ],
+        "env_sha256": "old",
+    }
+    extra_plan, _, _, *_ = _synthesize_slot_plan(
+        dp_plan,
+        "NIXL_SIDE_CHANNEL_PORT=5603\n",
+        extra_ordinal=4,
+        extra_pod_name="engine-4",
+        service="engines",
+        namespace="serving",
+        ports={"engine": 8004, "attestation": 9004, "sideChannel": 5607},
+    )
+    rpc_idx = extra_plan["args"].index("--data-parallel-rpc-port")
+    assert extra_plan["args"][rpc_idx + 1] == "29554"
+    assert extra_plan["side_channel_port"] == 5607
+
+    run1 = engine_run(1)
+    run2 = engine_run(2)
+    for ordinal, run_dir in ((1, run1), (2, run2)):
+        rpc_port = str(29550 + ordinal)
+        plan = json.loads((run_dir / "launch.json").read_text(encoding="utf-8"))
+        plan["args"] = [*plan.get("args", []), "--data-parallel-rpc-port", rpc_port]
+        plan_text = json.dumps(plan)
+        (run_dir / "launch.json").write_text(plan_text, encoding="utf-8")
+        manifest = json.loads((run_dir / "kubernetes.json").read_text(encoding="utf-8"))
+        manifest["plan_sha256"] = hashlib.sha256(plan_text.encode("utf-8")).hexdigest()
+        for c in manifest["podSpec"]["containers"]:
+            if c["name"] == "engine":
+                c["command"] = [*c["command"], "--data-parallel-rpc-port", rpc_port]
+        (run_dir / "kubernetes.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    values = engine_sets(
+        [run1, run2],
+        extra_slots={"engine": [3, 4]},
+        extra_ports={
+            3: {"sideChannel": 5605},
+            4: {"sideChannel": 5607},
+        },
+    )
+    launch_vol = next(v for v in values["podTemplate"]["volumes"] if v["name"] == "narwhal-launch")
+    for ordinal, expected_rpc in ((3, "29553"), (4, "29554")):
+        spec_cm = next(
+            cm
+            for cm in values["configMaps"]
+            if cm["metadata"]["name"].startswith(f"narwhal-spec-engine-{ordinal}-")
+        )
+        engine_spec = json.loads(spec_cm["data"]["engine.json"])
+        cmd_idx = engine_spec["command"].index("--data-parallel-rpc-port")
+        assert engine_spec["command"][cmd_idx + 1] == expected_rpc
+        launch_cm_name = next(
+            s["configMap"]["name"]
+            for s in launch_vol["projected"]["sources"]
+            if any(
+                item["path"] == f"engine-{ordinal}/launch.json" for item in s["configMap"]["items"]
+            )
+        )
+        launch_cm = next(
+            cm for cm in values["configMaps"] if cm["metadata"]["name"] == launch_cm_name
+        )
+        synth_plan = json.loads(launch_cm["data"]["launch.json"])
+        plan_idx = synth_plan["args"].index("--data-parallel-rpc-port")
+        assert synth_plan["args"][plan_idx + 1] == expected_rpc
+
+
+def test_engine_sets_extra_slot_rewrites_tcp_kv_events_in_plan_engine_and_runtime_check(
+    engine_run,
+):
+    from narwhal.deployment.launch_engine.engine_set import _synthesize_slot_plan, engine_sets
+
+    kv_cfg_2 = json.dumps(
+        {
+            "enable_kv_cache_events": True,
+            "buffer_steps": 1000,
+            "publisher": "zmq",
+            "endpoint": "tcp://127.0.0.1:27032",
+            "replay_endpoint": "tcp://127.0.0.1:27036",
+        }
+    )
+    dp_plan = {
+        "role": "engine-2",
+        "engine": "vllm",
+        "name": "narwhal-engine-2",
+        "endpoint": "http://engine-2.engines.serving.svc:8002",
+        "attestation_url": "http://engine-2.engines.serving.svc:9002/v1/attestation",
+        "attestation_port": 9002,
+        "side_channel_port": 5605,
+        "kv_events": {
+            "endpoint": "tcp://127.0.0.1:27032",
+            "replay_endpoint": "tcp://127.0.0.1:27036",
+        },
+        "args": [
+            "--port",
+            "8002",
+            "--data-parallel-size",
+            "4",
+            "--data-parallel-rpc-port",
+            "29552",
+            "--kv-events-config",
+            kv_cfg_2,
+        ],
+        "env_sha256": "old",
+    }
+    extra_plan, _, _, *_ = _synthesize_slot_plan(
+        dp_plan,
+        "VLLM_NIXL_SIDE_CHANNEL_PORT=5605\n",
+        extra_ordinal=4,
+        extra_pod_name="engine-4",
+        service="engines",
+        namespace="serving",
+        ports={"engine": 8004, "attestation": 9004, "sideChannel": 5613},
+    )
+    assert extra_plan["kv_events"] == {
+        "endpoint": "tcp://127.0.0.1:27096",
+        "replay_endpoint": "tcp://127.0.0.1:27100",
+    }
+    cfg_idx = extra_plan["args"].index("--kv-events-config")
+    assert json.loads(extra_plan["args"][cfg_idx + 1]) == {
+        "enable_kv_cache_events": True,
+        "buffer_steps": 1000,
+        "publisher": "zmq",
+        "endpoint": "tcp://127.0.0.1:27096",
+        "replay_endpoint": "tcp://127.0.0.1:27100",
+    }
+
+    dp_record = {
+        "gpu_ids": ["0", "1", "2", "3"],
+        "tensor_parallel_size": 1,
+        "data_parallel_size": 4,
+        "expert_parallel": True,
+        "runtime.kv_events": True,
+    }
+    run1 = engine_run(1, record_settings=dp_record)
+    run2 = engine_run(2, record_settings=dp_record)
+
+    values = engine_sets(
+        [run1, run2],
+        extra_slots={"engine": [3, 4]},
+        extra_ports={3: {"sideChannel": 5609}, 4: {"sideChannel": 5613}},
+    )
+    assert all(v["name"] != "kv-events" for v in values["podTemplate"]["volumes"])
+    launch_vol = next(v for v in values["podTemplate"]["volumes"] if v["name"] == "narwhal-launch")
+    for ordinal, expected_pub, expected_replay in (
+        (3, "tcp://127.0.0.1:27064", "tcp://127.0.0.1:27068"),
+        (4, "tcp://127.0.0.1:27096", "tcp://127.0.0.1:27100"),
+    ):
+        spec_cm = next(
+            cm
+            for cm in values["configMaps"]
+            if cm["metadata"]["name"].startswith(f"narwhal-spec-engine-{ordinal}-")
+        )
+        engine_spec = json.loads(spec_cm["data"]["engine.json"])
+        eng_cfg = json.loads(
+            engine_spec["command"][engine_spec["command"].index("--kv-events-config") + 1]
+        )
+        assert (eng_cfg["endpoint"], eng_cfg["replay_endpoint"]) == (expected_pub, expected_replay)
+        check_spec = json.loads(spec_cm["data"]["runtime-check.json"])
+        probe_args = next(
+            json.loads(part)
+            for part in check_spec["command"]
+            if part.startswith("[") and "--kv-events-config" in part
+        )
+        probe_cfg = json.loads(probe_args[probe_args.index("--kv-events-config") + 1])
+        assert (probe_cfg["endpoint"], probe_cfg["replay_endpoint"]) == (
+            expected_pub,
+            expected_replay,
+        )
+        launch_cm_name = next(
+            s["configMap"]["name"]
+            for s in launch_vol["projected"]["sources"]
+            if any(
+                item["path"] == f"engine-{ordinal}/launch.json" for item in s["configMap"]["items"]
+            )
+        )
+        launch_cm = next(
+            cm for cm in values["configMaps"] if cm["metadata"]["name"] == launch_cm_name
+        )
+        synth_plan = json.loads(launch_cm["data"]["launch.json"])
+        assert synth_plan["kv_events"] == {
+            "endpoint": expected_pub,
+            "replay_endpoint": expected_replay,
+        }

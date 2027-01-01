@@ -59,24 +59,32 @@ def _served_rps(profiles: Sequence[Profile], tpot_s: float, prompt: int) -> list
 
 
 def _prompt_rates(
-    profiles: Sequence[Profile], tpot_s: float, prompts: Sequence[int]
+    profiles: Sequence[Profile],
+    tpot_s: float,
+    prompts: Sequence[int],
+    *,
+    need_prefill: Sequence[bool] | None = None,
+    need_decode: Sequence[bool] | None = None,
 ) -> list[tuple[list[float], list[float]]] | None:
     """Return `(prefill_rates, decode_rates)` per prompt for `profiles`, or None if unpriced."""
+    req_p = need_prefill or (True,) * len(profiles)
+    req_d = need_decode or (True,) * len(profiles)
     table: list[tuple[list[float], list[float]]] = []
     for prompt in prompts:
-        if not all(
-            p.covers_prefill(prompt) and p.covers_output(REFERENCE_OUTPUT_TOKENS) for p in profiles
-        ):
-            return None
+        for profile, want_p, want_d in zip(profiles, req_p, req_d, strict=True):
+            if want_p and not profile.covers_prefill(prompt):
+                return None
+            if want_d and not profile.covers_output(REFERENCE_OUTPUT_TOKENS):
+                return None
         context = prompt + REFERENCE_OUTPUT_TOKENS / 2.0
         prefills: list[float] = []
         decodes: list[float] = []
-        for profile in profiles:
-            seconds = batched_prefill_seconds(profile, prompt)
-            decode = profile.decode_rps(tpot_s, context, REFERENCE_OUTPUT_TOKENS)
-            if not (seconds > 0.0 and decode > 0.0):
+        for profile, want_p, want_d in zip(profiles, req_p, req_d, strict=True):
+            seconds = batched_prefill_seconds(profile, prompt) if want_p else 0.0
+            decode = profile.decode_rps(tpot_s, context, REFERENCE_OUTPUT_TOKENS) if want_d else 0.0
+            if (want_p and not seconds > 0.0) or (want_d and not decode > 0.0):
                 return None
-            prefills.append(1.0 / seconds)
+            prefills.append(1.0 / seconds if seconds > 0.0 else 0.0)
             decodes.append(decode)
         table.append((prefills, decodes))
     return table
@@ -96,10 +104,21 @@ def _select_mixed_counts(
     engines = len(all_profiles)
     if not all_profiles or low > high or high >= engines or low < 1:
         return None
-    prompts = reference_prompts(all_profiles)
+    prefill_capable = (*fixed_prefill, *movable_decode)
+    prompts = reference_prompts(prefill_capable or all_profiles)
     if prompts is None:
         return None
-    rates = _prompt_rates(all_profiles, tpot_s, prompts)
+    need_p = (
+        *((True,) * len(fixed_prefill)),
+        *((False,) * len(fixed_decode)),
+        *((True,) * len(movable_decode)),
+    )
+    need_d = (
+        *((False,) * len(fixed_prefill)),
+        *((True,) * len(fixed_decode)),
+        *((True,) * len(movable_decode)),
+    )
+    rates = _prompt_rates(all_profiles, tpot_s, prompts, need_prefill=need_p, need_decode=need_d)
     if rates is None:
         return None
 

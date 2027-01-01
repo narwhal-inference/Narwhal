@@ -26,6 +26,7 @@ spec:
   controller:
   serving:
   recovery:
+  autoscaling:
   profiling:
   profiles:
   calibration:
@@ -69,6 +70,7 @@ A local fleet file has `local` in place of `engines`, and of the other sections 
 | `controller` | [SLO and role control](role-control.md) | The role controller of the routers. |
 | `serving` | [Serving](serving.md) | Admission, the queue, retries and request limits of the routers. |
 | `recovery` | [Engine recovery](recovery.md) | Rules for ejecting and readmitting failing engines. |
+| `autoscaling` | This page | Autoscaling for unpinned engines. |
 | `profiling` | [Profiling, calibration and fabric](measurement.md) | The profiling sweep. |
 | `profiles` | [Profiling, calibration and fabric](measurement.md) | Maximum fit errors accepted by the profile stage. |
 | `calibration` | [Profiling, calibration and fabric](measurement.md) | The first-token calibration. |
@@ -93,6 +95,8 @@ The NarwhalFleet custom resource definition (CRD) enforces these rules, so the A
 - A cluster pulls `spec.engines.image`, so name it by registry digest, not image ID.
 - A cluster pulls `spec.images.haproxy`, so name it by registry digest, not image ID.
 - `controlTokenSecret` must not name the Secret and key of `engines.apiKeySecret`; keep the control token in its own Secret.
+- `autoscaling.minEngines` must be at least `controller.minPrefill` plus `controller.minDecode`.
+- `autoscaling.maxEngines` must be at least `controller.minPrefill` plus `controller.minDecode`.
 
 ## `spec.release`
 
@@ -126,6 +130,23 @@ The router pair on Kubernetes.
 | `routers.requests.memory` | | Kubernetes quantity, at most 32 characters | Memory request (default 512Mi). |
 
 - `routers`: `spec.routers.size` is required with `spec.routers.storageClassName`.
+
+## `spec.autoscaling`
+
+Autoscaling for unpinned engines.
+
+| Field | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `autoscaling.enabled` | `false` | `true` or `false` | Scale unpinned engines from router demand. |
+| `autoscaling.minEngines` | | 2 to 64 | Minimum active engines, at least `controller.minPrefill` plus `controller.minDecode`. |
+| `autoscaling.maxEngines` | | 2 to 64 | Maximum active engines. |
+| `autoscaling.targetUtilization` | `"0.75"` | Decimal, greater than 0 | Target utilization for unpinned engines, from 0 to 1. |
+| `autoscaling.scaleDownStabilizationS` | `"300.0"` | Decimal, 0 or greater | Seconds demand must stay below `targetUtilization` before scaling down. |
+| `autoscaling.pollIntervalS` | `"15.0"` | Decimal, greater than 0 | Seconds between autoscaling checks. |
+| `autoscaling.swingShapes` | | List of up to 64; each engine group name, such as `gpu2`, at most 32 characters | Unpinned engine groups that autoscaling may resize, such as gpu2. |
+
+- `autoscaling`: set `minEngines` and `maxEngines` when `autoscaling.enabled` is true.
+- `autoscaling`: `maxEngines` must be at least `minEngines`.
 
 ## `spec.controlTokenSecret`
 

@@ -481,3 +481,165 @@ def test_fleet_watch_reader_supports_slo_sparklines_scrolling_filter_help_and_no
     assert "↑/↓ PgUp/PgDn" in rendered
     assert "+" in rendered
     assert "more" in rendered
+
+
+def test_watch_renders_cordoned_warm_standby_and_autoscaling_themed_and_no_color(tmp_path):
+    import io
+    import re
+
+    from rich.console import Console
+
+    from narwhal.dev import watch as dev_watch
+    from narwhal.fleet import autoscaling as fleet_autoscaling
+    from narwhal.fleet import warm_standby as fleet_warm_standby
+    from narwhal.fleet.watch import enrich_state_with_run_stores
+    from narwhal.terminal.console import DARK_THEME, NO_COLOR_THEME
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    fleet_warm_standby.CordonStore(run_dir).record(
+        fleet_warm_standby.CordonedEngine(
+            iid="n3",
+            role="engine-3",
+            node="host-c",
+            cordoned_at="2026-04-01T12:00:00Z",
+            model_tree_sha256="a" * 64,
+            warm_standby_path="/mnt/narwhal-warm-standby",
+        )
+    )
+    auto_store = fleet_autoscaling.AutoscalingStore(run_dir)
+    auto_store.save(
+        fleet_autoscaling.AutoscalingState(
+            scale_down_since=100.0,
+            in_flight=fleet_autoscaling.InFlightScale(
+                direction="scale_in",
+                engine="n2",
+                role="engine-2",
+                mode="warmStandby",
+                started_generation=4,
+                started_holder="router-0",
+                phase="draining",
+            ),
+            last_holder="router-0",
+        )
+    )
+    base_state = {
+        "pools": {"prefill": ["n1"], "decode": ["n2"]},
+        "resident": {"n1": {"prefill": 2, "decode": 0}, "n2": {"prefill": 0, "decode": 1}},
+        "ha": {"role": "primary", "epoch": 4, "holder": "router-0", "blocked": False},
+        "autoscaling": {
+            "enabled": True,
+            "advisory": False,
+            "min_engines": 2,
+            "max_engines": 6,
+            "active_total": 2,
+            "desired_total": 3,
+            "scale_down_stabilization_s": 120.0,
+        },
+    }
+    enriched = enrich_state_with_run_stores(base_state, run_dir, now=150.0)
+    shown = dev_watch.view(None, dev_watch.parse(150.0, enriched, "narwhal_served_total 5\n"))
+
+    assert any(e["iid"] == "n3" and e["state"] == "cordoned" for e in shown["engines"])
+    assert shown["autoscaling"]["lease_holder"] == "router-0"
+    assert shown["autoscaling"]["stabilization_remaining_s"] == 70.0
+    assert shown["autoscaling"]["transition"]["engine"] == "n2"
+
+    plain = dev_watch.render(shown, "http://127.0.0.1:8000", "narwhal fleet watch")
+    assert "1 cordoned" in plain
+    assert "cordoned (warm-standby)" in plain
+    assert "autoscaling" in plain
+    assert "active 2/3 desired (2..6)" in plain
+    assert "scale_in n2 (draining)" in plain
+    assert "stabilizing 70s" in plain
+    assert "lease router-0" in plain
+
+    cells_ascii = dev_watch.history_cells(["standby"], states=["cordoned"], no_color=True)
+    assert cells_ascii == [("~", "")]
+    cells_color = dev_watch.history_cells(["standby"], states=["cordoned"], no_color=False)
+    assert cells_color[0][0] == "░"
+
+    ctx = dev_watch.Context(run_dir, "http://127.0.0.1:8000", "demo-model", None, interval=1.0)
+    buf_dark = io.StringIO()
+    con_dark = Console(file=buf_dark, width=100, height=28, force_terminal=True, color_system="256")
+    con_dark.print(dev_watch.panel(shown, ctx, [], theme=DARK_THEME, no_color=False, max_height=28))
+    dark_out = buf_dark.getvalue()
+    assert "1 cordoned" in dark_out
+    assert "AUTOSCALE ON" in dark_out
+    assert "2..6" in dark_out
+    assert "lease router-0" in dark_out
+
+    buf_nc = io.StringIO()
+    con_nc = Console(
+        file=buf_nc, width=80, height=24, force_terminal=False, no_color=True, color_system=None
+    )
+    con_nc.print(
+        dev_watch.panel(shown, ctx, [], theme=NO_COLOR_THEME, no_color=True, max_height=24)
+    )
+    nc_out = buf_nc.getvalue()
+    assert not re.search(r"\x1b\[[0-9;]*m", nc_out)
+    assert "[~1 cordoned]" in nc_out
+    assert "[~standby]" in nc_out
+    assert "[~cordoned]" in nc_out
+    assert "[AUTOSCALE ON]" in nc_out
+    assert len(nc_out.rstrip("\n").splitlines()) <= 24
+
+
+def test_enrich_state_handles_cold_cordon_expired_stabilization_and_live_precedence(tmp_path):
+    from narwhal.dev import watch as dev_watch
+    from narwhal.fleet import autoscaling as fleet_autoscaling
+    from narwhal.fleet import warm_standby as fleet_warm_standby
+    from narwhal.fleet.watch import enrich_state_with_run_stores
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    store = fleet_warm_standby.CordonStore(run_dir)
+    store.record(
+        fleet_warm_standby.CordonedEngine(
+            iid="n3",
+            role="engine-3",
+            node="host-c",
+            cordoned_at="2026-04-01T12:00:00Z",
+            model_tree_sha256="a" * 64,
+            warm_standby_path="",
+        )
+    )
+    store.record(
+        fleet_warm_standby.CordonedEngine(
+            iid="n1",
+            role="engine-1",
+            node="host-a",
+            cordoned_at="2026-04-01T11:00:00Z",
+            model_tree_sha256="a" * 64,
+            warm_standby_path="/mnt/ws",
+        )
+    )
+    fleet_autoscaling.AutoscalingStore(run_dir).save(
+        fleet_autoscaling.AutoscalingState(scale_down_since=100.0, in_flight=None, last_holder="r0")
+    )
+
+    base_state = {
+        "pools": {"prefill": ["n1"], "decode": ["n2"]},
+        "resident": {"n1": {"prefill": 1, "decode": 0}, "n2": {"prefill": 0, "decode": 1}},
+    }
+    enriched = enrich_state_with_run_stores(base_state, run_dir, now=500.0)
+    assert "autoscaling" not in enriched
+    assert [row["iid"] for row in enriched["cordoned"]] == ["n3"]
+    assert enriched["cordoned"][0]["warm_standby"] is False
+
+    conflicting_state = {
+        **base_state,
+        "cordoned": [
+            {"iid": "n1", "node": "host-a", "warm_standby": True},
+            {"iid": "n3", "node": "host-c", "warm_standby": False},
+        ],
+    }
+    shown = dev_watch.view(
+        None, dev_watch.parse(500.0, conflicting_state, "narwhal_served_total 5\n")
+    )
+    by_id = {row["iid"]: row for row in shown["engines"]}
+    assert by_id["n1"]["state"] == "live"
+    assert by_id["n1"]["role"] == "prefill"
+    assert by_id["n3"]["state"] == "cordoned"
+    assert by_id["n3"]["warm_standby"] is False
+    assert [row["iid"] for row in shown["cordoned"]] == ["n3"]

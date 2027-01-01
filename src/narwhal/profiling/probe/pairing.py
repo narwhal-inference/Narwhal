@@ -243,14 +243,19 @@ async def paired_transport(
     specs: list[EngineSpec],
     *,
     timeout_s: float,
+    attestation_transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[PairedTransport | None, dict[str, dict[str, Any]]]:
     """Build a `PairedTransport` (when `kv` is concurrent) and fetch attested launches."""
     if not kv.concurrent:
         if dialect.context_limit_flag is None:
             return None, {}
-        return None, await attested_launches(specs, timeout_s=timeout_s)
+        return None, await attested_launches(
+            specs, timeout_s=timeout_s, transport=attestation_transport
+        )
     pairing = PairedTransport(inner(), kv, dialect)
-    return pairing, await attested_launches(specs, timeout_s=timeout_s)
+    return pairing, await attested_launches(
+        specs, timeout_s=timeout_s, transport=attestation_transport
+    )
 
 
 def _rebuilt(request: httpx.Request, url: str, body: dict[str, Any]) -> httpx.Request:

@@ -1,0 +1,1 @@
+The router saves `recovery.state_path` when an async engine drain finishes, and `narwhal deploy` passes `--resume` to single-router SSH fleets so restarts keep live membership. Standby routers also load `recovery.state_path` on startup without blocking takeover from a lower-generation primary.

@@ -506,6 +506,7 @@ class Routers:
             host.id,
             "--deployment-status",
             "{root}/" + deployment_status.HOST_PATH,
+            "--resume",
         ]
         started = self.deployment.supervised.supervise(
             context,

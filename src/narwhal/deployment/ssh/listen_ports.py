@@ -39,9 +39,9 @@ from ..capacity.fabric_budget import TEST_PORT
 from ..model_fetch import SOURCE_ENV
 from ..pipeline import run_record, supervision
 from ..provision import images
-from ..provision.discovery import nccl_port, value
+from ..provision.discovery import dp_rpc_port, nccl_port, value
 from ..spec.hosts import SSH, Host
-from ..spec.topology import default_ports
+from ..spec.topology import default_ports, engine_dp_size
 
 OPERATION = "check Docker, the fleet's ports and what its stages need"
 TLS_URL = "NARWHAL_LOAD_BALANCER_TLS_URL"
@@ -145,20 +145,36 @@ def wanted(env: Mapping[str, str], hosts: Sequence[Host]) -> dict[str, list[Port
         for role in host.roles:
             if role.startswith("engine-"):
                 n = int(role.split("-")[1])
-                defaults = default_ports(n)
+                defaults = default_ports(n, env)
+                dp = engine_dp_size(env, n)
                 for name, what, process in _ENGINE_PORTS:
                     number = value(env, n, name, defaults[name])
                     if number.isdecimal():
-                        ports.append(
-                            Port(
-                                int(number),
-                                what.format(role=role, n=n),
-                                process.format(role=role, n=n),
+                        base = int(number)
+                        if name == "KV_SIDE_CHANNEL_PORT" and dp > 1:
+                            for rank in range(dp):
+                                label = (
+                                    what.format(role=role, n=n)
+                                    if rank == 0
+                                    else f"{what.format(role=role, n=n)} (DP rank {rank})"
+                                )
+                                ports.append(
+                                    Port(base + rank, label, process.format(role=role, n=n))
+                                )
+                        else:
+                            ports.append(
+                                Port(
+                                    base,
+                                    what.format(role=role, n=n),
+                                    process.format(role=role, n=n),
+                                )
                             )
-                        )
                 nccl = nccl_port(env, n, defaults["NCCL_PORT"])
                 if nccl is not None and nccl.isdecimal():
                     ports.append(Port(int(nccl), f"{role}'s NCCL rendezvous", role))
+                rpc = dp_rpc_port(env, n)
+                if rpc is not None and rpc.isdecimal():
+                    ports.append(Port(int(rpc), f"{role}'s data-parallel RPC", role))
                 continue
             url = {
                 "router": "NARWHAL_ROUTER_URL",

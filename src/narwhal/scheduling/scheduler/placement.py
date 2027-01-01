@@ -529,7 +529,8 @@ class GlobalScheduler:
         load = math.fsum(
             phase_load(instance) * weights.get(instance.iid, 1.0) for instance in doing
         )
-        return load / (denom or total_weight)
+        scale = denom or total_weight
+        return load / scale if scale > 0.0 else 0.0
 
     def decode_exclusion(self, request: Request, exclude: Collection[str] = ()) -> set[str]:
         """Return engine IDs excluded from decode placement for `request`."""

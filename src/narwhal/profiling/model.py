@@ -534,6 +534,20 @@ def profile_shape(profile: Profile) -> tuple[object, ...]:
     return shape
 
 
+def has_prefill_model(profile: Profile) -> bool:
+    """Return True when `profile` carries a measured or nominal prefill latency model."""
+    return (profile.ttft_a, profile.ttft_b, profile.ttft_c) != (0.0, 0.0, 0.0)
+
+
+def has_decode_model(profile: Profile) -> bool:
+    """Return True when `profile` carries a measured or nominal decode latency model."""
+    return (profile.tpot_slope, profile.tpot_request_slope, profile.tpot_intercept) != (
+        0.0,
+        0.0,
+        0.0,
+    )
+
+
 def profiles_homogeneous(profiles: Sequence[Profile]) -> bool:
     """Return True when every profile in `profiles` shares one capacity signature."""
     if len(profiles) <= 1:

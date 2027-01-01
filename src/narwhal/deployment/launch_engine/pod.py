@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
-from collections.abc import Sequence
-from pathlib import Path
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 ROOT = Path(__file__).parent.parent
@@ -19,6 +23,10 @@ HOOKS = Path("/narwhal-hooks")
 TOOLS = Path("/narwhal-pod")
 STATE = Path("/narwhal-state")
 MODEL = Path("/model")
+WARM_STANDBY = Path("/narwhal-warm-standby")
+WARM_STANDBY_MODEL = WARM_STANDBY / "model"
+WARM_STANDBY_MANIFEST = WARM_STANDBY / "manifest.json"
+WARM_STANDBY_ENV = "NARWHAL_WARM_STANDBY"
 ENGINE = Path("/narwhal-engine")
 PROC = Path("/proc")
 VERBS_DEVICES = Path("/dev/infiniband")
@@ -163,13 +171,208 @@ def hand_over(user: int) -> None:
     directory.chmod(0o775)
 
 
+def _warm_standby_enabled() -> bool:
+    return os.environ.get(WARM_STANDBY_ENV) == "1"
+
+
+def _warm_excluded(relative: PurePosixPath) -> bool:
+    return relative.parts[:2] == (".cache", "huggingface")
+
+
+@contextmanager
+def _warm_lock(root: Path) -> Iterator[None]:
+    lock_path = root / ".model.narwhal-lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _copy_checkpoint_tree(source: Path, destination: Path) -> None:
+    if not source.is_dir() or source.is_symlink():
+        raise StepFailure(f"checkpoint source {source} is not a directory")
+    for path in sorted(source.rglob("*")):
+        relative = PurePosixPath(path.relative_to(source).as_posix())
+        if _warm_excluded(relative):
+            continue
+        info = path.lstat()
+        target = destination.joinpath(*relative.parts)
+        if stat.S_ISDIR(info.st_mode):
+            target.mkdir(mode=0o755, parents=True, exist_ok=True)
+        elif stat.S_ISREG(info.st_mode):
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            with path.open("rb") as src:
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+                with os.fdopen(fd, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
+        else:
+            raise StepFailure(f"checkpoint entry {relative} is not a regular file or directory")
+
+
+def _write_warm_manifest(path: Path, manifest: dict) -> None:
+    pending = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}")
+    payload = {
+        "model_tree_sha256": str(manifest["model_tree_sha256"]),
+        "status_sha256": str(manifest["status_sha256"]),
+        "file_count": int(manifest["file_count"]),
+        "bytes_verified": int(manifest["bytes_verified"]),
+    }
+    pending.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    pending.chmod(0o644)
+    os.replace(pending, path)
+
+
+def _read_warm_manifest(path: Path) -> dict | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        loaded = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _stage_warm_standby(checkpoint_mod: ModuleType, expected: str) -> tuple[bool, dict]:
+    ws_root = local(WARM_STANDBY)
+    ws_model = local(WARM_STANDBY_MODEL)
+    ws_manifest = local(WARM_STANDBY_MANIFEST)
+    if not ws_root.is_dir():
+        raise StepFailure(f"warm-standby volume {WARM_STANDBY} is not mounted")
+    with _warm_lock(ws_root):
+        recorded = _read_warm_manifest(ws_manifest)
+        if (
+            recorded is not None
+            and recorded.get("model_tree_sha256") == expected
+            and ws_model.is_dir()
+            and not ws_model.is_symlink()
+        ):
+            try:
+                live = checkpoint_mod.inspect_checkpoint(ws_model, contained=True)
+            except (OSError, ValueError):
+                live = None
+            if live is not None and live.get("model_tree_sha256") == expected:
+                return True, live
+        source_manifest = checkpoint_mod.inspect_checkpoint(local(MODEL), contained=True)
+        if source_manifest["model_tree_sha256"] != expected:
+            raise StepFailure(
+                f"the model files under {MODEL} differ from the launch plan's tree digest"
+            )
+        for entry in ws_root.iterdir():
+            if (
+                entry.name.startswith(".model.narwhal-")
+                and entry.is_dir()
+                and not entry.is_symlink()
+            ):
+                shutil.rmtree(entry)
+        temporary = ws_root / f".model.narwhal-{uuid.uuid4().hex}"
+        temporary.mkdir(mode=0o755)
+        try:
+            _copy_checkpoint_tree(local(MODEL), temporary)
+            staged = checkpoint_mod.inspect_checkpoint(temporary, contained=True)
+            if staged["model_tree_sha256"] != expected:
+                raise StepFailure(
+                    f"the staged warm-standby files under {WARM_STANDBY_MODEL} differ from the "
+                    "launch plan's tree digest"
+                )
+            old = ws_root / f".model.narwhal-old-{uuid.uuid4().hex}"
+            if ws_model.exists() or ws_model.is_symlink():
+                os.rename(ws_model, old)
+            os.rename(temporary, ws_model)
+            _write_warm_manifest(ws_manifest, staged)
+            if old.exists() or old.is_symlink():
+                if old.is_dir() and not old.is_symlink():
+                    shutil.rmtree(old)
+                else:
+                    old.unlink()
+        finally:
+            if temporary.exists():
+                shutil.rmtree(temporary)
+        return False, staged
+
+
+def _verify_warm_standby_for_serve(expected: str) -> None:
+    ws_model = local(WARM_STANDBY_MODEL)
+    ws_manifest = local(WARM_STANDBY_MANIFEST)
+    if not ws_model.is_dir() or ws_model.is_symlink():
+        raise StepFailure(
+            f"warm-standby model directory {WARM_STANDBY_MODEL} is missing or evicted"
+        )
+    recorded = _read_warm_manifest(ws_manifest)
+    if recorded is None or recorded.get("model_tree_sha256") != expected:
+        raise StepFailure(
+            f"warm-standby manifest {WARM_STANDBY_MANIFEST} is missing or differs from the launch "
+            "plan's tree digest"
+        )
+    try:
+        live = delivered_module("checkpoint").inspect_checkpoint(ws_model, contained=True)
+    except (OSError, ValueError) as error:
+        raise StepFailure(
+            f"warm-standby model verification failed under {WARM_STANDBY_MODEL}: {error}"
+        ) from error
+    if live.get("model_tree_sha256") != expected:
+        raise StepFailure(
+            f"warm-standby model files under {WARM_STANDBY_MODEL} differ from the launch plan's "
+            "tree digest"
+        )
+
+
+def _rewrite_model_args(arguments: list[str], target: str) -> list[str]:
+    source = str(MODEL)
+    prefix = source + "/"
+    rewritten: list[str] = []
+    for arg in arguments:
+        if arg == source:
+            rewritten.append(target)
+        elif arg.startswith(prefix):
+            rewritten.append(target + "/" + arg.removeprefix(prefix))
+        elif "=" in arg:
+            flag, value = arg.split("=", 1)
+            if value == source:
+                rewritten.append(f"{flag}={target}")
+            elif value.startswith(prefix):
+                rewritten.append(f"{flag}={target}/{value.removeprefix(prefix)}")
+            else:
+                rewritten.append(arg)
+        else:
+            rewritten.append(arg)
+    return rewritten
+
+
 def checkpoint(user: int) -> int:
-    """Hash pod model files, write checkpoint.json, and verify model_tree_sha256."""
+    """Hash model files, stage the warm-standby cache if enabled, and write `checkpoint.json`."""
     hand_over(user)
     plan, plan_sha256 = launch_plan()
     header = record_header(plan_sha256)
+    checkpoint_mod = delivered_module("checkpoint")
+    if _warm_standby_enabled():
+        try:
+            cache_hit, ws_manifest = _stage_warm_standby(checkpoint_mod, plan["model_tree_sha256"])
+            source_status = checkpoint_mod.checkpoint_status(local(MODEL), contained=True)
+        except (OSError, ValueError, StepFailure) as error:
+            message = f"checkpoint inspection failed: {error}"
+            write_record(CHECKPOINT_RECORD, {**header, "error": message})
+            return fail(message)
+        write_record(
+            CHECKPOINT_RECORD,
+            {
+                **header,
+                "model_tree_sha256": ws_manifest["model_tree_sha256"],
+                "status_sha256": source_status,
+                "file_count": ws_manifest["file_count"],
+                "bytes_verified": ws_manifest["bytes_verified"],
+                "warm_standby": {
+                    "cache_hit": cache_hit,
+                    "path": str(WARM_STANDBY_MODEL),
+                    "model_tree_sha256": ws_manifest["model_tree_sha256"],
+                    "status_sha256": ws_manifest["status_sha256"],
+                },
+            },
+        )
+        return 0
     try:
-        manifest = delivered_module("checkpoint").inspect_checkpoint(local(MODEL), contained=True)
+        manifest = checkpoint_mod.inspect_checkpoint(local(MODEL), contained=True)
     except (OSError, ValueError, StepFailure) as error:
         message = f"checkpoint inspection failed: {error}"
         write_record(CHECKPOINT_RECORD, {**header, "error": message})
@@ -425,6 +628,13 @@ def serve(variables: list[str], arguments: list[str]) -> int:
         return fail(f"the recorded runtime check output fails: {error}")
     if judged != checked["verdict"]:
         return fail("the recorded verdict differs from the recorded runtime check output")
+    launch_args = arguments
+    if _warm_standby_enabled():
+        try:
+            _verify_warm_standby_for_serve(plan["model_tree_sha256"])
+        except StepFailure as error:
+            return fail(str(error))
+        launch_args = _rewrite_model_args(arguments, str(WARM_STANDBY_MODEL))
     directory = process_directory()
     inspect(plan, plan_sha256, device, directory)
     os.environ["UCX_NET_DEVICES"] = device["ucx_net_devices"]
@@ -437,7 +647,7 @@ def serve(variables: list[str], arguments: list[str]) -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     tee(directory / STARTUP_LOG, variables)
-    os.execv(sys.executable, ["python3", *arguments])
+    os.execv(sys.executable, ["python3", *launch_args])
 
 
 def main(argv: list[str]) -> int:

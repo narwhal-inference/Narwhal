@@ -47,7 +47,13 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
                     [--interface NAME] [--run RUN] [--template NAME] [--engine-count N]
                     [--port-base PORT] [--accelerator BUILD] [--hosts HOST[,HOST...]]
                     [--known-hosts FILE] [--jump DESTINATION] [--model PATH] [--engine-key]
-                    [--backend NAME] [--transport {ucx_tcp,ucx_rdma}]
+                    [--backend NAME] [--transport {ucx_tcp,ucx_rdma}] [--warm-standby]
+                    [--warm-standby-size-limit SIZE] [--warm-standby-tmpfs-path PATH]
+                    [--warm-standby-min-ram-reserve-gib GIB] [--autoscale] [--min-engines N]
+                    [--max-engines N] [--target-utilization FRACTION]
+                    [--scale-down-stabilization SECONDS] [--autoscale-poll-interval SECONDS]
+                    [--swing-shape SHAPE[,SHAPE...]] [--node NAME[,NAME...]]
+                    [--node-role ENGINE=ROLE] [--node-pin ENGINE]
 ```
 
 | Option | Type | Default | Description |
@@ -80,6 +86,20 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--engine-key` | flag | | Generate an engine API key in the secrets file for `--target ssh`. |
 | `--backend` | string | backend from the launch policy | Engine backend in `NARWHAL_ENGINE_BACKEND` for `--target ssh` or `--target kubernetes`. |
 | `--transport` | `ucx_tcp` or `ucx_rdma` | | KV-handoff transport in `NARWHAL_TRANSFER_TRANSPORT` for `--target ssh` or `--target kubernetes`. With `ucx_tcp` on SSH hosts, init caps context at 8192 tokens unless one NVLink host runs all engines. By default discover selects `ucx_rdma` across hosts with an HCA, or `ucx_tcp` otherwise. |
+| `--warm-standby` | flag | | Enable host-RAM checkpoint caching in spec.engines.warmStandby for `--target ssh` or `--target kubernetes`. |
+| `--warm-standby-size-limit` | string | | Host-RAM limit in spec.engines.warmStandby.sizeLimit, such as 96Gi. |
+| `--warm-standby-tmpfs-path` | string | | Host tmpfs directory in spec.engines.warmStandby.tmpfsPath. |
+| `--warm-standby-min-ram-reserve-gib` | integer | 32 | Free host RAM in GiB to leave in spec.engines.warmStandby.minHostRamReserveGib. |
+| `--autoscale` | flag | | Enable autoscaling in spec.autoscaling for `--target ssh` or `--target kubernetes`. |
+| `--min-engines` | integer | | Minimum active engines in spec.autoscaling.minEngines. |
+| `--max-engines` | integer | | Maximum active engines in spec.autoscaling.maxEngines. |
+| `--target-utilization` | string | | Target utilization from 0 to 1 in spec.autoscaling.targetUtilization. |
+| `--scale-down-stabilization` | string | | Seconds below target utilization before scaling down in spec.autoscaling.scaleDownStabilizationS. |
+| `--autoscale-poll-interval` | string | | Seconds between autoscaling checks in spec.autoscaling.pollIntervalS. |
+| `--swing-shape` | string, repeatable | | Unpinned engine groups to scale in spec.autoscaling.swingShapes, such as gpu2. |
+| `--node` | string, repeatable | | Node names for spec.engines.nodes on `--target kubernetes`. |
+| `--node-role` | `ENGINE=ROLE`, repeatable | | Initial role (prefill or decode) for one engine in spec.engines.nodes, such as 1=prefill. |
+| `--node-pin` | integer, repeatable | | Pin an engine by name or 1-based index in spec.engines.nodes (repeatable). |
 
 With no options on an interactive terminal, `init` opens an in-place setup stepper across `local`, `ssh`, and `kubernetes`.
 
@@ -93,13 +113,15 @@ With `--target ssh`:
 - `--skip-signature-check` needs `--release-manifest`.
 - The variable in `--model-token-env` is set and not empty.
 - `--gpus-per-engine` is at least 1.
+- `--warm-standby` requires `--warm-standby-size-limit`, and `--autoscale` requires `--min-engines` and `--max-engines`.
+- `--node-role` and `--node-pin` set per-node `role` and `pin` on `spec.engines.nodes[]`.
 
 With `--target kubernetes`:
 
-- `init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), `--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, `--backend`, `--transport`, `--release`, `--release-manifest`, `--skip-signature-check` and `--force`, and rejects SSH-only and local-only options.
+- `init` accepts `--fleet` (or `--out`), `--namespace` (or `--name`), `--model`, `--model-claim`, `--engines`, `--gpus-per-engine`, `--backend`, `--transport`, `--release`, `--release-manifest`, `--skip-signature-check`, and `--force`. It also accepts warm-standby options, autoscaling options, and `--node` with `--node-role` or `--node-pin`, and rejects SSH-only and local-only options.
 - `--fleet` must not exist unless `--force` is set, and its directory must exist.
 - `--namespace` and `--model-claim` are valid Kubernetes names.
-- `--engines` is from 1 to 64, and `--gpus-per-engine` is at least 1.
+- `--engines` is from 1 to 64 and conflicts with `--node`. `--gpus-per-engine` is at least 1.
 - `--skip-signature-check` needs `--release-manifest`.
 
 With `--target local`:

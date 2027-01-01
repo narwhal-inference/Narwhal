@@ -8,7 +8,7 @@ import json
 import posixpath
 import re
 import shlex
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -25,7 +25,7 @@ from ..launch_engine.accelerators import HCA_COUNTERS_MISSING, hca_counter_error
 from ..launch_engine.backend import EngineLauncher, ModelFormats, engine_backend
 from ..launch_engine.plan import DEFAULT_KV_CACHE_DTYPE, MODEL_DTYPES, option
 from ..pipeline.commands import Shell
-from ..spec import router_settings, topology
+from ..spec import router_settings, topology, warm_standby
 from ..spec.hosts import SSH, Host, load_hosts, parallel
 from ..spec.inputs import node_number
 from ..spec.role_env import ATTESTATION_KEY_PATH, select_values, write_environment
@@ -98,6 +98,7 @@ print(
             "interfaces": interfaces,
             "image_environment": environment,
             "hca_counters": hca_counter_errors(inputs.get("hca_ports", [])),
+            "host_memory": host_memory_facts(inputs.get("warm_standby_tmpfs_path", "")),
         }
     )
 )
@@ -124,6 +125,24 @@ def nccl_port(env: Mapping[str, str], node: int, default: str = "") -> str | Non
         args = []
     chosen = option(args, flag) if isinstance(args, list) else None
     return chosen or value(env, node, "NCCL_PORT", default)
+
+
+def dp_rpc_port(env: Mapping[str, str], node: int) -> str | None:
+    """Return a multi-DP engine's RPC port, or None when `dp=1` or unsupported."""
+    if topology.engine_dp_size(env, node) <= 1:
+        return None
+    try:
+        flag = engine_backend(env.get("NARWHAL_ENGINE_BACKEND")).engine_launcher().dp_rpc_port_flag
+    except ValueError:
+        return None
+    if flag is None:
+        return None
+    try:
+        args = json.loads(value(env, node, "ENGINE_ARGS", "[]"))
+    except json.JSONDecodeError:
+        args = []
+    chosen = option(args, flag) if isinstance(args, list) else None
+    return chosen or str(topology.DP_RPC_BASE + node)
 
 
 def _joined(items: Sequence[str], conjunction: str = " and ") -> str:
@@ -232,6 +251,144 @@ def parallel_layout(
     return (tp, dp, ep, dwdp, dcp), problems
 
 
+def model_is_mla(config: Mapping[str, Any] | None) -> bool:
+    """Return True when a model config or inspection payload declares MLA latent KV cache."""
+    if not isinstance(config, Mapping):
+        return False
+    if config.get("mla") is True:
+        return True
+    text = config.get("text_config", config)
+    if not isinstance(text, Mapping):
+        text = config
+    return _positive_model_dim(text, "kv_lora_rank") is not None
+
+
+def node_role_pin(env: Mapping[str, str], node: int) -> tuple[str | None, bool, list[str]]:
+    """Parse optional per-engine `ROLE` and `PIN` overrides from `env`."""
+    problems: list[str] = []
+    role_key = f"NARWHAL_NODE_{node}_ROLE"
+    pin_key = f"NARWHAL_NODE_{node}_PIN"
+    role: str | None = None
+    if role_key in env:
+        raw_role = env[role_key].strip()
+        if raw_role not in SPREAD_ROLES:
+            problems.append(
+                f"engine-{node}: {role_key} {env[role_key]!r} must be prefill or decode"
+            )
+        else:
+            role = raw_role
+    pin = False
+    if pin_key in env:
+        raw_pin = env[pin_key].strip()
+        if raw_pin not in ("true", "false"):
+            problems.append(f"engine-{node}: {pin_key} {env[pin_key]!r} must be true or false")
+        else:
+            pin = raw_pin == "true"
+    return role, pin, problems
+
+
+def _configured_floors(env: Mapping[str, str]) -> tuple[int, int]:
+    try:
+        settings = router_settings.read(env)
+    except ValueError:
+        return 1, 1
+    controller = settings.get("controller") if isinstance(settings, Mapping) else None
+    if not isinstance(controller, Mapping):
+        return 1, 1
+    min_p = controller.get("min_prefill", 1)
+    min_d = controller.get("min_decode", 1)
+    return (
+        min_p if isinstance(min_p, int) and not isinstance(min_p, bool) and min_p >= 1 else 1,
+        min_d if isinstance(min_d, int) and not isinstance(min_d, bool) and min_d >= 1 else 1,
+    )
+
+
+def _role_floor_problems(
+    env: Mapping[str, str],
+    role_pins: Mapping[str, tuple[str | None, bool]],
+    *,
+    fixed_roles: bool = False,
+) -> list[str]:
+    if len(role_pins) < 2:
+        return []
+    min_prefill, min_decode = _configured_floors(env)
+    problems: list[str] = []
+    producers = [name for name, (role, pin) in role_pins.items() if not (pin and role == "decode")]
+    consumers = [name for name, (role, pin) in role_pins.items() if not (pin and role == "prefill")]
+    if len(producers) < min_prefill:
+        problems.append(
+            f"only {len(producers)} engine(s) can serve prefill, fewer than min_prefill "
+            f"({min_prefill})"
+        )
+    if len(consumers) < min_decode:
+        problems.append(
+            f"only {len(consumers)} engine(s) can serve decode, fewer than min_decode "
+            f"({min_decode})"
+        )
+    if fixed_roles:
+        return problems
+    pinned_decode = [name for name, (role, pin) in role_pins.items() if pin and role == "decode"]
+    swing = [name for name, (_, pin) in role_pins.items() if not pin]
+    if pinned_decode and swing:
+        floor = min_prefill + min_decode
+        for name in pinned_decode:
+            surviving = {k: v for k, v in role_pins.items() if k != name}
+            surviving_prefill = sum(
+                not (pin and role == "decode") for role, pin in surviving.values()
+            )
+            surviving_decode = sum(
+                not (pin and role == "prefill") for role, pin in surviving.values()
+            )
+            if (
+                len(surviving) < floor
+                or surviving_prefill < min_prefill
+                or surviving_decode < min_decode
+            ):
+                problems.append(
+                    f"losing pinned decode engine {name} leaves {len(surviving)} surviving "
+                    f"engine(s) ({surviving_prefill} prefill-capable, {surviving_decode} "
+                    f"decode-capable), below min_prefill ({min_prefill}) + min_decode "
+                    f"({min_decode}); add an elastic swing engine or another decode engine"
+                )
+    return problems
+
+
+def _active_pairs(
+    role_pins: Mapping[str, tuple[str | None, bool]],
+    *,
+    fixed_roles: bool = False,
+) -> list[tuple[str, str]] | None:
+    if fixed_roles:
+        if all(role is not None for role, _ in role_pins.values()):
+            producers = [name for name, (role, _) in role_pins.items() if role == "prefill"]
+            consumers = [name for name, (role, _) in role_pins.items() if role == "decode"]
+            return [(a, b) for a in producers for b in consumers if a != b]
+        return None
+    if not any(pin for _, pin in role_pins.values()):
+        return None
+    producers = [name for name, (role, pin) in role_pins.items() if not (pin and role == "decode")]
+    consumers = [name for name, (role, pin) in role_pins.items() if not (pin and role == "prefill")]
+    return [(a, b) for a in producers for b in consumers if a != b]
+
+
+def _engine_block_size(
+    env: Mapping[str, str], node: int, default_block: int | None
+) -> tuple[int | None, str | None]:
+    own_block = f"NARWHAL_NODE_{node}_BLOCK_SIZE"
+    block_present = own_block in env or "NARWHAL_BLOCK_SIZE" in env
+    block_name = own_block if own_block in env else "NARWHAL_BLOCK_SIZE"
+    raw_block = value(env, node, "BLOCK_SIZE")
+    block_text = raw_block.strip()
+    if not block_present:
+        return default_block, None
+    if not (block_text.isascii() and block_text.isdecimal()) or int(block_text) < 1:
+        return (
+            None,
+            f"engine-{node}: {block_name} {raw_block!r} must be a whole number of at least 1",
+        )
+    return int(block_text), None
+
+
 def model_parallel_problems(
     config: Mapping[str, Any],
     *,
@@ -247,10 +404,11 @@ def model_parallel_problems(
     if not isinstance(text, Mapping):
         text = config
     problems: list[str] = []
+    mla = model_is_mla(config)
     kv_heads = _positive_model_dim(
         text, "num_key_value_heads", "kv_heads", "num_attention_heads", "n_head"
     )
-    if kv_heads is not None and tp > 1 and dcp_size >= 1 and tp % dcp_size == 0:
+    if not mla and kv_heads is not None and tp > 1 and dcp_size >= 1 and tp % dcp_size == 0:
         kv_shards = tp // dcp_size
         if kv_shards > 1 and kv_heads % kv_shards != 0 and kv_shards % kv_heads != 0:
             if dcp_size > 1:
@@ -293,7 +451,7 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
         return []
     engine_re = re.compile(
         r"NARWHAL_NODE_([1-9][0-9]*)_(?:SSH|KUBERNETES_NODE|GPU_IDS|GPUS_PER_ENGINE"
-        r"|TENSOR_PARALLEL_SIZE|DATA_PARALLEL_SIZE|EXPERT_PARALLEL|DWDP|DCP_SIZE)"
+        r"|TENSOR_PARALLEL_SIZE|DATA_PARALLEL_SIZE|EXPERT_PARALLEL|DWDP|DCP_SIZE|ROLE|PIN)"
     )
     found = {int(m[1]) for name in env if (m := engine_re.fullmatch(name))}
     raw_count = env.get("NARWHAL_KUBERNETES_NODE_COUNT", "").strip()
@@ -305,6 +463,23 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
     except ValueError:
         shared = None
     problems: list[str] = []
+    shapes: dict[str, EngineShape] = {}
+    role_pins: dict[str, tuple[str | None, bool]] = {}
+    try:
+        backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
+        connector_name = env.get("NARWHAL_ENGINE_CONNECTOR") or backend.default_connector
+        kv = backend.connector(connector_name)
+        fixed_roles = backend.role_switcher(connector_name).model is RoleModel.FIXED
+    except ValueError:
+        backend = None
+        kv = None
+        fixed_roles = False
+    try:
+        engine_launcher = backend.engine_launcher() if backend is not None else None
+        default_block = engine_launcher.default_block_size if engine_launcher is not None else None
+    except ValueError:
+        engine_launcher = None
+        default_block = None
     for n in numbers:
         ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
         own_gpu_name = f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE"
@@ -316,9 +491,20 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
         )
         count = len(ids) or own_gpus or shared
         (tp, dp, ep, _dwdp, dcp), layout_errors = parallel_layout(env, n, count)
+        role_val, pin_val, role_errors = node_role_pin(env, n)
+        problems.extend(role_errors)
+        role_pins[f"engine-{n}"] = (role_val, pin_val)
         if layout_errors:
             problems.extend(layout_errors)
             continue
+        if engine_launcher is not None and (
+            ep_pin_err := engine_launcher.parallel_role_problem(
+                expert_parallel=ep,
+                pinned=fixed_roles or pin_val,
+                label=f"engine-{n}",
+            )
+        ):
+            problems.append(ep_pin_err)
         effective_tp = tp if tp is not None else 1
         problems.extend(
             model_parallel_problems(
@@ -330,6 +516,28 @@ def parallel_config_problems(env: Mapping[str, str], config: Mapping[str, Any] |
                 label=f"engine-{n}",
             )
         )
+        block_size, block_err = _engine_block_size(env, n, default_block)
+        if block_err is not None:
+            problems.append(block_err)
+            continue
+        shapes[f"engine-{n}"] = EngineShape(
+            effective_tp,
+            block_size,
+            data_parallel=dp,
+            expert_parallel=ep,
+            dcp_size=dcp,
+        )
+    problems.extend(_role_floor_problems(env, role_pins, fixed_roles=fixed_roles))
+    if kv is not None and len(shapes) >= 2:
+        text = config.get("text_config", config)
+        if not isinstance(text, Mapping):
+            text = config
+        kv_heads = _positive_model_dim(
+            text, "num_key_value_heads", "kv_heads", "num_attention_heads", "n_head"
+        )
+        mla = model_is_mla(config)
+        pairs = _active_pairs(role_pins, fixed_roles=fixed_roles)
+        problems.extend(transfer_pair_problems(kv, shapes, pairs=pairs, kv_heads=kv_heads, mla=mla))
     return list(dict.fromkeys(problems))
 
 
@@ -345,8 +553,13 @@ def size_problems(
     groups: dict[str, list[str]] = {}
     counts: set[int] = set()
     layouts: set[tuple[int | None, int, bool, bool, int]] = set()
-    engine_sizes: dict[int, int] = {}
+    engine_layouts: dict[int, tuple[int, int, bool, int]] = {}
+    ep_nodes: dict[int, bool] = {}
+    role_pins: dict[str, tuple[str | None, bool]] = {}
     for n in numbers:
+        role_val, pin_val, role_errors = node_role_pin(env, n)
+        problems.extend(role_errors)
+        role_pins[f"engine-{n}"] = (role_val, pin_val)
         ids = [part for part in value(env, n, "GPU_IDS").split(",") if part.strip()]
         own_gpu_name = f"NARWHAL_NODE_{n}_GPUS_PER_ENGINE"
         raw_own_gpus = env.get(own_gpu_name, "").strip()
@@ -370,6 +583,7 @@ def size_problems(
         if layout_errors:
             problems.extend(layout_errors)
             continue
+        ep_nodes[n] = ep
         wide = dp > 1 or ep or dwdp or dcp > 1
         if tp is None and not wide:
             continue
@@ -377,7 +591,7 @@ def size_problems(
             counts.add(count)
         layouts.add((tp, dp, ep, dwdp, dcp))
         if tp is not None:
-            engine_sizes[n] = tp
+            engine_layouts[n] = (tp, dp, ep, dcp)
         parts: list[str] = []
         if tp is not None:
             parts.append(f"tensor-parallel size {tp}")
@@ -393,9 +607,29 @@ def size_problems(
         if count is not None:
             shape = f"{count} {'GPU' if count == 1 else 'GPUs'} at {shape}"
         groups.setdefault(shape, []).append(f"engine-{n}")
-    if len(counts) < 2 and len(layouts) < 2:
-        return problems
-    if not allow_mixed:
+    try:
+        backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
+        connector_name = env.get("NARWHAL_ENGINE_CONNECTOR") or backend.default_connector
+        kv = backend.connector(connector_name)
+        fixed_roles = backend.role_switcher(connector_name).model is RoleModel.FIXED
+    except ValueError:
+        backend = None
+        kv = None
+        fixed_roles = False
+    problems.extend(_role_floor_problems(env, role_pins, fixed_roles=fixed_roles))
+    try:
+        engine_launcher = backend.engine_launcher() if backend is not None else None
+    except ValueError:
+        engine_launcher = None
+    if engine_launcher is not None:
+        for n, ep in ep_nodes.items():
+            _, pin_val = role_pins[f"engine-{n}"]
+            if ep_pin_err := engine_launcher.parallel_role_problem(
+                expert_parallel=ep, pinned=fixed_roles or pin_val, label=f"engine-{n}"
+            ):
+                problems.append(ep_pin_err)
+    has_mixed = len(counts) >= 2 or len(layouts) >= 2
+    if has_mixed and not allow_mixed:
         found = [
             f"{_joined(names)} {'have' if len(names) > 1 else 'has'} {shape}"
             for shape, names in groups.items()
@@ -405,34 +639,29 @@ def size_problems(
             f"{_joined(found, ', and ')}: Narwhal deploys engines of one size, so give every "
             "engine the same number of GPU IDs and the same tensor-parallel size",
         ]
-    try:
-        backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
-        connector_name = env.get("NARWHAL_ENGINE_CONNECTOR") or backend.default_connector
-        kv = backend.connector(connector_name)
-    except ValueError:
+    if kv is None or len(engine_layouts) < 2:
         return problems
     try:
-        default_block = backend.engine_launcher().default_block_size
+        default_block = (
+            backend.engine_launcher().default_block_size if backend is not None else None
+        )
     except ValueError:
         default_block = None
     shapes: dict[str, EngineShape] = {}
-    for n, size in engine_sizes.items():
-        own_block = f"NARWHAL_NODE_{n}_BLOCK_SIZE"
-        block_present = own_block in env or "NARWHAL_BLOCK_SIZE" in env
-        block_name = own_block if own_block in env else "NARWHAL_BLOCK_SIZE"
-        raw_block = value(env, n, "BLOCK_SIZE")
-        block_text = raw_block.strip()
-        if block_present:
-            if not (block_text.isascii() and block_text.isdecimal()) or int(block_text) < 1:
-                problems.append(
-                    f"engine-{n}: {block_name} {raw_block!r} must be a whole number of at least 1"
-                )
-                continue
-            block_size: int | None = int(block_text)
-        else:
-            block_size = default_block
-        shapes[f"engine-{n}"] = EngineShape(size, block_size)
-    problems.extend(transfer_pair_problems(kv, shapes))
+    for n, (size, dp, ep, dcp) in engine_layouts.items():
+        block_size, block_err = _engine_block_size(env, n, default_block)
+        if block_err is not None:
+            problems.append(block_err)
+            continue
+        shapes[f"engine-{n}"] = EngineShape(
+            size,
+            block_size,
+            data_parallel=dp,
+            expert_parallel=ep,
+            dcp_size=dcp,
+        )
+    pairs = _active_pairs(role_pins, fixed_roles=fixed_roles)
+    problems.extend(transfer_pair_problems(kv, shapes, pairs=pairs))
     return problems
 
 
@@ -676,6 +905,56 @@ def start_roles(placement: Sequence[Sequence[str]]) -> dict[str, str]:
     return roles
 
 
+def _assign_unassigned_roles(
+    placement: Sequence[Sequence[str]],
+    *,
+    explicit_prefill: int = 0,
+    explicit_decode: int = 0,
+    min_prefill: int = 1,
+    min_decode: int = 1,
+    pinned_unassigned: Collection[str] = (),
+    total_engines: int | None = None,
+) -> dict[str, str]:
+    nodes = [list(engines) for engines in placement if engines]
+    ordered = [engine for engines in nodes for engine in engines]
+    roles = dict.fromkeys(ordered, "decode")
+    if not ordered:
+        return roles
+    need_prefill = max(0, min_prefill - explicit_prefill)
+    need_decode = max(0, min_decode - explicit_decode)
+    max_prefill = max(0, len(ordered) - need_decode)
+    spread = start_roles(placement)
+    spread_prefill = [engine for engine in ordered if spread[engine] == "prefill"]
+    desired = need_prefill if explicit_prefill > 0 else max(len(spread_prefill), need_prefill)
+    target = min(desired, max_prefill)
+    total_count = (
+        total_engines
+        if total_engines is not None
+        else len(ordered) + explicit_prefill + explicit_decode
+    )
+    pinned_set = set(pinned_unassigned)
+    chosen: list[str] = []
+    if pinned_set and total_count <= min_prefill + min_decode:
+        for engine in ordered:
+            if len(chosen) >= target:
+                break
+            if engine in pinned_set:
+                chosen.append(engine)
+    for engine in spread_prefill:
+        if len(chosen) >= target:
+            break
+        if engine not in chosen:
+            chosen.append(engine)
+    for engine in ordered:
+        if len(chosen) >= target:
+            break
+        if engine not in chosen:
+            chosen.append(engine)
+    for engine in chosen:
+        roles[engine] = "prefill"
+    return roles
+
+
 def nvlink_peers(gpus: list[dict], selected: list[dict]) -> dict[str, list[str]]:
     """Return the `nvlink_peers` launch entry for GPUs reachable by all `selected` GPUs."""
     if any("nvlink" not in gpu for gpu in selected):
@@ -718,7 +997,9 @@ def build_records(
     engine_hardware: dict[str, dict[str, str | int | bool]] = {}
     engine_shapes: dict[str, EngineShape] = {}
     role_iids: dict[str, str] = {}
+    role_overrides: dict[str, tuple[str | None, bool]] = {}
     kv_heads_seen: set[int] = set()
+    mla_seen = False
     model_files: set[str | None] = set()
     backend = engine_backend(env.get("NARWHAL_ENGINE_BACKEND"))
     connector = env.get("NARWHAL_ENGINE_CONNECTOR") or backend.default_connector
@@ -779,12 +1060,28 @@ def build_records(
                 runtime["media_domains"] = json.loads(domains)
             engine.validate_runtime(runtime)
             block_size = runtime.get("block_size")
-            engine_shapes[role] = EngineShape(tp, block_size if type(block_size) is int else None)
+            engine_shapes[role] = EngineShape(
+                tp,
+                block_size if type(block_size) is int else None,
+                data_parallel=dp,
+                expert_parallel=ep,
+                dcp_size=dcp,
+            )
             observed_heads = _positive_model_dim(
                 observed, "kv_heads", "num_key_value_heads", "num_attention_heads", "n_head"
             )
             if observed_heads is not None:
                 kv_heads_seen.add(observed_heads)
+            if model_is_mla(observed):
+                mla_seen = True
+            explicit_role, explicit_pin, role_errors = node_role_pin(env, node)
+            if role_errors:
+                raise ValueError("; ".join(role_errors))
+            if ep_pin_err := engine.parallel_role_problem(
+                expert_parallel=ep, pinned=pin or explicit_pin, label=role
+            ):
+                raise ValueError(ep_pin_err)
+            role_overrides[role] = (explicit_role, explicit_pin)
             transport = value(env, node, "TRANSFER_TRANSPORT", "ucx_tcp")
             net = value(env, node, "TRANSFER_NET_DEVICES", value(env, node, "FABRIC_INTERFACE"))
             devices = json.loads(value(env, node, "TRANSFER_DEVICES", "[]"))
@@ -861,8 +1158,8 @@ def build_records(
                     "iid": iid,
                     "url": "${NARWHAL_NODE_" + str(node) + "_URL}",
                     "attestation_url": "${NARWHAL_NODE_" + str(node) + "_ATTESTATION_URL}",
-                    "role": "decode",
-                    **({"pin": True} if pin else {}),
+                    "role": explicit_role or "decode",
+                    **({"pin": True} if (pin or explicit_pin) else {}),
                     **({"node": host.id} if host.id else {}),
                 }
             )
@@ -876,28 +1173,50 @@ def build_records(
         raise ValueError(
             "Every engine in a fleet must share one GPU count and tensor-parallel size"
         )
-    started = start_roles(
+    iid_to_role_name = {iid: role_name for role_name, iid in role_iids.items()}
+    unassigned_placement = [
         [
-            [f"n{role.split('-')[1]}" for role in host.roles if role.startswith("engine-")]
-            for host in hosts
+            f"n{role.split('-')[1]}"
+            for role in host.roles
+            if role.startswith("engine-") and role_overrides[role][0] is None
         ]
+        for host in hosts
+    ]
+    explicit_prefill = sum(1 for role_val, _ in role_overrides.values() if role_val == "prefill")
+    explicit_decode = sum(1 for role_val, _ in role_overrides.values() if role_val == "decode")
+    min_prefill, min_decode = _configured_floors(env)
+    pinned_unassigned = {
+        role_iids[role_name]
+        for role_name, (explicit_role, explicit_pin) in role_overrides.items()
+        if explicit_role is None and (pin or explicit_pin)
+    }
+    started = _assign_unassigned_roles(
+        unassigned_placement,
+        explicit_prefill=explicit_prefill,
+        explicit_decode=explicit_decode,
+        min_prefill=min_prefill,
+        min_decode=min_decode,
+        pinned_unassigned=pinned_unassigned,
+        total_engines=len(engines),
     )
     for entry in engines:
-        entry["role"] = started[entry["iid"]]
-    if len(shapes) > 1:
-        pairs = (
-            [
-                (src, dst)
-                for src in engine_shapes
-                for dst in engine_shapes
-                if started[role_iids[src]] == "prefill" and started[role_iids[dst]] == "decode"
-            ]
-            if pin
-            else None
-        )
+        role_name = iid_to_role_name[entry["iid"]]
+        explicit_role, _ = role_overrides[role_name]
+        entry["role"] = explicit_role if explicit_role is not None else started[entry["iid"]]
+        if entry.get("pin") or explicit_role is not None:
+            launches[role_name]["serving_role"] = entry["role"]
+        if entry.get("pin"):
+            launches[role_name]["pin"] = True
+    effective_role_pins = {
+        iid_to_role_name[entry["iid"]]: (entry["role"], bool(entry.get("pin"))) for entry in engines
+    }
+    if floor_problems := _role_floor_problems(env, effective_role_pins, fixed_roles=pin):
+        raise ValueError("; ".join(floor_problems))
+    if len(engine_shapes) > 1:
+        pairs = _active_pairs(effective_role_pins, fixed_roles=pin)
         kv_heads = min(kv_heads_seen) if kv_heads_seen else None
         if pair_problems := transfer_pair_problems(
-            kv, engine_shapes, pairs=pairs, kv_heads=kv_heads
+            kv, engine_shapes, pairs=pairs, kv_heads=kv_heads, mla=mla_seen
         ):
             raise ValueError("; ".join(pair_problems))
     model = env.get("NARWHAL_ENGINE_MODEL_NAME")
@@ -950,6 +1269,16 @@ def build_records(
         section["engine_api_key_env"] = "NARWHAL_ENGINE_KEY"
     if section:
         fleet["engine"] = section
+    ws = warm_standby.from_env(env)
+    if ws is not None:
+        ws_doc: dict[str, str | int | bool] = {
+            "enabled": True,
+            "size_limit": ws.size_limit,
+            "min_host_ram_reserve_gib": ws.min_host_ram_reserve_gib,
+        }
+        if ws.tmpfs_path:
+            ws_doc["tmpfs_path"] = ws.tmpfs_path
+        fleet["warm_standby"] = ws_doc
     return (
         fleet,
         {"schema": "narwhal.engine-launch", "schema_version": 1, "engines": launches},
@@ -1132,6 +1461,7 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
                 "managed_environment": sorted(engine.managed_environment),
                 "packages": packages,
                 "hca_ports": rdma_ports(env, node),
+                "warm_standby_tmpfs_path": env.get(warm_standby.TMPFS_PATH_ENV, ""),
             }
             payload = out / f"{role}-inputs.json"
             write_private(payload, json.dumps(inputs).encode())
@@ -1211,6 +1541,23 @@ def discover(env: Mapping[str, str], out: Path, shell: Callable[[SSH], Any] | No
             raise ValueError(
                 f"{role}: checkpoint tree digest {checkpoint['model_tree_sha256']} differs from "
                 f"NARWHAL_MODEL_TREE_SHA256; inspect {out / f'{role}-checkpoint.json'}"
+            )
+    ws = warm_standby.from_env(env)
+    if ws is not None:
+        checked_hosts: set[str] = set()
+        for host in hosts:
+            host_roles = [r for r in host.roles if r.startswith("engine-")]
+            if not host_roles or host.id in checked_hosts:
+                continue
+            checked_hosts.add(host.id)
+            role = host_roles[0]
+            obs = warm_standby.observation_from_probe(
+                host.id,
+                observations[role].get("host_memory") or {},
+                checkpoint_bytes=int(checkpoints[role].get("bytes_verified") or 0),
+            )
+            warm_standby.validate_host_ram_headroom(
+                ws, obs, require_tmpfs=bool(ws.tmpfs_path), pods_on_node=len(host_roles)
             )
     for line in check_hca_counters(hosts, env, observations):
         print(line, flush=True)

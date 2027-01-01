@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..profiling.model import Profile
+from ..profiling.model import Profile, has_decode_model
 from ..types import Role
 from .capacity import decode_token_weights, decode_weights, prefill_weights
 from .consolidation import ConsolidationEvidence
@@ -28,6 +28,8 @@ _FINITE_CONFIG_FLOATS = (
     "refusal_window_s",
     "scale_up_cooldown_s",
     "scale_down_cooldown_s",
+    "scale_down_stabilization_s",
+    "poll_interval_s",
     "hysteresis_margin",
 )
 _CEIL_EPS = 1e-9
@@ -64,6 +66,7 @@ def _ceil_engines(value: float) -> int:
 class AutoscalingConfig:
     """Elastic fleet sizing, hysteresis, cooldown, and KV headroom settings."""
 
+    enabled: bool = False
     advisory: bool = True
     min_engines: int = 0
     max_engines: int = 0
@@ -73,9 +76,12 @@ class AutoscalingConfig:
     refusal_count_trigger: int = 1
     scale_up_cooldown_s: float = 30.0
     scale_down_cooldown_s: float = 120.0
+    scale_down_stabilization_s: float = 300.0
+    poll_interval_s: float = 15.0
     hysteresis_margin: float = 0.10
     scale_up_confirmations: int = 2
     scale_down_confirmations: int = 3
+    swing_shapes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in _FINITE_CONFIG_FLOATS:
@@ -87,9 +93,11 @@ class AutoscalingConfig:
             ):
                 raise ValueError(f"autoscaling.{name} must be finite, got {value}")
 
-    def fields(self) -> dict[str, bool | int | float]:
+    def fields(self) -> dict[str, bool | int | float | list[str]]:
         """Return all autoscaling configuration fields as a JSON-ready dictionary."""
-        return asdict(self)
+        data = asdict(self)
+        data["swing_shapes"] = list(self.swing_shapes)
+        return data
 
 
 class RefusalPressureTracker:
@@ -339,12 +347,21 @@ class AutoscalingPolicy:
         swing_kv_caps = [
             cap
             for inst in swing_live
-            if (cap := _engine_kv_cap(scheduler.profiles.get(inst.iid))) > 0
+            if (prof := scheduler.profiles.get(inst.iid)) is not None
+            and has_decode_model(prof)
+            and (cap := _engine_kv_cap(prof)) > 0
         ]
         if swing_kv_caps:
             effective_kv_per_engine = math.fsum(swing_kv_caps) / len(swing_kv_caps)
         else:
-            live_kv_caps = [
+            live_decode_kv_caps = [
+                cap
+                for inst in live
+                if (prof := scheduler.profiles.get(inst.iid)) is not None
+                and has_decode_model(prof)
+                and (cap := _engine_kv_cap(prof)) > 0
+            ]
+            live_kv_caps = live_decode_kv_caps or [
                 cap
                 for inst in live
                 if (cap := _engine_kv_cap(scheduler.profiles.get(inst.iid))) > 0
@@ -391,7 +408,14 @@ class AutoscalingPolicy:
             if down_kv_decode > 0.0:
                 down_kv_swing = max(float(unpinned_min_p), down_swing_p) + down_kv_decode
 
-        min_total = max(pinned_total, scheduler.min_prefill + scheduler.min_decode, cfg.min_engines)
+        pinned_decode_count = sum(1 for inst in pinned_live if inst.role is Role.DECODE)
+        min_total = max(
+            pinned_total,
+            scheduler.min_prefill + scheduler.min_decode,
+            pinned_decode_count + scheduler.min_prefill,
+            pinned_prefill_count + scheduler.min_decode,
+            cfg.min_engines,
+        )
         min_swing = max(0, min_total - pinned_total)
         max_swing = max(min_swing, cfg.max_engines - pinned_total) if cfg.max_engines > 0 else None
 

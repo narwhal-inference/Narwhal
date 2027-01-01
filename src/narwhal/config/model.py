@@ -65,6 +65,10 @@ class EngineContract:
     speculative_config: str = ""
     speculative_cache_compatible: bool | None = None
     enforce_handshake_compat: bool | None = True
+    dp_size: int = 0
+    ep_size: int = 0
+    dwdp: bool | None = None
+    mla: bool | None = None
 
     def fields(self) -> dict[str, str | int | bool | None]:
         """Return all contract fields as a dictionary keyed by field name."""
@@ -75,6 +79,25 @@ class EngineContract:
         data = self.fields()
         if data.get("speculative_cache_compatible") is None:
             data.pop("speculative_cache_compatible", None)
+        if not data.get("dp_size"):
+            data.pop("dp_size", None)
+        if not data.get("ep_size"):
+            data.pop("ep_size", None)
+        if data.get("dwdp") is None:
+            data.pop("dwdp", None)
+        if not data.get("mla"):
+            data.pop("mla", None)
+        return canonical_digest(data)[7:23]
+
+    def residency_fingerprint(self) -> str:
+        """Return a parallel-shape-neutral digest for KV prefix-residency namespaces."""
+        data = self.fields()
+        if data.get("speculative_cache_compatible") is None:
+            data.pop("speculative_cache_compatible", None)
+        for key in ("dp_size", "ep_size", "dwdp"):
+            data.pop(key, None)
+        if not data.get("mla"):
+            data.pop("mla", None)
         return canonical_digest(data)[7:23]
 
     def missing(self, attested: Collection[str] | None = None) -> list[str]:
@@ -108,7 +131,14 @@ class EngineContract:
         )
 
 
-CONTRACT_INT_FIELDS = ("connector_version", "kv_heads", "head_size", "hidden_layers")
+CONTRACT_INT_FIELDS = (
+    "connector_version",
+    "kv_heads",
+    "head_size",
+    "hidden_layers",
+    "dp_size",
+    "ep_size",
+)
 CONTRACT_LAYOUT_FLAGS = ("cross_layers_blocks", "hybrid_kv_cache_manager")
 
 
@@ -157,6 +187,28 @@ class HardwareSpec:
             out["dwdp"] = True
         if self.dcp_size != 1:
             out["dcp_size"] = self.dcp_size
+        return out
+
+
+@dataclass(frozen=True)
+class WarmStandbyConfig:
+    """Host-RAM checkpoint cache settings for warm engine cordon and restore."""
+
+    enabled: bool = False
+    size_limit: str = ""
+    min_host_ram_reserve_gib: int = 32
+    tmpfs_path: str = ""
+
+    def fields(self) -> dict[str, str | int | bool]:
+        """Return warm-standby fields as a dictionary."""
+        out: dict[str, str | int | bool] = {
+            "enabled": self.enabled,
+            "min_host_ram_reserve_gib": self.min_host_ram_reserve_gib,
+        }
+        if self.size_limit:
+            out["size_limit"] = self.size_limit
+        if self.tmpfs_path:
+            out["tmpfs_path"] = self.tmpfs_path
         return out
 
 
@@ -251,6 +303,7 @@ class FleetConfig:
     engine_contract: EngineContract | None = None
     hardware: HardwareSpec | None = None
     autoscaling: AutoscalingConfig | None = None
+    warm_standby: WarmStandbyConfig | None = None
     profile_validation: ProfileValidationPolicy = field(default_factory=ProfileValidationPolicy)
     source_sha256: str = field(default="", compare=False, repr=False)
 

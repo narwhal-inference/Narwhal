@@ -93,6 +93,22 @@ On single-host SSH fleets using `ucx_tcp`, `cuda` GPU transport, detected NVLink
 
 On Blackwell GPUs, tensor-parallel SGLang engines enable FlashInfer Multi-Node NVLink multicast all-reduce fusion by default. On hosts without CUDA multicast, add `"--flashinfer-allreduce-fusion-backend", "trtllm"` or `"--enforce-disable-flashinfer-allreduce-fusion"` to `NARWHAL_ENGINE_ARGS`.
 
+## Expert-parallel and data-parallel serving
+
+Set these launch variables to run data-parallel or expert-parallel SGLang engines (SGLang rejects `NARWHAL_DWDP=true` and `NARWHAL_DCP_SIZE` above `1`):
+
+| Launch variables | SGLang flags added |
+| --- | --- |
+| `NARWHAL_DATA_PARALLEL_SIZE` > `1` and `NARWHAL_EXPERT_PARALLEL=true` | `--tp-size` and `--ep-size` set to `dp_size * tp_size`, plus `--attn-dp-size <dp_size>` on SGLang 1.0 and later. |
+| `NARWHAL_DATA_PARALLEL_SIZE` > `1` alone | `--dp-size`. |
+| `NARWHAL_EXPERT_PARALLEL=true` alone | `--ep-size`. |
+
+SGLang 1.0 rejects `--enable-pd-role-switch` when `--ep-size` is above `1`, so expert-parallel SGLang engines require `role` and `pin: true`. Narwhal starts them with `--disaggregation-mode <role>`, omits `--enable-pd-role-switch`, and records `role_switch: false` in attestation. The `profile`, `calibrate`, and `preflight` stages test pinned engines only in their assigned role with an opposite-role peer.
+
+During `attest-capture`, Narwhal checks `dp_size`, `attn_dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts, and sums `max_running_requests` across ranks. On unpinned data-parallel engines, a role switch requires every rank in `internal_states` to report the same role. Mooncake distributes `bootstrap_room` values across data-parallel ranks, and `narwhal-profile` scales decode concurrency by `dp_size`.
+
+With SGLang and Mooncake, a fleet can pair unpinned engines with a pinned expert-parallel decode engine. For KV compatibility and failover rules, see [Run asymmetric expert-parallel pools](../deploy/kubernetes.md#run-asymmetric-expert-parallel-pools).
+
 ## Attention backends and page size
 
 The launcher sets `--attention-backend triton`. SGLang falls back to Triton for prefill or decode attention whenever `--prefill-attention-backend` or `--decode-attention-backend` is unset. Discovery picks the page size and attention flags from the SGLang version and GPU model:

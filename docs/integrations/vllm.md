@@ -82,6 +82,23 @@ vLLM transfers KV blocks sequentially through `nixl` over `ucx_tcp` or `ucx_rdma
 
 See [KV transfer and fabrics](kv-transfer.md) for Unified Communication X (UCX) port rules and RDMA configuration.
 
+## Expert-parallel and data-parallel serving
+
+Set these launch variables to run data-parallel or expert-parallel vLLM engines:
+
+| Launch variable | vLLM flags added |
+| --- | --- |
+| `NARWHAL_DATA_PARALLEL_SIZE` > `1` | `--data-parallel-size` and a per-engine `--data-parallel-rpc-port` (unless set in `NARWHAL_ENGINE_ARGS`). |
+| `NARWHAL_EXPERT_PARALLEL=true` | `--enable-expert-parallel`. |
+| `NARWHAL_DWDP=true` | `--enable-dwdp` (requires `NARWHAL_EXPERT_PARALLEL=true`). |
+| `NARWHAL_DCP_SIZE` > `1` | `--decode-context-parallel-size`. |
+
+During `attest-capture`, each data-parallel `EngineCore` writes its cache layout file and merges all `dp_size * tp_size` ranks. Attestation checks every rank and records `dp_size`, `ep_size`, and `dwdp` in `engine_contract`.
+
+With `--dp-size`, the sidecar reads KV cache events from each rank and merges resident blocks into one stream. The router sums KV capacity across ranks from `/metrics`, and `narwhal-profile` scales decode concurrency by `dp_size`.
+
+With vLLM and NIXL, a fleet can pair unpinned TP2 or DEP2 engines with a pinned DEP4 or DEP36 decode engine. For KV compatibility and failover rules, see [Run asymmetric expert-parallel pools](../deploy/kubernetes.md#run-asymmetric-expert-parallel-pools).
+
 ## Serve image inputs
 
 vLLM is the only backend tested with image content parts (`image_url`, `input_image`, and `image_pil`) on `/v1/chat/completions`.

@@ -23,6 +23,7 @@ class SglangMetrics(EngineMetrics):
     kv_capacity_series = Series("sglang:max_total_num_tokens")
     block_tokens_series = Series("sglang:page_size")
     prefix_hits_series = _CACHED_TOKENS
+    dp_rank_labels = ("dp_rank",)
     dashboard_series: ClassVar[Mapping[str, str]] = {
         "running": "sum by(iid) (sglang:num_running_reqs{@sel})",
         "waiting": "sum by(iid) (sglang:num_queue_reqs{@sel})",

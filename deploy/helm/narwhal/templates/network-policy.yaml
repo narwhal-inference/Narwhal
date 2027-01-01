@@ -13,7 +13,7 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- $peers := list "haproxy" "gate" "router" }}
+        {{- $peers := list "haproxy" "gate" "router" "controller" }}
         {{- if and .Values.monitoring.enabled (not (.Values.monitoring.serviceMonitors).enabled) }}
         {{- $peers = append $peers "prometheus" }}
         {{- end }}

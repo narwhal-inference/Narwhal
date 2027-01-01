@@ -18,11 +18,11 @@ from prometheus_client import Histogram
 from ...backends import load as load_backend
 from ...config import EngineSpec, FleetConfig
 from ...contracts import STATE, versioned
-from ...engines.attestation import attested_contract, attested_launch
+from ...engines.attestation import attested_contract, attested_launch, expected_contract_for
 from ...engines.builds import EngineBuilds
 from ...engines.client import EngineClient, client_options
 from ...engines.fence import StaleLeaseEpoch
-from ...engines.role_switch import ROLE_SWITCH_TIMEOUT_S
+from ...engines.role_switch import ROLE_SWITCH_TIMEOUT_S, role_switch_disabled
 from ...engines.trust import EngineTrust
 from ...engines.wire import Dial, LocalFailure, dial_tcp, local_failure
 from ...observability.journal import RunJournal
@@ -129,6 +129,7 @@ class NarwhalRouter:
         self._clock = clock
         self.profiles = ProfileStore(cfg.profiles_path)
         self.membership = Membership.initial(cfg.engines)
+        self.speculative_membership_base: Membership | None = None
         self.residency = ResidencySubscriptions(self.membership.specs)
         self.monitor = InstanceMonitor(
             clock=clock,
@@ -337,7 +338,16 @@ class NarwhalRouter:
         self._defer_notify = 0
         self._notify_pending = False
         self.monitor.on_capacity_change = self._notify_capacity
-        self.scheduler.on_availability_change = self.dispatcher.notify
+        notify_dispatcher = self.dispatcher.notify
+
+        def _on_availability_change() -> None:
+            notify_dispatcher()
+            if self.scheduler.roles.below_decode_floor() or (
+                self.scheduler.prefill_live() < self.scheduler.min_prefill
+            ):
+                self.control_wakeup.set()
+
+        self.scheduler.on_availability_change = _on_availability_change
         self.retry_budget = RetryBudget(cfg.serving.retry_budget, cfg.serving.retry_replenish)
         wait_scale = cfg.serving.queue_timeout_s or cfg.slo.ttft_s
         waits = slo_histogram(
@@ -411,13 +421,20 @@ class NarwhalRouter:
         for spec in added:
             self.scheduler.roles.joined(spec.iid)
 
-    def adopt_membership(self, membership: Membership) -> None:
+    def adopt_membership(
+        self, membership: Membership, *, replace_speculative: bool = False
+    ) -> None:
         """Install a membership snapshot from a saved control-plane handoff."""
         current = self.membership
-        if membership.generation < current.generation:
+        floor = (
+            self.speculative_membership_base.generation
+            if replace_speculative and self.speculative_membership_base is not None
+            else current.generation
+        )
+        if membership.generation < floor:
             raise ValueError(
                 f"saved membership generation {membership.generation} precedes this router's "
-                f"generation {current.generation}"
+                f"generation {floor}"
             )
         removed = [
             spec
@@ -664,6 +681,8 @@ class NarwhalRouter:
             ) as client:
                 launch = self.launches.get(iid)
                 if refresh:
+                    if role_switch_disabled(launch):
+                        return None
                     await switcher.refresh(client, url, role, launch, wait_releases=wait_releases)
                 else:
                     await switcher.switch(client, url, role, launch, wait_releases=wait_releases)
@@ -686,6 +705,8 @@ class NarwhalRouter:
         """Return True when the KV handoff path from `producer` to `consumer` is stale."""
         instances = self.monitor.instances
         if producer not in instances or consumer not in instances:
+            return False
+        if role_switch_disabled(self.launches.get(consumer)):
             return False
         return self.role_switch.stale_handoff(instances[producer].url, instances[consumer].url)
 
@@ -710,9 +731,22 @@ class NarwhalRouter:
             else:
                 values[iid] = value
 
-    def record_build(self, iid: str, payload: Any) -> None:
+    def _spec_for(self, iid: str) -> EngineSpec | None:
+        if iid in self.membership:
+            return self.membership.spec(iid)
+        return next((spec for spec in self.cfg.engines if spec.iid == iid), None)
+
+    def record_build(self, iid: str, payload: Any, *, spec: EngineSpec | None = None) -> None:
         """Record the engine build attested in `payload` for `iid`."""
-        if self.builds.record(iid, attested_contract(payload)) and iid in self.membership:
+        expected_next = self.builds.next
+        if expected_next is not None:
+            resolved = spec or self._spec_for(iid)
+            if resolved is not None:
+                expected_next = expected_contract_for(self.cfg, resolved, expected_next)
+        if (
+            self.builds.record(iid, attested_contract(payload), expected_next=expected_next)
+            and iid in self.membership
+        ):
             self.sync_builds()
 
     def sync_builds(self) -> None:
@@ -745,6 +779,11 @@ class NarwhalRouter:
             return
         self.dispatcher.notify()
         self.admission_queue.notify()
+        donor_iid = self.scheduler.roles.held_donor
+        if donor_iid is not None:
+            donor = self.monitor.instances.get(donor_iid)
+            if donor is not None and not donor.prefill and not donor.decode:
+                self.control_wakeup.set()
 
     @contextlib.contextmanager
     def defer_capacity_notify(self) -> Iterator[None]:

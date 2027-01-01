@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from narwhal.runtime import kubernetes_api
 from narwhal.runtime.kubernetes_api import (
     POD,
+    STATEFUL_SET,
     KubernetesError,
     NotFound,
 )
@@ -22,6 +23,7 @@ from narwhal.runtime.kubernetes_api import (
 from ....fleet import actions as fleet_actions
 from ....fleet import record as fleet_record
 from ....fleet import restart as fleet_restart
+from ....fleet import warm_standby as fleet_warm_standby
 from ...pipeline import run_record
 from ...pipeline.runner.contract import Cancelled, Interrupted, check_directory
 from ...remote import StepFailed
@@ -166,6 +168,10 @@ class FleetRequests:
                 started = datetime.now(UTC).isoformat()
                 if request.verb == "restart":
                     document = self._restart_request(fleet, deployment, directory, request)
+                elif request.verb == "cordon":
+                    document = self._cordon_request(fleet, deployment, directory, request)
+                elif request.verb == "restore":
+                    document = self._restore_request(fleet, deployment, directory, request)
                 else:
                     document = deployment.routers.fleet_request(
                         request.nonce,
@@ -655,6 +661,407 @@ class FleetRequests:
             router=final_router,
             error=f"restart {iid} readmit: {cause}; continue with: {readmit_cmd}",
             continue_with=readmit_cmd,
+        )
+
+    def _cordon_request(
+        self,
+        fleet: Mapping[str, Any],
+        deployment: kubernetes_target.KubernetesDeployment,
+        directory: Path,
+        request: kubernetes_fleet.Request,
+    ) -> dict[str, Any]:
+        _ = fleet
+        deployment.recorded("router-start")
+        fleet_doc = json.loads(
+            (deployment.recorded("fleet-limits") / "fleet.json").read_text(encoding="utf-8")
+        )
+        fleet_engines = list(fleet_doc.get("engines") or [])
+        targets = fleet_warm_standby.select_engines(
+            fleet_engines,
+            engines=request.engines,
+            node=request.node,
+            group=request.group,
+        )
+        store = fleet_warm_standby.CordonStore(directory)
+        tree_sha = str(
+            deployment.env.get("NARWHAL_MODEL_TREE_SHA256") or deployment.nodes.pinned_tree() or ""
+        )
+        profile_path = str((fleet_doc.get("profiles") or {}).get("path") or "")
+        calibration_path = str(
+            (fleet_doc.get("engine") or {}).get("first_token_calibration_path") or ""
+        )
+        engine_ids = [str(entry["iid"]) for entry in targets]
+        steps: list[dict[str, Any]] = []
+        cordoned_records: list[dict[str, Any]] = []
+        router: str | None = None
+        cluster = deployment.cluster()
+        sts_members: dict[str, set[str]] = {}
+        for entry in fleet_engines:
+            eid = str(entry["iid"])
+            erole = fleet_warm_standby._engine_role_for(eid, fleet_engines)
+            sts_name = deployment.engine_stages.statefulset_name(erole)
+            sts_members.setdefault(sts_name, set()).add(eid)
+
+        target_set = set(engine_ids) | set(store.load())
+        scaled_sts: set[str] = set()
+        for idx, entry in enumerate(targets):
+            iid = str(entry["iid"])
+            role = fleet_warm_standby._engine_role_for(iid, fleet_engines, idx + 1)
+            remove_doc = deployment.routers.fleet_request(
+                f"{request.nonce}-cordon-{idx}",
+                "remove",
+                (iid,),
+                request.deadline_s,
+                wait=True,
+            )
+            router = remove_doc.get("router") or router
+            change = (remove_doc.get("changes") or [{}])[0]
+            if remove_doc.get("outcome") != fleet_actions.OK or not change.get("left"):
+                outcome = str(remove_doc.get("outcome") or fleet_actions.FAILED)
+                if outcome == fleet_actions.OK:
+                    outcome = fleet_actions.FAILED
+                cause = str(change.get("error") or remove_doc.get("error") or "drain failed")
+                steps.append(
+                    {
+                        "action": "cordon",
+                        "step": "drain",
+                        "engine": iid,
+                        **({"router": router} if router else {}),
+                        "outcome": outcome,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "cordon",
+                    engine_ids,
+                    steps,
+                    outcome=outcome,
+                    router=router,
+                    error=f"cordon {iid} drain: {cause}",
+                    extra={"cordoned": cordoned_records},
+                )
+            steps.append(
+                {
+                    "action": "cordon",
+                    "step": "drain",
+                    "engine": iid,
+                    **({"router": router} if router else {}),
+                    "outcome": fleet_actions.OK,
+                    "reason": "drained and left membership with zero dropped streams",
+                }
+            )
+            pod_name = deployment.engine_stages.pod_name(role)
+            sts_name = deployment.engine_stages.statefulset_name(role)
+            try:
+                if (
+                    sts_members.get(sts_name, set()).issubset(target_set)
+                    and sts_name not in scaled_sts
+                ):
+                    sts = cluster.get(STATEFUL_SET, sts_name)
+                    if sts is not None and deployment.controls(cluster, sts):
+                        cluster.patch(
+                            STATEFUL_SET,
+                            sts_name,
+                            [{"op": "replace", "path": "/spec/replicas", "value": 0}],
+                        )
+                        scaled_sts.add(sts_name)
+                stop_reason = self._delete_controlled_pod(deployment, pod_name)
+            except (KubernetesError, OSError, ValueError) as exc:
+                steps.append(
+                    {
+                        "action": "cordon",
+                        "step": "stop",
+                        "engine": iid,
+                        "pod": pod_name,
+                        "outcome": fleet_actions.FAILED,
+                        "error": str(exc),
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "cordon",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.FAILED,
+                    router=router,
+                    error=f"cordon {iid} stop: {exc}",
+                    extra={"cordoned": cordoned_records},
+                )
+            steps.append(
+                {
+                    "action": "cordon",
+                    "step": "stop",
+                    "engine": iid,
+                    "pod": pod_name,
+                    "outcome": fleet_actions.OK,
+                    "gpu_footprint_mib": 0,
+                    **({"reason": stop_reason} if stop_reason else {"reason": "0 MiB GPU HBM"}),
+                }
+            )
+            cordoned = fleet_warm_standby.CordonedEngine(
+                iid=iid,
+                role=role,
+                node=str(entry.get("node") or deployment.node(role)),
+                cordoned_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                model_tree_sha256=tree_sha,
+                profile_path=profile_path,
+                calibration_path=calibration_path,
+                engine_entry=dict(entry),
+                pod_name=pod_name,
+                statefulset=sts_name,
+                gpu_footprint_mib=0,
+            )
+            store.record(cordoned)
+            cordoned_records.append(cordoned.to_dict())
+        return fleet_warm_standby.build_document(
+            "cordon",
+            engine_ids,
+            steps,
+            outcome=fleet_actions.OK,
+            router=router,
+            extra={"cordoned": cordoned_records},
+        )
+
+    def _restore_engine_pod(
+        self,
+        fleet: Mapping[str, Any],
+        deployment: kubernetes_target.KubernetesDeployment,
+        directory: Path,
+        cordoned: fleet_warm_standby.CordonedEngine,
+        expected_tree: str,
+        nonce: str,
+    ) -> dict[str, Any]:
+        _ = (fleet, directory)
+        return deployment.engine_stages.restore_pod(
+            cordoned.role,
+            expected_tree=expected_tree,
+            nonce=nonce,
+        )
+
+    def _restore_request(
+        self,
+        fleet: Mapping[str, Any],
+        deployment: kubernetes_target.KubernetesDeployment,
+        directory: Path,
+        request: kubernetes_fleet.Request,
+    ) -> dict[str, Any]:
+        deployment.recorded("router-start")
+        store = fleet_warm_standby.CordonStore(directory)
+        selected = fleet_warm_standby.select_cordoned(
+            store,
+            engines=request.engines,
+            node=request.node,
+            group=request.group,
+            all_engines=request.all_engines,
+        )
+        expected_tree = str(
+            deployment.env.get("NARWHAL_MODEL_TREE_SHA256") or deployment.nodes.pinned_tree() or ""
+        )
+        engine_ids = [item.iid for item in selected]
+        steps: list[dict[str, Any]] = []
+        reused_profiles: dict[str, bool] = {}
+        router: str | None = None
+        for cordoned in selected:
+            iid = cordoned.iid
+            if expected_tree and cordoned.model_tree_sha256 != expected_tree:
+                recorded_digest = cordoned.model_tree_sha256 or "missing"
+                cause = (
+                    f"cordoned checkpoint digest {recorded_digest} differs from "
+                    f"pinned model_tree_sha256 {expected_tree}"
+                )
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {cause}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            if not expected_tree and not cordoned.model_tree_sha256:
+                cause = "cordoned checkpoint digest is missing and no model_tree_sha256 is pinned"
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {cause}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            reused_profiles[iid] = fleet_warm_standby.profiles_reusable(
+                cordoned,
+                current_tree_sha256=expected_tree or cordoned.model_tree_sha256,
+            )
+
+        for idx, cordoned in enumerate(selected):
+            iid = cordoned.iid
+            pinned_tree = expected_tree or cordoned.model_tree_sha256
+            try:
+                live = self._restore_engine_pod(
+                    fleet,
+                    deployment,
+                    directory,
+                    cordoned,
+                    pinned_tree,
+                    f"{request.nonce}-{idx}",
+                )
+            except ValueError as exc:
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": str(exc),
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {exc}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            except (KubernetesError, OSError, StepFailed, Interrupted, LookupError) as exc:
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "start",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.FAILED,
+                        "error": str(exc),
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.FAILED,
+                    router=router,
+                    error=f"restore {iid} start: {exc}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            observed_tree = str((live or {}).get("model_tree_sha256") or "")
+            if observed_tree != pinned_tree:
+                cause = (
+                    f"live pod checkpoint digest {observed_tree or 'missing'} differs from "
+                    f"pinned model_tree_sha256 {pinned_tree}"
+                )
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "verify-cache",
+                        "engine": iid,
+                        "pod": cordoned.pod_name,
+                        "outcome": fleet_actions.REFUSED,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=fleet_actions.REFUSED,
+                    router=router,
+                    error=f"restore {iid} verify-cache: {cause}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            steps.append(
+                {
+                    "action": "restore",
+                    "step": "verify-cache",
+                    "engine": iid,
+                    "pod": cordoned.pod_name,
+                    "outcome": fleet_actions.OK,
+                    "reason": "live pod checkpoint verified model_tree_sha256",
+                }
+            )
+            steps.append(
+                {
+                    "action": "restore",
+                    "step": "start",
+                    "engine": iid,
+                    "pod": cordoned.pod_name,
+                    "outcome": fleet_actions.OK,
+                    "reason": (
+                        "reused cached profile and calibration"
+                        if reused_profiles[iid]
+                        else "started without cached profile reuse"
+                    ),
+                }
+            )
+            join_doc = deployment.routers.fleet_request(
+                f"{request.nonce}-restore-{idx}",
+                "join",
+                (),
+                None,
+                entry=cordoned.engine_entry,
+            )
+            router = join_doc.get("router") or router
+            if join_doc.get("outcome") != fleet_actions.OK:
+                outcome = str(join_doc.get("outcome") or fleet_actions.FAILED)
+                cause = str(join_doc.get("error") or f"router refused readmission for {iid}")
+                steps.append(
+                    {
+                        "action": "restore",
+                        "step": "readmit",
+                        "engine": iid,
+                        **({"router": router} if router else {}),
+                        "outcome": outcome,
+                        "error": cause,
+                    }
+                )
+                return fleet_warm_standby.build_document(
+                    "restore",
+                    engine_ids,
+                    steps,
+                    outcome=outcome,
+                    router=router,
+                    error=f"restore {iid} readmit: {cause}",
+                    extra={"reused_profiles": reused_profiles},
+                )
+            store.remove(iid)
+            steps.append(
+                {
+                    "action": "restore",
+                    "step": "readmit",
+                    "engine": iid,
+                    **({"router": router} if router else {}),
+                    "outcome": fleet_actions.OK,
+                    "reason": "active in placement",
+                }
+            )
+        return fleet_warm_standby.build_document(
+            "restore",
+            engine_ids,
+            steps,
+            outcome=fleet_actions.OK,
+            router=router,
+            extra={"reused_profiles": reused_profiles},
         )
 
     def _fleet_answer(self, fleet: Mapping[str, Any], answer: dict[str, Any]) -> None:

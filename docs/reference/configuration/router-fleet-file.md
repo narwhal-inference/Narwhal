@@ -57,6 +57,7 @@ The `discover` stage writes [`engines`](#engines) and [`hardware`](#hardware) fr
 | `engine_contract` | | Object | Engine build and model layout that every engine must attest. Optional. |
 | `hardware` | | Object | Accelerator shape shared by every engine in a homogeneous fleet. Optional. |
 | `autoscaling` | | Object | Capacity-weighted `P0` and `P1` fleet sizing policy. Optional. |
+| `warm_standby` | | Object | Host-RAM checkpoint cache settings for cordon and restore. Optional. |
 
 The reader rejects an unknown key at every level, so that a typo cannot fall back to a default. A key that starts with `_` is ignored.
 
@@ -164,6 +165,10 @@ The connector must be one of the backend's, and the dialect the backend's own. A
 | `engine_contract.speculative_config` | `""` | Text | Speculative decoding configuration. |
 | `engine_contract.speculative_cache_compatible` | | `true`, `false` or `null` | True when the engine publishes complete KV cache events for every cache group under `speculative_config`. |
 | `engine_contract.enforce_handshake_compat` | `true` for a backend that attests it | `true` | The connector's handshake compatibility check, which must stay on for a backend that attests it. |
+| `engine_contract.dp_size` | `0` | 0 or greater | Data-parallel ranks per engine. |
+| `engine_contract.ep_size` | `0` | 0 or greater | Expert-parallel world size (`dp_size * tp_size`). |
+| `engine_contract.dwdp` | | `true`, `false` or `null` | True when the engine runs distributed weight data parallelism. |
+| `engine_contract.mla` | | `true`, `false` or `null` | True when the model uses Multi-head Latent Attention. |
 
 A field that the backend does not attest must stay unset.
 
@@ -171,6 +176,7 @@ A field that the backend does not attest must stay unset.
 
 | Key | Default | Values | Meaning |
 | --- | --- | --- | --- |
+| `autoscaling.enabled` | `false` | `true` or `false` | Scale unpinned engines from router demand. |
 | `autoscaling.advisory` | `true` | `true` or `false` | Report engine count targets without changing fleet membership. |
 | `autoscaling.min_engines` | `0` | 0 or greater | Minimum total engines to retain. At 0, the role minimums and pinned engines set the floor. |
 | `autoscaling.max_engines` | `0` | 0 or greater | Maximum total engines permitted. At 0, no upper ceiling limits target engine counts. |
@@ -183,8 +189,20 @@ A field that the backend does not attest must stay unset.
 | `autoscaling.hysteresis_margin` | `0.1` | 0 or greater, below 1 | Margin subtracted from `autoscaling.target_utilization` and `autoscaling.kv_headroom_ratio` before confirming a scale-down. |
 | `autoscaling.scale_up_confirmations` | `2` | 1 or greater | Consecutive control ticks above target capacity required before confirming a scale-up. |
 | `autoscaling.scale_down_confirmations` | `3` | 1 or greater | Consecutive control ticks below the downscale margin required before confirming a scale-down. |
+| `autoscaling.scale_down_stabilization_s` | `300.0` | 0 or greater | Seconds demand must stay below `autoscaling.target_utilization` before scaling down. |
+| `autoscaling.poll_interval_s` | `15.0` | Greater than 0 | Seconds between autoscaling checks. |
+| `autoscaling.swing_shapes` | `[]` | List of engine group names, such as `gpu2` | Unpinned engine groups that autoscaling may resize (empty allows all unpinned groups). |
 
-Set `autoscaling` to size swing engines from aggregate `P0` and `P1` demand while excluding `P2` arrivals, decode tokens, and refusals.
+Autoscaling counts `P0` and `P1` demand only and ignores `P2` requests and overload refusals.
+
+## `warm_standby`
+
+| Key | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `warm_standby.enabled` | `false` | `true` or `false` | Cache the checkpoint in host RAM. |
+| `warm_standby.size_limit` | | Positive Kubernetes memory quantity | Host-RAM limit for the cached checkpoint (required when `warm_standby.enabled` is `true`). |
+| `warm_standby.min_host_ram_reserve_gib` | `32` | 1 to 1048576 | Free host RAM in GiB to leave after caching the checkpoint. |
+| `warm_standby.tmpfs_path` | | Absolute directory path | Host `tmpfs` directory for cached checkpoints. |
 
 ## Effective configuration
 

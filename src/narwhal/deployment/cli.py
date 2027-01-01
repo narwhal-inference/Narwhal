@@ -144,6 +144,20 @@ def _gpus_per_engine(value: str) -> int:
     return count
 
 
+def _node_role_arg(value: str) -> tuple[int, str]:
+    try:
+        return deploy_init.parse_node_role(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def _node_pin_arg(value: str) -> int:
+    try:
+        return deploy_init.parse_engine_ordinal(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def role_file(value: str) -> tuple[str, Path]:
     """Parse an engine role and file path from `ROLE=PATH`."""
     role, separator, path = value.partition("=")
@@ -801,6 +815,93 @@ def _init_options(action: argparse.ArgumentParser) -> None:
         f"By default discover selects {deploy_init.RDMA} across hosts with an HCA, "
         f"or {deploy_init.TCP} otherwise",
     )
+    action.add_argument(
+        "--warm-standby",
+        action="store_true",
+        help="enable host-RAM checkpoint caching in spec.engines.warmStandby for --target ssh or "
+        "--target kubernetes",
+    )
+    action.add_argument(
+        "--warm-standby-size-limit",
+        metavar="SIZE",
+        help="host-RAM limit in spec.engines.warmStandby.sizeLimit, such as 96Gi",
+    )
+    action.add_argument(
+        "--warm-standby-tmpfs-path",
+        metavar="PATH",
+        help="host tmpfs directory in spec.engines.warmStandby.tmpfsPath",
+    )
+    action.add_argument(
+        "--warm-standby-min-ram-reserve-gib",
+        type=int,
+        metavar="GIB",
+        help="free host RAM in GiB to leave in spec.engines.warmStandby.minHostRamReserveGib "
+        "(default: 32)",
+    )
+    action.add_argument(
+        "--autoscale",
+        action="store_true",
+        help="enable autoscaling in spec.autoscaling for --target ssh or --target kubernetes",
+    )
+    action.add_argument(
+        "--min-engines",
+        type=int,
+        metavar="N",
+        help="minimum active engines in spec.autoscaling.minEngines",
+    )
+    action.add_argument(
+        "--max-engines",
+        type=int,
+        metavar="N",
+        help="maximum active engines in spec.autoscaling.maxEngines",
+    )
+    action.add_argument(
+        "--target-utilization",
+        metavar="FRACTION",
+        help="target utilization from 0 to 1 in spec.autoscaling.targetUtilization",
+    )
+    action.add_argument(
+        "--scale-down-stabilization",
+        metavar="SECONDS",
+        help="seconds below target utilization before scaling down in "
+        "spec.autoscaling.scaleDownStabilizationS",
+    )
+    action.add_argument(
+        "--autoscale-poll-interval",
+        metavar="SECONDS",
+        help="seconds between autoscaling checks in spec.autoscaling.pollIntervalS",
+    )
+    action.add_argument(
+        "--swing-shape",
+        action="append",
+        default=[],
+        metavar="SHAPE[,SHAPE...]",
+        help="unpinned engine groups to scale in spec.autoscaling.swingShapes, such as gpu2",
+    )
+    action.add_argument(
+        "--node",
+        action="append",
+        default=[],
+        metavar="NAME[,NAME...]",
+        help="node names for spec.engines.nodes on --target kubernetes",
+    )
+    action.add_argument(
+        "--node-role",
+        type=_node_role_arg,
+        action="append",
+        default=[],
+        metavar="ENGINE=ROLE",
+        help="initial role (prefill or decode) for one engine in spec.engines.nodes, such as "
+        "1=prefill",
+    )
+    action.add_argument(
+        "--node-pin",
+        type=_node_pin_arg,
+        action="append",
+        default=[],
+        metavar="ENGINE",
+        help="pin an engine by name or 1-based index in spec.engines.nodes (repeatable)",
+    )
 
 
 def _check_options(args: argparse.Namespace) -> None:
@@ -1086,6 +1187,12 @@ def _kubernetes_init_command(args: argparse.Namespace) -> int:
             "--skip-signature-check needs --release-manifest FILE: only a manifest built "
             "locally has no release signature"
         )
+    warm_block, auto_block, _, _, k8s_nodes, opt_refused = deploy_init.optional_init_options(
+        args, target="kubernetes"
+    )
+    refused.extend(opt_refused)
+    if k8s_nodes and args.engines is not None:
+        refused.append("give --node or --engines, not both")
     if refused:
         invalid("init", refused)
         return 2
@@ -1106,6 +1213,9 @@ def _kubernetes_init_command(args: argparse.Namespace) -> int:
         release_file=args.release_manifest,
         signed=not args.skip_signature_check,
         force=bool(args.force),
+        warm_standby=warm_block,
+        autoscaling=auto_block,
+        nodes=k8s_nodes,
     )
     results.add_artifact("fleet", written.out)
     results.set_data(written.data())
@@ -1141,8 +1251,28 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         if args.action == "init":
             refused_local = [
                 f"--{opt.replace('_', '-')} does not apply to --target local"
-                for opt in ("fleet", "namespace", "model_claim", "engines", "force")
-                if getattr(args, opt, None)
+                for opt in (
+                    "fleet",
+                    "namespace",
+                    "model_claim",
+                    "engines",
+                    "force",
+                    "warm_standby",
+                    "warm_standby_size_limit",
+                    "warm_standby_tmpfs_path",
+                    "warm_standby_min_ram_reserve_gib",
+                    "autoscale",
+                    "min_engines",
+                    "max_engines",
+                    "target_utilization",
+                    "scale_down_stabilization",
+                    "autoscale_poll_interval",
+                    "swing_shape",
+                    "node",
+                    "node_role",
+                    "node_pin",
+                )
+                if (val := getattr(args, opt, None)) is not None and val is not False and val != []
             ]
             if refused_local:
                 invalid("init", refused_local)

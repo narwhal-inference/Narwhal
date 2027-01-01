@@ -1,5 +1,6 @@
 """Startup hook that records the KV cache layout of a serving vLLM engine."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -10,6 +11,59 @@ from typing import Any
 
 PEER_RELEASE_WAIT_S = 180.0
 PEER_RELEASE_POLL_S = 5.0
+
+
+def _write_once_file(path: Path, text: str, mismatch: str, mode: int = 0o644) -> None:
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:
+        if path.read_text() != text:
+            raise ValueError(mismatch) from None
+        return
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(text)
+
+
+def merge_dp_cache_layout(
+    output_path: Path,
+    header: dict[str, Any],
+    *,
+    dp_size: int,
+    dp_rank: int,
+    local_ranks: list[dict[str, Any]],
+) -> bool:
+    """Record one DP rank's cache layout shard and merge into `output_path` once all arrive."""
+    lock_path = output_path.with_suffix(".lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        shard_path = output_path.with_name(f"{output_path.name}.dp{dp_rank}")
+        _write_once_file(
+            shard_path,
+            json.dumps(local_ranks, indent=2) + "\n",
+            f"cache layout for dp_rank {dp_rank} differs from this launch's earlier start",
+            0o644,
+        )
+        shards = [output_path.with_name(f"{output_path.name}.dp{rank}") for rank in range(dp_size)]
+        if not all(path.is_file() for path in shards):
+            return False
+        all_ranks: list[dict[str, Any]] = []
+        for path in shards:
+            all_ranks.extend(json.loads(path.read_text()))
+        all_ranks.sort(key=lambda item: int(item["rank"]))
+        value = {**header, "ranks": all_ranks}
+        _write_once_file(
+            output_path,
+            json.dumps(value, indent=2) + "\n",
+            "cache layout differs from this launch's earlier start",
+            0o644,
+        )
+        return True
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
 
 if os.environ.get("NARWHAL_CAPTURE_CACHE") == "1":
     from launch_engine import (  # type: ignore[import-not-found]
@@ -46,7 +100,7 @@ if os.environ.get("NARWHAL_CAPTURE_CACHE") == "1":
     original_initialize_caches = EngineCore._initialize_kv_caches
 
     def capture_caches(self: Any, vllm_config: Any) -> Any:
-        """Record the KV cache layout of every TP rank during cache initialization."""
+        """Record the KV cache layout of every parallel rank during cache initialization."""
         executor = self.model_executor
         original_initialize_from_config = executor.initialize_from_config
 
@@ -59,18 +113,23 @@ if os.environ.get("NARWHAL_CAPTURE_CACHE") == "1":
                 raise ValueError("model config differs from the checked serving plan")
             if digest(Path(__file__).with_name("launch_engine.py")) != plan["launcher_sha256"]:
                 raise ValueError("cache hook launcher differs from the checked serving plan")
+            parallel = vllm_config.parallel_config
+            tp = int(parallel.tensor_parallel_size)
+            dp = int(getattr(parallel, "data_parallel_size", 1) or 1)
+            dp_rank = int(getattr(parallel, "data_parallel_rank", 0) or 0)
+            if len(configs) != tp:
+                raise ValueError("serving cache capture requires every TP rank")
             ranks = [
                 {
-                    "rank": rank,
+                    "rank": dp_rank * tp + tp_rank if dp > 1 else tp_rank,
+                    **({"dp_rank": dp_rank} if dp > 1 else {}),
                     "layers": cache_groups(allocation.kv_cache_groups),
                     "kv_cache_layout": allocation.kv_cache_layout,
                 }
-                for rank, allocation in enumerate(configs)
+                for tp_rank, allocation in enumerate(configs)
             ]
-            if len(ranks) != vllm_config.parallel_config.tensor_parallel_size:
-                raise ValueError("serving cache capture requires every TP rank")
             result = original_initialize_from_config(configs)
-            value = {
+            header = {
                 "schema_version": 1,
                 "sizing": "runtime_padded_page_upper_bound",
                 "image": plan["image"],
@@ -81,14 +140,20 @@ if os.environ.get("NARWHAL_CAPTURE_CACHE") == "1":
                 "plan_sha256": hashlib.sha256(plan_data).hexdigest(),
                 "launcher_sha256": plan["launcher_sha256"],
                 "cache_capture_sha256": plan["cache_capture_sha256"],
-                "ranks": ranks,
             }
-            write_once(
-                Path(os.environ["NARWHAL_CACHE_OUTPUT"]),
-                json.dumps(value, indent=2) + "\n",
-                "cache layout differs from this launch's earlier start",
-                0o644,
-            )
+            output = Path(os.environ["NARWHAL_CACHE_OUTPUT"])
+            if dp > 1:
+                merge_dp_cache_layout(
+                    output, header, dp_size=dp, dp_rank=dp_rank, local_ranks=ranks
+                )
+            else:
+                value = {**header, "ranks": ranks}
+                write_once(
+                    output,
+                    json.dumps(value, indent=2) + "\n",
+                    "cache layout differs from this launch's earlier start",
+                    0o644,
+                )
             return result
 
         executor.initialize_from_config = capture_allocation

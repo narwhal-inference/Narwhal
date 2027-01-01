@@ -405,3 +405,66 @@ def test_the_runtime_check_of_a_ucx_tcp_pod_uses_the_planned_interface(
 
     device = json.loads((state / "runtime-check.json").read_text())["transfer_device"]
     assert device == {"verbs_device": None, "hca": None, "port": None, "ucx_net_devices": "eth0"}
+
+
+def test_multi_dp_engine_pod_exposes_all_side_channel_rank_ports_and_dp_rpc_port(
+    prepared_kubernetes,
+):
+    run = prepared_kubernetes(
+        record_settings={
+            "gpu_ids": ["0", "1", "2", "3"],
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+        }
+    )
+
+    ports = containers(run)["engine"]["ports"]
+    assert ports == [
+        {"name": "http", "containerPort": 8000},
+        {"name": "kv-side-channel", "containerPort": 5600},
+        {"name": "kv-side-ch-1", "containerPort": 5601},
+        {"name": "kv-side-ch-2", "containerPort": 5602},
+        {"name": "kv-side-ch-3", "containerPort": 5603},
+        {"name": "dp-rpc", "containerPort": 29551},
+    ]
+    assert all(len(entry["name"]) <= 15 for entry in ports)
+
+
+def test_multi_dp_vllm_pod_uses_loopback_tcp_kv_events_without_socket_volume(
+    prepared_kubernetes, pod_steps, capsys
+):
+    run = prepared_kubernetes(
+        record_settings={
+            "gpu_ids": ["0", "1", "2", "3"],
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+            "runtime.kv_events": True,
+        }
+    )
+
+    plan = load(run)
+    assert plan["kv_events"] == {
+        "endpoint": "tcp://127.0.0.1:27000",
+        "replay_endpoint": "tcp://127.0.0.1:27004",
+    }
+    spec = manifests(run)["podSpec"]
+    assert all(v["name"] != "kv-events" for v in spec["volumes"])
+    for cname in ("runtime-check", "engine", "attestation"):
+        assert all(m["name"] != "kv-events" for m in containers(run)[cname]["volumeMounts"])
+
+    probe_output = "\n".join(
+        [
+            '{"vllm": "0.11.0", "nixl": "0.6.0"}',
+            "NARWHAL_TOKENIZER_READY=1",
+            "NARWHAL_CACHE_SETTINGS="
+            + json.dumps({"prefix_caching": True, "kv_events": plan["kv_events"]}),
+            "NARWHAL_IMAGE_RUNTIME="
+            + json.dumps({"vllm_api_version": "0.11.0", "ucx_version": "1.19.0"}),
+        ]
+    )
+    state = pod_steps(run, output=probe_output)
+    kubernetes.check(run, plan, state)
+    out = capsys.readouterr().out
+    assert "cache events publish on tcp://127.0.0.1:27000." in out

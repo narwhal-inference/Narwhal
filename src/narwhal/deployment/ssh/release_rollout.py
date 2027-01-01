@@ -601,6 +601,8 @@ def _start_router_container(
     ]
     if peer_url is not None and witness_url is not None:
         argv += ["--lease-url", witness_url, "--standby-of", peer_url]
+    else:
+        argv.append("--resume")
     stop_timeout_s = supervision.stop_timeout(router_settings.drain_seconds(loaded_fleet))
     secret_names = set(credential_names(loaded_fleet))
     secret_names.add(ROUTER_TOKEN_ENV)

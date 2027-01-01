@@ -1,0 +1,53 @@
+# The reference layout for a pinned expert-parallel decode engine and unpinned engines on
+# Kubernetes, which
+# https://docs.narwhal-inference.com/deploy/kubernetes/#run-asymmetric-expert-parallel-pools
+# deploys.
+# It configures one pinned DEP4 decode engine on gpu-a and two unpinned TP2 engines on gpu-b and
+# gpu-c. Each field shows an example value under a Set: comment.
+# If the pinned decode engine on gpu-a fails or drains, the role controller switches one unpinned
+# engine to decode.
+# Copy this file to narwhal-fleet.yaml, replace the example values, and run narwhal deploy plan
+# --target kubernetes --model <config.json>.
+# Every field: https://docs.narwhal-inference.com/reference/configuration/narwhalfleet/
+
+apiVersion: "narwhal-inference.com/v1alpha1"
+kind: "NarwhalFleet"
+metadata:
+  name: "fleet"
+  namespace: "narwhal"
+spec:
+  engines:
+    model:
+      # Set: the served model name
+      name: "served-model"
+    modelVolume:
+      persistentVolumeClaim:
+        # Set: the PersistentVolumeClaim that serves the staged checkpoint
+        claimName: "models"
+    # Set: one pinned expert-parallel decode engine and two unpinned engines
+    nodes:
+      - node: "gpu-a"
+        gpus: 4
+        role: "decode"
+        pin: true
+      - node: "gpu-b"
+        gpus: 2
+      - node: "gpu-c"
+        gpus: 2
+    # Set: parallel sizes for the DEP4 decode engine and TP2 unpinned engines
+    launch:
+      - name: "NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE"
+        value: "1"
+      - name: "NARWHAL_NODE_1_DATA_PARALLEL_SIZE"
+        value: "4"
+      - name: "NARWHAL_NODE_1_EXPERT_PARALLEL"
+        value: "true"
+      - name: "NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE"
+        value: "2"
+      - name: "NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE"
+        value: "2"
+  controller:
+    # Set: minimum active prefill engines
+    minPrefill: 1
+    # Set: minimum active decode engines
+    minDecode: 1

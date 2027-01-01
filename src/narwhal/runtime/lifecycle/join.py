@@ -152,7 +152,7 @@ async def _attestation_problem(
         return f"attestation does not match the engine contract: {exc}", ""
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"attestation unreadable: {type(exc).__name__}: {exc}", ""
-    router.record_build(spec.iid, evidence.document)
+    router.record_build(spec.iid, evidence.document, spec=spec)
     return "", evidence.digest
 
 

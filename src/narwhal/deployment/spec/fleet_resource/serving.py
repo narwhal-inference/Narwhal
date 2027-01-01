@@ -6,9 +6,11 @@ from collections.abc import Mapping
 
 from ....backends import DECODE_REPEATS_SUMMARY
 from ....profiling.calibration import MIN_SAMPLES_PER_GROUP
+from .. import autoscaling as spec_autoscaling
 from .identity import (
     HAPROXY_REPLICAS,
     HAPROXY_REQUESTS,
+    MAX_ENGINES,
     MAX_ROUTER_ARGS,
     ROUTER_CLAIM_SIZE,
     ROUTER_REQUESTS,
@@ -19,6 +21,7 @@ from .identity import (
 from .patterns import CPU_QUANTITY, DIGEST, DNS_SUBDOMAIN, ENGINE_IMAGE, PRINTABLE, QUANTITY, SHA256
 from .rules import (
     array_field,
+    boolean_field,
     cel_rule,
     decimal_field,
     integer_field,
@@ -246,4 +249,63 @@ TIMEOUTS = object_field(
             },
         ),
     },
+)
+
+
+_TARGET_UTIL = decimal_field(
+    "Target utilization for unpinned engines, from 0 to 1",
+    positive=True,
+    default=str(spec_autoscaling.DEFAULT_TARGET_UTILIZATION),
+)
+_TARGET_UTIL["x-kubernetes-validations"] = [
+    *_TARGET_UTIL.get("x-kubernetes-validations", []),
+    cel_rule("double(self) <= 1.0", "must be at most 1"),
+]
+
+
+AUTOSCALING = object_field(
+    "Autoscaling for unpinned engines",
+    {
+        "enabled": boolean_field(
+            "Scale unpinned engines from router demand",
+            default=False,
+        ),
+        "minEngines": integer_field(
+            "Minimum active engines, at least controller.minPrefill plus controller.minDecode",
+            spec_autoscaling.MIN_FLEET_ENGINES,
+            MAX_ENGINES,
+        ),
+        "maxEngines": integer_field(
+            "Maximum active engines",
+            spec_autoscaling.MIN_FLEET_ENGINES,
+            MAX_ENGINES,
+        ),
+        "targetUtilization": _TARGET_UTIL,
+        "scaleDownStabilizationS": decimal_field(
+            "Seconds demand must stay below targetUtilization before scaling down",
+            positive=False,
+            default=str(spec_autoscaling.DEFAULT_SCALE_DOWN_STABILIZATION_S),
+        ),
+        "pollIntervalS": decimal_field(
+            "Seconds between autoscaling checks",
+            positive=True,
+            default=str(spec_autoscaling.DEFAULT_POLL_INTERVAL_S),
+        ),
+        "swingShapes": array_field(
+            "Unpinned engine groups that autoscaling may resize, such as gpu2",
+            string_field("Engine group name", 32, pattern=spec_autoscaling.SHAPE_PATTERN),
+            MAX_ENGINES,
+        ),
+    },
+    rules=[
+        cel_rule(
+            "!(has(self.enabled) && self.enabled) || "
+            "(has(self.minEngines) && has(self.maxEngines))",
+            "set minEngines and maxEngines when autoscaling.enabled is true",
+        ),
+        cel_rule(
+            "!has(self.minEngines) || !has(self.maxEngines) || self.maxEngines >= self.minEngines",
+            "maxEngines must be at least minEngines",
+        ),
+    ],
 )

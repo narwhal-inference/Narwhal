@@ -87,8 +87,7 @@ def _drain_horizon_s(scheduler: GlobalScheduler, inst: Instance) -> float:
     )
 
 
-def _can_replace_prefill(scheduler: GlobalScheduler) -> bool:
-    """Return True when the scheduler can flip a decode engine to prefill in place."""
+def _can_replace_role(scheduler: GlobalScheduler) -> bool:
     if scheduler.advisory or scheduler.builds is not None or scheduler.availability.switch_waits:
         return False
     if (
@@ -105,8 +104,9 @@ def select_scale_in_victim(
     *,
     excluded: Collection[str] = (),
     eviction_cost: Callable[[str], int] | None = None,
+    target_iid: str | None = None,
 ) -> ScaleInPlan | None:
-    """Select the lowest-residency scale-in victim, preferring prefill engines first."""
+    """Select an unpinned engine to drain (or validate `target_iid`) and plan any role switch."""
     all_live = scheduler.live_instances()
     floor = scheduler.min_prefill + scheduler.min_decode
     if len(all_live) - 1 < floor or len(scheduler.monitor.instances) - 1 < floor:
@@ -119,6 +119,108 @@ def select_scale_in_victim(
 
     def cost_of(iid: str) -> int:
         return 0 if eviction_cost is None else max(0, int(eviction_cost(iid)))
+
+    def pick_decode_donor(exclude_iid: str | None = None) -> Instance | None:
+        guard = scheduler.th.flip_resident_guard
+        donors = [
+            inst
+            for inst in decode_victims
+            if inst.iid != exclude_iid
+            and (not scheduler.switch_requires_idle or (not inst.prefill and not inst.decode))
+            and (guard <= 0 or len(inst.decode) <= guard)
+        ]
+        if not donors:
+            return None
+        return min(
+            donors,
+            key=lambda inst: (
+                _decode_drain_horizon_s(scheduler, inst),
+                len(inst.decode),
+                inst.decode_tokens(),
+                cost_of(inst.iid),
+                inst.iid,
+            ),
+        )
+
+    def pick_prefill_donor(exclude_iid: str | None = None) -> Instance | None:
+        donors = [
+            inst
+            for inst in prefill_victims
+            if inst.iid != exclude_iid
+            and (not scheduler.switch_requires_idle or (not inst.prefill and not inst.decode))
+        ]
+        if not donors:
+            return None
+        return min(
+            donors,
+            key=lambda inst: (
+                _prefill_drain_horizon_s(scheduler, inst),
+                len(inst.prefill),
+                inst.prefill_tokens(),
+                cost_of(inst.iid),
+                inst.iid,
+            ),
+        )
+
+    if target_iid is not None:
+        target = next((inst for inst in all_live if inst.iid == target_iid), None)
+        if target is None or target.iid in blocked:
+            return None
+        horizon = _drain_horizon_s(scheduler, target)
+        eviction = cost_of(target.iid)
+        if target.role is Role.PREFILL:
+            if len(live_prefill) > scheduler.min_prefill:
+                return ScaleInPlan(
+                    victim_iid=target.iid,
+                    victim_role=Role.PREFILL,
+                    replacement_flip_iid=None,
+                    drain_horizon_s=horizon,
+                    eviction_cost_blocks=eviction,
+                    reason="prefill_direct_drain",
+                )
+            if (
+                len(live_prefill) == scheduler.min_prefill
+                and len(live_decode) > scheduler.min_decode
+                and _can_replace_role(scheduler)
+            ):
+                donor = pick_decode_donor(exclude_iid=target.iid)
+                if donor is not None:
+                    return ScaleInPlan(
+                        victim_iid=target.iid,
+                        victim_role=Role.PREFILL,
+                        replacement_flip_iid=donor.iid,
+                        drain_horizon_s=horizon,
+                        eviction_cost_blocks=eviction,
+                        reason="prefill_with_decode_replacement",
+                    )
+            return None
+        if target.role is Role.DECODE:
+            if len(live_decode) > scheduler.min_decode:
+                return ScaleInPlan(
+                    victim_iid=target.iid,
+                    victim_role=Role.DECODE,
+                    replacement_flip_iid=None,
+                    drain_horizon_s=horizon,
+                    eviction_cost_blocks=eviction,
+                    reason="decode_fallback_drain",
+                )
+            if (
+                len(live_decode) == scheduler.min_decode
+                and len(live_prefill) > scheduler.min_prefill
+                and _can_replace_role(scheduler)
+            ):
+                donor = pick_prefill_donor(exclude_iid=target.iid)
+                if donor is not None:
+                    return ScaleInPlan(
+                        victim_iid=target.iid,
+                        victim_role=Role.DECODE,
+                        replacement_flip_iid=donor.iid,
+                        drain_horizon_s=horizon,
+                        eviction_cost_blocks=eviction,
+                        reason="decode_with_prefill_replacement",
+                    )
+            return None
+        return None
 
     candidates: list[tuple[tuple[int, float, int, str], ScaleInPlan]] = []
 
@@ -139,26 +241,10 @@ def select_scale_in_victim(
         len(live_prefill) == scheduler.min_prefill
         and len(live_decode) > scheduler.min_decode
         and prefill_victims
-        and _can_replace_prefill(scheduler)
+        and _can_replace_role(scheduler)
     ):
-        guard = scheduler.th.flip_resident_guard
-        donors = [
-            inst
-            for inst in decode_victims
-            if (not scheduler.switch_requires_idle or (not inst.prefill and not inst.decode))
-            and (guard <= 0 or len(inst.decode) <= guard)
-        ]
-        if donors:
-            donor = min(
-                donors,
-                key=lambda inst: (
-                    _decode_drain_horizon_s(scheduler, inst),
-                    len(inst.decode),
-                    inst.decode_tokens(),
-                    cost_of(inst.iid),
-                    inst.iid,
-                ),
-            )
+        donor = pick_decode_donor()
+        if donor is not None:
             for inst in prefill_victims:
                 horizon = _drain_horizon_s(scheduler, inst)
                 eviction = cost_of(inst.iid)

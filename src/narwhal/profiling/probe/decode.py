@@ -436,10 +436,11 @@ async def probe_decode(
     block_tokens: int | None = None,
     skipped: list[dict[str, object]] | None = None,
     max_num_seqs: int | None = None,
+    data_parallel: int = 1,
 ) -> list[tuple[float, float, float]]:
     """Measure decode token intervals across `input_lens` and `concurrency` on `url`."""
     reserved = dialect.decode_reserved_tokens
-    reserved_blocks = dialect.kv_reserved_blocks
+    reserved_blocks = dialect.kv_reserved_blocks * max(1, data_parallel)
     repeated = [f"isl={n}" for n in input_lens if input_lens.count(n) > 1] + [
         f"c={c}" for c in concurrency if concurrency.count(c) > 1
     ]

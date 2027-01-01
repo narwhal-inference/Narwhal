@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Mapping
 from typing import Any
 
 from ...launch_engine.kubernetes import MODEL_VOLUME_CHOICE, MODEL_VOLUME_SOURCES
 from .. import topology
+from ..warm_standby import DEFAULT_MIN_HOST_RAM_RESERVE_GIB, MAX_HOST_RAM_RESERVE_GIB
 from .identity import (
     ENGINE_KEY_SECRET,
     LAUNCH_REFUSED,
@@ -23,6 +25,7 @@ from .patterns import (
     DOT_SEGMENT,
     ENGINE_IMAGE,
     FABRIC_INTERFACE,
+    POSITIVE_QUANTITY,
     PRINTABLE,
     RESOURCE,
     SHA256,
@@ -31,6 +34,7 @@ from .rules import (
     UNRESERVED,
     absolute_path_field,
     array_field,
+    boolean_field,
     cel_match,
     cel_rule,
     integer_field,
@@ -175,9 +179,9 @@ PORTS_IN_RANGE = (
 )
 
 
-def default_ports(engine: int) -> dict[str, Any]:
+def default_ports(engine: int, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Return default ports for engine number `engine`, keyed by schema field."""
-    found = topology.default_ports(engine)
+    found = topology.default_ports(engine, env)
     return {
         key: found[name] if key == "ucxTcpPortRange" else int(found[name])
         for key, name in PORT_FIELDS
@@ -311,16 +315,21 @@ _NODE = object_field(
     "node, each with its own ports.",
     {
         "node": string_field(
-            "Host name in spec.ssh.hosts on SSH deployments, or Kubernetes node name on cluster "
-            "deployments",
+            "Host name in spec.ssh.hosts on SSH hosts, or node name on Kubernetes",
             253,
             pattern=DNS_SUBDOMAIN,
         ),
         "gpus": integer_field(
-            "GPUs for this engine, overriding engines.gpusPerEngine and default even splits",
+            "This engine's GPU count, in place of engines.gpusPerEngine and the default even split",
             1,
             MAX_GPUS_PER_ENGINE,
         ),
+        "role": string_field(
+            "Initial role: prefill or decode (default: assigned by discover)",
+            16,
+            enum=["prefill", "decode"],
+        ),
+        "pin": boolean_field("Keep this engine's role fixed and exclude it from autoscaling"),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "
             "engines.fabricInterface and the one discover derives",
@@ -390,6 +399,39 @@ _TOLERATION = object_field(
 )
 
 
+_WARM_STANDBY = object_field(
+    "Host-RAM checkpoint cache for cordon and restore",
+    {
+        "enabled": boolean_field(
+            "Cache the checkpoint in host RAM",
+            default=False,
+        ),
+        "sizeLimit": string_field(
+            "Host-RAM limit for the cached checkpoint, such as 96Gi",
+            32,
+            pattern=POSITIVE_QUANTITY,
+        ),
+        "minHostRamReserveGib": integer_field(
+            "Free host RAM in GiB to leave after caching the checkpoint",
+            1,
+            MAX_HOST_RAM_RESERVE_GIB,
+            default=DEFAULT_MIN_HOST_RAM_RESERVE_GIB,
+        ),
+        "tmpfsPath": absolute_path_field(
+            "Host tmpfs directory for cached checkpoints, such as /mnt/narwhal-warm-standby. On "
+            "Kubernetes, requires hostPath in modelVolumeSources and modelHostPathPrefixes",
+            host=True,
+        ),
+    },
+    rules=[
+        cel_rule(
+            "!(has(self.enabled) && self.enabled) || has(self.sizeLimit)",
+            "set sizeLimit when warmStandby.enabled is true",
+        )
+    ],
+)
+
+
 ENGINES = object_field(
     "The engines: their image, model, nodes, ports, fabric and launch inputs",
     {
@@ -437,6 +479,7 @@ ENGINES = object_field(
             ],
         ),
         "modelVolume": _MODEL_VOLUME,
+        "warmStandby": _WARM_STANDBY,
         "resources": object_field(
             "The device plugins' extended resources, and the engine pods' RuntimeClass",
             {

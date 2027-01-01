@@ -156,7 +156,7 @@ class FakeApi:
             last: Any = int(parts[-1]) if isinstance(node, list) else parts[-1]
             if operation["op"] == "test" and node.get(last) != operation["value"]:
                 raise KubernetesError(422, "Invalid", f"test of {operation['path']} failed")
-            if operation["op"] == "add":
+            if operation["op"] in ("add", "replace"):
                 node[last] = copy.deepcopy(operation["value"])
             elif operation["op"] == "remove":
                 del node[last]

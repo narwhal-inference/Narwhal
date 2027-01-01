@@ -16,6 +16,7 @@ from narwhal.files import write_private
 from ...runtime.control_token import ROUTER_TOKEN_ENV
 from ..launch_engine.backend import EngineLauncher, cache_capture, launcher, transfer_measurement
 from ..launch_engine.settings import KV_SIDE_CHANNEL_PORT_ENV, NCCL_PORT_ENV
+from ..spec import warm_standby
 
 ENGINE_FIELDS = (
     "ENGINE_IMAGE",
@@ -180,6 +181,8 @@ def select_values(
                 include(name)
         for field in ("URL", "ATTESTATION_URL"):
             include(f"NARWHAL_NODE_{node}_{field}", required=False)
+        for name in warm_standby.VARIABLES:
+            include(name, required=False)
     else:
         raise ValueError("role must be router or engine")
     return values

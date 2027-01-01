@@ -22,6 +22,9 @@ from ...deployment.launch_engine.settings import serve_args as render
 KV_OFFLOADING_SIZE_FLAG = "--kv-offloading-size"
 KV_OFFLOADING_BACKEND_FLAG = "--kv-offloading-backend"
 KV_OFFLOADING_FLAGS = frozenset({KV_OFFLOADING_SIZE_FLAG, KV_OFFLOADING_BACKEND_FLAG})
+DP_RPC_PORT_FLAG = "--data-parallel-rpc-port"
+DP_RPC_PORT_BASE = 29550
+_ROLE_NUMBER = re.compile(r"engine-([1-9][0-9]*)")
 VALUE_OPTIONS = {
     "--gpu-memory-utilization",
     "--max-num-batched-tokens",
@@ -31,6 +34,7 @@ VALUE_OPTIONS = {
     "--hf-config-path",
     "--load-format",
     "--speculative-config",
+    DP_RPC_PORT_FLAG,
     KV_OFFLOADING_SIZE_FLAG,
     KV_OFFLOADING_BACKEND_FLAG,
 }
@@ -121,6 +125,13 @@ def validate_runtime(runtime: dict) -> None:
     check_settings(runtime, SETTINGS)
     extra_args = runtime.get("extra_args", [])
     check_extra_args(extra_args, VALUE_OPTIONS, FLAG_OPTIONS)
+    if extra_args.count(DP_RPC_PORT_FLAG) > 1:
+        raise ValueError(f"runtime.extra_args repeats {DP_RPC_PORT_FLAG}")
+    dp_rpc = option(extra_args, DP_RPC_PORT_FLAG)
+    if dp_rpc is not None and not (
+        dp_rpc.isascii() and dp_rpc.isdecimal() and 1 <= int(dp_rpc) <= 65535
+    ):
+        raise ValueError(f"runtime.extra_args sets {DP_RPC_PORT_FLAG} to {dp_rpc}, not a TCP port")
     _, offload_gib = _kv_offloading_args(extra_args)
     if offload_gib is not None and not switch(runtime, SETTINGS, "prefix_caching"):
         raise ValueError(f"{KV_OFFLOADING_SIZE_FLAG} requires prefix caching")
@@ -191,6 +202,18 @@ def runtime_pins(runtime: dict) -> dict:
     return {name: runtime[name] for name in GGUF_PLUGIN_PINS if name in runtime}
 
 
+def dp_rpc_port(record: Mapping[str, Any], port: int) -> int:
+    """Derive a per-engine default `--data-parallel-rpc-port` for multi-DP vLLM engines."""
+    role = record.get("role")
+    if isinstance(role, str) and (match := _ROLE_NUMBER.fullmatch(role)):
+        offset = int(match[1])
+    elif 8000 < port <= 8999:
+        offset = port - 8000
+    else:
+        offset = (port % 1000) or 1
+    return DP_RPC_PORT_BASE + offset
+
+
 def serve_args(
     record: dict,
     *,
@@ -203,7 +226,33 @@ def serve_args(
 ) -> tuple[list[str], dict]:
     """Build vLLM serving arguments and NIXL or `MultiConnector` transfer settings."""
     runtime = record["runtime"]
+    tp = record["tensor_parallel_size"]
+    dp = record.get("data_parallel_size", 1)
+    ep = record.get("expert_parallel", False)
+    dwdp = record.get("dwdp", False)
+    dcp = record.get("dcp_size", 1)
+    if type(dp) is not int or dp < 1:
+        raise ValueError("data_parallel_size must be a positive integer")
+    if type(ep) is not bool:
+        raise ValueError("expert_parallel must be true or false")
+    if type(dwdp) is not bool:
+        raise ValueError("dwdp must be true or false")
+    if dwdp and not ep:
+        raise ValueError("dwdp requires expert_parallel to be true")
+    if type(dcp) is not int or dcp < 1 or dcp > tp or tp % dcp != 0:
+        raise ValueError("dcp_size must be a positive integer that divides tensor_parallel_size")
     extra_args, offload_gib = _kv_offloading_args(list(runtime.get("extra_args", [])))
+    parallel_args: list[str] = []
+    if dp > 1:
+        parallel_args.extend(("--data-parallel-size", str(dp)))
+        if DP_RPC_PORT_FLAG not in extra_args:
+            parallel_args.extend((DP_RPC_PORT_FLAG, str(dp_rpc_port(record, port))))
+    if ep:
+        parallel_args.append("--enable-expert-parallel")
+    if dwdp:
+        parallel_args.append("--enable-dwdp")
+    if dcp > 1:
+        parallel_args.extend(("--decode-context-parallel-size", str(dcp)))
     nixl_connector: dict[str, Any] = {
         "kv_connector": "NixlConnector",
         "kv_role": "kv_both",
@@ -244,6 +293,7 @@ def serve_args(
         SETTINGS,
         (
             "common",
+            tuple(parallel_args),
             "block_size",
             "context_length",
             "max_sequences",

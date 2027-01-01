@@ -260,3 +260,61 @@ def test_inspect_records_each_inspection_of_the_engine_container(pod_run, fp, tm
     assert len(records) == len(calls) > 1
     assert sum("error" in row for row in records.values()) == 1
     assert all(row["argv"][0] != sys.executable for row in records.values())
+
+
+def test_warm_standby_checkpoint_stages_reuses_and_serve_loads_from_ram_cache(
+    passed_pod, own_uid, monkeypatch, capsys
+):
+    run, state = passed_pod
+    plan = json.loads((run / "launch.json").read_text())
+    ws_root = pod.local(pod.WARM_STANDBY)
+    ws_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(pod.WARM_STANDBY_ENV, "1")
+
+    # 1. Cold start: checkpoint copies /model -> /narwhal-warm-standby/model and writes manifest.
+    assert pod.main(["checkpoint", str(own_uid)]) == 0
+    first = record(state, pod.CHECKPOINT_RECORD)
+    assert first["model_tree_sha256"] == plan["model_tree_sha256"]
+    assert first["warm_standby"]["cache_hit"] is False
+    assert (pod.local(pod.WARM_STANDBY_MODEL) / "config.json").is_file()
+    manifest = json.loads(pod.local(pod.WARM_STANDBY_MANIFEST).read_text())
+    assert manifest["model_tree_sha256"] == plan["model_tree_sha256"]
+
+    # 2. Warm start (node-scoped tmpfs after pod recreate): skips copy and re-verifies live.
+    copied = False
+    orig_copy = pod._copy_checkpoint_tree
+
+    def _fail_copy(*args, **kwargs):
+        nonlocal copied
+        copied = True
+        return orig_copy(*args, **kwargs)
+
+    monkeypatch.setattr(pod, "_copy_checkpoint_tree", _fail_copy)
+    assert pod.main(["checkpoint", str(own_uid)]) == 0
+    second = record(state, pod.CHECKPOINT_RECORD)
+    assert second["warm_standby"]["cache_hit"] is True
+    assert copied is False
+
+    # 3. serve() re-verifies /narwhal-warm-standby/model and launches backend pointing to it.
+    proc = pod.local(pod.PROC / "self")
+    proc.mkdir(parents=True, exist_ok=True)
+    ticks = " ".join(["S", *map(str, range(1, 19)), "99"])
+    (proc / "stat").write_text(f"42 (python3) {ticks}\n")
+    exec_calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(pod, "inspect", lambda *_args: None)
+    monkeypatch.setattr(pod, "tee", lambda *_args: None)
+    monkeypatch.setattr(pod.os, "execv", lambda exe, argv: exec_calls.append((exe, list(argv))))
+
+    argv = serve_argv(run)
+    pod.main(argv)
+    assert len(exec_calls) == 1
+    launched = exec_calls[0][1]
+    assert str(pod.WARM_STANDBY_MODEL) in launched
+    assert str(pod.MODEL) not in launched
+
+    # 4. Tampering with /narwhal-warm-standby/model causes serve() to fail closed before execv.
+    exec_calls.clear()
+    (pod.local(pod.WARM_STANDBY_MODEL) / "config.json").write_text('{"tampered": true}\n')
+    assert pod.main(argv) == 1
+    assert "differ from the launch plan" in capsys.readouterr().err
+    assert exec_calls == []

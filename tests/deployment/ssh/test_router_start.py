@@ -397,3 +397,32 @@ def test_a_standby_that_cannot_be_removed_leaves_the_started_primary_recorded(st
     assert (tmp_path / "router.json").is_file()
     assert events[-2:] == ["remove router on host-b", "measure"]
     assert "could not remove the halted router container" in deployment.messages[-1]
+
+
+def test_single_router_passes_resume_flag(monkeypatch, tmp_path):
+    events: list[str] = []
+    deployment = Deployment(events)
+    fleet = tmp_path / "fleet.json"
+    fleet.write_text("{}")
+    context = SimpleNamespace(
+        instance=PRIMARY.id,
+        stage="router-start",
+        run_id="run",
+        directory=tmp_path,
+        previous=None,
+        outputs=lambda name: tmp_path,
+        product=lambda name, role: {"role": role},
+    )
+    routers = Routers(deployment)
+    monkeypatch.setattr(routers_module, "paired", lambda env: False)
+    monkeypatch.setattr(
+        routers_module, "settings", lambda env: SimpleNamespace(router_overhead_s=1.0)
+    )
+    monkeypatch.setattr(routers_module.membership, "usable_router_previous", lambda *a: None)
+    monkeypatch.setattr(routers_module.membership, "router_record_extras", lambda *a, **kw: {})
+    monkeypatch.setattr(routers, "_measure", lambda *a: events.append("measure"))
+    monkeypatch.setattr(routers, "_router_stop_timeout", lambda path: 30)
+
+    routers.router_start(context)
+
+    assert "--resume" in deployment.supervised.argv

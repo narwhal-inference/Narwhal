@@ -1162,35 +1162,40 @@ class EngineSpecOut(BaseModel):
 
 
 class ScaleInIn(BaseModel):
-    """Scale-in request payload for draining one automatically selected engine."""
+    """Drain deadline and optional target engine for a scale-in request."""
 
     model_config = ConfigDict(extra="forbid")
 
     deadline_s: float = Field(
         default=300.0,
-        description="Seconds the drain may take before the engine passes its deadline. Must be "
-        "above 0",
+        description="Drain timeout in seconds (above 0)",
+    )
+    engine: str | None = Field(
+        default=None,
+        description="Engine ID to drain instead of picking one automatically. At "
+        "`min_prefill` or `min_decode`, the router switches another unpinned engine into "
+        "that role first",
     )
 
 
 class ScaleInOut(BaseModel):
-    """Selected scale-in victim, optional replacement flip, and drain cost estimates."""
+    """Selected engine, optional role switch, and drain estimates for scale-in."""
 
-    victim_iid: str = Field(description="Engine ID selected to drain and leave the fleet")
+    victim_iid: str = Field(description="Engine ID selected to drain")
     victim_role: Literal["prefill", "decode"] = Field(
-        description="Role of the selected engine when scale-in began"
+        description="Role of that engine when scale-in started"
     )
     replacement_flip_iid: str | None = Field(
         default=None,
-        description="Decode engine switched to prefill before draining the victim, or null",
+        description="Engine ID switched into `victim_role` before draining, or null",
     )
     drain_horizon_s: float = Field(
-        description="Estimated seconds for resident work on the victim engine to finish"
+        description="Estimated seconds for in-flight requests on the engine to finish"
     )
     eviction_cost_blocks: int = Field(
-        description="Unique GPU and local host-RAM cache blocks lost when the victim leaves"
+        description="Unique GPU and host-RAM KV blocks lost by removing the engine"
     )
-    reason: str = Field(description="Selection rule that picked the victim engine")
+    reason: str = Field(description="Rule that selected the engine")
 
 
 class JoinOut(BaseModel):
@@ -1234,8 +1239,8 @@ class MembershipOut(BaseModel):
     )
     scale_in: ScaleInOut | None = Field(
         default=None,
-        description="Victim selection plan for a scale-in request. Null on other requests or "
-        "when no eligible engine could leave",
+        description="Result of a scale-in request. Null on other requests or when no "
+        "unpinned engine can be removed",
     )
 
 

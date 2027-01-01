@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -36,6 +37,14 @@ from .records import LifecycleError, ValidationOutcome
 
 if TYPE_CHECKING:
     from ...serving.router.routing import NarwhalRouter
+
+
+def _peer_load_key(inst: Instance) -> tuple[int, int, str]:
+    return (
+        len(inst.decode) + len(inst.prefill),
+        inst.decode_tokens() + inst.prefill_tokens(),
+        inst.iid,
+    )
 
 
 def role_bound_pairs(target: str, role: Role, live: list[Instance]) -> list[tuple[str, str]]:
@@ -270,13 +279,15 @@ class _Readmission:
                     key=lambda peer: (
                         router.stale_handoff(target, peer.iid)
                         if role is Role.PREFILL
-                        else router.stale_handoff(peer.iid, target)
+                        else router.stale_handoff(peer.iid, target),
+                        _peer_load_key(peer),
                     )
                 )
                 self.pairs = role_bound_pairs(target, role, live)
                 if not self.pairs:
                     return self._fail_all("fabric validation requires a peer in the opposite role")
             else:
+                live.sort(key=_peer_load_key)
                 try:
                     self.pairs = _single_pairs(targets[0], [by_id[inst.iid] for inst in live])
                 except LifecycleError as exc:
@@ -587,8 +598,26 @@ class _Readmission:
         error = await router.refresh_transfer_state(target)
         return None if error is None else f"transfer state refresh for {target} failed: {error}"
 
+    def _busy_live_peer(self, source: str, target: str) -> bool:
+        for iid in (source, target):
+            if iid in self.engines:
+                continue
+            inst = self.router.monitor.instances.get(iid)
+            if inst is not None and (inst.decode or inst.prefill):
+                return True
+        return False
+
+    def _probe_budget_s(self, source: str, target: str) -> tuple[float, bool]:
+        base = self.cfg.first_token_timeout_s
+        if not self._busy_live_peer(source, target):
+            return base, False
+        loaded = max(base, self.cfg.slo.ttft_s * 2.0, 5.0)
+        if self.cfg.prefill_timeout_s > 0:
+            loaded = max(base, min(self.cfg.prefill_timeout_s, loaded))
+        return loaded, True
+
     async def _handoff(self, source: str, target: str, body: dict[str, Any]) -> bool:
-        router, cfg, outcome, by_id = self.router, self.cfg, self.outcome, self.by_id
+        router, outcome, by_id = self.router, self.outcome, self.by_id
         if not await self._identities_unchanged():
             return False
         error = await self._refresh_path(source, target)
@@ -597,56 +626,67 @@ class _Readmission:
             outcome.fail(target, error)
             return False
         router.role_switch.record_handoff(by_id[source].url, by_id[target].url)
-        try:
-            router.monitor.sent(source, target)
-            started = router._clock()
-            handoff = await router.engines.start_handoff(
-                by_id[source].url,
-                "/v1/completions",
-                body,
-                {},
-                producer=router.launches.get(source),
-            )
-            prefill_elapsed_s = max(0.0, router._clock() - started)
-            if not await self._identities_unchanged():
-                await handoff.settle(cancel=True)
-                handoff.close()
-                return False
-            decode_started = router._clock()
-            tokens = 0
-            async for batch in router.engines.decode_handoff(
-                handoff,
-                by_id[target].url,
-                "/v1/completions",
-                body,
-                {},
-                first_token_timeout_s=cfg.first_token_timeout_s,
-            ):
-                tokens += sum(sse_token_count(event) for event in batch)
-            decode_elapsed_s = max(0.0, router._clock() - decode_started)
-            if tokens < 1:
-                raise EngineError("decode", by_id[target].url, 502, "no tokens")
-            probe_elapsed_s = prefill_elapsed_s + decode_elapsed_s
-        except Exception as exc:
-            detail = f"fabric {source}->{target}: {type(exc).__name__}: {exc}"
-            if local_failure(exc):
-                outcome.fail_local(source, detail)
-                outcome.fail_local(target, detail)
-            else:
-                outcome.fail_fabric(source, detail)
-                outcome.fail_fabric(target, detail)
-        else:
-            if problem := incremental_probe_problem(
-                source, target, probe_elapsed_s, cfg.first_token_timeout_s
-            ):
-                outcome.fail_fabric(source, problem)
-                outcome.fail_fabric(target, problem)
+        budget_s, busy_peer = self._probe_budget_s(source, target)
+        attempts = 2 if busy_peer else 1
+        probe_elapsed_s = 0.0
+        for attempt in range(attempts):
+            try:
+                router.monitor.sent(source, target)
+                started = router._clock()
+                handoff = await router.engines.start_handoff(
+                    by_id[source].url,
+                    "/v1/completions",
+                    body,
+                    {},
+                    producer=router.launches.get(source),
+                )
+                prefill_elapsed_s = max(0.0, router._clock() - started)
+                if not await self._identities_unchanged():
+                    await handoff.settle(cancel=True)
+                    handoff.close()
+                    return False
+                decode_started = router._clock()
+                tokens = 0
+                async for batch in router.engines.decode_handoff(
+                    handoff,
+                    by_id[target].url,
+                    "/v1/completions",
+                    body,
+                    {},
+                    first_token_timeout_s=budget_s,
+                ):
+                    tokens += sum(sse_token_count(event) for event in batch)
+                decode_elapsed_s = max(0.0, router._clock() - decode_started)
+                if tokens < 1:
+                    raise EngineError("decode", by_id[target].url, 502, "no tokens")
+                probe_elapsed_s = prefill_elapsed_s + decode_elapsed_s
+            except Exception as exc:
+                if (
+                    busy_peer
+                    and attempt + 1 < attempts
+                    and isinstance(exc, EngineError)
+                    and exc.status == 504
+                ):
+                    await asyncio.sleep(0.25)
+                    if not await self._identities_unchanged():
+                        return False
+                    continue
+                detail = f"fabric {source}->{target}: {type(exc).__name__}: {exc}"
+                if local_failure(exc):
+                    outcome.fail_local(source, detail)
+                    outcome.fail_local(target, detail)
+                else:
+                    outcome.fail_fabric(source, detail)
+                    outcome.fail_fabric(target, detail)
                 return True
-            outcome.ok(source, f"fabric produce to {target}")
-            outcome.ok(target, f"fabric consume from {source}")
-            budget = incremental_probe_check(
-                source, target, probe_elapsed_s, cfg.first_token_timeout_s
-            )
-            outcome.ok(source, budget)
-            outcome.ok(target, budget)
+            break
+        if problem := incremental_probe_problem(source, target, probe_elapsed_s, budget_s):
+            outcome.fail_fabric(source, problem)
+            outcome.fail_fabric(target, problem)
+            return True
+        outcome.ok(source, f"fabric produce to {target}")
+        outcome.ok(target, f"fabric consume from {source}")
+        budget = incremental_probe_check(source, target, probe_elapsed_s, budget_s)
+        outcome.ok(source, budget)
+        outcome.ok(target, budget)
         return True

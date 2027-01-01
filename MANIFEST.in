@@ -38,6 +38,7 @@ include deploy/helm/narwhal/templates/network-policy.yaml
 include deploy/helm/narwhal/templates/router-access.yaml
 include deploy/helm/narwhal/templates/secret-access.yaml
 include deploy/helm/narwhal/templates/storage.yaml
+include deploy/layouts/asymmetric-ep/fleet.yaml
 include deploy/layouts/kubernetes/fleet.yaml
 include deploy/layouts/ssh/fleet.yaml
 include deploy/vllm-gguf/Dockerfile deploy/vllm-gguf/requirements.txt

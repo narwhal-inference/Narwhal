@@ -56,6 +56,14 @@ class SglangLauncher(EngineLauncher, TransferMeasurement):
         """Return the maximum concurrent request count from `runtime`."""
         return discovery.sequence_limit(runtime)
 
+    def parallel_role_problem(
+        self, *, expert_parallel: bool, pinned: bool, label: str
+    ) -> str | None:
+        """Return an error when an expert-parallel SGLang engine is not pinned to a role."""
+        return policy.expert_parallel_pin_problem(
+            expert_parallel=expert_parallel, pinned=pinned, label=label
+        )
+
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None
     ) -> dict[str, str]:

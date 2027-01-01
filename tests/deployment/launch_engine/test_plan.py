@@ -568,6 +568,108 @@ def test_cache_events_refuse_a_socket_path_beyond_the_socket_limit(prepared, kv_
         prepared(record_settings={"runtime.kv_events": None})
 
 
+def test_vllm_multi_dp_cache_events_use_loopback_tcp_without_socket_dir(prepared, kv_root):
+    run1 = prepared(
+        name="engine-1",
+        record_settings={
+            "role": "engine-1",
+            "gpu_ids": ["0", "1", "2", "3"],
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+            "runtime.kv_events": True,
+        },
+    )
+    run2 = prepared(
+        name="engine-2",
+        record_settings={
+            "role": "engine-2",
+            "gpu_ids": ["4", "5", "6", "7"],
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+            "runtime.kv_events": True,
+        },
+        env_settings={
+            "NARWHAL_ENGINE_PORT": "8002",
+            "NARWHAL_KV_SIDE_CHANNEL_PORT": "5605",
+            "NARWHAL_ATTEST_PORT": "9002",
+            "NARWHAL_NODE_2_IP": "10.0.0.12",
+            "NARWHAL_NODE_2_URL": "http://10.0.0.12:8002",
+        },
+    )
+
+    plan1, plan2 = load(run1), load(run2)
+    assert plan1["kv_events"] == {
+        "endpoint": "tcp://127.0.0.1:27000",
+        "replay_endpoint": "tcp://127.0.0.1:27004",
+    }
+    assert plan2["kv_events"] == {
+        "endpoint": "tcp://127.0.0.1:27032",
+        "replay_endpoint": "tcp://127.0.0.1:27036",
+    }
+    assert "socket_dir" not in plan1["kv_events"]
+    assert not any("/narwhal-kv-events" in item for item in plan1["common"])
+    assert list(kv_root.iterdir()) == []
+    events_cfg = json.loads(option(plan1["args"], "--kv-events-config") or "{}")
+    assert events_cfg["endpoint"] == "tcp://127.0.0.1:27000"
+    assert events_cfg["replay_endpoint"] == "tcp://127.0.0.1:27004"
+    # Directory helpers safely no-op when socket_dir is absent.
+    plan_module.kv_events_directory(plan1)
+    plan_module.remove_kv_events_directory(plan1)
+    assert list(kv_root.iterdir()) == []
+
+
+def test_vllm_multi_dp_cache_events_reject_dp_size_exceeding_port_stride(prepared, kv_root):
+    with pytest.raises(ValueError, match="stride of 32"):
+        prepared(
+            record_settings={
+                "gpu_ids": [str(i) for i in range(17)],
+                "tensor_parallel_size": 1,
+                "data_parallel_size": 17,
+                "runtime.kv_events": True,
+            },
+        )
+
+
+def test_vllm_multi_dp_cache_events_reject_port_collision(prepared, kv_root):
+    with pytest.raises(ValueError, match="cache-event TCP ports"):
+        prepared(
+            record_settings={
+                "gpu_ids": ["0", "1", "2", "3"],
+                "tensor_parallel_size": 1,
+                "data_parallel_size": 4,
+                "runtime.kv_events": True,
+            },
+            env_settings={
+                "NARWHAL_ENGINE_PORT": "27000",
+                "NARWHAL_NODE_1_URL": "http://10.0.0.11:27000",
+            },
+        )
+
+
+def test_sglang_multi_dp_cache_events_keep_ipc_socket_dir(prepared, sglang_record, kv_root):
+    run = prepared(
+        base=sglang_record,
+        record_settings={
+            "gpu_ids": ["0", "1", "2", "3"],
+            "tensor_parallel_size": 1,
+            "data_parallel_size": 4,
+            "expert_parallel": True,
+            "pin": True,
+            "serving_role": "decode",
+            "runtime.kv_events": True,
+        },
+    )
+
+    plan = load(run)
+    socket_dir = plan["kv_events"]["socket_dir"]
+    assert plan["kv_events"]["endpoint"] == "ipc:///narwhal-kv-events/events.sock"
+    assert plan["kv_events"]["replay_endpoint"] == "ipc:///narwhal-kv-events/replay.sock"
+    assert f"type=bind,src={socket_dir},dst=/narwhal-kv-events" in plan["common"]
+    assert Path(socket_dir).is_dir()
+
+
 @pytest.mark.parametrize("backend", ["container", "native"])
 def test_launch_headers_carry_the_engine_key_of_the_launch(prepared, backend):
     run = prepared(backend=backend, env_settings={"NARWHAL_ENGINE_API_KEY": "engine-key"})

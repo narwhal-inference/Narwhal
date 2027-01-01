@@ -540,3 +540,68 @@ def test_yaml_lines_write_block_yaml_with_the_comments_of_each_path():
     assert yaml.safe_load(text) == node
     assert "# about a\na:" in text
     assert "    # first c\n    # about d\n    - d: 1" in text
+
+
+def test_ssh_init_writes_validated_warm_standby_autoscaling_and_node_pins(init, two_hosts):
+    written = init(
+        two_hosts,
+        warm_standby={
+            "enabled": True,
+            "sizeLimit": "96Gi",
+            "tmpfsPath": "/mnt/narwhal-warm-standby",
+            "minHostRamReserveGib": 32,
+        },
+        autoscaling={
+            "enabled": True,
+            "minEngines": 2,
+            "maxEngines": 4,
+            "targetUtilization": "0.8",
+            "scaleDownStabilizationS": "120",
+            "pollIntervalS": "10",
+        },
+        node_roles={1: "prefill", 2: "decode"},
+        node_pins=[1],
+    )
+
+    doc = yaml.safe_load(written.out.read_text(encoding="utf-8"))
+    assert fleet_spec.check_document(doc, target="ssh") == []
+    assert doc["spec"]["engines"]["warmStandby"] == {
+        "enabled": True,
+        "sizeLimit": "96Gi",
+        "tmpfsPath": "/mnt/narwhal-warm-standby",
+        "minHostRamReserveGib": 32,
+    }
+    assert doc["spec"]["autoscaling"]["enabled"] is True
+    assert doc["spec"]["autoscaling"]["minEngines"] == 2
+    assert doc["spec"]["autoscaling"]["maxEngines"] == 4
+    assert doc["spec"]["engines"]["nodes"] == [
+        {"node": "node-1", "role": "prefill", "pin": True},
+        {"node": "node-2", "role": "decode"},
+    ]
+    loaded = fleet_spec.load(written.out, target="ssh")
+    assert loaded.env["NARWHAL_WARM_STANDBY_ENABLED"] == "true"
+    assert loaded.env["NARWHAL_AUTOSCALING_ENABLED"] == "true"
+    assert loaded.env["NARWHAL_NODE_1_ROLE"] == "prefill"
+    assert loaded.env["NARWHAL_NODE_1_PIN"] == "true"
+
+
+def test_ssh_init_rejects_invalid_autoscaling_bounds_before_writing(init, two_hosts, tmp_path):
+    with pytest.raises(ValueError, match="maxEngines"):
+        init(
+            two_hosts,
+            autoscaling={"enabled": True, "minEngines": 4, "maxEngines": 2},
+        )
+    assert not (tmp_path / "narwhal-fleet.yaml").exists()
+
+
+def test_format_decimal_setting_rejects_non_finite_and_out_of_range_values():
+    for bad in ("nan", "inf", "-inf", "10000000", 10_000_000.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="scaleDownStabilizationS"):
+            deploy_init._format_decimal_setting(bad, "scaleDownStabilizationS", allow_zero=True)
+    assert (
+        deploy_init._format_decimal_setting("0", "scaleDownStabilizationS", allow_zero=True) == "0"
+    )
+    assert (
+        deploy_init._format_decimal_setting("9999999", "scaleDownStabilizationS", allow_zero=True)
+        == "9999999"
+    )

@@ -77,6 +77,7 @@ def _run_bash_complete(script_path: Path, cwd: Path, words: list[str]) -> set[st
     return {line for line in proc.stdout.splitlines() if line}
 
 
+@pytest.mark.timeout(20)
 @pytest.mark.parametrize("shell", list(completion.SHELLS))
 def test_completion_emits_scripts_covering_commands_standalone_binaries_and_choices(capsys, shell):
     status = command.main(["completion", shell])
@@ -92,6 +93,9 @@ def test_completion_emits_scripts_covering_commands_standalone_binaries_and_choi
         "what-if",
         "completion",
         "restart",
+        "cordon",
+        "restore",
+        "autoscale",
         "bash",
         "powershell",
         "install",

@@ -22,6 +22,10 @@ class Series:
 
     def values(self, among: Iterable[Sample]) -> list[float]:
         """Extract finite float values for this series from an iterable of samples."""
+        return [value for _, value in self.samples(among)]
+
+    def samples(self, among: Iterable[Sample]) -> list[tuple[Sample, float]]:
+        """Extract matching `(sample, value)` pairs with finite float values."""
         found = []
         for sample in among:
             if self.name is not None and sample.name != self.name:
@@ -34,7 +38,7 @@ class Series:
                 except (KeyError, ValueError):
                     continue
             if math.isfinite(value):
-                found.append(value)
+                found.append((sample, value))
         return found
 
 
@@ -47,11 +51,20 @@ class EngineMetrics(ABC):
     kv_capacity_series: ClassVar[Series | None]
     block_tokens_series: ClassVar[Series | None]
     prefix_hits_series: ClassVar[Series | None]
+    dp_rank_labels: ClassVar[tuple[str, ...]] = ()
 
     def kv_capacity(self, metrics: str) -> int | None:
-        """Extract the minimum reported KV cache capacity from Prometheus text."""
-        values = [int(value) for value in _read(self.kv_capacity_series, metrics)]
-        return min(values) if values else None
+        """Extract aggregate KV cache capacity across data-parallel ranks from Prometheus text."""
+        if self.kv_capacity_series is None:
+            return None
+        by_rank: dict[str | None, list[int]] = {}
+        for sample, value in self.kv_capacity_series.samples(samples(metrics)):
+            rank = next(
+                (sample.labels[label] for label in self.dp_rank_labels if label in sample.labels),
+                None,
+            )
+            by_rank.setdefault(rank, []).append(int(value))
+        return sum(min(group) for group in by_rank.values()) if by_rank else None
 
     def cache_block_tokens(self, metrics: str) -> int | None:
         """Extract the cache block size in tokens when all reported series agree."""

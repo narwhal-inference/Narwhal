@@ -30,7 +30,7 @@ from ..launch_engine.plan import API_KEY_ENV
 from ..pipeline.graph import INPUT as INPUT_FACT
 from ..pipeline.runner.contract import Input
 from ..provision import discovery
-from ..spec import fleet_env, router_settings
+from ..spec import autoscaling, fleet_env, router_settings, topology, warm_standby
 from ..spec.fleet_env import VolumePolicy, check_model_volume, variable_fact
 from ..spec.fleet_resource import identity as fleet_resource
 from ..spec.fleet_resource.identity import (
@@ -77,10 +77,14 @@ POD_INPUTS = (
     SIDECAR_USER,
     RUN_AS_USER,
     RUN_AS_GROUP,
+    warm_standby.ENABLED_ENV,
+    warm_standby.SIZE_LIMIT_ENV,
+    warm_standby.RESERVE_GIB_ENV,
+    warm_standby.TMPFS_PATH_ENV,
 )
 NODE_NAME = re.compile(r"NARWHAL_NODE_([1-9][0-9]*)_KUBERNETES_NODE")
 SIZE_ENTRY = re.compile(
-    r"NARWHAL_NODE_([1-9][0-9]*)_(?:GPU_IDS|TENSOR_PARALLEL_SIZE|GPUS_PER_ENGINE|DATA_PARALLEL_SIZE|EXPERT_PARALLEL|DWDP|DCP_SIZE)"
+    r"NARWHAL_NODE_([1-9][0-9]*)_(?:GPU_IDS|TENSOR_PARALLEL_SIZE|GPUS_PER_ENGINE|DATA_PARALLEL_SIZE|EXPERT_PARALLEL|DWDP|DCP_SIZE|ROLE|PIN)"
 )
 FILE_KEY = re.compile(r"[-._A-Za-z0-9]{1,253}")
 STATE = "/narwhal-state"
@@ -313,6 +317,7 @@ def port_problems(
     test = env.get(fabric_budget.TEST_PORT, "")
     for role, node in nodes.items():
         n = node_number(role)
+        dp = topology.engine_dp_size(env, n)
         spans: list[tuple[str, range]] = []
         wanted = [(name, what, discovery.value(env, n, name)) for name, what in _ENGINE_PORTS]
         differ = "engine, attestation and side channel"
@@ -320,14 +325,22 @@ def port_problems(
         if nccl is not None:
             wanted.append(("NCCL_PORT", "NCCL port", nccl))
             differ = "engine, attestation, side channel and NCCL"
+        rpc = discovery.dp_rpc_port(env, n)
+        if rpc is not None:
+            wanted.append(("DATA_PARALLEL_RPC_PORT", "data-parallel RPC port", rpc))
         for name, what, value in wanted:
             if not value.isdecimal() or not 1 <= int(value) <= 65535:
                 problems.append(f"{role}: set NARWHAL_{name} or NARWHAL_NODE_{n}_{name} to a port")
                 continue
             port = int(value)
-            if any(port in span for _, span in spans):
+            width = dp if name == "KV_SIDE_CHANNEL_PORT" and dp > 1 else 1
+            if port + width - 1 > 65535:
+                problems.append(f"{role}: set NARWHAL_{name} or NARWHAL_NODE_{n}_{name} to a port")
+                continue
+            span = range(port, port + width)
+            if any(_overlaps(span, other) for _, other in spans):
                 problems.append(f"{role}: its {differ} ports must differ")
-            spans.append((what, range(port, port + 1)))
+            spans.append((what, span))
         value = discovery.value(env, n, "UCX_TCP_PORT_RANGE")
         bounds = _PORT_RANGE.fullmatch(value)
         if bounds is None or not 1 <= int(bounds[1]) <= int(bounds[2]) <= 65535:
@@ -513,6 +526,16 @@ def inputs(env: Mapping[str, str], *, policy: VolumePolicy | None = None) -> dic
             "treeSha256 for every engine"
         )
     problems.extend(router_settings.problems(env))
+    try:
+        ws = warm_standby.from_env(env)
+        if ws is not None and ws.tmpfs_path:
+            fleet_env.check_warm_standby_tmpfs_path(ws.tmpfs_path, policy)
+    except ValueError as error:
+        problems.append(str(error))
+    try:
+        autoscaling.from_env(env)
+    except ValueError as error:
+        problems.append(str(error))
     if problems:
         raise InputError(list(dict.fromkeys(problems)))
     facts: dict[str, dict[str, str]] = {

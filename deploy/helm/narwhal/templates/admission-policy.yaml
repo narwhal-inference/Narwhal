@@ -358,10 +358,12 @@ spec:
       reason: Forbidden
     - expression: |-
         variables.volumes.all(v, v.name == '{{ $model }}'
+          || (variables.engine && v.name == 'warm-standby' && has(v.hostPath) && 'hostPath' in variables.sources)
           || has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.projected)
           || has(v.downwardAPI) || has(v.persistentVolumeClaim))
       messageExpression: |-
         'volume ' + variables.volumes.filter(v, !(v.name == '{{ $model }}'
+          || (variables.engine && v.name == 'warm-standby' && has(v.hostPath) && 'hostPath' in variables.sources)
           || has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.projected)
           || has(v.downwardAPI) || has(v.persistentVolumeClaim)))[0].name
           + ' is of a type only the model volume may use, or of none the namespace allows'
@@ -375,14 +377,14 @@ spec:
       message: the model volume uses a source the cluster admin does not list in modelVolumeSources
       reason: Forbidden
     - expression: |-
-        variables.volumes.all(v, v.name != '{{ $model }}' || !has(v.hostPath) || (
+        variables.volumes.all(v, !(v.name in ['{{ $model }}', 'warm-standby']) || !has(v.hostPath) || (
           has(v.hostPath.type) && v.hostPath.type == 'Directory'
           && v.hostPath.path.matches(r'{{ include "narwhal.fleet.normalizedPath" . }}')
           && !v.hostPath.path.matches(r'{{ include "narwhal.fleet.dotSegment" . }}')
           && !v.hostPath.path.matches(r'{{ include "narwhal.fleet.hostPathRefused" . }}')
           && variables.hostPathPrefixes.exists(p,
                v.hostPath.path == p || v.hostPath.path.startsWith(p + '/'))))
-      message: a hostPath model volume is a normalized directory at or below one of modelHostPathPrefixes, outside every system, kubelet and container runtime directory
+      message: a hostPath model or warm-standby volume is a normalized directory at or below one of modelHostPathPrefixes, outside every system, kubelet and container runtime directory
       reason: Forbidden
     - expression: |-
         variables.volumes.all(v, v.name != '{{ $model }}' || !has(v.nfs)
@@ -402,6 +404,13 @@ spec:
         variables.modelWriter || variables.containers.all(c, !has(c.volumeMounts)
           || c.volumeMounts.all(m, m.name != '{{ $model }}' || (has(m.readOnly) && m.readOnly)))
       message: every container but the controller's model-fetch gate mounts the model volume read-only
+      reason: Forbidden
+    - expression: |-
+        variables.containers.all(c, !has(c.volumeMounts)
+          || c.volumeMounts.all(m, m.name != 'warm-standby'
+              || (has(m.readOnly) && m.readOnly)
+              || (variables.checkpoint && c.name == 'checkpoint')))
+      message: every container except an engine pod's checkpoint init container mounts the warm-standby volume read-only
       reason: Forbidden
     - expression: |-
         variables.templateKept || variables.serviceAccount != '{{ $controllerName }}'

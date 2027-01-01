@@ -317,11 +317,13 @@ def membership_of(doc: dict[str, Any]) -> Membership | None:
     )
 
 
-def _merged(router: NarwhalRouter, saved: Membership) -> Membership:
+def _merged(
+    router: NarwhalRouter, saved: Membership, *, base: Membership | None = None
+) -> Membership:
     """Merge a saved membership while keeping local specs for already-configured engines."""
     from ..serving.router.membership import Membership
 
-    current = router.membership
+    current = router.membership if base is None else base
     specs = []
     for spec in saved:
         if spec.iid in current:
@@ -342,9 +344,10 @@ def _adoption_problem(
     saved: Membership,
     *,
     profiles_path: Path | None = None,
+    base: Membership | None = None,
 ) -> tuple[str, ProfileStore | None]:
     """Check whether `saved` can be adopted and return `(reason, profile_store)`."""
-    current = router.membership
+    current = router.membership if base is None else base
     if saved.generation < current.generation:
         return (
             f"handoff membership generation {saved.generation} precedes this router's "
@@ -572,6 +575,47 @@ def _adopt_builds(
     router.sync_builds()
 
 
+def adopt_saved_membership(router: NarwhalRouter, path: Path) -> bool:
+    """Load a newer saved engine list and profile set during standby router startup."""
+    try:
+        doc = load(path)
+    except (ValueError, KeyError, TypeError) as exc:
+        log.warning("ignoring unreadable saved membership at %s: %s", path, exc)
+        return False
+    if doc is None:
+        return False
+    if doc.get("model") != router.cfg.model:
+        log.info("standby startup did not adopt saved membership: model mismatch")
+        return False
+    lifecycle = doc.get("lifecycle") or {}
+    if lifecycle.get("engine_restart_policy") != router.cfg.engine_restart_policy:
+        log.info("standby startup did not adopt saved membership: engine restart policy mismatch")
+        return False
+    saved = membership_of(doc)
+    if saved is None or saved.generation <= router.membership.generation:
+        return False
+    saved = _merged(router, saved)
+    declared = sorted(doc.get("engines") or [])
+    if sorted(saved.ids) != declared:
+        return False
+    resolved_builds, ev_profiles, ev_cal = _resolve_builds(router, doc.get("builds"))
+    why, store = _adoption_problem(router, saved, profiles_path=ev_profiles)
+    if why or store is None:
+        log.info("standby startup did not adopt saved membership: %s", why)
+        return False
+    if getattr(router, "speculative_membership_base", None) is None:
+        router.speculative_membership_base = router.membership
+    _adopt_builds(router, resolved_builds, ev_profiles, ev_cal)
+    router.adopt_membership(saved)
+    router.profiles.adopt(store)
+    log.info(
+        "standby startup adopted saved membership generation %d (%d engines)",
+        saved.generation,
+        len(saved),
+    )
+    return True
+
+
 def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
     """Restore router state from a handoff document and return an application report."""
     now_wall = time.time()
@@ -579,26 +623,36 @@ def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
         return HandoffReport(applied=False, why="no handoff file")
     doc = validate(doc)
     declared = sorted(doc.get("engines") or [])
+    speculative_base: Membership | None = getattr(router, "speculative_membership_base", None)
+    base = router.membership if speculative_base is None else speculative_base
     saved = membership_of(doc)
     if saved is not None and saved.generation == 0:
         saved = None
     if saved is not None:
-        saved = _merged(router, saved)
+        saved = _merged(router, saved, base=base)
     resolved_builds, ev_profiles, ev_cal = _resolve_builds(router, doc.get("builds"))
     store: ProfileStore | None = None
+    restore_base = False
     if saved is None:
-        actual = sorted(router.membership.ids)
+        actual = sorted(base.ids)
         if declared != actual:
             return HandoffReport(
                 applied=False, why=f"handoff names {declared}, this fleet is {actual}"
             )
+        if speculative_base is not None:
+            why, store = _adoption_problem(
+                router, speculative_base, profiles_path=ev_profiles, base=speculative_base
+            )
+            if why:
+                return HandoffReport(applied=False, why=why)
+            restore_base = True
     else:
         actual = declared
         if sorted(saved.ids) != declared:
             return HandoffReport(
                 applied=False, why=f"handoff membership differs from its engine list {declared}"
             )
-        why, store = _adoption_problem(router, saved, profiles_path=ev_profiles)
+        why, store = _adoption_problem(router, saved, profiles_path=ev_profiles, base=base)
         if why:
             return HandoffReport(applied=False, why=why)
     lifecycle = doc.get("lifecycle") or {}
@@ -611,11 +665,15 @@ def apply(router: NarwhalRouter, doc: dict[str, Any] | None) -> HandoffReport:
             return HandoffReport(
                 applied=False, why="handoff lacks an available engine's process identity"
             )
-    adopted = saved is not None and store is not None
+    adopted = (saved is not None or restore_base) and store is not None
     _adopt_builds(router, resolved_builds, ev_profiles, ev_cal)
     if saved is not None and store is not None:
-        router.adopt_membership(saved)
+        router.adopt_membership(saved, replace_speculative=speculative_base is not None)
         router.profiles.adopt(store)
+    elif restore_base and speculative_base is not None and store is not None:
+        router.adopt_membership(speculative_base, replace_speculative=True)
+        router.profiles.adopt(store)
+    router.speculative_membership_base = None
     gap_s = max(0.0, now_wall - float(doc.get("at", now_wall)))
     roles = doc.get("roles") or {}
     applied = 0

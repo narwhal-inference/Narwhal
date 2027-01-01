@@ -1,0 +1,1 @@
+**Scaling CLI and failover recovery:** `narwhal deploy init` and `narwhal fleet` add warm-standby and autoscaling controls, while router state persistence and least-loaded restore probes keep live membership intact across restarts.

@@ -617,3 +617,309 @@ async def test_scale_in_rolls_back_replacement_flip_and_checks_fencing(
     assert out.joined is False
     assert "e3" not in router2.membership
     assert any("fenced" in msg for msg in out.failures)
+
+
+async def test_targeted_scale_in_flips_donor_for_sole_prefill_and_sole_decode_tail(
+    make_config, serve, contract, attestation_key, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NARWHAL_TEST_ENGINE_KEY", "c3" * 32)
+    # Mixed-GPU scenario: n1=pinned decode, n2=swing decode, n3=swing prefill (tail).
+    measured(tmp_path, dict.fromkeys(("n1", "n2", "n3"), contract))
+    engines = [
+        EngineSpec(
+            "n1", "http://n1:8001", role=Role.DECODE, pin=True, attestation_url=sidecar_url("n1")
+        ),
+        EngineSpec("n2", "http://n2:8002", role=Role.DECODE, attestation_url=sidecar_url("n2")),
+        EngineSpec("n3", "http://n3:8003", role=Role.PREFILL, attestation_url=sidecar_url("n3")),
+    ]
+    transport = _engine_transport(serve, contract)
+    cfg = make_config(
+        engines=engines,
+        engine_contract=contract,
+        attestation_key_path=attestation_key,
+        engine_api_key_env="NARWHAL_TEST_ENGINE_KEY",
+    )
+    app = create_app(
+        cfg,
+        journal_path=tmp_path / "journal-prefill.jsonl",
+        lifecycle_transport=transport,
+        control_token=TOKEN,
+    )
+    router = app.state.router
+    router.lifecycle.process_starts.update(dict.fromkeys(("n1", "n2", "n3"), STARTED))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://router"
+    ) as client:
+        resp = await client.post(
+            "/narwhal/engines/scale-in", headers=AUTH, json={"engine": "n3", "deadline_s": 30}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["scale_in"]["victim_iid"] == "n3"
+        assert body["scale_in"]["victim_role"] == "prefill"
+        assert body["scale_in"]["replacement_flip_iid"] == "n2"
+        assert "n3" not in router.membership
+        assert router.monitor.instances["n2"].role is Role.PREFILL
+        assert router.monitor.instances["n1"].role is Role.DECODE
+
+    # Symmetric case: n1=pinned prefill, n2=swing prefill, n3=swing decode (tail).
+    engines_rev = [
+        EngineSpec(
+            "n1", "http://n1:8001", role=Role.PREFILL, pin=True, attestation_url=sidecar_url("n1")
+        ),
+        EngineSpec("n2", "http://n2:8002", role=Role.PREFILL, attestation_url=sidecar_url("n2")),
+        EngineSpec("n3", "http://n3:8003", role=Role.DECODE, attestation_url=sidecar_url("n3")),
+    ]
+    cfg_rev = make_config(
+        engines=engines_rev,
+        engine_contract=contract,
+        attestation_key_path=attestation_key,
+        engine_api_key_env="NARWHAL_TEST_ENGINE_KEY",
+    )
+    app_rev = create_app(
+        cfg_rev,
+        journal_path=tmp_path / "journal-decode.jsonl",
+        lifecycle_transport=transport,
+        control_token=TOKEN,
+    )
+    router_rev = app_rev.state.router
+    router_rev.lifecycle.process_starts.update(dict.fromkeys(("n1", "n2", "n3"), STARTED))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_rev), base_url="http://router"
+    ) as client:
+        resp_rev = await client.post(
+            "/narwhal/engines/scale-in", headers=AUTH, json={"engine": "n3", "deadline_s": 30}
+        )
+        assert resp_rev.status_code == 200
+        body_rev = resp_rev.json()
+        assert body_rev["scale_in"]["victim_iid"] == "n3"
+        assert body_rev["scale_in"]["victim_role"] == "decode"
+        assert body_rev["scale_in"]["replacement_flip_iid"] == "n2"
+        assert "n3" not in router_rev.membership
+        assert router_rev.monitor.instances["n2"].role is Role.DECODE
+        assert router_rev.monitor.instances["n1"].role is Role.PREFILL
+
+
+async def test_async_leave_completion_persists_membership_and_resumed_startup_skips_stopped_engine(
+    attested_router, serve, contract, clock, tmp_path
+):
+    from narwhal.runtime.lifecycle.leave import complete_leaves
+
+    fleet = (("p0", Role.PREFILL), ("d0", Role.DECODE), ("d1", Role.DECODE))
+    measured(tmp_path, dict.fromkeys(("p0", "d0", "d1"), contract))
+    base_transport = _engine_transport(serve, contract)
+    cal_path = tmp_path / "calibration.json"
+    router = attested_router(base_transport, fleet, clock=clock)
+    write_calibration(router, cal_path)
+    router.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+
+    busy = Request("busy-d1", input_len=256, phase=Phase.DECODE, wanted_len=64)
+    router.monitor.dispatched("d1", busy)
+
+    plan, error = await scale_in_engine(
+        router, deadline_s=30.0, transport=base_transport, target_iid="d1"
+    )
+    assert error == ""
+    assert plan is not None
+    assert plan.victim_iid == "d1"
+    assert "d1" in router.membership
+
+    router.monitor.finished("d1", busy.rid)
+    completed = complete_leaves(router)
+    assert completed == ["d1"]
+    assert "d1" not in router.membership
+
+    saved = handoff_state.load(router.cfg.state_path)
+    assert saved is not None
+    assert saved["engines"] == ["d0", "p0"]
+    assert saved["membership"]["generation"] == router.membership.generation
+
+    def stopped_d1(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "d1":
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+        return base_transport.handle_request(request)
+
+    post_kill_transport = httpx.MockTransport(stopped_d1)
+
+    resumed = attested_router(
+        post_kill_transport,
+        fleet,
+        clock=clock,
+        first_token_calibration_path=cal_path,
+        resume=True,
+    )
+    await check_startup(resumed, standby=False)
+    assert resumed.membership.ids == ["p0", "d0"]
+
+    standby = attested_router(
+        post_kill_transport,
+        fleet,
+        clock=clock,
+        first_token_calibration_path=cal_path,
+        resume=False,
+    )
+    await check_startup(standby, standby=True)
+    assert standby.membership.ids == ["p0", "d0"]
+    assert standby.roles_restored is False
+
+
+async def test_readmission_prefers_least_loaded_live_peer(
+    attested_router, serve, contract, clock, tmp_path, monkeypatch
+):
+    measured(tmp_path, dict.fromkeys(("p0", "d0", "d1"), contract))
+    transport = _engine_transport(serve, contract)
+    router = attested_router(transport, ENGINES, clock=clock)
+    write_calibration(router, tmp_path / "calibration.json")
+    router.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+
+    for idx in range(6):
+        router.monitor.dispatched(
+            "p0", Request(f"p0-{idx}", input_len=2048, phase=Phase.PREFILL, wanted_len=128)
+        )
+        router.monitor.dispatched(
+            "d0", Request(f"d0-{idx}", input_len=2048, phase=Phase.DECODE, wanted_len=512)
+        )
+
+    handoffs = _patch_fabric(monkeypatch, router, clock=clock, probe_delay_s=0.05)
+    outcome = await join_engine(router, spec("e3", Role.DECODE), transport=transport)
+
+    assert outcome.joined is True
+    assert handoffs == [("e3", "d1"), ("d1", "e3")]
+
+
+async def test_readmission_against_busy_live_peer_uses_loaded_budget_and_retries_504(
+    attested_router, serve, contract, clock, tmp_path, monkeypatch
+):
+    from narwhal.engines.client import EngineError
+
+    measured(tmp_path, dict.fromkeys(("p0", "d0", "d1"), contract))
+    transport = _engine_transport(serve, contract)
+    router = attested_router(transport, ENGINES, clock=clock, first_token_timeout_s=1.4)
+    write_calibration(router, tmp_path / "calibration.json")
+    router.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+
+    for iid in ("p0", "d0", "d1"):
+        router.monitor.dispatched(
+            iid, Request(f"busy-{iid}", input_len=2048, phase=Phase.DECODE, wanted_len=512)
+        )
+
+    seen_timeouts: list[float] = []
+    decode_calls = 0
+
+    async def healthy(url: str) -> bool:
+        return True
+
+    async def start_handoff(url: str, *args: Any, **kwargs: Any) -> str:
+        return url
+
+    async def decode_handoff(producer: str, url: str, *args: Any, **kwargs: Any):
+        nonlocal decode_calls
+        decode_calls += 1
+        seen_timeouts.append(float(kwargs["first_token_timeout_s"]))
+        if decode_calls == 1:
+            raise EngineError("decode", url, 504, "no first token within timeout")
+        clock.advance(2.2)
+        yield [parse_event('data: {"choices": [{"text": "x"}]}')]
+
+    monkeypatch.setattr(router.engines, "healthy", healthy)
+    monkeypatch.setattr(router.engines, "start_handoff", start_handoff)
+    monkeypatch.setattr(router.engines, "decode_handoff", decode_handoff)
+
+    outcome = await join_engine(router, spec("e3", Role.DECODE), transport=transport)
+
+    assert outcome.joined is True
+    assert decode_calls == 3
+    assert all(timeout >= 5.0 for timeout in seen_timeouts)
+
+    # Unloaded live peers still enforce strict calibrated first_token_timeout_s.
+    idle_router = attested_router(transport, ENGINES, clock=clock, first_token_timeout_s=1.4)
+    write_calibration(idle_router, tmp_path / "calibration.json")
+    idle_router.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+    _patch_fabric(monkeypatch, idle_router, clock=clock, probe_delay_s=2.2)
+
+    idle_slow = await join_engine(idle_router, spec("e4", Role.DECODE), transport=transport)
+    assert idle_slow.joined is False
+    assert any("first_token_timeout_s" in failure for failure in idle_slow.failures)
+
+
+async def test_standby_speculative_membership_survives_corrupt_state_and_lower_gen_takeover(
+    attested_router, serve, contract, clock, tmp_path
+):
+    from narwhal.runtime.control import Standby, take_control
+    from narwhal.runtime.lease import FileLease
+    from narwhal.runtime.lifecycle.leave import complete_leaves
+
+    fleet = (("p0", Role.PREFILL), ("d0", Role.DECODE), ("d1", Role.DECODE))
+    measured(tmp_path, dict.fromkeys(("p0", "d0", "d1"), contract))
+    base_transport = _engine_transport(serve, contract)
+    cal_path = tmp_path / "calibration.json"
+
+    # 1. Corrupt / incompatible state file must not crash standby startup.
+    live_peer = attested_router(base_transport, fleet, clock=clock)
+    write_calibration(live_peer, cal_path)
+    live_peer.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+    gen0_handoff = handoff_state.snapshot(live_peer)
+
+    bad_router = attested_router(
+        base_transport, fleet, clock=clock, first_token_calibration_path=cal_path
+    )
+    bad_router.cfg.state_path.parent.mkdir(parents=True, exist_ok=True)
+    bad_router.cfg.state_path.write_text('{"schema": "wrong", "schema_version": 999}\n')
+    await check_startup(bad_router, standby=True)
+    assert bad_router.membership.ids == ["p0", "d0", "d1"]
+    assert bad_router.speculative_membership_base is None
+
+    # 2. Primary leaves d1 (gen 1) and writes state; authoritative live peer stays at gen 0.
+    shrunk = attested_router(base_transport, fleet, clock=clock)
+    shrunk.lifecycle.process_starts.update(dict.fromkeys(("p0", "d0", "d1"), STARTED))
+    plan, error = await scale_in_engine(
+        shrunk, deadline_s=30.0, transport=base_transport, target_iid="d1"
+    )
+    assert error == ""
+    assert plan is not None
+    complete_leaves(shrunk)
+    assert shrunk.membership.ids == ["p0", "d0"]
+
+    # Model / restart-policy mismatch in saved state is rejected on standby startup.
+    mismatch_doc = handoff_state.load(shrunk.cfg.state_path)
+    assert mismatch_doc is not None
+    wrong_model = attested_router(
+        base_transport, fleet, clock=clock, first_token_calibration_path=cal_path
+    )
+    wrong_model.cfg = dataclasses.replace(wrong_model.cfg, model="other-model")
+    assert handoff_state.adopt_saved_membership(wrong_model, shrunk.cfg.state_path) is False
+    wrong_policy = attested_router(
+        base_transport, fleet, clock=clock, first_token_calibration_path=cal_path
+    )
+    wrong_policy.cfg = dataclasses.replace(wrong_policy.cfg, engine_restart_policy="whole_wave")
+    assert handoff_state.adopt_saved_membership(wrong_policy, shrunk.cfg.state_path) is False
+
+    # 3. Restarted standby adopts speculative gen 1, refuses claim_first shortcut,
+    #    and later takes over cleanly from the authoritative gen 0 peer handoff.
+    restarted = attested_router(
+        base_transport, fleet, clock=clock, first_token_calibration_path=cal_path
+    )
+    await check_startup(restarted, standby=True)
+    assert restarted.membership.ids == ["p0", "d0"]
+    assert restarted.speculative_membership_base is not None
+
+    restarted.lease = FileLease(tmp_path / "lease.json", "router-0", 10.0)
+    tasks = await take_control(
+        restarted,
+        Standby(peer="http://peer:8000", claim_first=True),
+        renew_interval_s=1.0,
+        token=TOKEN,
+        on_lost=lambda: None,
+    )
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert restarted.standby is True
+
+    report = handoff_state.apply(restarted, gen0_handoff)
+    assert report.applied is True
+    assert restarted.membership.ids == ["p0", "d0", "d1"]
+    assert restarted.speculative_membership_base is None
+    assert await _takeover_problem(restarted, report) == ""
