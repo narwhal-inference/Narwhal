@@ -1953,3 +1953,45 @@ def test_one_router_or_a_fleet_file_sends_no_check(monkeypatch):
     args.router = []
     loaded = {name: url for (name, _), url in zip(cli.ROUTERS, [HOLDER, STANDBY], strict=True)}
     assert cli._routers(args, loaded, TOKEN) == [HOLDER, STANDBY]
+
+
+def test_ask_without_a_token_says_that_it_cannot_check(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_require_one_fleet", lambda *_, **__: pytest.fail("checked"))
+
+    assert cli._routers(argparse.Namespace(router=[HOLDER, STANDBY]), {}, "") == [HOLDER, STANDBY]
+    assert f"{STANDBY} belongs to the same fleet: NARWHAL_ROUTER_TOKEN" in capsys.readouterr().err
+
+
+def test_the_chat_stops_when_the_routers_belong_to_two_fleets(monkeypatch):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"journal_run": request.url.host})
+    )
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    args = command.build_parser().parse_args(
+        ["fleet", "ask", "--target", "ssh", "--router", HOLDER, "--router", STANDBY]
+    )
+
+    with pytest.raises(ValueError, match="different fleets"):
+        cli._run_fleet_ask_repl(args, timeout=1.0, raw=False)
+
+
+def test_autoscale_stops_when_the_routers_belong_to_two_fleets(monkeypatch, tmp_path, capsys):
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    sent = []
+
+    def handle(request):
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"journal_run": request.url.host})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+    where = ["--fleet", str(fleet_file), "--run", str(run_dir)]
+
+    status = command.main(
+        ["fleet", "autoscale", "--once", *where, "--router", HOLDER, "--router", STANDBY]
+    )
+
+    assert status == 2
+    assert "different fleets" in capsys.readouterr().err
+    assert set(sent) == {("GET", "/narwhal/state")}

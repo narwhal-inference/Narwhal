@@ -42,7 +42,7 @@ from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart, warm_standby
 from . import autoscaling as fleet_autoscaling
-from .routers import NoController, RouterClient, _require_one_fleet
+from .routers import NoController, RouterClient, _require_one_fleet, _unconfirmed
 from .watch import READ_SECONDS, Reader, enrich_state_with_run_stores
 
 TIMEOUT_SECONDS = 600.0
@@ -607,8 +607,11 @@ def _routers(args: argparse.Namespace, loaded: Mapping[str, str], token: str) ->
     urls = list(args.router) or [
         loaded[name].rstrip("/") for name, _ in ROUTERS if loaded.get(name)
     ]
-    if token and args.router and len(set(urls)) > 1:
-        _require_one_fleet(urls, headers(token), open_client=RouterClient)
+    if args.router and len(set(urls)) > 1:
+        if token:
+            _require_one_fleet(urls, headers(token), open_client=RouterClient)
+        else:
+            _unconfirmed(", ".join(urls[1:]), f"{ROUTER_TOKEN_ENV} is not set")
     return urls
 
 

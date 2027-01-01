@@ -263,10 +263,12 @@ def test_the_fetch_of_a_local_fleet_sends_the_token_of_its_run_directory(
 
 def test_view_lists_engines_in_natural_order():
     ids = ["n10", "n2", "n1", "gpu-10/n1", "gpu-9/n3"]
-    state = {"pools": {"prefill": ids[:3], "decode": ids[3:]}, "cordoned": ["n12", "n11"]}
+    cordoned = [{"iid": "n12"}, {"iid": "n11"}]
+    state = {"pools": {"prefill": ids[:3], "decode": ids[3:]}, "cordoned": cordoned}
 
     shown = watch.view(None, watch.parse(0, state, metrics()))
 
+    assert [engine["iid"] for engine in shown["cordoned"]] == ["n11", "n12"]
     assert [engine["iid"] for engine in shown["engines"]] == [
         "gpu-9/n3",
         "gpu-10/n1",
@@ -279,4 +281,4 @@ def test_view_lists_engines_in_natural_order():
 
 
 def test_engine_order_is_total():
-    assert sorted(["n01", "n1a", "n1", "n"], key=watch._engine_order) == ["n", "n01", "n1", "n1a"]
+    assert sorted(["n1", "n1a", "n01", "n"], key=watch._engine_order) == ["n", "n01", "n1", "n1a"]
