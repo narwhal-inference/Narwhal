@@ -52,3 +52,4 @@ narwhal-fleet-secrets.yaml
 ssh.known_hosts
 local/
 
+node_modules/
