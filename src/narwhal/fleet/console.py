@@ -649,7 +649,7 @@ def open_console_session(
 
     loaded = _load_env_from_fleet(args, env)
     token = _resolve_control_token(args, loaded, env)
-    urls = fleet_cli._urls(args, loaded)
+    urls = fleet_cli._routers(args, loaded, token)
     merged_ssh = {**env, **loaded}
     redactor = deploy_logs.build_redactor(merged_ssh)
     api_map = fleet_ask.api_headers_from(merged_ssh)
@@ -665,13 +665,7 @@ def open_console_session(
                 fleet_cli.forwarded(forward_env, fleet_cli._logs(directory))
             )
             sockets, check_fn = reach.sockets, reach.check
-        client = RouterClient(
-            urls,
-            timeout_s=READ_SECONDS,
-            headers=control_map,
-            sockets=sockets,
-            one_fleet=bool(args.router),
-        )
+        client = RouterClient(urls, timeout_s=READ_SECONDS, headers=control_map, sockets=sockets)
         reader = stack.enter_context(Reader(client, check=check_fn))
 
         def fetch_ssh_logs(limit: int) -> tuple[list[deploy_logs.LogLine], str | None]:

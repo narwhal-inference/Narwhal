@@ -130,7 +130,7 @@ def test_fleet_explain_ssh_router_json_and_text(monkeypatch, capsys):
     monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "cd" * 32)
     state = _state(DECISIONS["applied"])
 
-    async def fake_fetch(urls, token, timeout_s, sockets=None, one_fleet=False):
+    async def fake_fetch(urls, token, timeout_s, sockets=None):
         return urls[0], state
 
     monkeypatch.setattr(explain, "fetch_state", fake_fetch)

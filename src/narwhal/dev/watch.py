@@ -116,10 +116,10 @@ def parse(at: float, state: dict[str, Any], metrics: str, router: str = "") -> S
 
 
 def _engine_order(iid: str) -> tuple[tuple[int, int, str], ...]:
-    return tuple(
-        (0, int(part), "") if part.isdecimal() else (1, 0, part)
-        for part in re.split(r"(\d+)", iid)
-        if part
+    parts = [part for part in re.split(r"(\d+)", iid) if part]
+    return (
+        *((0, int(part), "") if part.isdecimal() else (1, 0, part) for part in parts),
+        (-1, 0, iid),
     )
 
 

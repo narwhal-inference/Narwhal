@@ -153,7 +153,6 @@ async def fetch_state(
     *,
     sockets: Mapping[str, Path] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-    one_fleet: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Fetch `/narwhal/state` from the primary router and return its URL and payload."""
     async with RouterClient(
@@ -162,7 +161,6 @@ async def fetch_state(
         headers=headers(token),
         sockets=sockets,
         transport=transport,
-        one_fleet=one_fleet,
     ) as client:
         response = await client.read(STATE_PATH, time.monotonic() + timeout_s)
         if response.status_code == 503:

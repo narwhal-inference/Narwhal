@@ -588,8 +588,10 @@ def _fix_hint_for(
 ) -> str:
     """Build an actionable one-line `Fix` command or remediation hint."""
     lower = detail.lower()
-    if start := re.search(r"start one with (narwhal .+)$", detail):
+    if start := re.search(r"start (?:one|it) with (narwhal .+)$", detail):
         return start[1]
+    if "belong to different fleets" in lower:
+        return "Pass --router only for the routers of one fleet"
     if "name the fleet with --fleet" in lower:
         if "--router" in lower:
             return "Pass --fleet FILE, or --router URL for each router"

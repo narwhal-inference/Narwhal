@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import time
 
 import httpx
 import pytest
 
-from narwhal.fleet.routers import NoController, RouterClient, refusal
+from narwhal.fleet.routers import NoController, RouterClient, _require_one_fleet, refusal
 
 from .conftest import HOLDER, REFUSAL, STANDBY, TOKEN
 
@@ -177,56 +178,51 @@ def test_refusal_names_the_status_and_the_message_and_reason_the_router_gives(re
     assert all(part in described for part in named)
 
 
-def pair(answers, **options):
-    sent = []
+def check(answers):
+    sent, queues = [], {url: list(given) for url, given in answers.items()}
 
     def handle(request):
-        sent.append(request.method)
         origin = f"{request.url.scheme}://{request.url.netloc.decode()}"
-        status, body = answers[origin]
+        sent.append((request.method, origin))
+        queue = queues[origin]
+        status, body = queue.pop(0) if len(queue) > 1 else queue[0]
         if status is None:
             raise httpx.ConnectError("connection refused", request=request)
         return httpx.Response(status, json=body)
 
-    client = RouterClient(
-        list(answers), timeout_s=1.0, transport=httpx.MockTransport(handle), **options
-    )
-    return client, sent
+    client = functools.partial(RouterClient, transport=httpx.MockTransport(handle))
+    _require_one_fleet(list(answers), {}, open_client=client)
+    return sent
 
 
-@pytest.mark.anyio
-async def test_one_fleet_refuses_routers_of_two_fleets_before_any_action():
-    client, sent = pair(
-        {HOLDER: (200, {"journal_run": "a"}), STANDBY: (200, {"journal_run": "b"})}, one_fleet=True
-    )
-
-    with pytest.raises(ValueError, match=f"{HOLDER}, {STANDBY}"):
-        async with client:
-            await client.act("POST", "/narwhal/lifecycle/drain", time.monotonic() + 1, json={})
-
-    assert set(sent) == {"GET"}
+CONTROLS_A, CONTROLS_B = (200, {"journal_run": "a"}), (200, {"journal_run": "b"})
 
 
-@pytest.mark.anyio
+def test_routers_that_each_control_a_fleet_are_refused():
+    with pytest.raises(ValueError, match=f"different fleets: {HOLDER}, {STANDBY}"):
+        check({HOLDER: [CONTROLS_A], STANDBY: [CONTROLS_B]})
+
+
 @pytest.mark.parametrize(
-    "other",
-    [(503, REFUSAL), (200, {"journal_run": "a"}), (200, []), (401, {}), (None, None)],
-    ids=["standby", "same-router", "no-object", "other-token", "down"],
+    ("other", "warning"),
+    [
+        ((503, REFUSAL), ""),
+        (CONTROLS_A, ""),
+        ((401, {}), "HTTP 401"),
+        ((200, []), "HTTP 200"),
+        ((None, None), "no answer"),
+    ],
+    ids=["standby", "same-router", "other-token", "no-object", "down"],
 )
-async def test_one_fleet_accepts_a_pair_and_two_urls_of_one_router(other):
-    client, _ = pair({HOLDER: (200, {"journal_run": "a"}), STANDBY: other}, one_fleet=True)
+def test_a_router_that_cannot_be_confirmed_is_named_and_allowed(other, warning, capsys):
+    check({HOLDER: [CONTROLS_A], STANDBY: [other]})
 
-    async with client:
-        response = await client.read("/narwhal/state", time.monotonic() + 1)
+    shown = capsys.readouterr().err
+    assert (f"{STANDBY} belongs to the same fleet: {warning}" in shown) == bool(warning)
+    assert bool(shown) == bool(warning)
 
-    assert response.status_code == 200
 
+def test_a_handover_during_the_check_is_read_again():
+    sent = check({HOLDER: [CONTROLS_A, (503, REFUSAL)], STANDBY: [CONTROLS_B]})
 
-@pytest.mark.anyio
-async def test_a_client_of_a_fleet_file_sends_no_extra_requests():
-    client, sent = pair({HOLDER: (200, {"journal_run": "a"}), STANDBY: (503, REFUSAL)})
-
-    async with client:
-        pass
-
-    assert sent == []
+    assert len(sent) == 4
