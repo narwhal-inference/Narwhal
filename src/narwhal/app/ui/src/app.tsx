@@ -1,5 +1,6 @@
 import {type Key, useApp, useInput} from 'ink';
 import {useCallback, useEffect, useReducer, useRef, useState} from 'react';
+import {ACTIONS} from './actions.js';
 import {setLook} from './draw.js';
 import {type PageProps, type Place, type Press, Pressed} from './nav.js';
 import {Add} from './pages/add.js';
@@ -39,6 +40,11 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
         } else if (message.type === 'areas') setAreas(message.areas);
         else if (message.type === 'state') setState(message);
         else if (message.type === 'view') setView(message);
+        else if (message.type === 'acted') {
+          const {action, engine, error} = message;
+          setRefused(error ? `${ACTIONS[action]?.verb ?? action} ${engine} failed: ${error}` : '');
+          setStatus(error ? '' : `${engine} ${ACTIONS[action]?.past ?? action}`);
+        }
         else if (message.type === 'saved') {
           setRefused(message.error);
           if (message.error) return;
@@ -75,7 +81,7 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     const [next] = keys.current;
     if (!next || !hello) return;
     const [input, key] = next;
-    const typing = here.page === 'find' || here.page === 'add';
+    const typing = here.page === 'find' || here.page === 'add' || memory.current['asking'] === true;
     if (loading) {
       if (input === 'q') exit();
       else if (!seen) setSeen(true);
@@ -101,6 +107,11 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     view,
     look,
     refused,
+    act: (action: string, fleet: string, engine: string) => {
+      setRefused('');
+      setStatus(`${ACTIONS[action]!.now} ${engine}`);
+      link.send({type: 'act', action, fleet, engine});
+    },
     save: (name: string, location: string) => {
       setRefused('');
       link.send({type: 'save', name, location});

@@ -22,6 +22,7 @@ export type PageProps<P extends Place['page']> = {
   look: (fleet: string, engine: string, name: string) => void;
   save: (name: string, location: string) => void;
   refused: string;
+  act: (action: string, fleet: string, engine: string) => void;
   say: (text: string) => void;
   memory: Record<string, unknown>;
 };

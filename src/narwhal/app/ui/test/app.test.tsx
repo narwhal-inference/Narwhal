@@ -41,7 +41,7 @@ const fleet = (name: string, over: Partial<Fleet> = {}): Fleet => ({
   reachable: true,
   waiting: false,
   target: 'local',
-  asks: true,
+  reach: true,
   step_s: 1,
   command: `narwhal dev watch --run /runs/${name}`,
   trouble: '',
@@ -121,6 +121,10 @@ async function open(first: State, {columns = 120, rows = 40, greeting = hello, s
         await pause();
       }
     },
+    async see(expected: RegExp) {
+      for (let wait = 0; wait < 60 && !expected.test(this.text()); wait++) await pause(50);
+      assert.match(this.text(), expected);
+    },
     close: () => app.unmount(),
   };
 }
@@ -129,36 +133,36 @@ const sick = (name: string) => fleet(name, {engines: [engine('n1', 'prefill'), e
 
 test('home lists fleets, the figures of the chosen one, and how many need attention', async () => {
   const ui = await open(state(fleet('a'), sick('b'), fleet('c', {reachable: false, trouble: 'unreachable', silent_s: 12, error: 'refused'})));
-  assert.match(ui.text(), /2 need attention/);
-  assert.match(ui.text(), /2 of 3 fleets reachable/);
-  assert.match(ui.text(), /▸ a [\s\S]* b .*1 ejected[\s\S]* c .*unreachable/);
-  assert.match(ui.text(), /a +median +95th percentile +trend/);
+  await ui.see(/2 need attention/);
+  await ui.see(/2 of 3 fleets reachable/);
+  await ui.see(/▸ a [\s\S]* b .*1 ejected[\s\S]* c .*unreachable/);
+  await ui.see(/a +median +95th percentile +trend/);
   await ui.press(DOWN, DOWN);
-  assert.match(ui.text(), /▸ c  local  unreachable   for 12 s   refused/);
+  await ui.see(/▸ c  local  unreachable   for 12 s   refused/);
   ui.close();
 });
 
 test('n goes from problem to problem, and enter opens the fleet', async () => {
   const ui = await open(state(fleet('a'), sick('b'), fleet('c'), sick('d')));
   await ui.press('n');
-  assert.match(ui.text(), /▸ b /);
+  await ui.see(/▸ b /);
   await ui.press('n');
-  assert.match(ui.text(), /▸ d /);
+  await ui.see(/▸ d /);
   await ui.press('n', ENTER, 'n');
-  assert.match(ui.text(), /narwhal · b/);
-  assert.match(ui.text(), /▸ n2 /);
+  await ui.see(/narwhal · b/);
+  await ui.see(/▸ n2 /);
   await ui.press(ESC);
-  assert.match(ui.text(), /▸ b /);
+  await ui.see(/▸ b /);
   ui.close();
 });
 
 test('the chosen engine stays chosen when the list changes', async () => {
   const ui = await open(state(fleet('a')));
   await ui.press(ENTER, DOWN);
-  assert.match(ui.text(), /▸ n2/);
+  await ui.see(/▸ n2/);
   ui.deliver(state(fleet('a', {engines: [engine('n0', 'prefill'), engine('n1', 'prefill'), engine('n2', 'decode')]})));
   await pause();
-  assert.match(ui.text(), /▸ n2/);
+  await ui.see(/▸ n2/);
   ui.close();
 });
 
@@ -167,29 +171,29 @@ test('a fleet that stops while it is open says so', async () => {
   await ui.press(ENTER);
   ui.deliver(state());
   await pause();
-  assert.match(ui.text(), /This fleet stopped/);
+  await ui.see(/This fleet stopped/);
   ui.close();
 });
 
 test('with no fleet the app offers three ways to start', async () => {
   const ui = await open(state());
-  assert.match(ui.text(), /Start a fleet here[\s\S]*Connect to a fleet[\s\S]*Try the demo/);
+  await ui.see(/Start a fleet here[\s\S]*Connect to a fleet[\s\S]*Try the demo/);
   ui.close();
 });
 
 test('the splash covers the loading and any key ends it early', async () => {
   const ui = await open({type: 'state', searched: false, error: '', fleets: []}, {splashMs: 60_000, found: null});
   await pause(120);
-  assert.match(ui.text(), /<large>[\s\S]*<art>[\s\S]*Narwhal 1\.0[\s\S]*Looking for fleets/);
+  await ui.see(/<large>[\s\S]*<art>[\s\S]*Narwhal 1\.0[\s\S]*Looking for fleets/);
   assert.doesNotMatch(ui.text(), /No fleet|╭/);
   ui.deliver(state(fleet('a')));
   await pause();
-  assert.match(ui.text(), /1 fleet, 2 engines/);
+  await ui.see(/1 fleet, 2 engines/);
   await ui.press('x');
-  assert.match(ui.text(), /1 fleet, 2 engines/);
+  await ui.see(/1 fleet, 2 engines/);
   ui.deliver(areas);
   await pause();
-  assert.match(ui.text(), /╭[\s\S]*▸ a /);
+  await ui.see(/╭[\s\S]*▸ a /);
   ui.close();
 });
 
@@ -240,24 +244,24 @@ test('the splash swims, then shows its text, and a key skips it', {skip: real.le
   const greeting = {...hello, look: {...look, splash: real}};
   const ui = await open(state(fleet('a')), {columns: 100, rows: 30, splashMs: 60_000, greeting});
   await pause(500);
-  assert.match(ui.text(), /[\u2801-\u28ff]/);
+  await ui.see(/[\u2801-\u28ff]/);
   assert.doesNotMatch(ui.text(), /Disaggregated/);
   await pause(ARRIVED_MS);
-  assert.match(ui.text(), /Narwhal 1\.0[\s\S]*Disaggregated LLM inference[\s\S]*1 fleet, 2 engines/);
+  await ui.see(/Narwhal 1\.0[\s\S]*Disaggregated LLM inference[\s\S]*1 fleet, 2 engines/);
   assert.ok(ui.text().includes(real[5]!.map(([text]) => text).join('').trim()), 'the logo is not complete');
   ui.close();
   const other = await open(state(fleet('a')), {splashMs: 60_000, greeting});
   await other.press('x');
-  assert.match(other.text(), /▸ a /);
+  await other.see(/▸ a /);
   other.close();
 });
 
 test('the splash ends by itself and never returns', async () => {
   const ui = await open(state(fleet('a')), {splashMs: 150});
-  assert.match(ui.text(), /Disaggregated LLM inference/);
+  await ui.see(/Disaggregated LLM inference/);
   assert.doesNotMatch(ui.text(), /╭/);
   await pause(250);
-  assert.match(ui.text(), /▸ a /);
+  await ui.see(/▸ a /);
   await ui.press('/', ESC);
   assert.doesNotMatch(ui.text(), /Disaggregated/);
   ui.close();
@@ -265,7 +269,7 @@ test('the splash ends by itself and never returns', async () => {
 
 test('the splash ends when the fleets cannot be listed', async () => {
   const ui = await open({type: 'state', searched: false, error: 'no registry', fleets: []});
-  assert.match(ui.text(), /Cannot list the fleets: no registry/);
+  await ui.see(/Cannot list the fleets: no registry/);
   ui.close();
 });
 
@@ -287,9 +291,9 @@ for (const [columns, rows] of [
 test('find reaches engines, areas and commands, and takes q as text', async () => {
   const ui = await open(state(fleet('a')));
   await ui.press('/', 'q');
-  assert.match(ui.text(), /Nothing matches/);
+  await ui.see(/Nothing matches/);
   await ui.press('\u007F', 'd', 'r', 'a', 'i', 'n', ENTER);
-  assert.match(ui.text(), /narwhal · fleets[\s\S]*▸ fleet drain/);
+  await ui.see(/narwhal · fleets[\s\S]*▸ fleet drain/);
   ui.close();
   const hits = (text: string) => search(text, state(fleet('a')), areas.areas).map(hit => hit.label);
   assert.deepEqual(hits('a/n2'), ['a/n2']);
@@ -300,14 +304,14 @@ test('find reaches engines, areas and commands, and takes q as text', async () =
 test('text pasted with a final newline opens the best match', async () => {
   const ui = await open(state(fleet('a')));
   await ui.press('/', 'a/n2\r');
-  assert.match(ui.text(), /narwhal · a[\s\S]*▸ n2/);
+  await ui.see(/narwhal · a[\s\S]*▸ n2/);
   ui.close();
 });
 
 test('a command with required options explains itself and sends nothing', async () => {
   const ui = await open(state(fleet('a')));
   await ui.press('/', 'd', 'r', 'a', 'i', 'n', ENTER, ENTER);
-  assert.match(ui.text(), /narwhal fleet drain needs options/);
+  await ui.see(/narwhal fleet drain needs options/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   ui.close();
 });
@@ -319,7 +323,7 @@ test('a command runs by name and its failure is reported', async () => {
   assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'doctor'});
   ui.deliver({type: 'ran', name: 'doctor', status: 3});
   await pause(150);
-  assert.match(ui.text(), /narwhal doctor stopped with exit status 3/);
+  await ui.see(/narwhal doctor stopped with exit status 3/);
   ui.close();
 });
 
@@ -383,19 +387,19 @@ for (const [columns, rows] of [
       const marked = body().filter(line => line.includes('▸'));
       assert.equal(marked.length, 1, ui.text());
       assert.ok(marked[0]!.includes(`▸ fleet-${index} `), `fleet-${index} is not in\n${ui.text()}`);
-      assert.match(ui.text(), new RegExp(`▸ fleet-${index}  local`));
+      await ui.see(new RegExp(`▸ fleet-${index}  local`));
       await ui.press(DOWN);
     }
-    assert.match(ui.text(), /Narwhal/);
+    await ui.see(/Narwhal/);
     await ui.press(ENTER);
-    assert.match(ui.text(), /narwhal · fleet-12/);
+    await ui.see(/narwhal · fleet-12/);
     ui.close();
   });
 }
 
 test('80x24 shows six fleets, the figures and both footer lines', async () => {
   const ui = await open(state(...many(6)), {columns: 80, rows: 24});
-  for (const part of [/Narwhal  6 of 6 fleets reachable/, /6 need attention/, / 1 Watch /, /fleet +roles +state/, /fleet-6 /, /median +95th percentile/, /output tokens per second/, /▸ fleet-1  local/, /q quit/]) assert.match(ui.text(), part);
+  for (const part of [/Narwhal  6 of 6 fleets reachable/, /6 need attention/, / 1 Watch /, /fleet +roles +state/, /fleet-6 /, /median +95th percentile/, /output tokens per second/, /▸ fleet-1  local/, /q quit/]) await ui.see(part);
   ui.close();
 });
 
@@ -414,9 +418,9 @@ for (const [rows, height] of [
 
 test('a large terminal adds the engines of the chosen fleet', async () => {
   const ui = await open(state(fleet('a'), sick('b')), {columns: 200, rows: 60});
-  assert.match(ui.text(), /engine of a [\s\S]* n1 +prefill/);
+  await ui.see(/engine of a [\s\S]* n1 +prefill/);
   await ui.press(DOWN);
-  assert.match(ui.text(), /engine of b [\s\S]* n2 +decode .*ejected/);
+  await ui.see(/engine of b [\s\S]* n2 +decode .*ejected/);
   ui.close();
 });
 
@@ -424,22 +428,22 @@ test('a tab asks for its rows, shows them and scrolls', async () => {
   const ui = await open(state(fleet('a')), {columns: 100, rows: 24});
   await ui.press(ENTER, '3');
   assert.deepEqual(ui.sent.at(-1), {type: 'view', fleet: '/runs/a', engine: 'n1', name: 'logs'});
-  assert.match(ui.text(), /Loading/);
+  await ui.see(/Loading/);
   const rows = Array.from({length: 50}, (_, index): [string, string][] => [[`line ${index + 1}\u001B[2J`, '']]);
   ui.deliver({type: 'view', fleet: '/runs/a', engine: 'n2', name: 'logs', rows: [[['other engine', '']]]});
   await pause();
   assert.doesNotMatch(ui.text(), /other engine/);
   ui.deliver({type: 'view', fleet: '/runs/a', engine: 'n1', name: 'logs', rows});
   await pause();
-  assert.match(ui.text(), /line 50 /);
+  await ui.see(/line 50 /);
   await ui.press(UP);
   assert.doesNotMatch(ui.text(), /line 50 /);
   await ui.press('\u001B[H');
-  assert.match(ui.text(), /line 1 /);
+  await ui.see(/line 1 /);
   await ui.press(']');
   assert.deepEqual(ui.sent.at(-1), {type: 'view', fleet: '/runs/a', engine: 'n2', name: 'logs'});
   await ui.press(ESC);
-  assert.match(ui.text(), / 1 Watch [\s\S]*▸ n2 /);
+  await ui.see(/ 1 Watch [\s\S]*▸ n2 /);
   ui.close();
 });
 
@@ -458,15 +462,55 @@ test('the selection stays on its fleet when another one appears', async () => {
   await ui.press(DOWN);
   ui.deliver(state(fleet('a'), fleet('b'), fleet('c')));
   await pause();
-  assert.match(ui.text(), /▸ c /);
+  await ui.see(/▸ c /);
   ui.close();
 });
 
 test('a fleet on another machine shows where it runs, and ask explains itself', async () => {
-  const ui = await open(state(fleet('lab', {target: 'studio', asks: false})));
-  assert.match(ui.text(), /▸ lab  studio  live/);
+  const ui = await open(state(fleet('lab', {target: 'studio', reach: false})));
+  await ui.see(/▸ lab  studio  live/);
   await ui.press('5');
-  assert.match(ui.text(), /To ask this fleet, open narwhal on studio/);
+  await ui.see(/To ask this fleet, open narwhal on studio/);
+  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+  ui.close();
+});
+
+test('an engine action asks first, runs, and reports its result', async () => {
+  const ui = await open(state(sick('a')));
+  await ui.press(ENTER, 'd');
+  await ui.see(/Drain n1 of a\? It finishes its requests[\s\S]*enter yes  esc no/);
+  await ui.press(DOWN, 'q', ESC);
+  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+  await ui.see(/▸ n1 /);
+  await ui.press('d', ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'drain', fleet: '/runs/a', engine: 'n1'});
+  await ui.see(/Draining n1/);
+  ui.deliver({type: 'acted', action: 'drain', fleet: '/runs/a', engine: 'n1', error: ''});
+  await pause();
+  await ui.see(/n1 is drained/);
+  await ui.press(DOWN, 'd');
+  assert.doesNotMatch(ui.text(), /Drain n2/);
+  await ui.press('r', ENTER);
+  ui.deliver({type: 'acted', action: 'restart', fleet: '/runs/a', engine: 'n2', error: 'no spare engine'});
+  await pause();
+  await ui.see(/Restart n2 failed: no spare engine/);
+  ui.close();
+});
+
+test('the question names the engine that was chosen, also when the list changes', async () => {
+  const ui = await open(state(fleet('a')));
+  await ui.press(ENTER, DOWN, 'r');
+  ui.deliver(state(fleet('a', {engines: [engine('n0', 'prefill'), engine('n2', 'decode')]})));
+  await pause();
+  await ui.press(ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'restart', fleet: '/runs/a', engine: 'n2'});
+  ui.close();
+});
+
+test('a fleet that this computer cannot change says where to do it', async () => {
+  const ui = await open(state(fleet('lab', {target: 'studio', reach: false})));
+  await ui.press(ENTER, 'd');
+  await ui.see(/To change this fleet, open narwhal on studio/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   ui.close();
 });
@@ -475,37 +519,37 @@ test('a stopped fleet needs no attention', async () => {
   const ui = await open(state(fleet('a'), fleet('b', {reachable: false, trouble: 'stopped', error: 'the fleet is stopped', silent_s: null, figures: null, engines: []})));
   assert.doesNotMatch(ui.text(), /attention/);
   await ui.press(DOWN);
-  assert.match(ui.text(), /▸ b  local  stopped   the fleet is stopped/);
+  await ui.see(/▸ b  local  stopped   the fleet is stopped/);
   ui.close();
 });
 
 test('trend labels give seconds, not samples', async () => {
   const ui = await open(state(fleet('a', {step_s: 2})), {columns: 122, rows: 30});
-  assert.match(ui.text(), /trend, last 128 s/);
+  await ui.see(/trend, last 128 s/);
   ui.close();
 });
 
 test('a damaged list of saved fleets is named below the running ones', async () => {
   const ui = await open({...state(fleet('a')), error: 'cannot read the saved fleets'});
-  assert.match(ui.text(), /▸ a [\s\S]*cannot read the saved fleets/);
+  await ui.see(/▸ a [\s\S]*cannot read the saved fleets/);
   ui.close();
 });
 
 test('the form saves a fleet under a suggested name and returns to it', async () => {
   const ui = await open(state(fleet('a')));
   await ui.press('a', 'q', '\u007F', 'user@Studio:runs/dev', ENTER);
-  assert.match(ui.text(), /where +user@Studio:runs\/dev[\s\S]*▸ name +studio/);
+  await ui.see(/where +user@Studio:runs\/dev[\s\S]*▸ name +studio/);
   await ui.press(ENTER);
   assert.deepEqual(ui.sent.at(-1), {type: 'save', name: 'studio', location: 'user@Studio:runs/dev'});
   ui.deliver({type: 'saved', name: 'studio', location: '', error: 'studio already names /x'});
   await pause();
-  assert.match(ui.text(), /studio already names \/x/);
+  await ui.see(/studio already names \/x/);
   await ui.press('-2', ENTER);
   assert.deepEqual(ui.sent.at(-1), {type: 'save', name: '-2', location: 'user@Studio:runs/dev'});
   ui.deliver(state(fleet('a'), fleet('studio', {location: 'user@Studio:runs/dev'})));
   ui.deliver({type: 'saved', name: 'studio', location: 'user@Studio:runs/dev', error: ''});
   await pause();
-  assert.match(ui.text(), /▸ studio [\s\S]*studio is saved/);
+  await ui.see(/▸ studio [\s\S]*studio is saved/);
   ui.close();
 });
 
@@ -524,9 +568,9 @@ for (const [where, name] of [
 
 test('with no fleet, enter starts one and the other areas stay reachable', async () => {
   const ui = await open(state());
-  assert.match(ui.text(), /Start a fleet here[\s\S]*Diagnose/);
+  await ui.see(/Start a fleet here[\s\S]*Diagnose/);
   await ui.press(DOWN, DOWN, DOWN, ENTER);
-  assert.match(ui.text(), /narwhal · diagnose/);
+  await ui.see(/narwhal · diagnose/);
   await ui.press(ESC, UP, UP, UP, ENTER);
   await pause(100);
   assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'start local'});
@@ -536,26 +580,26 @@ test('with no fleet, enter starts one and the other areas stay reachable', async
 test('two fleets with one name open their own pages', async () => {
   const ui = await open(state(fleet('dev', {location: '/one/dev'}), fleet('dev', {location: '/two/dev'})));
   await ui.press(DOWN, ENTER);
-  assert.match(ui.text(), /narwhal · dev/);
+  await ui.see(/narwhal · dev/);
   ui.deliver(state(fleet('one/dev', {location: '/one/dev'}), fleet('two/dev', {location: '/two/dev'})));
   await pause();
-  assert.match(ui.text(), /narwhal · two\/dev/);
+  await ui.see(/narwhal · two\/dev/);
   ui.close();
 });
 
 test('keys that arrive together all count, across pages', async () => {
   const ui = await open(state(fleet('a'), fleet('b'), fleet('c'), fleet('d')));
   await ui.press(DOWN + DOWN);
-  assert.match(ui.text(), /▸ c /);
+  await ui.see(/▸ c /);
   await ui.press(ENTER + DOWN);
-  assert.match(ui.text(), /narwhal · c[\s\S]*▸ n2/);
+  await ui.see(/narwhal · c[\s\S]*▸ n2/);
   ui.close();
 });
 
 test('a command that changes a fleet runs on the second enter', async () => {
   const ui = await open(state(fleet('a')));
   await ui.press('/', 'r', 'e', 's', 'e', 't', ENTER, ENTER);
-  assert.match(ui.text(), /narwhal fleet reset changes a fleet or this computer\. Press enter again/);
+  await ui.see(/narwhal fleet reset changes a fleet or this computer\. Press enter again/);
   await ui.press(UP, DOWN, ENTER);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   await ui.press(ENTER);
@@ -563,7 +607,7 @@ test('a command that changes a fleet runs on the second enter', async () => {
   assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'fleet reset'});
   ui.deliver({type: 'ran', name: 'fleet reset', status: 130});
   await pause(150);
-  assert.match(ui.text(), /You stopped narwhal fleet reset/);
+  await ui.see(/You stopped narwhal fleet reset/);
   ui.close();
 });
 
@@ -574,8 +618,8 @@ test('text from a fleet cannot break a row or move the cursor', () => {
 test('a fleet page names its command and the cause of a failure', async () => {
   const ui = await open(state(fleet('a', {reachable: false, trouble: 'token refused', silent_s: null, error: 'the router refused the control token'})));
   await ui.press(ENTER);
-  assert.match(ui.text(), /token refused/);
-  assert.match(ui.text(), /the router refused the control token/);
+  await ui.see(/token refused/);
+  await ui.see(/the router refused the control token/);
   ui.close();
 });
 
@@ -605,9 +649,9 @@ test('a redraw of 76 engines in 200x60 takes less than 50 ms', async () => {
 test('without color or Unicode every state is still readable', async () => {
   const ui = await open(state(fleet('a', {engines: [{...engine('n1', 'prefill'), roles: 'DP'}, engine('n2', 'decode', 'ejected')]})), {greeting: {...hello, look: {tokens: {}, emblem: [], splash: [], ascii: true, muted: true}}});
   await ui.press(ENTER);
-  assert.match(ui.text(), /\[1 prefill\]\[1 decode\]/);
-  assert.match(ui.text(), /> n1 .*D\|/);
-  assert.match(ui.text(), /n2 .*ejected/);
+  await ui.see(/\[1 prefill\]\[1 decode\]/);
+  await ui.see(/> n1 .*D\|/);
+  await ui.see(/n2 .*ejected/);
   assert.ok([...ui.text()].every(glyph => glyph.charCodeAt(0) < 128), 'a glyph is not ASCII');
   ui.close();
 });

@@ -21,7 +21,7 @@ export type Fleet = {
   model: string | null;
   slots: number | null;
   target: string;
-  asks: boolean;
+  reach: boolean;
   step_s: number;
   command: string;
   reachable: boolean;
@@ -46,8 +46,9 @@ export type State = {type: 'state'; searched: boolean; error: string; fleets: Fl
 export type Ran = {type: 'ran'; name: string; status: number};
 export type View = {type: 'view'; fleet: string; engine: string; name: string; rows: Segment[][]};
 export type Saved = {type: 'saved'; name: string; location: string; error: string};
-export type Incoming = Hello | Areas | State | Ran | View | Saved;
-export type Outgoing = {type: 'ready'} | {type: 'run'; name: string; fleet?: string} | {type: 'view'; fleet: string; engine: string; name: string} | {type: 'save'; name: string; location: string};
+export type Acted = {type: 'acted'; action: string; fleet: string; engine: string; error: string};
+export type Incoming = Hello | Areas | State | Ran | View | Saved | Acted;
+export type Outgoing = {type: 'ready'} | {type: 'run'; name: string; fleet?: string} | {type: 'view'; fleet: string; engine: string; name: string} | {type: 'save'; name: string; location: string} | {type: 'act'; action: string; fleet: string; engine: string};
 export type Link = {listen(handler: (message: Incoming) => void, closed: () => void): void; send(message: Outgoing): void};
 
 export function pipes(reads: number, writes: number): Link {

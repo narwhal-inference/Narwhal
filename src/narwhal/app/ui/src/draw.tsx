@@ -227,7 +227,23 @@ export const menu = (items: [label: string, note: string][], at: number): Row[] 
   ]);
 };
 export const rule = (width: number): Row => [s(glyph.rule().repeat(Math.max(0, width)), 'rule')];
-export const hints = (keys: [key: string, label: string][]): Row => [s(keys.map(([key, label]) => `${key} ${label}`).join('  '), 'muted')];
+export function hints(keys: [key: string, label: string][], width = Infinity): Row {
+  const kept = [...keys];
+  const text = () => kept.map(([key, label]) => `${key} ${label}`).join('  ');
+  while (kept.length > 3 && stringWidth(text()) > width) kept.splice(-3, 1);
+  return [s(text(), 'muted')];
+}
+
+function crop(row: Row, width: number): Row {
+  let left = width;
+  if (widthOf(row) <= width) return row;
+  return row.flatMap(([text, token]): Row => {
+    if (left <= 0) return [];
+    const kept = clip(text, left);
+    left -= kept === text ? stringWidth(text) : left;
+    return [[kept, token]];
+  });
+}
 
 export const inside = (rows: number) => Math.max(4, rows - 1) - 2;
 export const across = (columns: number) => Math.max(0, columns - 4);
@@ -248,7 +264,7 @@ export function Frame({path, top, body, foot}: {path: string[]; top: Row[]; body
     <Box flexDirection="column" width={columns} height={Math.max(4, rows - 1)}>
       <Line row={edge(corner[0]!, corner[1]!, path.join(` ${glyph.dot()} `))} />
       <Box flexDirection="column" flexGrow={1} overflow="hidden" borderStyle={look.ascii ? 'classic' : 'round'} borderTop={false} borderBottom={false} borderColor={look.tokens['border']?.color} paddingX={1}>
-        <Lines rows={[...upper, ...gap, rule(width), ...foot]} />
+        <Lines rows={[...upper, ...gap, rule(width), ...foot].map(row => crop(row, width))} />
       </Box>
       <Line row={edge(corner[2]!, corner[3]!, '')} />
     </Box>

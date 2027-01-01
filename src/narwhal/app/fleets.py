@@ -56,7 +56,7 @@ class Source:
     problem: str = ""
     trouble: str = "unreadable"
     target: str = "local"
-    ask: tuple[str, ...] = ()
+    reach: tuple[str, ...] = ()
     saved: SavedFleet | None = None
 
 
@@ -133,7 +133,6 @@ def _names(roots: Iterable[Path]) -> dict[Path, str]:
 
 def _local(root: Path, name: str) -> Source:
     command = f"narwhal dev watch --run {shlex.quote(str(root))}"
-    ask = ("fleet", "ask", "--target", "local", "--run", str(root))
     try:
         config = lifecycle.read(root / "instance.json")
         context = watch.local_context(root, config)
@@ -147,7 +146,7 @@ def _local(root: Path, name: str) -> Source:
             context.slots,
             slo,
             command,
-            ask=ask,
+            reach=("--target", "local", "--run", str(root)),
         )
     except Exception as error:
         detail = str(error) or type(error).__name__
@@ -173,7 +172,7 @@ def _saved(name: str, saved: SavedFleet) -> Source:
         (),
         command=f"narwhal fleet watch --fleet {name}",
         target=saved.target,
-        ask=("fleet", "ask", "--fleet", name),
+        reach=("--fleet", name),
         saved=saved,
     )
 
@@ -256,6 +255,10 @@ class Tracker:
         if self._line is not None:
             self._line.close()
 
+    def has(self, engine: str) -> bool:
+        with self._lock:
+            return any(str(e["iid"]) == engine for e in (self._shown or {}).get("engines", ()))
+
     def view(self, name: str, engine: str) -> list[views.Row]:
         secrets = self._redactor()
         try:
@@ -312,7 +315,7 @@ class Tracker:
             "model": about.get("model") or source.model,
             "slots": about.get("slots") or source.slots,
             "target": source.target,
-            "asks": bool(source.ask),
+            "reach": bool(source.reach),
             "step_s": _step(times),
             "command": source.command,
             "reachable": shown is not None and not trouble,

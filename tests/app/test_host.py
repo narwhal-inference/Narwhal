@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import pty
@@ -21,7 +20,7 @@ from narwhal.app import host, node
 from narwhal.app.fleets import Board
 from narwhal.terminal import console
 
-from .conftest import TOKEN, Scripted, answer
+from .conftest import ASK, TOKEN, Scripted, answer
 
 ENTER_SCREEN, LEAVE_SCREEN = b"\x1b[?1049h", b"\x1b[?1049l"
 
@@ -321,23 +320,6 @@ def test_a_command_keeps_the_look_and_ignores_modules_in_this_directory(tmp_path
 
     assert argv[4:6] == ["--theme", "light"]
     assert subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
-
-
-ASK = ("fleet", "ask", "--target", "local", "--run", "/runs/a")
-
-
-@pytest.fixture
-def with_fleet(source, monkeypatch):
-    """Host of an app that follows one fleet, and the commands that it ran."""
-    line = Scripted(answer(), repeat=True)
-    board = Board(lambda: [dataclasses.replace(source(), ask=ASK)], connect=lambda _: line)
-    board.refresh()
-    assert line.asked.wait(5)
-    ran = []
-    monkeypatch.setattr(host.Host, "_call", lambda _, argv: ran.append(argv) or 0)
-    monkeypatch.setattr("builtins.input", lambda *_: "")
-    yield host.Host(None, board), ran
-    board.stop()
 
 
 @pytest.mark.parametrize(

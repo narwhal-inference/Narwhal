@@ -17,9 +17,11 @@ from typing import Any, TextIO
 
 from .. import __version__
 from ..fleet import names
+from ..redaction import Redactor
 from ..terminal.console import color_mode, theme_mode
 from ..terminal.help_formatter import _SENTENCE_SPLIT
 from . import areas, look, node
+from .actions import ACTIONS, Runner
 from .fleets import Board
 
 PROTOCOL = 1
@@ -108,6 +110,7 @@ class Host:
         self._out: TextIO | None = None
         self._ready = False
         self._started = threading.Event()
+        self._runner = Runner(_command)
 
     def _send_areas(self) -> None:
         described = areas.describe(summaries())
@@ -159,7 +162,9 @@ class Host:
         if name != "ask":
             return areas.RUNS.get(name, ())
         tracker = self._board.tracker(str(fleet))
-        return (tracker.source.ask,) if tracker is not None and tracker.source.ask else ()
+        if tracker is None or not tracker.source.reach:
+            return ()
+        return (("fleet", "ask", *tracker.source.reach),)
 
     def _run(self, name: str, fleet: object = None) -> None:
         status = 0
@@ -186,6 +191,27 @@ class Host:
             self._views.put(message)
         elif message.get("type") == "save":
             self._save(str(message.get("name")), str(message.get("location")))
+
+        elif message.get("type") == "act":
+            self._act(*(str(message.get(key) or "") for key in ("action", "fleet", "engine")))
+
+    def _act(self, action: str, fleet: str, engine: str) -> None:
+        answer = {"type": "acted", "action": action, "fleet": fleet, "engine": engine}
+        tracker = self._board.tracker(fleet)
+        if action not in ACTIONS or tracker is None or not tracker.source.reach:
+            self._send({**answer, "error": "this fleet cannot be changed from here"})
+        elif not tracker.has(engine):
+            self._send({**answer, "error": f"{engine} is no longer in this fleet"})
+        elif self._runner.busy:
+            self._send({**answer, "error": f"{self._runner.title} is still running"})
+        else:
+            secrets = Redactor(tracker.source.tokens)
+            self._runner.start(
+                action,
+                engine,
+                tracker.source.reach,
+                lambda error: self._send({**answer, "error": secrets.text(error)}),
+            )
 
     def _save(self, name: str, location: str) -> None:
         answer = {"type": "saved", "name": name, "location": "", "error": ""}
@@ -266,6 +292,7 @@ class Host:
                         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
         if not self._ready:
             return None
+        self._runner.finish()
         if status:
             print(f"narwhal: the app stopped (exit {status})", file=sys.stderr)
             return 1

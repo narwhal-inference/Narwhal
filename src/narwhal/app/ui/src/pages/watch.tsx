@@ -1,5 +1,6 @@
 import {useWindowSize} from 'ink';
-import {useEffect} from 'react';
+import {useEffect, useState} from 'react';
+import {ACTIONS, allowed} from '../actions.js';
 import {attention, type Body, condition, figures, pillsOf, span, stack, TABS, tabs, totals} from '../bands.js';
 import {across, against, bars, type Cell, clip, extent, Frame, gauge, glyph, hints, history, inside, type Row, rate, s, seconds, slice} from '../draw.js';
 import {choice, clamp, type PageProps, problems, step, usePress} from '../nav.js';
@@ -87,7 +88,7 @@ function useTabs({memory, view, look, run, say}: Pick<PageProps<'home'>, 'memory
   const body = [...rows.slice(0, fixed), ...rows.slice(fixed + from, fixed + from + size), ...(count > size ? [extent(from, size, count, 'lines')] : [])];
   const open = (tab: number) => {
     if (tab === ASK) {
-      if (fleet?.reachable && fleet.asks) run('ask', location);
+      if (fleet?.reachable && fleet.reach) run('ask', location);
       else if (fleet?.reachable) say(`To ask this fleet, open narwhal on ${fleet.target}`);
       else say('The fleet does not answer');
     } else Object.assign(held, {tab, up: 0});
@@ -144,23 +145,31 @@ export function Home(props: PageProps<'home'>) {
     : stack({columns: columnsOf, count: fleets.length, at: chosen.at, row: index => fleetRow(fleets[index]!, index === chosen.at, most, wide), noun: 'fleets', extra: {rows: preview, most: Math.max(...fleets.map(one => one.engines.length)) + 2}, figures: figures(fleet, clip(fleet.name, NAME), width), totals: totals(fleet, width)}, width, room);
   const selected: Row = [s(glyph.cursor(), 'info'), s(fleet.name, 'strong'), s(`  ${fleet.target}  `, 'muted'), ...condition(fleet), ...about(fleet)];
   const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select fleet'], ['enter', 'open'], ...(wrong.length > 0 ? [['n', 'next problem'] as [string, string]] : []), ...(width >= 90 ? [['a', 'add a fleet'] as [string, string]] : []), ['/', 'find'], ['q', 'quit']];
-  return <Frame path={['narwhal']} top={top(shown.at)} body={body} foot={[selected, status ? [s(status, 'info')] : state.error ? [s(state.error, 'bad')] : hints(keys)]} />;
+  return <Frame path={['narwhal']} top={top(shown.at)} body={body} foot={[selected, status ? [s(status, 'info')] : state.error ? [s(state.error, 'bad')] : hints(keys, width)]} />;
 }
 
 export function Fleet(props: PageProps<'fleet'>) {
-  const {place, state, status, back, memory} = props;
+  const {place, state, status, refused, back, act, say, memory} = props;
+  const [asked, setAsked] = useState<{action: string; engine: string} | null>(null);
+  memory['asking'] = asked !== null;
   const {columns, rows} = useWindowSize();
   const width = across(columns);
   const fleet = state.fleets.find(one => one.location === place.fleet);
   const engines = fleet?.engines ?? [];
   const chosen = choice(memory, `fleet:${place.fleet}`, engines.map(engine => engine.id));
   const engine = engines[chosen.at];
+  const acts = engine && fleet?.reachable ? allowed(engine) : [];
   const router: Row = fleet ? [s(fleet.address, 'info'), s(` (${fleet.target})  `, 'muted'), ...(fleet.reachable ? pillsOf([fleet]) : condition(fleet))] : [s(place.fleet, 'muted')];
   const top = (at: number) =>
     [[s('Narwhal  ', 'brand'), s(`${clip(place.name, NAME)}  `, 'strong'), s(width >= 110 && fleet?.model ? `${fleet.model}  ` : ''), ...router, s(width >= 110 && fleet?.window_s ? `  win ${Math.round(fleet.window_s)}s` : '', 'muted')], tabs(at)];
   const room = inside(rows) - top(0).length - 4;
   const shown = useTabs(props, fleet, engine?.id ?? '', room);
   usePress((input, key) => {
+    if (asked) {
+      if (key.return) act(asked.action, place.fleet, asked.engine);
+      if (key.return || key.escape || input === 'n') setAsked(null);
+      return;
+    }
     const list = slice(engines.length, chosen.at, room);
     const by = step(input, key, list.size);
     const next = input === ']' ? 1 : input === '[' ? -1 : 0;
@@ -171,6 +180,10 @@ export function Fleet(props: PageProps<'fleet'>) {
     else if (key.escape && shown.name) shown.open(0);
     else if (key.escape || key.leftArrow) back();
     else if (key.return && engine) shown.open(VIEWS.indexOf('logs'));
+    else if (fleet?.reachable && engine && acts.some(one => ACTIONS[one]!.key === input)) {
+      if (fleet.reach) setAsked({action: acts.find(one => ACTIONS[one]!.key === input)!, engine: engine.id});
+      else say(`To change this fleet, open narwhal on ${fleet.target}`);
+    }
     else if (input === 'n') {
       const wrong = engines.map((one, index) => ({one, index})).filter(({one}) => one.state !== 'live' && one.state !== 'cordoned');
       const target = wrong.find(({index}) => index > chosen.at) ?? wrong[0];
@@ -183,8 +196,10 @@ export function Fleet(props: PageProps<'fleet'>) {
   const body = shown.name ? shown.body : engines.length > 0 ? stack(engineBody(fleet, chosen.at, width), width, room) : [fleet.waiting ? [s('Connecting to the router', 'muted')] : [s(`${fleet.trouble}: ${fleet.error}`, 'bad')]];
   const facts: Row = engine ? [s(glyph.cursor(), 'info'), s(engine.id, 'strong'), s(`  ${engine.role}  `, engine.role), s(engine.state, tone(engine.state)), s(`   ${engine.requests} running${fleet.slots ? ` of ${fleet.slots} slots` : ''}`), ...(fleet.reachable ? about(fleet) : [s('   ', ''), ...condition(fleet), ...about(fleet)])] : [s(fleet.command, 'muted')];
   const sick = engines.some(one => one.state !== 'live' && one.state !== 'cordoned');
-  const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select engine'], ['enter', 'logs'], ...(sick ? [['n', 'next problem'] as [string, string]] : []), ['esc', 'back'], ['/', 'find'], ['q', 'quit']];
-  return <Frame path={['narwhal', fleet.name]} top={top(shown.at)} body={body} foot={[facts, status ? [s(status, 'info')] : hints(keys)]} />;
+  const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select engine'], ['enter', 'logs'], ...acts.map((one): [string, string] => [ACTIONS[one]!.key, one]), ...(sick ? [['n', 'next problem'] as [string, string]] : []), ['esc', 'back'], ['/', 'find'], ['q', 'quit']];
+  const question = asked ? ACTIONS[asked.action]! : null;
+  const line: Row = question ? [s(`${question.verb} ${asked!.engine} of ${fleet.name}? `, 'warn'), s(question.asks), s('  enter', 'keycap'), s(' yes  ', 'muted'), s('esc', 'keycap'), s(' no', 'muted')] : refused ? [s(refused, 'bad')] : status ? [s(status, 'info')] : hints(keys, width);
+  return <Frame path={['narwhal', fleet.name]} top={top(shown.at)} body={body} foot={[facts, line]} />;
 }
 
 export {TABS};
