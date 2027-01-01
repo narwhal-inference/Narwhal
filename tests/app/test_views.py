@@ -94,11 +94,12 @@ def test_explain_gives_the_decision_its_evidence_and_its_checks():
 
 
 def test_explain_leaves_out_what_the_router_does_not_report():
-    state, _ = answer(control={"last_decision": {"result": "held"}})
+    state, _ = answer(control={"last_decision": {"result": "held", "prefill": 1, "decode": 1}})
     shown = text(views.explain(state, "http://router"))
 
     assert not [line for line in shown if "-" in line.replace("last decision", "")]
     assert "evidence" not in shown
+    assert "None" not in "".join(shown)
     none = text(views.explain(answer()[0], "http://router"))
     assert none[-1] == "the controller has made no decision yet"
 

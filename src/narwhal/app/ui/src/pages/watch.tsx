@@ -10,6 +10,7 @@ const VIEWS = ['', 'explain', 'logs', 'journal'];
 const ASK = 4;
 const REFRESH_MS = 2000;
 const NAME = 32;
+const USUAL_SLOTS = 8;
 
 const tone = (state: string) => ({live: 'ok', draining: 'warn', cordoned: 'info'})[state] ?? 'bad';
 const running = (fleet: FleetState) => fleet.engines.reduce((sum, engine) => sum + engine.requests, 0);
@@ -25,7 +26,7 @@ function engineRow(engine: Engine, on: boolean, most: number): Cell[] {
   ];
 }
 const engineBody = (fleet: FleetState, at: number, width: number): Body => {
-  const most = Math.max(fleet.slots ?? 1, ...fleet.engines.map(engine => engine.requests));
+  const most = Math.max(fleet.slots ?? USUAL_SLOTS, ...fleet.engines.map(engine => engine.requests));
   return {
     columns: [{name: 'engine'}, {name: 'role'}, {name: 'requests'}, {name: 'state'}, {flex: true, name: size => (size > 15 ? `role, ${span(size, fleet.step_s)}` : 'role')}],
     count: fleet.engines.length,
@@ -37,12 +38,12 @@ const engineBody = (fleet: FleetState, at: number, width: number): Body => {
   };
 };
 
-function fleetRow(fleet: FleetState, on: boolean, most: number, wide: boolean): Cell[] {
+function fleetRow(fleet: FleetState, on: boolean, wide: boolean): Cell[] {
   const up = fleet.reachable ? fleet.figures : null;
   const none: Row = [s('-', 'muted')];
   const ttft = up?.ttft_s.p95 ?? null;
   const busy = running(fleet);
-  const load = fleet.slots ? fleet.slots * Math.max(1, fleet.engines.length) : most;
+  const load = (fleet.slots ?? USUAL_SLOTS) * Math.max(1, fleet.engines.length);
   return [
     [s(on ? glyph.cursor() : '  ', 'info'), s(clip(fleet.name, NAME), on ? 'strong' : fleet.reachable ? '' : 'muted')],
     up ? pillsOf([fleet], true) : none,
@@ -99,6 +100,10 @@ function useTabs({memory, view, look, run, say}: Pick<PageProps<'home'>, 'memory
   return {at: held.tab, name, body, open, scroll, size};
 }
 
+const lastOf = (engines: Engine[], id: string): string => {
+  const role = engines.find(one => one.id === id && one.state === 'live')?.role;
+  return role && !engines.some(one => one.id !== id && one.role === role && one.state === 'live') ? role : '';
+};
 const tabKey = (input: string) => (/^[1-5]$/.test(input) ? Number(input) - 1 : -1);
 const LOOKING: [string, string][] = [['1-5', 'views'], [glyph.up(), 'scroll'], ['[ ]', 'previous, next'], ['esc', 'back'], ['/', 'find'], ['q', 'quit']];
 
@@ -134,7 +139,6 @@ export function Home(props: PageProps<'home'>) {
       chosen.move(fleets.findIndex(one => one.location === target) - chosen.at);
     }
   });
-  const most = Math.max(1, ...up.map(running));
   const wide = width >= 100;
   const even = fleets.every(one => Math.abs(one.step_s - fleet.step_s) < 0.15);
   const columnsOf = [{name: 'fleet'}, {name: 'roles'}, ...(wide ? [{name: 'requests'}] : []), {name: 'state'}, {name: 'req/s', right: true}, {name: 'TTFT p95', right: true}, {flex: true, name: (size: number) => (size > 28 && even ? `output tokens/s, ${span(size, fleet.step_s)}` : size > 14 ? 'output tokens/s' : 'tok/s')}];
@@ -142,7 +146,7 @@ export function Home(props: PageProps<'home'>) {
   const preview = fleet.engines.length > 0 ? stack({...engines, columns: [{name: `engine of ${clip(fleet.name, NAME)}`}, ...engines.columns.slice(1)], figures: () => [], totals: []}, width, fleet.engines.length + 2) : [];
   const body = shown.name
     ? shown.body
-    : stack({columns: columnsOf, count: fleets.length, at: chosen.at, row: index => fleetRow(fleets[index]!, index === chosen.at, most, wide), noun: 'fleets', extra: {rows: preview, most: Math.max(...fleets.map(one => one.engines.length)) + 2}, figures: figures(fleet, clip(fleet.name, NAME), width), totals: totals(fleet, width)}, width, room);
+    : stack({columns: columnsOf, count: fleets.length, at: chosen.at, row: index => fleetRow(fleets[index]!, index === chosen.at, wide), noun: 'fleets', extra: {rows: preview, most: Math.max(...fleets.map(one => one.engines.length)) + 2}, figures: figures(fleet, clip(fleet.name, NAME), width), totals: totals(fleet, width)}, width, room);
   const selected: Row = [s(glyph.cursor(), 'info'), s(fleet.name, 'strong'), s(`  ${fleet.target}  `, 'muted'), ...condition(fleet), ...about(fleet)];
   const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select fleet'], ['enter', 'open'], ...(wrong.length > 0 ? [['n', 'next problem'] as [string, string]] : []), ...(width >= 90 ? [['a', 'add a fleet'] as [string, string]] : []), ['/', 'find'], ['q', 'quit']];
   return <Frame path={['narwhal']} top={top(shown.at)} body={body} foot={[selected, status ? [s(status, 'info')] : state.error ? [s(state.error, 'bad')] : hints(keys, width)]} />;
@@ -198,7 +202,8 @@ export function Fleet(props: PageProps<'fleet'>) {
   const sick = engines.some(one => one.state !== 'live' && one.state !== 'cordoned');
   const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select engine'], ['enter', 'logs'], ...acts.map((one): [string, string] => [ACTIONS[one]!.key, one]), ...(sick ? [['n', 'next problem'] as [string, string]] : []), ['esc', 'back'], ['/', 'find'], ['q', 'quit']];
   const question = asked ? ACTIONS[asked.action]! : null;
-  const line: Row = question ? [s(`${question.verb} ${asked!.engine} of ${fleet.name}? `, 'warn'), s(question.asks), s('  enter', 'keycap'), s(' yes  ', 'muted'), s('esc', 'keycap'), s(' no', 'muted')] : refused ? [s(refused, 'bad')] : status ? [s(status, 'info')] : hints(keys, width);
+  const alone = asked && ACTIONS[asked.action]!.removes ? lastOf(engines, asked.engine) : '';
+  const line: Row = question ? [s(`${question.verb} ${asked!.engine} of ${fleet.name}? `, 'warn'), ...(alone ? [s(`It is the only ${alone} engine. Requests are refused until it returns.`, 'bad')] : [s(question.asks)]), s('  enter', 'keycap'), s(' yes  ', 'muted'), s('esc', 'keycap'), s(' no', 'muted')] : refused ? [s(refused, 'bad')] : status ? [s(status, 'info')] : hints(keys, width);
   return <Frame path={['narwhal', fleet.name]} top={top(shown.at)} body={body} foot={[facts, line]} />;
 }
 

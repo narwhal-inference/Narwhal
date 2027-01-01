@@ -476,9 +476,12 @@ test('a fleet on another machine shows where it runs, and ask explains itself', 
 });
 
 test('an engine action asks first, runs, and reports its result', async () => {
-  const ui = await open(state(sick('a')));
+  const more = (...engines: Engine[]) => fleet('a', {engines: [engine('n1', 'prefill'), engine('n2', 'decode', 'ejected'), ...engines]});
+  const ui = await open(state(more(engine('n3', 'prefill'))));
   await ui.press(ENTER, 'd');
   await ui.see(/Drain n1 of a\? It finishes its requests[\s\S]*enter yes  esc no/);
+  ui.deliver(state(more()));
+  await ui.see(/Drain n1 of a\? It is the only prefill engine\. Requests are refused until it returns/);
   await ui.press(DOWN, 'q', ESC);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   await ui.see(/▸ n1 /);
@@ -488,7 +491,9 @@ test('an engine action asks first, runs, and reports its result', async () => {
   ui.deliver({type: 'acted', action: 'drain', fleet: '/runs/a', engine: 'n1', error: ''});
   await pause();
   await ui.see(/n1 is drained/);
-  await ui.press(DOWN, 'd');
+  await ui.press(DOWN);
+  await ui.see(/select engine/);
+  await ui.press('d');
   assert.doesNotMatch(ui.text(), /Drain n2/);
   await ui.press('r', ENTER);
   ui.deliver({type: 'acted', action: 'restart', fleet: '/runs/a', engine: 'n2', error: 'no spare engine'});

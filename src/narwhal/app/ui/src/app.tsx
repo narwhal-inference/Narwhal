@@ -24,6 +24,7 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
   const [status, setStatus] = useState('');
   const [view, setView] = useState<View | null>(null);
   const [refused, setRefused] = useState('');
+  const [busy, setBusy] = useState('');
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   const memory = useRef<Record<string, unknown>>({});
   const resume = useRef<(() => void) | null>(null);
@@ -42,6 +43,7 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
         else if (message.type === 'view') setView(message);
         else if (message.type === 'acted') {
           const {action, engine, error} = message;
+          setBusy('');
           setRefused(error ? `${ACTIONS[action]?.verb ?? action} ${engine} failed: ${error}` : '');
           setStatus(error ? '' : `${engine} ${ACTIONS[action]?.past ?? action}`);
         }
@@ -87,7 +89,11 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
       else if (!seen) setSeen(true);
     } else if (!typing && input === 'q') exit();
     else if (!typing && (input === '/' || (key.ctrl && input === 'k'))) setStack([...stack, {page: 'find'}]);
-    else page.current(input, key);
+    else {
+      setStatus('');
+      if (here.page !== 'add') setRefused('');
+      page.current(input, key);
+    }
     keys.current.shift();
     redraw();
   });
@@ -103,13 +109,14 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     state,
     areas,
     version: hello.version,
-    status,
+    status: status || busy,
     view,
     look,
     refused,
     act: (action: string, fleet: string, engine: string) => {
       setRefused('');
-      setStatus(`${ACTIONS[action]!.now} ${engine}`);
+      setStatus('');
+      setBusy(`${ACTIONS[action]!.now} ${engine}`);
       link.send({type: 'act', action, fleet, engine});
     },
     save: (name: string, location: string) => {

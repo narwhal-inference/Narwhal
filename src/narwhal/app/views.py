@@ -61,7 +61,8 @@ def explain(state: Mapping[str, Any], target: str) -> list[Row]:
     )[1:]
     if scoring is None:
         return [*rows, [], [("the controller has made no decision yet", "muted")]]
-    moved = scoring["candidate_split"] not in (None, scoring["current_split"])
+    before, after = scoring["current_split"], scoring["candidate_split"]
+    moved = None not in (before, after) and before != after
     checks = [
         ("decode capacity", guards["decode_capacity_safe"]),
         ("role floors", guards["role_floors_safe"]),
@@ -76,9 +77,7 @@ def explain(state: Mapping[str, Any], target: str) -> list[Row]:
                 ("reason", scoring["reason"], ""),
                 (
                     "change considered",
-                    f"{scoring['current_split']} to {scoring['candidate_split']}"
-                    if moved
-                    else None,
+                    f"{before} to {after}" if moved else None,
                     "",
                 ),
                 (
