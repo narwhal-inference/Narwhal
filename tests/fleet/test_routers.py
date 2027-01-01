@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import time
 
 import httpx
 import pytest
 
-from narwhal.fleet.routers import NoController, RouterClient, refusal
+from narwhal.fleet.routers import NoController, RouterClient, _require_one_fleet, refusal
 
 from .conftest import HOLDER, REFUSAL, STANDBY, TOKEN
 
@@ -175,3 +176,62 @@ def test_refusal_names_the_status_and_the_message_and_reason_the_router_gives(re
     described = refusal(response)
 
     assert all(part in described for part in named)
+
+
+def check(answers):
+    sent, queues = [], {url: list(given) for url, given in answers.items()}
+
+    def handle(request):
+        origin = f"{request.url.scheme}://{request.url.netloc.decode()}"
+        sent.append((request.method, origin))
+        queue = queues[origin]
+        status, body = queue.pop(0) if len(queue) > 1 else queue[0]
+        if status is None:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(status, json=body)
+
+    client = functools.partial(RouterClient, transport=httpx.MockTransport(handle))
+    _require_one_fleet(list(answers), {}, open_client=client)
+    return sent
+
+
+CONTROLS_A, CONTROLS_B = (200, {"journal_run": "a"}), (200, {"journal_run": "b"})
+
+
+def test_routers_that_each_control_a_fleet_are_refused():
+    with pytest.raises(ValueError, match=f"different fleets: {HOLDER}, {STANDBY}"):
+        check({HOLDER: [CONTROLS_A], STANDBY: [CONTROLS_B]})
+
+
+@pytest.mark.parametrize(
+    ("other", "warning"),
+    [
+        ((503, REFUSAL), ""),
+        (CONTROLS_A, ""),
+        ((401, {}), "HTTP 401"),
+        ((200, []), "HTTP 200"),
+        ((None, None), "no answer"),
+    ],
+    ids=["standby", "same-router", "other-token", "no-object", "down"],
+)
+def test_a_router_that_cannot_be_confirmed_is_named_and_allowed(other, warning, capsys):
+    check({HOLDER: [CONTROLS_A], STANDBY: [other]})
+
+    shown = capsys.readouterr().err
+    assert (f"{STANDBY} belongs to the same fleet: {warning}" in shown) == bool(warning)
+    assert bool(shown) == bool(warning)
+
+
+def test_a_handover_during_the_check_is_read_again():
+    sent = check({HOLDER: [CONTROLS_A, (503, REFUSAL)], STANDBY: [CONTROLS_B]})
+
+    assert len(sent) == 4
+
+
+@pytest.mark.parametrize("silent", [HOLDER, STANDBY])
+def test_two_controlling_routers_stay_refused_when_one_then_goes_silent(silent):
+    answers = {HOLDER: [CONTROLS_A], STANDBY: [CONTROLS_B]}
+    answers[silent].append((None, None))
+
+    with pytest.raises(ValueError, match="different fleets"):
+        check(answers)
