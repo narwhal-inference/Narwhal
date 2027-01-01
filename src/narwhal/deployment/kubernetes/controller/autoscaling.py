@@ -143,6 +143,21 @@ def _statefulset_prepared_pods(sts: Mapping[str, Any]) -> set[str] | None:
     return None
 
 
+def _hardware_parallel_shape(
+    entry: Mapping[str, Any],
+) -> tuple[int, int, bool, bool, int] | None:
+    """Extract `(tp, dp, ep, dwdp, dcp)` from a fleet engine entry's `hardware` block."""
+    hw = entry.get("hardware")
+    if not isinstance(hw, Mapping):
+        return None
+    tp = int(hw.get("tensor_parallel") or 1)
+    dp = int(hw.get("data_parallel") or 1)
+    ep = bool(hw.get("expert_parallel", False))
+    dwdp = bool(hw.get("dwdp", False))
+    dcp = int(hw.get("dcp_size") or 1)
+    return (tp, dp, ep, dwdp, dcp)
+
+
 class Autoscaler:
     """Membership-only Kubernetes autoscaler reconciling warm standby and swing StatefulSets."""
 
@@ -396,6 +411,16 @@ class Autoscaler:
         pinned_total = sum(
             1 for row in active_rows if bool(by_iid.get(str(row["engine"]), {}).get("pin"))
         )
+        pinned_prefill = sum(
+            1
+            for row in active_rows
+            if bool(by_iid.get(str(row["engine"]), {}).get("pin")) and row.get("role") == "prefill"
+        )
+        pinned_decode = sum(
+            1
+            for row in active_rows
+            if bool(by_iid.get(str(row["engine"]), {}).get("pin")) and row.get("role") == "decode"
+        )
         min_prefill = int(
             router_state.get("min_prefill")
             or (fleet_doc.get("controller") or {}).get("min_prefill")
@@ -414,6 +439,8 @@ class Autoscaler:
             settings,
             active_total=active_total,
             pinned_total=pinned_total,
+            pinned_prefill=pinned_prefill,
+            pinned_decode=pinned_decode,
             min_prefill=min_prefill,
             min_decode=min_decode,
             now=now,
@@ -566,6 +593,8 @@ class Autoscaler:
         )
         pod_name = mapped[2] if mapped and mapped[2] else deployment.engine_stages.pod_name(role)
         shape = mapped[0] if mapped else ""
+        needs_flip = bool(victim.get("needs_replacement_flip", False))
+        clean_victim = {k: v for k, v in victim.items() if k != "needs_replacement_flip"}
         op = fleet_autoscaling.InFlightScale(
             direction="scale_in",
             engine=iid,
@@ -579,8 +608,9 @@ class Autoscaler:
             shape=shape,
             desired_total=desired_total,
             active_before=active_total,
-            engine_entry=dict(victim),
+            engine_entry=clean_victim,
             started_at=fleet_autoscaling.utc_now(),
+            replacement_flip=needs_flip,
         )
         state_record.in_flight = op
         store.save(state_record)
@@ -754,6 +784,13 @@ class Autoscaler:
                     sts_name,
                     pod_name,
                 )
+        tail_iids: set[str] = set()
+        for sts in allowed_sts.values():
+            replicas = int((sts.get("spec") or {}).get("replicas") or 0)
+            if replicas <= 0:
+                continue
+            tail_ordinal = _statefulset_ordinal_start(sts) + replicas - 1
+            tail_iids.add(f"n{tail_ordinal}")
         victim = fleet_autoscaling.select_scale_in_victim(
             member_rows,
             fleet_engines,
@@ -762,6 +799,7 @@ class Autoscaler:
             min_prefill=min_prefill,
             min_decode=min_decode,
             prefer_highest_ordinal=True,
+            allowed_iids=tail_iids,
         )
         if victim is None:
             state_record.last_action = "hold"
@@ -785,6 +823,8 @@ class Autoscaler:
         sts = allowed_sts[sts_name]
         current_replicas = int((sts.get("spec") or {}).get("replicas") or 0)
         target_replicas = max(0, current_replicas - 1)
+        needs_flip = bool(victim.get("needs_replacement_flip", False))
+        clean_victim = {k: v for k, v in victim.items() if k != "needs_replacement_flip"}
         op = fleet_autoscaling.InFlightScale(
             direction="scale_in",
             engine=iid,
@@ -799,8 +839,9 @@ class Autoscaler:
             target_replicas=target_replicas,
             desired_total=desired_total,
             active_before=active_total,
-            engine_entry=dict(victim),
+            engine_entry=clean_victim,
             started_at=fleet_autoscaling.utc_now(),
+            replacement_flip=needs_flip,
         )
         state_record.in_flight = op
         store.save(state_record)
@@ -987,6 +1028,7 @@ class Autoscaler:
             started_holder=op.started_holder,
             timeout_s=self._scale_timeout_s,
             poll_s=self._poll_s,
+            replacement_flip=op.replacement_flip,
         )
         if removed.get("outcome") != fleet_actions.OK or not removed.get("left"):
             state_record.in_flight = None
@@ -1341,6 +1383,7 @@ class Autoscaler:
         ]
         shape_map = fleet_autoscaling.engine_shapes(fleet_engines)
         pinned_by_sts: dict[str, list[bool]] = {}
+        parallel_by_sts: dict[str, set[tuple[int, int, bool, bool, int]]] = {}
         for entry in fleet_engines:
             iid = str(entry.get("iid") or "")
             if not iid:
@@ -1353,13 +1396,17 @@ class Autoscaler:
                 else deployment.engine_stages.statefulset_name(role)
             )
             pinned_by_sts.setdefault(sts_name, []).append(bool(entry.get("pin")))
+            if (pshape := _hardware_parallel_shape(entry)) is not None:
+                parallel_by_sts.setdefault(sts_name, set()).add(pshape)
 
         allowed_shapes = set(swing_shapes)
         eligible: list[dict[str, Any]] = []
         for sts in live_sets:
             name = str((sts.get("metadata") or {}).get("name") or "")
             pins = pinned_by_sts.get(name, [])
-            if pins and all(pins):
+            if pins and any(pins):
+                continue
+            if len(parallel_by_sts.get(name, set())) > 1:
                 continue
             shape = _statefulset_shape(sts)
             if allowed_shapes and shape not in allowed_shapes:
@@ -1404,15 +1451,20 @@ class Autoscaler:
             "attestation_url": f"http://{host}:{ports['attestation']}{fleet_resource.ATTESTATION_PATH}",
             "role": "decode",
         }
+        siblings: list[Mapping[str, Any]] = []
         for sibling in fleet_engines:
             sib_iid = str(sibling.get("iid") or "")
             if not sib_iid:
                 continue
             sib_role = fleet_warm_standby._engine_role_for(sib_iid, fleet_engines)
             if deployment.engine_stages.statefulset_name(sib_role) == sts_name:
-                if isinstance(sibling.get("hardware"), Mapping):
-                    entry["hardware"] = dict(sibling["hardware"])
-                break
+                siblings.append(sibling)
+        unpinned_siblings = [s for s in siblings if not s.get("pin")]
+        chosen_siblings = unpinned_siblings or siblings
+        if chosen_siblings:
+            template = chosen_siblings[-1]
+            if isinstance(template.get("hardware"), Mapping):
+                entry["hardware"] = dict(template["hardware"])
         return entry
 
     def _publish_status(self, fleet: Mapping[str, Any], result: Mapping[str, Any]) -> None:

@@ -13,6 +13,11 @@ from ..types import Role, RoleModel
 ROLE_SWITCH_TIMEOUT_S = 60.0
 
 
+def role_switch_disabled(launch: Mapping[str, Any] | None) -> bool:
+    """Return True when attested launch metadata declares that role switching is disabled."""
+    return isinstance(launch, Mapping) and launch.get("role_switch") is False
+
+
 class RoleSwitcher(ABC):
     """Backend strategy for switching an engine between prefill and decode roles."""
 
@@ -163,6 +168,10 @@ class EngineHeldRoles(RoleSwitcher):
     ) -> None:
         """Assign prefill and decode roles, refresh `consumer` if stale, and record handoff."""
         await super().place(client, producer, consumer)
+        if role_switch_disabled(consumer[1]):
+            source, target = producer[0].rstrip("/"), consumer[0].rstrip("/")
+            self._received.setdefault(target, {})[source] = self._generations.get(source, 0)
+            return
         if self.stale_handoff(producer[0], consumer[0]):
             await self.refresh(client, consumer[0], Role.DECODE, consumer[1])
         self.record_handoff(producer[0], consumer[0])
@@ -196,6 +205,8 @@ class EngineHeldRoles(RoleSwitcher):
         wait_releases: bool = False,
     ) -> None:
         """Toggle an engine to the other role and back, optionally after it releases KV memory."""
+        if role_switch_disabled(launch):
+            return None
         other = Role.DECODE if role is Role.PREFILL else Role.PREFILL
         await self.switch(client, base, other, launch, wait_releases=wait_releases)
         # Clear recorded peers before switching back so an interrupted refresh retries cleanly.
@@ -236,7 +247,10 @@ async def restore_roles(
             return False
         return True
 
-    ordered = sorted(roles.items(), key=lambda item: item[1][0] is not Role.PREFILL)
+    ordered = sorted(
+        ((base, item) for base, item in roles.items() if not role_switch_disabled(item[1])),
+        key=lambda item: item[1][0] is not Role.PREFILL,
+    )
     restored = [
         (base, role, launch)
         for base, (role, launch) in ordered

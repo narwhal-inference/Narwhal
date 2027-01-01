@@ -13,6 +13,7 @@ from ...backends import load as load_backend
 from ...config import EngineSpec, FleetConfig
 from ...engines.attestation import (
     attested_launch,
+    expected_contract_for,
     fetch_spec_identity,
     model_disagreement,
     model_identity,
@@ -20,6 +21,7 @@ from ...engines.attestation import (
 )
 from ...engines.client import EngineClient, EngineError
 from ...engines.engine_key import EngineKey
+from ...engines.role_switch import role_switch_disabled
 from ...engines.validation import can_consume, can_produce
 from ...profiling.calibration import CalibrationCheck, verify_calibration
 from ...profiling.probe.engine import engine_context_limit, make_prompt
@@ -199,13 +201,14 @@ async def gate_contract(
                 rep.fail(f"{spec.iid} attestation unreadable: {type(exc).__name__}")
                 unsafe.add(spec.iid)
                 continue
-            failures = verify_attestation(payload, declared, identity)
+            expected = expected_contract_for(cfg, spec, declared)
+            failures = verify_attestation(payload, expected, identity)
             if failures:
                 rep.fail(f"{spec.iid} attestation: {'; '.join(failures)}")
                 unsafe.add(spec.iid)
             else:
                 rep.ok(
-                    f"{spec.iid} contract {declared.fingerprint()} attested for process "
+                    f"{spec.iid} contract {expected.fingerprint()} attested for process "
                     f"{identity.process_start_time_seconds:.6f}"
                 )
                 models[spec.iid] = model_identity(attested_launch(payload))
@@ -257,16 +260,26 @@ PACE_PROMPT = "benchmark " * 4096
 
 
 def _pace_peer(
-    spec: EngineSpec, engines: list[EngineSpec], live: set[str], *, fixed_roles: bool
+    spec: EngineSpec,
+    engines: list[EngineSpec],
+    live: set[str],
+    *,
+    fixed_roles: bool,
+    launches: dict[str, dict] | None = None,
 ) -> EngineSpec | None:
     """Select a live decode peer to receive KV handoffs during `spec`'s pace probe."""
-    if fixed_roles and not can_produce(spec):
+    spec_fixed = fixed_roles or role_switch_disabled((launches or {}).get(spec.iid))
+    if spec_fixed and not can_produce(spec):
         return None
     peers = [
         peer
         for peer in engines
         if peer.iid != spec.iid
         and peer.iid in live
+        and (
+            not (fixed_roles or role_switch_disabled((launches or {}).get(peer.iid)))
+            or can_consume(peer)
+        )
         and (not fixed_roles or (peer.pin and peer.role is Role.DECODE))
     ]
     return peers[0] if peers else None
@@ -296,6 +309,7 @@ async def gate_pace(
         dialect,
         [spec for spec in cfg.engines if spec.iid in live],
         timeout_s=cfg.health_timeout_s,
+        attestation_transport=transport,
     )
     base_body = {
         "model": cfg.model,
@@ -318,7 +332,19 @@ async def gate_pace(
                 rep.skip(f"{spec.iid} pace: unreachable")
                 continue
             if pairing is not None:
-                peer = _pace_peer(spec, cfg.engines, live, fixed_roles=not switcher.engine_held)
+                if role_switch_disabled(launches.get(spec.iid)) and not can_produce(spec):
+                    rep.ok(
+                        f"{spec.iid} pace: excluded by decode role pin "
+                        "(never prefills in production)"
+                    )
+                    continue
+                peer = _pace_peer(
+                    spec,
+                    cfg.engines,
+                    live,
+                    fixed_roles=not switcher.engine_held,
+                    launches=launches,
+                )
                 if peer is None:
                     rep.skip(f"{spec.iid} pace: no live {backend.label} decode peer")
                     continue

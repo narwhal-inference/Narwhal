@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from ..profiling.model import Profile
+from ..profiling.model import Profile, has_decode_model
 from ..types import Role
 from .capacity import decode_token_weights, decode_weights, prefill_weights
 from .consolidation import ConsolidationEvidence
@@ -347,12 +347,21 @@ class AutoscalingPolicy:
         swing_kv_caps = [
             cap
             for inst in swing_live
-            if (cap := _engine_kv_cap(scheduler.profiles.get(inst.iid))) > 0
+            if (prof := scheduler.profiles.get(inst.iid)) is not None
+            and has_decode_model(prof)
+            and (cap := _engine_kv_cap(prof)) > 0
         ]
         if swing_kv_caps:
             effective_kv_per_engine = math.fsum(swing_kv_caps) / len(swing_kv_caps)
         else:
-            live_kv_caps = [
+            live_decode_kv_caps = [
+                cap
+                for inst in live
+                if (prof := scheduler.profiles.get(inst.iid)) is not None
+                and has_decode_model(prof)
+                and (cap := _engine_kv_cap(prof)) > 0
+            ]
+            live_kv_caps = live_decode_kv_caps or [
                 cap
                 for inst in live
                 if (cap := _engine_kv_cap(scheduler.profiles.get(inst.iid))) > 0
@@ -399,7 +408,14 @@ class AutoscalingPolicy:
             if down_kv_decode > 0.0:
                 down_kv_swing = max(float(unpinned_min_p), down_swing_p) + down_kv_decode
 
-        min_total = max(pinned_total, scheduler.min_prefill + scheduler.min_decode, cfg.min_engines)
+        pinned_decode_count = sum(1 for inst in pinned_live if inst.role is Role.DECODE)
+        min_total = max(
+            pinned_total,
+            scheduler.min_prefill + scheduler.min_decode,
+            pinned_decode_count + scheduler.min_prefill,
+            pinned_prefill_count + scheduler.min_decode,
+            cfg.min_engines,
+        )
         min_swing = max(0, min_total - pinned_total)
         max_swing = max(min_swing, cfg.max_engines - pinned_total) if cfg.max_engines > 0 else None
 

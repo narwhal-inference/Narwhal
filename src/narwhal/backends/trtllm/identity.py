@@ -49,6 +49,9 @@ class TrtllmIdentity(HostStartReader):
         "transfer_mode",
         "speculative_cache_compatible",
         "enforce_handshake_compat",
+        "dp_size",
+        "ep_size",
+        "dwdp",
     }
     sequence_flag = "--max_batch_size"
 

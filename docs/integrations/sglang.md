@@ -93,6 +93,18 @@ On single-host SSH fleets using `ucx_tcp`, `cuda` GPU transport, detected NVLink
 
 On Blackwell GPUs, tensor-parallel SGLang engines enable FlashInfer Multi-Node NVLink multicast all-reduce fusion by default. On hosts without CUDA multicast, add `"--flashinfer-allreduce-fusion-backend", "trtllm"` or `"--enforce-disable-flashinfer-allreduce-fusion"` to `NARWHAL_ENGINE_ARGS`.
 
+## Expert-parallel and data-parallel serving
+
+When `NARWHAL_DATA_PARALLEL_SIZE` is above `1` and `NARWHAL_EXPERT_PARALLEL` is `true`, the launcher sets `--tp-size` and `--ep-size` to `dp_size * tp_size` and passes `--attn-dp-size <dp_size>` for SGLang 1.0 (which removed `--enable-dp-attention`). Setting `NARWHAL_DATA_PARALLEL_SIZE` above `1` alone adds `--dp-size`. Setting `NARWHAL_EXPERT_PARALLEL` to `true` alone adds `--ep-size`. Tensor-parallel-only launches keep their existing flags unchanged.
+
+SGLang 1.0 rejects `--enable-pd-role-switch` whenever `--ep-size` is above `1`. Expert-parallel SGLang engines must therefore be pinned to a fixed role (`role` and `pin: true`); Narwhal launches them directly in `--disaggregation-mode <role>`, omits `--enable-pd-role-switch`, and records `role_switch: false` in their attestation launch metadata. During profiling, calibration, and preflight, fixed-role engines are measured only in their pinned role and paired with a peer capable of serving the opposite role.
+
+The launcher rejects `NARWHAL_DWDP=true` and `NARWHAL_DCP_SIZE` above `1` on SGLang. During `attest-capture`, Narwhal verifies `dp_size`, `attn_dp_size`, `ep_size`, `tp_size`, and `internal_states` rank counts (`dp_size * attn_dp_size`) and aggregates per-rank `max_running_requests` logs.
+
+Role switches on unpinned engines require every data-parallel rank in `internal_states` to report the same role. Mooncake rendezvous distributes `bootstrap_room` values modulo the effective DP rank count across ranks, and `narwhal-profile` scales decode concurrency across all ranks.
+
+SGLang Mooncake supports asymmetric fleets that combine elastic swing engines with a decode-pinned expert-parallel pool. Active pairs must share one page size, satisfy tensor-parallel divisibility, and stay within grouped-query attention KV head limits unless using Multi-head Latent Attention.
+
 ## Attention backends and page size
 
 The launcher sets `--attention-backend triton`. SGLang falls back to Triton for prefill or decode attention whenever `--prefill-attention-backend` or `--decode-attention-backend` is unset. Discovery picks the page size and attention flags from the SGLang version and GPU model:

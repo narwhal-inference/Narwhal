@@ -35,7 +35,13 @@ from ...deployment.attestation_contract.evidence import (
 from ...deployment.attestation_contract.pod_engine import PodEngine, recorded_inspection
 from ...deployment.launch_engine.kubernetes import POD_RECORDS
 from ...deployment.launch_engine.plan import launch_headers, read_env
-from .captures import cache_layout_capture, handshake_policy, layout_record, registration_layout
+from .captures import (
+    cache_layout_capture,
+    handshake_policy,
+    layout_record,
+    registration_layout,
+    verify_layout_ranks,
+)
 from .identity import parse_process_start
 from .inspections import (
     MODEL_DIMENSIONS_CAPTURE,
@@ -405,8 +411,28 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
     require_process_start(run, plan, identity, process_start)
     ranks = cache.get("ranks", [])
     tp = int(option(plan["args"], "--tensor-parallel-size"))
-    if sorted(rank.get("rank") for rank in ranks) != list(range(tp)):
-        raise ValueError("Live cache layout lacks a TP rank")
+    dp = (
+        int(option(plan["args"], "--data-parallel-size"))
+        if "--data-parallel-size" in plan["args"]
+        else 1
+    )
+    if tp < 1 or dp < 1:
+        raise ValueError("Serving plan requires positive tensor-parallel and data-parallel sizes")
+    ep_enabled = "--enable-expert-parallel" in plan["args"]
+    dwdp_enabled = "--enable-dwdp" in plan["args"]
+    if dwdp_enabled and not ep_enabled:
+        raise ValueError("Serving plan DWDP requires --enable-expert-parallel")
+    if "--decode-context-parallel-size" in plan["args"]:
+        dcp = int(option(plan["args"], "--decode-context-parallel-size"))
+        if dcp < 1 or dcp > tp or tp % dcp != 0:
+            raise ValueError("Serving plan --decode-context-parallel-size must divide TP")
+    verify_layout_ranks(
+        ranks,
+        tp,
+        dp,
+        tp_only_error="Live cache layout lacks a TP rank",
+        multi_rank_label="Live cache layout",
+    )
     kinds = [{layer["kind"] for layer in rank["layers"]} for rank in ranks]
     if any(group != kinds[0] for group in kinds):
         raise ValueError("Cache kinds differ between TP ranks")
@@ -438,6 +464,9 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "speculative_config": spec_config,
         "speculative_cache_compatible": speculative_cache_compatible(spec_config or ""),
         "enforce_handshake_compat": handshake["enforce_handshake_compat"],
+        **({"dp_size": dp} if dp > 1 else {}),
+        **({"ep_size": dp * tp} if ep_enabled else {}),
+        **({"dwdp": True} if dwdp_enabled else {}),
     }
     sources = {
         "engine_version": attempt / "version.json",
@@ -453,6 +482,9 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
         "speculative_config": run / "launch.json",
         "speculative_cache_compatible": run / "launch.json",
         "enforce_handshake_compat": attempt / "handshake-policy.json",
+        **({"dp_size": run / "launch.json"} if dp > 1 else {}),
+        **({"ep_size": run / "launch.json"} if ep_enabled else {}),
+        **({"dwdp": run / "launch.json"} if dwdp_enabled else {}),
     }
     launch = {
         "ucx_version": checked.get("ucx_version") or "",
@@ -461,4 +493,6 @@ def attestation_evidence(context: AttestationContext) -> AttestationEvidence:
     return AttestationEvidence(version, contract, sources, launch, process_start)
 
 
-LAUNCH_VARYING_FLAGS = frozenset(("--host", "--port", "--served-model-name", "--kv-events-config"))
+LAUNCH_VARYING_FLAGS = frozenset(
+    ("--host", "--port", "--served-model-name", "--kv-events-config", "--data-parallel-rpc-port")
+)

@@ -617,3 +617,86 @@ async def test_scale_in_rolls_back_replacement_flip_and_checks_fencing(
     assert out.joined is False
     assert "e3" not in router2.membership
     assert any("fenced" in msg for msg in out.failures)
+
+
+async def test_targeted_scale_in_flips_donor_for_sole_prefill_and_sole_decode_tail(
+    make_config, serve, contract, attestation_key, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NARWHAL_TEST_ENGINE_KEY", "c3" * 32)
+    # Mixed-GPU scenario: n1=pinned decode, n2=swing decode, n3=swing prefill (tail).
+    measured(tmp_path, dict.fromkeys(("n1", "n2", "n3"), contract))
+    engines = [
+        EngineSpec(
+            "n1", "http://n1:8001", role=Role.DECODE, pin=True, attestation_url=sidecar_url("n1")
+        ),
+        EngineSpec("n2", "http://n2:8002", role=Role.DECODE, attestation_url=sidecar_url("n2")),
+        EngineSpec("n3", "http://n3:8003", role=Role.PREFILL, attestation_url=sidecar_url("n3")),
+    ]
+    transport = _engine_transport(serve, contract)
+    cfg = make_config(
+        engines=engines,
+        engine_contract=contract,
+        attestation_key_path=attestation_key,
+        engine_api_key_env="NARWHAL_TEST_ENGINE_KEY",
+    )
+    app = create_app(
+        cfg,
+        journal_path=tmp_path / "journal-prefill.jsonl",
+        lifecycle_transport=transport,
+        control_token=TOKEN,
+    )
+    router = app.state.router
+    router.lifecycle.process_starts.update(dict.fromkeys(("n1", "n2", "n3"), STARTED))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://router"
+    ) as client:
+        resp = await client.post(
+            "/narwhal/engines/scale-in", headers=AUTH, json={"engine": "n3", "deadline_s": 30}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["scale_in"]["victim_iid"] == "n3"
+        assert body["scale_in"]["victim_role"] == "prefill"
+        assert body["scale_in"]["replacement_flip_iid"] == "n2"
+        assert "n3" not in router.membership
+        assert router.monitor.instances["n2"].role is Role.PREFILL
+        assert router.monitor.instances["n1"].role is Role.DECODE
+
+    # Symmetric case: n1=pinned prefill, n2=swing prefill, n3=swing decode (tail).
+    engines_rev = [
+        EngineSpec(
+            "n1", "http://n1:8001", role=Role.PREFILL, pin=True, attestation_url=sidecar_url("n1")
+        ),
+        EngineSpec("n2", "http://n2:8002", role=Role.PREFILL, attestation_url=sidecar_url("n2")),
+        EngineSpec("n3", "http://n3:8003", role=Role.DECODE, attestation_url=sidecar_url("n3")),
+    ]
+    cfg_rev = make_config(
+        engines=engines_rev,
+        engine_contract=contract,
+        attestation_key_path=attestation_key,
+        engine_api_key_env="NARWHAL_TEST_ENGINE_KEY",
+    )
+    app_rev = create_app(
+        cfg_rev,
+        journal_path=tmp_path / "journal-decode.jsonl",
+        lifecycle_transport=transport,
+        control_token=TOKEN,
+    )
+    router_rev = app_rev.state.router
+    router_rev.lifecycle.process_starts.update(dict.fromkeys(("n1", "n2", "n3"), STARTED))
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_rev), base_url="http://router"
+    ) as client:
+        resp_rev = await client.post(
+            "/narwhal/engines/scale-in", headers=AUTH, json={"engine": "n3", "deadline_s": 30}
+        )
+        assert resp_rev.status_code == 200
+        body_rev = resp_rev.json()
+        assert body_rev["scale_in"]["victim_iid"] == "n3"
+        assert body_rev["scale_in"]["victim_role"] == "decode"
+        assert body_rev["scale_in"]["replacement_flip_iid"] == "n2"
+        assert "n3" not in router_rev.membership
+        assert router_rev.monitor.instances["n2"].role is Role.DECODE
+        assert router_rev.monitor.instances["n1"].role is Role.PREFILL

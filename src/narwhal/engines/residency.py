@@ -1100,6 +1100,597 @@ class ResidencyIndex:
         return gpu_tokens, max(0, total_tokens - gpu_tokens)
 
 
+@dataclass
+class _MergedGroup:
+    kind: str | None
+    window: int | None = None
+    block_size: int | None = None
+    pool: str | None = None
+    names: Counter[bytes] = field(default_factory=Counter)
+
+
+class DpResidencyIndex:
+    """Thread-safe merged KV residency index across multiple data-parallel rank streams."""
+
+    def __init__(
+        self,
+        model: str,
+        tokenizer: str,
+        *,
+        dp_size: int,
+        max_blocks: int = MAX_RESIDENT_BLOCKS,
+        max_gpu_blocks: int | None = None,
+        max_host_blocks: int = MAX_HOST_RESIDENT_BLOCKS,
+        max_changes: int = MAX_RETAINED_CHANGES,
+        max_change_blocks: int = MAX_RETAINED_CHANGE_BLOCKS,
+        min_block_tokens: int | None = None,
+        max_pages: int = MAX_TRACKED_PAGES,
+        max_host_pages: int | None = None,
+        host_pool: str | None = None,
+    ) -> None:
+        if dp_size < 1:
+            raise ValueError(f"dp_size must be at least 1, got {dp_size}")
+        self.model = model
+        self.tokenizer = tokenizer
+        self.dp_size = dp_size
+        self._rank_kwargs: dict[str, Any] = {
+            "max_blocks": max_blocks,
+            "max_gpu_blocks": max_gpu_blocks,
+            "max_host_blocks": max_host_blocks,
+            "max_changes": 2,
+            "max_change_blocks": max_change_blocks,
+            "min_block_tokens": min_block_tokens,
+            "max_pages": max_pages,
+            "max_host_pages": max_host_pages,
+            "host_pool": host_pool,
+        }
+        self._ranks = [
+            ResidencyIndex(model, tokenizer, **self._rank_kwargs) for _ in range(dp_size)
+        ]
+        self._lock = threading.Lock()
+        self._merged_gpu: dict[int | None, _MergedGroup] = {}
+        self._merged_host: dict[int | None, _MergedGroup] = {}
+        self._changes: deque[dict[str, Any]] = deque()
+        self.max_changes = max_changes
+        self.max_change_blocks = max_change_blocks
+        self._change_blocks = 0
+        self.host_pool = host_pool
+        self.sequence: int | None = None
+        self.block_size: int | None = None
+        self.host_block_size: int | None = None
+        self.current = True
+
+    @property
+    def known(self) -> bool:
+        """Whether every data-parallel rank currently has a known cache history."""
+        return all(rank.known for rank in self._ranks)
+
+    @property
+    def host_known(self) -> bool:
+        """Whether every data-parallel rank currently has a known host cache history."""
+        return all(rank.known and rank.host_known for rank in self._ranks)
+
+    @property
+    def reason(self) -> str:
+        """Current status reason across all data-parallel ranks."""
+        for rank in self._ranks:
+            if not rank.known:
+                return rank.reason
+        return self._ranks[0].reason
+
+    @property
+    def host_reason(self) -> str:
+        """Current host-tier status reason across all data-parallel ranks."""
+        for rank in self._ranks:
+            if not rank.known:
+                return rank.reason
+            if not rank.host_known:
+                return rank.host_reason
+        return self._ranks[0].host_reason
+
+    def rank_sequence(self, dp_rank: int) -> int | None:
+        """Return the last applied sequence number for one data-parallel rank."""
+        self._check_rank(dp_rank)
+        with self._lock:
+            return self._ranks[dp_rank].sequence
+
+    def _check_rank(self, dp_rank: int) -> None:
+        if not 0 <= dp_rank < self.dp_size:
+            raise ValueError(f"dp_rank must be in 0..{self.dp_size - 1}, got {dp_rank}")
+
+    def set_current(self, current: bool) -> None:
+        """Record whether the merged index is synchronized with all live rank streams."""
+        with self._lock:
+            self.current = current
+            for rank in self._ranks:
+                rank.set_current(current)
+
+    def mark_empty(self, dp_rank: int | None = None) -> None:
+        """Initialize one or all data-parallel ranks as known and empty."""
+        if dp_rank is not None:
+            self._check_rank(dp_rank)
+        with self._lock:
+            was_known = self.known
+            targets = self._ranks if dp_rank is None else (self._ranks[dp_rank],)
+            for rank in targets:
+                rank.mark_empty()
+            if self.known:
+                if self.sequence is None:
+                    self.sequence = -1
+                if not was_known:
+                    self._rebuild_merged()
+
+    def lose(self, reason: str, dp_rank: int | None = None) -> None:
+        """Invalidate one or all data-parallel ranks until a full cache reset arrives."""
+        if dp_rank is not None:
+            self._check_rank(dp_rank)
+        with self._lock:
+            targets = self._ranks if dp_rank is None else (self._ranks[dp_rank],)
+            for rank in targets:
+                rank.lose(reason)
+            self._clear_merged()
+
+    def apply(
+        self,
+        sequence: int,
+        events: Sequence[CacheEvent | None] | None,
+        *,
+        dp_rank: int = 0,
+    ) -> None:
+        """Apply a batch of cache events for `dp_rank` at the given rank sequence number."""
+        self.apply_rank(dp_rank, sequence, events)
+
+    def apply_rank(
+        self, dp_rank: int, sequence: int, events: Sequence[CacheEvent | None] | None
+    ) -> None:
+        """Apply a batch of cache events for one data-parallel rank and update merged state."""
+        self._check_rank(dp_rank)
+        with self._lock:
+            rank = self._ranks[dp_rank]
+            if rank.sequence is not None and sequence <= rank.sequence:
+                return
+            was_known = self.known
+            was_host_known = self.host_known
+            needs_diff = was_known and (
+                events is None
+                or any(event is None or isinstance(event, CacheCleared) for event in events)
+                or (rank.sequence is None and sequence != 0)
+                or (rank.sequence is not None and sequence != rank.sequence + 1)
+            )
+            before_gpu: dict[int | None, set[bytes]] = (
+                {key: set(group.names) for key, group in rank._groups.items()} if needs_diff else {}
+            )
+            before_host: dict[int | None, set[bytes]] = (
+                {key: set(group.names) for key, group in rank._host_groups.items()}
+                if needs_diff or was_host_known
+                else {}
+            )
+            rank.apply(sequence, events)
+            self.sequence = 0 if self.sequence is None else self.sequence + 1
+            if not self.known:
+                self._clear_merged()
+                return
+            if not was_known:
+                self._rebuild_merged()
+                return
+            gpu_deltas = self._merge_tier_update(
+                rank,
+                rank._groups,
+                self._merged_gpu,
+                before_gpu if needs_diff else None,
+                tier_key="groups",
+                cleared_key="cleared",
+                include_pool=False,
+            )
+            host_cleared = False
+            host_deltas: dict[str, dict[str, Any]] = {}
+            if not self.host_known:
+                if was_host_known:
+                    self._merged_host.clear()
+                    self.host_block_size = None
+                    host_cleared = True
+            elif not was_host_known:
+                self._rebuild_host_merged()
+                host_cleared = True
+            else:
+                host_deltas = self._merge_tier_update(
+                    rank,
+                    rank._host_groups,
+                    self._merged_host,
+                    before_host,
+                    tier_key="host_groups",
+                    cleared_key="host_cleared",
+                    include_pool=True,
+                )
+            self._refresh_block_sizes()
+            size = sum(len(d["stored"]) + len(d["removed"]) for d in gpu_deltas.values()) + sum(
+                len(d["stored"]) + len(d["removed"]) for d in host_deltas.values()
+            )
+            self._changes.append(
+                {
+                    "sequence": self.sequence,
+                    "cleared": False,
+                    "groups": gpu_deltas,
+                    "host_cleared": host_cleared,
+                    "host_groups": host_deltas,
+                    "size": size,
+                }
+            )
+            self._change_blocks += size
+            while len(self._changes) > 1 and (
+                len(self._changes) > self.max_changes
+                or self._change_blocks > self.max_change_blocks
+            ):
+                self._change_blocks -= self._changes.popleft()["size"]
+
+    def _merge_tier_update(
+        self,
+        rank: ResidencyIndex,
+        rank_groups: dict[int | None, _Group],
+        merged_groups: dict[int | None, _MergedGroup],
+        before_by_group: dict[int | None, set[bytes]] | None,
+        *,
+        tier_key: str,
+        cleared_key: str,
+        include_pool: bool,
+    ) -> dict[str, dict[str, Any]]:
+        last_change = rank._changes[-1] if rank._changes else None
+        use_diff = before_by_group is not None and (last_change is None or last_change[cleared_key])
+        deltas: dict[str, dict[str, Any]] = {}
+        if use_diff and before_by_group is not None:
+            keys = set(before_by_group) | set(rank_groups)
+            for key in keys:
+                prev = before_by_group.get(key, set())
+                group = rank_groups.get(key)
+                curr = set(group.names) if group is not None else set()
+                rank_stored = curr - prev
+                rank_removed = prev - curr
+                if not rank_stored and not rank_removed:
+                    continue
+                self._apply_group_delta(
+                    key, group, merged_groups, rank_stored, rank_removed, deltas, include_pool
+                )
+            return deltas
+        if last_change is None:
+            return deltas
+        for raw_key, change in last_change[tier_key].items():
+            key = None if raw_key == "None" else int(raw_key)
+            group = rank_groups.get(key)
+            self._apply_group_delta(
+                key,
+                group,
+                merged_groups,
+                change["stored"],
+                change["removed"],
+                deltas,
+                include_pool,
+            )
+        return deltas
+
+    def _apply_group_delta(
+        self,
+        key: int | None,
+        group: _Group | None,
+        merged_groups: dict[int | None, _MergedGroup],
+        rank_stored: Iterable[bytes],
+        rank_removed: Iterable[bytes],
+        deltas: dict[str, dict[str, Any]],
+        include_pool: bool,
+    ) -> None:
+        merged = merged_groups.get(key)
+        if merged is None and group is not None:
+            merged = _MergedGroup(group.kind, group.window, group.block_size, group.pool)
+            merged_groups[key] = merged
+        elif merged is not None and group is not None:
+            if merged.kind is None:
+                merged.kind = group.kind
+            if merged.window is None:
+                merged.window = group.window
+            if merged.block_size is None:
+                merged.block_size = group.block_size
+            if merged.pool is None:
+                merged.pool = group.pool
+        if merged is None:
+            return
+        stored: list[bytes] = []
+        removed: list[bytes] = []
+        for identity in rank_stored:
+            if merged.names[identity] == 0:
+                stored.append(identity)
+            merged.names[identity] += 1
+        for identity in rank_removed:
+            if merged.names[identity] > 0:
+                merged.names[identity] -= 1
+                if merged.names[identity] == 0:
+                    del merged.names[identity]
+                    removed.append(identity)
+        if stored or removed:
+            entry: dict[str, Any] = {
+                "kind": merged.kind,
+                "sliding_window": merged.window,
+                "block_size": merged.block_size,
+                "stored": stored,
+                "removed": removed,
+            }
+            if include_pool:
+                entry["pool"] = merged.pool
+            deltas[str(key)] = entry
+
+    def _clear_merged(self) -> None:
+        self._merged_gpu.clear()
+        self._merged_host.clear()
+        self._changes.clear()
+        self._change_blocks = 0
+        self.block_size = None
+        self.host_block_size = None
+
+    def _rebuild_merged(self) -> None:
+        self._merged_gpu.clear()
+        self._changes.clear()
+        self._change_blocks = 0
+        for rank in self._ranks:
+            for key, group in rank._groups.items():
+                merged = self._merged_gpu.get(key)
+                if merged is None:
+                    merged = _MergedGroup(group.kind, group.window, group.block_size)
+                    self._merged_gpu[key] = merged
+                elif merged.block_size is None:
+                    merged.block_size = group.block_size
+                for identity in group.names:
+                    merged.names[identity] += 1
+        self._rebuild_host_merged()
+        self._refresh_block_sizes()
+
+    def _rebuild_host_merged(self) -> None:
+        self._merged_host.clear()
+        if not self.host_known:
+            self.host_block_size = None
+            return
+        for rank in self._ranks:
+            for key, group in rank._host_groups.items():
+                merged = self._merged_host.get(key)
+                if merged is None:
+                    merged = _MergedGroup(group.kind, group.window, group.block_size, group.pool)
+                    self._merged_host[key] = merged
+                elif merged.block_size is None:
+                    merged.block_size = group.block_size
+                for identity in group.names:
+                    merged.names[identity] += 1
+
+    def _refresh_block_sizes(self) -> None:
+        gpu_sizes = [g.block_size for g in self._merged_gpu.values() if g.block_size is not None]
+        self.block_size = min(gpu_sizes) if gpu_sizes else None
+        host_sizes = [g.block_size for g in self._merged_host.values() if g.block_size is not None]
+        self.host_block_size = min(host_sizes) if host_sizes else None
+
+    def _unnamed_count(self, key: int | None, *, host: bool) -> int:
+        total = 0
+        for rank in self._ranks:
+            groups = rank._host_groups if host else rank._groups
+            group = groups.get(key)
+            if group is not None:
+                total += sum(1 for entry in group.blocks.values() if entry[0] is None)
+        return total
+
+    def contents(self) -> dict[str, Any] | None:
+        """Snapshot all per-rank index tables for streaming persistence, or None."""
+        with self._lock:
+            if not self.known or self.sequence is None:
+                return None
+            ranks = [rank.contents() for rank in self._ranks]
+            if any(item is None for item in ranks):
+                return None
+            return {
+                "model": self.model,
+                "tokenizer": self.tokenizer,
+                "dp_size": self.dp_size,
+                "sequence": self.sequence,
+                "ranks": ranks,
+            }
+
+    def state(self) -> dict[str, Any] | None:
+        """Export the merged per-rank index state as plain lists and dicts, or None."""
+        contents = self.contents()
+        return None if contents is None else _plain(contents)
+
+    def restore(self, state: Any) -> None:
+        """Populate an empty multi-DP index from saved per-rank `state` data."""
+        if not isinstance(state, dict):
+            raise ValueError("saved index must be a map")
+        if (state.get("model"), state.get("tokenizer")) != (self.model, self.tokenizer):
+            raise ValueError("saved index belongs to another model or engine contract")
+        if state.get("dp_size") != self.dp_size:
+            raise ValueError("saved index belongs to another data-parallel size")
+        sequence = _typed(state.get("sequence"), int, "sequence")
+        if sequence < -1:
+            raise ValueError("saved sequence must be -1 or more")
+        raw_ranks = state.get("ranks")
+        if not isinstance(raw_ranks, list) or len(raw_ranks) != self.dp_size:
+            raise ValueError(f"saved index must contain {self.dp_size} data-parallel rank states")
+        restored = [
+            ResidencyIndex(self.model, self.tokenizer, **self._rank_kwargs)
+            for _ in range(self.dp_size)
+        ]
+        for rank, saved_rank in zip(restored, raw_ranks, strict=True):
+            rank.restore(saved_rank)
+        with self._lock:
+            if self.sequence is not None or any(rank.sequence is not None for rank in self._ranks):
+                raise ValueError("the index has applied cache events")
+            self._ranks = restored
+            self.sequence = sequence
+            if self.host_pool is None:
+                for rank in self._ranks:
+                    if rank.host_pool is not None:
+                        self.host_pool = rank.host_pool
+                        break
+            self._rebuild_merged()
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return merged resident block identities across all data-parallel ranks."""
+        with self._lock:
+            known = self.known
+            host_known = self.host_known
+            if not self.current and known:
+                return {
+                    "known": False,
+                    "reason": "replaying buffered history",
+                    "sequence": self.sequence,
+                    "block_size": self.block_size,
+                    "groups": [],
+                    "host_known": False,
+                    "host_reason": "replaying buffered history",
+                    "host_block_size": self.host_block_size,
+                    "host_pool": self.host_pool,
+                    "host_groups": [],
+                }
+            groups = []
+            host_groups = []
+            if known:
+                for key, group in sorted(self._merged_gpu.items(), key=lambda item: str(item[0])):
+                    groups.append(
+                        {
+                            "group": key,
+                            "kind": group.kind,
+                            "sliding_window": group.window,
+                            "block_size": group.block_size,
+                            "identities": [i.hex() for i in group.names],
+                            "unnamed": self._unnamed_count(key, host=False),
+                        }
+                    )
+                if host_known:
+                    for key, group in sorted(
+                        self._merged_host.items(), key=lambda item: str(item[0])
+                    ):
+                        host_groups.append(
+                            {
+                                "group": key,
+                                "kind": group.kind,
+                                "sliding_window": group.window,
+                                "block_size": group.block_size,
+                                "pool": group.pool,
+                                "identities": [i.hex() for i in group.names],
+                                "unnamed": self._unnamed_count(key, host=True),
+                            }
+                        )
+            return {
+                "known": known,
+                "reason": self.reason,
+                "sequence": self.sequence,
+                "block_size": self.block_size,
+                "groups": groups,
+                "host_known": host_known,
+                "host_reason": self.host_reason if known else self.reason,
+                "host_block_size": self.host_block_size,
+                "host_pool": self.host_pool,
+                "host_groups": host_groups,
+            }
+
+    def changes_after(self, sequence: int) -> ResidencyChanges | None:
+        """Return merged incremental block changes after `sequence`, or None to force resync."""
+        with self._lock:
+            if not self.known or not self.current or self.sequence is None:
+                return None
+            if sequence > self.sequence:
+                return None
+            if sequence == self.sequence:
+                return ResidencyChanges(
+                    self.sequence,
+                    self.block_size,
+                    self.reason,
+                    [],
+                    host_known=self.host_known,
+                    host_block_size=self.host_block_size,
+                    host_reason=self.host_reason,
+                    host_pool=self.host_pool,
+                )
+            retained = list(self._changes)
+            if not retained or retained[0]["sequence"] > sequence + 1:
+                return None
+            changes = [
+                {
+                    "sequence": c["sequence"],
+                    "cleared": c["cleared"],
+                    "groups": {
+                        key: {
+                            **delta,
+                            "stored": [i.hex() for i in delta["stored"]],
+                            "removed": [i.hex() for i in delta["removed"]],
+                        }
+                        for key, delta in c["groups"].items()
+                    },
+                    "host_cleared": c["host_cleared"],
+                    "host_groups": {
+                        key: {
+                            **delta,
+                            "stored": [i.hex() for i in delta["stored"]],
+                            "removed": [i.hex() for i in delta["removed"]],
+                        }
+                        for key, delta in c["host_groups"].items()
+                    },
+                }
+                for c in retained
+                if c["sequence"] > sequence
+            ]
+            return ResidencyChanges(
+                self.sequence,
+                self.block_size,
+                self.reason,
+                changes,
+                host_known=self.host_known,
+                host_block_size=self.host_block_size,
+                host_reason=self.host_reason,
+                host_pool=self.host_pool,
+            )
+
+    def cached_prefix_blocks(self, identities: Sequence[bytes]) -> int:
+        """Count leading prefix blocks resident across the merged cache groups."""
+        with self._lock:
+            if not self.known or not self.current:
+                return 0
+            groups = [(g.kind, g.window, set(g.names)) for g in self._merged_gpu.values()]
+            block_size = self.block_size
+        return cached_prefix_blocks(groups, identities, block_size)
+
+    def cached_prefix_tokens(self, identities_by_size: dict[int, list[bytes]]) -> int:
+        """Count leading prefix tokens resident across the merged cache groups."""
+        with self._lock:
+            if not self.known or not self.current:
+                return 0
+            groups = [
+                (g.kind, g.window, g.block_size or self.block_size, set(g.names))
+                for g in self._merged_gpu.values()
+            ]
+        return cached_prefix_tokens(groups, identities_by_size)
+
+    def cached_prefix_tiers(self, identities_by_size: dict[int, list[bytes]]) -> tuple[int, int]:
+        """Count leading GPU-resident and additional host-resident prefix tokens."""
+        with self._lock:
+            if not self.known or not self.current:
+                return 0, 0
+            gpu_map = {
+                str(key): (g.kind, g.window, g.block_size or self.block_size, set(g.names))
+                for key, g in self._merged_gpu.items()
+            }
+            host_map = (
+                {
+                    str(key): (
+                        g.kind,
+                        g.window,
+                        g.block_size or self.host_block_size,
+                        set(g.names),
+                    )
+                    for key, g in self._merged_host.items()
+                }
+                if self.host_known and self._merged_host
+                else {}
+            )
+        gpu_tokens = cached_prefix_tokens(gpu_map.values(), identities_by_size)
+        if not host_map:
+            return gpu_tokens, 0
+        total_tokens = tiered_cached_prefix_tokens(gpu_map, host_map, identities_by_size)
+        return gpu_tokens, max(0, total_tokens - gpu_tokens)
+
+
 def merge_tier_groups(
     gpu_groups: Mapping[str, tuple[str | None, int | None, int | None, Collection[bytes]]],
     host_groups: Mapping[str, tuple[str | None, int | None, int | None, Collection[bytes]]],

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Mapping
 from typing import Any
 
 from ...launch_engine.kubernetes import MODEL_VOLUME_CHOICE, MODEL_VOLUME_SOURCES
@@ -178,9 +179,9 @@ PORTS_IN_RANGE = (
 )
 
 
-def default_ports(engine: int) -> dict[str, Any]:
+def default_ports(engine: int, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Return default ports for engine number `engine`, keyed by schema field."""
-    found = topology.default_ports(engine)
+    found = topology.default_ports(engine, env)
     return {
         key: found[name] if key == "ucxTcpPortRange" else int(found[name])
         for key, name in PORT_FIELDS
@@ -324,8 +325,16 @@ _NODE = object_field(
             1,
             MAX_GPUS_PER_ENGINE,
         ),
+        "role": string_field(
+            "Initial serving role for this engine: prefill or decode. Omit to let discovery "
+            "assign initial roles",
+            16,
+            enum=["prefill", "decode"],
+        ),
         "pin": boolean_field(
-            "Keep this engine pinned to its initial role and excluded from elastic swing scaling"
+            "Keep this engine on its initial role so the role controller never switches it and "
+            "elastic autoscaling never scales or cordons it. Pairs with engines.nodes[].role, or "
+            "pins the discovered role."
         ),
         "fabricInterface": string_field(
             "The network interface that carries this engine's KV transfers, in place of "

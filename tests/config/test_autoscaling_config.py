@@ -234,3 +234,73 @@ def test_autoscaling_swing_shapes_rejects_nonexistent_suffix_and_split_pinned_ru
     )
     assert accepted.autoscaling is not None
     assert accepted.autoscaling.swing_shapes == ("gpu2-s3",)
+
+
+def test_autoscaling_config_enforces_pinned_role_floor_and_rejects_mixed_pin_shape(fleet_with):
+    hw2 = {"accelerator": "B200", "accelerators_per_engine": 2, "tensor_parallel": 2}
+    hw4_dep = {
+        "accelerator": "B200",
+        "accelerators_per_engine": 4,
+        "tensor_parallel": 1,
+        "data_parallel": 4,
+        "expert_parallel": True,
+    }
+    hw4_tp = {"accelerator": "B200", "accelerators_per_engine": 4, "tensor_parallel": 4}
+
+    # 2 pinned decode + 2 swing with min_prefill=1, min_decode=1 requires min_viable == 3.
+    two_pinned_decode = [
+        {"iid": "d0", "url": "http://d0:8001", "role": "decode", "pin": True, "hardware": hw4_dep},
+        {"iid": "d1", "url": "http://d1:8002", "role": "decode", "pin": True, "hardware": hw4_dep},
+        {"iid": "s0", "url": "http://s0:8003", "role": "prefill", "hardware": hw2},
+        {"iid": "s1", "url": "http://s1:8004", "role": "decode", "hardware": hw2},
+    ]
+    with pytest.raises(ValueError, match="minimum viable engine count 3"):
+        load(
+            fleet_with(
+                {
+                    "engines": two_pinned_decode,
+                    "autoscaling": {
+                        "enabled": True,
+                        "min_engines": 2,
+                        "max_engines": 4,
+                        "swing_shapes": ["gpu2"],
+                    },
+                }
+            )
+        )
+    valid = load(
+        fleet_with(
+            {
+                "engines": two_pinned_decode,
+                "autoscaling": {
+                    "enabled": True,
+                    "min_engines": 3,
+                    "max_engines": 5,
+                    "swing_shapes": ["gpu2"],
+                },
+            }
+        )
+    )
+    assert valid.autoscaling is not None
+    assert valid.autoscaling.min_engines == 3
+
+    # Same-GPU asymmetric EP (TP4 swing + DEP4 pinned decode) collapses into gpu4 -> rejected.
+    same_gpu_mixed = [
+        {"iid": "n1", "url": "http://n1:8001", "role": "prefill", "hardware": hw4_tp},
+        {"iid": "n2", "url": "http://n2:8002", "role": "decode", "hardware": hw4_tp},
+        {"iid": "n3", "url": "http://n3:8003", "role": "decode", "pin": True, "hardware": hw4_dep},
+    ]
+    with pytest.raises(ValueError, match="pinned shape"):
+        load(
+            fleet_with(
+                {
+                    "engines": same_gpu_mixed,
+                    "autoscaling": {
+                        "enabled": True,
+                        "min_engines": 2,
+                        "max_engines": 4,
+                        "swing_shapes": ["gpu4"],
+                    },
+                }
+            )
+        )

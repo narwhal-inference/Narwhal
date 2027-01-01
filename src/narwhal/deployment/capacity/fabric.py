@@ -124,6 +124,10 @@ class Engine:
     captures_cache: bool
     measures_transfer: bool
     data_parallel: int = 1
+    expert_parallel: bool = False
+    dcp_size: int = 1
+    serving_role: str | None = None
+    pin: bool = False
 
     @property
     def parallel_ranks(self) -> int:
@@ -335,6 +339,10 @@ def read_engines(hosts: Sequence[Host], run: Path) -> dict[str, Engine]:
                 cache_capture(engine) is not None,
                 transfer_measurement(engine) is not None,
                 launch.get("data_parallel_size", 1),
+                bool(launch.get("expert_parallel", False)),
+                launch.get("dcp_size", 1),
+                launch.get("serving_role"),
+                bool(launch.get("pin", False)),
             )
     return engines
 
@@ -463,8 +471,20 @@ def _compatible_transfer_peer(source: Engine, peer: Engine) -> bool:
     dst_block = dst_runtime.get("block_size")
     return (
         kv.transfer_pair_problem(
-            EngineShape(source.tensor_parallel, src_block if type(src_block) is int else None),
-            EngineShape(peer.tensor_parallel, dst_block if type(dst_block) is int else None),
+            EngineShape(
+                source.tensor_parallel,
+                src_block if type(src_block) is int else None,
+                data_parallel=source.data_parallel,
+                expert_parallel=source.expert_parallel,
+                dcp_size=source.dcp_size,
+            ),
+            EngineShape(
+                peer.tensor_parallel,
+                dst_block if type(dst_block) is int else None,
+                data_parallel=peer.data_parallel,
+                expert_parallel=peer.expert_parallel,
+                dcp_size=peer.dcp_size,
+            ),
         )
         is None
     )
@@ -478,11 +498,40 @@ def decode_peers(engines: Mapping[str, Engine]) -> dict[str, str]:
     )
     peers = {}
     for engine in measuring:
-        alike = [other.role for other in measuring if other.cache_inputs == engine.cache_inputs]
-        if len(alike) > 1:
+        pinned_decode = engine.pin and engine.serving_role == "decode"
+        if pinned_decode:
+            compatible = [
+                other.role
+                for other in measuring
+                if not (other.pin and other.serving_role == "decode")
+                and _compatible_transfer_peer(other, engine)
+            ]
+            if not compatible:
+                raise ValueError(
+                    f"{engine.role}: pinned decode engine needs a compatible prefill-capable "
+                    "peer to measure KV handoffs"
+                )
+            peers[engine.role] = compatible[0]
+            continue
+        alike = [
+            other.role
+            for other in measuring
+            if other.cache_inputs == engine.cache_inputs
+            and other.tensor_parallel == engine.tensor_parallel
+            and other.data_parallel == engine.data_parallel
+            and other.expert_parallel == engine.expert_parallel
+            and other.dcp_size == engine.dcp_size
+            and not (other.pin and other.serving_role == "prefill")
+        ]
+        if len(alike) > 1 and engine.role in alike:
             peers[engine.role] = alike[(alike.index(engine.role) + 1) % len(alike)]
             continue
-        compatible = [other.role for other in measuring if _compatible_transfer_peer(engine, other)]
+        compatible = [
+            other.role
+            for other in measuring
+            if not (other.pin and other.serving_role == "prefill")
+            and _compatible_transfer_peer(engine, other)
+        ]
         if not compatible:
             raise ValueError(
                 f"{engine.role}: its backend sizes the fabric budget from handoffs to another "
@@ -531,8 +580,10 @@ def measure_transfer(
 ) -> str:
     """Run the remote KV handoff measurement to peer and save the transfer evidence files."""
     role = engine.role
-    prefill = engine.env.get(f"NARWHAL_NODE_{node_number(role)}_URL", "")
-    decode = peer.env.get(f"NARWHAL_NODE_{node_number(peer.role)}_URL", "")
+    reversed_direction = engine.pin and engine.serving_role == "decode"
+    prefill_engine, decode_engine = (peer, engine) if reversed_direction else (engine, peer)
+    prefill = prefill_engine.env.get(f"NARWHAL_NODE_{node_number(prefill_engine.role)}_URL", "")
+    decode = decode_engine.env.get(f"NARWHAL_NODE_{node_number(decode_engine.role)}_URL", "")
     if not prefill or not decode:
         raise ValueError(
             f"{role}: the role environments lack the engine URL of {role} or {peer.role}"
@@ -544,16 +595,30 @@ def measure_transfer(
         "--decode",
         decode,
         "--bootstrap-host",
-        engine.endpoint.address,
+        prefill_engine.endpoint.address,
         "--prompt-tokens",
         str(prompt_tokens),
         "--out-dir",
         scratch,
     ]
+    if decode_engine.pin and decode_engine.expert_parallel:
+        args.append("--no-role-switch")
     src_mem = (engine.cache_inputs.get("runtime") or {}).get("decode_cuda_graph_memory_gb")
-    peer_mem = (peer.cache_inputs.get("runtime") or {}).get("decode_cuda_graph_memory_gb")
-    if peer_mem != src_mem:
-        args.extend(["--decode-cuda-graph-memory-gb", str(peer_mem if peer_mem is not None else 0)])
+    decode_mem = (decode_engine.cache_inputs.get("runtime") or {}).get(
+        "decode_cuda_graph_memory_gb"
+    )
+    if decode_mem != src_mem:
+        args.extend(
+            ["--decode-cuda-graph-memory-gb", str(decode_mem if decode_mem is not None else 0)]
+        )
+    bootstrap_port_flag = '--bootstrap-port "$NARWHAL_KV_SIDE_CHANNEL_PORT"'
+    if reversed_direction:
+        peer_port = prefill_engine.env.get("NARWHAL_KV_SIDE_CHANNEL_PORT", "")
+        if not peer_port:
+            raise ValueError(
+                f"{role}: {prefill_engine.role} environment lacks NARWHAL_KV_SIDE_CHANNEL_PORT"
+            )
+        bootstrap_port_flag = f"--bootstrap-port {shlex.quote(peer_port)}"
     command = shlex.join(args)
     script = (
         _prelude(remote_dir)
@@ -564,7 +629,7 @@ test "$(sha256sum "$NARWHAL_TRANSFER_MEASURE_TOOL" | cut -d' ' -f1)" = \\
 mkdir -p runs/fabric
 trap 'rm -rf {scratch}' EXIT
 output=$(python3 -I "$NARWHAL_TRANSFER_MEASURE_TOOL" {command} \\
-  --bootstrap-port "$NARWHAL_KV_SIDE_CHANNEL_PORT" --model "$NARWHAL_ENGINE_MODEL_NAME" \\
+  {bootstrap_port_flag} --model "$NARWHAL_ENGINE_MODEL_NAME" \\
   --launch-config "$NARWHAL_ENGINE_LAUNCH_CONFIG" 2>&1) ||
   fail "the transfer measurement to {peer.role} failed: $(printf '%s' "$output" | tail -n 1)"
 printf '%s\\n' "$output" >&2

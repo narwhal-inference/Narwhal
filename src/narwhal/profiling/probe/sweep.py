@@ -57,17 +57,33 @@ def warm_cases(sweep: Sweep, max_model_len: int | None = None) -> list[tuple[int
     ]
 
 
-def decode_concurrency(sweep: Sweep, max_num_seqs: int | None = None) -> tuple[int, ...]:
-    """Clamp `sweep` decode concurrency points to `max_num_seqs` and include the limit."""
-    concurrency = sweep.decode_concurrency
+def decode_concurrency(
+    sweep: Sweep, max_num_seqs: int | None = None, *, data_parallel: int = 1
+) -> tuple[int, ...]:
+    """Scale and clamp `sweep` decode concurrency points across `data_parallel` ranks."""
+    if data_parallel < 1:
+        raise ValueError(f"data_parallel must be at least 1, got {data_parallel}")
+    concurrency = (
+        tuple(n * data_parallel for n in sweep.decode_concurrency)
+        if data_parallel > 1
+        else sweep.decode_concurrency
+    )
     if max_num_seqs is not None:
         concurrency = tuple(n for n in concurrency if n <= max_num_seqs)
         if max_num_seqs not in concurrency:
             concurrency += (max_num_seqs,)
+        if data_parallel > 1 and len(set(concurrency)) < 2 and max_num_seqs >= 2:
+            concurrency = (1, *concurrency)
     return concurrency
 
 
-def bounded_sweep(sweep: Sweep, max_model_len: int, max_num_seqs: int | None = None) -> Sweep:
+def bounded_sweep(
+    sweep: Sweep,
+    max_model_len: int,
+    max_num_seqs: int | None = None,
+    *,
+    data_parallel: int = 1,
+) -> Sweep:
     """Filter `sweep` points to fit within `max_model_len` and `max_num_seqs`."""
     prefill = tuple(n for n in sweep.prefill_lens if n + 1 < max_model_len)
     decode = tuple(n for n in sweep.decode_input_lens if n + sweep.decode_tokens < max_model_len)
@@ -76,7 +92,7 @@ def bounded_sweep(sweep: Sweep, max_model_len: int, max_num_seqs: int | None = N
             f"max_model_len {max_model_len} leaves too few sweep points; choose shorter "
             "--prefill-lens and --decode-input-lens"
         )
-    concurrency = decode_concurrency(sweep, max_num_seqs)
+    concurrency = decode_concurrency(sweep, max_num_seqs, data_parallel=data_parallel)
     if max_num_seqs is not None and len(set(concurrency)) < 2:
         raise ValueError(
             f"max_num_seqs {max_num_seqs} leaves fewer than two decode concurrency "
@@ -128,16 +144,21 @@ def load_sequence_limits(path: Path, engine_ids: set[str]) -> dict[str, int]:
 
 
 def queue_lengths(
-    sweep: Sweep, kv_tokens: int | None, block_tokens: int | None = None
+    sweep: Sweep,
+    kv_tokens: int | None,
+    block_tokens: int | None = None,
+    *,
+    data_parallel: int = 1,
 ) -> tuple[int, ...]:
     """Select prefill burst prompt lengths that fit within `kv_tokens` without preemption."""
     # Preemption inflates ttft_queue_b, so skip any length whose full burst exceeds KV capacity.
+    prompts = PREFILL_QUEUE_PROMPTS * max(1, data_parallel)
 
     def fits(length: int) -> bool:
         if kv_tokens is None:
             return False
         block = block_tokens or 1
-        return PREFILL_QUEUE_PROMPTS * -(-(length + 1) // block) * block <= kv_tokens
+        return prompts * -(-(length + 1) // block) * block <= kv_tokens
 
     shortest = min(sweep.prefill_lens)
     if kv_tokens is not None and not fits(shortest):

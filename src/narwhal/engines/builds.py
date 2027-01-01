@@ -78,9 +78,16 @@ class EngineBuilds:
         """Filter engine specs to those last attested on the named build."""
         return [spec for spec in specs if self.build(spec.iid) == build]
 
-    def record(self, iid: str, contract: EngineContract | None) -> bool:
+    def record(
+        self,
+        iid: str,
+        contract: EngineContract | None,
+        *,
+        expected_next: EngineContract | None = None,
+    ) -> bool:
         """Record which build an engine attested and return True if its build slot changed."""
-        runs_next = self.next is not None and contract == self.next
+        target = self.next if expected_next is None else expected_next
+        runs_next = self.next is not None and contract is not None and contract == target
         if runs_next == (iid in self.on_next):
             return False
         if runs_next:

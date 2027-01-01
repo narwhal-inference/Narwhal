@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from ..profiling.model import has_prefill_model
 from ..types import Instance, Role
 from .capacity import decode_token_weights
 from .demand import Demand, OutputEstimates, rounded
@@ -953,6 +954,10 @@ def _urgent_candidate(
         candidate
         for donor in controller.scheduler.live_instances(Role.DECODE)
         if (
+            (prof := controller.scheduler.profiles.get(donor.iid)) is None
+            or has_prefill_model(prof)
+        )
+        and (
             candidate := controller.scorer.project_prefill(
                 now,
                 focus,

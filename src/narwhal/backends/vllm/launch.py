@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from ...deployment.launch_engine.backend import (
     CacheCapture,
@@ -48,6 +48,8 @@ class VllmLauncher(
     check_summary = "Runtime identity, package pins, connector import and tokenizer passed."
     prefix_cache_name = "Prefix caching"
     launch_varying_flags = attestation.LAUNCH_VARYING_FLAGS
+    dp_rpc_port_flag = policy.DP_RPC_PORT_FLAG
+    multi_dp_ipc_kv_events = False
     fleet_settings = EngineLauncher.fleet_settings | discovery.FLEET_SETTINGS
     probe_reader: ClassVar[ModuleType] = probe_reader
     attestation: ClassVar[ModuleType] = attestation
@@ -68,6 +70,11 @@ class VllmLauncher(
     def sequence_limit(self, runtime: dict) -> int:
         """Return the maximum concurrent sequence count from `runtime`."""
         return discovery.sequence_limit(runtime)
+
+    def engine_sequence_limit(self, record: Mapping[str, Any]) -> int:
+        """Return aggregate concurrent sequences across all data-parallel ranks."""
+        dp = int(record.get("data_parallel_size", 1))
+        return self.sequence_limit(record["runtime"]) * max(1, dp)
 
     def engine_env(
         self, host: str, side_channel_port: int, api_key: str, bind_host: str | None = None

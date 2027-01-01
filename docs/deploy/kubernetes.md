@@ -81,6 +81,44 @@ spec:
 
 When all engines request the same GPU count, the controller creates one `StatefulSet` named `engine` with pods `engine-1` onward. When GPU counts differ, the controller creates one `StatefulSet` per contiguous GPU-count group (`engine-gpu4`, `engine-gpu2`). Each group uses a distinct `narwhal-inference.com/engine-group` selector label and matching `ordinals.start`, so every pod name ends with its engine number (`engine-gpu4-1`, `engine-gpu2-2`). All engine pods share the `engines` headless Service, the namespace admission policy, and controller RBAC.
 
+### Run asymmetric expert-parallel pools
+
+Set `role: decode` and `pin: true` in `spec.engines.nodes` to pair a wide expert-parallel decode engine with elastic swing engines. See the annotated [asymmetric-ep reference manifest](https://github.com/narwhal-inference/Narwhal/blob/main/deploy/layouts/asymmetric-ep/fleet.yaml).
+
+```yaml
+spec:
+  engines:
+    nodes:
+      - node: gpu-a
+        gpus: 4
+        role: decode
+        pin: true
+      - node: gpu-b
+        gpus: 2
+      - node: gpu-c
+        gpus: 2
+    launch:
+      - name: NARWHAL_NODE_1_TENSOR_PARALLEL_SIZE
+        value: "1"
+      - name: NARWHAL_NODE_1_DATA_PARALLEL_SIZE
+        value: "4"
+      - name: NARWHAL_NODE_1_EXPERT_PARALLEL
+        value: "true"
+      - name: NARWHAL_NODE_2_TENSOR_PARALLEL_SIZE
+        value: "2"
+      - name: NARWHAL_NODE_3_TENSOR_PARALLEL_SIZE
+        value: "2"
+```
+
+`narwhal deploy plan --target kubernetes --model <config.json>` validates every active prefill-to-decode pair against backend KV connector rules:
+
+- Tensor-parallel divisibility and decode context-parallel size compatibility.
+- Grouped-query attention KV head limits, or Multi-head Latent Attention compatibility.
+- Matching block or page sizes across paired engines.
+- Survival floors so remaining swing engines still meet `spec.controller.minPrefill` and `spec.controller.minDecode` if a pinned decode engine leaves.
+
+At runtime, draining or ejecting the pinned decode engine wakes the role controller immediately. The controller promotes a surviving swing engine to decode without waiting for cooldown or dwell timers.
+
 ### Pin the release
 
 Skip this step to use the chart's default images.

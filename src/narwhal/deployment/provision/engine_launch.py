@@ -56,6 +56,12 @@ def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
             f"{role}: data_parallel_size ({dp}) * tensor_parallel_size ({tp}) must equal "
             f"the declared {len(devices)} GPU allocation"
         )
+    serving_role = entry.get("serving_role")
+    if serving_role is not None and serving_role not in {"prefill", "decode"}:
+        raise ValueError(f"{role}: serving_role must be prefill or decode")
+    pin = entry.get("pin", False)
+    if type(pin) is not bool:
+        raise ValueError(f"{role}: pin must be a boolean")
     visibility = entry.get("gpu_visibility_env")
     if visibility not in {"ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"}:
         raise ValueError(f"{role}: select the ROCm or CUDA GPU visibility variable")
@@ -142,7 +148,7 @@ def selected_launch(document: dict, role: str, env: dict[str, str]) -> dict:
         check_shared_memory(engine, role, runtime["extra_args"], shared["gpu_memory_utilization"])
     entry["transfer"] = transfer
     entry["environment"] = {visibility: ",".join(devices), "UCX_NET_DEVICES": net}
-    return {"schema": "narwhal.engine-launch", "schema_version": 1, "role": role, **entry}
+    return {"schema": "narwhal.engine-launch", "schema_version": 1, **entry, "role": role}
 
 
 def expose_colocated_gpus(launches: dict[str, dict], hosts: list[list[str]]) -> None:
@@ -232,7 +238,7 @@ def profiling_limits(launches: dict[str, dict], fleet: dict) -> dict:
     for role, record in launches.items():
         runtime = record.get("runtime", {})
         try:
-            limit = launcher(runtime.get("backend")).sequence_limit(runtime)
+            limit = launcher(runtime.get("backend")).engine_sequence_limit(record)
         except ValueError as error:
             raise ValueError(f"{role}: {error}") from None
         limits[f"n{role.removeprefix('engine-')}"] = limit

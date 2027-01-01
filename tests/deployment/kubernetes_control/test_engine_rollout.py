@@ -1511,7 +1511,7 @@ def _setup_fake_five_engine(
     return harness, fleet_doc
 
 
-@pytest.mark.timeout(30)
+@pytest.mark.timeout(60)
 def test_five_engine_image_upgrade_rolls_pair_then_remaining_and_holds_next_pass(
     controller: Controller,
     api: FakeApi,

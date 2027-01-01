@@ -6,7 +6,7 @@ import copy
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,8 +16,11 @@ from narwhal.files import digest as file_digest
 
 from ..spec.fleet_resource.engines import default_ports
 from ..spec.fleet_resource.identity import ATTESTATION_KEY_SECRET
+from ..spec.topology import DP_RPC_BASE
+from .backend import engine_backend, plan_launcher
 from .checkpoint import json_digest
 from .kubernetes import LAUNCH_VOLUME, MANIFESTS, SIDECAR, delivered_files, literal
+from .plan import kv_events_tcp_endpoints
 
 STATEFULSET = "engine"
 ROLE_ENV = "NARWHAL_ROLE"
@@ -314,6 +317,163 @@ def _rewrite_container_env(text: str, ports: Mapping[str, Any]) -> str:
     return "".join(lines)
 
 
+def _dp_rpc_rewrite(
+    template_plan: Mapping[str, Any],
+    extra_ordinal: int,
+    ports: Mapping[str, Any] | None = None,
+) -> tuple[str | None, int | None, int | None]:
+    """Resolve `(flag, old_port, new_port)` for a template's data-parallel RPC port flag."""
+    try:
+        flag = plan_launcher(template_plan).dp_rpc_port_flag
+    except ValueError:
+        flag = None
+    if flag is None:
+        return None, None, None
+    args = list(template_plan.get("args") or [])
+    old_raw: str | None = None
+    prefix = f"{flag}="
+    for idx, token in enumerate(args):
+        if token == flag and idx + 1 < len(args):
+            old_raw = str(args[idx + 1])
+            break
+        if isinstance(token, str) and token.startswith(prefix):
+            old_raw = token.removeprefix(prefix)
+            break
+    if old_raw is None or not (old_raw.isascii() and old_raw.isdecimal()):
+        return flag, None, None
+    old_port = int(old_raw)
+    raw_new = ports.get("dpRpc") if ports else None
+    new_port = int(raw_new) if raw_new is not None else DP_RPC_BASE + extra_ordinal
+    return flag, old_port, new_port
+
+
+def _rewrite_flag_port(
+    args: list[str], flag: str | None, old_port: int | None, new_port: int | None
+) -> list[str]:
+    """Rewrite `flag` port values (`--flag PORT` or `--flag=PORT`) in `args`."""
+    if flag is None or old_port is None or new_port is None:
+        return args
+    old_str = str(old_port)
+    new_str = str(new_port)
+    prefix = f"{flag}="
+    out = list(args)
+    for idx in range(len(out)):
+        if out[idx] == flag and idx + 1 < len(out) and out[idx + 1] == old_str:
+            out[idx + 1] = new_str
+        elif out[idx] == f"{prefix}{old_str}":
+            out[idx] = f"{prefix}{new_str}"
+    return out
+
+
+def _kv_events_rewrite(
+    template_plan: Mapping[str, Any],
+    extra_ordinal: int,
+) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+    """Resolve `(flag, old_ep, old_replay, new_ep, new_replay)` for loopback TCP KV events."""
+    events = template_plan.get("kv_events")
+    if not isinstance(events, Mapping) or events.get("socket_dir"):
+        return None, None, None, None, None
+    old_ep = str(events.get("endpoint") or "")
+    old_replay = str(events.get("replay_endpoint") or "")
+    if not (old_ep.startswith("tcp://127.0.0.1:") and old_replay.startswith("tcp://127.0.0.1:")):
+        return None, None, None, None, None
+    args = list(template_plan.get("args") or [])
+    try:
+        backend = engine_backend(template_plan.get("engine"))
+        flag = backend.engine_launcher().launch_settings.kv_events_flag
+        dp_size = backend.identity.data_parallel_size({"launch": {"args": args}})
+    except ValueError:
+        flag = "--kv-events-config"
+        dp_size = 1
+    if dp_size <= 1:
+        old_ep_port = urlsplit(old_ep).port
+        old_replay_port = urlsplit(old_replay).port
+        if (
+            old_ep_port is not None
+            and old_replay_port is not None
+            and old_replay_port > old_ep_port
+        ):
+            dp_size = old_replay_port - old_ep_port
+    updated = kv_events_tcp_endpoints(extra_ordinal, dp_size)
+    return flag, old_ep, old_replay, updated["endpoint"], updated["replay_endpoint"]
+
+
+def _rewrite_kv_events_json(
+    raw: str, old_ep: str, old_replay: str, new_ep: str, new_replay: str
+) -> str | None:
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("endpoint") != old_ep and payload.get("replay_endpoint") != old_replay:
+        return None
+    updated = dict(payload)
+    if updated.get("endpoint") == old_ep:
+        updated["endpoint"] = new_ep
+    if updated.get("replay_endpoint") == old_replay:
+        updated["replay_endpoint"] = new_replay
+    return json.dumps(updated)
+
+
+def _rewrite_kv_events_args(
+    args: list[str],
+    flag: str | None,
+    old_ep: str | None,
+    old_replay: str | None,
+    new_ep: str | None,
+    new_replay: str | None,
+) -> list[str]:
+    """Rewrite KV-event JSON config or endpoint flags in `args` for loopback TCP endpoints."""
+    if not old_ep or not old_replay or not new_ep or not new_replay:
+        return args
+    out = list(args)
+    prefix = f"{flag}=" if flag else None
+    for idx, token in enumerate(out):
+        if flag and token == flag and idx + 1 < len(out):
+            rewritten = _rewrite_kv_events_json(
+                out[idx + 1], old_ep, old_replay, new_ep, new_replay
+            )
+            if rewritten is not None:
+                out[idx + 1] = rewritten
+        elif prefix and token.startswith(prefix):
+            rewritten = _rewrite_kv_events_json(
+                token.removeprefix(prefix), old_ep, old_replay, new_ep, new_replay
+            )
+            if rewritten is not None:
+                out[idx] = f"{prefix}{rewritten}"
+        elif token == "--kv-events" and idx + 1 < len(out) and out[idx + 1] == old_ep:
+            out[idx + 1] = new_ep
+        elif token == f"--kv-events={old_ep}":
+            out[idx] = f"--kv-events={new_ep}"
+        elif token == "--kv-events-replay" and idx + 1 < len(out) and out[idx + 1] == old_replay:
+            out[idx + 1] = new_replay
+        elif token == f"--kv-events-replay={old_replay}":
+            out[idx] = f"--kv-events-replay={new_replay}"
+    return out
+
+
+def _rewrite_nested_json_args(
+    cmd: list[str],
+    rewriter: Callable[[list[str]], list[str]],
+) -> list[str]:
+    """Apply `rewriter` to any JSON-encoded string-list argument in `cmd`."""
+    out = list(cmd)
+    for idx, token in enumerate(out):
+        if not token.startswith("["):
+            continue
+        try:
+            parsed = json.loads(token)
+        except ValueError:
+            continue
+        if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
+            updated = rewriter(parsed)
+            if updated != parsed:
+                out[idx] = json.dumps(updated)
+    return out
+
+
 def _synthesize_slot_plan(
     template_plan: Mapping[str, Any],
     template_container_env: str,
@@ -362,21 +522,26 @@ def _synthesize_slot_plan(
     )
     if new_nccl_port is not None:
         extra_plan["nccl_port"] = new_nccl_port
+    dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port = _dp_rpc_rewrite(
+        template_plan, extra_ordinal, resolved_ports
+    )
+    kv_flag, old_kv_ep, old_kv_replay, new_kv_ep, new_kv_replay = _kv_events_rewrite(
+        template_plan, extra_ordinal
+    )
+    if (
+        new_kv_ep is not None
+        and new_kv_replay is not None
+        and isinstance(extra_plan.get("kv_events"), dict)
+    ):
+        extra_plan["kv_events"]["endpoint"] = new_kv_ep
+        extra_plan["kv_events"]["replay_endpoint"] = new_kv_replay
     args = list(extra_plan.get("args") or [])
-    for idx in range(len(args) - 1):
-        if (
-            args[idx] == "--port"
-            and old_engine_port is not None
-            and args[idx + 1] == str(old_engine_port)
-        ):
-            args[idx + 1] = str(new_engine_port)
-        elif (
-            args[idx] == "--nccl-port"
-            and old_nccl_port is not None
-            and new_nccl_port is not None
-            and args[idx + 1] == str(old_nccl_port)
-        ):
-            args[idx + 1] = str(new_nccl_port)
+    args = _rewrite_flag_port(args, "--port", old_engine_port, new_engine_port)
+    args = _rewrite_flag_port(args, "--nccl-port", old_nccl_port, new_nccl_port)
+    args = _rewrite_flag_port(args, dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port)
+    args = _rewrite_kv_events_args(
+        args, kv_flag, old_kv_ep, old_kv_replay, new_kv_ep, new_kv_replay
+    )
     extra_plan["args"] = args
     extra_container_env = _rewrite_container_env(template_container_env, resolved_ports)
     if "env_sha256" in extra_plan:
@@ -586,24 +751,45 @@ def _group_values(
             sources[LAUNCH_VOLUME].append(
                 (extra_pod_name, extra_launch_name, list(extra_launch_data))
             )
+            dp_rpc_flag, old_dp_rpc_port, new_dp_rpc_port = _dp_rpc_rewrite(
+                template_plan, extra_ordinal, (extra_ports or {}).get(extra_ordinal)
+            )
+            kv_flag, old_kv_ep, old_kv_replay, new_kv_ep, new_kv_replay = _kv_events_rewrite(
+                template_plan, extra_ordinal
+            )
+
+            def _rewrite_engine_args(
+                items: list[str],
+                *,
+                old_ep: int | None = old_engine_port,
+                new_ep: int = new_engine_port,
+                old_nccl: int | None = old_nccl_port,
+                new_nccl: int | None = new_nccl_port,
+                rpc_flag: str | None = dp_rpc_flag,
+                old_rpc: int | None = old_dp_rpc_port,
+                new_rpc: int | None = new_dp_rpc_port,
+                ev_flag: str | None = kv_flag,
+                old_kv: str | None = old_kv_ep,
+                old_rep: str | None = old_kv_replay,
+                new_kv: str | None = new_kv_ep,
+                new_rep: str | None = new_kv_replay,
+            ) -> list[str]:
+                items = _rewrite_flag_port(items, "--port", old_ep, new_ep)
+                items = _rewrite_flag_port(items, "--nccl-port", old_nccl, new_nccl)
+                items = _rewrite_flag_port(items, rpc_flag, old_rpc, new_rpc)
+                return _rewrite_kv_events_args(items, ev_flag, old_kv, old_rep, new_kv, new_rep)
+
             extra_spec_files = copy.deepcopy(template_files)
             for cname, cfile in extra_spec_files.items():
                 cmd = [new_pins_str if part == old_pins_str else part for part in cfile["command"]]
                 if cname == "engine":
-                    for idx in range(len(cmd) - 1):
-                        if (
-                            cmd[idx] == "--port"
-                            and old_engine_port is not None
-                            and cmd[idx + 1] == str(old_engine_port)
-                        ):
-                            cmd[idx + 1] = str(new_engine_port)
-                        elif (
-                            cmd[idx] == "--nccl-port"
-                            and old_nccl_port is not None
-                            and new_nccl_port is not None
-                            and cmd[idx + 1] == str(old_nccl_port)
-                        ):
-                            cmd[idx + 1] = str(new_nccl_port)
+                    cmd = _rewrite_engine_args(cmd)
+                elif cname == "runtime-check":
+                    cmd = _rewrite_nested_json_args(cmd, _rewrite_engine_args)
+                else:
+                    cmd = _rewrite_kv_events_args(
+                        cmd, kv_flag, old_kv_ep, old_kv_replay, new_kv_ep, new_kv_replay
+                    )
                 cfile["command"] = cmd
                 for item in cfile.get("env", []):
                     item_name = str(item.get("name") or "")

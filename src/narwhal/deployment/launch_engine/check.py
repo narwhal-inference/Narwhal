@@ -174,8 +174,10 @@ def finish_check(context: CheckContext, judged: dict, identity: dict) -> None:
         print(f"{cache} is off; the engine publishes no cache events.")
     elif planned is None:
         print(f"{cache} is on; cache-event publication is disabled.")
-    else:
+    elif planned.get("socket_dir"):
         print(f"{cache} is on; cache events publish under {planned['socket_dir']}.")
+    else:
+        print(f"{cache} is on; cache events publish on {planned['endpoint']}.")
 
 
 def read_checked(run: Path) -> dict:

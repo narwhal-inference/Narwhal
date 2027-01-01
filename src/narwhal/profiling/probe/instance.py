@@ -28,7 +28,7 @@ from .decode import probe_decode, probe_prefill_share
 from .engine import cache_block_tokens, kv_capacity, prefix_cache_hits
 from .prefill import probe_prefill, probe_prefill_queue
 from .prime import prime_engine
-from .sweep import Sweep, queue_lengths, warm_cases
+from .sweep import PREFILL_QUEUE_PROMPTS, Sweep, queue_lengths, warm_cases
 from .warm import (
     apply_cached_fit,
     apply_host_cached_fit,
@@ -100,6 +100,8 @@ async def queue_samples(
     observation_timeout_s: float | None,
     cold: Callable[[], Awaitable[int | None]],
     lengths: tuple[int, ...],
+    *,
+    count: int = PREFILL_QUEUE_PROMPTS,
 ) -> list[tuple[float, float, float]] | None:
     """Measure concurrent prefill bursts, or return None on failure or prefix-cache hits."""
     if not lengths:
@@ -113,6 +115,7 @@ async def queue_samples(
             model,
             dialect,
             lengths,
+            count=count,
             repeats=sweep.prefill_repeats,
             chars_per_token=chars_per_token,
             observation_timeout_s=observation_timeout_s,
@@ -178,15 +181,20 @@ async def profile_instance(
     prefill_on_decode: bool = False,
     kept: KeptPrefill | None = None,
     max_num_seqs: int | None = None,
+    data_parallel: int = 1,
     host_residency_url: str | None = None,
     host_residency_client: httpx.AsyncClient | None = None,
     host_tokenizer: str | None = None,
     host_tier_enabled: bool = False,
+    fixed_role: Role | None = None,
 ) -> tuple[Profile, KeptPrefill]:
     """Run cold-prefill, decode, and warm-prefill sweeps on `url` and fit a `Profile`."""
+    dp = max(1, data_parallel)
     seconds: dict[str, float] = {}
     if evidence is not None:
         evidence["seconds"] = seconds
+        if fixed_role is not None:
+            evidence["fixed_role"] = fixed_role.value
     started = time.monotonic()
 
     def lap(phase: str) -> None:
@@ -206,11 +214,14 @@ async def profile_instance(
 
     s = sweep or Sweep()
     print(f"  {iid}")
+    measure_prefill = fixed_role is not Role.DECODE
+    measure_decode = fixed_role is not Role.PREFILL
     if s.warmup_requests and kept is None:
         warm_input = min(s.prefill_lens)
         if max_model_len is not None:
             warm_input = max(1, min(warm_input, max_model_len - s.decode_tokens - 1))
-        for role in (Role.PREFILL, Role.DECODE):
+        warmup_roles = (fixed_role,) if fixed_role is not None else (Role.PREFILL, Role.DECODE)
+        for role in warmup_roles:
             await serve_as(role)
             await prime_engine(
                 client,
@@ -223,10 +234,19 @@ async def profile_instance(
                 chars_per_token,
                 observation_timeout_s,
             )
-        print(f"    warm-up: {2 * s.warmup_requests} discarded requests")
+        print(f"    warm-up: {len(warmup_roles) * s.warmup_requests} discarded requests")
         lap("warmup")
     hits_before = await prefix_cache_hits(client, url, metrics, observation_timeout_s or 30.0)
-    if kept is None:
+    prefill: list[tuple[float, float]] = []
+    queue: list[tuple[float, float, float]] | None = None
+    burst_note: dict[str, object] | None = None
+    prefill_fit: tuple[float, float, float, float | None] = (0.0, 0.0, 0.0, None)
+    if not measure_prefill:
+        block_tokens = await cache_block_tokens(client, url, metrics, observation_timeout_s or 30.0)
+        if evidence is not None:
+            evidence["prefill"] = []
+        print("    prefill skipped: engine role is fixed to decode")
+    elif kept is None:
         block_tokens = await cache_block_tokens(client, url, metrics, observation_timeout_s or 30.0)
         await serve_as(Role.PREFILL)
         prefill = await probe_prefill(
@@ -252,8 +272,8 @@ async def profile_instance(
             return after - burst_hits
 
         burst_kv = await kv_capacity(client, url, metrics, observation_timeout_s or 30.0)
-        lengths = queue_lengths(s, burst_kv, block_tokens)
-        burst_note: dict[str, object] | None = {
+        lengths = queue_lengths(s, burst_kv, block_tokens, data_parallel=dp)
+        burst_note = {
             "lengths": list(lengths),
             "kv_capacity_tokens": burst_kv,
         }
@@ -267,6 +287,7 @@ async def profile_instance(
             observation_timeout_s,
             burst_cache_hits,
             lengths,
+            count=PREFILL_QUEUE_PROMPTS * dp,
         )
         hits_before = await prefix_cache_hits(client, url, metrics, observation_timeout_s or 30.0)
         lap("prefill")
@@ -276,53 +297,65 @@ async def profile_instance(
         print("    prefill and cached prefill kept from the rejected measurement")
         if evidence is not None:
             evidence.update(prefill=prefill, kept_prefill=True)
-    prefill_fit, representatives, prefill_fit_mape = fit_prefill_samples(prefill, block_tokens)
-    split = prefill_fit[3]
-    print(
-        f"    prefill median fit MAPE {prefill_fit_mape:.1%}"
-        + (f"; split step {split * 1000:.1f} ms past {block_tokens}" if split is not None else "")
-    )
-    if evidence is not None:
-        evidence.update(
-            prefill_fit_points=representatives,
-            prefill_fit_mape=prefill_fit_mape,
-            prefill_block_tokens=block_tokens,
+    if measure_prefill:
+        prefill_fit, representatives, prefill_fit_mape = fit_prefill_samples(prefill, block_tokens)
+        split = prefill_fit[3]
+        split_note = (
+            f"; split step {split * 1000:.1f} ms past {block_tokens}" if split is not None else ""
         )
+        print(f"    prefill median fit MAPE {prefill_fit_mape:.1%}{split_note}")
+        if evidence is not None:
+            evidence.update(
+                prefill_fit_points=representatives,
+                prefill_fit_mape=prefill_fit_mape,
+                prefill_block_tokens=block_tokens,
+            )
     decode_intervals: list[dict[str, object]] = []
     decode_skipped: list[dict[str, object]] = []
-    await serve_as(Role.DECODE)
-    capacity = await kv_capacity(client, url, metrics, observation_timeout_s or 30.0)
-    decode = await probe_decode(
-        client,
-        url,
-        model,
-        dialect,
-        s.decode_concurrency,
-        s.decode_tokens,
-        chars_per_token,
-        s.decode_input_lens,
-        evidence=decode_intervals,
-        max_model_len=max_model_len,
-        repeats=s.decode_repeats,
-        observation_timeout_s=observation_timeout_s,
-        kv_capacity_tokens=capacity,
-        block_tokens=block_tokens,
-        skipped=decode_skipped,
-        max_num_seqs=max_num_seqs,
-    )
-    lap("decode")
+    decode: list[tuple[float, float, float]] = []
+    capacity: int | None = None
+    if measure_decode:
+        await serve_as(Role.DECODE)
+        capacity = await kv_capacity(client, url, metrics, observation_timeout_s or 30.0)
+        decode = await probe_decode(
+            client,
+            url,
+            model,
+            dialect,
+            s.decode_concurrency,
+            s.decode_tokens,
+            chars_per_token,
+            s.decode_input_lens,
+            evidence=decode_intervals,
+            max_model_len=max_model_len,
+            repeats=s.decode_repeats,
+            observation_timeout_s=observation_timeout_s,
+            kv_capacity_tokens=capacity,
+            block_tokens=block_tokens,
+            skipped=decode_skipped,
+            max_num_seqs=max_num_seqs,
+            data_parallel=dp,
+        )
+        lap("decode")
+        if evidence is not None:
+            evidence.update(decode=decode, decode_intervals=decode_intervals)
+            if decode_skipped:
+                evidence["decode_skipped"] = decode_skipped
+        await _require_cold(client, iid, url, metrics, hits_before, observation_timeout_s, evidence)
+    else:
+        capacity = await kv_capacity(client, url, metrics, observation_timeout_s or 30.0)
+        if evidence is not None:
+            evidence["decode"] = []
+        print("    decode skipped: engine role is fixed to prefill")
     decode_tokens_used = [
         used for row in decode_intervals if isinstance(used := row.get("tokens"), int)
     ]
-    if evidence is not None:
-        evidence.update(decode=decode, decode_intervals=decode_intervals)
-        if decode_skipped:
-            evidence["decode_skipped"] = decode_skipped
-    await _require_cold(client, iid, url, metrics, hits_before, observation_timeout_s, evidence)
     cached: list[dict[str, Any]] = []
     reason: str | None
     cases = warm_cases(s, max_model_len)
-    if kept is not None:
+    if not measure_prefill:
+        reason = "engine role is fixed to decode"
+    elif kept is not None:
         cached, reason = kept.cached, kept.cached_reason
     elif hits_before is None:
         reason = "engine exports no prefix-cache hit counter"
@@ -347,7 +380,9 @@ async def profile_instance(
         lap("cached_prefill")
     host_cached: list[dict[str, Any]] = []
     host_reason: str | None = None
-    if kept is not None:
+    if not measure_prefill:
+        pass
+    elif kept is not None:
         host_cached, host_reason = list(kept.host_cached), kept.host_cached_reason
     elif host_tier_enabled and host_residency_url and host_tokenizer:
         if not cached_fit_possible(cases):
@@ -373,11 +408,29 @@ async def profile_instance(
                 kv_capacity_tokens=capacity,
             )
             lap("host_cached_prefill")
-    slope, request_slope, intercept = fit_decode_plane(decode)
-    coefficients = (slope, request_slope, intercept)
     if capacity is None:
         capacity = await kv_capacity(client, url, metrics, observation_timeout_s or 30.0)
-    longest_prefill = math.ceil(max(row[0] for row in prefill))
+    prefill_min = math.floor(min(row[0] for row in prefill)) if prefill else None
+    longest_prefill = math.ceil(max(row[0] for row in prefill)) if prefill else None
+    if measure_decode:
+        slope, request_slope, intercept = fit_decode_plane(decode)
+        coefficients = (slope, request_slope, intercept)
+        decode_min_requests = max(1, math.ceil(min(row[0] for row in decode)))
+        decode_max_requests = max(1, math.floor(covered_decode_requests(decode)))
+        decode_min_kv_tokens = max(1, math.ceil(min(row[1] for row in decode)))
+        decode_max_kv_tokens = max(1, math.floor(max(row[1] for row in decode)))
+        fit_mape = decode_mape(decode, coefficients)
+        cv_mape = decode_cross_validation_mape(decode)
+    else:
+        slope, request_slope, intercept = 0.0, 0.0, 0.0
+        decode_min_requests = 1
+        decode_max_requests = max(2, max_num_seqs or 2)
+        decode_min_kv_tokens = 1
+        decode_max_kv_tokens = (
+            capacity if capacity is not None and capacity >= 2 else (capacity or 2)
+        )
+        fit_mape = 0.0
+        cv_mape = 0.0
     profile = Profile(
         iid=iid,
         **prefill_fields(prefill_fit, block_tokens),
@@ -385,20 +438,21 @@ async def profile_instance(
         tpot_intercept=intercept,
         kv_capacity_tokens=capacity,
         tpot_request_slope=request_slope,
-        decode_min_requests=max(1, math.ceil(min(row[0] for row in decode))),
-        decode_max_requests=max(1, math.floor(covered_decode_requests(decode))),
-        decode_min_kv_tokens=max(1, math.ceil(min(row[1] for row in decode))),
-        decode_max_kv_tokens=max(1, math.floor(max(row[1] for row in decode))),
-        decode_fit_mape=decode_mape(decode, coefficients),
-        decode_cv_mape=decode_cross_validation_mape(decode),
-        prefill_min_tokens=math.floor(min(row[0] for row in prefill)),
+        decode_min_requests=decode_min_requests,
+        decode_max_requests=decode_max_requests,
+        decode_min_kv_tokens=decode_min_kv_tokens,
+        decode_max_kv_tokens=decode_max_kv_tokens,
+        decode_fit_mape=fit_mape,
+        decode_cv_mape=cv_mape,
+        prefill_min_tokens=prefill_min,
         prefill_max_tokens=longest_prefill,
         decode_min_output_tokens=1,
         decode_max_output_tokens=max(decode_tokens_used, default=s.decode_tokens),
     )
-    profile = queue_terms(profile, queue, evidence, burst_note)
+    if measure_prefill:
+        profile = queue_terms(profile, queue, evidence, burst_note)
     lap("fits")
-    if prefill_on_decode:
+    if prefill_on_decode and fixed_role is None and longest_prefill is not None:
         await serve_as(Role.DECODE)
         share_samples: list[dict[str, object]] = []
         try:

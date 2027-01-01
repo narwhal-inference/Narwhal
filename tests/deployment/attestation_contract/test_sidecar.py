@@ -31,6 +31,31 @@ def test_residency_arguments_follow_the_kv_events_the_check_saw():
     assert sidecar.residency_arguments(plan, {"prefix_caching": False}, Path("/s")) == []
 
 
+def test_residency_arguments_emit_tcp_endpoints_when_socket_dir_is_absent():
+    plan = {
+        "engine": "vllm",
+        "kv_events": {
+            "endpoint": "tcp://127.0.0.1:27000",
+            "replay_endpoint": "tcp://127.0.0.1:27004",
+        },
+        "args": ["--served-model-name", "served", "--data-parallel-size", "4"],
+    }
+
+    found = sidecar.residency_arguments(
+        plan,
+        {"prefix_caching": True, "kv_events": plan["kv_events"]},
+        Path("/narwhal-state"),
+    )
+
+    assert found == [
+        *("--kv-events", "tcp://127.0.0.1:27000"),
+        *("--kv-events-replay", "tcp://127.0.0.1:27004"),
+        *("--model", "served"),
+        *("--residency-state", "/narwhal-state/residency-state.msgpack"),
+        *("--dp-size", "4"),
+    ]
+
+
 def test_attestation_url_reads_the_role_variable_or_the_pod_plan(monkeypatch):
     monkeypatch.setenv("NARWHAL_NODE_2_ATTESTATION_URL", "http://10.0.0.2:8010/v1/attestation")
     pinned = {"role": "engine-1", "backend": "kubernetes"}
