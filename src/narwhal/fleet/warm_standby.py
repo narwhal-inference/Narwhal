@@ -8,6 +8,7 @@ import contextlib
 import json
 import re
 import shlex
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -906,14 +907,23 @@ def _recorded_hardware_fingerprint(directory: Path, role: str) -> str:
 
 
 def stop_ssh_engine_and_sidecar(
-    directory: Path, fleet_file: Path, role: str
+    directory: Path,
+    fleet_file: Path,
+    role: str,
+    *,
+    release_file: Path | None = None,
+    signed: bool = False,
 ) -> tuple[str, str | None]:
     """Stop an SSH engine container and its attestation sidecar while keeping host-RAM cache."""
-    host_id, reason = restart.stop_ssh_engine(directory, fleet_file, role)
+    host_id, reason = restart.stop_ssh_engine(
+        directory, fleet_file, role, release_file=release_file, signed=signed
+    )
     found = run_record.read(directory)
     sidecar_entry = (found.get("stages") or {}).get(run_record.key("sidecar-start", role))
     if isinstance(sidecar_entry, Mapping):
-        deployment = restart._load_ssh_deployment(directory, fleet_file)
+        deployment = restart._load_ssh_deployment(
+            directory, fleet_file, release_file=release_file, signed=signed
+        )
         host = deployment.host(host_id) if host_id else deployment.owner(role)
         units = deployment.supervised.supervisor(
             deployment.live_ssh(role), host, "down", str(found["run_id"])
@@ -927,12 +937,19 @@ def stop_ssh_engine_and_sidecar(
 
 
 def verify_ssh_warm_standby_cache(
-    directory: Path, fleet_file: Path, cordoned: CordonedEngine
+    directory: Path,
+    fleet_file: Path,
+    cordoned: CordonedEngine,
+    *,
+    release_file: Path | None = None,
+    signed: bool = False,
 ) -> dict[str, Any]:
     """Re-verify the `model_tree_sha256` manifest on the SSH engine host before restore."""
     from ..deployment.provision import discovery
 
-    deployment = restart._load_ssh_deployment(directory, fleet_file)
+    deployment = restart._load_ssh_deployment(
+        directory, fleet_file, release_file=release_file, signed=signed
+    )
     host = deployment.host(cordoned.node) if cordoned.node else deployment.owner(cordoned.role)
     if cordoned.warm_standby_path:
         cache_dir = spec_warm_standby.cache_model_dir(cordoned.warm_standby_path)
@@ -973,13 +990,17 @@ def start_ssh_cordoned_engine(
     cordoned: CordonedEngine,
     *,
     reuse_profiles: bool,
+    release_file: Path | None = None,
+    signed: bool = False,
 ) -> str:
     """Restart a single cordoned SSH engine from host RAM without starting other cordoned ones."""
     from ..deployment.pipeline import progress
     from ..deployment.pipeline.runner.contract import StageFailed
     from ..deployment.ssh.target import deployment as stage_run
 
-    deployment = restart._load_ssh_deployment(directory, fleet_file)
+    deployment = restart._load_ssh_deployment(
+        directory, fleet_file, release_file=release_file, signed=signed
+    )
     deployment.restoring_roles = {cordoned.role}
     deployment.announce = lambda _line: None
     deployment.reporter = progress.Reporter(lambda _line: None)
@@ -1038,8 +1059,19 @@ def ssh_cordon(
             "engine_entry": actions.resolve(entry, env),
         }
 
+    release_file = getattr(args, "release_manifest", None)
+    skip_sig = bool(getattr(args, "skip_signature_check", False))
+    if skip_sig:
+        print(
+            f"narwhal: fleet cordon: warning: skipping cosign signature check on {release_file}",
+            file=sys.stderr,
+        )
+    signed = not skip_sig
+
     def stop_one(_iid: str, role: str) -> tuple[str, str | None]:
-        return stop_ssh_engine_and_sidecar(directory, fleet_file, role)
+        return stop_ssh_engine_and_sidecar(
+            directory, fleet_file, role, release_file=release_file, signed=signed
+        )
 
     async def execute() -> dict[str, Any]:
         with open_client() as client_cm:
@@ -1085,11 +1117,29 @@ def ssh_restore(
     def fp_for(cordoned: CordonedEngine) -> str:
         return _recorded_hardware_fingerprint(directory, cordoned.role)
 
+    release_file = getattr(args, "release_manifest", None)
+    skip_sig = bool(getattr(args, "skip_signature_check", False))
+    if skip_sig:
+        print(
+            f"narwhal: fleet restore: warning: skipping cosign signature check on {release_file}",
+            file=sys.stderr,
+        )
+    signed = not skip_sig
+
     def verify_one(cordoned: CordonedEngine) -> dict[str, Any]:
-        return verify_ssh_warm_standby_cache(directory, fleet_file, cordoned)
+        return verify_ssh_warm_standby_cache(
+            directory, fleet_file, cordoned, release_file=release_file, signed=signed
+        )
 
     def start_one(cordoned: CordonedEngine, reuse_ok: bool) -> str:
-        return start_ssh_cordoned_engine(directory, fleet_file, cordoned, reuse_profiles=reuse_ok)
+        return start_ssh_cordoned_engine(
+            directory,
+            fleet_file,
+            cordoned,
+            reuse_profiles=reuse_ok,
+            release_file=release_file,
+            signed=signed,
+        )
 
     async def execute() -> dict[str, Any]:
         with open_client() as client_cm:

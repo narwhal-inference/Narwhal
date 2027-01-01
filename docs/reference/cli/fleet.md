@@ -5,7 +5,7 @@ description: "Commands and options for narwhal fleet, with types and defaults."
 
 # `narwhal fleet`
 
-`narwhal fleet` inspects a deployed fleet and manages placement or membership. Its twelve commands are [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`restart`](#narwhal-fleet-restart), [`reset`](#narwhal-fleet-reset), [`watch`](#narwhal-fleet-watch), [`explain`](#narwhal-fleet-explain), [`logs`](#narwhal-fleet-logs), [`ask`](#narwhal-fleet-ask), and [`console`](#narwhal-fleet-console). For procedures, see [Checking fleet state](../../operate/state.md), [Draining and readmitting](../../operate/drain.md), [Restarting](../../operate/restart-engines.md), and [Membership](../../operate/membership.md).
+`narwhal fleet` inspects a deployed fleet and manages placement or membership. Its fifteen commands are [`status`](#narwhal-fleet-status), [`drain`](#narwhal-fleet-drain), [`readmit`](#narwhal-fleet-readmit), [`join`](#narwhal-fleet-join), [`remove`](#narwhal-fleet-remove), [`restart`](#narwhal-fleet-restart), [`cordon`](#narwhal-fleet-cordon), [`restore`](#narwhal-fleet-restore), [`autoscale`](#narwhal-fleet-autoscale), [`reset`](#narwhal-fleet-reset), [`watch`](#narwhal-fleet-watch), [`explain`](#narwhal-fleet-explain), [`logs`](#narwhal-fleet-logs), [`ask`](#narwhal-fleet-ask), and [`console`](#narwhal-fleet-console). For procedures, see [Checking fleet state](../../operate/state.md), [Draining and readmitting](../../operate/drain.md), [Restarting](../../operate/restart-engines.md), and [Membership](../../operate/membership.md).
 
 Every command acts at the primary router. On SSH hosts, the command connects through an SSH forward to each router in the fleet file, or calls each `--router` URL directly. It requests `/narwhal/state` from each router in turn and uses the first router that does not return HTTP 503. With more than one router, it repeats that check before each mutating request. When every router returns HTTP 503, the command retries and reports `no router controls the fleet`. On Kubernetes, the fleet controller runs each request.
 
@@ -204,6 +204,7 @@ Drain selected engines, stop their processes to release GPU memory, and keep the
 
 ```text
 narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
+                     [--release-manifest FILE] [--skip-signature-check]
                      [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
                      [--namespace NAME] [--deadline SECONDS] [--yes] [--timeout SECONDS]
                      [ENGINE ...]
@@ -214,6 +215,8 @@ narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
 | `ENGINE` | list of strings | | One or more engine IDs. |
 | `--node` | string | | Host or node name whose engines to cordon. |
 | `--group` | string | | Node prefix or engine group selector whose engines to cordon. |
+| `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. |
+| `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` and print a warning. |
 | `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
 | `--run` | path | existing run directory for the fleet | Deploy run directory with the loaded fleet manifest and action log. |
 | `--router` | string, repeatable | | Direct router base URL on SSH hosts, overriding fleet-file routers. Repeat for each router in a pair. |
@@ -222,12 +225,17 @@ narwhal fleet cordon [-h] [--format {text,json}] [--node NODE] [--group GROUP]
 | `--yes`, `-y` | flag | | Skip interactive confirmation prompts for traffic-impacting actions. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the cordon drain and stop to finish and for the response of the fleet controller. |
 
+The target rules of `status` apply, except `cordon` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, or `--group GROUP`. With `--target ssh`, `cordon` requires a fleet file and a run directory. `--deadline` is positive and at most 86400. `--skip-signature-check` needs `--release-manifest`.
+
+On an interactive terminal, `cordon` prompts for confirmation unless `--yes` or `--format json` is set. It drains selected engines, stops their processes to release GPU memory, and keeps their host-RAM checkpoint cache and profiles.
+
 ## `narwhal fleet restore`
 
 Verify the warm host-RAM checkpoint cache, restart cordoned engines, check attestation, and readmit them to placement.
 
 ```text
 narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] [--all]
+                      [--release-manifest FILE] [--skip-signature-check]
                       [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
                       [--namespace NAME] [--timeout SECONDS] [ENGINE ...]
 ```
@@ -238,11 +246,44 @@ narwhal fleet restore [-h] [--format {text,json}] [--node NODE] [--group GROUP] 
 | `--node` | string | | Host or node name whose cordoned engines to restore. |
 | `--group` | string | | Node prefix or engine group selector whose cordoned engines to restore. |
 | `--all` | flag | | Restore every cordoned engine. |
+| `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. |
+| `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` and print a warning. |
 | `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
 | `--run` | path | existing run directory for the fleet | Deploy run directory with the loaded fleet manifest and action log. |
 | `--router` | string, repeatable | | Direct router base URL on SSH hosts, overriding fleet-file routers. Repeat for each router in a pair. |
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--timeout` | float | 600 | Seconds allowed for each router request, for the restore and readmission to finish and for the response of the fleet controller. |
+
+The target rules of `status` apply, except `restore` rejects `--target local`. Pass one of `ENGINE...`, `--node NODE`, `--group GROUP`, or `--all`. With `--target ssh`, `restore` requires a fleet file and a run directory. `--skip-signature-check` needs `--release-manifest`.
+
+`restore` verifies the host-RAM checkpoint cache digest, restarts each cordoned engine without reprofiling when pins match, checks attestation, and readmits it to placement.
+
+## `narwhal fleet autoscale`
+
+Reconcile active SSH swing engines against router demand using warm-standby cordon and restore.
+
+```text
+narwhal fleet autoscale [-h] [--format {text,json}] [--once] [--poll-interval SECONDS]
+                        [--release-manifest FILE] [--skip-signature-check]
+                        [--target {ssh,kubernetes,local}] [--fleet FILE] [--run RUN] [--router URL]
+                        [--namespace NAME] [--timeout SECONDS]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--once` | flag | | Run one reconciliation cycle and exit. |
+| `--poll-interval` | float | | Seconds between reconciliation cycles, overriding spec.autoscaling.pollIntervalS. |
+| `--release-manifest` | path | | Local narwhal-release-manifest.json file matching spec.release.manifestSha256. |
+| `--skip-signature-check` | flag | | Skip the cosign signature check on `--release-manifest` and print a warning. |
+| `--fleet` | path | narwhal-fleet.yaml without `--router`, `--namespace`, or `--run` | Fleet manifest for narwhal deploy. Sets SSH routers and secrets, or the Kubernetes metadata.namespace. |
+| `--run` | path | existing run directory for the fleet | Deploy run directory with the loaded fleet manifest and action log. |
+| `--router` | string, repeatable | | Direct router base URL on SSH hosts, overriding fleet-file routers. Repeat for each router in a pair. |
+| `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
+| `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
+
+`autoscale` runs the SSH autoscaling loop and rejects `--target local` and `--target kubernetes`. It requires `--fleet` and `--run`, and the fleet file must set `spec.autoscaling.enabled` to `true`. `--poll-interval` and `--timeout` are positive. `--skip-signature-check` needs `--release-manifest`.
+
+With `--once`, `autoscale` runs one reconciliation cycle and exits with status 0 when the cycle succeeds. Without `--once`, it polls on `--poll-interval` (or `spec.autoscaling.pollIntervalS`) until `SIGINT` or `SIGTERM` stops it cleanly.
 
 ## `narwhal fleet reset`
 

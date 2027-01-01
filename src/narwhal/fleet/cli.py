@@ -10,10 +10,12 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,8 +41,9 @@ from ..terminal.confirm import add_yes_argument, confirm_blast_radius
 from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart, warm_standby
+from . import autoscaling as fleet_autoscaling
 from .routers import NoController, RouterClient
-from .watch import READ_SECONDS, Reader
+from .watch import READ_SECONDS, Reader, enrich_state_with_run_stores
 
 TIMEOUT_SECONDS = 600.0
 WAVE_WARNING = (
@@ -63,6 +66,8 @@ DESCRIPTIONS = {
     "their warm host-RAM checkpoint cache and profiles.",
     "restore": "Verify the warm host-RAM checkpoint cache, restart cordoned engines, check "
     "attestation, and readmit them to placement.",
+    "autoscale": "Reconcile active SSH swing engines against router demand using warm-standby "
+    "cordon and restore.",
     "reset": "Readmit each drained or blocked engine and join each engine that is in the fleet "
     "file and missing from the membership. Report each change. Members that the file "
     "does not name stay.",
@@ -191,6 +196,32 @@ def add_commands(commands: Any) -> None:
                 "--all",
                 action="store_true",
                 help="restore every cordoned engine",
+            )
+        if name == "autoscale":
+            verb.add_argument(
+                "--once",
+                action="store_true",
+                help="run one reconciliation cycle and exit",
+            )
+            verb.add_argument(
+                "--poll-interval",
+                type=positive_seconds,
+                metavar="SECONDS",
+                help="seconds between reconciliation cycles, overriding "
+                "spec.autoscaling.pollIntervalS",
+            )
+        if name in ("cordon", "restore", "autoscale"):
+            verb.add_argument(
+                "--release-manifest",
+                type=Path,
+                metavar="FILE",
+                help="local narwhal-release-manifest.json file matching "
+                "spec.release.manifestSha256",
+            )
+            verb.add_argument(
+                "--skip-signature-check",
+                action="store_true",
+                help="skip the cosign signature check on --release-manifest and print a warning",
             )
         if name == "join":
             verb.add_argument(
@@ -414,6 +445,14 @@ def _check(args: argparse.Namespace) -> None:
         )
         if selectors != 1:
             raise ValueError("restore takes one of ENGINE..., --node NODE, --group GROUP, or --all")
+    if (
+        getattr(args, "skip_signature_check", False)
+        and getattr(args, "release_manifest", None) is None
+    ):
+        raise ValueError(
+            "--skip-signature-check needs --release-manifest FILE: only a manifest built locally "
+            "has no release signature"
+        )
     if args.target == "local":
         if getattr(args, "namespace", None) is not None:
             raise ValueError(
@@ -429,8 +468,24 @@ def _check(args: argparse.Namespace) -> None:
                 "for a local fleet, run narwhal deploy down --target local and "
                 "narwhal deploy run --target local"
             )
+        if args.action == "autoscale":
+            raise ValueError("autoscale runs the SSH autoscaling loop and requires --target ssh")
         return
     if args.target == "kubernetes":
+        if args.action == "autoscale":
+            raise ValueError(
+                "autoscale runs the SSH autoscaling loop; on Kubernetes, the fleet controller "
+                "reconciles spec.autoscaling automatically"
+            )
+        if getattr(args, "release_manifest", None) is not None:
+            raise ValueError(
+                "--release-manifest applies to --target ssh; Kubernetes uses the cluster image set"
+            )
+        if getattr(args, "skip_signature_check", False):
+            raise ValueError(
+                "--skip-signature-check applies to --target ssh; Kubernetes uses the cluster "
+                "image set"
+            )
         if args.router:
             raise ValueError(
                 "--router names a router on SSH hosts; on Kubernetes the controller reaches the "
@@ -455,7 +510,9 @@ def _check(args: argparse.Namespace) -> None:
         raise ValueError(
             "join ENGINE needs --run, whose fleet file the routers loaded, or --entry FILE"
         )
-    if args.action in ("restart", "cordon", "restore") and (args.fleet is None or args.run is None):
+    if args.action in ("restart", "cordon", "restore", "autoscale") and (
+        args.fleet is None or args.run is None
+    ):
         raise ValueError(
             f"{args.action} needs --fleet and --run, the fleet file and run directory of "
             "narwhal deploy"
@@ -1026,7 +1083,35 @@ def _ssh(
                 return document
 
     if directory is None or args.action == "status":
-        return perform()
+        doc = perform()
+        if args.action == "status" and directory is not None:
+            membership_engines = (
+                (doc.get("membership") or {}).get("engines")
+                if isinstance(doc.get("membership"), Mapping)
+                else None
+            )
+            live_ids = (
+                [
+                    row["engine"]
+                    for row in membership_engines
+                    if isinstance(row, Mapping) and row.get("engine")
+                ]
+                if isinstance(membership_engines, list)
+                else []
+            )
+            enriched = enrich_state_with_run_stores(
+                {
+                    "pools": {"live": live_ids},
+                    "cordoned": doc.get("cordoned"),
+                    "autoscaling": doc.get("autoscaling"),
+                },
+                directory,
+            )
+            if enriched.get("cordoned"):
+                doc["cordoned"] = enriched["cordoned"]
+            if enriched.get("autoscaling"):
+                doc["autoscaling"] = enriched["autoscaling"]
+        return doc
     with run_record.locked(directory):
         return perform()
 
@@ -1261,11 +1346,16 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
             slots=None,
             interval=args.interval,
         )
+
+        def fetch_ssh(url: str) -> tuple[dict[str, Any], str]:
+            state, metrics = reader.fetch(url)
+            return enrich_state_with_run_stores(state, directory), metrics
+
         shown = watch.follow(
             reader.url,
             context,
             once=once,
-            fetch=reader.fetch,
+            fetch=fetch_ssh,
             title="narwhal fleet watch",
             source=lambda: reader.url,
         )
@@ -1648,6 +1738,23 @@ def _print(document: Mapping[str, Any], *, console: Console | None = None) -> No
                 placed = "in placement" if row["accepts_new"] else "out of placement"
                 extra = f", {', '.join(flags)}" if flags else ""
                 print(f"  {row['engine']}: {row['role']}, {row['state']}, {placed}{extra}")
+        cordoned_rows = document.get("cordoned") or []
+        for item in cordoned_rows:
+            if isinstance(item, Mapping) and item.get("iid"):
+                is_warm = (
+                    bool(item["warm_standby"])
+                    if isinstance(item.get("warm_standby"), bool)
+                    else bool(item.get("warm_standby_path"))
+                )
+                warm_note = ", warm-standby" if is_warm else ""
+                where = f", node {item['node']}" if item.get("node") else ""
+                print(f"  {item['iid']}: standby, cordoned{warm_note}{where}")
+        if isinstance(document.get("autoscaling"), Mapping):
+            from ..dev import watch as dev_watch
+
+            summary = dev_watch.autoscaling_text(document["autoscaling"])
+            if summary:
+                print(f"Autoscaling: {summary}")
         found = document.get("differences")
         if found:
             print("Differs from the fleet file:")
@@ -1758,7 +1865,47 @@ def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
                 Text(placed, style=placed_style),
                 Text(", ".join(flags), style="" if muted else ("yellow" if flags else "dim")),
             )
+        cordon_glyph = "~" if (console.options.ascii_only or muted) else "◇"
+        for item in document.get("cordoned") or []:
+            if not isinstance(item, Mapping) or not item.get("iid"):
+                continue
+            role_cell = (
+                Text("[~standby]")
+                if muted
+                else Text(*chip(f"{cordon_glyph} standby", "blue", no_color=False))
+            )
+            state_cell = (
+                Text("[~cordoned]")
+                if muted
+                else Text(f"{cordon_glyph} cordoned", style=active_theme().info)
+            )
+            is_warm = (
+                bool(item["warm_standby"])
+                if isinstance(item.get("warm_standby"), bool)
+                else bool(item.get("warm_standby_path"))
+            )
+            node_note = f"node {item['node']}" if item.get("node") else ""
+            flags_text = ", ".join(p for p in ("warm-standby" if is_warm else "", node_note) if p)
+            e_table.add_row(
+                str(item["iid"]),
+                role_cell,
+                state_cell,
+                Text("warm RAM" if is_warm else "cordoned", style="" if muted else "dim"),
+                Text(flags_text, style="" if muted else active_theme().info),
+            )
         console.print(e_table)
+    if isinstance(document.get("autoscaling"), Mapping):
+        from ..dev import watch as dev_watch
+
+        theme = active_theme()
+        console.print(
+            dev_watch.autoscaling_line(
+                document["autoscaling"],
+                palette=theme,
+                muted=muted,
+                ascii_only=bool(console.options.ascii_only),
+            )
+        )
     found = document.get("differences")
     if found:
         warn_mark = "!" if console.options.ascii_only else "⚠"
@@ -2367,11 +2514,235 @@ def _confirm_fleet_action(args: argparse.Namespace) -> bool:
     return True
 
 
+def format_autoscale_tick(tick: Mapping[str, Any], *, timestamp: str | None = None) -> str:
+    """Format one SSH autoscaling reconciliation outcome as a structured summary line."""
+    parts: list[str] = []
+    if timestamp:
+        parts.append(timestamp)
+    if tick.get("mode"):
+        parts.append(f"mode={tick['mode']}")
+    parts.append(f"action={tick.get('action') or 'hold'}")
+    if tick.get("engine"):
+        parts.append(f"engine={tick['engine']}")
+    if tick.get("active_engines") is not None and tick.get("desired_engines") is not None:
+        parts.append(f"active={tick['active_engines']}/{tick['desired_engines']}")
+    if tick.get("cordoned_engines") is not None:
+        parts.append(f"cordoned={tick['cordoned_engines']}")
+    stab = tick.get("stabilization_remaining_s")
+    if isinstance(stab, int | float) and not isinstance(stab, bool) and stab > 0:
+        parts.append(f"stabilizing={stab:.0f}s")
+    if tick.get("lease_holder"):
+        parts.append(f"lease={tick['lease_holder']}")
+    if tick.get("reason"):
+        parts.append(f"reason={tick['reason']}")
+    parts.append(f"outcome={tick.get('outcome') or actions.OK}")
+    if tick.get("error"):
+        parts.append(f"error={tick['error']}")
+    return "  ".join(parts)
+
+
+AUTOSCALE_RECENT_TICKS = 20
+
+
+async def _run_autoscale_loop(
+    autoscaler: Any,
+    *,
+    on_tick: Any,
+) -> list[dict[str, Any]]:
+    """Run `autoscaler.run(...)` until `SIGINT` or `SIGTERM` triggers graceful shutdown."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    installed: list[tuple[signal.Signals, Any]] = []
+    used_loop_signals: list[signal.Signals] = []
+
+    def request_stop(*_args: Any) -> None:
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+            used_loop_signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            with contextlib.suppress(ValueError):
+                previous = signal.getsignal(sig)
+                signal.signal(sig, request_stop)
+                installed.append((sig, previous))
+    try:
+        return list(await autoscaler.run(stop=stop, on_tick=on_tick, collect=False))
+    finally:
+        for sig in used_loop_signals:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.remove_signal_handler(sig)
+        for sig, previous in installed:
+            with contextlib.suppress(ValueError):
+                signal.signal(sig, previous)
+
+
+def _autoscale(args: argparse.Namespace) -> int:
+    """Run `narwhal fleet autoscale` in single-tick or continuous signal-managed loop mode."""
+    from ..deployment.spec import autoscaling as spec_autoscaling
+    from ..deployment.spec import fleet_spec
+    from ..deployment.spec import warm_standby as spec_warm_standby
+    from ..deployment.spec.inputs import InputError
+    from ..deployment.ssh.autoscaling import SshAutoscaler
+
+    context = "fleet autoscale"
+    timeout = args.timeout or TIMEOUT_SECONDS
+    try:
+        _check(args)
+        release_file = getattr(args, "release_manifest", None)
+        skip_sig = bool(getattr(args, "skip_signature_check", False))
+        if skip_sig:
+            print(
+                f"narwhal: {context}: warning: skipping cosign signature check on {release_file}",
+                file=sys.stderr,
+            )
+        try:
+            loaded_spec = fleet_spec.load(
+                args.fleet,
+                target="ssh",
+                environ=os.environ,
+                manifest=release_file is not None,
+                release_file=release_file,
+                signed=not skip_sig,
+            )
+        except InputError as error:
+            problems = [fleet_spec.terms(problem) for problem in error.problems]
+            raise ValueError(f"{args.fleet}: " + "; ".join(problems)) from None
+        loaded = loaded_spec.env
+        directory = args.run.resolve()
+        fleet_doc = warm_standby._run_fleet_doc(directory)
+        merged_env = {**os.environ, **loaded, **run_variables(directory)}
+        settings = spec_autoscaling.from_env(merged_env)
+        if settings is None:
+            raise ValueError(
+                f"{args.fleet}: set spec.autoscaling.enabled to true before running "
+                "narwhal fleet autoscale"
+            )
+        if args.poll_interval is not None:
+            settings = dataclasses.replace(settings, poll_interval_s=float(args.poll_interval))
+        ws_settings = spec_warm_standby.from_env(merged_env)
+        tree_sha = merged_env.get("NARWHAL_MODEL_TREE_SHA256") or (
+            warm_standby._recorded_discovery_tree(directory)
+        )
+        token = _token(args, loaded)
+        urls = _urls(args, loaded)
+        once = bool(getattr(args, "once", False))
+
+        with contextlib.ExitStack() as stack:
+            reach: Any = None
+            sockets: Mapping[str, Path] | None = None
+            if not args.router:
+                forward_env = {**fleet_spec.workstation(os.environ), **loaded}
+                reach = stack.enter_context(forwarded(forward_env, _logs(directory)))
+                sockets = reach.sockets
+
+            def open_client() -> RouterClient:
+                return RouterClient(
+                    urls,
+                    timeout_s=timeout,
+                    headers=headers(token),
+                    sockets=sockets,
+                )
+
+            autoscaler = SshAutoscaler(
+                run_directory=directory,
+                fleet_doc=fleet_doc,
+                settings=settings,
+                open_client=open_client,
+                warm_standby_settings=ws_settings,
+                fleet_file=Path(args.fleet),
+                release_file=release_file,
+                signed=not skip_sig,
+                tree_sha256=tree_sha,
+                env=merged_env,
+                scale_timeout_s=timeout,
+            )
+
+            def _check_tunnel(tick: Mapping[str, Any]) -> None:
+                if reach is not None and (
+                    tick.get("outcome") == actions.FAILED or tick.get("action") == "no_lease_holder"
+                ):
+                    reach.check()
+
+            if once:
+                tick = asyncio.run(autoscaler.reconcile_once())
+                _check_tunnel(tick)
+                payload = {
+                    "target": "ssh",
+                    "fleet": str(args.fleet),
+                    "run": str(directory),
+                    "once": True,
+                    **tick,
+                }
+                results.set_data(payload)
+                outcome = str(tick.get("outcome") or actions.OK)
+                status, code, error_code = OUTCOMES.get(outcome, ("error", 4, "operation_failed"))
+                if error_code is not None:
+                    results.record_error(
+                        error_code, str(tick.get("error") or outcome), stage="autoscale"
+                    )
+                results.set_status(status)
+                if not results.json_mode():
+                    print(format_autoscale_tick(tick, timestamp=fleet_autoscaling.utc_now()))
+                return code
+
+            recent_ticks: deque[dict[str, Any]] = deque(maxlen=AUTOSCALE_RECENT_TICKS)
+            iterations = 0
+            last_tick: dict[str, Any] | None = None
+
+            def emit_tick(tick: dict[str, Any]) -> None:
+                nonlocal iterations, last_tick
+                stamp = fleet_autoscaling.utc_now()
+                stamped = {"timestamp": stamp, **tick}
+                iterations += 1
+                last_tick = stamped
+                recent_ticks.append(stamped)
+                if results.json_mode():
+                    print(json.dumps(stamped, sort_keys=True), flush=True)
+                else:
+                    print(format_autoscale_tick(tick, timestamp=stamp), flush=True)
+                _check_tunnel(tick)
+
+            asyncio.run(_run_autoscale_loop(autoscaler, on_tick=emit_tick))
+            results.set_data(
+                {
+                    "target": "ssh",
+                    "fleet": str(args.fleet),
+                    "run": str(directory),
+                    "once": False,
+                    "iterations": iterations,
+                    "last": last_tick,
+                    "recent_ticks": list(recent_ticks),
+                }
+            )
+            results.set_status("success")
+            return 0
+    except KeyboardInterrupt:
+        results.set_status("interrupted")
+        return 130
+    except Unreachable as error:
+        results.record_error("operation_failed", str(error), stage="autoscale")
+        results.set_status("error")
+        print(f"narwhal: {context}: {error}", file=sys.stderr)
+        return 4
+    except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 2)
+    except (OSError, RuntimeError, httpx.HTTPError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, error, 4)
+
+
 def run(args: argparse.Namespace) -> int:
     """Dispatch the selected `narwhal fleet` subcommand, log it, and return its exit code."""
     results.set_operation("fleet " + args.action)
     if args.action == "watch":
         return _watch(args)
+    if args.action == "autoscale":
+        return _autoscale(args)
     if args.action == "explain":
         return _explain(args)
     if args.action == "logs":

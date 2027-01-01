@@ -132,6 +132,10 @@ def _write_fleet(
         )
     if args.skip_signature_check and args.release_manifest is None:
         refused.append(_NEEDS_FILE)
+    warm_block, auto_block, node_roles, node_pins, _, opt_refused = (
+        deploy_init.optional_init_options(args, target="ssh")
+    )
+    refused.extend(opt_refused)
     if refused:
         invalid(args.action, refused)
         return None
@@ -154,6 +158,10 @@ def _write_fleet(
             router_pair=args.router_pair,
             gpus_per_engine=args.gpus_per_engine,
             interface=args.interface,
+            warm_standby=warm_block,
+            autoscaling=auto_block,
+            node_roles=node_roles or None,
+            node_pins=sorted(node_pins) if node_pins else None,
             signed=not args.skip_signature_check,
             step=step,
         )

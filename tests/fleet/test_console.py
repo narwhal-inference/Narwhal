@@ -657,3 +657,79 @@ def test_cli_blast_radius_confirmations_and_yes_bypasses(tmp_path: Path, fleet, 
     )
     assert deploy_commands.local_command(down_yes) == 0
     assert down_calls == 1
+
+
+def test_console_renders_cordoned_warm_standby_and_autoscaling_advisory_in_color_and_no_color():
+    state = {
+        **_sample_router_state(),
+        "cordoned": [
+            {
+                "iid": "n5",
+                "node": "host-5",
+                "warm_standby": True,
+                "warm_standby_path": "/mnt/narwhal-warm-standby",
+            }
+        ],
+        "autoscaling": {
+            "enabled": True,
+            "advisory": True,
+            "min_engines": 2,
+            "max_engines": 6,
+            "active_total": 4,
+            "desired_total": 5,
+            "stabilization_remaining_s": 42.0,
+            "last_decision": {
+                "action": "scale_up",
+                "reason": "utilization",
+                "cooldown_remaining_s": 0.0,
+            },
+        },
+    }
+    counter = 0
+
+    def fetch_watch() -> tuple[dict[str, Any], str]:
+        nonlocal counter
+        counter += 1
+        return state, _sample_metrics(counter)
+
+    session = fleet_console.ConsoleSession(
+        target="ssh",
+        router=lambda: "http://127.0.0.1:18000",
+        fetch_watch=fetch_watch,
+        fetch_logs=lambda _n: ([], None),
+        fetch_journal=lambda _n: {"mode": "fallback", "summary": None, "rows": [], "note": None},
+        send_ask=lambda _m, _t, _a, _b: {},
+        model="demo-model",
+        interval=1.0,
+    )
+    app = fleet_console.FleetConsole(session, clock=lambda: 10.0)
+    app.poll_watch()
+
+    colored = _render_to_string(app, width=120, height=32, no_color=False)
+    assert "1 cordoned" in colored
+    assert "n5" in colored
+    assert "warm RAM" in colored
+    assert "AUTOSCALE ADVISORY" in colored
+    assert "2..6" in colored
+    assert "stabilizing 42s" in colored
+    assert "lease router-0" in colored
+
+    nc_app = fleet_console.FleetConsole(
+        session, clock=lambda: 10.0, theme=NO_COLOR_THEME, no_color=True
+    )
+    nc_app.poll_watch()
+    nc_wide = _render_to_string(nc_app, width=110, height=32, no_color=True)
+    assert not re.search(r"\x1b\[[0-9;]*m", nc_wide)
+    assert "[~1 cordoned]" in nc_wide
+    assert "[~standby]" in nc_wide
+    assert "[~cordoned]" in nc_wide
+    assert "[AUTOSCALE ADVISORY]" in nc_wide
+
+    nc_narrow = _render_to_string(nc_app, width=80, height=24, no_color=True)
+    assert not re.search(r"\x1b\[[0-9;]*m", nc_narrow)
+    assert "[AUTOSCALE ADVISORY]" in nc_narrow
+    assert len(nc_narrow.rstrip("\n").splitlines()) <= 24
+
+    assert app.handle_key("2") is False
+    explain_rendered = _render_to_string(app, width=120, height=32, no_color=False)
+    assert "AUTOSCALE ADVISORY" in explain_rendered

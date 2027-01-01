@@ -304,6 +304,45 @@ async def status(
         "membership": {"generation": membership.get("generation"), "engines": rows},
         "differences": None if fleet_engines is None else differences(found, fleet_engines),
     }
+    raw_cordoned = found["state"].get("cordoned")
+    if raw_cordoned:
+        live_ids = {str(row["engine"]) for row in rows if row.get("engine")}
+        cordoned_rows: list[dict[str, Any]] = []
+        if isinstance(raw_cordoned, Mapping):
+            for key, val in raw_cordoned.items():
+                iid = str(key).strip()
+                if iid and iid not in live_ids:
+                    cordoned_rows.append(
+                        {"iid": iid, **(dict(val) if isinstance(val, Mapping) else {})}
+                    )
+        elif isinstance(raw_cordoned, list | tuple):
+            for entry in raw_cordoned:
+                if isinstance(entry, str):
+                    iid = entry.strip()
+                    if iid and iid not in live_ids:
+                        cordoned_rows.append({"iid": iid})
+                elif isinstance(entry, Mapping):
+                    iid = str(entry.get("iid") or entry.get("engine") or "").strip()
+                    if iid and iid not in live_ids:
+                        cordoned_rows.append({"iid": iid, **dict(entry)})
+        if cordoned_rows:
+            document["cordoned"] = cordoned_rows
+    raw_auto = found["state"].get("autoscaling")
+    if isinstance(raw_auto, Mapping) and (
+        raw_auto.get("enabled")
+        or raw_auto.get("transition")
+        or raw_auto.get("in_flight")
+        or raw_auto.get("stabilization_remaining_s")
+    ):
+        ha_info = found["state"].get("ha") if isinstance(found["state"].get("ha"), Mapping) else {}
+        document["autoscaling"] = {
+            **dict(raw_auto),
+            **(
+                {"lease_holder": ha_info["holder"]}
+                if ha_info.get("holder") and not raw_auto.get("lease_holder")
+                else {}
+            ),
+        }
     holder = next((row for row in routers if row["url"] == found["router"]), None)
     problems = []
     if holder is not None and not holder["ready"]:

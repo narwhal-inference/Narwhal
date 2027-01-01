@@ -699,3 +699,394 @@ def test_wizard_ssh_online_mode_calls_ssh_init_and_text_step_eof_cancels(
     assert called[0]["transport"] is None
     assert called[0]["ttft_s"] == "2.0"
     assert called[0]["tpot_s"] == "0.05"
+
+
+def test_ssh_wizard_optional_warm_standby_autoscaling_and_node_pins(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = io.StringIO()
+    stream = KeyStream(
+        [
+            "DOWN",
+            "ENTER",  # target: ssh
+            "ENTER",  # name
+            "ENTER",  # hosts (2 default hosts)
+            "ENTER",  # known_hosts
+            "ENTER",  # model
+            "ENTER",  # backend
+            "ENTER",  # transport
+            "ENTER",  # router_mode
+            "ENTER",  # ttft
+            "ENTER",  # tpot
+            "DOWN",
+            "DOWN",
+            "DOWN",
+            "ENTER",  # ssh_confirm -> configure warm standby, autoscaling, or node pins
+            "DOWN",
+            "ENTER",  # warm standby -> enabled
+            f"{PASTE_PREFIX}128Gi",
+            "ENTER",  # sizeLimit
+            f"{PASTE_PREFIX}/mnt/narwhal-warm-standby",
+            "ENTER",  # tmpfsPath
+            f"{PASTE_PREFIX}48",
+            "ENTER",  # minHostRamReserveGib
+            "DOWN",
+            "ENTER",  # autoscaling -> enabled
+            "2",
+            "ENTER",  # minEngines
+            "4",
+            "ENTER",  # maxEngines
+            f"{PASTE_PREFIX}0.8",
+            "ENTER",  # targetUtilization
+            f"{PASTE_PREFIX}180",
+            "ENTER",  # scaleDownStabilizationS
+            f"{PASTE_PREFIX}10",
+            "ENTER",  # pollIntervalS
+            f"{PASTE_PREFIX}gpu1",
+            "ENTER",  # swingShapes
+            "DOWN",
+            "ENTER",  # per-node roles and pins -> configure
+            "DOWN",
+            "ENTER",  # engine 1 role -> prefill
+            "DOWN",
+            "ENTER",  # engine 1 pin -> true
+            "DOWN",
+            "DOWN",
+            "ENTER",  # engine 2 role -> decode
+            "ENTER",  # engine 2 pin -> false
+            "ENTER",  # final confirm -> offline draft manifest
+        ]
+    )
+
+    code = init_wizard.run_init_wizard(keys=stream, out_stream=out, cwd=tmp_path)
+
+    assert code == 0
+    manifest = tmp_path / "narwhal-fleet.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    assert fleet_spec.check_document(doc, target="ssh") == []
+    assert doc["spec"]["engines"]["warmStandby"] == {
+        "enabled": True,
+        "sizeLimit": "128Gi",
+        "tmpfsPath": "/mnt/narwhal-warm-standby",
+        "minHostRamReserveGib": 48,
+    }
+    assert doc["spec"]["autoscaling"] == {
+        "enabled": True,
+        "minEngines": 2,
+        "maxEngines": 4,
+        "targetUtilization": "0.8",
+        "scaleDownStabilizationS": "180",
+        "pollIntervalS": "10",
+        "swingShapes": ["gpu1"],
+    }
+    assert doc["spec"]["engines"]["nodes"] == [
+        {"node": "host-1", "role": "prefill", "pin": True},
+        {"node": "host-2", "role": "decode"},
+    ]
+    assert command.main(["config", "validate", "--fleet", str(manifest)]) == 0
+
+
+def test_ssh_wizard_advanced_opt_out_omits_optional_blocks(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = io.StringIO()
+    stream = KeyStream(
+        [
+            "DOWN",
+            "ENTER",  # ssh
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "ENTER",
+            "DOWN",
+            "DOWN",
+            "DOWN",
+            "ENTER",  # configure advanced
+            "ENTER",  # warm standby -> disabled
+            "ENTER",  # autoscaling -> disabled
+            "ENTER",  # per-node -> skip
+            "ENTER",  # final confirm -> write offline draft
+        ]
+    )
+
+    code = init_wizard.run_init_wizard(keys=stream, out_stream=out, cwd=tmp_path)
+
+    assert code == 0
+    doc = yaml.safe_load((tmp_path / "narwhal-fleet.yaml").read_text(encoding="utf-8"))
+    assert "warmStandby" not in doc["spec"]["engines"]
+    assert "autoscaling" not in doc["spec"]
+    assert doc["spec"]["engines"]["nodes"] == [{"node": "host-1"}, {"node": "host-2"}]
+    assert fleet_spec.check_document(doc, target="ssh") == []
+
+
+def test_kubernetes_wizard_optional_warm_standby_autoscaling_and_nodes(tmp_path: Path):
+    k8s_dir = tmp_path / "k8s-elastic"
+    k8s_dir.mkdir()
+    out = io.StringIO()
+    stream = KeyStream(
+        [
+            "DOWN",
+            "DOWN",
+            "ENTER",  # kubernetes
+            "ENTER",  # namespace
+            "ENTER",  # model
+            "ENTER",  # claim
+            "ENTER",  # backend
+            "3",
+            "ENTER",  # engines
+            "2",
+            "ENTER",  # gpus per engine
+            "ENTER",  # transport
+            "ENTER",  # ttft
+            "ENTER",  # tpot
+            "DOWN",
+            "DOWN",
+            "ENTER",  # k8s_confirm -> configure advanced
+            "DOWN",
+            "ENTER",  # warm standby -> enabled
+            f"{PASTE_PREFIX}96Gi",
+            "ENTER",  # sizeLimit
+            "ENTER",  # tmpfsPath blank
+            "ENTER",  # reserve default 32 (omitted)
+            "DOWN",
+            "ENTER",  # autoscaling -> enabled
+            "2",
+            "ENTER",  # minEngines
+            "3",
+            "ENTER",  # maxEngines
+            "ENTER",  # targetUtilization 0.75
+            "ENTER",  # scaleDownStabilizationS 300
+            "ENTER",  # pollIntervalS 15
+            "ENTER",  # swingShapes blank
+            "DOWN",
+            "ENTER",  # per-node -> configure
+            f"{PASTE_PREFIX}gpu-a,gpu-b,gpu-c",
+            "ENTER",  # explicit node names
+            "DOWN",
+            "ENTER",  # engine 1 role -> prefill
+            "ENTER",  # engine 1 pin -> false
+            "DOWN",
+            "DOWN",
+            "ENTER",  # engine 2 role -> decode
+            "ENTER",  # engine 2 pin -> false
+            "ENTER",  # engine 3 role -> auto
+            "ENTER",  # engine 3 pin -> false
+            "ENTER",  # final confirm -> write
+        ]
+    )
+
+    code = init_wizard.run_init_wizard(keys=stream, out_stream=out, cwd=k8s_dir)
+
+    assert code == 0
+    manifest = k8s_dir / "narwhal-fleet.yaml"
+    doc = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    assert fleet_spec.check_document(doc, target="kubernetes") == []
+    assert "nodeCount" not in doc["spec"]["engines"]
+    assert doc["spec"]["engines"]["warmStandby"] == {"enabled": True, "sizeLimit": "96Gi"}
+    assert doc["spec"]["autoscaling"]["enabled"] is True
+    assert doc["spec"]["autoscaling"]["minEngines"] == 2
+    assert doc["spec"]["autoscaling"]["maxEngines"] == 3
+    assert doc["spec"]["engines"]["nodes"] == [
+        {"node": "gpu-a", "role": "prefill"},
+        {"node": "gpu-b", "role": "decode"},
+        {"node": "gpu-c"},
+    ]
+    assert command.main(["config", "validate", "--fleet", str(manifest)]) == 0
+
+
+def test_cli_deploy_init_kubernetes_warm_standby_autoscale_and_node_flags(
+    tmp_path: Path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    out_file = tmp_path / "elastic-k8s.yaml"
+
+    code = command.main(
+        [
+            "deploy",
+            "init",
+            "--target",
+            "kubernetes",
+            "--fleet",
+            str(out_file),
+            "--gpus-per-engine",
+            "2",
+            "--warm-standby",
+            "--warm-standby-size-limit",
+            "96Gi",
+            "--warm-standby-tmpfs-path",
+            "/mnt/narwhal-warm-standby",
+            "--warm-standby-min-ram-reserve-gib",
+            "40",
+            "--autoscale",
+            "--min-engines",
+            "2",
+            "--max-engines",
+            "4",
+            "--target-utilization",
+            "0.7",
+            "--scale-down-stabilization",
+            "120",
+            "--autoscale-poll-interval",
+            "10",
+            "--swing-shape",
+            "gpu2",
+            "--node",
+            "node-1,node-2,node-3",
+            "--node-role",
+            "1=prefill",
+            "--node-role",
+            "2=decode",
+        ]
+    )
+    capsys.readouterr()
+
+    assert code == 0
+    doc = yaml.safe_load(out_file.read_text(encoding="utf-8"))
+    assert fleet_spec.check_document(doc, target="kubernetes") == []
+    assert doc["spec"]["engines"]["warmStandby"] == {
+        "enabled": True,
+        "sizeLimit": "96Gi",
+        "tmpfsPath": "/mnt/narwhal-warm-standby",
+        "minHostRamReserveGib": 40,
+    }
+    assert doc["spec"]["autoscaling"] == {
+        "enabled": True,
+        "minEngines": 2,
+        "maxEngines": 4,
+        "targetUtilization": "0.7",
+        "scaleDownStabilizationS": "120",
+        "pollIntervalS": "10",
+        "swingShapes": ["gpu2"],
+    }
+    assert doc["spec"]["engines"]["nodes"] == [
+        {"node": "node-1", "role": "prefill"},
+        {"node": "node-2", "role": "decode"},
+        {"node": "node-3"},
+    ]
+
+    bad_ws = command.main(["deploy", "init", "--target", "kubernetes", "--warm-standby"])
+    assert bad_ws == 2
+    assert "--warm-standby-size-limit" in capsys.readouterr().err
+
+    bad_auto = command.main(["deploy", "init", "--target", "kubernetes", "--autoscale"])
+    assert bad_auto == 2
+    assert "--min-engines" in capsys.readouterr().err
+
+    bad_local = command.main(
+        [
+            "deploy",
+            "init",
+            "--target",
+            "local",
+            "--warm-standby",
+            "--warm-standby-size-limit",
+            "64Gi",
+        ]
+    )
+    assert bad_local == 2
+    assert "does not apply to --target local" in capsys.readouterr().err
+
+
+def test_wizard_shift_tab_from_advanced_back_to_base_write_drops_advanced_values(
+    tmp_path: Path, monkeypatch
+):
+    ssh_dir = tmp_path / "ssh-back"
+    ssh_dir.mkdir()
+    monkeypatch.chdir(ssh_dir)
+    ssh_stream = KeyStream(
+        [
+            "DOWN",
+            "ENTER",  # ssh
+            "ENTER",  # name
+            "ENTER",  # hosts
+            "ENTER",  # router mode
+            "ENTER",  # known_hosts
+            "ENTER",  # model
+            "ENTER",  # backend
+            "ENTER",  # transport
+            "ENTER",  # ttft
+            "ENTER",  # tpot
+            "DOWN",
+            "DOWN",
+            "DOWN",
+            "ENTER",  # ssh_confirm -> configure advanced
+            "DOWN",
+            "ENTER",  # warm standby -> enabled
+            f"{PASTE_PREFIX}128Gi",
+            "ENTER",  # sizeLimit
+            "BACKTAB",  # back to sizeLimit
+            "BACKTAB",  # back to warm standby toggle
+            "BACKTAB",  # back to ssh_confirm
+            "UP",
+            "UP",
+            "UP",
+            "ENTER",  # ssh_confirm -> offline draft manifest
+        ]
+    )
+    assert init_wizard.run_init_wizard(keys=ssh_stream, out_stream=io.StringIO(), cwd=ssh_dir) == 0
+    ssh_doc = yaml.safe_load((ssh_dir / "narwhal-fleet.yaml").read_text(encoding="utf-8"))
+    assert "warmStandby" not in ssh_doc["spec"]["engines"]
+    assert "autoscaling" not in ssh_doc["spec"]
+    assert fleet_spec.check_document(ssh_doc, target="ssh") == []
+
+    k8s_dir = tmp_path / "k8s-back"
+    k8s_dir.mkdir()
+    k8s_stream = KeyStream(
+        [
+            "DOWN",
+            "DOWN",
+            "ENTER",  # kubernetes
+            "ENTER",  # namespace
+            "ENTER",  # model
+            "ENTER",  # claim
+            "ENTER",  # backend
+            "ENTER",  # engines
+            "ENTER",  # gpus per engine
+            "ENTER",  # transport
+            "ENTER",  # ttft
+            "ENTER",  # tpot
+            "DOWN",
+            "DOWN",
+            "ENTER",  # k8s_confirm -> configure advanced
+            "DOWN",
+            "ENTER",  # warm standby -> enabled
+            f"{PASTE_PREFIX}96Gi",
+            "ENTER",  # sizeLimit
+            "BACKTAB",  # back to sizeLimit
+            "BACKTAB",  # back to warm standby toggle
+            "BACKTAB",  # back to k8s_confirm
+            "UP",
+            "UP",
+            "ENTER",  # k8s_confirm -> write
+        ]
+    )
+    assert init_wizard.run_init_wizard(keys=k8s_stream, out_stream=io.StringIO(), cwd=k8s_dir) == 0
+    k8s_doc = yaml.safe_load((k8s_dir / "narwhal-fleet.yaml").read_text(encoding="utf-8"))
+    assert "warmStandby" not in k8s_doc["spec"]["engines"]
+    assert "autoscaling" not in k8s_doc["spec"]
+    assert fleet_spec.check_document(k8s_doc, target="kubernetes") == []
+
+
+def test_cli_deploy_init_local_rejects_falsy_zero_flags(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for flag in (
+        "--min-engines",
+        "--max-engines",
+        "--warm-standby-min-ram-reserve-gib",
+        "--engines",
+    ):
+        code = command.main(["deploy", "init", "--target", "local", flag, "0"])
+        assert code == 2
+        assert f"{flag} does not apply to --target local" in capsys.readouterr().err
+
+
+def test_wizard_validators_reject_non_finite_and_out_of_range_decimals():
+    for bad in ("nan", "inf", "-inf", "10000000", "1e8"):
+        assert init_wizard._validate_nonnegative_float(bad, label="scaleDownStabilizationS")
+    assert init_wizard._validate_nonnegative_float("0", label="scaleDownStabilizationS") is None
+    assert (
+        init_wizard._validate_nonnegative_float("9999999", label="scaleDownStabilizationS") is None
+    )
