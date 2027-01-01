@@ -28,6 +28,8 @@ async def check_startup(router: NarwhalRouter, *, standby: bool) -> None:
             log.info("no control-plane handoff applied: %s", handoff.why)
             if cfg.engine_contract is not None and cfg.state_path.exists():
                 router.lifecycle.require_restart_wave(f"handoff rejected: {handoff.why}")
+    elif standby and cfg.state_path.exists():
+        adopted = handoff_state.adopt_saved_membership(router, cfg.state_path)
     incremental = (
         router.profiles.cloned_ids
         if cfg.engine_contract is not None and router.profiles.cloned_ids
