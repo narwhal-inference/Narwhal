@@ -529,3 +529,28 @@ def test_concurrent_tracker_poll_serializes_event_loop_line_and_respects_close(s
     made.close()
     assert not made.poll()
     assert connects == 1
+
+
+def test_event_timeline_records_cordoned_engine_after_transient_membership_gap(source):
+    clock = [0.0]
+    line = Scripted(
+        answer(10, ("n1", "n3")),
+        answer(20, ("n1",)),
+        answer(30, ("n1",), cordoned=[{"iid": "n3"}]),
+    )
+    made = Tracker(source("ssh"), connect=lambda _: line, clock=lambda: clock[0])
+
+    for tick in (0.0, 5.0, 10.0):
+        clock[0] = tick
+        assert made.poll()
+
+    events = made.snapshot()["events"]
+    assert events == [
+        {
+            "fleet": "ssh",
+            "kind": "drain",
+            "engine": "n3",
+            "detail": "cordoned to standby",
+            "age_s": 0,
+        }
+    ]

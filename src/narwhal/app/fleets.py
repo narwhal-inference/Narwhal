@@ -404,9 +404,10 @@ class Tracker:
                     elif st in ("draining", "cordoned"):
                         note = "cordoned to standby" if st == "cordoned" else "draining requests"
                         self._events.append((sample.at, "drain", iid, note))
-                elif prev is None and st in ("ejected", "quarantined", "draining"):
+                elif prev is None and st in ("ejected", "quarantined", "draining", "cordoned"):
                     kind = "ejection" if st in ("ejected", "quarantined") else "drain"
-                    self._events.append((sample.at, kind, iid, st))
+                    note = "cordoned to standby" if st == "cordoned" else st
+                    self._events.append((sample.at, kind, iid, note))
             self._prev_states = {str(e["iid"]): str(e["state"]) for e in shown["engines"]}
             while self._events and sample.at - self._events[0][0] > watch.MAX_WINDOW_S:
                 self._events.popleft()
