@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import queue
+import shlex
+import signal
+import subprocess
+import sys
+import termios
+import threading
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
+from typing import Any, TextIO
+
+from .. import __version__
+from ..terminal.console import color_mode, theme_mode
+from ..terminal.help_formatter import _SENTENCE_SPLIT
+from . import areas, look, node
+from .fleets import Board
+
+PROTOCOL = 1
+UI = Path(__file__).with_name("app.mjs")
+PUSH_S = 1.0
+PASSED_ON = (
+    "TERM",
+    "COLORTERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMUX",
+    "STY",
+    "WT_SESSION",
+    "INK_SCREEN_READER",
+)
+RESTORE = "\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[0m"
+INTERRUPTED = 128 + signal.SIGINT
+STOP_S = 10
+CLOSE_S = 2
+
+
+def summaries() -> dict[str, str]:
+    from ..command import build_parser
+
+    found: dict[str, str] = {}
+
+    def walk(parser: argparse.ArgumentParser, path: tuple[str, ...]) -> None:
+        for action in parser._actions:
+            if not isinstance(action, argparse._SubParsersAction):
+                continue
+            helps = {choice.dest: choice.help or "" for choice in action._choices_actions}
+            for name, child in action.choices.items():
+                found[" ".join((*path, name))] = _SENTENCE_SPLIT.split(helps.get(name, ""))[0]
+                walk(child, (*path, name))
+
+    walk(build_parser(), ())
+    return found
+
+
+def environment(source: Mapping[str, str], reads: int, writes: int) -> dict[str, str]:
+    return {
+        **{name: source[name] for name in PASSED_ON if name in source},
+        "NODE_ENV": "production",
+        "NARWHAL_APP_IN": str(reads),
+        "NARWHAL_APP_OUT": str(writes),
+    }
+
+
+def _command(argv: areas.Argv) -> list[str]:
+    chosen = (("--theme", theme_mode()), ("--color", color_mode()))
+    look_flags = [part for flag, mode in chosen if mode != "auto" for part in (flag, mode)]
+    return [sys.executable, "-P", "-m", "narwhal.command", *look_flags, *argv]
+
+
+@contextlib.contextmanager
+def _signals() -> Iterator[None]:
+    def leave(number: int, _frame: object) -> None:
+        raise SystemExit(128 + number)
+
+    held = {number: signal.signal(number, leave) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, handler in held.items():
+            signal.signal(number, handler)
+
+
+def usable() -> bool:
+    return (
+        sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and os.environ.get("TERM", "dumb") != "dumb"
+        and UI.is_file()
+    )
+
+
+class Host:
+    def __init__(self, binary: Path, board: Board) -> None:
+        self._binary, self._board = binary, board
+        self._lock = threading.Lock()
+        self._views: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._asked: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._out: TextIO | None = None
+        self._ready = False
+        self._started = threading.Event()
+
+    def _send_areas(self) -> None:
+        described = areas.describe(summaries())
+        self._started.wait()
+        self._send({"type": "areas", "areas": described})
+
+    def _send(self, message: dict[str, Any]) -> None:
+        with self._lock, contextlib.suppress(OSError, ValueError):
+            if self._out is not None:
+                self._out.write(json.dumps(message, separators=(",", ":")) + "\n")
+                self._out.flush()
+
+    def _listen(self, stream: TextIO) -> None:
+        with stream:
+            for line in stream:
+                with contextlib.suppress(ValueError):
+                    message = json.loads(line)
+                    if isinstance(message, dict):
+                        self._asked.put(message)
+        self._asked.put(None)
+
+    @staticmethod
+    def _hello() -> dict[str, Any]:
+        return {
+            "type": "hello",
+            "protocol": PROTOCOL,
+            "version": __version__,
+            "look": look.describe(),
+        }
+
+    @staticmethod
+    def _call(argv: areas.Argv) -> int:
+        interrupted = threading.Event()
+        before = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
+        try:
+            process = subprocess.Popen(_command(argv))
+            try:
+                status = process.wait()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        process.wait(STOP_S)
+        finally:
+            signal.signal(signal.SIGINT, before)
+        return INTERRUPTED if interrupted.is_set() else status
+
+    def _commands(self, name: str, fleet: object) -> tuple[areas.Argv, ...]:
+        if name not in areas.FLEET_RUNS:
+            return areas.RUNS.get(name, ())
+        tracker = self._board.tracker(str(fleet))
+        if tracker is None:
+            return ()
+        return ((*areas.FLEET_RUNS[name], "--run", tracker.source.location),)
+
+    def _run(self, name: str, fleet: object = None) -> None:
+        status = 0
+        for argv in self._commands(name, fleet):
+            print(f"$ narwhal {shlex.join(argv)}\n", flush=True)
+            status = self._call(argv)
+            if status:
+                break
+        with contextlib.suppress(EOFError, KeyboardInterrupt):
+            input("\nPress Enter to return to Narwhal ")
+        self._board.refresh()
+        self._send({"type": "ran", "name": name, "status": status})
+        self._send(self._board.snapshot())
+
+    def _handle(self, message: dict[str, Any]) -> None:
+        if message.get("type") == "ready":
+            self._ready = True
+            self._send(self._hello())
+            self._send(self._board.snapshot())
+            self._started.set()
+        elif message.get("type") == "run":
+            self._run(str(message.get("name")), message.get("fleet"))
+        elif message.get("type") == "view":
+            self._views.put(message)
+
+    def _read_views(self) -> None:
+        while (message := self._views.get()) is not None:
+            while not self._views.empty():
+                if (message := self._views.get()) is None:
+                    return
+            asked = {key: str(message.get(key) or "") for key in ("fleet", "engine", "name")}
+            tracker = self._board.tracker(asked["fleet"])
+            rows = tracker.view(asked["name"], asked["engine"]) if tracker is not None else []
+            self._send({"type": "view", **asked, "rows": rows})
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                message = self._asked.get(timeout=PUSH_S)
+                if message is None:
+                    return
+                self._handle(message)
+            except queue.Empty:
+                self._send(self._board.snapshot())
+            except KeyboardInterrupt:
+                continue
+
+    def run(self) -> int | None:
+        reads, down = os.pipe()
+        up, writes = os.pipe()
+        saved = termios.tcgetattr(sys.stdin)
+        try:
+            child = subprocess.Popen(
+                [str(self._binary), *node.HEAP, str(UI)],
+                pass_fds=(reads, writes),
+                env=environment(os.environ, reads, writes),
+            )
+        except OSError:
+            for end in (down, up):
+                os.close(end)
+            return None
+        finally:
+            os.close(reads)
+            os.close(writes)
+        for name, job in (("app-areas", self._send_areas), ("app-views", self._read_views)):
+            threading.Thread(target=job, name=name, daemon=True).start()
+        self._board.start()
+        self._out = os.fdopen(down, "w", encoding="utf-8")
+        threading.Thread(
+            target=self._listen, args=(os.fdopen(up, encoding="utf-8"),), daemon=True
+        ).start()
+        with _signals():
+            try:
+                self._serve()
+                status = child.wait()
+            finally:
+                self._board.stop()
+                self._started.set()
+                self._views.put(None)
+                with contextlib.suppress(OSError):
+                    self._out.close()
+                try:
+                    child.wait(CLOSE_S)
+                except subprocess.TimeoutExpired:
+                    child.terminate()
+                    child.wait()
+                if child.returncode:
+                    with contextlib.suppress(OSError, termios.error):
+                        sys.stdout.write(RESTORE if self._ready else "")
+                        sys.stdout.flush()
+                        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
+        if not self._ready:
+            return None
+        if status:
+            print(f"narwhal: the app stopped (exit {status})", file=sys.stderr)
+            return 1
+        return 0
+
+
+def open_app(
+    *,
+    find: Callable[[], Path | None] = node.find,
+    start: Callable[[Path], int | None] | None = None,
+) -> int | None:
+    if not usable():
+        return None
+    binary = find()
+    if binary is None:
+        return None
+    return (start or (lambda path: Host(path, Board()).run()))(binary)
+
+
+def offer(*, ask: Callable[[str], str] = input, install: Callable[[], bool] = node.install) -> bool:
+    if not usable():
+        return False
+    print(f"\nThe Narwhal app needs Node.js {node.OLDEST} or later, a download of about 60 MB.")
+    with contextlib.suppress(EOFError, KeyboardInterrupt):
+        if ask("Install it now? [y/N] ").strip().lower() in ("y", "yes") and install():
+            return True
+    print(f"To install it later, run {node.INSTALL}")
+    return False

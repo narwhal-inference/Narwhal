@@ -107,10 +107,14 @@ def build_parser() -> argparse.ArgumentParser:
 def _main(argv: list[str]) -> int:
     """Parse CLI arguments and dispatch the selected subcommand."""
     if not argv and not results.json_mode() and sys.stdout.isatty():
+        from .app import host
         from .terminal.welcome import render_welcome
 
-        render_welcome()
-        return 0
+        status = host.open_app()
+        if status is None:
+            render_welcome()
+            status = host.open_app() if host.offer() else None
+        return status or 0
     from . import completion
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli

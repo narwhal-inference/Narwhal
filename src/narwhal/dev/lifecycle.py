@@ -327,7 +327,7 @@ def _started_elsewhere(root: Path, record: bool) -> list[Path]:
                 up_there = False
             if up_there:
                 others.append(other)
-            else:
+            elif record:
                 with contextlib.suppress(OSError):
                     os.unlink(entry, dir_fd=directory)
         if record:
