@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -57,6 +58,7 @@ class SimulatedFleet:
     requests: int = 0
     last_body_bytes: int = 0
     last_model: str = ""
+    in_flight: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _server: ThreadingHTTPServer | None = None
 
@@ -80,6 +82,9 @@ class SimulatedFleet:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
+                if sim.ready_code != 200:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 for k, v in (extra_headers or {}).items():
                     self.send_header(k, v)
                 self.end_headers()
@@ -98,50 +103,66 @@ class SimulatedFleet:
                         {"object": "list", "data": [{"id": sim.model, "object": "model"}]},
                     )
                     return
+                if self.path in ("/narwhal/state", "/narwhal/targets"):
+                    self._send_json(200, {"private": self.path})
+                    return
                 self._send_json(404, {"error": "not_found"})
 
             def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length") or "0")
-                remaining = length
-                chunks: list[bytes] = []
-                while remaining > 0:
-                    piece = self.rfile.read(min(65536, remaining))
-                    if not piece:
-                        break
-                    chunks.append(piece)
-                    remaining -= len(piece)
-                body = b"".join(chunks)
-                parsed = json.loads(body.decode("utf-8")) if body else {}
                 with sim._lock:
-                    sim.requests += 1
-                    sim.last_body_bytes = len(body)
-                    sim.last_model = str(parsed.get("model") or "")
-                if sim.hold_s > 0:
-                    threading.Event().wait(sim.hold_s)
-                if sim.post_code != 200:
-                    hdrs = {"Retry-After": sim.retry_after} if sim.retry_after else {}
+                    sim.in_flight += 1
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                    remaining = length
+                    chunks: list[bytes] = []
+                    while remaining > 0:
+                        piece = self.rfile.read(min(65536, remaining))
+                        if not piece:
+                            break
+                        chunks.append(piece)
+                        remaining -= len(piece)
+                    body = b"".join(chunks)
+                    parsed = json.loads(body.decode("utf-8")) if body else {}
+                    with sim._lock:
+                        sim.requests += 1
+                        sim.last_body_bytes = len(body)
+                        sim.last_model = str(parsed.get("model") or "")
+                    if sim.hold_s > 0:
+                        threading.Event().wait(sim.hold_s)
+                    if sim.post_code != 200:
+                        hdrs = {"Retry-After": sim.retry_after} if sim.retry_after else {}
+                        self._send_json(
+                            sim.post_code,
+                            {"error": {"message": "overloaded", "code": "rate_limit_exceeded"}},
+                            hdrs,
+                        )
+                        return
                     self._send_json(
-                        sim.post_code,
-                        {"error": {"message": "overloaded", "code": "rate_limit_exceeded"}},
-                        hdrs,
+                        200,
+                        {
+                            "id": "chatcmpl-sim",
+                            "object": "chat.completion",
+                            "model": sim.model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": f"from {sim.name}",
+                                    },
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                            "usage": {
+                                "prompt_tokens": 4,
+                                "completion_tokens": 4,
+                                "total_tokens": 8,
+                            },
+                        },
                     )
-                    return
-                self._send_json(
-                    200,
-                    {
-                        "id": "chatcmpl-sim",
-                        "object": "chat.completion",
-                        "model": sim.model,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "message": {"role": "assistant", "content": f"from {sim.name}"},
-                                "finish_reason": "stop",
-                            }
-                        ],
-                        "usage": {"prompt_tokens": 4, "completion_tokens": 4, "total_tokens": 8},
-                    },
-                )
+                finally:
+                    with sim._lock:
+                        sim.in_flight -= 1
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         srv.daemon_threads = True
@@ -149,12 +170,28 @@ class SimulatedFleet:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return f"127.0.0.1:{srv.server_address[1]}"
 
-    def stop(self) -> None:
-        """Stop the simulated HTTP server immediately."""
+    def stop(self, *, drain_s: float = 0.0) -> None:
+        """Mark `/ready` 503, optionally drain for `drain_s`, and close the HTTP server."""
+        self.ready_code = 503
+        self.post_code = 503
         if self._server is not None:
+            if drain_s > 0:
+                threading.Event().wait(drain_s)
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if self.in_flight == 0:
+                        break
+                threading.Event().wait(0.01)
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
 
 
 @contextlib.contextmanager
@@ -163,7 +200,7 @@ def _running_haproxy(
     backends: list[balancer.FleetBackend],
 ) -> Iterator[str]:
     """Validate and run a real HAProxy instance in front of `backends`, yielding its URL."""
-    port = endpoint._free_loopback_port()
+    port = _free_port()
     bind = f"127.0.0.1:{port}"
     url = f"http://{bind}"
     runtime_dir = tmp_path / f"haproxy-{port}"
@@ -232,7 +269,36 @@ def test_render_fleets_enforces_leastconn_ready_check_bufsize_and_no_empty_respo
     assert "http-response set-header X-Narwhal-Fleet %s" in cfg
     assert "server west 127.0.0.1:18000 weight 256" in cfg
     assert "server east unix@/tmp/east.sock weight 128" in cfg
+    assert "http-request deny deny_status 404 if { path /narwhal/targets }" in cfg
     assert "model_not_found" in cfg
+
+
+def test_render_fleets_escapes_dollar_signs_and_sets_sni_only_for_https_hostnames():
+    cfg = balancer.render_fleets(
+        "127.0.0.1:8080",
+        [
+            balancer.FleetBackend(
+                "dns-tls",
+                "router.example.com:8443",
+                "qwen-$HOME-${PATH}",
+                weight=256,
+                ssl=True,
+            ),
+            balancer.FleetBackend(
+                "ip-tls",
+                "10.0.0.5:8443",
+                "qwen-$HOME-${PATH}",
+                weight=128,
+                ssl=True,
+            ),
+        ],
+    )
+    assert r"qwen-\$HOME-\${PATH}" in cfg
+    assert (
+        "server dns-tls router.example.com:8443 weight 256 ssl verify none "
+        "sni str(router.example.com)"
+    ) in cfg
+    assert "server ip-tls 10.0.0.5:8443 weight 128 ssl verify none\n" in cfg
 
 
 @NEEDS_DOCKER
@@ -245,6 +311,22 @@ def test_haproxy_validates_rendered_configs_with_pinned_image(tmp_path):
             [
                 balancer.FleetBackend("west", "127.0.0.1:18000", "model-a", weight=256),
                 balancer.FleetBackend("east", "127.0.0.1:18001", "model-b", weight=128),
+            ],
+            [
+                balancer.FleetBackend(
+                    "tls-dns",
+                    "localhost:8443",
+                    "qwen-$HOME-${PATH}",
+                    weight=256,
+                    ssl=True,
+                ),
+                balancer.FleetBackend(
+                    "tls-ip",
+                    "10.0.0.5:8443",
+                    "other-model",
+                    weight=128,
+                    ssl=True,
+                ),
             ],
         )
     ):
@@ -270,6 +352,8 @@ def test_case_1_unequal_slots_weighted_leastconn_and_admin_route_denial(tmp_path
         with _running_haproxy(tmp_path, backends) as url:
             denied = httpx.get(f"{url}/narwhal/state", timeout=2.0, trust_env=False)
             assert denied.status_code == 404
+            denied_targets = httpx.get(f"{url}/narwhal/targets", timeout=2.0, trust_env=False)
+            assert denied_targets.status_code == 404
 
             def send_one(_i: int) -> str:
                 resp = httpx.post(
@@ -379,6 +463,33 @@ def test_cases_4_and_5_redispatch_on_429_and_preserve_retry_after_when_all_full(
             )
             assert saturated.status_code == 429
             assert saturated.headers.get("retry-after") == "7"
+
+            avail.post_code = 200
+            avail.retry_after = ""
+            full.retry_after = "9"
+            avail_before = avail.requests
+            large_body = json.dumps(
+                {
+                    "model": "shared-model",
+                    "messages": [{"role": "user", "content": "z" * (200 * 1024)}],
+                }
+            ).encode("utf-8")
+            assert len(large_body) > 131072
+            seen_unretried_429 = False
+            for _ in range(12):
+                large_resp = httpx.post(
+                    f"{url}/v1/chat/completions",
+                    content=large_body,
+                    headers={"Content-Type": "application/json"},
+                    timeout=5.0,
+                    trust_env=False,
+                )
+                if large_resp.status_code == 429:
+                    assert large_resp.headers.get("retry-after") == "9"
+                    seen_unretried_429 = True
+                    break
+            assert seen_unretried_429
+            assert avail.requests - avail_before < 12
     finally:
         full.stop()
         avail.stop()
@@ -488,7 +599,7 @@ def test_case_8_fleet_stopping_mid_load_causes_zero_failed_requests(tmp_path):
                     current = sent_counter
                 if current == 25 and not stopped_east.is_set():
                     stopped_east.set()
-                    east.stop()
+                    threading.Thread(target=lambda: east.stop(drain_s=0.3), daemon=True).start()
                 resp = httpx.post(
                     f"{url}/v1/chat/completions",
                     json={"model": "shared-model", "messages": [{"role": "user", "content": "go"}]},

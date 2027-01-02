@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import inspect
-import re
 import sys
 import threading
 import time
@@ -34,20 +33,6 @@ from ..terminal.confirm import confirm_blast_radius
 from ..terminal.console import active_theme
 from . import downloads
 from . import target as local_target
-
-
-def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
-    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
-    if run_dir is None or run_dir.exists():
-        return None
-    from ..fleet import remote as remote_mod
-
-    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
-    if not matched or matched[2].startswith("//"):
-        return None
-    if not remote_mod.DESTINATION.fullmatch(matched[1]):
-        return None
-    return matched[1], matched[2]
 
 
 def _remote_local_command(args: argparse.Namespace, host: str, remote_dir: str) -> int:
@@ -143,7 +128,9 @@ def _remote_local_command(args: argparse.Namespace, host: str, remote_dir: str) 
 
 def local_command(args: argparse.Namespace) -> int:
     """Run a `narwhal deploy` action on the local target and return its exit status."""
-    if remote_loc := _remote_local_run(args.run):
+    from ..fleet import remote as remote_mod
+
+    if remote_loc := remote_mod.parse_remote_local(args.run):
         return _remote_local_command(args, *remote_loc)
     directory = (args.run or local_target.DEFAULT_RUN).expanduser().absolute()
     path: Path | None = None

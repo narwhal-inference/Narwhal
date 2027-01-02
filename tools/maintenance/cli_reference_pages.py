@@ -256,13 +256,14 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "diagnostics collect",
-                    "Pass `--router` or select a saved fleet, local instance, run directory, or "
-                    "Kubernetes namespace. `--router` is an absolute `http` or `https` URL "
-                    "without credentials, a query or a fragment, and its port is from 1 to "
-                    "65535. `--instance` and `--run` exclude each other. `--source-timeout` and "
-                    "`--timeout` are finite and positive, and `--max-source-bytes` is at least "
-                    "1. `--out` must not exist for a single fleet, and multi-fleet calls write "
-                    "`<out>/<fleet>/` for each named fleet.",
+                    "Pass `--router` or select one or more saved fleets with `--fleet`. "
+                    "A saved Kubernetes fleet without a saved `--url` also requires "
+                    "`--router`. `--router` is an absolute `http` or `https` URL without "
+                    "credentials, a query or a fragment, and its port is from 1 to 65535. "
+                    "`--instance` and `--run` exclude each other. `--source-timeout` and "
+                    "`--timeout` are finite and positive, and `--max-source-bytes` is at "
+                    "least 1. `--out` must not exist for a single fleet. With multiple "
+                    "`--fleet` names, `collect` writes `<out>/<fleet>/` for each fleet.",
                 ),
             ),
         ),

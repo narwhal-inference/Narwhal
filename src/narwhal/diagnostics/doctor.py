@@ -830,40 +830,40 @@ def _coerce_status(raw: Any) -> Status:
     return "fail"
 
 
-def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
-    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
-    if run_dir is None or run_dir.exists():
-        return None
-    import re
-
-    from ..fleet import remote as remote_mod
-
-    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
-    if not matched or matched[2].startswith("//"):
-        return None
-    if not remote_mod.DESTINATION.fullmatch(matched[1]):
-        return None
-    return matched[1], matched[2]
-
-
 def run(args: argparse.Namespace) -> int:
     """Run `narwhal doctor` and return 0 (pass), 3 (warn), or 1 (fail)."""
-    results.set_operation("doctor")
-    if remote_loc := _remote_local_run(args.run):
-        from ..fleet import remote
+    from ..fleet import remote
 
+    results.set_operation("doctor")
+    if remote_loc := remote.parse_remote_local(args.run):
         tail = ["doctor", "--target", "local", *(["--fix"] if getattr(args, "fix", False) else [])]
         try:
-            _, doc, stderr = remote.run_remote_narwhal(*remote_loc, tail)
+            code, doc, stderr = remote.run_remote_narwhal(*remote_loc, tail)
+            if doc is None or not isinstance(doc.get("data"), Mapping):
+                raise remote.RemoteFleetError(stderr or f"doctor failed on {remote_loc[0]}")
+            exit_code, remote_status, err_code, err_msg = remote.extract_remote_error(
+                code, doc, stderr
+            )
+            if remote_status == "invalid_input" or exit_code == 2:
+                raise ValueError(err_msg)
+            raw_checks = doc["data"].get("checks")
+            has_checks = isinstance(raw_checks, list) and len(raw_checks) > 0
+            if exit_code != 0 and not (has_checks and remote_status in ("degraded", "failed_gate")):
+                if remote_status == "failed_gate" or exit_code == 1:
+                    results.set_status("failed_gate")
+                    results.record_error(err_code or "doctor_failed", err_msg)
+                    if not results.json_mode():
+                        return failure("narwhal", "doctor", RuntimeError(err_msg), 1)
+                    return 1
+                raise remote.RemoteFleetError(err_msg)
+        except ValueError as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "doctor", error, 2)
         except OSError as error:
             if results.json_mode():
                 raise
             return failure("narwhal", "doctor", error, 4)
-        if doc is None or not isinstance(doc.get("data"), Mapping):
-            err = remote.RemoteFleetError(stderr or f"doctor failed on {remote_loc[0]}")
-            if results.json_mode():
-                raise err
-            return failure("narwhal", "doctor", err, 4)
         target = "local"
         checks = [
             CheckResult(
@@ -872,7 +872,7 @@ def run(args: argparse.Namespace) -> int:
                 detail=str(row.get("detail") or ""),
                 fix=str(row["fix"]) if row.get("fix") else None,
             )
-            for row in (doc["data"].get("checks") or [])
+            for row in (raw_checks or [])
             if isinstance(row, Mapping)
         ]
     else:

@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -556,15 +557,13 @@ def _resolve_deployed_fleet(name: str, saved: SavedFleet, client_url: str) -> Re
     )
 
 
-def resolve_fleets(
+def validate_fleet_selection(
     selected_names: Sequence[str],
     saved_map: Mapping[str, SavedFleet],
     *,
-    runtime_dir: Path,
     url_overrides: Mapping[str, str] | None = None,
-    hold_open: list[remote.RemoteRun] | None = None,
-) -> list[ResolvedFleet]:
-    """Resolve endpoints, served models, slot counts, and scaled weights for `selected_names`."""
+) -> dict[str, str]:
+    """Validate selected fleet names and return client URLs for SSH and Kubernetes fleets."""
     if not selected_names:
         raise ValueError("no fleets are saved; add fleets with narwhal fleets add NAME LOCATION")
     unknown = [n for n in selected_names if n not in saved_map]
@@ -602,6 +601,23 @@ def resolve_fleets(
             f"no reachable client URL for {joined}; pass --url FLEET=http://HOST:PORT "
             "or save one with narwhal fleets add NAME LOCATION --url http://HOST:PORT"
         )
+    return client_urls
+
+
+def resolve_fleets(
+    selected_names: Sequence[str],
+    saved_map: Mapping[str, SavedFleet],
+    *,
+    runtime_dir: Path,
+    url_overrides: Mapping[str, str] | None = None,
+    hold_open: list[remote.RemoteRun] | None = None,
+) -> list[ResolvedFleet]:
+    """Resolve endpoints, served models, slot counts, and scaled weights for `selected_names`."""
+    client_urls = validate_fleet_selection(
+        selected_names,
+        saved_map,
+        url_overrides=url_overrides,
+    )
 
     raw_resolved: list[ResolvedFleet] = []
     for name in selected_names:
@@ -718,19 +734,29 @@ def _pid_alive(pid: int | None) -> bool:
     return True
 
 
+def _signal_process_tree(pid: int, sig: int) -> None:
+    """Send `sig` to `pid`'s process group when `pid` leads it, or to `pid` directly."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+            return
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.kill(pid, sig)
+
+
 def _stop_pid(pid: int | None, *, sig: int = signal.SIGTERM, timeout_s: float = 3.0) -> None:
-    """Send `sig` to `pid` and escalate to `SIGKILL` after `timeout_s` if still running."""
+    """Send `sig` to `pid` and its process group, and escalate to `SIGKILL` after `timeout_s`."""
     if not isinstance(pid, int) or pid <= 0:
         return
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.kill(pid, sig)
+    _signal_process_tree(pid, sig)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if not _pid_alive(pid):
             return
         time.sleep(0.05)
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.kill(pid, signal.SIGKILL)
+    _signal_process_tree(pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError, OSError):
+        os.waitpid(pid, os.WNOHANG)
 
 
 def _container_running(docker_bin: str, container_name: str) -> bool:
@@ -913,6 +939,7 @@ def up(
     saved_map = names.load()
     selected = list(dict.fromkeys(fleet_names)) if fleet_names else sorted(saved_map)
     normalized_bind, probe_url, _ = normalize_bind(bind, port)
+    validate_fleet_selection(selected, saved_map, url_overrides=url_overrides)
     warnings: list[str] = []
     if not balancer.is_loopback_bind(normalized_bind):
         msg = NON_LOOPBACK_WARNING.format(bind=normalized_bind)
@@ -987,7 +1014,7 @@ def up(
         if not succeeded:
             if container:
                 _stop_container(binary, container)
-            _stop_pid(haproxy_pid, sig=signal.SIGUSR1)
+            _stop_pid(haproxy_pid)
             _stop_pid(tunnel_pid)
             shutil.rmtree(runtime_dir, ignore_errors=True)
 
@@ -1046,7 +1073,7 @@ def down() -> dict[str, Any]:
     if kind == "docker":
         _stop_container(binary, container)
     else:
-        _stop_pid(pid, sig=signal.SIGUSR1)
+        _stop_pid(pid)
     _stop_pid(tunnel_pid)
     runtime_dir = record.get("runtime_dir")
     if isinstance(runtime_dir, str) and runtime_dir:
@@ -1061,7 +1088,7 @@ def down() -> dict[str, Any]:
 
 
 def _reusable_active(selected_names: Sequence[str]) -> ActiveEndpoint | None:
-    """Return the running managed endpoint when it is healthy and covers `selected_names`."""
+    """Return the running managed endpoint when it is healthy and matches `selected_names`."""
     current = status()
     if current.get("status") != "running" or not current.get("ready") or not current.get("url"):
         return None
@@ -1118,6 +1145,7 @@ def ephemeral(
         return
 
     fleets_map = names.load() if saved_map is None else saved_map
+    validate_fleet_selection(deduped, fleets_map)
     kind, binary = detect_runtime()
     runtime_dir = Path(tempfile.mkdtemp(prefix="narwhal-ep-")).resolve()
     os.chmod(runtime_dir, 0o700)
@@ -1127,20 +1155,23 @@ def ephemeral(
     haproxy_pid: int | None = None
     previous_sigterm: Any = None
     installed_sigterm = False
+    cleaned = False
 
     def _cleanup() -> None:
-        nonlocal haproxy_pid
+        nonlocal cleaned, haproxy_pid
+        if cleaned:
+            return
+        cleaned = True
         if kind == "docker":
             _stop_container(binary, container)
         elif haproxy_pid is not None:
-            _stop_pid(haproxy_pid, sig=signal.SIGUSR1)
+            _stop_pid(haproxy_pid)
             haproxy_pid = None
         while held_remotes:
             held_remotes.pop().close()
         shutil.rmtree(runtime_dir, ignore_errors=True)
 
     def _handle_sigterm(signum: int, _frame: Any) -> None:
-        _cleanup()
         raise KeyboardInterrupt(f"terminated by signal {signum}")
 
     with contextlib.suppress(ValueError):
@@ -1196,11 +1227,10 @@ def _hold_main(spec_file: Path) -> int:
     ssh_cmd = tuple(str(part) for part in (spec.get("ssh") or ("ssh",)))
     ready_path = Path(spec["ready"])
     error_path = Path(spec["error"])
-    stop = False
+    stop_event = threading.Event()
 
     def _on_signal(*_args: Any) -> None:
-        nonlocal stop
-        stop = True
+        stop_event.set()
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(ValueError):
@@ -1209,6 +1239,8 @@ def _hold_main(spec_file: Path) -> int:
     runners: list[remote.RemoteRun] = []
     try:
         for entry in spec.get("fleets") or []:
+            if stop_event.is_set():
+                return 0
             runner = remote.RemoteRun(
                 str(entry["host"]),
                 str(entry["run"]),
@@ -1218,11 +1250,14 @@ def _hold_main(spec_file: Path) -> int:
             runner.socket()
             runners.append(runner)
         replace_private(ready_path, "ok\n")
-        while not stop:
+        while not stop_event.wait(1.0):
             for runner in runners:
+                if stop_event.is_set():
+                    break
+                if runner._process is not None and runner._process.poll() is None:
+                    continue
                 with contextlib.suppress(OSError):
                     runner.socket()
-            time.sleep(1.0)
         return 0
     except Exception as exc:
         replace_private(error_path, f"{exc}\n")

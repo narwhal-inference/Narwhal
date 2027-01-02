@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,6 +41,37 @@ class RemoteFleetError(OSError):
     """Error raised when a remote local fleet cannot be read or forwarded over SSH."""
 
     pass
+
+
+def parse_remote_local(path: Path | str | None) -> tuple[str, str] | None:
+    """Split `path` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
+    if path is None:
+        return None
+    candidate = Path(path) if isinstance(path, str) else path
+    if candidate.exists():
+        return None
+    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(path))
+    if not matched or matched[2].startswith("//"):
+        return None
+    if not DESTINATION.fullmatch(matched[1]):
+        return None
+    return matched[1], matched[2]
+
+
+def extract_remote_error(
+    code: int,
+    doc: Mapping[str, Any],
+    stderr: str,
+) -> tuple[int, str, str, str]:
+    """Return `(exit_code, status, error_code, message)` from a remote JSON command result."""
+    raw_exit = doc.get("exit_code", code)
+    is_int = isinstance(raw_exit, int) and not isinstance(raw_exit, bool)
+    exit_code = int(raw_exit) if is_int else code
+    status = str(doc.get("status") or ("success" if exit_code == 0 else "error"))
+    errors = [row for row in (doc.get("errors") or []) if isinstance(row, Mapping)]
+    error_code = str(errors[0].get("code") or status) if errors else status
+    message = str(errors[0].get("message") or stderr or status) if errors else (stderr or status)
+    return exit_code, status, error_code, message
 
 
 def _quoted(path: str) -> str:

@@ -641,22 +641,6 @@ def tail_journal(
     return shown, malformed
 
 
-def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
-    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
-    if run_dir is None or run_dir.exists():
-        return None
-    import re
-
-    from ..fleet import remote as remote_mod
-
-    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
-    if not matched or matched[2].startswith("//"):
-        return None
-    if not remote_mod.DESTINATION.fullmatch(matched[1]):
-        return None
-    return matched[1], matched[2]
-
-
 def _run_remote_journal(args: argparse.Namespace, host: str, remote_dir: str) -> int:
     """Execute `narwhal journal {summary,tail}` on `host` over non-interactive SSH."""
     from ..fleet import remote
@@ -692,22 +676,24 @@ def _run_remote_journal(args: argparse.Namespace, host: str, remote_dir: str) ->
     code, doc, stderr = remote.run_remote_narwhal(host, remote_dir, tail)
     if doc is None:
         raise remote.RemoteFleetError(stderr or f"remote {context} exited {code}")
-    remote_status = str(doc.get("status") or "error")
-    errors = doc.get("errors") or []
-    first_msg = (
-        str(errors[0].get("message") or remote_status)
-        if errors and isinstance(errors[0], Mapping)
-        else (stderr or remote_status)
-    )
-    first_code = (
-        str(errors[0].get("code") or "") if errors and isinstance(errors[0], Mapping) else ""
-    )
-    if remote_status == "invalid_input" or code == 2:
+    exit_code, remote_status, first_code, first_msg = remote.extract_remote_error(code, doc, stderr)
+    if remote_status == "invalid_input" or exit_code == 2:
         if first_code == "input_missing" or "not found" in first_msg.lower():
             raise FileNotFoundError(first_msg)
         raise ValueError(first_msg)
     data = doc.get("data")
     if not isinstance(data, Mapping):
+        raise remote.RemoteFleetError(first_msg)
+    has_payload = ("requests" in data) if args.action == "summary" else ("rows" in data)
+    if (exit_code != 0 or remote_status not in ("success", "degraded")) and not (
+        (remote_status == "failed_gate" or exit_code == 1) and has_payload
+    ):
+        if remote_status == "failed_gate" or exit_code == 1:
+            results.record_error(first_code or "malformed_journal", first_msg)
+            results.set_status("failed_gate")
+            if not results.json_mode():
+                return failure("narwhal", context, RuntimeError(first_msg), 1)
+            return 1
         raise remote.RemoteFleetError(first_msg)
     results.set_data(data)
     if args.action == "summary":
@@ -719,8 +705,8 @@ def _run_remote_journal(args: argparse.Namespace, host: str, remote_dir: str) ->
             for row in data.get("rows") or []:
                 if isinstance(row, Mapping):
                     _print_tail_row(row, console)
-    if remote_status == "failed_gate" or code == 1:
-        results.record_error("malformed_journal", first_msg)
+    if remote_status == "failed_gate" or exit_code == 1:
+        results.record_error(first_code or "malformed_journal", first_msg)
         results.set_status("failed_gate")
         return 1
     results.set_status("success")
@@ -729,12 +715,14 @@ def _run_remote_journal(args: argparse.Namespace, host: str, remote_dir: str) ->
 
 def run(args: argparse.Namespace) -> int:
     """Run `narwhal journal` and return its exit status."""
+    from ..fleet import remote
+
     results.set_operation(f"journal {args.action}")
     context = f"journal {args.action}"
     try:
         if args.action == "tail" and args.follow and results.json_mode():
             raise ValueError("--follow streams continuously; run it without --format json")
-        if remote_loc := _remote_local_run(args.run):
+        if remote_loc := remote.parse_remote_local(args.run):
             return _run_remote_journal(args, *remote_loc)
         path = resolve_journal(args.journal, args.run)
         if args.action == "summary":

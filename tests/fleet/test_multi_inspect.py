@@ -371,3 +371,132 @@ def test_all_nine_read_commands_report_healthy_and_failing_fleets_in_text_and_js
             bad_manifest = json.loads((root / failing_fleet / "manifest.json").read_text())
             assert good_manifest["status"] == "success"
             assert bad_manifest["status"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("argv", "remote_status", "remote_code", "expected_code"),
+    [
+        (["doctor", "--fleet", "downhost"], "error", 4, 4),
+        (["doctor", "--fleet", "downhost"], "invalid_input", 2, 2),
+        (["fleet", "logs", "routers", "--fleet", "downhost"], "error", 4, 4),
+        (["journal", "summary", "--fleet", "downhost"], "error", 4, 4),
+        (["journal", "tail", "--fleet", "downhost"], "error", 4, 4),
+        (["dev", "demo", "--fleet", "downhost"], "invalid_input", 2, 2),
+        (["dev", "demo", "--fleet", "downhost"], "failed_gate", 1, 1),
+    ],
+)
+def test_remote_local_wrappers_propagate_nonzero_remote_command_results(
+    two_saved_fleets,
+    monkeypatch,
+    capsys,
+    argv: list[str],
+    remote_status: str,
+    remote_code: int,
+    expected_code: int,
+):
+    _ = two_saved_fleets
+
+    def fake_remote_narwhal(_host, _run, _tail, **_kw):
+        return (
+            remote_code,
+            {
+                "schema": "narwhal.command-result",
+                "status": remote_status,
+                "exit_code": remote_code,
+                "data": {},
+                "errors": [{"code": remote_status, "message": f"remote {remote_status}"}],
+            },
+            f"remote {remote_status}",
+        )
+
+    monkeypatch.setattr(remote, "run_remote_narwhal", fake_remote_narwhal)
+    code = command.main(["--format", "json", *argv])
+    doc = json.loads(capsys.readouterr().out)
+    assert code == expected_code
+    assert doc["exit_code"] == expected_code
+    assert doc["status"] != "success"
+
+
+def test_multi_fleet_logs_follow_streams_live_lines_across_fleets(two_saved_fleets, tmp_path):
+    import signal
+    import subprocess
+    import time
+
+    good_dir, _bad_dir = two_saved_fleets
+    second_dir = tmp_path / "second"
+    second_run = second_dir / "run-1"
+    second_run.mkdir(parents=True)
+    (second_dir / "instance.json").write_text(
+        json.dumps({"router_url": "http://127.0.0.1:18000"}), encoding="utf-8"
+    )
+    (second_dir / "lifecycle.json").write_text(
+        json.dumps({"run": str(second_run), "phase": "ready", "processes": []}),
+        encoding="utf-8",
+    )
+    (second_run / "router.log").write_text("initial second line\n", encoding="utf-8")
+    names.add("second", str(second_dir))
+
+    env = dict(os.environ)
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "narwhal.command",
+            "--color",
+            "never",
+            "fleet",
+            "logs",
+            "routers",
+            "--tail",
+            "1",
+            "--follow",
+            "--fleet",
+            "good,second",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    seen_lines: list[str] = []
+    line_arrived = threading.Event()
+
+    def reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            seen_lines.append(line)
+            line_arrived.set()
+
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and len(seen_lines) < 2:
+            line_arrived.wait(0.05)
+            line_arrived.clear()
+        assert proc.poll() is None, "fleet logs --follow exited prematurely instead of following"
+        with (good_dir / "run-1" / "router.log").open("a", encoding="utf-8") as fh:
+            fh.write("live-appended-good\n")
+        with (second_run / "router.log").open("a", encoding="utf-8") as fh:
+            fh.write("live-appended-second\n")
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            joined = "".join(seen_lines)
+            if "live-appended-good" in joined and "live-appended-second" in joined:
+                break
+            line_arrived.wait(0.05)
+            line_arrived.clear()
+        joined = "".join(seen_lines)
+        assert "[good]" in joined
+        assert "[second]" in joined
+        assert "live-appended-good" in joined
+        assert "live-appended-second" in joined
+        proc.send_signal(signal.SIGINT)
+        proc.wait(timeout=3.0)
+        assert proc.returncode == 130
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

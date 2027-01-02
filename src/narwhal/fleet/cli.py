@@ -1228,15 +1228,11 @@ def _kubernetes(
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
 
-_REMOTE_LOCAL = re.compile(r"([^\s:/-][^\s:/]*):(.+)")
-
-
 def _remote_local(run: Path | None) -> tuple[str, str] | None:
     """Return `(host, run_dir)` when `run` names a `HOST:DIR` remote local fleet, or None."""
-    if run is None or run.exists():
-        return None
-    matched = _REMOTE_LOCAL.fullmatch(str(run))
-    return (matched[1], matched[2]) if matched else None
+    from . import remote
+
+    return remote.parse_remote_local(run)
 
 
 def _run_label(run: Path | None) -> str | None:
@@ -2176,14 +2172,11 @@ def _logs_action(args: argparse.Namespace) -> int:
             )
             if doc is None:
                 raise remote.RemoteFleetError(stderr or f"remote fleet logs exited {code}")
-            if doc.get("status") == "invalid_input" or code == 2:
-                errs = doc.get("errors") or []
-                msg = (
-                    str(errs[0].get("message") or "invalid input")
-                    if errs and isinstance(errs[0], Mapping)
-                    else (stderr or "invalid input")
-                )
+            exit_code, remote_status, _, msg = remote.extract_remote_error(code, doc, stderr)
+            if remote_status == "invalid_input" or exit_code == 2:
                 raise ValueError(msg)
+            if exit_code != 0 or remote_status != "success":
+                raise remote.RemoteFleetError(msg)
             raw_lines = ((doc.get("data") or {}).get("lines")) or []
             lines = [
                 deploy_logs.LogLine(

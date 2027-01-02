@@ -233,7 +233,11 @@ def test_dev_ask_and_fleet_ask_balance_through_haproxy_and_match_router_counts(
     assert big.served + small.served == 48
     assert big.served > small.served
 
-    ep_port = endpoint._free_loopback_port()
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        ep_port = int(probe.getsockname()[1])
     assert command.main(["fleets", "endpoint", "up", "big", "small", "--port", str(ep_port)]) == 0
     capsys.readouterr()
 
@@ -302,7 +306,7 @@ def test_interrupting_multi_fleet_ask_with_sigint_leaves_zero_ephemeral_haproxy(
 ):
     big, _small = unequal_fleets
     big.hold_s = 0.15
-    env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_ENABLE_CREDENTIAL_IMPORT"}
+    env = dict(os.environ)
     env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
 
     proc = subprocess.Popen(

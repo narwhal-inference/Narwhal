@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import math
+import os
 import subprocess
 import sys
 from importlib import metadata
@@ -163,22 +164,6 @@ def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -
             parser.error("--repeat, --concurrency and --max-tokens must be positive")
 
 
-def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
-    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
-    if run_dir is None or run_dir.exists():
-        return None
-    import re
-
-    from ..fleet import remote as remote_mod
-
-    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
-    if not matched or matched[2].startswith("//"):
-        return None
-    if not remote_mod.DESTINATION.fullmatch(matched[1]):
-        return None
-    return matched[1], matched[2]
-
-
 def _run_remote_dev(args: argparse.Namespace, host: str, remote_dir: str) -> int:
     """Run `narwhal dev {ask,demo}` against a remote local `HOST:DIR` fleet over SSH."""
     from ..fleet import ask as fleet_ask
@@ -219,15 +204,39 @@ def _run_remote_dev(args: argparse.Namespace, host: str, remote_dir: str) -> int
             if results.json_mode():
                 raise err
             return failure("narwhal", context, err, 1)
+        exit_code, remote_status, err_code, err_msg = remote.extract_remote_error(code, doc, stderr)
+        if remote_status == "invalid_input" or exit_code == 2:
+            val_err = ValueError(err_msg)
+            if results.json_mode():
+                raise val_err
+            return failure("narwhal", context, val_err, 2)
         result = doc["data"]
+        if (exit_code != 0 or remote_status not in ("success", "degraded")) and (
+            remote_status != "failed_gate" and exit_code != 1
+        ):
+            rem_err = remote.RemoteFleetError(err_msg)
+            if results.json_mode():
+                raise rem_err
+            return failure("narwhal", context, rem_err, 4)
         results.set_data(result)
         failed = result.get("failed")
-        if failed:
+        if failed or remote_status == "failed_gate" or exit_code == 1:
             results.set_status("failed_gate")
-            results.record_error("gate_failed", f"{failed} of {result['requests']} requests failed")
+            detail = (
+                f"{failed} of {result['requests']} requests failed"
+                if failed and "requests" in result
+                else err_msg
+            )
+            results.record_error(err_code or "gate_failed", detail)
+            if not results.json_mode():
+                if "phases" in result:
+                    _print_demo_summary(result, Path(label))
+                else:
+                    return failure("narwhal", context, RuntimeError(detail), 1)
+            return 1
         if not results.json_mode():
             _print_demo_summary(result, Path(label))
-        return 1 if failed else 0
+        return 0
 
     raw = bool(getattr(args, "raw", False))
     streamed = {"wrote": False, "ended_nl": False}
@@ -258,7 +267,7 @@ def _run_remote_dev(args: argparse.Namespace, host: str, remote_dir: str) -> int
                 concurrency=args.concurrency,
                 max_tokens=args.max_tokens,
                 model=(template.get("model") or {}).get("served_name"),
-                api_headers=fleet_ask.api_headers_from({}),
+                api_headers=fleet_ask.api_headers_from(os.environ),
                 control_headers=control_map,
                 sockets={url: sock},
                 on_text=callback,
@@ -286,8 +295,10 @@ def _run_remote_dev(args: argparse.Namespace, host: str, remote_dir: str) -> int
 
 def run(args: argparse.Namespace) -> int:
     """Run the selected `narwhal dev` command and return its exit status."""
+    from ..fleet import remote as remote_mod
+
     results.set_operation("dev " + args.action)
-    if remote_loc := _remote_local_run(args.run):
+    if remote_loc := remote_mod.parse_remote_local(args.run):
         return _run_remote_dev(args, *remote_loc)
     root = args.run.expanduser().absolute()
     results.set_data({"run": str(root)})

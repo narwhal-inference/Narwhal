@@ -118,15 +118,30 @@ def is_loopback_bind(bind: str) -> bool:
 
 
 def _haproxy_quote(value: str) -> str:
-    """Quote `value` as a double-quoted HAProxy literal string without log-format expansion."""
+    """Quote `value` as a double-quoted HAProxy literal string without variable expansion."""
     escaped = (
         value.replace("\\", "\\\\")
+        .replace("$", "\\$")
         .replace('"', '\\"')
         .replace("\n", "\\n")
         .replace("\r", "\\r")
         .replace("\t", "\\t")
     )
     return f'"{escaped}"'
+
+
+def _tls_sni_host(address: str) -> str:
+    """Extract a DNS hostname for TLS SNI from `address`, or `""` for IP or Unix targets."""
+    if address.startswith("unix@"):
+        return ""
+    host = urlsplit(f"https://{address}").hostname or ""
+    if not host:
+        return ""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return host if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) else ""
+    return ""
 
 
 def _server_line(fleet: FleetBackend) -> str:
@@ -137,7 +152,11 @@ def _server_line(fleet: FleetBackend) -> str:
         raise ValueError(
             f"HAProxy weight for {fleet.name} must be 1..{MAX_WEIGHT}, got {fleet.weight}"
         )
-    tls = " ssl verify none" if fleet.ssl else ""
+    tls = ""
+    if fleet.ssl:
+        sni_host = _tls_sni_host(fleet.address)
+        sni = f" sni str({sni_host})" if sni_host else ""
+        tls = f" ssl verify none{sni}"
     return f"    server {fleet.name} {fleet.address} weight {fleet.weight}{tls}"
 
 
@@ -188,6 +207,11 @@ def render_fleets(bind: str, fleets: Sequence[FleetBackend]) -> str:
         f"    bind {bind} {HTTP1}",
         route_rules().rstrip("\n"),
     ]
+    if PRIVATE_ROUTES:
+        private_paths = " ".join(PRIVATE_ROUTES)
+        frontend_lines.append(
+            f"    http-request deny deny_status 404 if {{ path {private_paths} }}"
+        )
     if len(ordered_models) > 1:
         models_payload = json.dumps(
             {
@@ -239,6 +263,8 @@ def render_fleets(bind: str, fleets: Sequence[FleetBackend]) -> str:
                 "    timeout client  10m",
                 "    timeout server  10m",
                 "    option http-buffer-request",
+                "    option http-server-close",
+                "    http-reuse never",
                 "    retries 10",
                 "    option redispatch 1",
                 "    retry-on conn-failure 429 503",

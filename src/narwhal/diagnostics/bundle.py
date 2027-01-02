@@ -591,23 +591,10 @@ def render_bundle_summary(
     out.print(Text(notice, style=theme.muted), soft_wrap=True)
 
 
-def _remote_local_arg(path: Path | None) -> tuple[str, str] | None:
-    """Split `path` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
-    if path is None or path.exists():
-        return None
-    from ..fleet import remote as remote_mod
-
-    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(path))
-    if not matched or matched[2].startswith("//"):
-        return None
-    if not remote_mod.DESTINATION.fullmatch(matched[1]):
-        return None
-    return matched[1], matched[2]
-
-
 def run(args: argparse.Namespace) -> int:
     """Run `diagnostics collect` and return its exit status."""
     from .. import command_results
+    from ..fleet import remote as remote_mod
 
     command_results.set_operation("diagnostics collect")
     command_results.add_artifact("diagnostic_manifest", args.out / "manifest.json")
@@ -617,10 +604,11 @@ def run(args: argparse.Namespace) -> int:
             router_url = args.router
             run_dir = args.run
             transport: httpx.AsyncBaseTransport | None = None
-            if args.run is not None and (remote_loc := _remote_local_arg(args.run)) is not None:
-                from ..fleet.remote import RemoteRun
-
-                remote_run = RemoteRun(*remote_loc)
+            if (
+                args.run is not None
+                and (remote_loc := remote_mod.parse_remote_local(args.run)) is not None
+            ):
+                remote_run = remote_mod.RemoteRun(*remote_loc)
                 stack.callback(remote_run.close)
                 sock = remote_run.socket()
                 token = (

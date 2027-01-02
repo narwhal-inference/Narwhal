@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import getpass
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -223,7 +224,34 @@ def test_compute_fleet_slots_follows_attested_then_template_then_profile_priorit
     )
 
 
-def test_endpoint_up_names_every_ssh_and_kubernetes_fleet_missing_a_client_url(tmp_path, capsys):
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _process_alive(pid: int) -> bool:
+    with contextlib.suppress(ChildProcessError, OSError):
+        waited, _ = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.is_file():
+        after = stat_file.read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+        if after and after[0] == "Z":
+            return False
+    return True
+
+
+def test_endpoint_up_names_every_ssh_and_kubernetes_fleet_missing_a_client_url(
+    tmp_path, monkeypatch, capsys
+):
     ssh_home = tmp_path / "ssh-home"
     ssh_home.mkdir()
     ssh_fleet = ssh_home / "narwhal-fleet.yaml"
@@ -251,12 +279,87 @@ def test_endpoint_up_names_every_ssh_and_kubernetes_fleet_missing_a_client_url(t
         }
     )
 
-    code = command.main(["fleets", "endpoint", "up", "prod", "east"])
+    def fail_runtime():
+        raise RuntimeError("neither Docker nor haproxy >= 3.4 installed")
+
+    monkeypatch.setattr(endpoint, "detect_runtime", fail_runtime)
+
+    code = command.main(["fleets", "endpoint", "up", "prod", "east", "--bind", "0.0.0.0:18080"])
     err = capsys.readouterr().err
     assert code == 2
     assert "prod" in err
     assert "east" in err
     assert "--url" in err
+    assert "without client authentication" not in err
+
+
+def test_endpoint_down_hard_stops_host_haproxy_master_and_worker_process_group(tmp_path):
+    worker_pid_file = tmp_path / "worker.pid"
+    master_ready_file = tmp_path / "master.ready"
+    script = (
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGUSR1, signal.SIG_IGN)\n"
+        "child = os.fork()\n"
+        "if child == 0:\n"
+        "    while True:\n"
+        "        time.sleep(0.5)\n"
+        f"pathlib.Path({str(worker_pid_file)!r}).write_text(str(child))\n"
+        f"pathlib.Path({str(master_ready_file)!r}).write_text('ok')\n"
+        "while True:\n"
+        "    time.sleep(0.5)\n"
+    )
+    import sys
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    worker_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not master_ready_file.is_file():
+            threading.Event().wait(0.02)
+        assert master_ready_file.is_file()
+        worker_pid = int(worker_pid_file.read_text(encoding="utf-8").strip())
+        runtime_dir = tmp_path / "ep-rt"
+        runtime_dir.mkdir(mode=0o700)
+        endpoint.state_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        endpoint.state_path().write_text(
+            json.dumps(
+                {
+                    "schema": endpoint.SCHEMA,
+                    "schema_version": 1,
+                    "bind": "127.0.0.1:18099",
+                    "url": "http://127.0.0.1:18099",
+                    "runtime": "haproxy",
+                    "binary": "/usr/sbin/haproxy",
+                    "container": "",
+                    "pid": proc.pid,
+                    "tunnel_pid": None,
+                    "runtime_dir": str(runtime_dir),
+                    "fleets": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        t0 = time.monotonic()
+        res = endpoint.down()
+        elapsed = time.monotonic() - t0
+        assert res["stopped"] is True
+        assert elapsed < 1.5
+        proc.wait(timeout=1.0)
+        assert not _process_alive(proc.pid)
+        assert not _process_alive(worker_pid)
+    finally:
+        for target_pid in (worker_pid, proc.pid):
+            if target_pid:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.kill(target_pid, 9)
+        with contextlib.suppress(OSError):
+            proc.wait(timeout=1.0)
 
 
 def test_detect_runtime_supports_host_haproxy_34_when_docker_absent(monkeypatch):
@@ -326,7 +429,7 @@ def test_endpoint_cli_serves_local_and_remote_local_ssh_fleet_and_warns_on_non_l
         assert command.main(["fleets", "add", "lab", f"lab:{remote_dir}"]) == 0
         capsys.readouterr()
 
-        listen_port = endpoint._free_loopback_port()
+        listen_port = _free_port()
         code = command.main(
             [
                 "--format",
@@ -380,12 +483,12 @@ def test_endpoint_cli_serves_local_and_remote_local_ssh_fleet_and_warns_on_non_l
 
         saved_state = json.loads(endpoint.state_path().read_text(encoding="utf-8"))
         tunnel_pid = saved_state["tunnel_pid"]
-        assert endpoint._pid_alive(tunnel_pid)
+        assert _process_alive(tunnel_pid)
 
         assert command.main(["--format", "json", "fleets", "endpoint", "down"]) == 0
         down_doc = json.loads(capsys.readouterr().out)["data"]
         assert down_doc["stopped"] is True
-        assert not endpoint._pid_alive(tunnel_pid)
+        assert not _process_alive(tunnel_pid)
         assert not endpoint.state_path().exists()
     finally:
         srv_local.shutdown()

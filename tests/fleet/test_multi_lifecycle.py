@@ -403,3 +403,26 @@ def test_deploy_run_and_down_start_and_stop_local_and_remote_local_fleets_with_c
         for folder in (alpha_dir, beta_dir):
             with contextlib.suppress(Exception):
                 target.down(folder)
+
+
+def test_keyboard_interrupt_on_first_fleet_stops_multi_fleet_loop_immediately(
+    tmp_path, monkeypatch
+):
+    from narwhal.deployment import cli as deploy_cli
+
+    for name in ("first", "second"):
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        (run_dir / "instance.json").write_text("{}", encoding="utf-8")
+        names.add(name, str(run_dir))
+
+    invoked: list[str] = []
+
+    def fake_deploy_run(args):
+        invoked.append(str(args.run))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(deploy_cli, "run", fake_deploy_run)
+    code = command.main(["deploy", "down", "--yes", "--fleet", "first,second"])
+    assert code == 130
+    assert invoked == [str(tmp_path / "first")]

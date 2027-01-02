@@ -278,12 +278,12 @@ def _run_multi_follow(
     console = render_console()
     lock = threading.Lock()
     codes: dict[str, int] = {}
+    stop_event = threading.Event()
 
     if command_path == ("journal", "tail"):
         from ..observability import journal_cli
 
         base_args = parser.parse_args(no_follow)
-        stop_event = threading.Event()
 
         def follow_one_journal(fleet_name: str) -> None:
             saved = saved_map[fleet_name]
@@ -304,6 +304,7 @@ def _run_multi_follow(
                     formatted = journal_cli._format_tail_row(row, no_color=bool(console.no_color))
                     with lock:
                         console.print(Text.assemble((f"[{fleet_name}] ", "bold"), formatted))
+                        console.file.flush()
 
                 def wait_poll(sec: float) -> None:
                     if stop_event.wait(sec):
@@ -332,24 +333,134 @@ def _run_multi_follow(
                     print(f"narwhal: {operation}: {fleet_name}: {exc}", file=sys.stderr)
                 codes[fleet_name] = 4
 
-        threads = [
-            threading.Thread(target=follow_one_journal, args=(n,), daemon=True)
-            for n in selected_names
-        ]
-        for thread in threads:
-            thread.start()
-        try:
-            while any(thread.is_alive() for thread in threads):
-                for thread in threads:
-                    thread.join(0.2)
-        except KeyboardInterrupt:
-            stop_event.set()
-            for thread in threads:
-                thread.join(1.0)
-            return 130
-        return results.most_severe_exit(codes.values())
+        worker_fn = follow_one_journal
+    else:
+        from ..deployment import logs as deploy_logs
+        from ..deployment.spec import fleet_spec
+        from . import cli as fleet_cli
 
-    return _run_multi_read(command_path, selected_names, no_follow, parser, saved_map)
+        def follow_one_logs(fleet_name: str) -> None:
+            saved = saved_map[fleet_name]
+            if saved.host:
+                with lock:
+                    print(
+                        f"narwhal: {operation}: {fleet_name}: "
+                        f"fleet logs --follow applies to local log files; "
+                        f"{saved.location} is remote",
+                        file=sys.stderr,
+                    )
+                codes[fleet_name] = 2
+                return
+            try:
+                expanded = names.expand([*no_follow, "--fleet", fleet_name], parser)
+                parsed = parser.parse_args(expanded)
+                if parsed.tail < 1:
+                    raise ValueError("--tail must be at least 1")
+                base_dir = Path(saved.directory) if saved.directory else original_cwd
+                if parsed.fleet is not None and not parsed.fleet.is_absolute():
+                    parsed.fleet = base_dir / parsed.fleet
+                if parsed.run is not None and not parsed.run.is_absolute():
+                    parsed.run = base_dir / parsed.run
+                fleet_cli._defaults(parsed)
+                fleet_cli._check(parsed)
+                loaded: Mapping[str, str] = {}
+                if parsed.target != "local" and parsed.fleet is not None:
+                    loaded = fleet_spec.load(
+                        parsed.fleet,
+                        target=parsed.target,
+                        environ=os.environ,
+                        base=base_dir,
+                    ).env
+                extra_secrets = (
+                    deploy_logs.local_secrets(parsed.run)
+                    if parsed.target == "local" and parsed.run is not None
+                    else []
+                )
+                redactor = deploy_logs.build_redactor(
+                    {**os.environ, **loaded}, extra_secrets=extra_secrets
+                )
+
+                def emit_log_line(line: deploy_logs.LogLine) -> None:
+                    formatted = deploy_logs.format_line(line, no_color=bool(console.no_color))
+                    with lock:
+                        console.print(Text.assemble((f"[{fleet_name}] ", "bold"), formatted))
+                        console.file.flush()
+
+                if parsed.target == "local":
+                    deploy_logs.read_local_logs(
+                        parsed.run,
+                        redactor,
+                        targets=parsed.targets,
+                        tail=parsed.tail,
+                        follow=True,
+                        on_line=emit_log_line,
+                        stop_event=stop_event,
+                    )
+                elif parsed.target == "kubernetes":
+                    namespace = fleet_cli._explain_namespace(parsed)
+                    deploy_logs.read_kubernetes_logs(
+                        namespace,
+                        redactor,
+                        targets=parsed.targets,
+                        tail=parsed.tail,
+                        follow=True,
+                        on_line=emit_log_line,
+                        stop_event=stop_event,
+                    )
+                else:
+                    if parsed.run is None:
+                        raise ValueError("--run is required to resolve remote SSH container logs")
+                    entries = deploy_logs.resolve_ssh_entries(
+                        parsed.run.resolve(), {**os.environ, **loaded}, targets=parsed.targets
+                    )
+                    if not entries:
+                        deploy_logs.read_local_logs(
+                            parsed.run.resolve(),
+                            redactor,
+                            targets=parsed.targets,
+                            tail=parsed.tail,
+                            follow=True,
+                            on_line=emit_log_line,
+                            stop_event=stop_event,
+                        )
+                    else:
+                        deploy_logs.read_ssh_container_logs(
+                            entries,
+                            redactor,
+                            known_hosts=loaded.get("NARWHAL_SSH_KNOWN_HOSTS"),
+                            jump=loaded.get("NARWHAL_SSH_JUMP"),
+                            tail=parsed.tail,
+                            follow=True,
+                            on_line=emit_log_line,
+                            stop_event=stop_event,
+                        )
+                codes[fleet_name] = 0
+            except KeyboardInterrupt:
+                codes[fleet_name] = 0
+            except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
+                with lock:
+                    print(f"narwhal: {operation}: {fleet_name}: {exc}", file=sys.stderr)
+                codes[fleet_name] = 2
+            except (OSError, RuntimeError) as exc:
+                with lock:
+                    print(f"narwhal: {operation}: {fleet_name}: {exc}", file=sys.stderr)
+                codes[fleet_name] = 4
+
+        worker_fn = follow_one_logs
+
+    threads = [threading.Thread(target=worker_fn, args=(n,), daemon=True) for n in selected_names]
+    for thread in threads:
+        thread.start()
+    try:
+        while any(thread.is_alive() for thread in threads):
+            for thread in threads:
+                thread.join(0.2)
+    except KeyboardInterrupt:
+        stop_event.set()
+        for thread in threads:
+            thread.join(1.0)
+        return 130
+    return results.most_severe_exit(codes.values())
 
 
 def _run_multi_read(
@@ -432,6 +543,8 @@ def _run_multi_read(
                 "errors": cap.errors,
             }
         )
+        if cap.exit_code == 130 or cap.status == "interrupted":
+            break
     return _finalize_multi_results(operation, entries, extra_data=extra_top)
 
 
@@ -443,14 +556,6 @@ def _confirm_multi_down(
     assume_yes: bool,
 ) -> bool:
     """List every named fleet and prompt `[y/N]` before stopping multiple fleets."""
-    if assume_yes:
-        return True
-    if results.json_mode():
-        raise ValueError("stopping multiple fleets with --format json requires --yes")
-    out_stream = sys.stdout
-    in_stream = sys.stdin
-    console = render_console(file=out_stream)
-    theme = confirm._resolve_theme(console)
     action_label = "down --delete" if delete else "down"
     impact = (
         f"Stops {len(selected_names)} fleets and deletes local run directories where --delete "
@@ -461,27 +566,15 @@ def _confirm_multi_down(
     details = [
         f"{name} ({saved_map[name].target}: {saved_map[name].location})" for name in selected_names
     ]
-    confirm._render_preview(
-        console,
-        theme,
+    return confirm.prompt_confirmation(
         command="narwhal deploy",
         action=action_label,
         target_summary=", ".join(selected_names),
         impact=impact,
         details=details,
+        assume_yes=assume_yes,
+        json_error="stopping multiple fleets with --format json requires --yes",
     )
-    if confirm._supports_cbreak(in_stream) and confirm._is_tty(out_stream):
-        from ..terminal.keys import PosixKeyReader, RawTerminal
-
-        with RawTerminal(in_stream):
-            accepted = confirm._read_key_decision(PosixKeyReader(in_stream), out_stream)
-    else:
-        accepted = confirm._read_line_decision(in_stream)
-    if not accepted:
-        muted = theme.no_color
-        console.print(Text("Cancelled.", style="" if muted else theme.muted))
-        return False
-    return True
 
 
 def _run_multi_lifecycle(
@@ -494,12 +587,7 @@ def _run_multi_lifecycle(
     """Execute `narwhal deploy run` or `narwhal deploy down` across `selected_names`."""
     operation = " ".join(command_path)
     results.set_operation(operation)
-    probe_argv = (
-        [*rest_argv, "--router", "http://127.0.0.1"]
-        if command_path == ("diagnostics", "collect") and not names._has_flag(rest_argv, "--router")
-        else list(rest_argv)
-    )
-    base_args = parser.parse_args(probe_argv)
+    base_args = parser.parse_args(list(rest_argv))
     action = command_path[1]
 
     if action == "down":
@@ -560,6 +648,8 @@ def _run_multi_lifecycle(
                 "errors": cap.errors,
             }
         )
+        if cap.exit_code == 130 or cap.status == "interrupted":
+            break
     return _finalize_multi_results(operation, entries)
 
 
