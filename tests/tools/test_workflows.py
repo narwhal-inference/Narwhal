@@ -419,6 +419,10 @@ def test_the_sbom_lists_an_environment_that_holds_only_the_wheel(sign):
         '--source-name narwhal-inference --source-version "$VERSION" '
         '--output "spdx-json@2.3=$RUNNER_TEMP/distributions-sbom.spdx.json"'
     ) in script
+    assert (
+        "python tools/maintenance/app_bundle.py sbom "
+        '--spdx "$RUNNER_TEMP/distributions-sbom.spdx.json"'
+    ) in script
     assert len(python) == 1
     assert python[0] < sign.index(step)
 
@@ -716,7 +720,9 @@ def test_no_workflow_installs_against_the_constraints_with_pip(path):
 
     assert "-c constraints-dev.txt" not in text
     for install in re.findall(r"(?:pip|pip3) install\b[^\n]*", text):
-        assert re.search(r"pip install dist/\*\.whl$", install), install
+        assert re.search(
+            r'pip install (?:dist/\*\.whl|"\$\(ls dist/\*\.whl\)\[app\]")$', install
+        ), install
 
 
 def test_every_workflow_build_uses_the_installed_build_dependencies():

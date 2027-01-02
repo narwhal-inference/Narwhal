@@ -1,3 +1,5 @@
+"""SSH tunnel and run-directory reader for a local fleet on another machine."""
+
 from __future__ import annotations
 
 import contextlib
@@ -19,6 +21,7 @@ from urllib.parse import urlsplit
 CONNECT_S = 10
 READ_S = 20.0
 RETRY_S = 5.0
+SSH: tuple[str, ...] = ("ssh",)
 OPTIONS = (
     "-o",
     "BatchMode=yes",
@@ -34,6 +37,8 @@ FILES = ("instance.json", "lifecycle.json", "template.json", "router-token")
 
 
 class RemoteFleetError(OSError):
+    """Error raised when a remote local fleet cannot be read or forwarded over SSH."""
+
     pass
 
 
@@ -61,10 +66,13 @@ def _last_line(text: str) -> str:
 
 
 class RemoteRun:
-    def __init__(self, host: str, run: str, *, ssh: Sequence[str] = ("ssh",)) -> None:
+    """SSH reader and Unix-socket forwarder for a local fleet run directory on `host`."""
+
+    def __init__(self, host: str, run: str, *, ssh: Sequence[str] | None = None) -> None:
         if not DESTINATION.fullmatch(host):
             raise ValueError(f"{host!r} is not an SSH destination")
-        self.host, self.run, self._ssh = host, run, tuple(ssh)
+        self.host, self.run = host, run
+        self._ssh = SSH if ssh is None else tuple(ssh)
         self._lock = threading.Lock()
         self._folder: Path | None = None
         self._process: subprocess.Popen[bytes] | None = None
@@ -75,6 +83,7 @@ class RemoteRun:
 
     @property
     def address(self) -> str:
+        """Router HTTP base URL recorded in `instance.json`."""
         return str((self.documents.get("instance.json") or {}).get("router_url") or "")
 
     def _read(self) -> None:
@@ -151,6 +160,7 @@ class RemoteRun:
             self._folder = None
 
     def socket(self) -> Path:
+        """Local Unix domain socket path forwarded to the remote router."""
         with self._lock:
             if self._process is not None and self._process.poll() is None and self._folder:
                 return self._folder / "router.sock"
@@ -168,10 +178,12 @@ class RemoteRun:
             return self._folder / "router.sock"
 
     def refresh(self) -> None:
+        """Close the active forward and clear cached connection failures."""
         with self._lock:
             self._close()
             self._failure = ""
 
     def close(self) -> None:
+        """Stop the SSH forward process and delete its temporary socket directory."""
         with self._lock:
             self._close()

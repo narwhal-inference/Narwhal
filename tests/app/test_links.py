@@ -155,6 +155,7 @@ def test_a_damaged_list_hides_no_running_fleet(source):
 
 
 def saved_tracker(saved, line, clock):
+    """Build a `Tracker` for one saved fleet entry `far` backed by `line`."""
     [found] = fleets.every_source(list, lambda: {"far": saved})
     return Tracker(found, connect=lambda _: line, clock=clock)
 

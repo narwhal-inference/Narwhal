@@ -1,3 +1,5 @@
+"""Command areas and runnable actions exposed to the terminal app."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,6 +10,8 @@ Argv = tuple[str, ...]
 
 @dataclass(frozen=True)
 class Area:
+    """Grouped command family shown in the terminal app."""
+
     id: str
     title: str
     note: str
@@ -169,6 +173,7 @@ RUNS: dict[str, tuple[Argv, ...]] = {
 
 
 def describe(summaries: dict[str, str]) -> list[dict[str, Any]]:
+    """Area definitions annotated with one-sentence command summaries and flags."""
     return [
         {
             "id": area.id,

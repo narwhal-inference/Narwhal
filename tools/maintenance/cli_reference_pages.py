@@ -231,7 +231,7 @@ PAGES: tuple[Page, ...] = (
         Command(
             "narwhal",
             ROOT_PARSER,
-            only=("config", "completion", "card", "observe", "doctor", "diagnostics"),
+            only=("config", "completion", "card", "fleets", "observe", "doctor", "diagnostics"),
             rules=(
                 (
                     "",
@@ -269,10 +269,10 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to fourteen command families. The root options and the "
+                "`narwhal` dispatches to fifteen command families. The root options and the "
                 "options of `narwhal config`, `narwhal completion`, `narwhal card`, "
-                "`narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. "
-                "The other eight families have their own pages.",
+                "`narwhal fleets`, `narwhal observe`, `narwhal doctor` and "
+                "`narwhal diagnostics` are below. The other eight families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
                     (
@@ -291,6 +291,11 @@ PAGES: tuple[Page, ...] = (
                         "`narwhal card`",
                         "Export, check, and list portable profile cards.",
                         _links("narwhal card", "export", "verify", "list"),
+                    ),
+                    (
+                        "`narwhal fleets`",
+                        "Save, list, and forget names for local, SSH, and Kubernetes fleets.",
+                        _links("narwhal fleets", "add", "list", "forget"),
                     ),
                     (
                         "`narwhal observe`",
@@ -906,13 +911,14 @@ PAGES: tuple[Page, ...] = (
             rules=(
                 (
                     "summary",
-                    "`--journal` and `--run` exclude each other. `--ttft-s` and `--tpot-s` are "
-                    "positive. `--strict` exits with status 1 on malformed JSON lines.",
+                    "`--journal`, `--run`, and `--fleet` exclude each other. `--ttft-s` and "
+                    "`--tpot-s` are positive. `--strict` exits with status 1 on malformed JSON "
+                    "lines.",
                 ),
                 (
                     "tail",
-                    "`--journal` and `--run` exclude each other. `--tail` is at least 1, "
-                    "`--slow-ms` is non-negative, and `--follow` rejects `--format json`.",
+                    "`--journal`, `--run`, and `--fleet` exclude each other. `--tail` is at least "
+                    "1, `--slow-ms` is non-negative, and `--follow` rejects `--format json`.",
                 ),
             ),
         ),

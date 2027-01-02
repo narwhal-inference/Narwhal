@@ -150,6 +150,7 @@ def _add_source_args(parser: argparse.ArgumentParser) -> None:
         metavar="DIR",
         help="run directory containing journal.jsonl or lifecycle.json",
     )
+    group.add_argument("--fleet", metavar="NAME", help="saved fleet name")
 
 
 def _latest_journal_in(directory: Path) -> Path | None:

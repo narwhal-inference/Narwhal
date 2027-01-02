@@ -11,6 +11,8 @@ from narwhal.app import node
 
 @pytest.fixture
 def binary(tmp_path):
+    """Write a fake `node` executable reporting a given version and resolved path."""
+
     def write(name, version):
         path = tmp_path / name / "node"
         path.parent.mkdir()

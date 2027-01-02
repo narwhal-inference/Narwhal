@@ -28,7 +28,7 @@ jobs:
         run: |
           docker pull "$(sed -n 's/^ *image: *\(prom\/prometheus:.*\)$/\1/p' src/narwhal/observability/stack/compose.yml)"
       - run: make envtest PYTHON=python
-      - run: make check VENV_PYTHON=python REQUIRE_TOOLS=helm,promtool
+      - run: make check VENV_PYTHON=python REQUIRE_TOOLS=helm,promtool,npm
       - name: Validate the release PR metadata
         if: github.ref_name == 'release/v0.1.0' || github.head_ref == 'release-please--branches--main' || github.ref_name == 'release-please--branches--main'
         run: python tools/maintenance/release.py check --release
@@ -80,6 +80,16 @@ jobs:
           python "$source_root/tools/maintenance/check_installed.py" \
             --expected-version "$EXPECTED_VERSION" --source-root "$source_root"
 
+      - name: Smoke-test the app extra without system Node on PATH
+        if: matrix.python == '3.12'
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/app-venv"
+          "$RUNNER_TEMP/app-venv/bin/pip" install "$(ls dist/*.whl)[app]"
+          clean_path=$(python -c 'import os, pathlib; print(os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if p and not (pathlib.Path(p) / "node").exists()))')
+          PATH="$clean_path" "$RUNNER_TEMP/app-venv/bin/python" -c \
+            'import shutil; from narwhal.app import node; assert shutil.which("node") is None; p = node.find(); assert p is not None and "nodejs_wheel" in str(p), p'
+
       - name: Build docs and run unit tests from the source distribution
         if: matrix.python == '3.12'
         run: |
@@ -107,6 +117,8 @@ jobs:
           set -euo pipefail
           for target in narwhal host; do
             docker build --target "$target" --tag "narwhal-ci-$target" .
+            docker run --rm --entrypoint python3 "narwhal-ci-$target" -c \
+              "import importlib.util, shutil; assert shutil.which('node') is None and importlib.util.find_spec('nodejs_wheel') is None"
           done
 
   local-e2e:

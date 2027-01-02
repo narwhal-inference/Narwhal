@@ -18,6 +18,7 @@ from .conftest import TOKEN, Scripted, answer
 
 
 def tracker(source, *answers):
+    """Poll a `Tracker` over scripted `answers` spaced 10 seconds apart."""
     line = Scripted(*answers)
     made = Tracker(source, connect=lambda _: line, clock=itertools.count(0, 10).__next__)
     for _ in answers:
@@ -231,6 +232,7 @@ def test_a_failed_search_keeps_the_fleets_and_names_the_cause(source):
 
 
 def run_directory(root, **instance):
+    """Create a local run directory containing `instance.json` and `router-token`."""
     root.mkdir(parents=True)
     (root / "instance.json").write_text(json.dumps(instance))
     (root / "router-token").write_text(TOKEN + "\n")
@@ -300,3 +302,111 @@ def test_looking_for_fleets_deletes_no_record(tmp_path, monkeypatch):
 
     assert fleets.local_sources() == []
     assert (records / "fleet-gone").exists()
+
+
+def _dense_76_engine_tick(tick: int) -> tuple[dict[str, object], str]:
+    prefill = [f"n{i}" for i in range(1, 25)]
+    decode = [f"n{i}" for i in range(25, 77)]
+    if tick % 15 == 0 and tick > 0:
+        moved = decode.pop(0)
+        prefill.append(moved)
+    resident = {
+        f"n{i}": {"prefill": (tick + i) % 3, "decode": (tick + i) % 7} for i in range(1, 77)
+    }
+    load = {f"n{i}": round(((tick + i) % 10) / 10.0, 2) for i in range(1, 77)}
+    residency = {f"n{i}": [f"prefix-{j}" for j in range(16)] for i in range(1, 77)}
+    flips = [
+        {"iid": f"n{(k % 76) + 1}", "from": "decode", "to": "prefill", "at": float(k)}
+        for k in range(max(0, tick - 20), tick)
+    ]
+    state: dict[str, object] = {
+        "schema": "narwhal.state",
+        "journal_run": "run-76",
+        "started_at": 1000.0,
+        "pools": {"prefill": prefill, "decode": decode},
+        "resident": resident,
+        "load": load,
+        "residency": residency,
+        "ejected": [],
+        "draining": [],
+        "quarantined": [],
+        "flips": flips,
+        "ha": {"role": "primary", "epoch": 2, "holder": "r0"},
+        "slo": {"ttft_s": 0.5, "tpot_s": 0.05},
+        "control": {
+            "advisory": False,
+            "decisions": tick + 1,
+            "flips": {"to_prefill": tick // 15, "to_decode": 0},
+            "last_decision": {
+                "result": "held",
+                "reason": "balanced",
+                "prefill": len(prefill),
+                "decode": len(decode),
+                "current_prefill": len(prefill),
+                "current_decode": len(decode),
+                "projected_ttft_s": 0.18,
+                "candidate_projected_ttft_s": 0.18,
+                "evidence_arrivals": 120,
+                "evidence_required_arrivals": 50,
+                "decode_capacity_safe": True,
+                "role_floors_safe": True,
+                "source_pressure_safe": True,
+            },
+        },
+    }
+    served = (tick + 1) * 12
+    metrics = "\n".join(
+        [
+            f'narwhal_ttft_seconds_bucket{{le="0.1"}} {served * 0.4:.0f}',
+            f'narwhal_ttft_seconds_bucket{{le="0.25"}} {served * 0.9:.0f}',
+            f'narwhal_ttft_seconds_bucket{{le="0.5"}} {served}',
+            f'narwhal_ttft_seconds_bucket{{le="+Inf"}} {served}',
+            f'narwhal_tpot_seconds_bucket{{le="0.02"}} {served * 0.6:.0f}',
+            f'narwhal_tpot_seconds_bucket{{le="0.05"}} {served}',
+            f'narwhal_tpot_seconds_bucket{{le="+Inf"}} {served}',
+            f"narwhal_served_total {served}",
+            f"narwhal_slo_met_total {served}",
+            f"narwhal_output_tokens_total {served * 64}",
+        ]
+    )
+    return state, metrics
+
+
+def test_ten_minutes_of_76_engine_samples_slims_older_states_and_bounds_memory(source):
+    tick_iter = iter(range(600))
+
+    class GeneratorLine:
+        paced = False
+
+        def __init__(self) -> None:
+            self.about: dict[str, object] = {}
+
+        def fetch(self):
+            return _dense_76_engine_tick(next(tick_iter))
+
+        def close(self):
+            pass
+
+    made = Tracker(
+        source("big"),
+        connect=lambda _: GeneratorLine(),
+        clock=itertools.count().__next__,
+    )
+    for _ in range(100):
+        assert made.poll()
+    mid_window_bytes = sum(len(json.dumps(one.state)) for one in made._window)
+    for _ in range(500):
+        assert made.poll()
+    end_window_bytes = sum(len(json.dumps(one.state)) for one in made._window)
+
+    samples = list(made._window)
+    latest_bytes = len(json.dumps(samples[-1].state))
+    older_bytes = sum(len(json.dumps(one.state)) for one in samples[:-1])
+    assert len(samples) == 31
+    assert all(set(one.state) <= {"journal_run", "started_at"} for one in samples[:-1])
+    assert "pools" in samples[-1].state
+    assert older_bytes < 2048
+    assert latest_bytes > 8000
+    assert abs(end_window_bytes - mid_window_bytes) < 1024
+    explain_rows = ["".join(part for part, _ in row) for row in made.view("explain", "")]
+    assert any("prefill" in line and "decode" in line for line in explain_rows)

@@ -42,6 +42,10 @@ def package(tmp_path):
             "simulation/runner.py": "from narwhal.profiling.card import ProfileCard\n",
             "command.py": "def run():\n    import narwhal.simulation.runner\n",
         },
+        {
+            "app/host.py": "def open_app():\n    return 0\n",
+            "command.py": "def run():\n    from narwhal.app import host\n",
+        },
     ],
     ids=[
         "empty",
@@ -53,6 +57,7 @@ def package(tmp_path):
         "standalone-stdlib",
         "defined-names",
         "simulation-from-command",
+        "app-from-command",
     ],
 )
 def test_violations_accepts_code_inside_the_boundaries(package, modules):
@@ -123,6 +128,26 @@ def test_violations_accepts_code_inside_the_boundaries(package, modules):
             {"deployment/a.py": "import narwhal.simulation\n"},
             "narwhal.deployment.a imports narwhal.simulation",
         ),
+        (
+            {"cli.py": "import narwhal.app\n"},
+            "narwhal.cli imports narwhal.app",
+        ),
+        (
+            {"serving/a.py": "from narwhal.app import host\n"},
+            "narwhal.serving.a imports narwhal.app",
+        ),
+        (
+            {"scheduling/a.py": "import narwhal.app.fleets\n"},
+            "narwhal.scheduling.a imports narwhal.app.fleets",
+        ),
+        (
+            {"profiling/a.py": "import narwhal.app.node\n"},
+            "narwhal.profiling.a imports narwhal.app.node",
+        ),
+        (
+            {"deployment/a.py": "import narwhal.app\n"},
+            "narwhal.deployment.a imports narwhal.app",
+        ),
     ],
     ids=[
         "engine-string",
@@ -140,6 +165,11 @@ def test_violations_accepts_code_inside_the_boundaries(package, modules):
         "runtime-imports-simulation",
         "engines-imports-simulation",
         "deployment-imports-simulation",
+        "cli-imports-app",
+        "serving-imports-app",
+        "scheduling-imports-app",
+        "profiling-imports-app",
+        "deployment-imports-app",
     ],
 )
 def test_violations_names_each_broken_boundary(package, modules, expected):

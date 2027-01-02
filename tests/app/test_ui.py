@@ -17,6 +17,7 @@ UI = Path(host.__file__).with_name("ui")
 
 
 def sparkline_cases():
+    """Reference sparkline inputs and Python `watch.trend` outputs for UI parity tests."""
     rng = random.Random(1)
     series = [[], [None], [0, 0], [5], [1, 100], [1, 2, 90], [0, 0, 0, 0, 7], [3] * 9 + [400]]
     series += [

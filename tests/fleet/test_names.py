@@ -28,6 +28,7 @@ NEEDED = {
 
 
 def deployed(home, name="prod-run"):
+    """Write a minimal SSH fleet manifest and return its `SavedFleet` entry."""
     home.mkdir(exist_ok=True)
     fleet = home / "narwhal-fleet.yaml"
     fleet.write_text(
@@ -52,6 +53,7 @@ def deployed(home, name="prod-run"):
 
 @pytest.fixture(autouse=True)
 def saved(tmp_path, monkeypatch):
+    """Populate `fleets.json` in a temporary config directory with `studio`, `prod`, and `east`."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("NARWHAL_ROUTER_TOKEN", raising=False)
     monkeypatch.chdir(tmp_path)
@@ -62,10 +64,12 @@ def saved(tmp_path, monkeypatch):
 
 @pytest.fixture
 def parser():
+    """Root `narwhal` CLI argument parser."""
     return command.build_parser()
 
 
 def leaves(parser, path=()):
+    """Yield `(subcommand_path, option_strings)` for every leaf parser under `parser`."""
     groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     if not groups:
         yield path, frozenset(o for a in parser._actions for o in a.option_strings)
@@ -91,21 +95,30 @@ def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
     from narwhal.dev import lifecycle
 
     monkeypatch.setattr(lifecycle, "read_state", lambda root: {"run": "/runs/dev/run-1"})
-    given = [*path, *NEEDED.get(path[-1], []), "--fleet", name]
-    if name != "studio" and "--target" not in options and path[0] not in ("config", "trial"):
+    monkeypatch.setattr(lifecycle, "instance", lambda root: {"router_url": "http://127.0.0.1:1"})
+    original = [*path, *NEEDED.get(path[-1], []), "--fleet", name]
+    given = list(original)
+    observe_project = path in (("observe", "status"), ("observe", "down"))
+    if (
+        name != "studio"
+        and "--target" not in options
+        and path[0] not in ("config", "trial", "journal")
+        and not observe_project
+    ):
         with pytest.raises(ValueError, match=f"{path[-1]} cannot use the saved fleet {name}"):
             names.expand(given, parser)
         return
-    if name == "east" and not {"--target", "--namespace"} <= options:
+    if name == "east" and not {"--target", "--namespace"} <= options and not observe_project:
         with pytest.raises(ValueError, match="cannot use the saved fleet east"):
             names.expand(given, parser)
         return
     argv = names.expand(given, parser)
 
-    given = [value for value in argv if value.startswith("--")]
-    assert name not in argv
-    assert set(given) <= options
-    assert given
+    flags = [value for value in argv if value.startswith("--")]
+    assert argv != original
+    assert names._given(argv) != names._given(original)
+    assert set(flags) <= options
+    assert flags
 
 
 @pytest.mark.parametrize(
@@ -128,6 +141,22 @@ def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
         ),
         (["dev", "watch", "--fleet", "studio"], ["dev", "watch", "--run", "/runs/dev"]),
         (["journal", "tail", "--fleet", "studio"], ["journal", "tail", "--run", "/runs/dev"]),
+        (
+            ["journal", "summary", "--fleet", "prod"],
+            ["journal", "summary", "--run", "HOME/.narwhal/runs/prod-run"],
+        ),
+        (
+            ["observe", "status", "--fleet", "studio"],
+            ["observe", "status", "--fleet-name", "studio"],
+        ),
+        (
+            ["observe", "down", "--fleet", "prod"],
+            ["observe", "down", "--fleet-name", "prod-run"],
+        ),
+        (
+            ["observe", "status", "--fleet", "east"],
+            ["observe", "status", "--fleet-name", "narwhal-east"],
+        ),
         (
             ["config", "validate", "--fleet", "studio"],
             ["config", "validate", "--fleet", "/runs/dev/fleet.yaml"],
@@ -171,6 +200,19 @@ def test_an_unknown_name_lists_the_saved_ones(parser):
         names.expand(["fleet", "status", "--fleet", "staging"], parser)
 
 
+def test_an_unknown_name_when_no_fleets_are_saved_explains_itself(parser):
+    names.path().unlink()
+
+    for argv in (
+        ["fleet", "status", "--fleet", "staging"],
+        ["dev", "watch", "--fleet", "staging"],
+        ["journal", "summary", "--fleet", "staging"],
+        ["observe", "status", "--fleet", "staging"],
+    ):
+        with pytest.raises(ValueError, match="no fleet is named staging; no fleets are saved"):
+            names.expand(argv, parser)
+
+
 @pytest.mark.parametrize("extra", [["--run", "x"], ["--target=ssh"], ["--fleet", "east"]])
 def test_a_name_refuses_the_options_that_it_sets(extra, parser):
     with pytest.raises(ValueError, match="give one of them"):
@@ -182,6 +224,15 @@ def test_a_fleet_on_another_machine_points_to_the_app(parser):
 
     with pytest.raises(ValueError, match="lab is on another machine; open it with narwhal"):
         names.expand(["fleet", "drain", "n1", "--fleet", "lab"], parser)
+    for verb in ("status", "watch", "explain", "ask"):
+        assert names.expand(["fleet", verb, "--fleet", "lab"], parser) == [
+            "fleet",
+            verb,
+            "--target",
+            "local",
+            "--run",
+            "user@lab:runs/dev",
+        ]
 
 
 def test_the_list_is_private_and_holds_locations_only():
@@ -259,12 +310,36 @@ def test_observe_gets_the_address_and_token_of_a_local_fleet(monkeypatch, parser
     argv = ["observe", "up", "--fleet", "studio"]
 
     assert names.environment(argv) == {"NARWHAL_ROUTER_TOKEN": "ab" * 32}
-    assert names.expand(argv, parser) == ["observe", "up", "--router-url", "http://127.0.0.1:1"]
+    assert names.expand(argv, parser) == [
+        "observe",
+        "up",
+        "--router-url",
+        "http://127.0.0.1:1",
+        "--fleet-name",
+        "studio",
+    ]
+    assert names.expand(
+        ["observe", "up", "--fleet", "studio", "--fleet-name", "custom"], parser
+    ) == [
+        "observe",
+        "up",
+        "--router-url",
+        "http://127.0.0.1:1",
+        "--fleet-name",
+        "custom",
+    ]
+    assert names.expand(["observe", "targets", "--fleet", "studio"], parser) == [
+        "observe",
+        "targets",
+        "--router-url",
+        "http://127.0.0.1:1",
+    ]
     assert names.environment(["fleet", "status", "--fleet", "studio"]) == {}
 
 
 @pytest.fixture
 def started(monkeypatch):
+    """Capture parsed CLI arguments and working directory when `fleet` or `deploy` runs."""
     from narwhal.deployment import cli as deploy_cli
     from narwhal.fleet import cli as fleet_cli
 

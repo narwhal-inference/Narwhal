@@ -34,6 +34,7 @@ pytestmark = [
 
 
 def free_port() -> int:
+    """Unused loopback TCP port."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return int(probe.getsockname()[1])
@@ -119,6 +120,7 @@ def connect(server):
 
 
 def ask(one: RemoteRun) -> str:
+    """Send a GET request over `one.socket()` with `one.token` and return the body text."""
     with httpx.Client(transport=httpx.HTTPTransport(uds=str(one.socket()))) as client:
         headers = {"Authorization": f"Bearer {one.token}"}
         return client.get("http://router/", headers=headers, timeout=5).text
@@ -255,3 +257,151 @@ def test_the_tunnel_ends_when_its_program_is_killed(server, run):
             return
     os.kill(tunnel, signal.SIGKILL)
     raise AssertionError("the tunnel outlived its program")
+
+
+@pytest.fixture
+def remote_fleet_router():
+    """HTTP router serving `/ready`, `/narwhal/*`, `/metrics`, `/v1/models`, and completions."""
+    state = {
+        "schema": "narwhal.state",
+        "journal_run": "run-remote-1",
+        "pools": {"prefill": ["n1"], "decode": ["n2"]},
+        "resident": {"n1": {"prefill": 0, "decode": 0}, "n2": {"prefill": 0, "decode": 0}},
+        "ejected": [],
+        "draining": [],
+        "quarantined": [],
+        "ha": {"role": "primary", "epoch": 1, "holder": "r0"},
+        "control": {
+            "advisory": False,
+            "decisions": 1,
+            "flips": {"to_prefill": 0, "to_decode": 0},
+            "last_decision": {
+                "result": "held",
+                "reason": "balanced",
+                "prefill": 1,
+                "decode": 1,
+                "current_prefill": 1,
+                "current_decode": 1,
+            },
+        },
+    }
+    lifecycle_doc = {
+        "wave": {"id": "", "active": False, "ready_to_stop": False},
+        "engines": {
+            "n1": {"state": "active", "accepts_new": True},
+            "n2": {"state": "active", "accepts_new": True},
+        },
+    }
+    membership_doc = {
+        "generation": 1,
+        "engines": [{"iid": "n1", "role": "prefill"}, {"iid": "n2", "role": "decode"}],
+        "leaving": [],
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            """Stay silent."""
+
+        def _json(self, code: int, body: object) -> None:
+            encoded = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def do_GET(self) -> None:
+            """Serve router health, state, lifecycle, membership, metrics, and models."""
+            if self.path == "/ready":
+                self._json(200, {"ready": True, "control_ready": True})
+                return
+            if self.path == "/v1/models":
+                self._json(200, {"data": [{"id": "tiny-remote"}]})
+                return
+            if self.headers.get("authorization") != f"Bearer {TOKEN}":
+                self._json(401, {"error": {"message": "unauthorized"}})
+                return
+            if self.path == "/narwhal/state":
+                self._json(200, state)
+            elif self.path == "/narwhal/lifecycle":
+                self._json(200, lifecycle_doc)
+            elif self.path == "/narwhal/engines":
+                self._json(200, membership_doc)
+            elif self.path == "/metrics":
+                body = b"narwhal_served_total 4\nnarwhal_output_tokens_total 32\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self._json(404, {"error": {"message": "not found"}})
+
+        def do_POST(self) -> None:
+            """Serve a streaming chat completion response."""
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            chunk = {
+                "choices": [{"delta": {"content": "hello from lab"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 3},
+                "narwhal": {"engines": {"prefill": "n1", "decode": "n2"}},
+            }
+            payload = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd.server_address[1]
+    httpd.shutdown()
+
+
+def test_fleet_commands_reach_a_saved_remote_local_fleet_over_ssh(
+    server, tmp_path, remote_fleet_router, monkeypatch, capsys
+):
+    from narwhal import command
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(remote, "SSH", server)
+    remote_dir = tmp_path / "remote-dev"
+    remote_dir.mkdir()
+    (remote_dir / "instance.json").write_text(
+        json.dumps({"router_url": f"http://127.0.0.1:{remote_fleet_router}"})
+    )
+    (remote_dir / "lifecycle.json").write_text(json.dumps({"phase": "ready"}))
+    (remote_dir / "template.json").write_text(
+        json.dumps({"model": {"served_name": "tiny-remote"}, "runtime": {"slots": 4}})
+    )
+    (remote_dir / "router-token").write_text(TOKEN + "\n")
+
+    assert command.main(["fleets", "add", "lab", f"lab:{remote_dir}"]) == 0
+    capsys.readouterr()
+
+    assert command.main(["--format", "json", "fleet", "status", "--fleet", "lab"]) == 0
+    status_doc = json.loads(capsys.readouterr().out)["data"]
+    assert status_doc["outcome"] == "ok"
+    assert status_doc["run"] == f"lab:{remote_dir}"
+    assert [row["engine"] for row in status_doc["membership"]["engines"]] == ["n1", "n2"]
+
+    assert (
+        command.main(
+            ["--format", "json", "fleet", "watch", "--once", "--interval", "0.05", "--fleet", "lab"]
+        )
+        == 0
+    )
+    watch_doc = json.loads(capsys.readouterr().out)["data"]
+    assert watch_doc["run"] == f"lab:{remote_dir}"
+    assert [row["iid"] for row in watch_doc["engines"]] == ["n1", "n2"]
+
+    assert command.main(["--format", "json", "fleet", "explain", "--fleet", "lab"]) == 0
+    explain_doc = json.loads(capsys.readouterr().out)["data"]
+    assert explain_doc["run"] == f"lab:{remote_dir}"
+    assert explain_doc["split"] == {"prefill": 1, "decode": 1}
+
+    assert command.main(["--format", "json", "fleet", "ask", "ping", "--fleet", "lab"]) == 0
+    ask_doc = json.loads(capsys.readouterr().out)["data"]
+    assert ask_doc["reply"] == "hello from lab"
+    assert ask_doc["engines"] == {"prefill": "n1", "decode": "n2"}

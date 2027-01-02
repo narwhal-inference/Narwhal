@@ -1,15 +1,17 @@
+"""Styled `explain`, `logs`, and `journal` tab rows for the terminal app."""
+
 from __future__ import annotations
 
 import os
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ..deployment import logs as deploy_logs
-from ..fleet import explain as fleet_explain
 from ..fleet.names import SavedFleet
-from ..observability import journal_cli
+
+if TYPE_CHECKING:
+    from ..deployment import logs as deploy_logs
 
 TAIL = 400
 LABEL = 30
@@ -40,6 +42,9 @@ def _progress(seen: object, needed: object, show: Callable[[Any], str]) -> str |
 
 
 def explain(state: Mapping[str, Any], target: str) -> list[Row]:
+    """Styled rows summarizing split scoring, demand evidence, and safety guards."""
+    from ..fleet import explain as fleet_explain
+
     document = fleet_explain.build_explanation(state, router="", target=target)
     scoring, evidence, guards = document["scoring"], document["evidence"], document["guards"]
     split, floors = document["split"], document["floors"]
@@ -139,6 +144,9 @@ def _level(text: str) -> str:
 
 
 def logs(root: Path, engine: str) -> list[Row]:
+    """Redacted log rows for a local fleet or a single selected engine."""
+    from ..deployment import logs as deploy_logs
+
     redactor = deploy_logs.build_redactor(os.environ, extra_secrets=deploy_logs.local_secrets(root))
     lines = deploy_logs.read_local_logs(root, redactor, targets=("all",), tail=TAIL)
     chosen = [line for line in lines if not engine or _belongs(line, engine)]
@@ -159,6 +167,9 @@ def _role_token(role: str) -> str:
 
 
 def journal(root: Path, engine: str) -> list[Row]:
+    """Formatted request journal rows for a local fleet or a selected engine."""
+    from ..observability import journal_cli
+
     try:
         path = journal_cli.resolve_journal(None, root)
         found, _ = journal_cli.tail_journal(path, limit=TAIL, follow=False)
@@ -198,6 +209,7 @@ def journal(root: Path, engine: str) -> list[Row]:
 
 
 def elsewhere(view: str, name: str, saved: SavedFleet) -> str:
+    """Guidance line explaining how to read logs or journals of a remote fleet."""
     if saved.host:
         return f"the {view} of this fleet is on {saved.host}; open narwhal there to read it"
     if view == "logs":

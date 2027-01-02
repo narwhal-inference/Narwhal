@@ -78,6 +78,7 @@ def add_commands(commands: Any) -> None:
         default=os.environ.get(make_targets.ALERTMANAGER_ENV) or None,
         help="Alertmanager HTTP origin",
     )
+    up.add_argument("--fleet", metavar="NAME", help="saved fleet name")
 
     status = verbs.add_parser(
         "status",
@@ -91,6 +92,7 @@ def add_commands(commands: Any) -> None:
         default=os.environ.get(make_targets.FLEET_ENV) or make_targets.DEFAULT_FLEET,
         help="fleet label for the Compose project (default: %(default)s)",
     )
+    status.add_argument("--fleet", metavar="NAME", help="saved fleet name")
 
     down = verbs.add_parser(
         "down",
@@ -108,6 +110,7 @@ def add_commands(commands: Any) -> None:
         action="store_true",
         help="remove named Prometheus and Grafana data volumes",
     )
+    down.add_argument("--fleet", metavar="NAME", help="saved fleet name")
 
     targets = verbs.add_parser(
         "targets",
@@ -126,6 +129,7 @@ def add_commands(commands: Any) -> None:
         default=make_targets.DEFAULT_TARGETS_DIR,
         help="output directory for JSON target files (default: %(default)s)",
     )
+    targets.add_argument("--fleet", metavar="NAME", help="saved fleet name")
 
 
 def _up_argv(args: argparse.Namespace) -> list[str]:

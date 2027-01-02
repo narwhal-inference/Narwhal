@@ -1,3 +1,5 @@
+"""Node subprocess host, pipe protocol, and terminal handoff for `narwhal`."""
+
 from __future__ import annotations
 
 import argparse
@@ -45,6 +47,7 @@ CLOSE_S = 2
 
 
 def summaries() -> dict[str, str]:
+    """First-sentence help text for every registered `narwhal` subcommand."""
     from ..command import build_parser
 
     found: dict[str, str] = {}
@@ -63,6 +66,7 @@ def summaries() -> dict[str, str]:
 
 
 def environment(source: Mapping[str, str], reads: int, writes: int) -> dict[str, str]:
+    """Sanitized child environment variables and pipe descriptors for Node."""
     return {
         **{name: source[name] for name in PASSED_ON if name in source},
         "NODE_ENV": "production",
@@ -91,6 +95,7 @@ def _signals() -> Iterator[None]:
 
 
 def usable() -> bool:
+    """Whether `stdin` and `stdout` are an interactive terminal with the UI bundle."""
     return (
         sys.stdin.isatty()
         and sys.stdout.isatty()
@@ -100,6 +105,8 @@ def usable() -> bool:
 
 
 class Host:
+    """Supervisor bridging the Ink Node process, fleet `Board`, and CLI subprocesses."""
+
     def __init__(self, binary: Path, board: Board) -> None:
         self._binary, self._board = binary, board
         self._lock = threading.Lock()
@@ -110,7 +117,22 @@ class Host:
         self._started = threading.Event()
 
     def _send_areas(self) -> None:
-        described = areas.describe(summaries())
+        try:
+            raw = subprocess.check_output(
+                [
+                    sys.executable,
+                    "-P",
+                    "-c",
+                    "import json; from narwhal.app.host import summaries; "
+                    "print(json.dumps(summaries()))",
+                ],
+                text=True,
+                timeout=STOP_S,
+            )
+            found = json.loads(raw)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            found = summaries()
+        described = areas.describe(found)
         self._started.wait()
         self._send({"type": "areas", "areas": described})
 
@@ -221,6 +243,7 @@ class Host:
                 continue
 
     def run(self) -> int | None:
+        """Spawn the Ink UI subprocess, serve protocol messages, and return its status."""
         reads, down = os.pipe()
         up, writes = os.pipe()
         saved = termios.tcgetattr(sys.stdin)
@@ -277,6 +300,7 @@ def open_app(
     find: Callable[[], Path | None] = node.find,
     start: Callable[[Path], int | None] | None = None,
 ) -> int | None:
+    """Launch the terminal app when usable and Node is available, or return None."""
     if not usable():
         return None
     binary = find()
@@ -286,6 +310,7 @@ def open_app(
 
 
 def offer(*, ask: Callable[[str], str] = input, install: Callable[[], bool] = node.install) -> bool:
+    """Prompt to install the packaged Node runtime and return whether it succeeded."""
     if not usable():
         return False
     print(f"\nThe Narwhal app needs Node.js {node.OLDEST} or later, a download of about 60 MB.")

@@ -1,3 +1,5 @@
+"""CLI subcommands `add`, `list`, and `forget` for `narwhal fleets`."""
+
 from __future__ import annotations
 
 import argparse
@@ -21,11 +23,12 @@ ACTIONS = {
 
 
 def add_commands(commands: Any) -> None:
+    """Register `narwhal fleets` and its `add`, `list`, and `forget` subcommands."""
     parser = commands.add_parser(
         "fleets",
         help=DESCRIPTION.removesuffix("."),
         description=DESCRIPTION,
-        epilog=documentation("reference/cli/fleet.md"),
+        epilog=documentation("reference/cli/narwhal.md"),
     )
     actions = parser.add_subparsers(dest="action", required=True)
     made = {}
@@ -49,6 +52,7 @@ def add_commands(commands: Any) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    """Run the selected `narwhal fleets` subcommand and return its exit status."""
     results.set_operation(f"fleets {args.action}")
     try:
         return {"add": _add, "list": _list, "forget": _forget}[args.action](args)

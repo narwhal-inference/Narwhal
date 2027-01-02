@@ -12,11 +12,13 @@ from .conftest import TOKEN, Scripted, answer
 
 
 def text(rows):
+    """Plain strings joined from styled `(text, token)` row segments."""
     return ["".join(part for part, _ in row) for row in rows]
 
 
 @pytest.fixture
 def run(tmp_path):
+    """Local run directory populated with redacted logs and a two-row request journal."""
     root = tmp_path / "dev"
     inner = root / "run-1"
     inner.mkdir(parents=True)

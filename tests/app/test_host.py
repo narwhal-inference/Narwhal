@@ -445,3 +445,151 @@ def test_without_node_the_welcome_view_offers_to_install_it(monkeypatch, capsys,
 
 
 ORIGINAL_OFFER = host.offer
+
+TEN_MINUTES_76_ENGINES = """
+import contextlib, itertools, json, os, pathlib, subprocess, sys, termios, threading, time
+from narwhal.app import host, node
+from narwhal.app.fleets import Board, Source
+
+with contextlib.suppress(OSError):
+    termios.tcsetwinsize(sys.stdout.fileno(), (60, 200))
+
+def dense_tick(tick: int):
+    prefill = [f"n{i}" for i in range(1, 25)]
+    decode = [f"n{i}" for i in range(25, 77)]
+    if tick % 15 == 0 and tick > 0:
+        prefill.append(decode.pop(0))
+    resident = {
+        f"n{i}": {"prefill": (tick + i) % 3, "decode": (tick + i) % 7} for i in range(1, 77)
+    }
+    load = {f"n{i}": round(((tick + i) % 10) / 10.0, 2) for i in range(1, 77)}
+    residency = {f"n{i}": [f"prefix-{j}" for j in range(16)] for i in range(1, 77)}
+    flips = [
+        {"iid": f"n{(k % 76) + 1}", "from": "decode", "to": "prefill", "at": float(k)}
+        for k in range(max(0, tick - 20), tick)
+    ]
+    state = {
+        "schema": "narwhal.state",
+        "journal_run": "run-76",
+        "started_at": 1000.0,
+        "pools": {"prefill": prefill, "decode": decode},
+        "resident": resident,
+        "load": load,
+        "residency": residency,
+        "ejected": [],
+        "draining": [],
+        "quarantined": [],
+        "flips": flips,
+        "ha": {"role": "primary", "epoch": 2, "holder": "r0"},
+        "slo": {"ttft_s": 0.5, "tpot_s": 0.05},
+        "control": {
+            "advisory": False,
+            "decisions": tick + 1,
+            "flips": {"to_prefill": tick // 15, "to_decode": 0},
+            "last_decision": {
+                "result": "held",
+                "reason": "balanced",
+                "prefill": len(prefill),
+                "decode": len(decode),
+                "current_prefill": len(prefill),
+                "current_decode": len(decode),
+            },
+        },
+    }
+    served = (tick + 1) * 12
+    metrics = "\\n".join(
+        [
+            f'narwhal_ttft_seconds_bucket{{le="0.1"}} {served * 0.4:.0f}',
+            f'narwhal_ttft_seconds_bucket{{le="0.25"}} {served * 0.9:.0f}',
+            f'narwhal_ttft_seconds_bucket{{le="0.5"}} {served}',
+            f'narwhal_ttft_seconds_bucket{{le="+Inf"}} {served}',
+            f'narwhal_tpot_seconds_bucket{{le="0.02"}} {served * 0.6:.0f}',
+            f'narwhal_tpot_seconds_bucket{{le="0.05"}} {served}',
+            f'narwhal_tpot_seconds_bucket{{le="+Inf"}} {served}',
+            f"narwhal_served_total {served}",
+            f"narwhal_slo_met_total {served}",
+            f"narwhal_output_tokens_total {served * 64}",
+        ]
+    )
+    return state, metrics
+
+ticks = iter(range(600))
+
+class Feed:
+    about = {}
+    paced = True
+    def fetch(self):
+        time.sleep(0.008)
+        return dense_tick(next(ticks))
+    def close(self):
+        pass
+
+clock = itertools.count().__next__
+src = Source("scale", "/runs/scale", "http://127.0.0.1:18000", ("ab" * 32,), "qwen-72b", 76)
+board = Board(
+    lambda: [src], connect=lambda _: Feed(), interval_s=0.005, discover_s=60.0, clock=clock
+)
+host.PUSH_S = 0.02
+app = host.Host(node.find(), board)
+
+def proc_rss_mb(pid: int) -> dict[str, float]:
+    out = {}
+    for line in pathlib.Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith(("VmRSS:", "VmHWM:")):
+            key, val = line.split(":", 1)
+            out[key] = round(int(val.strip().split()[0]) / 1024.0, 2)
+    return out
+
+def monitor():
+    app._started.wait(10)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        snap = board.snapshot()
+        if snap["fleets"] and (snap["fleets"][0].get("served") or 0) >= 600 * 12:
+            break
+        time.sleep(0.02)
+    app._send(board.snapshot())
+    time.sleep(0.25)
+    children = subprocess.run(
+        ["pgrep", "-f", "-P", str(os.getpid()), "app.mjs"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    node_pid = int(children[0])
+    report = {
+        "served": board.snapshot()["fleets"][0].get("served"),
+        "python": proc_rss_mb(os.getpid()),
+        "node": proc_rss_mb(node_pid),
+    }
+    target = pathlib.Path(os.environ["RSS_REPORT"])
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(report))
+    tmp.replace(target)
+
+threading.Thread(target=monitor, daemon=True).start()
+raise SystemExit(app.run())
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/<pid>/status")
+@needs_node
+def test_76_engines_over_600_ticks_stays_under_200_mb_combined_rss(tmp_path):
+    report_path = tmp_path / "rss.json"
+    session = Session(TEN_MINUTES_76_ENGINES, RSS_REPORT=str(report_path))
+
+    deadline = time.monotonic() + 25
+    while not report_path.is_file():
+        assert time.monotonic() < deadline, session.output[-2000:]
+        session.read()
+    os.write(session.fd, b"q")
+
+    assert session.finish() == 0
+    report = json.loads(report_path.read_text())
+    assert report["served"] == 7200
+    combined_rss = report["python"]["VmRSS"] + report["node"]["VmRSS"]
+    combined_hwm = report["python"]["VmHWM"] + report["node"]["VmHWM"]
+    assert combined_rss < 200.0, report
+    assert combined_hwm < 200.0, report

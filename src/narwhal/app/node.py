@@ -1,3 +1,5 @@
+"""Node.js binary discovery and optional `nodejs-wheel-binaries` installer."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -10,7 +12,7 @@ from pathlib import Path
 OLDEST = 22
 REQUIREMENT = "nodejs-wheel-binaries>=22,<25"
 INSTALL = "pip install 'narwhal-inference[app]'"
-HEAP = ("--max-old-space-size=64", "--max-semi-space-size=2")
+HEAP = ("--max-old-space-size=32", "--max-semi-space-size=1", "--optimize-for-size")
 
 
 def _packaged() -> Path | None:
@@ -39,6 +41,7 @@ def _program(node: Path) -> Path | None:
 
 
 def find() -> Path | None:
+    """Executable path of a packaged or system Node.js 22+ binary, or None."""
     on_path = shutil.which("node")
     for node in (_packaged(), Path(on_path) if on_path else None):
         if node is not None and (program := _program(node)) is not None:
@@ -47,6 +50,7 @@ def find() -> Path | None:
 
 
 def install() -> bool:
+    """Install `nodejs-wheel-binaries` via `pip` and return whether it succeeded."""
     if importlib.util.find_spec("pip") is None:
         return False
     done = subprocess.run([sys.executable, "-m", "pip", "install", REQUIREMENT], check=False)

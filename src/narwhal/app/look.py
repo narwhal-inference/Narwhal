@@ -1,3 +1,5 @@
+"""Rich theme palette and logo serialization for the Ink terminal UI."""
+
 from __future__ import annotations
 
 import dataclasses
@@ -22,6 +24,7 @@ def _color(color: Any) -> str:
 
 
 def token(style: str) -> dict[str, Any]:
+    """Ink `<Text>` style properties converted from a Rich style string."""
     parsed = Style.parse(style or "none")
     found: dict[str, Any] = {}
     if parsed.color is not None:
@@ -45,6 +48,7 @@ def _art(rows: tuple[tuple[str, str], ...]) -> list[list[list[str]]]:
 def describe(
     theme: NarwhalTheme | None = None, *, ascii_only: bool | None = None
 ) -> dict[str, Any]:
+    """Theme tokens, logo art, and color/ASCII flags sent in the `hello` message."""
     palette = active_theme() if theme is None else theme
     muted = palette.no_color or (theme is None and no_color_active())
     tokens = {

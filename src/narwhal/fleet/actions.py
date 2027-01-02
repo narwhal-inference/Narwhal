@@ -16,6 +16,7 @@ import httpx
 
 from ..config.loading import read_engine_spec
 from ..config.serialization import engine_row
+from ..dev.watch import _engine_order
 from ..redaction import credential_name
 from .routers import STATE_PATH, NoController, RouterClient, refusal
 
@@ -326,6 +327,7 @@ async def status(
                     if iid and iid not in live_ids:
                         cordoned_rows.append({"iid": iid, **dict(entry)})
         if cordoned_rows:
+            cordoned_rows.sort(key=lambda item: _engine_order(str(item.get("iid") or "")))
             document["cordoned"] = cordoned_rows
     raw_auto = found["state"].get("autoscaling")
     if isinstance(raw_auto, Mapping) and (
@@ -711,7 +713,11 @@ async def _drain_wave(
         )
     read = time.monotonic() + min(timeout_s, READ_SECONDS)
     before = await _try_view(client, read)
-    members = sorted(row["engine"] for row in engine_rows(before)) if before is not None else []
+    members = (
+        sorted((row["engine"] for row in engine_rows(before)), key=_engine_order)
+        if before is not None
+        else []
+    )
     body: dict[str, Any] = {"wave": True}
     if deadline_s is not None:
         body["deadline_s"] = deadline_s
@@ -751,7 +757,7 @@ async def _drain_wave(
             on_drain_tick=on_drain_tick,
         )
         if not members:
-            real = sorted(iid for iid in waited if iid != "wave")
+            real = sorted((iid for iid in waited if iid != "wave"), key=_engine_order)
             if real:
                 members = real
                 changes = [
@@ -971,9 +977,12 @@ def wave_members(lifecycle: Mapping[str, Any]) -> list[str]:
     if not wave.get("active"):
         return []
     return sorted(
-        iid
-        for iid, engine in (lifecycle.get("engines") or {}).items()
-        if engine.get("wave_id") == wave.get("id")
+        (
+            iid
+            for iid, engine in (lifecycle.get("engines") or {}).items()
+            if engine.get("wave_id") == wave.get("id")
+        ),
+        key=_engine_order,
     )
 
 
@@ -1416,7 +1425,7 @@ async def readmit(
             members = []
     changes: list[dict[str, Any]] = []
     if members:
-        missing = sorted(set(members) - set(engines))
+        missing = sorted(set(members) - set(engines), key=_engine_order)
         if missing:
             error = (
                 f"the router holds a whole-wave restart whose members {', '.join(missing)} "
@@ -1662,7 +1671,9 @@ async def reset(
             )
         change = await _send(client, "POST", MEMBERSHIP_PATH, body, timeout_s=timeout_s, iid=iid)
         changes.append({"action": "join", **change})
-    document, after = await _finish(client, "reset", sorted(configured), changes, timeout_s)
+    document, after = await _finish(
+        client, "reset", sorted(configured, key=_engine_order), changes, timeout_s
+    )
     if after is not None:
         left = [
             row

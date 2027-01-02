@@ -9,6 +9,7 @@ from narwhal.app import areas, host
 
 
 def leaves(parser, path=()):
+    """Leaf subcommand names reachable from `parser`."""
     found = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     if not found:
         return [" ".join(path)]
@@ -27,6 +28,7 @@ def test_every_command_belongs_to_one_area():
 
 
 def parses(parser, argv):
+    """Whether `parser.parse_args(argv)` succeeds without exiting."""
     try:
         parser.parse_args(argv)
     except SystemExit:

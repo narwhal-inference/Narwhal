@@ -1,3 +1,5 @@
+"""Reconnecting SSH and Kubernetes router links for saved fleets in the app."""
+
 from __future__ import annotations
 
 import contextlib
@@ -25,31 +27,46 @@ Answer = tuple[dict[str, Any], str]
 
 
 class Trouble(Exception):
+    """Labeled connection or router failure surfaced in a fleet status row."""
+
     def __init__(self, label: str, detail: str) -> None:
         super().__init__(detail)
         self.label = label
 
 
 class Line(Protocol):
-    @property
-    def about(self) -> Mapping[str, Any]: ...
+    """Protocol for a fleet connection returning router state and Prometheus metrics."""
 
     @property
-    def paced(self) -> bool: ...
+    def about(self) -> Mapping[str, Any]:
+        """Connection metadata including router address, model, slots, and secrets."""
+        ...
 
-    def fetch(self) -> Answer: ...
+    @property
+    def paced(self) -> bool:
+        """Whether `fetch` blocks for its own polling interval."""
+        ...
 
-    def close(self) -> None: ...
+    def fetch(self) -> Answer:
+        """Router state dictionary and Prometheus metrics text."""
+        ...
+
+    def close(self) -> None:
+        """Release sockets, child processes, and HTTP transports."""
+        ...
 
 
 @dataclass(frozen=True)
 class Connection:
+    """Opened reader callback and metadata yielded by a target context manager."""
+
     read: Callable[[], Answer]
     about: Mapping[str, Any] = field(default_factory=dict)
     paced: bool = False
 
 
 def checked(found: httpx.Response) -> httpx.Response:
+    """Validated HTTP response, raising `Trouble` on auth or status failures."""
     if found.status_code in (401, 403):
         raise Trouble("token refused", "the router refused the control token")
     if not found.is_success:
@@ -62,6 +79,8 @@ def _said(error: Exception) -> str:
 
 
 class Held:
+    """Reconnecting wrapper around a context-managed `Connection` with retry backoff."""
+
     def __init__(
         self,
         connect: Callable[[], AbstractContextManager[Connection]],
@@ -78,9 +97,11 @@ class Held:
 
     @property
     def paced(self) -> bool:
+        """Whether the currently open connection paces its own polling."""
         return self._open is not None and self._open.paced
 
     def fetch(self) -> Answer:
+        """Fetch state and metrics, reopening the connection after backoff when closed."""
         if self._open is None and self._clock() < self._again:
             raise self._error
         try:
@@ -108,6 +129,7 @@ class Held:
         self.close()
 
     def close(self) -> None:
+        """Close the active connection context stack."""
         self._open = None
         with contextlib.suppress(Exception):
             self._stack.close()
@@ -115,6 +137,7 @@ class Held:
 
 @contextlib.contextmanager
 def remote(saved: SavedFleet) -> Iterator[Connection]:
+    """Context manager opening an SSH Unix-socket connection to a remote local fleet."""
     run = RemoteRun(saved.host, saved.run)
     try:
         path = run.socket()
@@ -146,6 +169,7 @@ def remote(saved: SavedFleet) -> Iterator[Connection]:
 
 @contextlib.contextmanager
 def deployed(saved: SavedFleet) -> Iterator[Connection]:
+    """Context manager opening SSH port-forwards to a deployed SSH fleet."""
     from ..deployment.spec import fleet_spec
     from ..fleet import cli as fleet_cli
     from ..fleet.routers import RouterClient
@@ -191,6 +215,7 @@ def _run_directory(saved: SavedFleet) -> Path | None:
 
 @contextlib.contextmanager
 def cluster(saved: SavedFleet) -> Iterator[Connection]:
+    """Context manager opening a Kubernetes watch reader for a cluster fleet."""
     from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.kubernetes import cluster as cluster_client
     from ..deployment.spec import fleet_spec
@@ -217,6 +242,7 @@ def cluster(saved: SavedFleet) -> Iterator[Connection]:
 
 
 def line(saved: SavedFleet) -> Held:
+    """Reconnecting `Held` link for a saved remote-local, SSH, or Kubernetes fleet."""
     if saved.host:
         return Held(lambda: remote(saved))
     return Held(lambda: cluster(saved) if saved.target == "kubernetes" else deployed(saved))

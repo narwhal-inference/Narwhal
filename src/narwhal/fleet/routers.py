@@ -152,6 +152,7 @@ class RouterClient:
 
 
 def _run_id(response: httpx.Response | None) -> str:
+    """Journal run identifier reported by a 200 `/narwhal/state` response, or `""`."""
     if response is None or response.status_code != 200:
         return ""
     try:
@@ -163,6 +164,7 @@ def _run_id(response: httpx.Response | None) -> str:
 
 
 def _unconfirmed(url: str, cause: str) -> None:
+    """Print a stderr warning when `url` cannot be confirmed to belong to the same fleet."""
     print(
         f"narwhal: warning: cannot confirm that {url} belongs to the same fleet: {cause}",
         file=sys.stderr,
@@ -175,6 +177,8 @@ def _require_one_fleet(
     *,
     open_client: Callable[..., RouterClient] = RouterClient,
 ) -> None:
+    """Verify that every controlling router in `urls` reports the same `journal_run`."""
+
     async def read() -> dict[str, httpx.Response | None]:
         async with open_client(urls, timeout_s=ONE_FLEET_CHECK_S, headers=dict(headers)) as client:
             first = dict(await client.each(STATE_PATH, ONE_FLEET_CHECK_S))
@@ -197,6 +201,7 @@ def _require_one_fleet(
 
 
 def _controlling(answers: Mapping[str, httpx.Response | None]) -> dict[str, str]:
+    """Router URLs mapped to their `journal_run` values for responses that control a fleet."""
     return {url: run for url, response in answers.items() if (run := _run_id(response))}
 
 

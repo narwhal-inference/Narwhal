@@ -26,7 +26,8 @@ Paths below are relative to `src/narwhal/`:
 | `config/` | Config models, JSON loading, validation, and serialization |
 | `dev/` | Local dev templates, `narwhal deploy --target local`, and `narwhal dev ask`, `watch`, and `demo` |
 | `deployment/` | Engine launch plans and checks, stage runner, process supervision, attestation capture, and `narwhal deploy` |
-| `fleet/` | `narwhal fleet` commands, router pair client, fleet actions, and action log |
+| `fleet/` | `narwhal fleet` and `narwhal fleets` commands, saved fleet names, router pair client, fleet actions, and action log |
+| `app/` | Multi-fleet Ink terminal application (`narwhal` with no arguments), Node subprocess host, fleet polling board, and bundled `app.mjs` |
 | `terminal/` | Shared Rich console, color mode, status chips, key reading, and Braille plotting helpers |
 | `simulation/` | Counterfactual trace replay, profile cards, and `narwhal what-if` |
 | `backends/`, `backends/<name>/` | Engine backend registry and backend implementations |
