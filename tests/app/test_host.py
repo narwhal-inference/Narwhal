@@ -147,16 +147,16 @@ def test_a_command_takes_the_terminal_and_returns_it():
     session = Session(
         OPEN.replace("raise", "host.areas.RUNS['doctor'] = (('card', 'list'),)\nraise")
     )
-    session.until(b"No fleet is running")
+    session.until(b"Deploy a fleet")
 
     session.type(b"/", b"doctor", b"\r", b"\r")
     session.until(b"Press Enter to return")
-    opened = session.output.count(ENTER_SCREEN)
+    returned = len(session.output)
     os.write(session.fd, b"\n")
     deadline = time.monotonic() + 10
-    while session.output.count(ENTER_SCREEN) == opened and time.monotonic() < deadline:
+    while b"Deploy a fleet" not in session.output[returned:] and time.monotonic() < deadline:
         session.read()
-    os.write(session.fd, b"q")
+    session.type(b"q")
 
     assert session.finish() == 0
     assert b"$ narwhal card list" in session.output
@@ -237,7 +237,7 @@ while not stopped.wait(0.05):
 def start_command(code):
     """Open the app and run the doctor entry, which the code replaces."""
     session = Session(STANDS_IN.format(code=code))
-    session.until(b"No fleet is running")
+    session.until(b"Deploy a fleet")
     session.type(b"/", b"doctor", b"\r", b"\r")
     return session
 
