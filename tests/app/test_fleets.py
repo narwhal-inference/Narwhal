@@ -410,3 +410,70 @@ def test_ten_minutes_of_76_engine_samples_slims_older_states_and_bounds_memory(s
     assert abs(end_window_bytes - mid_window_bytes) < 1024
     explain_rows = ["".join(part for part, _ in row) for row in made.view("explain", "")]
     assert any("prefill" in line and "decode" in line for line in explain_rows)
+
+
+def test_event_timeline_records_switches_drains_ejections_takeovers_and_prunes_window(source):
+    clock = [0.0]
+    line = Scripted(
+        answer(
+            10,
+            ("n1", "n2"),
+            ha={"role": "primary", "epoch": 1, "holder": "r1"},
+            flips=[],
+        ),
+        answer(
+            20,
+            ("n1", "n2"),
+            draining=["n2"],
+            ha={"role": "primary", "epoch": 1, "holder": "r1"},
+            flips=[{"iid": "n2", "from": "prefill", "to": "decode", "at": 10.0}],
+            control={"flips": {"to_prefill": 0, "to_decode": 1}},
+        ),
+        answer(
+            30,
+            ("n1",),
+            ejected=["n9"],
+            ha={"role": "primary", "epoch": 2, "holder": "r2"},
+            flips=[{"iid": "n2", "from": "prefill", "to": "decode", "at": 10.0}],
+            control={"flips": {"to_prefill": 0, "to_decode": 1}},
+        ),
+        answer(
+            40,
+            ("n1",),
+            ha={"role": "primary", "epoch": 2, "holder": "r2"},
+            flips=[],
+            control={"flips": {"to_prefill": 0, "to_decode": 1}},
+        ),
+    )
+    made = Tracker(source("prod"), connect=lambda _: line, clock=lambda: clock[0])
+
+    clock[0] = 0.0
+    assert made.poll()
+    clock[0] = 10.0
+    assert made.poll()
+    clock[0] = 25.0
+    assert made.poll()
+
+    events = made.snapshot()["events"]
+    kinds = {item["kind"] for item in events}
+    assert kinds == {"role_switch", "drain", "ejection", "takeover"}
+    assert all(item["fleet"] == "prod" and isinstance(item["age_s"], int) for item in events)
+
+    # Advance past watch.MAX_WINDOW_S (300s): older events are pruned without unbounded growth
+    clock[0] = 400.0
+    assert made.poll()
+    assert made.snapshot()["events"] == []
+
+
+def test_configured_engines_missing_from_membership_appear_as_removed(tmp_path):
+    root = run_directory(tmp_path / "dev", router_url="http://127.0.0.1:18000")
+    (root / "fleet.json").write_text(
+        json.dumps({"engines": [{"iid": "n1"}, {"iid": "n9"}, {"iid": "n3"}]})
+    )
+    [src] = fleets.local_sources([root])
+    made = tracker(src, answer(10))
+
+    snap = made.snapshot()
+    by_id = {item["id"]: item["state"] for item in snap["engines"]}
+    assert by_id == {"n1": "live", "n9": "live", "n3": "removed"}
+    assert made.has("n3")

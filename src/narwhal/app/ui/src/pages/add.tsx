@@ -1,5 +1,6 @@
-import {Frame, glyph, hints, type Row, s} from '../draw.js';
+import {useWindowSize} from 'ink';
 import {useState} from 'react';
+import {across, Frame, glyph, hints, type Row, s, wrap} from '../draw.js';
 import {type PageProps, usePress} from '../nav.js';
 
 const FIELDS = ['where', 'name'] as const;
@@ -17,6 +18,7 @@ const suggest = (where: string) =>
     .replace(/^-+|-+$/g, '');
 
 export function Add({back, save, refused}: PageProps<'add'>) {
+  const {columns} = useWindowSize();
   const [field, setField] = useState<Field>('where');
   const [typed, setTyped] = useState<Record<Field, string>>({where: '', name: ''});
   const values = {where: typed.where, name: typed.name || suggest(typed.where)};
@@ -35,7 +37,7 @@ export function Add({back, save, refused}: PageProps<'add'>) {
     <Frame
       path={['narwhal', 'add a fleet']}
       top={[[s('Add a fleet', 'brand'), s('   it joins the list under this name', 'muted')]]}
-      body={[...FIELDS.map(line), [], ...(refused ? [[s(refused, 'bad')]] : [])]}
+      body={[...FIELDS.map(line), [], ...(refused ? wrap(refused, 'bad', across(columns)) : [])]}
       foot={[[s(HELP[field], 'muted')], hints([['enter', field === 'where' ? 'next' : 'save'], ['tab', 'other field'], ['esc', 'cancel']])]}
     />
   );

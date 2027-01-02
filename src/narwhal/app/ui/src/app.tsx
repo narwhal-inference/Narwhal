@@ -1,20 +1,23 @@
-import {type Key, useApp, useInput} from 'ink';
+import {type Key, useApp, useInput, useWindowSize} from 'ink';
 import {useCallback, useEffect, useReducer, useRef, useState} from 'react';
+import {ACTIONS} from './actions.js';
 import {setLook} from './draw.js';
-import {type PageProps, type Place, type Press, Pressed} from './nav.js';
+import {type ActOptions, type DensityMode, isCompact, type PageProps, type Place, type Press, Pressed} from './nav.js';
 import {Add} from './pages/add.js';
 import {Area} from './pages/area.js';
 import {Find} from './pages/find.js';
 import {Splash, SPLASH_MS} from './pages/splash.js';
 import {Start} from './pages/start.js';
+import {Tools} from './pages/tools.js';
 import {Fleet, Home} from './pages/watch.js';
-import {type Area as AreaOf, type Hello, type Link, PROTOCOL, type Ran, type State, type View} from './protocol.js';
+import {type Area as AreaOf, type Hello, type Link, PROTOCOL, type Ran, type State, type ToolResult, type TunnelItem, type View} from './protocol.js';
 
 const INTERRUPTED = 130;
 const outcome = ({name, status}: Ran) => (status === 0 ? '' : status === INTERRUPTED ? `You stopped narwhal ${name}` : `narwhal ${name} stopped with exit status ${status}`);
 
 export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number}) {
   const {exit, suspendTerminal} = useApp();
+  const {columns, rows} = useWindowSize();
   const [hello, setHello] = useState<Hello | null>(null);
   const [areas, setAreas] = useState<AreaOf[] | null>(null);
   const [seen, setSeen] = useState(splashMs === 0);
@@ -23,6 +26,10 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
   const [status, setStatus] = useState('');
   const [view, setView] = useState<View | null>(null);
   const [refused, setRefused] = useState('');
+  const [busy, setBusy] = useState('');
+  const [density, setDensity] = useState<DensityMode>('auto');
+  const [toolResult, setToolResult] = useState<ToolResult | null>(null);
+  const [tunnels, setTunnels] = useState<TunnelItem[]>([]);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   const memory = useRef<Record<string, unknown>>({});
   const resume = useRef<(() => void) | null>(null);
@@ -39,15 +46,27 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
         } else if (message.type === 'areas') setAreas(message.areas);
         else if (message.type === 'state') setState(message);
         else if (message.type === 'view') setView(message);
-        else if (message.type === 'saved') {
+        else if (message.type === 'acted') {
+          const {action, engine, summary, error} = message;
+          const spec = ACTIONS[action];
+          setBusy('');
+          setRefused(error ? `${spec?.verb ?? action} ${engine} failed: ${error}` : '');
+          setStatus(error ? '' : summary || `${engine} ${spec?.past ?? action}`);
+        } else if (message.type === 'tool_result') {
+          setBusy('');
+          setToolResult(message);
+          setTunnels(message.tunnels);
+          setRefused(message.ok ? '' : message.error);
+          setStatus(message.ok ? message.summary : '');
+        } else if (message.type === 'saved') {
           setRefused(message.error);
           if (message.error) return;
           memory.current['home:fleets'] = {id: message.location, at: 0};
           setStack([{page: 'home'}]);
           setStatus(`${message.name} is saved`);
-        }
-        else {
-          setStatus(outcome(message));
+        } else {
+          const ranNote = outcome(message);
+          if (ranNote) setStatus(ranNote);
           resume.current?.();
         }
       },
@@ -75,13 +94,17 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     const [next] = keys.current;
     if (!next || !hello) return;
     const [input, key] = next;
-    const typing = here.page === 'find' || here.page === 'add';
+    const typing = here.page === 'find' || here.page === 'add' || memory.current['asking'] === true;
     if (loading) {
       if (input === 'q') exit();
       else if (!seen) setSeen(true);
     } else if (!typing && input === 'q') exit();
     else if (!typing && (input === '/' || (key.ctrl && input === 'k'))) setStack([...stack, {page: 'find'}]);
-    else page.current(input, key);
+    else {
+      setStatus('');
+      if (here.page !== 'add') setRefused('');
+      page.current(input, key);
+    }
     keys.current.shift();
     redraw();
   });
@@ -97,10 +120,45 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     state,
     areas,
     version: hello.version,
-    status,
+    status: status || busy,
+    density,
+    toggleDensity: () => setDensity(prev => (isCompact(prev, columns, rows) ? 'comfortable' : 'compact')),
     view,
     look,
     refused,
+    toolResult,
+    tunnels,
+    act: (action: string, fleet: string, engine: string, options?: ActOptions) => {
+      setRefused('');
+      setStatus('');
+      const label = options?.entry || (engine === '@fleet' ? 'fleet' : engine);
+      setBusy(`${ACTIONS[action]?.now ?? action} ${label}`);
+      link.send({
+        type: 'act',
+        action,
+        fleet,
+        engine,
+        ...(options?.entry ? {entry: options.entry} : {}),
+        ...(options?.allow_outage ? {allow_outage: true} : {}),
+      });
+    },
+    tool: (name: string, params: Record<string, unknown>, fleet?: string) => {
+      setRefused('');
+      setStatus('');
+      setBusy(`Running ${name.replace('_', ' ')}`);
+      link.send({type: 'tool', tool: name, params, ...(fleet ? {fleet} : {})});
+    },
+    shell: (params: Record<string, unknown>, fleet?: string) => {
+      setRefused('');
+      setStatus('');
+      void suspendTerminal(
+        () =>
+          new Promise<void>(done => {
+            resume.current = done;
+            link.send({type: 'shell', params, ...(fleet ? {fleet} : {})});
+          }),
+      );
+    },
     save: (name: string, location: string) => {
       setRefused('');
       link.send({type: 'save', name, location});
@@ -109,11 +167,13 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     say: setStatus,
     back: () => {
       setStatus('');
+      memory.current['asking'] = false;
       setStack(places => (places.length > 1 ? places.slice(0, -1) : places));
     },
     go: (place: Place, replace = false) => {
       setStatus('');
       setRefused('');
+      memory.current['asking'] = false;
       if (place.page === 'fleet' && place.engine) memory.current[`fleet:${place.fleet}`] = {id: place.engine, at: 0};
       if (place.page === 'area' && place.command) memory.current[`area:${place.area}`] = {id: place.command, at: 0};
       setStack(places => [...(replace ? places.slice(0, -1) : places), place]);
@@ -134,6 +194,8 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     <Pressed value={page}>
       {here.page === 'fleet' ? (
         <Fleet key={key} place={here} {...shared} />
+      ) : here.page === 'tools' ? (
+        <Tools key={key} place={here} {...shared} />
       ) : here.page === 'area' ? (
         <Area key={key} place={here} {...shared} />
       ) : here.page === 'add' ? (

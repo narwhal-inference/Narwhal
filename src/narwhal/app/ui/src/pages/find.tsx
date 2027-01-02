@@ -9,7 +9,11 @@ export type Hit = {label: string; note: string; place: Place};
 export function search(text: string, state: State, areas: Area[]): Hit[] {
   const all: Hit[] = [
     ...state.fleets.map((fleet): Hit => ({label: fleet.name, note: `fleet, ${fleet.location}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name}})),
-    ...areas.map((area): Hit => ({label: area.title, note: area.note, place: {page: 'area', area: area.id}})),
+    ...areas.map((area): Hit => ({
+      label: area.title,
+      note: area.note,
+      place: area.id === 'tools' ? {page: 'tools'} : {page: 'area', area: area.id},
+    })),
     ...areas.flatMap(area => area.commands.map((command): Hit => ({label: command.name, note: command.summary, place: {page: 'area', area: area.id, command: command.name}}))),
     ...state.fleets.flatMap(fleet => fleet.engines.map((engine): Hit => ({label: `${fleet.name}/${engine.id}`, note: `${engine.role} engine, ${engine.state}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name, engine: engine.id}}))),
   ];

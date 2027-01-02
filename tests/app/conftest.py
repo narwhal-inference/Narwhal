@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import threading
 from collections.abc import Callable
@@ -10,9 +11,11 @@ from typing import Any
 
 import pytest
 
-from narwhal.app.fleets import Source
+from narwhal.app import host
+from narwhal.app.fleets import Board, Source
 
 TOKEN = "ab" * 32
+ASK = ("fleet", "ask", "--target", "local", "--run", "/runs/a")
 
 
 def answer(
@@ -73,3 +76,17 @@ def stand_in(tmp_path: Path) -> Callable[[str], Path]:
         return path
 
     return write
+
+
+@pytest.fixture
+def with_fleet(source: Callable[..., Source], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Host of an app that follows one fleet, and the commands that it ran."""
+    line = Scripted(answer(), repeat=True)
+    board = Board(lambda: [dataclasses.replace(source(), reach=ASK[2:])], connect=lambda _: line)
+    board.refresh()
+    assert line.asked.wait(5)
+    ran: list[Any] = []
+    monkeypatch.setattr(host.Host, "_call", lambda _, argv: ran.append(argv) or 0)
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    yield host.Host(None, board), ran  # type: ignore[arg-type]
+    board.stop()

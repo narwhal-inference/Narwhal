@@ -10,6 +10,8 @@ import type {Areas, Engine, Fleet, Hello, Incoming, Look, Outgoing, State} from 
 
 const UP = '\u001B[A';
 const DOWN = '\u001B[B';
+const RIGHT = '\u001B[C';
+const TAB = '\t';
 const ESC = '\u001B';
 const ENTER = '\r';
 
@@ -41,7 +43,7 @@ const fleet = (name: string, over: Partial<Fleet> = {}): Fleet => ({
   reachable: true,
   waiting: false,
   target: 'local',
-  asks: true,
+  reach: true,
   step_s: 1,
   command: `narwhal dev watch --run /runs/${name}`,
   trouble: '',
@@ -120,6 +122,10 @@ async function open(first: State, {columns = 120, rows = 40, greeting = hello, s
         stdin.type(key);
         await pause();
       }
+    },
+    async see(expected: RegExp) {
+      for (let wait = 0; wait < 60 && !expected.test(this.text()); wait++) await pause(50);
+      assert.match(this.text(), expected);
     },
     close: () => app.unmount(),
   };
@@ -476,10 +482,10 @@ test('the selection stays on its fleet when another one appears', async () => {
 });
 
 test('a fleet on another machine shows where it runs, and ask explains itself', async () => {
-  const ui = await open(state(fleet('lab', {target: 'studio', asks: false})));
-  assert.match(ui.text(), /▸ lab  studio  live/);
+  const ui = await open(state(fleet('lab', {target: 'studio', reach: false})));
+  await ui.see(/▸ lab  studio  live/);
   await ui.press('5');
-  assert.match(ui.text(), /To ask this fleet, open narwhal on studio/);
+  await ui.see(/To ask this fleet, open narwhal on studio/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   ui.close();
 });
@@ -658,4 +664,369 @@ test('role history marks each switch and fills the column', () => {
     ['┃', 'strong'],
   ]);
   assert.equal(widthOf(table([{name: 'a'}, {flex: true, name: 'b'}], [[[['x', '']], history('PP', 'LL')]], 20).at(-1)!), 20);
+});
+
+test('every placement action confirms with Cancel selected by default and reports full refusals', async () => {
+  const mixed = fleet('a', {
+    engines: [
+      engine('n1', 'prefill', 'live'),
+      engine('n2', 'decode', 'draining'),
+      engine('n3', 'standby', 'cordoned'),
+      engine('n4', '-', 'removed'),
+      engine('n5', 'prefill', 'live'),
+    ],
+  });
+  const ui = await open(state(mixed), {columns: 120, rows: 40});
+  await ui.press(ENTER);
+  await ui.see(/n next non-live/);
+
+  // 1. Default Cancel on Enter cancels drain without sending act
+  await ui.press('d');
+  await ui.see(/Drain n1 in a\?[\s\S]*Remaining live prefill engines: 1\.[\s\S]*\[▸ Cancel \]/);
+  await ui.press(ENTER);
+  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+
+  // 2. Drain confirmed via Tab + Enter
+  await ui.press('d', TAB, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'drain', fleet: '/runs/a', engine: 'n1'});
+  ui.deliver({type: 'acted', action: 'drain', fleet: '/runs/a', engine: 'n1', summary: 'drain n1: ok', error: ''});
+  await ui.see(/drain n1: ok/);
+
+  // 3. Cordon, Remove, Restart on live engine n1 (and router refusal reporting full message)
+  await ui.press('c', RIGHT, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'cordon', fleet: '/runs/a', engine: 'n1'});
+  ui.deliver({type: 'acted', action: 'cordon', fleet: '/runs/a', engine: 'n1', error: ''});
+  await pause();
+
+  await ui.press('x', RIGHT, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'remove', fleet: '/runs/a', engine: 'n1'});
+  const longReason = 'router refused removal because active prefill floor requires at least two engines in placement';
+  ui.deliver({type: 'acted', action: 'remove', fleet: '/runs/a', engine: 'n1', error: longReason});
+  await ui.see(/active prefill floor requires at least two engines in placement/);
+
+  await ui.press('r', RIGHT, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'restart', fleet: '/runs/a', engine: 'n1'});
+  ui.deliver({type: 'acted', action: 'restart', fleet: '/runs/a', engine: 'n1', error: ''});
+  await pause();
+
+  // 4. Jump with 'n' to non-live engines: n2 (draining) -> readmit, n3 (cordoned) -> restore, n4 (removed) -> join
+  await ui.press('n');
+  await ui.see(/▸ n2 /);
+  await ui.press('e', TAB, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'readmit', fleet: '/runs/a', engine: 'n2'});
+  ui.deliver({type: 'acted', action: 'readmit', fleet: '/runs/a', engine: 'n2', error: ''});
+  await pause();
+
+  await ui.press('n');
+  await ui.see(/▸ n3 /);
+  await ui.press('o', TAB, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'restore', fleet: '/runs/a', engine: 'n3'});
+  ui.deliver({type: 'acted', action: 'restore', fleet: '/runs/a', engine: 'n3', error: ''});
+  await pause();
+
+  await ui.press('n');
+  await ui.see(/▸ n4 /);
+  await ui.press('g', TAB, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'join', fleet: '/runs/a', engine: 'n4'});
+  ui.deliver({type: 'acted', action: 'join', fleet: '/runs/a', engine: 'n4', error: ''});
+  await pause();
+
+  // 5. Join via --entry file prompt
+  await ui.press(UP, 'g', '/tmp/n6.json', ENTER);
+  await ui.see(/Join entry \/tmp\/n6\.json in a\?[\s\S]*\[▸ Cancel \]/);
+  await ui.press(TAB, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'act', action: 'join', fleet: '/runs/a', engine: '', entry: '/tmp/n6.json'});
+  ui.deliver({type: 'acted', action: 'join', fleet: '/runs/a', engine: '/tmp/n6.json', error: ''});
+  await pause();
+
+  // 6. Router selection -> restart --role router (with allow_outage on single router)
+  await ui.press(DOWN, DOWN, DOWN);
+  await ui.see(/▸ router /);
+  await ui.press('r');
+  await ui.see(/Restart router in a\? Single router without standby/);
+  await ui.press(TAB, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {
+    type: 'act',
+    action: 'restart',
+    fleet: '/runs/a',
+    engine: 'router',
+    allow_outage: true,
+  });
+  ui.deliver({type: 'acted', action: 'restart', fleet: '/runs/a', engine: 'router', error: ''});
+  await pause();
+
+  // 7. Fleet-wide actions: W (drain --wave), R (reset), O (restore --all), A (autoscale --once)
+  for (const [hotkey, expectedAction] of [
+    ['W', 'drain'],
+    ['R', 'reset'],
+    ['O', 'restore'],
+    ['A', 'autoscale'],
+  ] as const) {
+    await ui.press(hotkey, TAB, ENTER);
+    assert.deepEqual(ui.sent.at(-1), {type: 'act', action: expectedAction, fleet: '/runs/a', engine: '@fleet'});
+    ui.deliver({type: 'acted', action: expectedAction, fleet: '/runs/a', engine: 'fleet', error: ''});
+    await pause();
+  }
+  ui.close();
+});
+
+test('76-engine navigation supports sort cycling, non-live jumping, details/logs, and Esc row retention', async () => {
+  const engines = Array.from({length: 76}, (_, idx) => {
+    const id = `n${idx + 1}`;
+    const st = idx === 19 ? 'draining' : idx === 54 ? 'cordoned' : idx === 71 ? 'ejected' : 'live';
+    const role = st === 'cordoned' ? 'standby' : idx % 3 === 0 ? 'decode' : 'prefill';
+    return {...engine(id, role, st), requests: (idx * 7) % 11};
+  });
+  const events = [
+    {fleet: 'a', kind: 'role_switch', engine: 'n12', detail: 'decode to prefill', age_s: 4},
+    {fleet: 'a', kind: 'ejection', engine: 'n72', detail: 'ejected from placement', age_s: 11},
+    {fleet: 'a', kind: 'drain', engine: 'n20', detail: 'draining requests', age_s: 19},
+    {fleet: 'a', kind: 'takeover', engine: 'router-2', detail: 'lease epoch 4', age_s: 45},
+  ];
+  const ui = await open(state(fleet('a', {engines, events})), {columns: 120, rows: 40});
+  await ui.press(ENTER);
+
+  // Jump across non-live engines n20 -> n55 -> n72
+  await ui.press('n');
+  await ui.see(/▸ n20 +prefill[\s\S]*draining/);
+  await ui.press('n');
+  await ui.see(/▸ n55 +standby[\s\S]*cordoned/);
+  await ui.press('n');
+  await ui.see(/▸ n72 +prefill[\s\S]*ejected/);
+
+  // Open details on n72 and return with Esc to exact same row & scroll window
+  const beforeDetails = ui.text();
+  await ui.press(ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'view', fleet: '/runs/a', engine: 'n72', name: 'details'});
+  ui.deliver({type: 'view', fleet: '/runs/a', engine: 'n72', name: 'details', rows: [[['engine n72', 'strong']], [['state   ejected', 'bad']]]});
+  await ui.see(/engine n72/);
+  await ui.press(ESC);
+  await ui.see(/▸ n72 /);
+  assert.equal(
+    ui.text().split('\n').findIndex(line => line.includes('▸ n72')),
+    beforeDetails.split('\n').findIndex(line => line.includes('▸ n72')),
+  );
+
+  // Open logs with 'l' and return with Esc to exact same row
+  await ui.press('l');
+  assert.deepEqual(ui.sent.at(-1), {type: 'view', fleet: '/runs/a', engine: 'n72', name: 'logs'});
+  await ui.press(ESC);
+  await ui.see(/▸ n72 /);
+
+  // Cycle sort modes with 's': engine -> state -> requests -> role -> engine
+  await ui.press('s');
+  await ui.see(/engine \(state\)/);
+  await ui.see(/▸ n72 /);
+  await ui.press('s');
+  await ui.see(/engine \(requests\)/);
+  await ui.press('s');
+  await ui.see(/engine \(role\)/);
+  await ui.press('s');
+  assert.doesNotMatch(ui.text(), /engine \(/);
+
+  // Open rolling event timeline ('7')
+  await ui.press('7');
+  await ui.see(/role switch[\s\S]*n12[\s\S]*4s ago/);
+  await ui.see(/ejection[\s\S]*n72[\s\S]*11s ago/);
+  await ui.see(/drain[\s\S]*n20[\s\S]*19s ago/);
+  await ui.see(/takeover[\s\S]*router-2[\s\S]*45s ago/);
+  await ui.press(ESC);
+  await ui.see(/▸ n72 /);
+  ui.close();
+});
+
+test('compact density fits 8 engines and all 3 chart figures in 80x24 and toggles with v', async () => {
+  const eight = Array.from({length: 8}, (_, idx) => engine(`n${idx + 1}`, idx < 4 ? 'prefill' : 'decode'));
+  const richFleet = fleet('a', {
+    engines: eight,
+    switch_frames: [1, 3],
+    figures: {
+      ttft_s: {p50: 0.12, p95: 0.35, series: [0.15, 0.22, 0.31, 0.35], p50_series: [0.09, 0.1, 0.11, 0.12]},
+      tpot_s: {p50: 0.02, p95: 0.04, series: [0.02, 0.025, 0.035, 0.04], p50_series: [0.015, 0.018, 0.02, 0.02]},
+      requests_per_second: {value: 14.2, series: [8, 10, 12, 14.2]},
+      output_tokens_per_second: {value: 420.5, series: [250, 310, 390, 420.5]},
+    },
+  });
+  const ui = await open(state(richFleet), {columns: 80, rows: 24});
+  await ui.press(ENTER);
+
+  // All 8 engines and all 4 figure rows fit simultaneously in 80x24 without pagination
+  for (let i = 1; i <= 8; i++) await ui.see(new RegExp(`\\bn${i}\\b`));
+  for (const fig of [/time to first token/, /time per output token/, /requests per second/, /output tokens per second/]) {
+    await ui.see(fig);
+  }
+  assert.doesNotMatch(ui.text(), /of \d+ targets/);
+
+  // Charts screen ('6') fits all 3 figures (TTFT, TPOT, Throughput) with scale, time axis, SLO, and switch markers
+  await ui.press('6');
+  await ui.see(/TTFT[\s\S]*SLO 500ms/);
+  await ui.see(/TPOT[\s\S]*SLO 30ms \(OVER SLO\)/);
+  await ui.see(/Throughput[\s\S]*tok\/s 420\.5/);
+  await ui.see(/▲/);
+  await ui.see(/now/);
+
+  // Operator toggles density with 'v'
+  await ui.press('v');
+  await ui.see(/Time to first token \(TTFT\)/);
+  await ui.press('v');
+  await ui.see(/TTFT  p50/);
+  ui.close();
+});
+
+const LOOK_MODES: [name: string, look: Look][] = [
+  ['dark', {theme: 'dark', tokens: {ok: {color: 'green'}, bad: {color: 'red'}, warn: {color: 'yellow'}, info: {color: 'cyan'}, prefill_pill: {backgroundColor: 'cyan'}}, emblem: [], splash: [], ascii: false, muted: false}],
+  ['light', {theme: 'light', tokens: {ok: {color: '#15803d'}, bad: {color: '#b91c1c'}, warn: {color: '#b45309'}, info: {color: '#0369a1'}, prefill_pill: {backgroundColor: '#bae6fd'}}, emblem: [], splash: [], ascii: false, muted: false}],
+  ['no_color', {theme: 'dark', tokens: {}, emblem: [], splash: [], ascii: false, muted: true}],
+  ['ascii', {theme: 'dark', tokens: {}, emblem: [], splash: [], ascii: true, muted: true}],
+];
+
+for (const [columns, rows] of [
+  [80, 24],
+  [120, 40],
+  [200, 60],
+] as const) {
+  for (const [modeName, modeLook] of LOOK_MODES) {
+    test(`watch and charts render legibly at ${columns}x${rows} in ${modeName}`, async () => {
+      const eight = Array.from({length: 8}, (_, idx) =>
+        engine(`n${idx + 1}`, idx < 4 ? 'prefill' : 'decode', idx === 7 ? 'draining' : 'live'),
+      );
+      const sample = fleet('alpha', {
+        engines: eight,
+        switch_frames: [1, 2],
+        figures: {
+          ttft_s: {p50: 0.12, p95: 0.25, series: [0.12, 0.18, 0.22, 0.25], p50_series: [0.08, 0.1, 0.11, 0.12]},
+          tpot_s: {p50: 0.02, p95: 0.045, series: [0.02, 0.03, 0.04, 0.045], p50_series: [0.015, 0.018, 0.019, 0.02]},
+          requests_per_second: {value: 12.5, series: [6, 9, 11, 12.5]},
+          output_tokens_per_second: {value: 360.0, series: [180, 240, 310, 360]},
+        },
+      });
+      const ui = await open(state(sample), {columns, rows, greeting: {...hello, look: modeLook}});
+      await ui.press(ENTER);
+
+      const checkBounds = (screen: string) => {
+        const lines = screen.trimEnd().split('\n');
+        assert.ok(lines.length <= rows, `${modeName} ${columns}x${rows}: ${lines.length} lines`);
+        assert.ok(lines.every(line => widthOf([[line, '']]) <= columns), `${modeName} ${columns}x${rows}: line too wide`);
+        if (modeName === 'ascii') {
+          assert.ok([...screen].every(ch => ch.charCodeAt(0) < 128), `non-ASCII glyph in ${screen}`);
+        }
+      };
+
+      const watchText = ui.text();
+      checkBounds(watchText);
+      assert.match(watchText, /n1[\s\S]*n8[\s\S]*draining/);
+      if (modeLook.muted) assert.match(watchText, /\[4 prefill\]\[4 decode\]/);
+
+      await ui.press('6');
+      const chartText = ui.text();
+      checkBounds(chartText);
+      assert.match(chartText, /TTFT/);
+      assert.match(chartText, /TPOT/);
+      assert.match(chartText, /Throughput/);
+      assert.match(chartText, /OVER SLO/);
+      assert.match(chartText, /now/);
+      assert.match(chartText, modeName === 'ascii' ? /\^/ : /▲/);
+      ui.close();
+    });
+  }
+}
+
+test('tools screen covers files, monitoring, persistent tunnels, host shells, and bundle preview/confirm', async () => {
+  const ui = await open(state(fleet('a')), {columns: 120, rows: 40});
+  await ui.press('8');
+  await ui.see(/narwhal · tools · files/);
+
+  // 1. Validate file -> displays line-numbered problems
+  await ui.press(DOWN, DOWN, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'tool', tool: 'config_validate', params: {path: 'narwhal-fleet.yaml'}, fleet: '/runs/a'});
+  ui.deliver({
+    type: 'tool_result',
+    tool: 'config_validate',
+    ok: false,
+    summary: '',
+    error: 'Invalid fleet file',
+    rows: [[['  line 14:5  unknown spec.engines key \'bogus\'', 'bad']]],
+    data: {},
+    tunnels: [],
+  });
+  await ui.see(/line 14:5/);
+
+  // 2. Monitoring -> displays Grafana URL
+  await ui.press('2', DOWN, DOWN, ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'tool', tool: 'observe_status', params: {fleet_name: 'a'}, fleet: '/runs/a'});
+  ui.deliver({
+    type: 'tool_result',
+    tool: 'observe_status',
+    ok: true,
+    summary: 'Monitoring running (Grafana http://127.0.0.1:3000)',
+    error: '',
+    rows: [[['Grafana URL       http://127.0.0.1:3000', 'info']]],
+    data: {grafana_url: 'http://127.0.0.1:3000'},
+    tunnels: [],
+  });
+  await ui.see(/http:\/\/127\.0\.0\.1:3000/);
+
+  // 3. Open tunnel -> stays listed across navigation to Watch and back to Tools
+  await ui.press('3', DOWN, DOWN, DOWN, ENTER);
+  assert.equal((ui.sent.at(-1) as {type: string; tool?: string}).tool, 'tunnel_open');
+  const activeTun = {
+    id: 't1',
+    target: 'ssh',
+    service: 'router',
+    local_port: 18080,
+    local_url: 'http://127.0.0.1:18080',
+    remote_port: 8000,
+    remote_target: 'lab:127.0.0.1:8000',
+    reassigned: true,
+    active: true,
+    status: 'reassigned from :8000',
+  };
+  ui.deliver({
+    type: 'tool_result',
+    tool: 'tunnel_open',
+    ok: true,
+    summary: 'Opened tunnel(s): http://127.0.0.1:18080',
+    error: '',
+    rows: [[['  [t1] router http://127.0.0.1:18080', 'ok']]],
+    data: {},
+    tunnels: [activeTun],
+  });
+  await ui.see(/1 active tunnel\(s\)/);
+  await ui.press(ESC);
+  await ui.see(/▸ a /);
+  await ui.press('8');
+  await ui.see(/Close t1 \(http:\/\/127\.0\.0\.1:18080\)/);
+
+  // 4. Host shell -> suspends terminal and resumes on exact same Tools -> shell screen
+  await ui.press('4', DOWN, DOWN, DOWN, DOWN, ENTER);
+  await pause(80);
+  assert.equal((ui.sent.at(-1) as {type: string}).type, 'shell');
+  ui.deliver({type: 'ran', name: 'ssh lab', status: 0});
+  await pause(80);
+  await ui.see(/narwhal · tools · shell/);
+
+  // 5. Support bundle -> preview first, default Cancel on Write, then confirm Write
+  await ui.press('5', DOWN, DOWN, DOWN, DOWN, ENTER);
+  assert.equal((ui.sent.at(-1) as {tool?: string}).tool, 'bundle_preview');
+  ui.deliver({
+    type: 'tool_result',
+    tool: 'bundle_preview',
+    ok: true,
+    summary: 'Preview ready: 6 source(s), 1 excluded, 3 redaction(s)',
+    error: '',
+    rows: [[['Sources  6 included, 1 excluded, 3 redaction(s) in local files', 'info']]],
+    data: {},
+    tunnels: [activeTun],
+  });
+  await ui.see(/3 redaction\(s\) in local files/);
+
+  const countBefore = ui.sent.length;
+  await ui.press(DOWN, ENTER);
+  await ui.see(/Write redacted support bundle[\s\S]*\[▸ Cancel \]/);
+  await ui.press(ENTER);
+  assert.equal(ui.sent.length, countBefore);
+
+  await ui.press(ENTER, TAB, ENTER);
+  assert.equal((ui.sent.at(-1) as {tool?: string}).tool, 'bundle_collect');
+  ui.close();
 });

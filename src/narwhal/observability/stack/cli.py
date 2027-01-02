@@ -20,7 +20,7 @@ from ...terminal.console import chip, interactive_console, osc8_link
 from . import make_targets
 from .start import cli as start_cli
 from .start.readiness import DEFAULT_READY_TIMEOUT_S
-from .start.services import StartupError
+from .start.services import StartupError, configured_services
 from .start.stack import ComposeStack, compose_problem
 
 
@@ -241,6 +241,134 @@ def _normalize_docker_error(exc: Exception) -> StartupError:
         )
         return StartupError(f"command exceeded {exc.timeout:g}s: {cmd}")
     return StartupError(str(exc))
+
+
+def _grafana_url(document: Mapping[str, Any], env: Mapping[str, str] | None = None) -> str:
+    """Grafana HTTP URL reported by `services` or configured in `env`."""
+    for row in document.get("services") or ():
+        if isinstance(row, Mapping) and row.get("service") == "grafana" and row.get("url"):
+            return str(row["url"])
+    active_env = os.environ if env is None else env
+    for svc in configured_services(active_env):
+        if svc.name == "grafana":
+            return svc.listener.url
+    return "http://127.0.0.1:3000"
+
+
+def stack_status(
+    fleet_name: str = "",
+    *,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Inspect monitoring stack status and return the structured payload with `grafana_url`."""
+    active_env = os.environ if env is None else env
+    fleet = _validate_fleet_name(fleet_name or active_env.get(make_targets.FLEET_ENV) or "")
+    try:
+        stack = _open_stack(fleet, env=active_env)
+        document = dict(stack.status())
+    except (
+        StartupError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        OSError,
+        json.JSONDecodeError,
+    ) as exc:
+        raise _normalize_docker_error(exc) from None
+    document.setdefault("grafana_url", _grafana_url(document, active_env))
+    return document
+
+
+def stack_up(
+    fleet_name: str = "",
+    *,
+    router_urls: tuple[str, ...] | list[str] = (),
+    targets_url: str | None = None,
+    ready_timeout: float = DEFAULT_READY_TIMEOUT_S,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Start the monitoring stack, wait for collection, and return status with `grafana_url`."""
+    import contextlib
+    import io
+
+    active_env = os.environ if env is None else env
+    if ready_timeout <= 0:
+        raise ValueError("--ready-timeout must be positive")
+    routers = list(router_urls) or [active_env.get(make_targets.ROUTER_URL_ENV, "")]
+    if not make_targets.router_urls(routers):
+        raise ValueError(f"--router-url or {make_targets.ROUTER_URL_ENV} is required")
+    fleet = _validate_fleet_name(fleet_name or active_env.get(make_targets.FLEET_ENV) or "")
+    try:
+        contract = make_targets.load_contract(
+            routers,
+            targets_url
+            if targets_url is not None
+            else active_env.get(make_targets.TARGETS_URL_ENV),
+            sidecars=[active_env.get(make_targets.SIDECAR_URLS_ENV, "")],
+            fleet=fleet,
+            alertmanager=active_env.get(make_targets.ALERTMANAGER_ENV) or None,
+            witness=active_env.get(make_targets.WITNESS_URL_ENV) or None,
+            gpus=[active_env.get(make_targets.ENGINE_GPUS_ENV, "")],
+        )
+        if problem := compose_problem():
+            raise StartupError(problem)
+        stack = ComposeStack(env=active_env, fleet=contract.fleet)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            launched = start_cli.start(active_env, stack, contract, timeout_s=ready_timeout)
+        services = configured_services(active_env)
+        rows = [
+            {
+                "service": svc.name,
+                "state": "running",
+                "url": svc.listener.url,
+                "container_id": launched[svc.name].cid[:12] if svc.name in launched else "",
+            }
+            for svc in services
+        ]
+        document: dict[str, Any] = {
+            "fleet": contract.fleet,
+            "project": stack.project,
+            "status": "running",
+            "services": rows,
+        }
+        document["grafana_url"] = _grafana_url(document, active_env)
+        return document
+    except (
+        StartupError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        OSError,
+        json.JSONDecodeError,
+    ) as exc:
+        raise _normalize_docker_error(exc) from None
+
+
+def stack_down(
+    fleet_name: str = "",
+    *,
+    volumes: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Stop the monitoring stack and return the structured teardown payload."""
+    active_env = os.environ if env is None else env
+    fleet = _validate_fleet_name(fleet_name or active_env.get(make_targets.FLEET_ENV) or "")
+    try:
+        stack = _open_stack(fleet, env=active_env)
+        stack.down(volumes=volumes)
+    except (
+        StartupError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        OSError,
+    ) as exc:
+        raise _normalize_docker_error(exc) from None
+    return {
+        "fleet": fleet,
+        "project": stack.project,
+        "status": "stopped",
+        "volumes_removed": volumes,
+        "grafana_url": _grafana_url({}, active_env),
+    }
 
 
 def _run_status(args: argparse.Namespace) -> int:

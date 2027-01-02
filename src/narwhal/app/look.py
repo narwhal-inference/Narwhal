@@ -60,6 +60,7 @@ def describe(
         tokens["chosen"] = {**tokens["info"], "bold": True}
     plain = bool(Console().options.ascii_only) if ascii_only is None else ascii_only
     return {
+        "theme": palette.kind,
         "tokens": tokens,
         "emblem": [] if plain else _art(SMALL),
         "splash": [] if plain else _art(LARGE),

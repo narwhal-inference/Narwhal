@@ -19,10 +19,13 @@ from typing import Any, TextIO
 
 from .. import __version__
 from ..fleet import names
+from ..redaction import Redactor
 from ..terminal.console import color_mode, theme_mode
 from ..terminal.help_formatter import _SENTENCE_SPLIT
 from . import areas, look, node
+from .actions import ACTIONS, FLEET_TARGET, ROUTER_TARGETS, Runner
 from .fleets import Board
+from .tools import Toolbox
 
 PROTOCOL = 1
 UI = Path(__file__).with_name("app.mjs")
@@ -107,7 +110,7 @@ def usable() -> bool:
 class Host:
     """Supervisor bridging the Ink Node process, fleet `Board`, and CLI subprocesses."""
 
-    def __init__(self, binary: Path, board: Board) -> None:
+    def __init__(self, binary: Path, board: Board, *, tools: Toolbox | None = None) -> None:
         self._binary, self._board = binary, board
         self._lock = threading.Lock()
         self._views: queue.Queue[dict[str, Any] | None] = queue.Queue()
@@ -115,6 +118,8 @@ class Host:
         self._out: TextIO | None = None
         self._ready = False
         self._started = threading.Event()
+        self._runner = Runner(_command)
+        self._tools = tools if tools is not None else Toolbox()
 
     def _send_areas(self) -> None:
         try:
@@ -161,11 +166,11 @@ class Host:
         }
 
     @staticmethod
-    def _call(argv: areas.Argv) -> int:
+    def _call_process(argv: list[str], *, env: Mapping[str, str] | None = None) -> int:
         interrupted = threading.Event()
         before = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
         try:
-            process = subprocess.Popen(_command(argv))
+            process = subprocess.Popen(argv, env=None if env is None else dict(env))
             try:
                 status = process.wait()
             finally:
@@ -177,11 +182,17 @@ class Host:
             signal.signal(signal.SIGINT, before)
         return INTERRUPTED if interrupted.is_set() else status
 
+    @classmethod
+    def _call(cls, argv: areas.Argv) -> int:
+        return cls._call_process(_command(argv))
+
     def _commands(self, name: str, fleet: object) -> tuple[areas.Argv, ...]:
         if name != "ask":
             return areas.RUNS.get(name, ())
         tracker = self._board.tracker(str(fleet))
-        return (tracker.source.ask,) if tracker is not None and tracker.source.ask else ()
+        if tracker is None or not tracker.source.reach:
+            return ()
+        return (("fleet", "ask", *tracker.source.reach),)
 
     def _run(self, name: str, fleet: object = None) -> None:
         status = 0
@@ -197,17 +208,143 @@ class Host:
         self._send(self._board.snapshot())
 
     def _handle(self, message: dict[str, Any]) -> None:
-        if message.get("type") == "ready":
+        kind = message.get("type")
+        if kind == "ready":
             self._ready = True
             self._send(self._hello())
             self._send(self._board.snapshot())
             self._started.set()
-        elif message.get("type") == "run":
+        elif kind == "run":
             self._run(str(message.get("name")), message.get("fleet"))
-        elif message.get("type") == "view":
+        elif kind == "view":
             self._views.put(message)
-        elif message.get("type") == "save":
+        elif kind == "save":
             self._save(str(message.get("name")), str(message.get("location")))
+        elif kind == "act":
+            self._act(
+                str(message.get("action") or ""),
+                str(message.get("fleet") or ""),
+                str(message.get("engine") or ""),
+                entry=str(message.get("entry") or ""),
+                allow_outage=bool(message.get("allow_outage", False)),
+            )
+        elif kind == "tool":
+            raw_params = message.get("params")
+            params: Mapping[str, Any] = raw_params if isinstance(raw_params, Mapping) else {}
+            self._tool(str(message.get("tool") or ""), params, str(message.get("fleet") or ""))
+        elif kind == "shell":
+            raw_params = message.get("params")
+            params = raw_params if isinstance(raw_params, Mapping) else {}
+            self._shell(params, str(message.get("fleet") or ""))
+
+    def _valid_target(self, tracker: Any, action: str, target: str, entry: str) -> bool:
+        if target.startswith("-") or entry.startswith("-"):
+            return False
+        if action in ("reset", "autoscale"):
+            return target in ("", FLEET_TARGET)
+        if action in ("drain", "restore") and target == FLEET_TARGET:
+            return True
+        if action == "join":
+            return bool(entry or target)
+        if target in ROUTER_TARGETS:
+            return action == "restart"
+        return bool(target) and bool(tracker.has(target))
+
+    def _act(
+        self,
+        action: str,
+        fleet: str,
+        engine: str,
+        *,
+        entry: str = "",
+        allow_outage: bool = False,
+    ) -> None:
+        shown_target = entry or ("fleet" if engine in ("", FLEET_TARGET) else engine)
+        answer = {"type": "acted", "action": action, "fleet": fleet, "engine": shown_target}
+        tracker = self._board.tracker(fleet)
+        if action not in ACTIONS or tracker is None or not tracker.source.reach:
+            self._send({**answer, "summary": "", "error": "this fleet cannot be changed from here"})
+        elif not self._valid_target(tracker, action, engine, entry):
+            self._send({**answer, "summary": "", "error": f"{engine} is no longer in this fleet"})
+        elif self._runner.busy:
+            self._send({**answer, "summary": "", "error": f"{self._runner.title} is still running"})
+        else:
+            secrets = Redactor(tracker.source.tokens)
+
+            def finished(summary: str, error: str = "") -> None:
+                with contextlib.suppress(Exception):
+                    tracker.poll()
+                self._send(self._board.snapshot())
+                self._send(
+                    {
+                        **answer,
+                        "summary": secrets.text(summary),
+                        "error": secrets.text(error),
+                    }
+                )
+
+            started = False
+            try:
+                self._runner.start(
+                    action,
+                    engine,
+                    tracker.source.reach,
+                    finished,
+                    entry=entry,
+                    allow_outage=allow_outage,
+                )
+                started = True
+            finally:
+                if not started:
+                    pass
+
+    def _secrets_for(self, fleet: str) -> tuple[str, ...]:
+        tracker = self._board.tracker(fleet) if fleet else None
+        return tracker.source.tokens if tracker is not None else ()
+
+    def _tool(self, tool: str, params: Mapping[str, Any], fleet: str) -> None:
+        secrets = self._secrets_for(fleet)
+
+        def job() -> None:
+            result = self._tools.execute(tool, params, secrets=secrets)
+            self._send(result)
+
+        threading.Thread(target=job, name="app-tool", daemon=True).start()
+
+    def _shell(self, params: Mapping[str, Any], fleet: str) -> None:
+        secrets = Redactor(self._secrets_for(fleet))
+        cleanup: Callable[[], None] | None = None
+        label = "deploy shell"
+        error = ""
+        status = 1
+        try:
+            argv, client_env, cleanup, label = self._tools.prepare_shell(params)
+            status = self._call_process(argv, env=client_env)
+        except Exception as exc:
+            error = secrets.text(str(exc) or type(exc).__name__)
+        finally:
+            if cleanup is not None:
+                with contextlib.suppress(OSError):
+                    cleanup()
+        self._board.refresh()
+        summary = f"Closed host shell ({label})" if status == 0 and not error else ""
+        shell_err = error or (f"{label} exited with status {status}" if status else "")
+        self._send(
+            {
+                "type": "tool_result",
+                "tool": "shell",
+                "ok": status == 0 and not shell_err,
+                "summary": summary,
+                "error": shell_err,
+                "rows": [
+                    [(summary or shell_err, "ok" if status == 0 and not shell_err else "bad")]
+                ],
+                "data": {"status": status, "label": label},
+                "tunnels": self._tools.list_tunnels(),
+            }
+        )
+        self._send({"type": "ran", "name": label, "status": 0 if not shell_err else status})
+        self._send(self._board.snapshot())
 
     def _save(self, name: str, location: str) -> None:
         answer = {"type": "saved", "name": name, "location": "", "error": ""}
@@ -273,6 +410,7 @@ class Host:
                 self._serve()
                 status = child.wait()
             finally:
+                self._tools.close_all()
                 self._board.stop()
                 self._started.set()
                 self._views.put(None)
@@ -294,6 +432,7 @@ class Host:
                         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
         if not self._ready:
             return None
+        self._runner.finish()
         if status:
             print(f"narwhal: the app stopped (exit {status})", file=sys.stderr)
             return 1
