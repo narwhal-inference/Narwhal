@@ -500,3 +500,98 @@ def test_multi_fleet_logs_follow_streams_live_lines_across_fleets(two_saved_flee
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_multi_fleet_logs_follow_keeps_streaming_healthy_fleet_after_peer_eof(
+    two_saved_fleets, tmp_path
+):
+    import signal
+    import subprocess
+    import time
+
+    good_dir, _bad_dir = two_saved_fleets
+    pods_json = json.dumps(
+        {
+            "items": [
+                {
+                    "metadata": {
+                        "name": "router-0",
+                        "labels": {"app.kubernetes.io/component": "router"},
+                    },
+                    "spec": {"containers": [{"name": "router"}]},
+                }
+            ]
+        }
+    )
+    fake_kubectl = tmp_path / "fake-kubectl"
+    fake_kubectl.write_text(
+        "#!/bin/sh\n"
+        'if [ "$3" = "get" ]; then\n'
+        f"  printf '%s\\n' '{pods_json}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'printf "2027-01-01T00:00:01Z k8s-one-shot-eof\\n"\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_kubectl.chmod(0o755)
+    names.add("k8s-eof", None, "narwhal-eof")
+
+    env = dict(os.environ)
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    env["NARWHAL_KUBECTL"] = str(fake_kubectl)
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "narwhal.command",
+            "--color",
+            "never",
+            "fleet",
+            "logs",
+            "routers",
+            "--tail",
+            "1",
+            "--follow",
+            "--fleet",
+            "good,k8s-eof",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    seen_lines: list[str] = []
+    line_arrived = threading.Event()
+
+    def reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            seen_lines.append(line)
+            line_arrived.set()
+
+    threading.Thread(target=reader, daemon=True).start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and "k8s-one-shot-eof" not in "".join(seen_lines):
+            line_arrived.wait(0.05)
+            line_arrived.clear()
+        threading.Event().wait(0.3)
+        assert proc.poll() is None, "peer stream EOF stopped healthy fleet logs --follow"
+        with (good_dir / "run-1" / "router.log").open("a", encoding="utf-8") as fh:
+            fh.write("live-after-peer-eof\n")
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline and "live-after-peer-eof" not in "".join(seen_lines):
+            line_arrived.wait(0.05)
+            line_arrived.clear()
+        joined = "".join(seen_lines)
+        assert "k8s-one-shot-eof" in joined
+        assert "live-after-peer-eof" in joined
+        proc.send_signal(signal.SIGINT)
+        proc.wait(timeout=3.0)
+        assert proc.returncode == 130
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

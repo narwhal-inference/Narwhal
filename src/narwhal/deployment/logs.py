@@ -249,12 +249,15 @@ def multiplex_streams(
         return limited
 
     out_q: queue.Queue[LogLine | BaseException | None] = queue.Queue()
-    stop = stop_event if stop_event is not None else threading.Event()
+    local_stop = threading.Event()
+
+    def stopping() -> bool:
+        return local_stop.is_set() or (stop_event is not None and stop_event.is_set())
 
     def worker(source: str, role: str, iterator: Iterator[str]) -> None:
         try:
             for raw in iterator:
-                if stop.is_set():
+                if stopping():
                     break
                 out_q.put(_redact_line(source, role, raw, redactor))
         except BaseException as exc:
@@ -273,7 +276,7 @@ def multiplex_streams(
     first_error: BaseException | None = None
     try:
         while finished < len(threads):
-            if stop.is_set():
+            if stopping():
                 break
             try:
                 item = out_q.get(timeout=0.1)
@@ -285,13 +288,13 @@ def multiplex_streams(
             if isinstance(item, BaseException):
                 if first_error is None:
                     first_error = item
-                stop.set()
+                local_stop.set()
                 continue
             collected.append(item)
             if on_line is not None:
                 on_line(item)
     finally:
-        stop.set()
+        local_stop.set()
         for proc in procs or ():
             if proc.poll() is None:
                 with contextlib.suppress(OSError):
