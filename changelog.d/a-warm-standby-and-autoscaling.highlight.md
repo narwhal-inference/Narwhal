@@ -1,1 +1,0 @@
-**Warm standby and fleet autoscaling:** `spec.engines.warmStandby` and `spec.autoscaling` free GPU memory on idle engines and scale unpinned capacity from live demand, cutting 8x B200 vLLM Qwen3-235B diurnal GPU-hours by 31.3%.

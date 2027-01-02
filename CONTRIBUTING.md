@@ -2,7 +2,7 @@
 
 ## Before you start
 
-Search existing discussions, open issues, and pull requests before posting. Use [Discussions](https://github.com/narwhal-inference/Narwhal/discussions) to report bugs, propose features, suggest documentation fixes, or ask questions. Maintainers open an issue once they confirm a report or proposal.
+Search existing discussions, open issues, and pull requests before posting. Use [Discussions](https://github.com/narwhal-inference/Narwhal/discussions) to report bugs, propose features, suggest documentation fixes, or ask questions. Maintainers open an issue once they confirm a report or proposal. For quick help, join the [Discord server](https://discord.gg/FUATWZC4Px).
 
 To take an open issue, comment with your planned approach and wait for a maintainer to assign you. External contributors may hold at most one assigned open issue and one open pull request at a time. Automation closes external pull requests without an assigned open issue or above the one-PR limit.
 

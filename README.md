@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 license">
   <a href="https://scorecard.dev/viewer/?uri=github.com/narwhal-inference/Narwhal"><img src="https://api.scorecard.dev/projects/github.com/narwhal-inference/Narwhal/badge" alt="OpenSSF Scorecard"></a>
   <a href="https://docs.narwhal-inference.com/"><img src="https://img.shields.io/badge/Documentation-0f766e" alt="Documentation"></a>
+  <a href="https://discord.gg/FUATWZC4Px"><img src="https://img.shields.io/badge/Discord-0f766e" alt="Discord"></a>
 </p>
 
 ## What is Narwhal?
@@ -178,6 +179,7 @@ On SSH hosts, `narwhal deploy init` generates a NarwhalFleet file for your hosts
 
 <p align="center">
   <a href="https://github.com/narwhal-inference/Narwhal/discussions"><img src="https://img.shields.io/badge/community-Discussions-0f766e" alt="Discussions"></a>
+  <a href="https://discord.gg/FUATWZC4Px"><img src="https://img.shields.io/badge/community-Discord-0f766e" alt="Discord"></a>
   <a href="https://github.com/narwhal-inference/Narwhal/blob/main/CONTRIBUTING.md"><img src="https://img.shields.io/badge/community-Contributing-0f766e" alt="Contributing"></a>
   <a href="https://github.com/narwhal-inference/Narwhal/blob/main/CODE_OF_CONDUCT.md"><img src="https://img.shields.io/badge/community-Code%20of%20conduct-0f766e" alt="Code of conduct"></a>
   <a href="https://github.com/narwhal-inference/Narwhal/blob/main/SECURITY.md"><img src="https://img.shields.io/badge/community-Security%20policy-0f766e" alt="Security policy"></a>

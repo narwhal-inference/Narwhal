@@ -9,3 +9,6 @@ contact_links:
   - name: Ask a question
     url: https://github.com/narwhal-inference/Narwhal/discussions
     about: Use Discussions for setup and usage questions.
+  - name: Chat on Discord
+    url: https://discord.gg/FUATWZC4Px
+    about: Get quick help and talk to other users. Post bug reports and feature ideas in Discussions.
