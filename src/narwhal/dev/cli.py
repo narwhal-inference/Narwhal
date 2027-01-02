@@ -66,6 +66,7 @@ def add_commands(commands: Any) -> None:
             default=local_target.DEFAULT_RUN,
             help="run directory of the fleet (default: %(default)s)",
         )
+        action.add_argument("--fleet", metavar="NAME", help="saved fleet name")
         if name == "demo":
             action.add_argument(
                 "--concurrency",

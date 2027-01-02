@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import TracebackType
 from typing import Any
 
 import httpx
 
 STATE_PATH = "/narwhal/state"
+ONE_FLEET_CHECK_S = 1.0
 
 
 class NoController(httpx.HTTPError):
@@ -147,6 +149,60 @@ class RouterClient:
         """Return router indexes in probe order starting from the current router."""
         count = len(self.urls)
         return [(self._current + step) % count for step in range(count)]
+
+
+def _run_id(response: httpx.Response | None) -> str:
+    """Journal run identifier reported by a 200 `/narwhal/state` response, or `""`."""
+    if response is None or response.status_code != 200:
+        return ""
+    try:
+        state = response.json()
+    except ValueError:
+        return ""
+    run = state.get("journal_run") if isinstance(state, dict) else None
+    return run if isinstance(run, str) else ""
+
+
+def _unconfirmed(url: str, cause: str) -> None:
+    """Print a stderr warning when `url` cannot be confirmed to belong to the same fleet."""
+    print(
+        f"narwhal: warning: cannot confirm that {url} belongs to the same fleet: {cause}",
+        file=sys.stderr,
+    )
+
+
+def _require_one_fleet(
+    urls: Sequence[str],
+    headers: Mapping[str, str],
+    *,
+    open_client: Callable[..., RouterClient] = RouterClient,
+) -> None:
+    """Verify that every controlling router in `urls` reports the same `journal_run`."""
+
+    async def read() -> dict[str, httpx.Response | None]:
+        async with open_client(urls, timeout_s=ONE_FLEET_CHECK_S, headers=dict(headers)) as client:
+            first = dict(await client.each(STATE_PATH, ONE_FLEET_CHECK_S))
+            if len(_controlling(first)) < 2:
+                return first
+            again = dict(await client.each(STATE_PATH, ONE_FLEET_CHECK_S))
+            settled = all(again[url] is not None for url in _controlling(first))
+            return again if settled else first
+
+    answers = asyncio.run(read())
+    controlling = _controlling(answers)
+    if len(set(controlling.values())) > 1:
+        raise ValueError(
+            f"the --router URLs belong to different fleets: {', '.join(controlling)}; "
+            "pass the routers of one fleet"
+        )
+    for url, response in answers.items():
+        if url not in controlling and (response is None or response.status_code != 503):
+            _unconfirmed(url, "no answer" if response is None else f"HTTP {response.status_code}")
+
+
+def _controlling(answers: Mapping[str, httpx.Response | None]) -> dict[str, str]:
+    """Router URLs mapped to their `journal_run` values for responses that control a fleet."""
+    return {url: run for url, response in answers.items() if (run := _run_id(response))}
 
 
 def _origin(url: str) -> str:

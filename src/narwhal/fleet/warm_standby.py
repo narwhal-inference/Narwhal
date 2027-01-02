@@ -21,6 +21,7 @@ from ..deployment.launch_engine import checkpoint as checkpoint_module
 from ..deployment.pipeline import run_record, supervision
 from ..deployment.spec import warm_standby as spec_warm_standby
 from ..deployment.spec.inputs import node_number
+from ..dev.watch import _engine_order
 from ..files import replace_private
 from . import actions, record, restart
 from .routers import RouterClient
@@ -115,7 +116,7 @@ class CordonStore:
     def list(self) -> list[CordonedEngine]:
         """Return all cordoned engines sorted by engine ID."""
         loaded = self.load()
-        return [loaded[iid] for iid in sorted(loaded)]
+        return [loaded[iid] for iid in sorted(loaded, key=_engine_order)]
 
     def get(self, iid: str) -> CordonedEngine | None:
         """Return the cordoned engine record for `iid`, or None."""
@@ -217,20 +218,22 @@ def select_cordoned(
     if not loaded:
         raise ValueError("no engines are currently cordoned")
     if all_engines:
-        return [loaded[iid] for iid in sorted(loaded)]
+        return [loaded[iid] for iid in sorted(loaded, key=_engine_order)]
     if engines:
         selected: list[CordonedEngine] = []
         seen: set[str] = set()
         for iid in engines:
             if iid not in loaded:
-                known = ", ".join(sorted(loaded))
+                known = ", ".join(sorted(loaded, key=_engine_order))
                 raise ValueError(f"engine {iid} is not cordoned; cordoned engines are {known}")
             if iid not in seen:
                 seen.add(iid)
                 selected.append(loaded[iid])
         return selected
     if node is not None:
-        matched = [loaded[iid] for iid in sorted(loaded) if loaded[iid].node == node]
+        matched = [
+            loaded[iid] for iid in sorted(loaded, key=_engine_order) if loaded[iid].node == node
+        ]
         if not matched:
             known = (
                 ", ".join(sorted({item.node for item in loaded.values() if item.node})) or "none"
@@ -243,7 +246,7 @@ def select_cordoned(
         )
     matched = [
         loaded[iid]
-        for iid in sorted(loaded)
+        for iid in sorted(loaded, key=_engine_order)
         if _matches_group({"node": loaded[iid].node, "group": loaded[iid].statefulset}, group)
     ]
     if not matched:

@@ -35,6 +35,7 @@ from .. import command_results as results
 from ..cli_support import documentation, failure, positive_seconds
 from ..deployment import target_infer
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
+from ..dev.watch import _engine_order
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
 from ..terminal.activity_view import notify_completion
 from ..terminal.confirm import add_yes_argument, confirm_blast_radius
@@ -42,7 +43,7 @@ from ..terminal.console import active_theme, chip, interactive_console
 from ..terminal.help_formatter import NarwhalArgumentParser
 from . import actions, record, restart, warm_standby
 from . import autoscaling as fleet_autoscaling
-from .routers import NoController, RouterClient
+from .routers import NoController, RouterClient, _require_one_fleet, _unconfirmed
 from .watch import READ_SECONDS, Reader, enrich_state_with_run_stores
 
 TIMEOUT_SECONDS = 600.0
@@ -467,6 +468,15 @@ def _check(args: argparse.Namespace) -> None:
             )
         if args.action == "autoscale":
             raise ValueError("autoscale runs the SSH autoscaling loop and requires --target ssh")
+        if _remote_local(args.run) is not None and args.action not in (
+            "status",
+            "watch",
+            "explain",
+            "ask",
+        ):
+            raise ValueError(
+                f"{args.run} is on another machine; open it with narwhal, or run the command there"
+            )
         return
     if args.target == "kubernetes":
         if args.action == "autoscale":
@@ -602,11 +612,17 @@ def _loaded(args: argparse.Namespace) -> dict[str, str]:
 ROUTERS = (("NARWHAL_ROUTER_URL", "router"), ("NARWHAL_STANDBY_ROUTER_URL", "standby-router"))
 
 
-def _urls(args: argparse.Namespace, loaded: Mapping[str, str]) -> list[str]:
-    """Resolve router base URLs from `--router` or the loaded fleet environment."""
-    return list(args.router) or [
+def _routers(args: argparse.Namespace, loaded: Mapping[str, str], token: str) -> list[str]:
+    """Resolve router base URLs, and refuse `--router` URLs that belong to different fleets."""
+    urls = list(args.router) or [
         loaded[name].rstrip("/") for name, _ in ROUTERS if loaded.get(name)
     ]
+    if args.router and len(set(urls)) > 1:
+        if token:
+            _require_one_fleet(urls, headers(token), open_client=RouterClient)
+        else:
+            _unconfirmed(", ".join(urls[1:]), f"{ROUTER_TOKEN_ENV} is not set")
+    return urls
 
 
 def _logs(directory: Path | None) -> Path:
@@ -973,7 +989,7 @@ def _ssh(
 
     loaded = _loaded(args)
     token = _token(args, loaded)
-    urls = _urls(args, loaded)
+    urls = _routers(args, loaded, token)
     directory = None if args.run is None else args.run.resolve()
     engines = None if directory is None else run_engines(directory)
     env: Mapping[str, str] = (
@@ -1211,6 +1227,42 @@ def _kubernetes(
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
 
+_REMOTE_LOCAL = re.compile(r"([^\s:/-][^\s:/]*):(.+)")
+
+
+def _remote_local(run: Path | None) -> tuple[str, str] | None:
+    """Return `(host, run_dir)` when `run` names a `HOST:DIR` remote local fleet, or None."""
+    if run is None or run.exists():
+        return None
+    matched = _REMOTE_LOCAL.fullmatch(str(run))
+    return (matched[1], matched[2]) if matched else None
+
+
+def _run_label(run: Path | None) -> str | None:
+    """Format `run` as `HOST:DIR` for remote local runs or a resolved local path."""
+    if run is None:
+        return None
+    if remote_loc := _remote_local(run):
+        return f"{remote_loc[0]}:{remote_loc[1]}"
+    return str(run.resolve())
+
+
+@contextlib.contextmanager
+def _open_remote_local(host: str, run_dir: str) -> Iterator[tuple[Any, Path]]:
+    """Open an SSH Unix-socket forward to a remote local fleet and yield `(remote_run, sock)`."""
+    from .remote import RemoteRun
+
+    remote_run = RemoteRun(host, run_dir)
+    try:
+        sock = remote_run.socket()
+        phase = (remote_run.documents.get("lifecycle.json") or {}).get("phase")
+        if phase in ("stopped", "failed"):
+            raise ValueError(f"the local fleet in {run_dir} on {host} is {phase}")
+        yield remote_run, sock
+    finally:
+        remote_run.close()
+
+
 def _local_state(directory: Path) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
     """Load the instance config, router token, and engine list for a running local fleet."""
     from ..dev import launch as dev_launch
@@ -1242,6 +1294,20 @@ def _local(
     console: Console | None = None,
 ) -> dict[str, Any]:
     """Run the requested fleet action against a local fleet router."""
+    if remote_loc := _remote_local(args.run):
+        with _open_remote_local(*remote_loc) as (remote_run, sock):
+            url = remote_run.address.rstrip("/")
+            return asyncio.run(
+                _perform(
+                    args,
+                    [url],
+                    None,
+                    remote_run.token,
+                    timeout,
+                    os.environ,
+                    sockets={url: sock},
+                )
+            )
     config, token, engines = _local_state(args.run)
     if getattr(args, "wave", False):
         print(WAVE_WARNING, file=sys.stderr)
@@ -1279,6 +1345,33 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
     from ..dev import watch
 
     if args.target == "local":
+        if remote_loc := _remote_local(args.run):
+            with _open_remote_local(*remote_loc) as (remote_run, sock):
+                url = remote_run.address.rstrip("/")
+                template = remote_run.documents.get("template.json") or {}
+                client = RouterClient(
+                    [url],
+                    timeout_s=READ_SECONDS,
+                    headers=headers(remote_run.token),
+                    sockets={url: sock},
+                )
+                with Reader(client) as reader:
+                    context = watch.Context(
+                        instance=args.run,
+                        router=reader.url,
+                        model=(template.get("model") or {}).get("served_name"),
+                        slots=(template.get("runtime") or {}).get("slots"),
+                        interval=args.interval,
+                    )
+                    shown = watch.follow(
+                        reader.url,
+                        context,
+                        once=once,
+                        fetch=reader.fetch,
+                        title="narwhal fleet watch",
+                        source=lambda: reader.url,
+                    )
+                    return {"router": reader.url, **shown}
         config, token, _ = _local_state(args.run)
         url = config["router_url"]
         context = watch.Context(
@@ -1326,7 +1419,7 @@ def _follow(args: argparse.Namespace, once: bool) -> dict[str, Any]:
             return {"router": k8s_reader.url, "namespace": namespace, **shown}
     loaded = _loaded(args)
     token = _token(args, loaded)
-    urls = _urls(args, loaded)
+    urls = _routers(args, loaded, token)
     with contextlib.ExitStack() as stack:
         sockets: Mapping[str, Path] | None = None
         check = None
@@ -1396,7 +1489,7 @@ def _watch(args: argparse.Namespace) -> int:
         return failure("narwhal", context, error, 4)
     document = {
         "target": args.target,
-        "run": None if args.run is None else str(args.run.resolve()),
+        "run": _run_label(args.run),
         **shown,
     }
     results.set_data(document)
@@ -1724,7 +1817,9 @@ def _print(document: Mapping[str, Any], *, console: Console | None = None) -> No
                 ready = "ready to stop" if wave.get("ready_to_stop") else "not ready to stop"
                 members = ", ".join(wave.get("members") or []) or "none"
                 print(f"Wave{wave_id}: active, {ready}; members: {members}")
-            for row in membership["engines"]:
+            for row in sorted(
+                membership["engines"], key=lambda item: _engine_order(str(item.get("engine") or ""))
+            ):
                 flags = [
                     name
                     for name in ("ejected", "draining", "quarantined", "leaving")
@@ -1735,7 +1830,12 @@ def _print(document: Mapping[str, Any], *, console: Console | None = None) -> No
                 placed = "in placement" if row["accepts_new"] else "out of placement"
                 extra = f", {', '.join(flags)}" if flags else ""
                 print(f"  {row['engine']}: {row['role']}, {row['state']}, {placed}{extra}")
-        cordoned_rows = document.get("cordoned") or []
+        cordoned_rows = sorted(
+            document.get("cordoned") or [],
+            key=lambda item: _engine_order(
+                str(item.get("iid") or "") if isinstance(item, Mapping) else ""
+            ),
+        )
         for item in cordoned_rows:
             if isinstance(item, Mapping) and item.get("iid"):
                 is_warm = (
@@ -1836,7 +1936,9 @@ def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
         e_table.add_column("State", no_wrap=True)
         e_table.add_column("Placement", no_wrap=True)
         e_table.add_column("Flags", no_wrap=True)
-        for row in membership["engines"]:
+        for row in sorted(
+            membership["engines"], key=lambda item: _engine_order(str(item.get("engine") or ""))
+        ):
             role = str(row["role"] or "-")
             role_color = "cyan" if role == "prefill" else "magenta"
             role_cell = (
@@ -1863,7 +1965,12 @@ def _print_status_rich(console: Any, document: Mapping[str, Any]) -> None:
                 Text(", ".join(flags), style="" if muted else ("yellow" if flags else "dim")),
             )
         cordon_glyph = "~" if (console.options.ascii_only or muted) else "◇"
-        for item in document.get("cordoned") or []:
+        for item in sorted(
+            document.get("cordoned") or [],
+            key=lambda row: _engine_order(
+                str(row.get("iid") or "") if isinstance(row, Mapping) else ""
+            ),
+        ):
             if not isinstance(item, Mapping) or not item.get("iid"):
                 continue
             role_cell = (
@@ -1961,15 +2068,24 @@ def _explain(args: argparse.Namespace) -> int:
     try:
         _check(args)
         if args.target == "local":
-            config, token, _ = _local_state(args.run)
-            router, state = asyncio.run(explain.fetch_state([config["router_url"]], token, timeout))
+            if remote_loc := _remote_local(args.run):
+                with _open_remote_local(*remote_loc) as (remote_run, sock):
+                    url = remote_run.address.rstrip("/")
+                    router, state = asyncio.run(
+                        explain.fetch_state([url], remote_run.token, timeout, sockets={url: sock})
+                    )
+            else:
+                config, token, _ = _local_state(args.run)
+                router, state = asyncio.run(
+                    explain.fetch_state([config["router_url"]], token, timeout)
+                )
         elif args.target == "kubernetes":
             namespace = _explain_namespace(args)
             router, state = explain.fetch_kubernetes_state(namespace, timeout)
         else:
             loaded = _loaded(args)
             token = _token(args, loaded)
-            urls = _urls(args, loaded)
+            urls = _routers(args, loaded, token)
             directory = None if args.run is None else args.run.resolve()
             if args.router:
                 router, state = asyncio.run(explain.fetch_state(urls, token, timeout))
@@ -2006,7 +2122,7 @@ def _explain(args: argparse.Namespace) -> int:
         state,
         router=router,
         target=args.target,
-        run=None if args.run is None else str(args.run.resolve()),
+        run=_run_label(args.run),
     )
     results.set_data(document)
     if not results.json_mode():
@@ -2106,7 +2222,7 @@ def _run_fleet_ask_repl(args: argparse.Namespace, *, timeout: float, raw: bool) 
     from . import ask as fleet_ask
     from . import explain as fleet_explain
 
-    run_label = None if args.run is None else str(args.run.resolve())
+    run_label = _run_label(args.run)
 
     def build_exp(state_doc: Any, router_url: str) -> dict[str, Any]:
         return fleet_explain.build_explanation(
@@ -2114,6 +2230,68 @@ def _run_fleet_ask_repl(args: argparse.Namespace, *, timeout: float, raw: bool) 
         )
 
     if args.target == "local":
+        if remote_loc := _remote_local(args.run):
+            with _open_remote_local(*remote_loc) as (remote_run, sock):
+                url = remote_run.address.rstrip("/")
+                template = remote_run.documents.get("template.json") or {}
+                cached_remote_model: list[str | None] = [
+                    (template.get("model") or {}).get("served_name")
+                ]
+                remote_headers = fleet_ask.api_headers_from(os.environ)
+                remote_token = remote_run.token
+                remote_control = headers(remote_token) if remote_token else {}
+                remote_sockets = {url: sock}
+
+                def send_remote_local(
+                    messages: list[dict[str, str]],
+                    max_tokens: int,
+                    on_text: Any,
+                    on_reasoning: Any,
+                ) -> dict[str, Any]:
+                    kw: dict[str, Any] = {"messages": messages, "sockets": remote_sockets}
+                    if on_reasoning is not None:
+                        kw["on_reasoning"] = on_reasoning
+                    res = asyncio.run(
+                        fleet_ask.ask_remote(
+                            [url],
+                            max_tokens=max_tokens,
+                            model=cached_remote_model[0],
+                            timeout_s=timeout,
+                            api_headers=remote_headers,
+                            control_headers=remote_control,
+                            on_text=on_text,
+                            **kw,
+                        )
+                    )
+                    if isinstance(res.get("model"), str) and res["model"]:
+                        cached_remote_model[0] = str(res["model"])
+                    return res
+
+                def fetch_remote_local_state() -> tuple[
+                    str | None, dict[str, Any] | None, str | None
+                ]:
+                    try:
+                        resolved, payload = asyncio.run(
+                            fleet_explain.fetch_state(
+                                [url],
+                                remote_token,
+                                min(timeout, READ_SECONDS),
+                                sockets=remote_sockets,
+                            )
+                        )
+                        return resolved, payload, None
+                    except (OSError, ValueError, httpx.HTTPError) as exc:
+                        return url, None, str(exc)
+
+                return run_chat_repl(
+                    send_turn=send_remote_local,
+                    print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
+                    fetch_state=fetch_remote_local_state,
+                    explain_builder=build_exp,
+                    max_tokens=args.max_tokens,
+                    raw=raw,
+                    title="narwhal fleet ask",
+                )
         config, token, _ = _local_state(args.run)
         root = args.run.resolve()
         router_url = str(config["router_url"])
@@ -2204,13 +2382,13 @@ def _run_fleet_ask_repl(args: argparse.Namespace, *, timeout: float, raw: bool) 
 
     loaded = _loaded(args)
     merged = {**os.environ, **loaded}
-    urls = _urls(args, loaded)
     cached_model: list[str | None] = [loaded.get("NARWHAL_ENGINE_MODEL_NAME")]
     headers_map = fleet_ask.api_headers_from(merged)
     token_str = ""
     with contextlib.suppress(ValueError):
         token_str = _token(args, loaded)
     control_map = headers(token_str) if token_str else {}
+    urls = _routers(args, loaded, token_str)
     directory = None if args.run is None else args.run.resolve()
     with contextlib.ExitStack() as stack:
         sockets: Mapping[str, Path] | None = None
@@ -2327,16 +2505,38 @@ def _ask_action(args: argparse.Namespace) -> int:
                 callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
                 extra_cb = {}
             if args.target == "local":
-                _local_state(args.run)
-                result = dev_ask.run(
-                    args.run.resolve(),
-                    prompt=args.prompt,
-                    repeat=args.repeat,
-                    concurrency=args.concurrency,
-                    max_tokens=args.max_tokens,
-                    on_text=callback,
-                    **extra_cb,
-                )
+                if remote_loc := _remote_local(args.run):
+                    with _open_remote_local(*remote_loc) as (remote_run, sock):
+                        url = remote_run.address.rstrip("/")
+                        template = remote_run.documents.get("template.json") or {}
+                        control_map = headers(remote_run.token) if remote_run.token else {}
+                        result = asyncio.run(
+                            fleet_ask.ask_remote(
+                                [url],
+                                prompt=args.prompt,
+                                repeat=args.repeat,
+                                concurrency=args.concurrency,
+                                max_tokens=args.max_tokens,
+                                model=(template.get("model") or {}).get("served_name"),
+                                timeout_s=timeout,
+                                api_headers=fleet_ask.api_headers_from(os.environ),
+                                control_headers=control_map,
+                                sockets={url: sock},
+                                on_text=callback,
+                                **extra_cb,
+                            )
+                        )
+                else:
+                    _local_state(args.run)
+                    result = dev_ask.run(
+                        args.run.resolve(),
+                        prompt=args.prompt,
+                        repeat=args.repeat,
+                        concurrency=args.concurrency,
+                        max_tokens=args.max_tokens,
+                        on_text=callback,
+                        **extra_cb,
+                    )
             elif args.target == "kubernetes":
                 namespace = _explain_namespace(args)
                 loaded_k8s = _loaded(args)
@@ -2358,12 +2558,13 @@ def _ask_action(args: argparse.Namespace) -> int:
             else:
                 loaded = _loaded(args)
                 merged = {**os.environ, **loaded}
-                urls = _urls(args, loaded)
                 model = loaded.get("NARWHAL_ENGINE_MODEL_NAME")
                 headers_map = fleet_ask.api_headers_from(merged)
-                control_map: dict[str, str] = {}
+                token = ""
                 with contextlib.suppress(ValueError):
-                    control_map = headers(_token(args, loaded))
+                    token = _token(args, loaded)
+                control_map = headers(token) if token else {}
+                urls = _routers(args, loaded, token)
                 if args.router:
                     result = asyncio.run(
                         fleet_ask.ask_remote(
@@ -2621,7 +2822,7 @@ def _autoscale(args: argparse.Namespace) -> int:
             warm_standby._recorded_discovery_tree(directory)
         )
         token = _token(args, loaded)
-        urls = _urls(args, loaded)
+        urls = _routers(args, loaded, token)
         once = bool(getattr(args, "once", False))
 
         with contextlib.ExitStack() as stack:
@@ -2800,12 +3001,15 @@ def run(args: argparse.Namespace) -> int:
     document = {
         "target": args.target,
         **({"fleet": str(args.fleet)} if args.fleet is not None else {}),
-        "run": None if args.run is None else str(args.run.resolve()),
+        "run": _run_label(args.run),
         "at": started,
         **document,
         "finished_at": datetime.now(UTC).isoformat(),
     }
-    _annotate_remove(document, None if args.run is None else args.run.resolve())
+    _annotate_remove(
+        document,
+        None if args.run is None or _remote_local(args.run) is not None else args.run.resolve(),
+    )
     _print(document, console=tty_console)
     if tty_console is not None and (
         args.action in ("restart", "cordon", "restore")

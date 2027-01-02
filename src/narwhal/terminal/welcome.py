@@ -35,7 +35,7 @@ COMMAND_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "Operate",
         "Inspect, drain, readmit, roll, and monitor running fleets",
-        ("fleet", "observe"),
+        ("fleet", "fleets", "observe"),
     ),
     (
         "Measure",

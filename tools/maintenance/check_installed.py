@@ -377,6 +377,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         resources.joinpath("fleet.example.json").read_bytes()
         == (args.source_root / "config/fleet.example.json").read_bytes()
     )
+    assert (
+        importlib.resources.files("narwhal.app").joinpath("app.mjs").read_bytes()
+        == (args.source_root / "src/narwhal/app/app.mjs").read_bytes()
+    )
+    assert importlib.util.find_spec("nodejs_wheel") is None
     entries = sorted(
         (entry for entry in distribution.entry_points if entry.group == "console_scripts"),
         key=lambda entry: entry.name,

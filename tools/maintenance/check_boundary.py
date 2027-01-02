@@ -95,6 +95,20 @@ RULES = (
         ),
         ("narwhal.simulation",),
     ),
+    Rule(
+        "cli.py, serving/, runtime/, engines/, scheduling/, profiling/ and deployment/ "
+        "import no app/",
+        (
+            "narwhal.cli",
+            "narwhal.serving",
+            "narwhal.runtime",
+            "narwhal.engines",
+            "narwhal.scheduling",
+            "narwhal.profiling",
+            "narwhal.deployment",
+        ),
+        ("narwhal.app",),
+    ),
 )
 
 

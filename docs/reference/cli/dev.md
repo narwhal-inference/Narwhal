@@ -23,13 +23,14 @@ Every `narwhal dev` subcommand accepts these options:
 | --- | --- | --- | --- |
 | `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--run` | path | `runs/dev` | Run directory of the fleet. |
+| `--fleet` | string | | Saved fleet name. |
 
 ## `narwhal dev ask`
 
 Send one prompt through the router of a launched fleet and report the reply and the engines that served it.
 
 ```text
-narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--repeat REPEAT]
+narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--fleet NAME] [--repeat REPEAT]
                 [--concurrency CONCURRENCY] [--max-tokens MAX_TOKENS] [--raw] [prompt]
 ```
 
@@ -48,7 +49,8 @@ Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `t
 Display each engine's role and in-flight requests for a launched fleet, from the state and metrics of the router.
 
 ```text
-narwhal dev watch [-h] [--format {text,json}] [--run RUN] [--interval INTERVAL] [--once]
+narwhal dev watch [-h] [--format {text,json}] [--run RUN] [--fleet NAME] [--interval INTERVAL]
+                  [--once]
 ```
 
 | Option | Type | Default | Description |
@@ -63,7 +65,7 @@ narwhal dev watch [-h] [--format {text,json}] [--run RUN] [--interval INTERVAL] 
 Send long replies and then long prompts through a local fleet while the live view shows the engines change roles.
 
 ```text
-narwhal dev demo [-h] [--format {text,json}] [--run RUN] [--concurrency CONCURRENCY]
+narwhal dev demo [-h] [--format {text,json}] [--run RUN] [--fleet NAME] [--concurrency CONCURRENCY]
                  [--phase-seconds PHASE_SECONDS] [--model-name MODEL_NAME]
                  [--accelerator ACCELERATOR] [--engine-count ENGINE_COUNT] [--port-base PORT_BASE]
                  [--interval INTERVAL]

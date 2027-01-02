@@ -32,6 +32,26 @@ LARGE = (
     ("      ⠈⠻⣷⣤⣀⣀   ⢀⣀⣤⣴⣿⣿⣿⣿⠟⠁", "      bbbbbb   bbbbbbbbbb"),
     ("         ⠉⠛⠿⢿⣿⣿⣿⣿⣿⡿⠿⠟⠋⠁", "         bbbbbbbbbbbbbb"),
 )
+HERO = (
+    ("⠙⢦⣄⡀", "tttt"),
+    (" ⠈⠻⣿⣦⡀", " ttttt"),
+    ("   ⠈⠻⣇⢹⣦⡀", "   tttttt"),
+    ("     ⠈⠸⣿⡇⢹⣦⡀", "     ttttttt"),
+    ("       ⠈⠓⢸⣿⣧⢰⣦     ⢀⣤⣴⣶⣾⣿⣿⣶⣶⣤⣄⡀", "       ttttttt     bbbbbbbbbbbb"),
+    ("          ⢿⣿⠸⣿⣧⢰⣄ ⢾⣿⣿⠿⠛⠉⠉⠉⠉⠙⠛⠿⣿⣶⣄", "          ttttttt bbbbbbbbbbbbbbb"),
+    ("           ⠙ ⣿⣿⢸⣿⣧⡀⠉          ⠈⠻⣿⣷⡀", "           t ttttttb          bbbbb"),
+    ("             ⠈⠻⡄⣿⣿⣿⣶⣴⣦   ⢠⣤⡀    ⠘⣿⣿⡄", "             ttttttttt   bbb    bbbb"),
+    ("                ⠹⣿⣿⣿⣿⣿⠇  ⢿⣿⠟     ⠘⣿⣿⣤⣄⡀", "                ttttttt  bbb     bbbbbb"),
+    ("                 ⠈⠙⠛⠛⠋            ⢻⣿⣿⣿⣿⣦⡀", "                 ttttt            bbbbbbb"),
+    ("       ⣰⣿⣆        ⠰⣄              ⢸⣿⣿⣿⣿⣿⣷⡄", "       bbb        bb              bbbbbbbb"),
+    ("   ⢀⣀⣀⣀⣿⣿⣿⡆        ⣿⣇          ⡀  ⢸⣿⣿⣿⠿⠿⠿⣷", "   bbbbbbbb        bb          b  bbbbbbbb"),
+    ("   ⠻⣿⣿⣿⣿⣿⣿⠇       ⢀⣿⡟         ⢰⣷⡀ ⣾⣿⡿", "   bbbbbbbb       bbb         bbb bbb"),
+    ("    ⠙⠻⢿⣿⣿⠛      ⢀⣠⣾⠟⠁        ⣠⣿⣿⡇⢰⣿⣿⠃", "    bbbbbb      bbbbb        bbbbbbbb"),
+    ("        ⠻⣷⣄  ⠰⠶⠾⠛⠋⠁        ⢀⣴⣿⣿⣿⣧⣿⡿⠃", "        bbb  bbbbbb        bbbbbbbbb"),
+    ("         ⠙⢿⣷⣄⡀          ⢀⣠⣶⣿⣿⣿⣿⣿⣿⠟⠁", "         bbbbb          bbbbbbbbbbb"),
+    ("           ⠙⠻⣿⣿⣶⣶⣤⣤⣤⣤⣶⣶⣿⣿⣿⣿⣿⣿⣿⠿⠋⠁", "           bbbbbbbbbbbbbbbbbbbbbb"),
+    ("              ⠉⠛⠻⠿⢿⣿⣿⣿⣿⣿⣿⠿⠿⠛⠋⠁", "              bbbbbbbbbbbbbbbb"),
+)
 STYLES = {"t": "bright_cyan", "b": "bright_white"}
 
 

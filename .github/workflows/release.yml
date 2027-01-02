@@ -447,6 +447,8 @@ jobs:
           syft scan "dir:$RUNNER_TEMP/installed" --quiet \
             --source-name narwhal-inference --source-version "$VERSION" \
             --output "spdx-json@2.3=$RUNNER_TEMP/distributions-sbom.spdx.json"
+          python tools/maintenance/app_bundle.py sbom \
+            --spdx "$RUNNER_TEMP/distributions-sbom.spdx.json"
       - name: Sign both images, the chart and the manifest, and attach the SBOMs
         run: |
           set -euo pipefail

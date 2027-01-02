@@ -12,7 +12,7 @@ TEST_ARGS ?=
 UNIT_JOBS ?= 4
 DOCS_PORT ?= 8000
 
-.PHONY: setup sync test unit lint format types links docs-lint publication versions boundary check docs-build observe generate
+.PHONY: setup sync test unit lint format types links docs-lint publication versions boundary app-check check docs-build observe generate
 .PHONY: chart-tools chart-check chart-e2e-tools chart-e2e envtest local-e2e fleet-qualify release-tools release-dry-run release-notes
 .PHONY: docs-setup docs-serve
 .PHONY: help fix
@@ -44,6 +44,7 @@ help:
 	  '  publication  Check tracked files for private data' \
 	  '  boundary     Check engine terms and the import rules of src/README.md' \
 	  '  versions     Check publication version metadata' \
+	  '  app-check    Check the terminal app lockfile, types, tests, bundle and NOTICE' \
 	  '  generate     Regenerate the chart files, doc tables and reference layouts from their sources' \
 	  '  docs-setup   Install constrained documentation dependencies' \
 	  '  docs-serve   Preview docs at http://127.0.0.1:8000/Narwhal/' \
@@ -82,7 +83,7 @@ generate: $(BOOTSTRAP)
 	$(VENV_PYTHON) tools/maintenance/http_reference.py
 	$(VENV_PYTHON) tools/maintenance/telemetry_reference.py
 
-# Tools whose tests fail, rather than skip, when the tool is missing: helm, promtool.
+# Tools whose checks fail, rather than skip, when the tool is missing: helm, promtool, npm.
 REQUIRE_TOOLS ?=
 
 unit: $(BOOTSTRAP)
@@ -118,9 +119,12 @@ versions:
 boundary:
 	$(PYTHON) tools/maintenance/check_boundary.py
 
+app-check: $(BOOTSTRAP)
+	NARWHAL_REQUIRE_TOOLS=$(REQUIRE_TOOLS) $(VENV_PYTHON) tools/maintenance/app_bundle.py check
+
 # The `checks` job of `.github/workflows/ci.yml` runs `make envtest`, then this target.
 check: REQUIRE_TOOLS = helm
-check: publication versions boundary lint format types chart-check unit links docs-lint docs-build
+check: publication versions boundary lint format types chart-check app-check unit links docs-lint docs-build
 
 docs-setup: $(BOOTSTRAP)
 	$(call venv_install,docs)
