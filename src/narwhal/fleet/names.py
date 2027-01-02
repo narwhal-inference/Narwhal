@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..files import replace_private
 from ..runtime.control_token import ROUTER_TOKEN_ENV
@@ -19,11 +20,44 @@ SCHEMA = "narwhal.fleets"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 SET_BY_NAME = ("--target", "--run", "--namespace", "--router", "--instance")
 NAME_ONLY = ("dev", "journal", "observe")
+MULTI_READ_COMMANDS = (
+    ("fleet", "status"),
+    ("fleet", "explain"),
+    ("fleet", "logs"),
+    ("deploy", "status"),
+    ("journal", "summary"),
+    ("journal", "tail"),
+    ("diagnostics", "collect"),
+    ("doctor",),
+    ("observe", "status"),
+)
+MULTI_LOAD_COMMANDS = (
+    ("dev", "ask"),
+    ("dev", "demo"),
+    ("fleet", "ask"),
+)
+MULTI_LIFECYCLE_COMMANDS = (
+    ("deploy", "run"),
+    ("deploy", "down"),
+)
+MULTI_FLEET_COMMANDS = frozenset(
+    (*MULTI_READ_COMMANDS, *MULTI_LOAD_COMMANDS, *MULTI_LIFECYCLE_COMMANDS)
+)
 REMOTE_FLEET_COMMANDS = (
     ("fleet", "status"),
     ("fleet", "watch"),
     ("fleet", "explain"),
     ("fleet", "ask"),
+    ("fleet", "logs"),
+    ("deploy", "status"),
+    ("deploy", "run"),
+    ("deploy", "down"),
+    ("journal", "summary"),
+    ("journal", "tail"),
+    ("diagnostics", "collect"),
+    ("doctor",),
+    ("dev", "ask"),
+    ("dev", "demo"),
 )
 ALWAYS_PATH_ARGS = frozenset(
     {
@@ -52,6 +86,7 @@ class SavedFleet:
     namespace: str = ""
     host: str = ""
     directory: str = ""
+    url: str = ""
 
     @property
     def location(self) -> str:
@@ -62,7 +97,7 @@ class SavedFleet:
 
 
 def path() -> Path:
-    """Path to `fleets.json` under `XDG_CONFIG_HOME` or `~/.config`."""
+    """Return the path to `fleets.json` under `XDG_CONFIG_HOME` or `~/.config`."""
     base = os.environ.get("XDG_CONFIG_HOME", "").strip()
     return (Path(base) if base else Path.home() / ".config") / "narwhal" / "fleets.json"
 
@@ -105,6 +140,7 @@ def save(fleets: Mapping[str, SavedFleet]) -> None:
 def _leaf(
     parser: argparse.ArgumentParser, argv: Sequence[str]
 ) -> tuple[tuple[str, ...], argparse.ArgumentParser]:
+    """Return the `(command_path, leaf_parser)` selected by subcommand tokens in `argv`."""
     found: list[str] = []
     for value in argv:
         groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
@@ -116,22 +152,94 @@ def _leaf(
     return tuple(found), parser
 
 
-def _given(argv: Sequence[str]) -> tuple[int, int, str] | None:
-    for at, value in enumerate(argv):
+def _all_given(argv: Sequence[str]) -> list[tuple[int, int, str]]:
+    """Return `(start, end, raw_value)` spans for every `--fleet` occurrence before `--`."""
+    found: list[tuple[int, int, str]] = []
+    at = 0
+    while at < len(argv):
+        value = argv[at]
         if value == "--":
-            return None
+            break
         if value == "--fleet" and at + 1 < len(argv):
-            return at, at + 2, argv[at + 1]
+            found.append((at, at + 2, argv[at + 1]))
+            at += 2
+            continue
         if value.startswith("--fleet="):
-            return at, at + 1, value.partition("=")[2]
-    return None
+            found.append((at, at + 1, value.partition("=")[2]))
+        at += 1
+    return found
+
+
+def _given(argv: Sequence[str]) -> tuple[int, int, str] | None:
+    """Return the first `--fleet` `(start, end, raw_value)` span in `argv`, or None."""
+    matches = _all_given(argv)
+    return matches[0] if matches else None
+
+
+def _strip_matches(argv: Sequence[str], matches: Sequence[tuple[int, int, str]]) -> list[str]:
+    """Return `argv` without the index ranges listed in `matches`."""
+    out: list[str] = []
+    cursor = 0
+    for start, end, _ in matches:
+        out.extend(argv[cursor:start])
+        cursor = end
+    out.extend(argv[cursor:])
+    return out
+
+
+def extract_multi_fleets(
+    argv: Sequence[str], parser: argparse.ArgumentParser
+) -> tuple[tuple[str, ...], list[str], list[str]] | None:
+    """Extract `(command, fleet_names, rest_argv)` when `argv` names more than one fleet."""
+    matches = _all_given(argv)
+    if not matches:
+        return None
+    is_multi = len(matches) > 1 or ("," in matches[0][2] and not Path(matches[0][2]).exists())
+    if not is_multi:
+        return None
+    rest = _strip_matches(argv, matches)
+    command, _ = _leaf(parser, rest)
+    raw_names = [part.strip() for _, _, raw in matches for part in raw.split(",")]
+    if any(not part for part in raw_names):
+        raise ValueError("empty fleet name in --fleet")
+    if command not in MULTI_FLEET_COMMANDS:
+        label = " ".join(command) if command else "narwhal"
+        raise ValueError(
+            f"narwhal {label} takes one fleet, not {', '.join(raw_names)}; give one of them"
+        )
+    selected: list[str] = []
+    for item in raw_names:
+        if item in selected:
+            raise ValueError(f"--fleet names {item} more than once; give each fleet once")
+        selected.append(item)
+    extra = [flag for flag in SET_BY_NAME if any(v.split("=")[0] == flag for v in rest)]
+    if command == ("observe", "status") and _has_flag(rest, "--fleet-name"):
+        extra.append("--fleet-name")
+    if command and command[0] == "journal" and _has_flag(rest, "--journal"):
+        extra.append("--journal")
+    if extra:
+        clash = " and ".join(extra)
+        raise ValueError(f"--fleet {selected[0]} already sets {clash}; give one of them")
+    fleets = load()
+    for item in selected:
+        if not NAME.fullmatch(item):
+            raise ValueError(
+                f"{item!r} is not a fleet name; use lowercase letters, digits, and hyphens"
+            )
+        if item not in fleets:
+            if not fleets:
+                raise ValueError(f"no fleet is named {item}; no fleets are saved")
+            raise ValueError(f"no fleet is named {item}; saved fleets: {', '.join(sorted(fleets))}")
+    return command, selected, rest
 
 
 def _has_flag(argv: Sequence[str], flag: str) -> bool:
+    """Return True when `flag` appears in `argv` as a standalone option or `--flag=value`."""
     return any(value == flag or value.startswith(f"{flag}=") for value in argv)
 
 
 def _top_command(argv: Sequence[str]) -> str:
+    """Return the top-level subcommand token in `argv`, skipping global root flags."""
     skip = False
     for value in argv:
         if skip:
@@ -148,6 +256,7 @@ def _top_command(argv: Sequence[str]) -> str:
 
 
 def _ssh_env(saved: SavedFleet) -> Mapping[str, str]:
+    """Load deployment environment variables from an SSH `NarwhalFleet` manifest."""
     from ..deployment.spec import fleet_spec
 
     path = Path(saved.fleet)
@@ -156,6 +265,7 @@ def _ssh_env(saved: SavedFleet) -> Mapping[str, str]:
 
 
 def _fleet_name(name: str, saved: SavedFleet) -> str:
+    """Resolve the monitoring `--fleet-name` label from `saved` or fall back to `name`."""
     if saved.fleet:
         from ..deployment.spec import fleet_spec
 
@@ -183,6 +293,7 @@ def _local(
     takes: set[str],
     rest: Sequence[str],
 ) -> list[str]:
+    """Build expanded CLI arguments for a workstation local `SavedFleet`."""
     root = Path(saved.run)
     if command == ("diagnostics", "collect"):
         from ..dev import lifecycle
@@ -228,9 +339,16 @@ def _deployed(
     takes: set[str],
     rest: Sequence[str],
 ) -> list[str]:
+    """Build expanded CLI arguments for an SSH or Kubernetes `SavedFleet`."""
     if command == ("diagnostics", "collect"):
         if saved.target == "kubernetes":
             if not _has_flag(rest, "--router"):
+                if saved.url:
+                    return [
+                        "--router",
+                        saved.url,
+                        *(["--fleet", saved.fleet] if saved.fleet else []),
+                    ]
                 raise ValueError(
                     f"narwhal diagnostics collect --fleet {name} requires --router URL "
                     "for a Kubernetes fleet"
@@ -272,15 +390,19 @@ def _deployed(
 
 
 def _refusal(name: str, command: tuple[str, ...]) -> ValueError:
+    """Build a `ValueError` explaining that `command` cannot target saved fleet `name`."""
     return ValueError(f"narwhal {' '.join(command)} cannot use the saved fleet {name}")
 
 
 def expand(argv: list[str], parser: argparse.ArgumentParser) -> list[str]:
     """Expand `--fleet NAME` in `argv` to the target options of the subcommand."""
-    given = _given(argv)
-    if given is None:
+    matches = _all_given(argv)
+    if not matches:
         return argv
-    start, end, name = given
+    if len(matches) > 1 or ("," in matches[0][2] and not Path(matches[0][2]).exists()):
+        extract_multi_fleets(argv, parser)
+        return argv
+    start, end, name = matches[0]
     rest = [*argv[:start], *argv[end:]]
     command, leaf = _leaf(parser, rest)
     name_only = bool(command) and command[0] in NAME_ONLY
@@ -309,19 +431,25 @@ def expand(argv: list[str], parser: argparse.ArgumentParser) -> list[str]:
     if clashes or _given(rest):
         clash = " and ".join(clashes) or "--fleet"
         raise ValueError(f"--fleet {name} already sets {clash}; give one of them")
+    takes = {option for action in leaf._actions for option in action.option_strings}
     if saved.host:
         if command not in REMOTE_FLEET_COMMANDS:
             raise ValueError(
                 f"{name} is on another machine; open it with narwhal, or run the command there"
             )
-        return [*argv[:start], "--target", "local", "--run", saved.location, *argv[end:]]
-    takes = {option for action in leaf._actions for option in action.option_strings}
+        remote_flags = [
+            *(["--target", "local"] if "--target" in takes else []),
+            *(["--router", "http://127.0.0.1"] if command == ("diagnostics", "collect") else []),
+            "--run",
+            saved.location,
+        ]
+        return [*argv[:start], *remote_flags, *argv[end:]]
     use = _local if saved.target == "local" else _deployed
     return [*argv[:start], *use(name, saved, command, takes, rest), *argv[end:]]
 
 
 def folder(argv: Sequence[str], parser: argparse.ArgumentParser) -> Path | None:
-    """Deployment working directory recorded for the saved fleet in `argv`, or None."""
+    """Return the deployment working directory recorded for the saved fleet in `argv`, or None."""
     given = _given(argv)
     if given is None or not NAME.fullmatch(given[2]) or Path(given[2]).exists():
         return None
@@ -340,6 +468,7 @@ def folder(argv: Sequence[str], parser: argparse.ArgumentParser) -> Path | None:
 
 
 def _absolute(name: str, value: Any, command: str, target: str) -> Any:
+    """Convert user-supplied `Path` and path-valued `str` options to absolute paths."""
     if isinstance(value, Path):
         return value.absolute()
     if type(value) in (list, tuple):
@@ -372,7 +501,7 @@ def enter(
 
 
 def environment(argv: Sequence[str]) -> dict[str, str]:
-    """Environment overrides supplying `NARWHAL_ROUTER_TOKEN` for `observe` and `diagnostics`."""
+    """Return `NARWHAL_ROUTER_TOKEN` overrides for `observe` and `diagnostics` commands."""
     given = _given(argv)
     if (
         given is None
@@ -398,14 +527,41 @@ def environment(argv: Sequence[str]) -> dict[str, str]:
     return {}
 
 
-def locate(location: str | None, namespace: str | None) -> SavedFleet:
-    """Saved fleet entry resolved from a run directory, fleet file, `HOST:DIR`, or namespace."""
+def _clean_url(url: str | None) -> str:
+    """Validate and normalize an optional client HTTP or HTTPS base URL."""
+    if url is None or not url.strip():
+        return ""
+    cleaned = url.strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"--url requires an http:// or https:// base URL, got {url!r}")
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        raise ValueError("--url must not contain embedded credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("--url must not include a query or fragment")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError(f"--url has an invalid port in {url!r}") from None
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError(f"--url port must be between 1 and 65535, got {port}")
+    return cleaned
+
+
+def locate(
+    location: str | None,
+    namespace: str | None,
+    *,
+    url: str | None = None,
+) -> SavedFleet:
+    """Resolve a `SavedFleet` entry from a run directory, fleet file, `HOST:DIR`, or namespace."""
     from ..deployment import target_infer
 
+    cleaned_url = _clean_url(url)
     if namespace is not None:
         if location is not None:
             raise ValueError("give a location or --namespace, not both")
-        return SavedFleet("kubernetes", namespace=namespace)
+        return SavedFleet("kubernetes", namespace=namespace, url=cleaned_url)
     if location is None:
         raise ValueError("give a run directory, a fleet file, HOST:DIR, or --namespace NAME")
     found = Path(location).expanduser()
@@ -418,20 +574,43 @@ def locate(location: str | None, namespace: str | None) -> SavedFleet:
 
         if not remote_mod.DESTINATION.fullmatch(remote[1]):
             raise ValueError(f"{remote[1]!r} is not a valid SSH destination")
+        if cleaned_url:
+            raise ValueError(
+                "--url applies to SSH and Kubernetes fleets; local fleets use their run directory"
+            )
         return SavedFleet("local", run=remote[2], host=remote[1])
     if found.is_dir():
         if target_infer.target_of_run(found) != "local":
             raise ValueError(f"{location} is not the run directory of a local fleet")
+        if cleaned_url:
+            raise ValueError(
+                "--url applies to SSH and Kubernetes fleets; local fleets use their run directory"
+            )
         return SavedFleet("local", run=str(found.resolve()))
     if not found.is_file():
         raise FileNotFoundError(f"no fleet file or run directory at {location}")
     target = target_infer.target_of_manifest(found)
     if target == "local":
+        if cleaned_url:
+            raise ValueError(
+                "--url applies to SSH and Kubernetes fleets; local fleets use their run directory"
+            )
         return SavedFleet("local", run=str(found.resolve().parent))
-    return SavedFleet(target, fleet=str(found.resolve()), directory=str(_home(found, target)))
+    return SavedFleet(
+        target,
+        fleet=str(found.resolve()),
+        directory=str(_home(found, target)),
+        url=cleaned_url,
+    )
 
 
-def add(name: str, location: str | None, namespace: str | None = None) -> SavedFleet:
+def add(
+    name: str,
+    location: str | None,
+    namespace: str | None = None,
+    *,
+    url: str | None = None,
+) -> SavedFleet:
     """Validate and save `name` for `location` or `namespace`, and return the entry."""
     if not NAME.fullmatch(name):
         raise ValueError(
@@ -440,12 +619,13 @@ def add(name: str, location: str | None, namespace: str | None = None) -> SavedF
     fleets = load()
     if name in fleets:
         raise ValueError(f"{name} already names {fleets[name].location}; forget it first")
-    saved = locate(location, namespace)
+    saved = locate(location, namespace, url=url)
     save({**fleets, name: saved})
     return saved
 
 
 def _home(fleet: Path, target: str) -> Path:
+    """Locate the deployment working directory containing `knownHosts` and `secretsFile`."""
     from ..deployment.spec import fleet_spec
 
     beside = fleet.resolve().parent
@@ -464,6 +644,7 @@ def _home(fleet: Path, target: str) -> Path:
 
 
 def _run_of(saved: SavedFleet) -> str:
+    """Return the existing default deployment run directory for `saved`, or `""`."""
     from ..deployment.pipeline import command_rows
 
     if not saved.fleet:

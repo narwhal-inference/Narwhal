@@ -44,6 +44,9 @@ AREAS = (
             "fleets add",
             "fleets list",
             "fleets forget",
+            "fleets endpoint up",
+            "fleets endpoint status",
+            "fleets endpoint down",
         ),
     ),
     Area(
@@ -138,6 +141,9 @@ PLAIN = (
     "deploy access",
     "deploy tunnel",
     "fleets list",
+    "fleets endpoint up",
+    "fleets endpoint status",
+    "fleets endpoint down",
     "fleet ask",
     "dev ask",
     "dev demo",
@@ -161,6 +167,8 @@ CHANGES = frozenset(
         "deploy roll",
         "observe up",
         "observe down",
+        "fleets endpoint up",
+        "fleets endpoint down",
     }
 )
 RUNS: dict[str, tuple[Argv, ...]] = {

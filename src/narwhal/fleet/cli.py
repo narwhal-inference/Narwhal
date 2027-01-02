@@ -473,6 +473,7 @@ def _check(args: argparse.Namespace) -> None:
             "watch",
             "explain",
             "ask",
+            "logs",
         ):
             raise ValueError(
                 f"{args.run} is on another machine; open it with narwhal, or run the command there"
@@ -1227,15 +1228,11 @@ def _kubernetes(
     return {**document, "nonce": request.nonce, "namespace": namespace}
 
 
-_REMOTE_LOCAL = re.compile(r"([^\s:/-][^\s:/]*):(.+)")
-
-
 def _remote_local(run: Path | None) -> tuple[str, str] | None:
     """Return `(host, run_dir)` when `run` names a `HOST:DIR` remote local fleet, or None."""
-    if run is None or run.exists():
-        return None
-    matched = _REMOTE_LOCAL.fullmatch(str(run))
-    return (matched[1], matched[2]) if matched else None
+    from . import remote
+
+    return remote.parse_remote_local(run)
 
 
 def _run_label(run: Path | None) -> str | None:
@@ -2144,10 +2141,59 @@ def _logs_action(args: argparse.Namespace) -> int:
             raise ValueError("--tail must be at least 1")
         _check(args)
         loaded = _loaded(args) if args.target != "local" else {}
-        extra_secrets = deploy_logs.local_secrets(args.run) if args.target == "local" else []
+        remote_loc = _remote_local(args.run) if args.target == "local" else None
+        extra_secrets = (
+            deploy_logs.local_secrets(args.run)
+            if (args.target == "local" and remote_loc is None)
+            else []
+        )
         redactor = deploy_logs.build_redactor({**os.environ, **loaded}, extra_secrets=extra_secrets)
         _, emitter = deploy_logs.make_emitter(json_mode=results.json_mode())
-        if args.target == "local":
+        if args.target == "local" and remote_loc is not None:
+            from . import remote
+
+            host, remote_dir = remote_loc
+            if args.follow:
+                raise ValueError(
+                    f"fleet logs --follow applies to local log files; {host}:{remote_dir} is remote"
+                )
+            code, doc, stderr = remote.run_remote_narwhal(
+                host,
+                remote_dir,
+                [
+                    "fleet",
+                    "logs",
+                    *args.targets,
+                    "--target",
+                    "local",
+                    "--tail",
+                    str(args.tail),
+                ],
+            )
+            if doc is None:
+                raise remote.RemoteFleetError(stderr or f"remote fleet logs exited {code}")
+            exit_code, remote_status, _, msg = remote.extract_remote_error(code, doc, stderr)
+            if remote_status == "invalid_input" or exit_code == 2:
+                raise ValueError(msg)
+            if exit_code != 0 or remote_status != "success":
+                raise remote.RemoteFleetError(msg)
+            raw_lines = ((doc.get("data") or {}).get("lines")) or []
+            lines = [
+                deploy_logs.LogLine(
+                    source=redactor.text(str(item.get("source") or f"{host}:{remote_dir}")),
+                    role=str(item.get("role") or "router"),
+                    timestamp=(
+                        str(item["timestamp"]) if item.get("timestamp") is not None else None
+                    ),
+                    text=redactor.text(str(item.get("text") or "")),
+                )
+                for item in raw_lines
+                if isinstance(item, Mapping)
+            ]
+            if emitter is not None:
+                for entry in lines:
+                    emitter(entry)
+        elif args.target == "local":
             lines = deploy_logs.read_local_logs(
                 args.run,
                 redactor,

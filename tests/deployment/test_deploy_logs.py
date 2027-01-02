@@ -206,3 +206,35 @@ def test_deploy_logs_loads_default_fleet_secrets_and_local_router_token(
     ssh_out = capsys.readouterr().out
     assert "bare_fleet_secret_7777" not in ssh_out
     assert "[REDACTED]" in ssh_out
+
+
+def test_multiplex_streams_never_mutates_caller_stop_event_on_eof_or_error():
+    import threading
+
+    import pytest
+
+    from narwhal.deployment import logs as deploy_logs
+
+    shared = threading.Event()
+    redactor = deploy_logs.build_redactor()
+    lines = deploy_logs.multiplex_streams(
+        [("router-0", "router", iter(["ready\n"]))],
+        redactor,
+        follow=True,
+        stop_event=shared,
+    )
+    assert len(lines) == 1
+    assert shared.is_set() is False
+
+    def failing_iter():
+        yield "before-crash\n"
+        raise OSError("broken stream")
+
+    with pytest.raises(OSError, match="broken stream"):
+        deploy_logs.multiplex_streams(
+            [("router-1", "router", failing_iter())],
+            redactor,
+            follow=True,
+            stop_event=shared,
+        )
+    assert shared.is_set() is False
