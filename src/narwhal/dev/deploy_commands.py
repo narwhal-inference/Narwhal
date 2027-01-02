@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import re
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -34,8 +36,115 @@ from . import downloads
 from . import target as local_target
 
 
+def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
+    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
+    if run_dir is None or run_dir.exists():
+        return None
+    from ..fleet import remote as remote_mod
+
+    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
+    if not matched or matched[2].startswith("//"):
+        return None
+    if not remote_mod.DESTINATION.fullmatch(matched[1]):
+        return None
+    return matched[1], matched[2]
+
+
+def _remote_local_command(args: argparse.Namespace, host: str, remote_dir: str) -> int:
+    """Execute `narwhal deploy {run,status,down}` on `host` over non-interactive SSH."""
+    from ..fleet import remote
+
+    label = f"{host}:{remote_dir}"
+    if args.action not in ("run", "status", "down"):
+        invalid(args.action, [f"{label} is on another machine; run deploy {args.action} on {host}"])
+        return 2
+    if (
+        args.action == "down"
+        and getattr(args, "delete", False)
+        and not confirm_blast_radius(
+            command="narwhal deploy",
+            action="down --delete",
+            target_summary=f"local ({label})",
+            impact=(
+                f"Stops the remote local fleet on {host} and deletes {remote_dir}, including "
+                "logs and downloaded assets."
+            ),
+            assume_yes=bool(getattr(args, "yes", False)),
+        )
+    ):
+        results.set_status("interrupted")
+        return 130
+
+    tail = ["deploy", args.action, "--target", "local"]
+    if args.action == "run" and getattr(args, "alongside", False):
+        tail.append("--alongside")
+    if args.action == "down":
+        if getattr(args, "delete", False):
+            tail.append("--delete")
+        tail.append("--yes")
+
+    try:
+        code, doc, stderr = remote.run_remote_narwhal(host, remote_dir, tail)
+    except OSError as error:
+        results.record_error("operation_failed", str(error), stage=args.action)
+        results.set_status("error")
+        results.set_data({"host": host, "run": label})
+        print(f"narwhal: deploy {args.action}: {error}", file=sys.stderr)
+        return 4
+
+    if doc is None:
+        detail = stderr or f"remote deploy {args.action} on {host} exited {code}"
+        results.record_error("operation_failed", detail, stage=args.action)
+        results.set_status("error")
+        results.set_data({"host": host, "run": label})
+        print(f"narwhal: deploy {args.action}: {detail}", file=sys.stderr)
+        return code if code in results.STATUS_BY_EXIT else 4
+
+    raw_data = doc.get("data")
+    data = dict(raw_data) if isinstance(raw_data, Mapping) else {}
+    results.set_data({**data, "host": host, "run": label})
+    remote_status = str(doc.get("status") or results.status_for_exit(code))
+    if remote_status in results.EXIT_CODES:
+        results.set_status(remote_status)
+    for err_row in doc.get("errors") or []:
+        if isinstance(err_row, Mapping):
+            msg = str(err_row.get("message") or remote_status)
+            results.record_error(
+                str(err_row.get("code") or "operation_failed"),
+                msg,
+                stage=str(err_row.get("stage") or args.action),
+            )
+    exit_code = int(doc.get("exit_code", code))
+    if exit_code != 0 and remote_status != "degraded":
+        err_lines = [
+            str(r.get("message"))
+            for r in (doc.get("errors") or [])
+            if isinstance(r, Mapping) and r.get("message")
+        ]
+        detail = "; ".join(err_lines) or stderr or remote_status
+        print(f"narwhal: deploy {args.action}: {label}: {detail}", file=sys.stderr)
+        return exit_code
+
+    if not results.json_mode():
+        if args.action == "run":
+            for dl in data.get("downloaded") or []:
+                print(f"downloaded {dl} on {host}")
+            print(f"The fleet on {host} is ready at {data.get('router')}; run {label}.")
+        elif args.action == "status":
+            print(f"{label}: {data.get('status') or remote_status}")
+            for problem in data.get("problems") or []:
+                print(f"  {problem}")
+        elif args.action == "down":
+            for stopped_name in data.get("stopped") or []:
+                print(f"{stopped_name}: stopped")
+            print(f"{label}: {data.get('status') or 'stopped'}")
+    return exit_code
+
+
 def local_command(args: argparse.Namespace) -> int:
     """Run a `narwhal deploy` action on the local target and return its exit status."""
+    if remote_loc := _remote_local_run(args.run):
+        return _remote_local_command(args, *remote_loc)
     directory = (args.run or local_target.DEFAULT_RUN).expanduser().absolute()
     path: Path | None = None
     try:

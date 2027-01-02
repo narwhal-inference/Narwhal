@@ -641,6 +641,92 @@ def tail_journal(
     return shown, malformed
 
 
+def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
+    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
+    if run_dir is None or run_dir.exists():
+        return None
+    import re
+
+    from ..fleet import remote as remote_mod
+
+    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
+    if not matched or matched[2].startswith("//"):
+        return None
+    if not remote_mod.DESTINATION.fullmatch(matched[1]):
+        return None
+    return matched[1], matched[2]
+
+
+def _run_remote_journal(args: argparse.Namespace, host: str, remote_dir: str) -> int:
+    """Execute `narwhal journal {summary,tail}` on `host` over non-interactive SSH."""
+    from ..fleet import remote
+
+    context = f"journal {args.action}"
+    if args.action == "summary":
+        tail = [
+            "journal",
+            "summary",
+            "--ttft-s",
+            str(args.ttft_s),
+            "--tpot-s",
+            str(args.tpot_s),
+            *(["--strict"] if args.strict else []),
+        ]
+    else:
+        if args.follow:
+            raise ValueError(
+                "journal tail --follow applies to local journal files; "
+                f"{host}:{remote_dir} is remote"
+            )
+        tail = [
+            "journal",
+            "tail",
+            "--tail",
+            str(args.tail),
+            *(["--slow-ms", str(args.slow_ms)] if args.slow_ms is not None else []),
+            *(["--failed"] if args.failed else []),
+            *(["--retries"] if args.retries else []),
+            *(["--lending"] if args.lending else []),
+            *(["--strict"] if args.strict else []),
+        ]
+    code, doc, stderr = remote.run_remote_narwhal(host, remote_dir, tail)
+    if doc is None:
+        raise remote.RemoteFleetError(stderr or f"remote {context} exited {code}")
+    remote_status = str(doc.get("status") or "error")
+    errors = doc.get("errors") or []
+    first_msg = (
+        str(errors[0].get("message") or remote_status)
+        if errors and isinstance(errors[0], Mapping)
+        else (stderr or remote_status)
+    )
+    first_code = (
+        str(errors[0].get("code") or "") if errors and isinstance(errors[0], Mapping) else ""
+    )
+    if remote_status == "invalid_input" or code == 2:
+        if first_code == "input_missing" or "not found" in first_msg.lower():
+            raise FileNotFoundError(first_msg)
+        raise ValueError(first_msg)
+    data = doc.get("data")
+    if not isinstance(data, Mapping):
+        raise remote.RemoteFleetError(first_msg)
+    results.set_data(data)
+    if args.action == "summary":
+        if not results.json_mode():
+            render_summary(data)
+    else:
+        console = None if results.json_mode() else render_console()
+        if not results.json_mode():
+            for row in data.get("rows") or []:
+                if isinstance(row, Mapping):
+                    _print_tail_row(row, console)
+    if remote_status == "failed_gate" or code == 1:
+        results.record_error("malformed_journal", first_msg)
+        results.set_status("failed_gate")
+        return 1
+    results.set_status("success")
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     """Run `narwhal journal` and return its exit status."""
     results.set_operation(f"journal {args.action}")
@@ -648,6 +734,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.action == "tail" and args.follow and results.json_mode():
             raise ValueError("--follow streams continuously; run it without --format json")
+        if remote_loc := _remote_local_run(args.run):
+            return _run_remote_journal(args, *remote_loc)
         path = resolve_journal(args.journal, args.run)
         if args.action == "summary":
             data = summarize(path, ttft_s=args.ttft_s, tpot_s=args.tpot_s)

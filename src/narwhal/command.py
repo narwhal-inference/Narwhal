@@ -141,6 +141,17 @@ def _main(argv: list[str]) -> int:
     prior_env: dict[str, str | None] = {}
     try:
         try:
+            multi_request = names.extract_multi_fleets(argv, parser)
+        except (OSError, ValueError) as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "fleets", error, 2)
+        if multi_request is not None:
+            from .fleet import multi
+
+            command_path, selected_names, rest_argv = multi_request
+            return multi.run_multi(command_path, selected_names, rest_argv, parser)
+        try:
             for key, value in names.environment(argv).items():
                 prior_env[key] = os.environ.get(key)
                 os.environ[key] = value

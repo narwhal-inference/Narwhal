@@ -163,9 +163,132 @@ def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -
             parser.error("--repeat, --concurrency and --max-tokens must be positive")
 
 
+def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
+    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
+    if run_dir is None or run_dir.exists():
+        return None
+    import re
+
+    from ..fleet import remote as remote_mod
+
+    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
+    if not matched or matched[2].startswith("//"):
+        return None
+    if not remote_mod.DESTINATION.fullmatch(matched[1]):
+        return None
+    return matched[1], matched[2]
+
+
+def _run_remote_dev(args: argparse.Namespace, host: str, remote_dir: str) -> int:
+    """Run `narwhal dev {ask,demo}` against a remote local `HOST:DIR` fleet over SSH."""
+    from ..fleet import ask as fleet_ask
+    from ..fleet import remote
+    from ..runtime.control_token import headers
+
+    label = f"{host}:{remote_dir}"
+    context = f"dev {args.action} {label}"
+    results.set_data({"run": label})
+    if args.action == "demo":
+        tail = [
+            "dev",
+            "demo",
+            "--concurrency",
+            str(args.concurrency),
+            "--phase-seconds",
+            str(args.phase_seconds),
+            "--interval",
+            str(args.interval),
+        ]
+        for flag, attr in (
+            ("--model-name", "model_name"),
+            ("--accelerator", "accelerator"),
+            ("--engine-count", "engine_count"),
+            ("--port-base", "port_base"),
+        ):
+            val = getattr(args, attr, None)
+            if val is not None:
+                tail.extend([flag, str(val)])
+        try:
+            code, doc, stderr = remote.run_remote_narwhal(host, remote_dir, tail)
+        except OSError as exc:
+            if results.json_mode():
+                raise
+            return failure("narwhal", context, exc, 1)
+        if doc is None or not isinstance(doc.get("data"), dict):
+            err = remote.RemoteFleetError(stderr or f"remote dev demo exited {code}")
+            if results.json_mode():
+                raise err
+            return failure("narwhal", context, err, 1)
+        result = doc["data"]
+        results.set_data(result)
+        failed = result.get("failed")
+        if failed:
+            results.set_status("failed_gate")
+            results.record_error("gate_failed", f"{failed} of {result['requests']} requests failed")
+        if not results.json_mode():
+            _print_demo_summary(result, Path(label))
+        return 1 if failed else 0
+
+    raw = bool(getattr(args, "raw", False))
+    streamed = {"wrote": False, "ended_nl": False}
+
+    def emit_piece(piece: str) -> None:
+        streamed["wrote"] = True
+        streamed["ended_nl"] = piece.endswith("\n")
+        sys.stdout.write(piece)
+        sys.stdout.flush()
+
+    runner = remote.RemoteRun(host, remote_dir)
+    try:
+        sock = runner.socket()
+        phase = (runner.documents.get("lifecycle.json") or {}).get("phase")
+        if phase not in ask.PHASES:
+            raise ValueError(
+                f"dev ask requires a launched instance; {label} is {phase or 'stopped'}"
+            )
+        url = runner.address.rstrip("/")
+        template = runner.documents.get("template.json") or {}
+        control_map = headers(runner.token) if runner.token else {}
+        callback = emit_piece if (args.repeat is None and not results.json_mode()) else None
+        result = asyncio.run(
+            fleet_ask.ask_remote(
+                [url],
+                prompt=args.prompt,
+                repeat=args.repeat,
+                concurrency=args.concurrency,
+                max_tokens=args.max_tokens,
+                model=(template.get("model") or {}).get("served_name"),
+                api_headers=fleet_ask.api_headers_from({}),
+                control_headers=control_map,
+                sockets={url: sock},
+                on_text=callback,
+            )
+        )
+    except (OSError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+        if results.json_mode():
+            raise
+        return failure("narwhal", context, exc, 2 if isinstance(exc, ValueError) else 1)
+    finally:
+        runner.close()
+
+    results.set_data(result)
+    failed = result.get("failed")
+    if failed:
+        results.set_status("failed_gate")
+        results.record_error("gate_failed", f"{failed} of {result['requests']} requests failed")
+    if not results.json_mode():
+        if args.repeat is None:
+            _print_ask_footer(result, streamed, raw=raw)
+        else:
+            _print_repeat_summary(result)
+    return 1 if failed else 0
+
+
 def run(args: argparse.Namespace) -> int:
     """Run the selected `narwhal dev` command and return its exit status."""
     results.set_operation("dev " + args.action)
+    if remote_loc := _remote_local_run(args.run):
+        return _run_remote_dev(args, *remote_loc)
     root = args.run.expanduser().absolute()
     results.set_data({"run": str(root)})
     for name in ("instance.json", "lifecycle.json", "fleet.json"):
@@ -427,17 +550,29 @@ def _print_ask_footer(
     tok_label = "-" if tokens is None else f"{tokens} output tokens"
     parts: list[tuple[str, str] | str] = [
         (f"{mark} ", "" if muted else ok_style),
-        ("prefill ", "" if muted else muted_style),
-        (prefill, "" if muted else prefill_style),
-        (f"  {arrow}  ", "" if muted else muted_style),
-        ("decode ", "" if muted else muted_style),
-        (decode, "" if muted else decode_style),
-        (f"  {dot}  TTFT ", "" if muted else muted_style),
-        (_format_ms(result.get("ttft_s")), "" if muted else strong_style),
-        (f"  {dot}  ", "" if muted else muted_style),
-        (tps, "" if muted else strong_style),
-        (f"  {dot}  {tok_label}", "" if muted else muted_style),
     ]
+    if result.get("fleet"):
+        parts.extend(
+            [
+                ("fleet ", "" if muted else muted_style),
+                (str(result["fleet"]), "" if muted else strong_style),
+                (f"  {dot}  ", "" if muted else muted_style),
+            ]
+        )
+    parts.extend(
+        [
+            ("prefill ", "" if muted else muted_style),
+            (prefill, "" if muted else prefill_style),
+            (f"  {arrow}  ", "" if muted else muted_style),
+            ("decode ", "" if muted else muted_style),
+            (decode, "" if muted else decode_style),
+            (f"  {dot}  TTFT ", "" if muted else muted_style),
+            (_format_ms(result.get("ttft_s")), "" if muted else strong_style),
+            (f"  {dot}  ", "" if muted else muted_style),
+            (tps, "" if muted else strong_style),
+            (f"  {dot}  {tok_label}", "" if muted else muted_style),
+        ]
+    )
     cache_share = format_cache_share(result.get("prefix_cache"))
     if cache_share is not None:
         parts.extend(

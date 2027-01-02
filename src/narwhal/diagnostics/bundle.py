@@ -591,6 +591,20 @@ def render_bundle_summary(
     out.print(Text(notice, style=theme.muted), soft_wrap=True)
 
 
+def _remote_local_arg(path: Path | None) -> tuple[str, str] | None:
+    """Split `path` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
+    if path is None or path.exists():
+        return None
+    from ..fleet import remote as remote_mod
+
+    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(path))
+    if not matched or matched[2].startswith("//"):
+        return None
+    if not remote_mod.DESTINATION.fullmatch(matched[1]):
+        return None
+    return matched[1], matched[2]
+
+
 def run(args: argparse.Namespace) -> int:
     """Run `diagnostics collect` and return its exit status."""
     from .. import command_results
@@ -599,24 +613,44 @@ def run(args: argparse.Namespace) -> int:
     command_results.add_artifact("diagnostic_manifest", args.out / "manifest.json")
     activity = ToolActivity("diagnostics-collect")
     try:
-        token = read_token()
-        with live_activity(activity, title="narwhal diagnostics collect"):
-            manifest = asyncio.run(
-                collect(
-                    args.router,
-                    args.out,
-                    fleet=args.fleet,
-                    instance=args.instance,
-                    run=args.run,
-                    artifacts=tuple(args.artifact),
-                    source_timeout=args.source_timeout,
-                    timeout=args.timeout,
-                    max_source_bytes=args.max_source_bytes,
-                    include_request_content=args.include_request_content,
-                    token=token,
-                    activity=activity,
+        with contextlib.ExitStack() as stack:
+            router_url = args.router
+            run_dir = args.run
+            transport: httpx.AsyncBaseTransport | None = None
+            if args.run is not None and (remote_loc := _remote_local_arg(args.run)) is not None:
+                from ..fleet.remote import RemoteRun
+
+                remote_run = RemoteRun(*remote_loc)
+                stack.callback(remote_run.close)
+                sock = remote_run.socket()
+                token = (
+                    read_token({"NARWHAL_ROUTER_TOKEN": remote_run.token})
+                    if remote_run.token
+                    else read_token()
                 )
-            )
+                transport = httpx.AsyncHTTPTransport(uds=os.fspath(sock))
+                router_url = remote_run.address or args.router
+                run_dir = None
+            else:
+                token = read_token()
+            with live_activity(activity, title="narwhal diagnostics collect"):
+                manifest = asyncio.run(
+                    collect(
+                        router_url,
+                        args.out,
+                        fleet=args.fleet,
+                        instance=args.instance,
+                        run=run_dir,
+                        artifacts=tuple(args.artifact),
+                        source_timeout=args.source_timeout,
+                        timeout=args.timeout,
+                        max_source_bytes=args.max_source_bytes,
+                        include_request_content=args.include_request_content,
+                        transport=transport,
+                        token=token,
+                        activity=activity,
+                    )
+                )
     except (OSError, ValueError) as exc:
         if command_results.json_mode():
             raise

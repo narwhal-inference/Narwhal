@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -49,6 +49,8 @@ class Phase:
     requests: int = 0
     failed: int = 0
     started: float | None = None
+    elapsed_s: float = 0.0
+    answers: list[ask.Answer] = field(default_factory=list)
 
 
 class Load:
@@ -161,11 +163,15 @@ class Load:
                     body = ask._body(self.model, text, phase.max_tokens, self.extra)
                     answer = await ask.ask(client, self.url, body)
                     phase.requests += 1
+                    phase.answers.append(answer)
                     if not answer.ok:
                         phase.failed += 1
                         await asyncio.sleep(RETRY_PAUSE_S)
 
-            await asyncio.gather(*(worker(slot) for slot in range(self.concurrency)))
+            try:
+                await asyncio.gather(*(worker(slot) for slot in range(self.concurrency)))
+            finally:
+                phase.elapsed_s = max(0.0, self.clock() - phase.started)
 
     def run(self) -> None:
         """Run every phase in turn and record when the load ends."""

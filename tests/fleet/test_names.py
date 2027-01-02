@@ -267,7 +267,7 @@ def test_an_unknown_name_when_no_fleets_are_saved_explains_itself(parser):
 @pytest.mark.parametrize("extra", [["--run", "x"], ["--target=ssh"], ["--fleet", "east"]])
 def test_a_name_refuses_the_options_that_it_sets(extra, parser):
     with pytest.raises(ValueError, match="give one of them"):
-        names.expand(["fleet", "status", "--fleet", "prod", *extra], parser)
+        names.expand(["fleet", "reset", "--fleet", "prod", *extra], parser)
 
 
 def test_a_fleet_on_another_machine_points_to_the_app(parser):

@@ -821,22 +821,76 @@ def render_report(
     console.print(table)
 
 
+def _coerce_status(raw: Any) -> Status:
+    """Normalize `raw` into a valid `doctor` check status literal."""
+    if raw == "pass":
+        return "pass"
+    if raw == "warn":
+        return "warn"
+    return "fail"
+
+
+def _remote_local_run(run_dir: Path | None) -> tuple[str, str] | None:
+    """Split `run_dir` into `(host, run)` when it names a remote `HOST:DIR` fleet."""
+    if run_dir is None or run_dir.exists():
+        return None
+    import re
+
+    from ..fleet import remote as remote_mod
+
+    matched = re.fullmatch(r"([^\s:/]+):(.+)", str(run_dir))
+    if not matched or matched[2].startswith("//"):
+        return None
+    if not remote_mod.DESTINATION.fullmatch(matched[1]):
+        return None
+    return matched[1], matched[2]
+
+
 def run(args: argparse.Namespace) -> int:
     """Run `narwhal doctor` and return 0 (pass), 3 (warn), or 1 (fail)."""
     results.set_operation("doctor")
-    try:
-        target = args.target or target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
-        checks = run_checks(
-            target=target,
-            fleet=args.fleet,
-            run_dir=args.run,
-            namespace=args.namespace,
-            fix=bool(getattr(args, "fix", False)),
-        )
-    except ValueError as error:
-        if results.json_mode():
-            raise
-        return failure("narwhal", "doctor", error, 2)
+    if remote_loc := _remote_local_run(args.run):
+        from ..fleet import remote
+
+        tail = ["doctor", "--target", "local", *(["--fix"] if getattr(args, "fix", False) else [])]
+        try:
+            _, doc, stderr = remote.run_remote_narwhal(*remote_loc, tail)
+        except OSError as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "doctor", error, 4)
+        if doc is None or not isinstance(doc.get("data"), Mapping):
+            err = remote.RemoteFleetError(stderr or f"doctor failed on {remote_loc[0]}")
+            if results.json_mode():
+                raise err
+            return failure("narwhal", "doctor", err, 4)
+        target = "local"
+        checks = [
+            CheckResult(
+                name=str(row.get("name") or "check"),
+                status=_coerce_status(row.get("status")),
+                detail=str(row.get("detail") or ""),
+                fix=str(row["fix"]) if row.get("fix") else None,
+            )
+            for row in (doc["data"].get("checks") or [])
+            if isinstance(row, Mapping)
+        ]
+    else:
+        try:
+            target = args.target or target_infer.resolve_target(
+                None, fleet=args.fleet, run=args.run
+            )
+            checks = run_checks(
+                target=target,
+                fleet=args.fleet,
+                run_dir=args.run,
+                namespace=args.namespace,
+                fix=bool(getattr(args, "fix", False)),
+            )
+        except ValueError as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "doctor", error, 2)
     counts = {
         "pass": sum(item.status == "pass" for item in checks),
         "warn": sum(item.status == "warn" for item in checks),
