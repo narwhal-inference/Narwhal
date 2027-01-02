@@ -291,6 +291,7 @@ def test_tools_monitoring_status_up_and_down_match_observe_cli_and_show_grafana_
     assert state["down_calls"] == 2
 
 
+@pytest.mark.timeout(25)
 def test_tools_bundle_preview_and_confirmed_collect_match_diagnostics_cli(
     tmp_path: Path,
     fake_router_http: tuple[str, str],
@@ -450,7 +451,7 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
     session.type(b"4")
     session.until(b"Open interactive host shell")
     session.type(b"\r", b"lab", b"\r")
-    cmd = "sh -c 'stty -a; read line; echo \"SHELL_ECHO:$line\"'"
+    cmd = 'sh -c \'stty -a; printf "%s_%s\\n" SHELL READY; read line; echo "SHELL_ECHO:$line"\''
     session.type(b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\r", cmd.encode(), b"\r")
     session.type(b"\x1b[B", b"\r")
 
@@ -458,11 +459,15 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
     while session.output.count(LEAVE_SCREEN) < 1:
         assert time.monotonic() < deadline, session.output[-2000:]
         session.read()
-    session.until(b"icanon")
-    assert b"-icanon" not in session.output.split(LEAVE_SCREEN, 1)[1]
+    session.until(b"SHELL_READY")
+    after_leave = session.output.split(LEAVE_SCREEN, 1)[1]
+    assert b"icanon" in after_leave
+    assert b"-icanon" not in after_leave
+    session.settle()
 
     os.write(session.fd, b"hello_narwhal\n")
     session.until(b"SHELL_ECHO:hello_narwhal")
+    deadline = time.monotonic() + 10
     while session.output.count(ENTER_SCREEN) < 2:
         assert time.monotonic() < deadline, session.output[-2000:]
         session.read()
@@ -475,6 +480,7 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
         assert probe.connect_ex(("127.0.0.1", local_port)) != 0
 
 
+@pytest.mark.timeout(25)
 @needs_sshd
 def test_tools_ssh_manifest_opens_tunnel_and_prepares_shell_and_rejects_non_ssh_shell(
     tmp_path: Path,

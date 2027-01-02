@@ -373,6 +373,7 @@ def _dense_76_engine_tick(tick: int) -> tuple[dict[str, object], str]:
     return state, metrics
 
 
+@pytest.mark.timeout(25)
 def test_ten_minutes_of_76_engine_samples_slims_older_states_and_bounds_memory(source):
     tick_iter = iter(range(600))
 

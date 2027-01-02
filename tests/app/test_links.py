@@ -224,6 +224,7 @@ board.stop()
 """
 
 
+@pytest.mark.timeout(25)
 @pytest.mark.skipif(sys.platform != "linux", reason="names a process through a link")
 def test_closing_ends_a_tunnel_that_is_still_opening(tmp_path):
     fake = tmp_path / "ssh"

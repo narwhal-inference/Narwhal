@@ -1,4 +1,4 @@
-import {type Key, useApp, useInput, useWindowSize} from 'ink';
+import {type Key, useApp, useInput, useStdin, useWindowSize} from 'ink';
 import {useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {ACTIONS} from './actions.js';
 import {setLook} from './draw.js';
@@ -21,8 +21,32 @@ const outcome = ({name, status}: Ran) =>
       ? `You stopped ${commandLabel(name)}`
       : `${commandLabel(name)} stopped with exit status ${status}`;
 
+type StdinInternals = NodeJS.ReadableStream & {
+  isTTY?: boolean;
+  _handle?: {reading?: boolean; readStop?: () => number};
+  _readableState?: {reading?: boolean};
+};
+
+async function handoffTerminal(
+  stdin: NodeJS.ReadableStream,
+  suspendTerminal: (fn: () => Promise<void>) => Promise<void>,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const stream = stdin as StdinInternals;
+  await suspendTerminal(async () => {
+    if (stream._handle?.reading) {
+      stream._handle.reading = false;
+      stream._handle.readStop?.();
+    }
+    if (stream._readableState) stream._readableState.reading = false;
+    await fn();
+  });
+  if (stream.isTTY) stream.read(0);
+}
+
 export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number}) {
   const {exit, suspendTerminal} = useApp();
+  const {stdin} = useStdin();
   const {columns, rows} = useWindowSize();
   const [hello, setHello] = useState<Hello | null>(null);
   const [areas, setAreas] = useState<AreaOf[] | null>(null);
@@ -159,7 +183,9 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     shell: (params: Record<string, unknown>, fleet?: string) => {
       setRefused('');
       setStatus('');
-      void suspendTerminal(
+      void handoffTerminal(
+        stdin,
+        suspendTerminal,
         () =>
           new Promise<void>(done => {
             resume.current = done;
@@ -188,7 +214,9 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
     },
     run: (name: string, fleet?: string) => {
       setStatus('');
-      void suspendTerminal(
+      void handoffTerminal(
+        stdin,
+        suspendTerminal,
         () =>
           new Promise<void>(done => {
             resume.current = done;
