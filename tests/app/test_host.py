@@ -44,13 +44,18 @@ class Session:
             assert time.monotonic() < deadline, self.output[-2000:]
             self.read()
 
-    def read(self) -> None:
+    def read(self) -> bool:
         """Read what the process wrote within a tenth of a second."""
         if select.select([self.fd], [], [], 0.1)[0]:
             try:
-                self.output += os.read(self.fd, 65536)
+                chunk = os.read(self.fd, 65536)
             except OSError:
-                return
+                return False
+            if not chunk:
+                return False
+            self.output += chunk
+            return True
+        return False
 
     def type(self, *keys: bytes) -> None:
         """Send each key once the screen is still."""
@@ -62,7 +67,8 @@ class Session:
     def settle(self) -> None:
         """Read until the process writes nothing for a fifth of a second."""
         while select.select([self.fd], [], [], 0.2)[0]:
-            self.read()
+            if not self.read():
+                return
 
     def finish(self, seconds: float = 10) -> int:
         """Read until the process exits and return its exit status."""
@@ -143,39 +149,38 @@ def test_the_app_ends_with_the_python_process():
 @pytest.mark.timeout(30)
 @needs_node
 def test_a_command_takes_the_terminal_and_returns_it():
-    setup = (
-        "import sys, time\n"
-        "host.areas.RUNS['doctor'] = (('card', 'list'),)\n"
-        "orig = host.Host._call\n"
-        "def slow_call(argv):\n"
-        "    rc = orig(argv)\n"
-        "    print('CHILD_PROMPT', flush=True)\n"
-        "    time.sleep(0.08)\n"
-        "    print('CHILD_READ:' + sys.stdin.readline().strip(), flush=True)\n"
-        "    return rc\n"
-        "host.Host._call = staticmethod(slow_call)\n"
-        "raise"
+    shell_hook = (
+        "import os, sys\n"
+        "from narwhal.app import host, node\n"
+        "from narwhal.app.fleets import Board\n"
+        "app = host.Host(node.find(), Board(lambda: []))\n"
+        "app._tools.prepare_shell = lambda _p: (\n"
+        "    [\n"
+        "        sys.executable,\n"
+        "        '-c',\n"
+        "        \"import sys, time; print('HOST_SHELL_OK', flush=True); \"\n"
+        '        "time.sleep(0.08); "\n'
+        "        \"print('CHILD_READ:' + sys.stdin.readline().strip(), flush=True)\",\n"
+        "    ],\n"
+        "    dict(os.environ), None, 'ssh lab'\n"
+        ")\n"
+        "raise SystemExit(app.run())\n"
     )
-    session = Session(OPEN.replace("raise", setup))
-    session.until(b"Deploy a fleet")
+    session = Session(shell_hook)
+    session.until(b"No fleet is running")
+    opened = session.output.count(ENTER_SCREEN)
 
-    session.type(b"/", b"doctor", b"\r", b"\r")
-    session.until(b"CHILD_PROMPT")
+    session.type(b"t", b"4", b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\r")
+    session.until(b"HOST_SHELL_OK")
     os.write(session.fd, b"typed_ahead\n")
     session.until(b"CHILD_READ:typed_ahead", seconds=5)
-    session.until(b"Press Enter to return")
-    session.settle()
-    returned = len(session.output)
-    os.write(session.fd, b"\n")
-    deadline = time.monotonic() + 5
-    while ENTER_SCREEN not in session.output[returned:]:
-        assert time.monotonic() < deadline, session.output[-2000:]
-        session.read()
+    session.until(b"Closed host shell (ssh lab)")
     session.type(b"q")
 
     assert session.finish() == 0
-    assert b"$ narwhal card list" in session.output
-    assert session.output.count(ENTER_SCREEN) == session.output.count(LEAVE_SCREEN) == 2
+    assert b"HOST_SHELL_OK" in session.output
+    assert session.output.count(ENTER_SCREEN) > opened
+    assert session.output.count(ENTER_SCREEN) == session.output.count(LEAVE_SCREEN)
 
 
 def test_the_app_receives_no_credential(source, stand_in, tmp_path, monkeypatch):
@@ -227,19 +232,24 @@ def test_hello_precedes_state_when_startup_exceeds_push_interval(
 
 
 STANDS_IN = """
-import sys
+import os, sys
 from narwhal.app import host, node
 from narwhal.app.fleets import Board
-host._command = lambda argv: [sys.executable, "-c", {code!r}, *argv]
-host.areas.RUNS["doctor"] = (("one",), ("two",))
-raise SystemExit(host.Host(node.find(), Board(lambda: [])).run())
+app = host.Host(node.find(), Board(lambda: []))
+app._tools.prepare_shell = lambda _p: (
+    [sys.executable, "-c", {code!r}, "one"],
+    dict(os.environ),
+    None,
+    "ssh lab",
+)
+raise SystemExit(app.run())
 """
 SLOW_TO_STOP = """
 import signal, sys, threading
 print("running", sys.argv[1], flush=True)
 stopped = threading.Event()
 def stop(number, _):
-    threading.Event().wait(1)
+    threading.Event().wait(0.2)
     print("cleaned up after", signal.Signals(number).name, flush=True)
     stopped.set()
 signal.signal(signal.SIGINT, stop)
@@ -250,10 +260,10 @@ while not stopped.wait(0.05):
 
 
 def start_command(code):
-    """Open the app and run the doctor entry, which the code replaces."""
+    """Open the app and run the host shell entry, which the code replaces."""
     session = Session(STANDS_IN.format(code=code))
-    session.until(b"Deploy a fleet")
-    session.type(b"/", b"doctor", b"\r", b"\r")
+    session.until(b"No fleet is running")
+    session.type(b"t", b"4", b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\r")
     return session
 
 
@@ -265,28 +275,22 @@ def test_ctrl_c_lets_a_command_clean_up_and_returns_to_the_app():
     session.until(b"running one")
 
     session.type(b"\x03")
-    session.until(b"Press Enter to return")
-    session.type(b"\x03")
-    session.until(b"You stopped narwhal doctor")
+    session.until(b"You stopped narwhal ssh lab")
     os.write(session.fd, b"q")
 
     assert session.finish() == 0
     assert b"cleaned up after SIGINT" in session.output
-    assert b"running two" not in session.output
 
 
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 @needs_node
-def test_a_failed_command_stops_the_ones_after_it():
+def test_a_failed_command_reports_its_exit_status():
     session = start_command("import sys; print('running', sys.argv[1]); sys.exit(3)")
-    session.until(b"Press Enter to return")
-    os.write(session.fd, b"\n")
-    session.until(b"narwhal doctor stopped with exit status 3")
+    session.until(b"ssh lab exited with status 3")
     os.write(session.fd, b"q")
 
     assert session.finish() == 0
-    assert b"running two" not in session.output
 
 
 @pytest.mark.slow
@@ -443,25 +447,39 @@ def test_the_app_needs_a_whole_terminal(monkeypatch, stdin, stdout, term, expect
 
 
 @pytest.mark.parametrize(("reply", "installed"), [("y", True), ("", False), ("n", False)])
-def test_without_node_the_welcome_view_offers_to_install_it(monkeypatch, capsys, reply, installed):
+def test_without_node_zero_arg_offers_install_or_reports_actionable_error(
+    monkeypatch, capsys, reply, installed
+):
     asked = []
     monkeypatch.setattr(host, "usable", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(host, "offer", lambda: host_offer(ask=lambda _: reply, install=install))
     monkeypatch.setattr(node, "find", lambda: None)
-    monkeypatch.setattr(host, "open_app", lambda: None)
+    calls = 0
+
+    def fake_open_app():
+        nonlocal calls
+        calls += 1
+        return 0 if (installed and calls > 1) else None
+
+    monkeypatch.setattr(host, "open_app", fake_open_app)
     host_offer = ORIGINAL_OFFER
 
     def install():
         asked.append(True)
         return True
 
-    assert command.main([]) == 0
+    code = command.main([])
 
-    shown = capsys.readouterr().out
-    assert "Command families" in shown
+    captured = capsys.readouterr()
     assert bool(asked) == installed
-    assert (node.INSTALL in shown) != installed
+    if installed:
+        assert code == 0
+    else:
+        assert code == 2
+        assert "narwhal-inference[app]" in captured.err
+        assert "narwhal --help" in captured.err
 
 
 ORIGINAL_OFFER = host.offer

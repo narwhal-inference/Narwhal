@@ -101,7 +101,7 @@ narwhal deploy init [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--node-role` | `ENGINE=ROLE`, repeatable | | Initial role (prefill or decode) for one engine in spec.engines.nodes, such as 1=prefill. |
 | `--node-pin` | integer, repeatable | | Pin an engine by name or 1-based index in spec.engines.nodes (repeatable). |
 
-With no options on an interactive terminal, `init` opens an in-place setup stepper across `local`, `ssh`, and `kubernetes`.
+With no options on an interactive terminal, `init` opens the guided `Deploy` setup screen in the Narwhal app across `local`, `ssh`, and `kubernetes`.
 
 With `--target ssh`:
 

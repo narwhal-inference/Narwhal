@@ -60,6 +60,7 @@ plugins:
         Get started:
           - index.md: Overview of Narwhal's role-free disaggregated architecture and entry points.
           - get-started/index.md: Install narwhal-inference on Python 3.11+ and choose a quick start.
+          - get-started/app.md: Install and navigate the interactive Narwhal terminal app, save settings, and run headless scripts without Node.js.
           - get-started/local-quick-start.md: Run a four-engine local llama.cpp demo on CPU, Metal, or CUDA with narwhal dev demo.
           - get-started/ssh-quick-start.md: Deploy a disaggregated GPU fleet to SSH hosts in one command.
           - get-started/kubernetes-quick-start.md: Install the Helm chart and deploy a NarwhalFleet on Kubernetes 1.35+.
@@ -124,6 +125,7 @@ plugins:
           - operate/membership.md: Add and remove engines on a running fleet.
           - operate/routers.md: Fail over, fence, and recover primary and standby routers.
           - operate/upgrade.md: Upgrade Narwhal releases and engine images safely.
+          - operate/multiple-fleets.md: Name, watch, balance with a local HAProxy endpoint, load, and stop multiple fleets.
           - operate/diagnostics.md: Collect redacted diagnostic bundles for incident debugging.
         Troubleshooting:
           - troubleshooting/index.md: Triage symptoms across deployment stages, engines, routers, and requests.
@@ -258,6 +260,7 @@ nav:
   - Narwhal: index.md
   - Get started:
     - get-started/index.md
+    - Using the terminal app: get-started/app.md
     - Local quick start: get-started/local-quick-start.md
     - SSH quick start: get-started/ssh-quick-start.md
     - Kubernetes quick start: get-started/kubernetes-quick-start.md
@@ -305,6 +308,7 @@ nav:
     - Adding and removing engines: operate/membership.md
     - Recovering a router: operate/routers.md
     - Upgrading a fleet: operate/upgrade.md
+    - Managing multiple fleets: operate/multiple-fleets.md
     - Collecting diagnostics: operate/diagnostics.md
   - Troubleshooting:
     - troubleshooting/index.md

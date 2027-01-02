@@ -28,7 +28,6 @@ from ..terminal.ask_stream import (
     TurnStreamRenderer,
     format_cache_share,
     repl_available,
-    run_chat_repl,
 )
 from ..terminal.console import active_theme, chip, interactive_console, render_console
 from . import ask, demo, lifecycle, watch
@@ -239,6 +238,30 @@ def _run_remote_dev(args: argparse.Namespace, host: str, remote_dir: str) -> int
         return 0
 
     raw = bool(getattr(args, "raw", False))
+    if args.prompt is None and args.repeat is None:
+        from ..app import host as app_host
+        from ..app.fleets import _saved
+        from ..fleet.names import SavedFleet
+
+        remote_src = _saved(
+            label,
+            SavedFleet(
+                target="local",
+                host=host,
+                run=remote_dir,
+            ),
+        )
+        return app_host.launch_screen(
+            {
+                "page": "ask",
+                "fleet": remote_src.location,
+                "mode": "chat",
+                "maxTokens": int(args.max_tokens),
+            },
+            command_name="dev ask",
+            fallback="narwhal dev ask 'PROMPT' (or --format json)",
+            extra_sources=(remote_src,),
+        )
     streamed = {"wrote": False, "ended_nl": False}
 
     def emit_piece(piece: str) -> None:
@@ -322,6 +345,23 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.action == "watch":
             once = args.once or results.json_mode()
+            if not once and sys.stdin.isatty() and sys.stdout.isatty():
+                state = lifecycle._read_state(root) if (root / "lifecycle.json").exists() else {}
+                if state.get("phase") not in watch.PHASES:
+                    raise ValueError(
+                        f"dev watch requires a launched instance; this one is "
+                        f"{state.get('phase', 'stopped')}"
+                    )
+                from ..app import host
+                from ..app.fleets import source_for_local_run
+
+                src = source_for_local_run(root)
+                return host.launch_screen(
+                    {"page": "fleet", "fleet": src.location, "name": src.name},
+                    command_name="dev watch",
+                    fallback="narwhal dev watch --once (or --format json)",
+                    extra_sources=(src,),
+                )
             result = watch.run(root, interval=args.interval, once=once)
             results.set_data(result)
             if once and not results.json_mode():
@@ -335,7 +375,27 @@ def run(args: argparse.Namespace) -> int:
         if args.action == "ask":
             raw = bool(getattr(args, "raw", False))
             if args.prompt is None and args.repeat is None:
-                return _run_ask_repl(root, args, raw=raw)
+                state = lifecycle._read_state(root) if (root / "lifecycle.json").exists() else {}
+                if state.get("phase") not in ask.PHASES:
+                    raise ValueError(
+                        f"dev ask requires a launched instance; this one is "
+                        f"{state.get('phase', 'stopped')}"
+                    )
+                from ..app import host
+                from ..app.fleets import source_for_local_run
+
+                src = source_for_local_run(root)
+                return host.launch_screen(
+                    {
+                        "page": "ask",
+                        "fleet": src.location,
+                        "mode": "chat",
+                        "maxTokens": int(args.max_tokens),
+                    },
+                    command_name="dev ask",
+                    fallback="narwhal dev ask 'PROMPT' (or --format json)",
+                    extra_sources=(src,),
+                )
             streamed = {"wrote": False, "ended_nl": False}
             tty_console = (
                 None
@@ -390,6 +450,27 @@ def run(args: argparse.Namespace) -> int:
                 else:
                     _print_repeat_summary(result)
             return 1 if failed else 0
+        if not results.json_mode() and sys.stdin.isatty() and sys.stdout.isatty():
+            from ..app import host, node
+            from ..app.fleets import source_for_local_run
+
+            if node.find() is None:
+                return host.missing_app_error("dev demo", fallback="narwhal dev demo --format json")
+            _ensure_demo_fleet(root, args)
+            src = source_for_local_run(root)
+            return host.launch_screen(
+                {
+                    "page": "ask",
+                    "fleet": src.location,
+                    "mode": "demo",
+                    "demoSeconds": float(args.phase_seconds),
+                    "demoConcurrency": int(args.concurrency),
+                    "autoStartDemo": True,
+                },
+                command_name="dev demo",
+                fallback="narwhal dev demo --format json",
+                extra_sources=(src,),
+            )
         result = _demo(root, args)
         results.set_data(result)
         failed = result.get("failed")
@@ -426,62 +507,6 @@ def run(args: argparse.Namespace) -> int:
         if results.json_mode():
             raise
         return failure("narwhal", context, exc, 1)
-
-
-def _run_ask_repl(root: Path, args: argparse.Namespace, *, raw: bool = False) -> int:
-    """Launch the interactive multi-turn chat REPL for a local workstation fleet."""
-    from ..fleet import explain as fleet_explain
-    from . import launch as dev_launch
-
-    state = lifecycle._read_state(root) if (root / "lifecycle.json").exists() else {}
-    if state.get("phase") not in ask.PHASES:
-        raise ValueError(
-            f"dev ask requires a launched instance; this one is {state.get('phase', 'stopped')}"
-        )
-
-    def send_turn(
-        messages: list[dict[str, str]],
-        max_tokens: int,
-        on_text: Any,
-        on_reasoning: Any,
-    ) -> dict[str, Any]:
-        extra_kw: dict[str, Any] = {"messages": messages}
-        if on_reasoning is not None:
-            extra_kw["on_reasoning"] = on_reasoning
-        return ask.run(
-            root,
-            max_tokens=max_tokens,
-            on_text=on_text,
-            **extra_kw,
-        )
-
-    def fetch_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
-        cfg = lifecycle.instance(root)
-        router_url = str(cfg["router_url"])
-        try:
-            token = dev_launch.router_token(root)
-        except (OSError, ValueError) as exc:
-            return router_url, None, str(exc)
-        try:
-            resolved_url, payload = asyncio.run(fleet_explain.fetch_state([router_url], token, 5.0))
-            return resolved_url, payload, None
-        except (OSError, ValueError, httpx.HTTPError) as exc:
-            return router_url, None, str(exc)
-
-    def build_exp(state_doc: Any, router_url: str) -> dict[str, Any]:
-        return fleet_explain.build_explanation(
-            state_doc, router=router_url, target="local", run=str(root)
-        )
-
-    return run_chat_repl(
-        send_turn=send_turn,
-        print_footer=lambda res, st: _print_ask_footer(res, st, raw=raw),
-        fetch_state=fetch_state,
-        explain_builder=build_exp,
-        max_tokens=args.max_tokens,
-        raw=raw,
-        title="narwhal dev ask",
-    )
 
 
 def _format_ms(value: float | None) -> str:
@@ -709,8 +734,8 @@ def _print_demo_summary(result: dict[str, Any], root: Path) -> None:
     )
 
 
-def _demo(root: Path, args: argparse.Namespace) -> dict:
-    """Initialize and start the local fleet if absent, then run the demo."""
+def _ensure_demo_fleet(root: Path, args: argparse.Namespace) -> None:
+    """Initialize and start the local workstation fleet for `narwhal dev demo` when absent."""
     path = root / local_target.FLEET_FILE
     fields = {
         field: value
@@ -736,6 +761,11 @@ def _demo(root: Path, args: argparse.Namespace) -> dict:
     if not local_target.prepared(fleet, root) or lifecycle.status(root)["status"] != "ready":
         print("starting the fleet ...", file=sys.stderr, flush=True)
         local_target.run(fleet, root)
+
+
+def _demo(root: Path, args: argparse.Namespace) -> dict:
+    """Initialize and start the local fleet if absent, then run the demo."""
+    _ensure_demo_fleet(root, args)
     return demo.run(
         root, seconds=args.phase_seconds, concurrency=args.concurrency, interval=args.interval
     )

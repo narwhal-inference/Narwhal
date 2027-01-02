@@ -18,37 +18,30 @@ from rich.terminal_theme import DEFAULT_TERMINAL_THEME, TerminalTheme
 from rich.text import Text
 
 from narwhal import command
-from narwhal.deployment.logs import LogLine
 from narwhal.deployment.pipeline import progress
-from narwhal.deployment.spec import init_wizard
 from narwhal.dev import cli as dev_cli
 from narwhal.dev import demo as dev_demo
 from narwhal.dev import watch as dev_watch
 from narwhal.fleet import cli as fleet_cli
-from narwhal.fleet import console as fleet_console
 from narwhal.terminal import (
     DARK_THEME,
     LIGHT_THEME,
     NO_COLOR_THEME,
-    KeyStream,
     NarwhalArgumentParser,
     NarwhalTheme,
     build_diagnostic_renderable,
     build_help_renderable,
-    build_welcome,
     reset_color_mode,
     reset_theme_mode,
     set_color_mode,
     set_theme_mode,
 )
 from narwhal.terminal.ask_stream import (
-    TurnRecord,
     TurnStreamRenderer,
     render_markdown_reply,
     render_reasoning_block,
     render_split_summary,
 )
-from narwhal.terminal.stepper import FramelessStepper, Step
 
 VIEWPORTS: tuple[tuple[int, int], ...] = ((80, 24), (120, 36))
 MODES: tuple[str, ...] = ("dark", "light", "no_color", "ascii")
@@ -300,19 +293,6 @@ def _prepare_fixture_workspace(base: Path) -> Path:
     return ws
 
 
-def _render_welcome_case(
-    console: Console, theme: NarwhalTheme, width: int, _height: int, ws: Path
-) -> None:
-    console.print(
-        build_welcome(
-            cwd=ws,
-            theme=theme,
-            width=width,
-            ascii_only=bool(console.options.ascii_only),
-        )
-    )
-
-
 def _render_root_help_case(
     console: Console, theme: NarwhalTheme, _width: int, _height: int, _ws: Path
 ) -> None:
@@ -344,51 +324,6 @@ def _render_diagnostics_case(
             ascii_only=bool(console.options.ascii_only),
         )
     )
-
-
-def _render_stepper_case(
-    console: Console, theme: NarwhalTheme, _width: int, _height: int, _ws: Path
-) -> None:
-    def steps_fn(values: Any) -> list[Step]:
-        base = [
-            Step(
-                key="target",
-                title="Target",
-                kind="choice",
-                options=("local", "ssh", "kubernetes"),
-                notes=("Choose where this Narwhal fleet runs.",),
-            )
-        ]
-        if values.get("target") == "local":
-            base.append(
-                Step(
-                    key="template",
-                    title="Dev template",
-                    kind="choice",
-                    options=("reference-v1.json", "direct-ernie45-03b-v1.json"),
-                    notes=("Select the local template and engine count.",),
-                )
-            )
-        return base
-
-    probe_console = Console(
-        file=io.StringIO(),
-        width=console.width,
-        height=console.size.height,
-        no_color=console.no_color,
-        color_system=None,
-        legacy_windows=bool(console.options.ascii_only),
-    )
-    stepper = FramelessStepper(
-        probe_console,
-        KeyStream(["ENTER", "ESC"]),
-        steps_fn,
-        heading="narwhal deploy init",
-        theme=theme,
-    )
-    stepper.run()
-    stepper.console = console
-    console.print(stepper.frame())
 
 
 def _build_watch_frames() -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -590,107 +525,7 @@ def _render_deploy_roll_summary_case(
     )
 
 
-def _build_fleet_console(
-    console: Console,
-    theme: NarwhalTheme,
-    ws: Path,
-    *,
-    tab: int,
-    palette_open: bool = False,
-) -> fleet_console.FleetConsole:
-    step = 0
-
-    def fetch_watch() -> tuple[dict[str, Any], str]:
-        nonlocal step
-        step += 1
-        return _sample_router_state(), _sample_metrics(step)
-
-    def fetch_logs(limit: int) -> tuple[list[LogLine], str | None]:
-        rows = [
-            LogLine("router-0", "router", "2026-04-01T12:00:01Z", f"routed request {idx}")
-            for idx in range(1, min(limit, 6) + 1)
-        ]
-        return rows, None
-
-    journal_dir = ws / "journal_run"
-
-    def fetch_journal(limit: int) -> dict[str, Any]:
-        return fleet_console.read_local_journal_snapshot(journal_dir, limit)
-
-    session = fleet_console.ConsoleSession(
-        target="local",
-        router=lambda: "http://127.0.0.1:18000",
-        fetch_watch=fetch_watch,
-        fetch_logs=fetch_logs,
-        fetch_journal=fetch_journal,
-        send_ask=lambda _m, _t, _ot, _or: {},
-        model="demo-model",
-        instance=journal_dir,
-        slots=4,
-        interval=1.0,
-        ttft_slo_s=0.50,
-        tpot_slo_s=0.04,
-    )
-    clock_times = iter([10.0, 15.0, 20.0, 25.0])
-    fc = fleet_console.FleetConsole(
-        session,
-        console=console,
-        clock=lambda: next(clock_times, 25.0),
-        sleep=lambda _s: None,
-        theme=theme,
-        no_color=theme.no_color,
-    )
-    fc.poll_watch()
-    fc.poll_watch()
-    if tab == 2:
-        fc.handle_key("3", None)
-    elif tab == 3:
-        fc.handle_key("4", None)
-    elif tab == 4:
-        fc.active_tab = 4
-        fc.ask_exchanges.append(
-            fleet_console.AskExchange(
-                prompt="Explain active split.",
-                turn=TurnRecord(
-                    reasoning="Checking prefill and decode pools.",
-                    reasoning_seconds=0.8,
-                    reasoning_tokens=9,
-                    reply="Two prefill and two decode engines are serving.",
-                    expanded=False,
-                ),
-                result={
-                    "engines": {"prefill": "n1", "decode": "n3"},
-                    "ttft_s": 0.14,
-                    "tokens_per_second": 52.0,
-                    "prefix_cache": {"cached_tokens": 64, "prompt_tokens": 128},
-                },
-            )
-        )
-    else:
-        fc.active_tab = tab
-    if palette_open:
-        fc.handle_key("/", None)
-    return fc
-
-
-def _make_console_renderer(
-    tab: int, *, palette_open: bool = False
-) -> Callable[[Console, NarwhalTheme, int, int, Path], None]:
-    def _render(console: Console, theme: NarwhalTheme, width: int, height: int, ws: Path) -> None:
-        fc = _build_fleet_console(console, theme, ws, tab=tab, palette_open=palette_open)
-        console.print(fc.render_frame(width=width, height=height))
-
-    return _render
-
-
 VIEW_CASES: tuple[ViewCase, ...] = (
-    ViewCase(
-        name="welcome",
-        is_dashboard=False,
-        landmarks=("Narwhal", "Command families", "Get started", "narwhal-fleet.yaml"),
-        no_color_badges=(),
-        render=_render_welcome_case,
-    ),
     ViewCase(
         name="help_root",
         is_dashboard=False,
@@ -711,13 +546,6 @@ VIEW_CASES: tuple[ViewCase, ...] = (
         landmarks=("narwhal: deploy plan:", "unknownSnapshotField", "^", "Fix:", "Docs:"),
         no_color_badges=(),
         render=_render_diagnostics_case,
-    ),
-    ViewCase(
-        name="deploy_init_stepper",
-        is_dashboard=False,
-        landmarks=("narwhal deploy init", "Target", "local", "Dev template", "Enter confirm"),
-        no_color_badges=(),
-        render=_render_stepper_case,
     ),
     ViewCase(
         name="watch",
@@ -753,48 +581,6 @@ VIEW_CASES: tuple[ViewCase, ...] = (
         landmarks=("Rolled prod-fleet", "2 upgraded", "Next"),
         no_color_badges=(),
         render=_render_deploy_roll_summary_case,
-    ),
-    ViewCase(
-        name="fleet_console_watch",
-        is_dashboard=True,
-        landmarks=("narwhal fleet console", "1 Watch", "time to first token", "n1"),
-        no_color_badges=("[2 prefill][2 decode]", "[1 Watch]", "[prefill]", "[decode]"),
-        render=_make_console_renderer(0),
-    ),
-    ViewCase(
-        name="fleet_console_explain",
-        is_dashboard=True,
-        landmarks=("narwhal fleet console", "2 Explain", "Split 2P:2D", "Split Decision"),
-        no_color_badges=("[2 prefill][2 decode]", "[2 Explain]", "[HELD]"),
-        render=_make_console_renderer(1),
-    ),
-    ViewCase(
-        name="fleet_console_logs",
-        is_dashboard=True,
-        landmarks=("narwhal fleet console", "3 Logs", "Redacted logs", "routed request 1"),
-        no_color_badges=("[2 prefill][2 decode]", "[3 Logs]"),
-        render=_make_console_renderer(2),
-    ),
-    ViewCase(
-        name="fleet_console_journal",
-        is_dashboard=True,
-        landmarks=("narwhal fleet console", "4 Journal", "TTFT", "n1->n3"),
-        no_color_badges=("[2 prefill][2 decode]", "[4 Journal]", "[completed]"),
-        render=_make_console_renderer(3),
-    ),
-    ViewCase(
-        name="fleet_console_ask",
-        is_dashboard=True,
-        landmarks=("narwhal fleet console", "5 Ask", "Explain active split.", "prefill n1"),
-        no_color_badges=("[2 prefill][2 decode]", "[5 Ask]"),
-        render=_make_console_renderer(4),
-    ),
-    ViewCase(
-        name="fleet_console_palette",
-        is_dashboard=True,
-        landmarks=("narwhal fleet console", "1 Watch", "Enter execute", "/watch"),
-        no_color_badges=("[2 prefill][2 decode]", "[1 Watch]"),
-        render=_make_console_renderer(0, palette_open=True),
     ),
 )
 
@@ -904,52 +690,7 @@ def test_dark_and_light_svg_exports_reflect_distinct_theme_palettes(
     assert "#f8fafc" not in dark_snap.svg.lower()
 
 
-def test_init_wizard_and_turn_stream_renderer_produce_frameless_deterministic_scrollback(
-    tmp_path: Path,
-) -> None:
-    written: list[Path] = []
-
-    def fake_local_writer(
-        base: Path,
-        _template_name: str,
-        _engine_count: int,
-        _port_base: int,
-        _accelerator: str,
-    ) -> Path:
-        rel = Path("runs/dev/fleet.yaml")
-        full = base / rel
-        full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_text("kind: NarwhalFleet\n", encoding="utf-8")
-        written.append(full)
-        return rel
-
-    wiz_console = Console(
-        file=io.StringIO(),
-        width=80,
-        height=24,
-        record=True,
-        highlight=False,
-        markup=False,
-        force_terminal=False,
-        color_system="truecolor",
-        get_time=lambda: 100.0,
-    )
-    code = init_wizard.run_init_wizard(
-        keys=KeyStream(["ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER"]),
-        cwd=tmp_path,
-        console=wiz_console,
-        theme=DARK_THEME,
-        local_writer=fake_local_writer,
-    )
-    assert code == 0
-    assert len(written) == 1
-    wiz_text = wiz_console.export_text(clear=False)
-    assert "Wrote " in wiz_text
-    assert "Next:" in wiz_text
-    assert "╭" not in wiz_text
-    assert all(cell_len(line) <= 80 for line in wiz_text.splitlines())
-    ET.fromstring(wiz_console.export_svg(title="init-wizard", clear=False))
-
+def test_turn_stream_renderer_produces_frameless_deterministic_scrollback() -> None:
     ticks = iter([10.0, 10.4, 11.2, 11.5])
     ask_console = Console(
         file=io.StringIO(),

@@ -154,6 +154,7 @@ class Toolbox:
         *,
         secrets: Sequence[str],
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Route `tool` to its config, monitoring, tunnel, completion, or bundle handler."""
         if tool == "config_validate":
             return self._config_check(str(params.get("path") or ""), inspect=False)
         if tool == "config_inspect":
@@ -170,6 +171,10 @@ class Toolbox:
             return self._observe("up", params, secrets=secrets)
         if tool == "observe_down":
             return self._observe("down", params, secrets=secrets)
+        if tool == "observe_targets":
+            return self._observe_targets(params)
+        if tool == "completion_generate":
+            return self._completion(params)
         if tool == "tunnel_list":
             active = self.list_tunnels()
             return f"{len(active)} active tunnel(s)", self._tunnel_rows(active), {"tunnels": active}
@@ -193,6 +198,7 @@ class Toolbox:
         inspect: bool,
         model: str | None = None,
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Validate or inspect a fleet manifest file and format styled result rows."""
         from ..config import manifest
 
         cleaned = raw_path.strip()
@@ -268,6 +274,7 @@ class Toolbox:
         raw_left: str,
         raw_right: str,
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Compare two fleet manifests and format field-by-field differences."""
         from ..config import manifest
 
         left_s, right_s = raw_left.strip(), raw_right.strip()
@@ -309,6 +316,7 @@ class Toolbox:
         *,
         secrets: Sequence[str] = (),
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Run `observe status`, `observe up`, or `observe down` and format styled rows."""
         from ..observability.stack import cli as observe_cli
         from ..runtime.control_token import ROUTER_TOKEN_ENV
 
@@ -364,7 +372,92 @@ class Toolbox:
         return summary, rows, doc
 
     @staticmethod
+    def _observe_targets(
+        params: Mapping[str, Any],
+    ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Write Prometheus file-based service discovery target files for router URLs."""
+        from ..observability.stack import make_targets
+
+        raw_routers = params.get("router_urls") or ""
+        if isinstance(raw_routers, str):
+            routers = [part.strip() for part in raw_routers.split(",") if part.strip()]
+        elif isinstance(raw_routers, Sequence):
+            routers = [str(part).strip() for part in raw_routers if str(part).strip()]
+        else:
+            routers = []
+        if not routers:
+            raise ValueError("enter at least one router HTTP URL")
+        out_raw = str(params.get("output_dir") or str(make_targets.DEFAULT_TARGETS_DIR)).strip()
+        out_dir = Path(out_raw or str(make_targets.DEFAULT_TARGETS_DIR)).expanduser()
+        fleet_name = str(params.get("fleet_name") or make_targets.DEFAULT_FLEET).strip()
+        targets_url = str(params.get("targets_url") or "").strip() or None
+        contract = make_targets.load_contract(
+            routers,
+            targets_url,
+            fleet=fleet_name or make_targets.DEFAULT_FLEET,
+        )
+        make_targets.write_contract(contract, out_dir)
+        files = [
+            str(out_dir / name)
+            for name in ("router.json", "sidecars.json", "witness.json", "gpus.json")
+        ]
+        rows: list[Row] = [
+            [("Prometheus target files written  ", "strong"), (str(out_dir), "ok")],
+            *([("  file  ", "muted"), (item, "info")] for item in files),
+        ]
+        summary = f"Wrote Prometheus discovery targets to {out_dir}"
+        return summary, rows, {"output_dir": str(out_dir), "files": files}
+
+    @staticmethod
+    def _completion(
+        params: Mapping[str, Any],
+    ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Generate or install shell completion scripts for `narwhal completion`."""
+        from .. import command, completion
+
+        target = str(params.get("shell") or "bash").strip().lower()
+        if target not in completion.TARGETS:
+            raise ValueError(f"choose one of {', '.join(completion.TARGETS)}")
+        parser = command.build_parser()
+        if target == "install":
+            shell_name, dest = completion.install_completion(parser)
+            hint = completion._install_hint(shell_name, dest, dry_run=False)
+            rows: list[Row] = [
+                [("Shell completion installed  ", "strong"), (shell_name, "ok")],
+                [("  path  ", "muted"), (str(dest), "info")],
+                [("  hint  ", "muted"), (hint, "")],
+            ]
+            return (
+                f"Installed {shell_name} completions to {dest}",
+                rows,
+                {"shell": shell_name, "path": str(dest)},
+            )
+        script = completion.generate(parser, target)
+        lines = script.splitlines()
+        preview = lines[:18]
+        rows = [
+            [
+                (f"Generated {target} completion script  ", "strong"),
+                (f"({len(lines)} lines)", "ok"),
+            ],
+            [
+                ("  install with  ", "muted"),
+                ("narwhal completion install", "info"),
+            ],
+            [],
+            *([(line, "muted")] for line in preview),
+        ]
+        if len(lines) > len(preview):
+            rows.append([(f"  ... ({len(lines) - len(preview)} more lines)", "muted")])
+        return (
+            f"Generated {target} completion script ({len(lines)} lines)",
+            rows,
+            {"shell": target, "lines": len(lines)},
+        )
+
+    @staticmethod
     def _tunnel_rows(tunnels: Sequence[Mapping[str, Any]]) -> list[Row]:
+        """Format active background service tunnels as styled UI rows."""
         if not tunnels:
             return [[("No active service tunnels", "muted")]]
         return [
@@ -382,6 +475,7 @@ class Toolbox:
         ]
 
     def _next_tunnel_id(self) -> str:
+        """Allocate the next sequential tunnel identifier (`t1`, `t2`, ...)."""
         with self._lock:
             self._counter += 1
             return f"t{self._counter}"
@@ -390,6 +484,7 @@ class Toolbox:
         self,
         params: Mapping[str, Any],
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Start background SSH or Kubernetes port-forward tunnels from `params`."""
         from ..deployment import tunnel_services as ts
         from ..deployment.spec.hosts import destination
 
@@ -512,6 +607,7 @@ class Toolbox:
         role: str,
         remote_addr: str,
     ) -> list[BackgroundTunnel]:
+        """Open background tunnels resolved from a `NarwhalFleet` manifest file."""
         from ..config import manifest
         from ..deployment import tunnel_services as ts
         from ..deployment.spec import fleet_spec
@@ -682,6 +778,7 @@ class Toolbox:
 
     @staticmethod
     def _bundle_args(params: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate and normalize diagnostic bundle parameters from `params`."""
         router = str(params.get("router") or "").strip()
         out_raw = str(params.get("out") or "").strip()
         if not router:
@@ -704,6 +801,7 @@ class Toolbox:
         self,
         params: Mapping[str, Any],
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Preview diagnostic bundle sources and redaction counts without writing files."""
         from ..diagnostics import bundle
 
         kwargs = self._bundle_args(params)
@@ -759,6 +857,7 @@ class Toolbox:
         *,
         secrets: Sequence[str],
     ) -> tuple[str, list[Row], dict[str, Any]]:
+        """Collect and redact a diagnostic support bundle to disk."""
         from ..diagnostics import bundle
         from ..runtime.control_token import read_token
 

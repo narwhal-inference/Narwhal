@@ -324,7 +324,7 @@ narwhal fleet watch [-h] [--format {text,json}] [--target {ssh,kubernetes,local}
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
 
-The target rules of `status` apply. `--interval` and `--timeout` are positive.
+The target rules of `status` apply. `--interval` and `--timeout` are positive. On an interactive terminal without `--once` or `--format json`, `watch` opens the `Fleet` screen in the Narwhal app.
 
 ## `narwhal fleet explain`
 
@@ -390,11 +390,11 @@ narwhal fleet ask [-h] [--format {text,json}] [--repeat N] [--concurrency N] [--
 | `--namespace` | string | namespace from the fleet file or run directory | Kubernetes namespace for `--target kubernetes`. |
 | `--timeout` | float | 600 | Seconds allowed for each router request and for the response of the fleet controller. |
 
-With `--target ssh`, `ask` requires `--fleet` or `--router`, `--run` requires `--fleet`, and `ask` rejects `--namespace`. With `--target kubernetes`, `ask` requires `--fleet`, `--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and `--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With `--target local`, `ask` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `text`), `ask` opens an interactive multi-turn chat REPL. Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. `--repeat`, `--concurrency`, and `--max-tokens` are positive.
+With `--target ssh`, `ask` requires `--fleet` or `--router`, `--run` requires `--fleet`, and `ask` rejects `--namespace`. With `--target kubernetes`, `ask` requires `--fleet`, `--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and `--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With `--target local`, `ask` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `text`), `ask` opens the `Ask` chat screen in the Narwhal app. Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. `--repeat`, `--concurrency`, and `--max-tokens` are positive.
 
 ## `narwhal fleet console`
 
-Open a single-panel tabbed operator console (Watch, Explain, Logs, Journal, and Ask) over one shared fleet connection.
+Open the interactive Fleet screen (Watch, Explain, Logs, Journal, Ask, Charts, Events, and Tools) over one shared fleet connection.
 
 ```text
 narwhal fleet console [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--fleet FILE]
@@ -413,4 +413,4 @@ narwhal fleet console [-h] [--format {text,json}] [--target {ssh,kubernetes,loca
 | `--max-tokens` | integer | `128` | Maximum output tokens per Ask prompt. |
 | `--timeout` | float | 600 | Seconds allowed for each router request. |
 
-With `--target ssh`, `console` requires `--fleet` or `--router`, `--run` requires `--fleet`, and `console` rejects `--namespace`. With `--target kubernetes`, `console` requires `--fleet`, `--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and `--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With `--target local`, `console` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. `console` opens a tabbed terminal view with Watch, Explain, Logs, Journal, and Ask over one shared connection. `console` rejects `--format json`. `--interval`, `--tail`, `--max-tokens`, and `--timeout` are positive.
+With `--target ssh`, `console` requires `--fleet` or `--router`, `--run` requires `--fleet`, and `console` rejects `--namespace`. With `--target kubernetes`, `console` requires `--fleet`, `--namespace`, or `--run` and rejects `--router`. When you pass both `--fleet` and `--namespace`, `--namespace` must match `metadata.namespace` in `--fleet`. With `--target local`, `console` reads `--run` (default `runs/dev`) and rejects `--namespace` and `--router`. `console` opens the `Fleet` screen in the Narwhal app with `Watch`, `Explain`, `Logs`, `Journal`, `Ask`, `Charts`, `Events`, and `Tools` tabs. `console` rejects `--format json`. `--interval`, `--tail`, `--max-tokens`, and `--timeout` are positive.

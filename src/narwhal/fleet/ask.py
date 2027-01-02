@@ -172,6 +172,8 @@ async def ask_remote(
         }
         if isinstance(raw_cache, Mapping):
             out["prefix_cache"] = dict(raw_cache)
+        if answer.fleet:
+            out["fleet"] = answer.fleet
         if answer.reasoning:
             out["reasoning"] = answer.reasoning
             out["reasoning_tokens"] = answer.reasoning_tokens

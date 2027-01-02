@@ -28,12 +28,12 @@ Platform notes:
 - On macOS, Command Line Tools includes Python 3.9. Install Python 3.11 or later from python.org or Homebrew before creating the virtual environment.
 - On Debian and Ubuntu, install `python3-venv` so `python3 -m venv` works.
 
-Create a virtual environment and install `narwhal-inference`:
+Create a virtual environment and install `narwhal-inference`. Add `[app]` to include the Node.js 22 runtime for the [terminal app](app.md):
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install narwhal-inference
+python -m pip install 'narwhal-inference[app]'
 ```
 
 Activate `.venv` in every shell where you run Narwhal commands.

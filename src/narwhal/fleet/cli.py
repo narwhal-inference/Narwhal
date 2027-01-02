@@ -36,7 +36,7 @@ from ..cli_support import documentation, failure, positive_seconds
 from ..deployment import target_infer
 from ..deployment.kubernetes.fleet import MAX_DEADLINE_SECONDS
 from ..dev.watch import _engine_order
-from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token
+from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, read_token, token_problem
 from ..terminal.activity_view import notify_completion
 from ..terminal.confirm import add_yes_argument, confirm_blast_radius
 from ..terminal.console import active_theme, chip, interactive_console
@@ -379,9 +379,81 @@ def add_commands(commands: Any) -> None:
             + " and for the response of the fleet controller "
             f"(default: {TIMEOUT_SECONDS:g})",
         )
-    from . import console as fleet_console
+    _add_console_parser(verbs)
 
-    fleet_console.add_console_parser(verbs)
+
+def _add_console_parser(subparsers: Any) -> argparse.ArgumentParser:
+    """Register the `narwhal fleet console` subparser opening the `Fleet` app screen."""
+    desc = (
+        "Open the interactive Fleet screen (Watch, Explain, Logs, Journal, Ask, Charts, Events, "
+        "and Tools) over one shared fleet connection."
+    )
+    verb: argparse.ArgumentParser = subparsers.add_parser(
+        "console",
+        help=desc.removesuffix("."),
+        description=desc,
+    )
+    results.add_format(verb)
+    verb.add_argument(
+        "--target",
+        choices=("ssh", "kubernetes", "local"),
+        default=None,
+        help="deployment target: ssh, kubernetes, or local (default: workspace target or ssh)",
+    )
+    verb.add_argument(
+        "--fleet",
+        type=Path,
+        metavar="FILE",
+        help="fleet manifest for narwhal deploy "
+        "(default: narwhal-fleet.yaml without --router, --namespace, or --run)",
+    )
+    verb.add_argument(
+        "--run",
+        type=Path,
+        help="deploy run directory with the loaded fleet manifest and action log",
+    )
+    verb.add_argument(
+        "--router",
+        type=_router,
+        action="append",
+        default=[],
+        metavar="URL",
+        help="direct router base URL on SSH hosts, overriding fleet-file routers",
+    )
+    verb.add_argument(
+        "--namespace",
+        metavar="NAME",
+        help="Kubernetes namespace for --target kubernetes",
+    )
+    verb.add_argument(
+        "--interval",
+        type=positive_seconds,
+        default=1.0,
+        metavar="SECONDS",
+        help="seconds between live refreshes (default: %(default)s)",
+    )
+    verb.add_argument(
+        "--tail",
+        type=int,
+        default=50,
+        metavar="N",
+        help="number of trailing log or journal rows to display (default: %(default)s)",
+    )
+    verb.add_argument(
+        "--max-tokens",
+        type=int,
+        default=128,
+        metavar="N",
+        help="maximum output tokens per Ask prompt (default: %(default)s)",
+    )
+    verb.add_argument(
+        "--timeout",
+        type=positive_seconds,
+        default=None,
+        metavar="SECONDS",
+        help=f"seconds allowed for each router request (default: {TIMEOUT_SECONDS:g})",
+    )
+    return verb
 
 
 def _defaults(args: argparse.Namespace) -> None:
@@ -1459,6 +1531,19 @@ def _watch(args: argparse.Namespace) -> int:
     once = args.once or results.json_mode()
     try:
         _check(args)
+        if not once and sys.stdin.isatty() and sys.stdout.isatty():
+            if args.target == "local" and _remote_local(args.run) is None:
+                _local_state(args.run)
+            from ..app import host
+            from ..app.fleets import source_for_fleet_args
+
+            src = source_for_fleet_args(args)
+            return host.launch_screen(
+                {"page": "fleet", "fleet": src.location, "name": src.name},
+                command_name="fleet watch",
+                fallback="narwhal fleet watch --once (or --format json)",
+                extra_sources=(src,),
+            )
         shown = _follow(args, once)
     except KeyboardInterrupt:
         if results.json_mode():
@@ -2258,249 +2343,6 @@ def _logs_action(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_fleet_ask_repl(args: argparse.Namespace, *, timeout: float, raw: bool) -> int:
-    """Launch the interactive multi-turn chat REPL for `narwhal fleet ask`."""
-    from ..deployment.kubernetes.target import deployment as kubernetes_target
-    from ..deployment.spec import fleet_spec
-    from ..dev import ask as dev_ask
-    from ..dev import cli as dev_cli
-    from ..terminal.ask_stream import run_chat_repl
-    from . import ask as fleet_ask
-    from . import explain as fleet_explain
-
-    run_label = _run_label(args.run)
-
-    def build_exp(state_doc: Any, router_url: str) -> dict[str, Any]:
-        return fleet_explain.build_explanation(
-            state_doc, router=router_url, target=args.target, run=run_label
-        )
-
-    if args.target == "local":
-        if remote_loc := _remote_local(args.run):
-            with _open_remote_local(*remote_loc) as (remote_run, sock):
-                url = remote_run.address.rstrip("/")
-                template = remote_run.documents.get("template.json") or {}
-                cached_remote_model: list[str | None] = [
-                    (template.get("model") or {}).get("served_name")
-                ]
-                remote_headers = fleet_ask.api_headers_from(os.environ)
-                remote_token = remote_run.token
-                remote_control = headers(remote_token) if remote_token else {}
-                remote_sockets = {url: sock}
-
-                def send_remote_local(
-                    messages: list[dict[str, str]],
-                    max_tokens: int,
-                    on_text: Any,
-                    on_reasoning: Any,
-                ) -> dict[str, Any]:
-                    kw: dict[str, Any] = {"messages": messages, "sockets": remote_sockets}
-                    if on_reasoning is not None:
-                        kw["on_reasoning"] = on_reasoning
-                    res = asyncio.run(
-                        fleet_ask.ask_remote(
-                            [url],
-                            max_tokens=max_tokens,
-                            model=cached_remote_model[0],
-                            timeout_s=timeout,
-                            api_headers=remote_headers,
-                            control_headers=remote_control,
-                            on_text=on_text,
-                            **kw,
-                        )
-                    )
-                    if isinstance(res.get("model"), str) and res["model"]:
-                        cached_remote_model[0] = str(res["model"])
-                    return res
-
-                def fetch_remote_local_state() -> tuple[
-                    str | None, dict[str, Any] | None, str | None
-                ]:
-                    try:
-                        resolved, payload = asyncio.run(
-                            fleet_explain.fetch_state(
-                                [url],
-                                remote_token,
-                                min(timeout, READ_SECONDS),
-                                sockets=remote_sockets,
-                            )
-                        )
-                        return resolved, payload, None
-                    except (OSError, ValueError, httpx.HTTPError) as exc:
-                        return url, None, str(exc)
-
-                return run_chat_repl(
-                    send_turn=send_remote_local,
-                    print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
-                    fetch_state=fetch_remote_local_state,
-                    explain_builder=build_exp,
-                    max_tokens=args.max_tokens,
-                    raw=raw,
-                    title="narwhal fleet ask",
-                )
-        config, token, _ = _local_state(args.run)
-        root = args.run.resolve()
-        router_url = str(config["router_url"])
-
-        def send_local(
-            messages: list[dict[str, str]],
-            max_tokens: int,
-            on_text: Any,
-            on_reasoning: Any,
-        ) -> dict[str, Any]:
-            kw: dict[str, Any] = {"messages": messages}
-            if on_reasoning is not None:
-                kw["on_reasoning"] = on_reasoning
-            return dev_ask.run(root, max_tokens=max_tokens, on_text=on_text, **kw)
-
-        def fetch_local_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
-            try:
-                resolved, payload = asyncio.run(
-                    fleet_explain.fetch_state([router_url], token, min(timeout, READ_SECONDS))
-                )
-                return resolved, payload, None
-            except (OSError, ValueError, httpx.HTTPError) as exc:
-                return router_url, None, str(exc)
-
-        return run_chat_repl(
-            send_turn=send_local,
-            print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
-            fetch_state=fetch_local_state,
-            explain_builder=build_exp,
-            max_tokens=args.max_tokens,
-            raw=raw,
-            title="narwhal fleet ask",
-        )
-
-    if args.target == "kubernetes":
-        namespace = _explain_namespace(args)
-        loaded_k8s = _loaded(args)
-        merged_k8s = {**os.environ, **loaded_k8s}
-        api_map = fleet_ask.api_headers_from(merged_k8s)
-        control_k8s: dict[str, str] | None = None
-        with contextlib.suppress(ValueError):
-            control_k8s = headers(_token(args, loaded_k8s))
-
-        def send_k8s(
-            messages: list[dict[str, str]],
-            max_tokens: int,
-            on_text: Any,
-            on_reasoning: Any,
-        ) -> dict[str, Any]:
-            kw: dict[str, Any] = {"messages": messages}
-            if control_k8s is not None:
-                kw["control_headers"] = control_k8s
-            if on_reasoning is not None:
-                kw["on_reasoning"] = on_reasoning
-            return fleet_ask.ask_kubernetes(
-                namespace,
-                max_tokens=max_tokens,
-                timeout_s=timeout,
-                api_headers=api_map,
-                on_text=on_text,
-                **kw,
-            )
-
-        def fetch_k8s_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
-            try:
-                router_pod, payload = fleet_explain.fetch_kubernetes_state(
-                    namespace, min(timeout, READ_SECONDS)
-                )
-                return router_pod, payload, None
-            except (
-                OSError,
-                ValueError,
-                RuntimeError,
-                httpx.HTTPError,
-                kubernetes_target.ClusterError,
-            ) as exc:
-                return f"namespace/{namespace}", None, str(exc)
-
-        return run_chat_repl(
-            send_turn=send_k8s,
-            print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
-            fetch_state=fetch_k8s_state,
-            explain_builder=build_exp,
-            max_tokens=args.max_tokens,
-            raw=raw,
-            title="narwhal fleet ask",
-        )
-
-    loaded = _loaded(args)
-    merged = {**os.environ, **loaded}
-    cached_model: list[str | None] = [loaded.get("NARWHAL_ENGINE_MODEL_NAME")]
-    headers_map = fleet_ask.api_headers_from(merged)
-    token_str = ""
-    with contextlib.suppress(ValueError):
-        token_str = _token(args, loaded)
-    control_map = headers(token_str) if token_str else {}
-    urls = _routers(args, loaded, token_str)
-    directory = None if args.run is None else args.run.resolve()
-    with contextlib.ExitStack() as stack:
-        sockets: Mapping[str, Path] | None = None
-        if not args.router:
-            env = {**fleet_spec.workstation(os.environ), **loaded}
-            reach = stack.enter_context(forwarded(env, _logs(directory)))
-            sockets = reach.sockets
-
-        def send_ssh(
-            messages: list[dict[str, str]],
-            max_tokens: int,
-            on_text: Any,
-            on_reasoning: Any,
-        ) -> dict[str, Any]:
-            kw: dict[str, Any] = {"messages": messages}
-            if sockets is not None:
-                kw["sockets"] = sockets
-            if on_reasoning is not None:
-                kw["on_reasoning"] = on_reasoning
-            res = asyncio.run(
-                fleet_ask.ask_remote(
-                    urls,
-                    max_tokens=max_tokens,
-                    model=cached_model[0],
-                    timeout_s=timeout,
-                    api_headers=headers_map,
-                    control_headers=control_map,
-                    on_text=on_text,
-                    **kw,
-                )
-            )
-            if isinstance(res.get("model"), str) and res["model"]:
-                cached_model[0] = str(res["model"])
-            return res
-
-        def fetch_ssh_state() -> tuple[str | None, dict[str, Any] | None, str | None]:
-            if not token_str:
-                return (
-                    urls[0] if urls else None,
-                    None,
-                    "set NARWHAL_ROUTER_TOKEN to read /narwhal/state",
-                )
-            try:
-                resolved, payload = asyncio.run(
-                    fleet_explain.fetch_state(
-                        urls,
-                        token_str,
-                        min(timeout, READ_SECONDS),
-                        sockets=sockets,
-                    )
-                )
-                return resolved, payload, None
-            except (OSError, ValueError, httpx.HTTPError) as exc:
-                return urls[0] if urls else None, None, str(exc)
-
-        return run_chat_repl(
-            send_turn=send_ssh,
-            print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
-            fetch_state=fetch_ssh_state,
-            explain_builder=build_exp,
-            max_tokens=args.max_tokens,
-            raw=raw,
-            title="narwhal fleet ask",
-        )
-
-
 def _ask_action(args: argparse.Namespace) -> int:
     """Run `narwhal fleet ask` and return its exit code."""
     from ..deployment.kubernetes.target import deployment as kubernetes_target
@@ -2532,7 +2374,26 @@ def _ask_action(args: argparse.Namespace) -> int:
         _check(args)
         timeout = args.timeout or fleet_ask.DEFAULT_TIMEOUT_S
         if args.prompt is None and args.repeat is None:
-            return _run_fleet_ask_repl(args, timeout=timeout, raw=raw)
+            if args.router and len(set(args.router)) > 1:
+                raw_tok = os.environ.get(ROUTER_TOKEN_ENV, "").strip()
+                _routers(args, {}, raw_tok if raw_tok and token_problem(raw_tok) is None else "")
+            if args.target == "local" and _remote_local(args.run) is None:
+                _local_state(args.run)
+            from ..app import host
+            from ..app.fleets import source_for_fleet_args
+
+            src = source_for_fleet_args(args)
+            return host.launch_screen(
+                {
+                    "page": "ask",
+                    "fleet": src.location,
+                    "mode": "chat",
+                    "maxTokens": int(args.max_tokens),
+                },
+                command_name="fleet ask",
+                fallback="narwhal fleet ask 'PROMPT' (or --format json)",
+                extra_sources=(src,),
+            )
         tty_console = (
             None
             if (raw or args.repeat is not None)
@@ -2978,6 +2839,53 @@ def _autoscale(args: argparse.Namespace) -> int:
         return failure("narwhal", context, error, 4)
 
 
+def _console_action(args: argparse.Namespace) -> int:
+    """Validate `narwhal fleet console` options and launch the `Fleet` app screen."""
+    context = "fleet console"
+    if results.json_mode() or getattr(args, "format", "text") == "json":
+        err = ValueError("fleet console is interactive; run it without --format json")
+        if results.json_mode():
+            results.record_error("invalid_input", str(err), stage="console")
+            results.set_status("invalid_input")
+            print(f"narwhal: {context}: {err}", file=sys.stderr)
+            return 2
+        return failure("narwhal", context, err, 2)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return failure(
+            "narwhal",
+            context,
+            ValueError("fleet console requires an interactive terminal"),
+            2,
+        )
+    try:
+        if int(getattr(args, "tail", 50)) < 1:
+            raise ValueError("--tail must be at least 1")
+        if int(getattr(args, "max_tokens", 128)) < 1:
+            raise ValueError("--max-tokens must be at least 1")
+        _check(args)
+        if args.router and len(set(args.router)) > 1:
+            raw_tok = os.environ.get(ROUTER_TOKEN_ENV, "").strip()
+            _routers(args, {}, raw_tok if raw_tok and token_problem(raw_tok) is None else "")
+        if args.target == "local" and _remote_local(args.run) is None:
+            _local_state(args.run)
+        from ..app import host
+        from ..app.fleets import source_for_fleet_args
+
+        src = source_for_fleet_args(args)
+    except Unreachable as error:
+        return failure("narwhal", context, error, 4)
+    except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+        return failure("narwhal", context, error, 2)
+    except (OSError, RuntimeError) as error:
+        return failure("narwhal", context, error, 4)
+    return host.launch_screen(
+        {"page": "fleet", "fleet": src.location, "name": src.name},
+        command_name="fleet console",
+        fallback="narwhal fleet watch --once (or --format json)",
+        extra_sources=(src,),
+    )
+
+
 def run(args: argparse.Namespace) -> int:
     """Dispatch the selected `narwhal fleet` subcommand, log it, and return its exit code."""
     results.set_operation("fleet " + args.action)
@@ -2992,9 +2900,7 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "ask":
         return _ask_action(args)
     if args.action == "console":
-        from . import console as fleet_console
-
-        return fleet_console.run_console(args)
+        return _console_action(args)
     context = f"fleet {args.action}"
     default_timeout = (
         max(TIMEOUT_SECONDS, float(args.deadline) + 120.0)

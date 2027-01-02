@@ -15,16 +15,15 @@ from typing import Any
 
 import httpx
 from rich import box
-from rich.console import Console, Group, RenderableType
-from rich.live import Live
+from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
 from .. import command_results as results
 from ..cli_support import failure
 from ..terminal import confirm
-from ..terminal.ask_stream import TurnStreamRenderer, repl_available, run_chat_repl
-from ..terminal.console import active_theme, chip, interactive_console, render_console
+from ..terminal.ask_stream import TurnStreamRenderer, repl_available
+from ..terminal.console import active_theme, interactive_console, render_console
 from . import ask as fleet_ask
 from . import endpoint, names
 from .names import SavedFleet
@@ -789,62 +788,23 @@ def _run_multi_ask(
         with endpoint.ephemeral(selected_names, saved_map=saved_map) as active_ep:
             model = _single_model_for_load(active_ep, selected_names)
             if args.prompt is None and args.repeat is None:
+                from ..app import host
 
-                def send_repl_turn(
-                    messages: list[dict[str, str]],
-                    max_tokens: int,
-                    on_text: Any,
-                    on_reasoning: Any,
-                ) -> dict[str, Any]:
-                    body = dev_ask._body(
-                        model, "", max_tokens, {"temperature": 0}, messages=messages
-                    )
-                    many_kw: dict[str, Any] = {
-                        "headers": api_headers or None,
-                        "timeout_s": timeout_s,
-                    }
-                    if on_reasoning is not None:
-                        many_kw["on_reasoning"] = on_reasoning
-                    answers, _ = asyncio.run(
-                        dev_ask._many(
-                            active_ep.url,
-                            [body],
-                            1,
-                            None,
-                            on_text=on_text,
-                            **many_kw,
-                        )
-                    )
-                    ans = answers[0]
-                    if not ans.ok:
-                        raise RuntimeError(f"the request failed: {ans.error}")
-                    return {
-                        "status": "answered",
-                        "endpoint": active_ep.url,
-                        "fleet": ans.fleet,
+                return host.launch_screen(
+                    {
+                        "page": "ask",
+                        "fleet": "@endpoint",
+                        "mode": "chat",
+                        "maxTokens": int(args.max_tokens),
+                        "endpointFleets": list(selected_names),
+                    },
+                    command_name=operation,
+                    fallback=f"narwhal {operation} 'PROMPT'",
+                    endpoint_override={
+                        "url": active_ep.url,
                         "model": model,
-                        "reply": ans.text,
-                        "ttft_s": dev_ask._round(ans.ttft_s, 4),
-                        "output_tokens": ans.output_tokens,
-                        "tokens_per_second": dev_ask._round(
-                            None if not ans.tpot_s else 1 / ans.tpot_s, 1
-                        ),
-                        "engines": {"prefill": None, "decode": None},
-                    }
-
-                return run_chat_repl(
-                    send_turn=send_repl_turn,
-                    print_footer=lambda res, st: dev_cli.print_ask_footer(res, st, raw=raw),
-                    fetch_state=lambda: (
-                        active_ep.url,
-                        None,
-                        "inspect per-fleet state with narwhal fleet explain --fleet "
-                        + ",".join(selected_names),
-                    ),
-                    explain_builder=lambda _doc, _url: {},
-                    max_tokens=args.max_tokens,
-                    raw=raw,
-                    title=f"narwhal {operation}",
+                        "fleets": list(selected_names),
+                    },
                 )
 
             if args.repeat is None:
@@ -996,54 +956,6 @@ def _open_demo_trackers(
     return trackers
 
 
-def _render_demo_live_frame(
-    console: Console,
-    load: Any,
-    active_ep: endpoint.ActiveEndpoint,
-    snapshots: Sequence[Mapping[str, Any]],
-) -> RenderableType:
-    """Build a frameless Rich live renderable for multi-fleet `narwhal dev demo`."""
-    theme = active_theme()
-    muted = bool(console.no_color)
-    note = load.note() or "starting load"
-    header = Text.assemble(
-        ("narwhal dev demo  ", theme.strong),
-        (f"{active_ep.url}  ", theme.code),
-        (note, theme.info),
-    )
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False)
-    table.add_column("Fleet", no_wrap=True)
-    table.add_column("Weight", justify="right", no_wrap=True)
-    table.add_column("Split", no_wrap=True)
-    table.add_column("Switches", justify="right", no_wrap=True)
-    table.add_column("Router Served", justify="right", no_wrap=True)
-    weights = {item.name: item.weight for item in active_ep.fleets}
-    for snap in snapshots:
-        name = str(snap.get("name") or "-")
-        engines = snap.get("engines") or []
-        roles = [str(e.get("role") or "") for e in engines if isinstance(e, Mapping)]
-        if snap.get("reachable"):
-            split_cell: RenderableType = Text.assemble(
-                chip(f"{roles.count('prefill')}P", "cyan", no_color=muted),
-                " ",
-                chip(f"{roles.count('decode')}D", "magenta", no_color=muted),
-            )
-            switches_label = str(snap.get("switches") or 0)
-            served_label = str(snap.get("served") or 0)
-        else:
-            split_cell = Text(str(snap.get("trouble") or "serving"), style=theme.muted)
-            switches_label = "-"
-            served_label = "-"
-        table.add_row(
-            Text(name, style=theme.strong),
-            str(weights.get(name, 1)),
-            split_cell,
-            switches_label,
-            served_label,
-        )
-    return Group(header, table)
-
-
 def _print_multi_demo_summary(result: Mapping[str, Any]) -> None:
     """Print combined and per-fleet summary tables for multi-fleet `narwhal dev demo`."""
     console, theme = render_console(), active_theme()
@@ -1136,29 +1048,35 @@ def _run_multi_demo(
                 args.concurrency,
             )
             trackers = _open_demo_trackers(selected_names, saved_map)
+            if not results.json_mode() and sys.stdin.isatty() and sys.stdout.isatty():
+                for tr in trackers:
+                    tr.close()
+                from ..app import host
+
+                return host.launch_screen(
+                    {
+                        "page": "ask",
+                        "fleet": "@endpoint",
+                        "mode": "demo",
+                        "demoSeconds": float(args.phase_seconds),
+                        "demoConcurrency": int(args.concurrency),
+                        "autoStartDemo": True,
+                        "endpointFleets": list(selected_names),
+                    },
+                    command_name="dev demo",
+                    fallback="narwhal dev demo --format json",
+                    endpoint_override={
+                        "url": active_ep.url,
+                        "model": model,
+                        "fleets": list(selected_names),
+                    },
+                )
             sender = threading.Thread(target=load.run, name="multi-dev-demo-load", daemon=True)
             sender.start()
             interrupted = False
-            tty_console = interactive_console(json=results.json_mode())
             try:
-                if tty_console is not None:
-                    with Live(
-                        _render_demo_live_frame(tty_console, load, active_ep, []),
-                        console=tty_console,
-                        transient=True,
-                        refresh_per_second=4,
-                    ) as live:
-                        while not load.done.is_set():
-                            for tr in trackers:
-                                tr.poll()
-                            snaps = [tr.snapshot() for tr in trackers]
-                            live.update(
-                                _render_demo_live_frame(tty_console, load, active_ep, snaps)
-                            )
-                            load.done.wait(min(args.interval, 0.5))
-                else:
-                    while sender.is_alive():
-                        sender.join(0.2)
+                while sender.is_alive():
+                    sender.join(0.2)
             except KeyboardInterrupt:
                 interrupted = True
             finally:

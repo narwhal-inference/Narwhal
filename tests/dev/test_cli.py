@@ -319,13 +319,21 @@ def test_dev_ask_raw_prints_unformatted_markdown_without_escape_sequences(
 def test_dev_ask_zero_prompt_launches_repl_on_tty_and_exits_2_for_json_or_pipe(
     launched, monkeypatch, capsys
 ):
+    import io
     import sys
 
-    from narwhal.terminal.keys import KeyStream
+    from narwhal.app import host as app_host
 
     from .conftest import Terminal
 
     root = launched()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    with pytest.raises(SystemExit) as excinfo:
+        main(["dev", "ask", "--run", str(root)])
+    assert excinfo.value.code == 2
+    assert "dev ask takes a prompt" in capsys.readouterr().err
+
     fake_in = Terminal()
     fake_out = Terminal()
     monkeypatch.setattr(sys, "stdin", fake_in)
@@ -333,78 +341,29 @@ def test_dev_ask_zero_prompt_launches_repl_on_tty_and_exits_2_for_json_or_pipe(
 
     json_status = main(["--format", "json", "dev", "ask", "--run", str(root)])
     assert json_status == 2
+    capsys.readouterr()
 
-    recorded_messages: list[list[dict[str, str]]] = []
+    opened: list[dict[str, object]] = []
 
-    def fake_run(
-        run_root,
-        *,
-        prompt=None,
-        messages=None,
-        repeat=None,
-        concurrency=1,
-        max_tokens=128,
-        on_text=None,
-        on_reasoning=None,
-    ):
-        assert messages is not None
-        recorded_messages.append([dict(m) for m in messages])
-        if on_reasoning is not None:
-            on_reasoning("Private chain of thought")
-        reply = f"Turn {len(recorded_messages)} (cap={max_tokens})"
-        if on_text is not None:
-            on_text(reply)
-        return {
-            "status": "answered",
-            "reply": reply,
-            "reasoning": "Private chain of thought",
-            "reasoning_tokens": 4,
-            "reasoning_seconds": 0.9,
-            "ttft_s": 0.03,
-            "output_tokens": 3,
-            "tokens_per_second": 60.0,
-            "engines": {"prefill": "n1", "decode": "n2"},
-        }
+    def fake_launch_screen(open_screen, *, command_name, fallback, extra_sources=()):
+        opened.append(
+            {
+                "screen": dict(open_screen),
+                "command": command_name,
+                "fallback": fallback,
+                "sources": list(extra_sources),
+            }
+        )
+        return 0
 
-    monkeypatch.setattr("narwhal.dev.ask.run", fake_run)
-    script = KeyStream(
-        [
-            *list("Helxo"),
-            "LEFT",
-            "BACKSPACE",
-            "l",
-            "ENTER",
-            *list("/max-tokens 96"),
-            "ENTER",
-            *list("Second turn"),
-            "ENTER",
-            "\x04",
-        ]
-    )
-    monkeypatch.setattr(
-        "narwhal.terminal.ask_stream.PosixKeyReader",
-        lambda stream=None: script,
-    )
-    monkeypatch.setattr(
-        "narwhal.terminal.ask_stream.RawTerminal.__enter__",
-        lambda self: self,
-    )
-    monkeypatch.setattr(
-        "narwhal.terminal.ask_stream.RawTerminal.__exit__",
-        lambda self, *exc: None,
-    )
-
-    repl_status = main(["--color", "never", "dev", "ask", "--run", str(root)])
-    assert repl_status == 0
-    assert recorded_messages == [
-        [{"role": "user", "content": "Hello"}],
-        [
-            {"role": "user", "content": "Hello"},
-            {"role": "assistant", "content": "Turn 1 (cap=128)"},
-            {"role": "user", "content": "Second turn"},
-        ],
-    ]
-    rendered = fake_out.getvalue()
-    assert "Turn 1 (cap=128)" in rendered
-    assert "Turn 2 (cap=96)" in rendered
-    assert not any(ch in rendered for ch in ("┐", "┘", "┤", "╮", "╯"))
+    monkeypatch.setattr(app_host, "launch_screen", fake_launch_screen)
+    tty_status = main(["dev", "ask", "--run", str(root), "--max-tokens", "96"])
+    assert tty_status == 0
+    assert len(opened) == 1
+    assert opened[0]["command"] == "dev ask"
+    assert opened[0]["screen"] == {
+        "page": "ask",
+        "fleet": str(root.resolve()),
+        "mode": "chat",
+        "maxTokens": 96,
+    }

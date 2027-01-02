@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -215,26 +214,11 @@ def run(
     model = lifecycle.read(Path(state["run"]) / "fleet.json")["model"]
     extra = lifecycle.read(root / "template.json").get("request", {})
     fetch = fetch or watch.local_fetch(root)
-    out = out or sys.stdout
+    _ = (out, interval, sleep)
     load = Load(url, model, extra, seconds, concurrency, transport, clock)
     sender = threading.Thread(target=load.run, name="dev-demo-load", daemon=True)
     sender.start()
     interrupted = False
-    if out.isatty():
-        watch._live(
-            url,
-            watch._context(root, config, interval),
-            interval,
-            None,
-            fetch,
-            out,
-            clock,
-            sleep,
-            stop=load.settled,
-            note=load.note,
-            workload=load.progress,
-        )
-        interrupted = not load.done.is_set()
     try:
         while sender.is_alive():
             sender.join(0.2)

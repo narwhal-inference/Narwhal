@@ -278,10 +278,9 @@ function useTabs(
     memory,
     view,
     look,
-    run,
     go,
     say,
-  }: Pick<PageProps<'home'>, 'memory' | 'view' | 'look' | 'run' | 'go' | 'say'>,
+  }: Pick<PageProps<'home'>, 'memory' | 'view' | 'look' | 'go' | 'say'>,
   fleet: FleetState | undefined,
    allFleets: FleetState[],
   engine: string,
@@ -327,8 +326,7 @@ function useTabs(
 
   const open = (tab: number) => {
     if (tab === ASK_TAB) {
-      if (fleet?.reachable && fleet.reach) run('ask', location);
-      else if (fleet?.reachable) say(`To ask this fleet, open narwhal on ${fleet.target}`);
+      if (fleet?.reachable) go({page: 'ask', ...(location ? {fleet: location} : {})});
       else say('The fleet does not answer');
     } else if (tab === TOOLS_TAB) {
       go({page: 'tools', ...(location ? {fleet: location} : {})});
@@ -399,6 +397,8 @@ export function Home(props: PageProps<'home'>) {
     else if (input === 'c') shown.open(CHARTS_TAB);
     else if (input === 'e') shown.open(EVENTS_TAB);
     else if (input === 't') shown.open(TOOLS_TAB);
+    else if (input === 'J') go({page: 'requests', ...(fleet?.location ? {fleet: fleet.location} : {})});
+    else if (input === ',') go({page: 'settings'});
     else if (input === 'v') toggleDensity();
     else if (key.tab) shown.cycle(Boolean(key.shift));
     else if (key.escape) shown.open(0);
@@ -538,6 +538,19 @@ export function Fleet(props: PageProps<'fleet'>) {
   const room = bodyRoom(rows, top(0).length, compact, footLines);
   const shown = useTabs(props, fleet, fleet ? [fleet] : [], selected?.id ?? '', width, room, compact);
 
+  useEffect(() => {
+    if (typeof place.tab === 'number') {
+      shown.open(place.tab);
+    }
+    if (place.action) {
+      const spec = ACTIONS[place.action];
+      if (spec) {
+        const hintKey = spec.key || spec.fleetKey || place.action;
+        say(`Select a target and press ${hintKey} to ${place.action}`);
+      }
+    }
+  }, [place.tab, place.action]);
+
   const promptAction = (action: string, target: string, extra?: {entry?: string; allowOutage?: boolean}) => {
     if (!fleet?.reachable) {
       say('The fleet does not answer');
@@ -605,6 +618,7 @@ export function Fleet(props: PageProps<'fleet'>) {
     else if (by !== 0 || next !== 0) chosen.move(by || next);
     else if (tabKey(input) >= 0) shown.open(tabKey(input));
     else if (input === 't') shown.open(TOOLS_TAB);
+    else if (input === 'J') props.go({page: 'requests', ...(fleet?.location ? {fleet: fleet.location} : {})});
     else if (input === 'v') toggleDensity();
     else if (key.tab) shown.cycle(Boolean(key.shift));
     else if (key.escape && shown.name) shown.open(0);

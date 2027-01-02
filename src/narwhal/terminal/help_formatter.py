@@ -14,7 +14,34 @@ from rich.table import Table
 from rich.text import Text
 
 from .console import NarwhalTheme, active_theme, osc8_link, render_console
-from .welcome import COMMAND_CATEGORIES
+
+COMMAND_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "Setup",
+        "Validate fleet manifests, check prerequisites, and print shell completions",
+        ("config", "doctor", "completion"),
+    ),
+    (
+        "Deploy",
+        "Deploy fleets to SSH hosts, Kubernetes, or this workstation",
+        ("deploy", "dev"),
+    ),
+    (
+        "Operate",
+        "Inspect, drain, readmit, roll, and monitor running fleets",
+        ("fleet", "fleets", "observe"),
+    ),
+    (
+        "Measure",
+        "Sweep engine profiles, verify cards, run trials, and replay traces",
+        ("profile", "card", "trial", "what-if"),
+    ),
+    (
+        "Diagnose",
+        "Run preflight gates, summarize request journals, and collect bundles",
+        ("check", "journal", "diagnostics"),
+    ),
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _SENTENCE_SPLIT = re.compile(r"(?<!\bvs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+")

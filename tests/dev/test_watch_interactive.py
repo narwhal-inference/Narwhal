@@ -8,9 +8,8 @@ import json
 from rich.console import Console
 
 from narwhal.dev import watch
-from narwhal.terminal.keys import KeyStream
 
-from .conftest import Terminal, clock, metrics
+from .conftest import metrics
 
 RICH_STATE = {
     "pools": {"prefill": ["n1", "n2"], "decode": ["n3", "n4"]},
@@ -87,56 +86,6 @@ def test_view_adds_slo_ha_engine_detail_and_controller_detail():
         "cached_entries": 2,
     }
     assert shown["controller_detail"]["last_decision"]["decode_capacity_safe"] is False
-
-
-def test_interactive_keys_toggle_window_controller_engines_pause_and_quit():
-    calls = 0
-
-    def fetch(url: str):
-        nonlocal calls
-        calls += 1
-        return RICH_STATE, metrics(served=calls * 5) + f"narwhal_slo_met_total {calls * 4}\n"
-
-    out = Terminal()
-    stream = KeyStream(["w", "w", "c", "e", "p", "p", "q"])
-    context = watch.Context(None, "http://r", "model", 4, interval=1.0)
-
-    shown = watch.follow(
-        "http://r",
-        context,
-        fetch=fetch,
-        out=out,
-        clock=clock(10.0),
-        sleep=lambda s: None,
-        keys=stream,
-    )
-
-    text = out.getvalue()
-    # 7 iterations before 'q' exits, with one paused frame skipping fetch.
-    assert calls == 6
-    assert shown["status"] == "observed"
-    assert "Controller & Split Scoring" in text
-    assert "P/D" in text
-    assert "PAUSED" in text
-    assert "[w] win 5m" in text
-    assert "[w] win 10s" in text
-
-
-def test_ctrl_c_key_exits_interactive_watch_cleanly():
-    out = Terminal()
-    context = watch.Context(None, "http://r", "model", 4)
-
-    shown = watch.follow(
-        "http://r",
-        context,
-        fetch=lambda url: (RICH_STATE, metrics(served=3)),
-        out=out,
-        clock=clock(),
-        sleep=lambda s: None,
-        keys=KeyStream(["\x03"]),
-    )
-
-    assert shown["served"] == 3
 
 
 def test_panel_fits_within_80_columns_and_respects_no_color(monkeypatch):
@@ -325,50 +274,6 @@ def test_32_engine_viewport_scrolling_filtering_help_and_resize(monkeypatch):
     assert "of 32" in text_24
     assert "↑/↓ PgUp/PgDn" in text_24
 
-    monkeypatch.setenv("COLUMNS", "80")
-    monkeypatch.setenv("LINES", "24")
-    monkeypatch.setenv("NO_COLOR", "1")
-    live_out = Terminal()
-    script = KeyStream(
-        [
-            "DOWN",
-            "PAGE_DOWN",
-            "END",
-            "HOME",
-            "?",
-            "?",
-            "/",
-            *"decx",
-            "BACKSPACE",
-            "o",
-            "d",
-            "e",
-            "ENTER",
-            "ESC",
-            "/",
-            *"eng-02",
-            "ESC",
-            "RESIZE",
-            "q",
-        ]
-    )
-    final = watch.follow(
-        "http://r",
-        context,
-        fetch=lambda _url: (large_state, metrics(served=100)),
-        out=live_out,
-        clock=clock(1.0),
-        sleep=lambda _s: None,
-        keys=script,
-    )
-    stream_txt = live_out.getvalue()
-    assert final["served"] == 100
-    assert "of 32" in stream_txt
-    assert "eng-32" in stream_txt
-    assert "filter: decode" in stream_txt
-    assert "(filtered from 32)" in stream_txt
-    assert "↑/↓ PgUp/PgDn" in stream_txt
-
 
 def test_recent_switches_bounds_overflow_with_plus_n_more_without_mid_word_clipping():
     many_flips = [
@@ -413,18 +318,3 @@ def test_right_hand_time_spine_aligns_role_history_above_trend():
     n1_line = next(line for line in lines if "n1" in line and "[prefill]" in line)
     ttft_line = next(line for line in lines if "time to first token" in line)
     assert n1_line.rindex("P") == ttft_line.rindex("▄")
-
-
-def test_watch_exits_cleanly_on_key_stream_eof_while_filter_is_active():
-    out = Terminal()
-    context = watch.Context(None, "http://r", "model", 4)
-    shown = watch.follow(
-        "http://r",
-        context,
-        fetch=lambda url: (RICH_STATE, metrics(served=5)),
-        out=out,
-        clock=clock(),
-        sleep=lambda s: None,
-        keys=KeyStream(["/", "n", "1"]),
-    )
-    assert shown["served"] == 5

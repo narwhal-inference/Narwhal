@@ -9,7 +9,7 @@ type: guide
 
 | Task | Option | Output |
 | --- | --- | --- |
-| [Explore in the terminal studio](#explore-workloads-in-the-interactive-studio) | `narwhal what-if` in an interactive terminal | Live Braille load charts, role ribbon, and strategy scorecard |
+| [Explore in the terminal app](#explore-workloads-in-the-app) | `narwhal what-if` in an interactive terminal | Guided `Measure` form with live CLI preview and background scorecard |
 | [Replay a trace headlessly](#replay-traces-and-synthetic-shapes-headlessly) | `--no-interactive` or `--format json` | Markdown summary on stdout or a `narwhal.command-result` JSON document |
 | [Find the smallest passing pool](#size-a-fleet-and-compare-hardware-or-models) | `--find-min-engines` | Smallest engine count meeting `--target-attainment` |
 | [Find the arrival-rate cliff](#size-a-fleet-and-compare-hardware-or-models) | `--cliff` | Highest passing request rate per strategy |
@@ -24,7 +24,9 @@ For all CLI options and validation rules, see [`narwhal what-if`](../reference/c
 - A bundled card slug from `narwhal what-if --list-cards`, or a `.card.json` file from [`narwhal-profile --export-card`](profile-cards.md).
 - Optional: a recorded trace file in JSONL or CSV format.
 
-## Explore workloads in the interactive studio
+<a id="explore-workloads-in-the-interactive-studio"></a>
+
+## Explore workloads in the app
 
 1. List bundled profile cards to choose a GPU, backend, and model:
 
@@ -34,49 +36,32 @@ For all CLI options and validation rules, see [`narwhal what-if`](../reference/c
 
     `narwhal what-if` prints each card's slug, GPU SKU, tensor-parallel size, backend, and model name.
 
-2. Launch `narwhal what-if` in an interactive terminal:
+2. Launch `narwhal what-if` in an interactive terminal (requires Node.js 22+ or `narwhal-inference[app]`):
 
     ```bash
     narwhal what-if
     ```
 
-    With no arguments, `narwhal what-if` opens a card and workload picker. The picker scans three directory levels for `.card.json` files, router journals, and fleet manifests while skipping credential files. Type to filter cards by slug, model, or backend, press `Tab` to cycle presets, and press `Enter` to start.
+    With no batch flags, `narwhal what-if` opens the `what-if` form on the `Measure` screen. Narwhal lists bundled cards and `.card.json` files within two directory levels while skipping credential files.
 
-    Pass `--card` and `--trace` to open the studio directly on a card and trace:
+    Pass `--card` and `--trace` to prefill those fields when the form opens:
 
     ```bash
     narwhal what-if --card b200-tp1-vllm-qwen4-35b-a3b-fp8 --trace router-journal.jsonl
     ```
 
-3. Adjust fleet settings with single-key shortcuts to update SLO attainment, role switches, and `2x4` Unicode Braille load curves in place:
+3. Configure and run the study from the form:
 
     | Key | Action |
     | --- | --- |
-    | `Up` / `Down` | Adjust `--engines` between `2` and `64` |
-    | `+` / `-` | Scale request arrival rates up or down by `1.25x` |
-    | `t` | Toggle KV handoff transport between `ucx_rdma` and `ucx_tcp` |
-    | `v` | Switch between the phase-load timeline and arrival-rate cliff chart |
-    | `c` | Compare cards across an equal total GPU budget |
-    | `f` | Write the highest-scoring strategy to `narwhal-fleet.yaml` |
-    | `m` | Copy the Markdown scorecard to the clipboard via OSC-52 |
-    | `/` | Open the slash-command bar with `Tab` completion |
-    | `q` | Quit the studio and restore terminal settings |
+    | `Up` / `Down` or `k` / `j` | Move across form controls (`profile card`, `study mode`, `workload shape`, `trace file`, `engines`, `TTFT`, `TPOT`, `rate scale`, `transport`, `fleet output`, `HTML report`). |
+    | `Enter` or `Space` | Cycle valid options on a choice control, or edit a text or numeric field. |
+    | `1` through `9` or `[` / `]` | Switch between `what-if` and sibling `Measure` forms (`trial`, `profile`, `card`). |
+    | `v` | Toggle between `compact` and `comfortable` density. |
+    | `/` | Open `Find` to jump to `Deploy`, `Home`, or another command screen. |
+    | `q` | Quit the app and restore terminal settings. |
 
-4. Press `/` to run multi-argument commands without restarting:
-
-    | Command | Effect |
-    | --- | --- |
-    | `/card [<slug-or-path>]` | Load a bundled card slug or `.card.json` path, or reopen the picker |
-    | `/trace [<shape-or-path>]` | Cycle presets, load a trace file, or parse an inline `--shape` spec |
-    | `/slo <ttft_s> <tpot_s>` | Set TTFT and TPOT targets in seconds |
-    | `/cost <usd_per_gpu_hour>` | Set hourly GPU price in USD and display USD per million goodput tokens |
-    | `/cliff` | Run a five-point arrival-rate sweep on the current workload |
-    | `/compare` | Rank compatible catalog cards on equal total GPUs |
-    | `/fleet [<path>] [kubernetes\|ssh]` | Write a validated `NarwhalFleet` manifest for Kubernetes or SSH hosts |
-    | `/html [<path>]` | Write a standalone HTML report with inline SVG charts |
-    | `/copy` | Copy the Markdown scorecard to the clipboard via OSC-52 |
-
-    Export `NO_COLOR=1` to disable ANSI colors and render plain `P` and `D` role markers.
+    The line below the controls previews the exact `narwhal what-if ...` CLI command. Select `Run simulation` and press `Enter` to run the study asynchronously in the background while you inspect results or navigate other screens. Export `NO_COLOR=1` to disable ANSI colors.
 
 ## Replay traces and synthetic shapes headlessly
 

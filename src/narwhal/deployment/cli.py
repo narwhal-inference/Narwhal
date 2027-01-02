@@ -1323,15 +1323,6 @@ def _dispatch(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if args.action in ("shell", "tunnel") and results.json_mode():
         raise ValueError(f"deploy {args.action} is interactive; run it without --format json")
     if args.action == "init":
-        from .spec import init_wizard
-
-        if (
-            init_wizard.wizard_eligible(getattr(args, "_raw_argv", None))
-            and not results.json_mode()
-            and sys.stdin.isatty()
-            and sys.stdout.isatty()
-        ):
-            return init_wizard.run_init_wizard()
         if args.target == "kubernetes":
             return _kubernetes_init_command(args)
         refused_ssh = [

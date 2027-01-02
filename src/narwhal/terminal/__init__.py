@@ -1,4 +1,4 @@
-"""Shared Rich console, theme, welcome, help, diagnostic, key-reader, and Braille helpers."""
+"""Shared Rich console, theme, help, diagnostic, key-reader, and Braille helpers."""
 
 from .braille import BraillePlot, BrailleSeries, ReferenceLine
 from .console import (
@@ -34,7 +34,12 @@ from .diagnostics import (
     locate_spans,
     render_diagnostic,
 )
-from .help_formatter import NarwhalArgumentParser, build_help_renderable, render_parser_help
+from .help_formatter import (
+    COMMAND_CATEGORIES,
+    NarwhalArgumentParser,
+    build_help_renderable,
+    render_parser_help,
+)
 from .keys import (
     PASTE_PREFIX,
     RESIZE_KEY,
@@ -45,14 +50,6 @@ from .keys import (
     ResizeWatcher,
     paste_text,
 )
-from .welcome import (
-    COMMAND_CATEGORIES,
-    STARTER_COMMANDS,
-    WorkspaceSummary,
-    build_welcome,
-    detect_workspace,
-    render_welcome,
-)
 
 __all__ = [
     "COLOR_CHOICES",
@@ -62,7 +59,6 @@ __all__ = [
     "NO_COLOR_THEME",
     "PASTE_PREFIX",
     "RESIZE_KEY",
-    "STARTER_COMMANDS",
     "THEMES",
     "THEME_CHOICES",
     "BraillePlot",
@@ -79,14 +75,11 @@ __all__ = [
     "SourceSpan",
     "ThemeKind",
     "ThemeMode",
-    "WorkspaceSummary",
     "active_theme",
     "build_diagnostic_renderable",
     "build_help_renderable",
-    "build_welcome",
     "chip",
     "color_mode",
-    "detect_workspace",
     "has_source_diagnostic",
     "interactive_console",
     "locate_spans",
@@ -96,7 +89,6 @@ __all__ = [
     "render_console",
     "render_diagnostic",
     "render_parser_help",
-    "render_welcome",
     "reset_color_mode",
     "reset_theme_mode",
     "resolve_theme_kind",
