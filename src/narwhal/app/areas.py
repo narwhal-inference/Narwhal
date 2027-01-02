@@ -37,6 +37,9 @@ AREAS = (
             "dev watch",
             "deploy status",
             "deploy logs",
+            "fleets add",
+            "fleets list",
+            "fleets forget",
         ),
     ),
     Area(
@@ -130,6 +133,7 @@ PLAIN = (
     "deploy roll",
     "deploy access",
     "deploy tunnel",
+    "fleets list",
     "fleet ask",
     "dev ask",
     "dev demo",

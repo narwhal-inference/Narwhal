@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from contextvars import ContextVar
 
@@ -79,6 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     from .diagnostics import bundle, doctor
     from .diagnostics.check import subcommands as check_subcommands
     from .fleet import cli as fleet_cli
+    from .fleet import names_cli
     from .observability import journal_cli
     from .observability.stack import cli as observe_cli
     from .profiling import card_cli
@@ -93,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_commands(commands)
     deploy_cli.add_commands(commands)
     fleet_cli.add_commands(commands)
+    names_cli.add_commands(commands)
     dev_cli.add_commands(commands)
     profile_subcommands.add_commands(commands)
     card_cli.add_commands(commands)
@@ -116,6 +119,7 @@ def _main(argv: list[str]) -> int:
             status = host.open_app() if host.offer() else None
         return status or 0
     from . import completion
+    from .cli_support import failure
     from .config import cli as config_cli
     from .deployment import cli as deploy_cli
     from .deployment import trial_cli
@@ -123,6 +127,7 @@ def _main(argv: list[str]) -> int:
     from .diagnostics import bundle, doctor
     from .diagnostics.check import subcommands as check_subcommands
     from .fleet import cli as fleet_cli
+    from .fleet import names, names_cli
     from .observability import journal_cli
     from .observability.stack import cli as observe_cli
     from .profiling import card_cli
@@ -130,7 +135,17 @@ def _main(argv: list[str]) -> int:
     from .simulation import cli as simulation_cli
 
     parser = build_parser()
+    try:
+        os.environ.update(names.environment(argv))
+        directory = names.folder(argv)
+        argv = names.expand(argv, parser)
+    except (OSError, ValueError) as error:
+        if results.json_mode():
+            raise
+        return failure("narwhal", "fleets", error, 2)
     args = parser.parse_args(argv)
+    if directory is not None and args.command != "config":
+        names.enter(args, directory, parser, argv)
     if args.command == "deploy":
         raw = _raw_arguments.get()
         args._raw_argv = list(raw) if raw is not None else list(argv)
@@ -148,6 +163,8 @@ def _main(argv: list[str]) -> int:
         return deploy_cli.run(args)
     if args.command == "fleet":
         return fleet_cli.run(args)
+    if args.command == "fleets":
+        return names_cli.run(args)
     if args.command == "profile":
         return profile_subcommands.run(args)
     if args.command == "card":
