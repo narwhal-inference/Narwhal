@@ -206,10 +206,13 @@ function renderFigure(
 
   if (compact) {
     const innerCols = Math.max(2, plotCols - leftTime.length - rightTime.length - 2);
+    const innerSwitchCols = new Set<number>();
+    for (const col of switchCols) {
+      innerSwitchCols.add(Math.round((col / Math.max(1, plotCols - 1)) * Math.max(0, innerCols - 1)));
+    }
     const axisSegs: Segment[] = [];
     for (let cIdx = 0; cIdx < innerCols; cIdx++) {
-      const mappedCol = Math.round((cIdx / Math.max(1, innerCols - 1)) * Math.max(1, plotCols - 1));
-      const hasSwitch = switchCols.has(mappedCol);
+      const hasSwitch = innerSwitchCols.has(cIdx);
       axisSegs.push([hasSwitch ? swGlyph : ruleChar, hasSwitch ? 'info' : 'muted']);
     }
     rows.push([

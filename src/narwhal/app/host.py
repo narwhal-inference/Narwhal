@@ -283,7 +283,6 @@ class Host:
                     }
                 )
 
-            started = False
             try:
                 self._runner.start(
                     action,
@@ -293,10 +292,14 @@ class Host:
                     entry=entry,
                     allow_outage=allow_outage,
                 )
-                started = True
-            finally:
-                if not started:
-                    pass
+            except (OSError, ValueError) as exc:
+                self._send(
+                    {
+                        **answer,
+                        "summary": "",
+                        "error": secrets.text(str(exc) or type(exc).__name__),
+                    }
+                )
 
     def _secrets_for(self, fleet: str) -> tuple[str, ...]:
         tracker = self._board.tracker(fleet) if fleet else None

@@ -459,7 +459,6 @@ def test_event_timeline_records_switches_drains_ejections_takeovers_and_prunes_w
     assert kinds == {"role_switch", "drain", "ejection", "takeover"}
     assert all(item["fleet"] == "prod" and isinstance(item["age_s"], int) for item in events)
 
-    # Advance past watch.MAX_WINDOW_S (300s): older events are pruned without unbounded growth
     clock[0] = 400.0
     assert made.poll()
     assert made.snapshot()["events"] == []

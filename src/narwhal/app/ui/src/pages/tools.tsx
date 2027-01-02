@@ -2,8 +2,10 @@ import {useWindowSize} from 'ink';
 import {useReducer} from 'react';
 import {across, bodyRoom, extent, Frame, glyph, hints, type Row, s, wrap} from '../draw.js';
 import {clamp, isCompact, type PageProps, usePress} from '../nav.js';
+import {type ToolResult} from '../protocol.js';
 
 const SECTIONS = ['Files', 'Monitor', 'Tunnels', 'Shell', 'Bundle'] as const;
+const K8S_NAMESPACE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 type Section = 0 | 1 | 2 | 3 | 4;
 
 type ToolsMemory = {
@@ -12,7 +14,9 @@ type ToolsMemory = {
   editing: boolean;
   scroll: number;
   confirmBundle: 'cancel' | 'confirm' | null;
-  previewedBundle: boolean;
+  requestedPreviewSig: string;
+  previewedSig: string;
+  lastToolResult: ToolResult | null;
   filePath: string;
   comparePath: string;
   monitorFleet: string;
@@ -71,7 +75,9 @@ export function Tools(props: PageProps<'tools'>) {
     editing: false,
     scroll: 0,
     confirmBundle: null,
-    previewedBundle: false,
+    requestedPreviewSig: '',
+    previewedSig: '',
+    lastToolResult: null,
     filePath: defaultFile,
     comparePath: '',
     monitorFleet: activeFleet ? activeFleet.name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-') : 'default',
@@ -89,8 +95,17 @@ export function Tools(props: PageProps<'tools'>) {
     bundleIncludeRequests: false,
   } satisfies ToolsMemory) as ToolsMemory;
 
-  if (toolResult?.tool === 'bundle_preview' && toolResult.ok) {
-    held.previewedBundle = true;
+  const bundleSig = JSON.stringify([
+    held.bundleRouter,
+    held.bundleOut,
+    held.bundleRun,
+    held.bundleIncludeRequests,
+  ]);
+  if (toolResult !== held.lastToolResult) {
+    held.lastToolResult = toolResult;
+    if (toolResult?.tool === 'bundle_preview' && toolResult.ok && held.requestedPreviewSig) {
+      held.previewedSig = held.requestedPreviewSig;
+    }
   }
 
   memory['asking'] = held.editing || held.confirmBundle !== null;
@@ -117,7 +132,7 @@ export function Tools(props: PageProps<'tools'>) {
     if (sec === 2) {
       return [
         {kind: 'field', key: 'tunnelHost', label: 'SSH host', help: 'SSH alias or user@host (leave empty to use fleet file)'},
-        {kind: 'field', key: 'tunnelFleet', label: 'fleet / ns', help: 'NarwhalFleet YAML path when SSH host is empty'},
+        {kind: 'field', key: 'tunnelFleet', label: 'fleet / ns', help: 'NarwhalFleet YAML path or Kubernetes namespace when SSH host is empty'},
         {kind: 'field', key: 'tunnelSpec', label: 'service/port', help: 'router, grafana, prometheus, witness, all, or LOCAL:REMOTE'},
         {kind: 'action', id: 'tunnel_open', label: 'Open tunnel', note: 'stays open across screens until closed or quit'},
         ...tunnels.map(
@@ -166,11 +181,15 @@ export function Tools(props: PageProps<'tools'>) {
     else if (id === 'tunnel_open') {
       const spec = held.tunnelSpec.trim();
       const isPort = /^\d*:\d+$/.test(spec) || /^\d+$/.test(spec);
+      const hostTrim = held.tunnelHost.trim();
+      const fleetOrNs = held.tunnelFleet.trim();
+      const isNamespace = !hostTrim && K8S_NAMESPACE.test(fleetOrNs);
       tool(
         'tunnel_open',
         {
-          host: held.tunnelHost,
-          fleet_path: held.tunnelFleet,
+          host: hostTrim,
+          fleet_path: isNamespace ? '' : fleetOrNs,
+          ...(isNamespace ? {namespace: fleetOrNs} : {}),
           service: isPort ? 'router' : spec || 'router',
           forward: isPort ? spec : '',
         },
@@ -189,6 +208,7 @@ export function Tools(props: PageProps<'tools'>) {
         fleetLoc,
       );
     } else if (id === 'bundle_preview') {
+      held.requestedPreviewSig = bundleSig;
       tool(
         'bundle_preview',
         {
@@ -200,7 +220,8 @@ export function Tools(props: PageProps<'tools'>) {
         fleetLoc,
       );
     } else if (id === 'bundle_write') {
-      if (!held.previewedBundle) {
+      if (held.previewedSig !== bundleSig) {
+        held.requestedPreviewSig = bundleSig;
         tool(
           'bundle_preview',
           {
@@ -211,8 +232,9 @@ export function Tools(props: PageProps<'tools'>) {
           },
           fleetLoc,
         );
+      } else {
+        held.confirmBundle = 'cancel';
       }
-      held.confirmBundle = 'cancel';
     }
   };
 
@@ -260,13 +282,10 @@ export function Tools(props: PageProps<'tools'>) {
         held.editing = false;
       } else if (key.backspace || key.delete) {
         (held[current.key] as string) = [...currentVal].slice(0, -1).join('');
-        if (held.section === 4) held.previewedBundle = false;
       } else if (key.ctrl && input === 'u') {
         (held[current.key] as string) = '';
-        if (held.section === 4) held.previewedBundle = false;
       } else if (input && !key.ctrl && !key.meta) {
         (held[current.key] as string) = currentVal + input.replace(/\p{Cc}/gu, '');
-        if (held.section === 4) held.previewedBundle = false;
       }
       redraw();
       return;
@@ -302,7 +321,6 @@ export function Tools(props: PageProps<'tools'>) {
       if (current.kind === 'field') held.editing = true;
       else if (current.kind === 'toggle') {
         held.bundleIncludeRequests = !held.bundleIncludeRequests;
-        held.previewedBundle = false;
       } else runAction(current.id);
     }
     redraw();

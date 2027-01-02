@@ -13,7 +13,13 @@ import {Fleet, Home} from './pages/watch.js';
 import {type Area as AreaOf, type Hello, type Link, PROTOCOL, type Ran, type State, type ToolResult, type TunnelItem, type View} from './protocol.js';
 
 const INTERRUPTED = 130;
-const outcome = ({name, status}: Ran) => (status === 0 ? '' : status === INTERRUPTED ? `You stopped narwhal ${name}` : `narwhal ${name} stopped with exit status ${status}`);
+const commandLabel = (name: string) => (name.startsWith('ssh ') ? name : `narwhal ${name}`);
+const outcome = ({name, status}: Ran) =>
+  status === 0
+    ? ''
+    : status === INTERRUPTED
+      ? `You stopped ${commandLabel(name)}`
+      : `${commandLabel(name)} stopped with exit status ${status}`;
 
 export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number}) {
   const {exit, suspendTerminal} = useApp();
@@ -67,7 +73,9 @@ export function App({link, splashMs = SPLASH_MS}: {link: Link; splashMs?: number
         } else {
           const ranNote = outcome(message);
           if (ranNote) setStatus(ranNote);
-          resume.current?.();
+          const resumeNow = resume.current;
+          resume.current = null;
+          resumeNow?.();
         }
       },
       () => exit(),

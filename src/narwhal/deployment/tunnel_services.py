@@ -211,17 +211,22 @@ def resolve_ssh_forwards(
             raise ValueError(f"Select a role from the inventory, not {default_role}")
         host = by_role[default_role]
         explicit_addr = remote_address if remote_address is not None else "127.0.0.1"
-        for local_port, remote_port in explicit:
+        for req_local, remote_port in explicit:
+            if req_local == 0:
+                local_port, reassigned = port_picker(remote_port)
+                preferred = remote_port
+            else:
+                local_port, reassigned, preferred = req_local, False, req_local
             resolved.append(
                 (
                     host,
                     ForwardEntry(
                         service=f"{default_role}:{remote_port}",
                         local_port=local_port,
-                        preferred_port=local_port,
+                        preferred_port=preferred,
                         remote_port=remote_port,
                         remote_target=f"{host.id}:{explicit_addr}:{remote_port}",
-                        reassigned=False,
+                        reassigned=reassigned,
                         remote_address=explicit_addr,
                     ),
                 )
@@ -253,15 +258,20 @@ def resolve_k8s_forwards(
                 reassigned=reassigned,
             )
         )
-    for local_port, remote_port in explicit:
+    for req_local, remote_port in explicit:
+        if req_local == 0:
+            local_port, reassigned = port_picker(remote_port)
+            preferred = remote_port
+        else:
+            local_port, reassigned, preferred = req_local, False, req_local
         entries.append(
             ForwardEntry(
                 service=f"haproxy:{remote_port}",
                 local_port=local_port,
-                preferred_port=local_port,
+                preferred_port=preferred,
                 remote_port=remote_port,
                 remote_target=f"{namespace}/svc/haproxy:{remote_port}",
-                reassigned=False,
+                reassigned=reassigned,
             )
         )
     return entries
@@ -344,6 +354,9 @@ def run_kubernetes_tunnels(
                     proc.wait(timeout=3)
                 if proc.poll() is None:
                     proc.kill()
+            if (stderr := getattr(proc, "stderr", None)) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stderr.close()
 
 
 @dataclass
@@ -393,6 +406,9 @@ class BackgroundTunnel:
                     self.process.kill()
                     self.process.wait()
         finally:
+            if (stderr := getattr(self.process, "stderr", None)) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stderr.close()
             if self.cleanup is not None:
                 with contextlib.suppress(OSError):
                     self.cleanup()
@@ -409,9 +425,10 @@ def wait_local_port(
     while time.monotonic() < deadline:
         if process.poll() is not None:
             detail = ""
-            if process.stderr is not None:
+            if (stderr := getattr(process, "stderr", None)) is not None:
                 with contextlib.suppress(OSError, ValueError):
-                    detail = process.stderr.read().strip()
+                    detail = stderr.read().strip()
+                    stderr.close()
             suffix = f": {detail}" if detail else f" (exit status {process.returncode})"
             raise RuntimeError(f"tunnel exited before opening 127.0.0.1:{local_port}{suffix}")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -425,6 +442,11 @@ def wait_local_port(
             process.wait(timeout=2)
         if process.poll() is None:
             process.kill()
+            with contextlib.suppress(OSError):
+                process.wait(timeout=1)
+    if (stderr := getattr(process, "stderr", None)) is not None:
+        with contextlib.suppress(OSError, ValueError):
+            stderr.close()
     raise RuntimeError(f"timed out waiting for tunnel listener on 127.0.0.1:{local_port}")
 
 

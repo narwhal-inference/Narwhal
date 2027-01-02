@@ -287,7 +287,6 @@ def stack_up(
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Start the monitoring stack, wait for collection, and return status with `grafana_url`."""
-    import contextlib
     import io
 
     active_env = os.environ if env is None else env
@@ -312,9 +311,9 @@ def stack_up(
         if problem := compose_problem():
             raise StartupError(problem)
         stack = ComposeStack(env=active_env, fleet=contract.fleet)
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
-            launched = start_cli.start(active_env, stack, contract, timeout_s=ready_timeout)
+        launched = start_cli.start(
+            active_env, stack, contract, timeout_s=ready_timeout, output=io.StringIO()
+        )
         services = configured_services(active_env)
         rows = [
             {

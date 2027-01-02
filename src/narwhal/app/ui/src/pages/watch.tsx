@@ -219,7 +219,7 @@ const EVENT_LABELS: Record<string, [label: string, token: string]> = {
 function collectEvents(fleets: FleetState[]): TimelineEvent[] {
   const gathered: TimelineEvent[] = [];
   for (const fleet of fleets) {
-    if (fleet.events && fleet.events.length > 0) {
+    if (fleet.events !== undefined) {
       gathered.push(...fleet.events);
     } else {
       for (const flip of fleet.recent ?? []) {
@@ -534,7 +534,7 @@ export function Fleet(props: PageProps<'fleet'>) {
     tabs(at, width),
   ];
 
-  const footLines = asked !== null ? 2 : 2;
+  const footLines = 2;
   const room = bodyRoom(rows, top(0).length, compact, footLines);
   const shown = useTabs(props, fleet, fleet ? [fleet] : [], selected?.id ?? '', width, room, compact);
 

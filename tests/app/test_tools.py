@@ -39,7 +39,7 @@ def free_port() -> int:
 
 def run_cli_json(*argv: str, env: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
     """Invoke `narwhal <argv> --format json` and return `(returncode, parsed_envelope)`."""
-    merged = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_ENABLE_CREDENTIAL_IMPORT"}
+    merged = dict(os.environ)
     if env:
         merged.update(env)
     proc = subprocess.run(
@@ -173,7 +173,6 @@ def test_tools_fleet_file_validate_inspect_and_diff_match_cli_and_report_line_nu
         "    engineCount: 4\n",
         encoding="utf-8",
     )
-    # Line 9 has unknown key `bogusKey` under `spec.local`
     broken.write_text(
         "apiVersion: narwhal-inference.com/v1alpha1\n"
         "kind: NarwhalFleet\n"
@@ -187,14 +186,12 @@ def test_tools_fleet_file_validate_inspect_and_diff_match_cli_and_report_line_nu
         encoding="utf-8",
     )
 
-    # 1. Validate parity with `narwhal config validate`
     cli_rc, cli_val = run_cli_json("config", "validate", "--fleet", str(left))
     tool_val = toolbox.execute("config_validate", {"path": str(left)})
     assert cli_rc == 0
     assert tool_val["ok"]
     assert tool_val["data"] == cli_val["data"]
 
-    # 2. Invalid file reports exact 1-based line number (line 9) and matches CLI failure
     bad_rc, bad_cli = run_cli_json("config", "validate", "--fleet", str(broken))
     bad_tool = toolbox.execute("config_validate", {"path": str(broken)})
     assert bad_rc != 0
@@ -203,14 +200,12 @@ def test_tools_fleet_file_validate_inspect_and_diff_match_cli_and_report_line_nu
     assert any(p["line"] == 9 and "bogusKey" in p["message"] for p in problems)
     assert "bogusKey" in bad_cli["errors"][0]["message"]
 
-    # 3. Inspect parity with `narwhal config inspect`
     ins_rc, cli_ins = run_cli_json("config", "inspect", "--fleet", str(left))
     tool_ins = toolbox.execute("config_inspect", {"path": str(left)})
     assert ins_rc == 0
     assert tool_ins["ok"]
     assert tool_ins["data"] == cli_ins["data"]
 
-    # 4. Diff parity with `narwhal config diff`
     diff_rc, cli_diff = run_cli_json("config", "diff", "--left", str(left), "--right", str(right))
     tool_diff = toolbox.execute("config_diff", {"left": str(left), "right": str(right)})
     assert diff_rc == 0
@@ -266,7 +261,6 @@ def test_tools_monitoring_status_up_and_down_match_observe_cli_and_show_grafana_
 
     toolbox = Toolbox()
 
-    # 1. Start stack (`observe_up`) -> running + Grafana URL
     up_res = toolbox.execute(
         "observe_up",
         {"fleet_name": "demo", "router_urls": "http://127.0.0.1:8000"},
@@ -277,7 +271,6 @@ def test_tools_monitoring_status_up_and_down_match_observe_cli_and_show_grafana_
     assert up_res["data"]["grafana_url"] == "http://127.0.0.1:3000"
     assert any("http://127.0.0.1:3000" in "".join(seg[0] for seg in row) for row in up_res["rows"])
 
-    # 2. Status parity with `narwhal observe status --format json`
     st_res = toolbox.execute("observe_status", {"fleet_name": "demo"})
     cli_st_rc = command.main(["observe", "status", "--fleet-name", "demo", "--format", "json"])
     cli_st_doc = json.loads(capsys.readouterr().out)
@@ -287,7 +280,6 @@ def test_tools_monitoring_status_up_and_down_match_observe_cli_and_show_grafana_
     assert st_res["data"]["services"] == cli_st_doc["data"]["services"]
     assert st_res["data"]["grafana_url"] == "http://127.0.0.1:3000"
 
-    # 3. Stop stack parity with `narwhal observe down --format json`
     down_res = toolbox.execute("observe_down", {"fleet_name": "demo"})
     cli_down_rc = command.main(["observe", "down", "--fleet-name", "demo", "--format", "json"])
     cli_down_doc = json.loads(capsys.readouterr().out)
@@ -322,7 +314,6 @@ def test_tools_bundle_preview_and_confirmed_collect_match_diagnostics_cli(
     tool_out = tmp_path / "tool-bundle"
     cli_out = tmp_path / "cli-bundle"
 
-    # 1. Preview inspects files & redactions WITHOUT creating output directory on disk
     preview = toolbox.execute(
         "bundle_preview",
         {"router": router_url, "out": str(tool_out), "run": str(run_dir)},
@@ -334,7 +325,6 @@ def test_tools_bundle_preview_and_confirmed_collect_match_diagnostics_cli(
     assert preview["data"]["redaction_count"] >= 1
     assert secret_token not in json.dumps(preview)
 
-    # 2. Confirmed collect writes bundle matching `narwhal diagnostics collect --format json`
     written = toolbox.execute(
         "bundle_collect",
         {"router": router_url, "out": str(tool_out), "run": str(run_dir)},
@@ -383,7 +373,6 @@ def test_tools_opens_persistent_ssh_tunnel_and_closes_cleanly_on_command_and_exi
         tun_info = opened["tunnels"][0]
         assert tun_info["local_url"] == f"http://127.0.0.1:{local_port}"
 
-        # Forward traffic through the active SSH tunnel while performing other tool operations
         resp = httpx.get(f"http://127.0.0.1:{local_port}/health", timeout=5.0)
         assert resp.status_code == 200
         assert resp.json() == {"status": "ok"}
@@ -391,14 +380,12 @@ def test_tools_opens_persistent_ssh_tunnel_and_closes_cleanly_on_command_and_exi
         listed = toolbox.execute("tunnel_list", {})
         assert len(listed["tunnels"]) == 1
 
-        # Close tunnel explicitly by ID
         closed = toolbox.execute("tunnel_close", {"id": tun_info["id"]})
         assert closed["ok"]
         assert closed["tunnels"] == []
         with socket.socket() as probe:
             assert probe.connect_ex(("127.0.0.1", local_port)) != 0
 
-        # Open another tunnel and verify `close_all()` (called when app exits) terminates it cleanly
         second_port = free_port()
         reopened = toolbox.execute(
             "tunnel_open",
@@ -442,7 +429,6 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
     session = Session(PTY_SSH_SHELL_AND_TUNNEL, NARWHAL_SSH=ssh_env_cmd)
     session.until(b"No fleet is running")
 
-    # Open Tools ('8'), Tunnels ('3'), and open a persistent SSH tunnel to loopback sshd
     session.type(b"8")
     session.until(b"tools")
     session.type(b"3")
@@ -453,24 +439,20 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
     session.type(b"\x1b[B", b"\r")
     session.until(f"127.0.0.1:{local_port}".encode())
 
-    # Navigate back to Start screen while tunnel stays open and serves real HTTP traffic
     session.type(b"\x1b")
     session.until(b"No fleet is running")
     health = httpx.get(f"http://127.0.0.1:{local_port}/health", timeout=5.0).json()
     assert health == {"status": "ok"}
 
-    # Re-enter Tools ('8'), switch to Host shell ('4'), open interactive SSH shell on `lab`
     session.type(b"8")
     session.until(b"active tunnel")
     session.type(b"4")
     session.until(b"Open interactive host shell")
     session.type(b"\r", b"lab", b"\r")
-    # Set command verifying cooked TTY (`icanon`) and reading stdin
     cmd = "sh -c 'stty -a; read line; echo \"SHELL_ECHO:$line\"'"
     session.type(b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\r", cmd.encode(), b"\r")
     session.type(b"\x1b[B", b"\r")
 
-    # Wait for Ink to leave alternate screen and remote TTY to report cooked `icanon`
     deadline = time.monotonic() + 10
     while session.output.count(LEAVE_SCREEN) < 1:
         assert time.monotonic() < deadline, session.output[-2000:]
@@ -478,7 +460,6 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
     session.until(b"icanon")
     assert b"-icanon" not in session.output.split(LEAVE_SCREEN, 1)[1]
 
-    # Type a line into the live SSH shell; when it exits, Ink re-enters Tools -> shell
     os.write(session.fd, b"hello_narwhal\n")
     session.until(b"SHELL_ECHO:hello_narwhal")
     while session.output.count(ENTER_SCREEN) < 2:
@@ -486,9 +467,282 @@ def test_pty_host_shell_takes_over_cooked_terminal_against_sshd_and_returns_to_t
         session.read()
     session.until(b"Open interactive host shell")
 
-    # Tunnel stays active after host shell; quit ('q') and verify tunnel closes cleanly
     assert httpx.get(f"http://127.0.0.1:{local_port}/ready", timeout=5.0).status_code == 200
     session.type(b"q")
     assert session.finish() == 0
     with socket.socket() as probe:
         assert probe.connect_ex(("127.0.0.1", local_port)) != 0
+
+
+@needs_sshd
+def test_tools_ssh_manifest_opens_tunnel_and_prepares_shell_and_rejects_non_ssh_shell(
+    tmp_path: Path,
+    loopback_sshd: tuple[str, ...],
+    fake_router_http: tuple[str, str],
+) -> None:
+    import yaml
+
+    router_url, secret_token = fake_router_http
+    ssh_config_path = Path(loopback_sshd[2])
+    host_pub = (ssh_config_path.parent / "host.pub").read_text(encoding="utf-8").strip()
+    sshd_port = next(
+        line.strip().split()[1]
+        for line in ssh_config_path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("Port ")
+    )
+    known = tmp_path / "ssh.known_hosts"
+    known.write_text(
+        f"lab {host_pub}\n127.0.0.1 {host_pub}\n[127.0.0.1]:{sshd_port} {host_pub}\n",
+        encoding="utf-8",
+    )
+    creds = tmp_path / "creds.yaml"
+    creds.write_text(
+        yaml.safe_dump({"routerToken": secret_token, "attestationKey": "ab" * 32}),
+        encoding="utf-8",
+    )
+    creds.chmod(0o600)
+
+    ssh_manifest = tmp_path / "narwhal-fleet.yaml"
+    ssh_manifest.write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "narwhal-inference.com/v1alpha1",
+                "kind": "NarwhalFleet",
+                "metadata": {"name": "fleet"},
+                "spec": {
+                    "release": {"version": "0.65.0", "manifestSha256": "a" * 64},
+                    "engines": {
+                        "image": "registry.example.com/engine@sha256:" + "b" * 64,
+                        "model": {"name": "served-model", "treeSha256": "c" * 64},
+                        "nodes": [{"node": "lab"}, {"node": "lab"}],
+                    },
+                    "slo": {"ttftS": "2.0", "tpotS": "0.05"},
+                    "ssh": {
+                        "knownHosts": "ssh.known_hosts",
+                        "secretsFile": "creds.yaml",
+                        "modelDir": "/srv/models/served-model",
+                        "runDir": "/srv/narwhal-run",
+                        "hosts": [{"name": "lab", "destination": "lab"}],
+                        "router": {"host": "lab", "url": router_url},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    local_manifest = tmp_path / "local-fleet.yaml"
+    local_manifest.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "spec:\n"
+        "  local:\n"
+        "    template: direct-ernie45-03b-v1.json\n",
+        encoding="utf-8",
+    )
+
+    toolbox = Toolbox(ssh_command=loopback_sshd)
+    try:
+        opened = toolbox.execute(
+            "tunnel_open",
+            {"fleet_path": str(ssh_manifest), "service": "router"},
+        )
+        assert opened["ok"], opened
+        tun_url = opened["tunnels"][0]["local_url"]
+        assert httpx.get(f"{tun_url}/health", timeout=5.0).json() == {"status": "ok"}
+
+        argv, client_env, cleanup, label = toolbox.prepare_shell(
+            {"fleet_path": str(ssh_manifest), "role": "router", "command": "echo SHELL_MANIFEST_OK"}
+        )
+        try:
+            assert label == "deploy shell --role router"
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                env=client_env,
+                timeout=10,
+                check=False,
+            )
+            assert proc.returncode == 0, proc.stderr
+            assert "SHELL_MANIFEST_OK" in proc.stdout
+        finally:
+            if cleanup is not None:
+                cleanup()
+
+        with pytest.raises(ValueError, match="SSH"):
+            toolbox.prepare_shell({"fleet_path": str(local_manifest), "role": "router"})
+    finally:
+        toolbox.close_all()
+
+
+def test_tools_tunnel_cleans_up_partial_startup_resolves_zero_local_port_and_accepts_k8s_namespace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from narwhal.deployment import tunnel_services as ts
+
+    spawned: list[Any] = []
+
+    class FakeProc:
+        def __init__(self, argv: list[str], *, fail: bool) -> None:
+            self.argv = argv
+            self._rc: int | None = 1 if fail else None
+            self.returncode = 1 if fail else 0
+            self.stderr = io.StringIO("port-forward failed\n" if fail else "")
+            self.terminated = False
+
+        def poll(self) -> int | None:
+            return self._rc
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self._rc = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            _ = timeout
+            self._rc = 0 if self._rc is None else self._rc
+            return self._rc
+
+        def kill(self) -> None:
+            self.terminated = True
+            self._rc = -9
+
+    fail_second = {"active": False}
+
+    def fake_popen(argv: list[str], **_kwargs: Any) -> Any:
+        should_fail = fail_second["active"] and len(spawned) == 1
+        proc = FakeProc(list(argv), fail=should_fail)
+        spawned.append(proc)
+        return proc
+
+    def fake_wait_local_port(proc: Any, local_port: int, **_kwargs: Any) -> None:
+        assert local_port > 0
+        if proc.poll() is not None:
+            if proc.stderr is not None:
+                proc.stderr.close()
+            raise RuntimeError(f"tunnel exited on {local_port}")
+
+    monkeypatch.setenv("NARWHAL_KUBECTL", "/usr/bin/kubectl")
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ts, "wait_local_port", fake_wait_local_port)
+
+    toolbox = Toolbox()
+    ns_opened = toolbox.execute(
+        "tunnel_open",
+        {"fleet_path": "narwhal-prod", "forward": ":8000"},
+    )
+    assert ns_opened["ok"], ns_opened
+    assert ns_opened["tunnels"][0]["local_port"] > 0
+    assert spawned[0].argv[:4] == ["/usr/bin/kubectl", "-n", "narwhal-prod", "port-forward"]
+    assert not spawned[0].argv[5].startswith("0:")
+    toolbox.close_all()
+    assert spawned[0].stderr.closed
+
+    spawned.clear()
+    fail_second["active"] = True
+    k8s_manifest = tmp_path / "k8s-fleet.yaml"
+    k8s_manifest.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\n"
+        "kind: NarwhalFleet\n"
+        "metadata:\n"
+        "  name: fleet\n"
+        "  namespace: narwhal-stage\n"
+        "spec:\n"
+        "  engines:\n"
+        "    image: registry.example.com/engine@sha256:" + ("b" * 64) + "\n"
+        "    model:\n"
+        "      name: served\n"
+        "    nodeCount: 2\n",
+        encoding="utf-8",
+    )
+    partial = toolbox.execute(
+        "tunnel_open",
+        {"fleet_path": str(k8s_manifest), "service": "all"},
+    )
+    assert not partial["ok"]
+    assert len(spawned) == 2
+    assert spawned[0].terminated
+    assert spawned[0].stderr.closed
+    assert toolbox.list_tunnels() == []
+
+
+def test_observe_start_writes_to_explicit_output_without_mutating_sys_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    from types import SimpleNamespace
+
+    from narwhal.observability.stack.make_targets import load_contract
+    from narwhal.observability.stack.start import cli as start_cli
+
+    original_stdout = sys.stdout
+    seen_stdout: list[Any] = []
+
+    class DummyStack:
+        project = "narwhal-observability-demo"
+
+        def retire_others(self) -> None:
+            seen_stdout.append(sys.stdout)
+
+        def up(self) -> None:
+            seen_stdout.append(sys.stdout)
+
+    monkeypatch.setattr(start_cli, "check_listeners", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        start_cli,
+        "wait_ready",
+        lambda services, *_a, **_k: {
+            svc.name: SimpleNamespace(cid="1111222233334444", image=f"{svc.name}:v1")
+            for svc in services
+        },
+    )
+    monkeypatch.setattr(start_cli, "wait_collection", lambda *_a, **_k: ["scrape delayed"])
+
+    env = {"NARWHAL_ROUTER_TOKEN": "ab" * 32, "NARWHAL_ROUTER_URL": "http://127.0.0.1:8000"}
+    contract = load_contract(["http://127.0.0.1:8000"], None, fleet="demo")
+    buf = io.StringIO()
+    start_cli.start(
+        env,
+        DummyStack(),  # type: ignore[arg-type]
+        contract,
+        target_writer=lambda *_a: None,
+        output=buf,
+    )
+    assert "warning: scrape delayed" in buf.getvalue()
+    assert "ready at" in buf.getvalue()
+    assert all(stream is original_stdout for stream in seen_stdout)
+
+    monkeypatch.setattr(observe_cli, "compose_problem", lambda: None)
+    monkeypatch.setattr(observe_cli, "ComposeStack", lambda **_k: DummyStack())
+    monkeypatch.setattr(start_cli, "stage_artifacts", lambda *_a: None)
+    seen_stdout.clear()
+    doc = observe_cli.stack_up("demo", router_urls=["http://127.0.0.1:8000"], env=env)
+    assert doc["status"] == "running"
+    assert all(stream is original_stdout for stream in seen_stdout)
+
+
+def test_tools_bundle_preview_surfaces_unreadable_artifact_error_in_rows(
+    tmp_path: Path,
+    fake_router_http: tuple[str, str],
+) -> None:
+    router_url, secret_token = fake_router_http
+    toolbox = Toolbox()
+    preview = toolbox.execute(
+        "bundle_preview",
+        {
+            "router": router_url,
+            "out": str(tmp_path / "bundle-out"),
+            "fleet_path": str(tmp_path / "missing-fleet.yaml"),
+        },
+        secrets=(secret_token,),
+    )
+    assert preview["ok"]
+    err_msg = preview["data"]["sources"][0]["error"]
+    assert err_msg
+    rendered = "\n".join("".join(seg[0] for seg in row) for row in preview["rows"])
+    assert err_msg in rendered

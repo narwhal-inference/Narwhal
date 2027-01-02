@@ -1,4 +1,4 @@
-"""Styled `explain`, `logs`, and `journal` tab rows for the terminal app."""
+"""Styled `explain`, `details`, `logs`, and `journal` tab rows for the terminal app."""
 
 from __future__ import annotations
 

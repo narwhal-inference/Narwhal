@@ -218,6 +218,29 @@ def test_the_app_validates_targets_and_runs_one_action_at_a_time(
     assert runner.started == expected
 
 
+def test_host_act_reports_runner_startup_oserror_instead_of_crashing(
+    with_fleet: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, sent = with_fleet[0], []
+
+    class BrokenRunner:
+        busy = False
+        title = "narwhal fleet drain n1"
+
+        def start(self, *_args: Any, **_kwargs: Any) -> None:
+            raise OSError(f"spawn failed {TOKEN}")
+
+    monkeypatch.setattr(app, "_runner", BrokenRunner())
+    monkeypatch.setattr(app, "_send", sent.append)
+
+    app._handle({"type": "act", "action": "drain", "fleet": "/runs/a", "engine": "n1"})
+
+    assert sent[-1]["type"] == "acted"
+    assert "spawn failed" in sent[-1]["error"]
+    assert TOKEN not in sent[-1]["error"]
+
+
 PTY_ACTIONS_76 = """
 import json, os, pathlib, time
 from narwhal.app import host, node
@@ -304,18 +327,15 @@ def test_pty_drives_all_nine_actions_cancelled_confirm_refusal_and_76_engine_nav
         found = log_path.read_text() if log_path.is_file() else "none"
         raise AssertionError(f"expected {expected} actions, got {found}")
 
-    # Enter fleet page (77 configured engines: 75 active, n76 cordoned, n77 removed)
     session.until(b"alpha")
     session.type(b"\r")
     session.until(b"next non-live")
 
-    # 1. Cancelled confirmation (Enter selects default Cancel -> 0 commands run!)
     session.type(b"d")
     session.until(b"Cancel")
     session.type(b"\r")
     assert not log_path.exists()
 
-    # 2. Drain n1, Cordon n1, Restart n1, Remove n1 (refused by router -> shows full refusal!)
     session.type(b"d", b"\t", b"\r")
     wait_count(1)
     session.until(b"drain n1: ok")
@@ -329,7 +349,6 @@ def test_pty_drives_all_nine_actions_cancelled_confirm_refusal_and_76_engine_nav
     wait_count(4)
     session.until(b"floor requires 2 prefill engines")
 
-    # 3. Jump with 'n' across 76+ engines: n20, n50, n76, and removed n77
     session.type(b"n")
     session.until(b"7-20 of")
     session.type(b"e", b"\t", b"\r")
@@ -350,7 +369,6 @@ def test_pty_drives_all_nine_actions_cancelled_confirm_refusal_and_76_engine_nav
     wait_count(7)
     session.until(b"join n77: ok")
 
-    # 4. Details view ('i') and Esc back to exact same row n77, plus sort ('s')
     session.type(b"i")
     session.until(b"removed from router membership")
     session.type(b"\x1b")
@@ -358,7 +376,6 @@ def test_pty_drives_all_nine_actions_cancelled_confirm_refusal_and_76_engine_nav
     session.type(b"s")
     session.until(b"(state)")
 
-    # 5. Fleet-wide reset ('R') and autoscale ('A')
     session.type(b"R", b"\t", b"\r")
     wait_count(8)
     session.until(b"reset --target: ok")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,7 +19,37 @@ from ..redaction import Redactor
 from .views import Row
 
 if TYPE_CHECKING:
+    from ..deployment.spec.hosts import Host
     from ..deployment.tunnel_services import BackgroundTunnel
+
+_K8S_NAMESPACE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _load_ssh_manifest(fleet_path: Path) -> tuple[dict[str, str], list[Host]]:
+    """Validate an SSH `NarwhalFleet` file and return `(ssh_env, hosts)`."""
+    from ..deployment.provision import discovery
+    from ..deployment.spec import fleet_spec, topology
+    from ..deployment.spec.hosts import load_hosts
+    from ..deployment.spec.inputs import InputError
+    from ..deployment.spec.role_env import read_environment
+    from ..fleet import names
+
+    home = names._home(fleet_path, "ssh")
+    try:
+        loaded = fleet_spec.load(fleet_path, target="ssh", environ=os.environ, base=home)
+    except InputError as error:
+        problems = [fleet_spec.terms(problem) for problem in error.problems]
+        raise ValueError(f"{fleet_path}: " + "; ".join(problems)) from None
+    ssh_env = {**fleet_spec.workstation(os.environ), **loaded.env}
+    config_dir = home / "config"
+    derived = config_dir / "deployment.env"
+    if derived.is_file():
+        ssh_env = topology.overlay(ssh_env, read_environment(derived))
+    hosts_file = config_dir / "hosts.local.json"
+    hosts = (
+        load_hosts(hosts_file, ssh_env) if hosts_file.is_file() else discovery.derive_hosts(ssh_env)
+    )
+    return ssh_env, hosts
 
 
 def _ssh_words(override: Sequence[str] | None = None) -> tuple[str, ...]:
@@ -365,6 +396,14 @@ class Toolbox:
         host_raw = str(params.get("host") or "").strip()
         fleet_raw = str(params.get("fleet_path") or "").strip()
         namespace = str(params.get("namespace") or "").strip()
+        if (
+            not host_raw
+            and not namespace
+            and fleet_raw
+            and not Path(fleet_raw).expanduser().exists()
+            and _K8S_NAMESPACE.fullmatch(fleet_raw)
+        ):
+            namespace, fleet_raw = fleet_raw, ""
         service_raw = str(params.get("service") or "router").strip()
         forward_raw = str(params.get("forward") or "").strip()
         remote_addr = str(params.get("remote_address") or "127.0.0.1").strip() or "127.0.0.1"
@@ -438,12 +477,12 @@ class Toolbox:
                         text=True,
                         start_new_session=True,
                     )
-                    ts.wait_local_port(proc, entry.local_port)
                     opened.append(
                         ts.BackgroundTunnel(
                             tunnel_id=tid, target="kubernetes", entry=entry, process=proc
                         )
                     )
+                    ts.wait_local_port(proc, entry.local_port)
             else:
                 path = Path(fleet_raw or "narwhal-fleet.yaml").expanduser()
                 if not path.is_file():
@@ -476,7 +515,7 @@ class Toolbox:
         from ..config import manifest
         from ..deployment import tunnel_services as ts
         from ..deployment.spec import fleet_spec
-        from ..deployment.spec.hosts import SSH, load_hosts
+        from ..deployment.spec.hosts import SSH
 
         document = fleet_spec.read_document(fleet_path)
         target = manifest._manifest_target(document)
@@ -490,37 +529,39 @@ class Toolbox:
             if not binary:
                 raise RuntimeError("kubectl is not installed")
             opened_k8s: list[BackgroundTunnel] = []
-            for entry in entries:
-                tid = self._next_tunnel_id()
-                resource = entry.remote_target.split("/", 1)[1].rsplit(":", 1)[0]
-                proc = subprocess.Popen(
-                    [
-                        binary,
-                        "-n",
-                        ns,
-                        "port-forward",
-                        resource,
-                        f"{entry.local_port}:{entry.remote_port}",
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    start_new_session=True,
-                )
-                ts.wait_local_port(proc, entry.local_port)
-                opened_k8s.append(
-                    ts.BackgroundTunnel(
-                        tunnel_id=tid, target="kubernetes", entry=entry, process=proc
+            try:
+                for entry in entries:
+                    tid = self._next_tunnel_id()
+                    resource = entry.remote_target.split("/", 1)[1].rsplit(":", 1)[0]
+                    proc = subprocess.Popen(
+                        [
+                            binary,
+                            "-n",
+                            ns,
+                            "port-forward",
+                            resource,
+                            f"{entry.local_port}:{entry.remote_port}",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        start_new_session=True,
                     )
-                )
+                    opened_k8s.append(
+                        ts.BackgroundTunnel(
+                            tunnel_id=tid, target="kubernetes", entry=entry, process=proc
+                        )
+                    )
+                    ts.wait_local_port(proc, entry.local_port)
+            except Exception:
+                for item in opened_k8s:
+                    item.close()
+                raise
             return opened_k8s
         if target != "ssh":
             raise ValueError("service tunnels apply to SSH hosts or Kubernetes fleets")
-        base_env = fleet_spec.workstation(os.environ)
-        ssh_env = {**base_env, **fleet_spec.ssh_env(document, base_env)}
-        hosts_file = Path(ssh_env["NARWHAL_HOSTS"])
-        hosts = load_hosts(hosts_file, ssh_env)
+        ssh_env, hosts = _load_ssh_manifest(fleet_path)
         services = [] if explicit else ts.parse_services([service_raw], target="ssh")
         resolved = ts.resolve_ssh_forwards(
             services,
@@ -531,53 +572,63 @@ class Toolbox:
             remote_address=None if remote_addr == "127.0.0.1" and not explicit else remote_addr,
         )
         opened_ssh: list[BackgroundTunnel] = []
-        for host_obj, entry in resolved:
-            stack = contextlib.ExitStack()
-            try:
-                log_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nw-tun-")))
-                ssh_client = SSH(ssh_env, log_dir)
-                client_env = stack.enter_context(ssh_client._client(host_obj))
-                forward_flag = (
-                    f"127.0.0.1:{entry.local_port}:{entry.remote_address}:{entry.remote_port}"
-                )
-                options = [
-                    "-N",
-                    "-T",
-                    "-o",
-                    "ExitOnForwardFailure=yes",
-                    "-o",
-                    "ServerAliveInterval=30",
-                    "-o",
-                    "ServerAliveCountMax=3",
-                    "-L",
-                    forward_flag,
-                ]
-                argv = ssh_client._arguments(host_obj, options)
-                if self._ssh_override is not None:
-                    argv = [*self._ssh_override, *argv[1:]]
-                proc = subprocess.Popen(
-                    argv,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    env=client_env,
-                    start_new_session=True,
-                )
-                ts.wait_local_port(proc, entry.local_port)
-                tid = self._next_tunnel_id()
-                opened_ssh.append(
-                    ts.BackgroundTunnel(
-                        tunnel_id=tid,
-                        target="ssh",
-                        entry=entry,
-                        process=proc,
-                        cleanup=stack.close,
+        try:
+            for host_obj, entry in resolved:
+                stack = contextlib.ExitStack()
+                attached = False
+                try:
+                    log_dir = Path(
+                        stack.enter_context(tempfile.TemporaryDirectory(prefix="nw-tun-"))
                     )
-                )
-            except Exception:
-                stack.close()
-                raise
+                    ssh_client = SSH(ssh_env, log_dir)
+                    client_env = stack.enter_context(ssh_client._client(host_obj))
+                    forward_flag = (
+                        f"127.0.0.1:{entry.local_port}:{entry.remote_address}:{entry.remote_port}"
+                    )
+                    options = [
+                        "-N",
+                        "-T",
+                        "-o",
+                        "ExitOnForwardFailure=yes",
+                        "-o",
+                        "ServerAliveInterval=30",
+                        "-o",
+                        "ServerAliveCountMax=3",
+                        "-L",
+                        forward_flag,
+                    ]
+                    argv = ssh_client._arguments(host_obj, options)
+                    if self._ssh_override is not None:
+                        argv = [*self._ssh_override, *argv[1:]]
+                    proc = subprocess.Popen(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        env=client_env,
+                        start_new_session=True,
+                    )
+                    tid = self._next_tunnel_id()
+                    opened_ssh.append(
+                        ts.BackgroundTunnel(
+                            tunnel_id=tid,
+                            target="ssh",
+                            entry=entry,
+                            process=proc,
+                            cleanup=stack.close,
+                        )
+                    )
+                    attached = True
+                    ts.wait_local_port(proc, entry.local_port)
+                except Exception:
+                    if not attached:
+                        stack.close()
+                    raise
+        except Exception:
+            for item in opened_ssh:
+                item.close()
+            raise
         return opened_ssh
 
     def prepare_shell(
@@ -585,8 +636,9 @@ class Toolbox:
         params: Mapping[str, Any],
     ) -> tuple[list[str], dict[str, str] | None, Callable[[], None] | None, str]:
         """Build `(argv, env, cleanup, label)` for an interactive SSH host shell."""
+        from ..config import manifest
         from ..deployment.spec import fleet_spec
-        from ..deployment.spec.hosts import SSH, destination, load_hosts
+        from ..deployment.spec.hosts import SSH, destination
 
         host_raw = str(params.get("host") or "").strip()
         fleet_raw = str(params.get("fleet_path") or "").strip()
@@ -605,9 +657,9 @@ class Toolbox:
         if not path.is_file():
             raise FileNotFoundError(f"enter an SSH host or a valid fleet manifest ({path})")
         document = fleet_spec.read_document(path)
-        base_env = fleet_spec.workstation(os.environ)
-        ssh_env = {**base_env, **fleet_spec.ssh_env(document, base_env)}
-        hosts = load_hosts(Path(ssh_env["NARWHAL_HOSTS"]), ssh_env)
+        if manifest._manifest_target(document) != "ssh":
+            raise ValueError("host shells apply to SSH hosts or SSH NarwhalFleet manifests")
+        ssh_env, hosts = _load_ssh_manifest(path)
         target_host = next((h for h in hosts if role in h.roles), None)
         if target_host is None:
             raise ValueError(f"select a role from the inventory, not {role}")
@@ -676,18 +728,26 @@ class Toolbox:
         rows.append([("Planned bundle contents", "strong")])
         for item in preview["sources"]:
             st = str(item.get("status") or "included")
-            tone = "ok" if st == "included" else ("muted" if st == "excluded" else "warn")
+            tone = (
+                "ok"
+                if st == "included"
+                else ("muted" if st == "excluded" else ("bad" if st == "error" else "warn"))
+            )
+            detail = item.get("error") or item.get("reason")
             note = (
-                f" ({item['reason']})"
-                if item.get("reason")
+                f" ({detail})"
+                if detail
                 else (f" [{item['redactions']} redacted]" if item.get("redactions") else "")
+            )
+            note_tone = (
+                "bad" if item.get("error") else ("warn" if item.get("redactions") else "muted")
             )
             rows.append(
                 [
                     (f"  {st:9} ", tone),
                     (f"{item.get('kind') or '-'!s:8} ", "muted"),
                     (str(item.get("source") or "-"), ""),
-                    (note, "warn" if item.get("redactions") else "muted"),
+                    (note, note_tone),
                 ]
             )
         summary = f"Preview ready: {inc} source(s), {exc} excluded, {reds} redaction(s)"
