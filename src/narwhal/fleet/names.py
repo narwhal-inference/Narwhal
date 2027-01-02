@@ -234,6 +234,19 @@ def locate(location: str | None, namespace: str | None) -> SavedFleet:
     return SavedFleet(target, fleet=str(found.resolve()), directory=str(_home(found, target)))
 
 
+def add(name: str, location: str | None, namespace: str | None = None) -> SavedFleet:
+    if not NAME.fullmatch(name):
+        raise ValueError(
+            f"{name!r} is not a fleet name; use lowercase letters, digits, and hyphens"
+        )
+    fleets = load()
+    if name in fleets:
+        raise ValueError(f"{name} already names {fleets[name].location}; forget it first")
+    saved = locate(location, namespace)
+    save({**fleets, name: saved})
+    return saved
+
+
 def _home(fleet: Path, target: str) -> Path:
     from ..deployment.spec import fleet_spec
 

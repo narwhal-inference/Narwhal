@@ -59,15 +59,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _add(args: argparse.Namespace) -> int:
-    if not names.NAME.fullmatch(args.name):
-        raise ValueError(
-            f"{args.name!r} is not a fleet name; use lowercase letters, digits, and hyphens"
-        )
-    fleets = names.load()
-    if args.name in fleets:
-        raise ValueError(f"{args.name} already names {fleets[args.name].location}; forget it first")
-    saved = names.locate(args.location, args.namespace)
-    names.save({**fleets, args.name: saved})
+    saved = names.add(args.name, args.location, args.namespace)
     return _report({args.name: saved}, f"{args.name} names {saved.location}")
 
 

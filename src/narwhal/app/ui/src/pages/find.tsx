@@ -13,6 +13,7 @@ export function search(text: string, state: State, areas: Area[]): Hit[] {
     ...areas.flatMap(area => area.commands.map((command): Hit => ({label: command.name, note: command.summary, place: {page: 'area', area: area.id, command: command.name}}))),
     ...state.fleets.flatMap(fleet => fleet.engines.map((engine): Hit => ({label: `${fleet.name}/${engine.id}`, note: `${engine.role} engine, ${engine.state}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name, engine: engine.id}}))),
   ];
+  all.push({label: 'Add a fleet', note: 'on this computer, over SSH, or on Kubernetes', place: {page: 'add'}});
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   const score = (hit: Hit): number => {
     const label = hit.label.toLowerCase();

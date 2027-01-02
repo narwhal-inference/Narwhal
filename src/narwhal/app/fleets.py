@@ -1,23 +1,31 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import math
 import os
 import shlex
+import signal
+import statistics
+import subprocess
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from types import MappingProxyType
+from typing import Any
 
 import httpx
 
 from ..dev import lifecycle, watch
+from ..fleet import names
+from ..fleet.names import SavedFleet
 from ..redaction import Redactor
 from ..runtime.control_token import ROUTER_TOKEN_ENV, headers, token_problem
-from . import views
+from . import links, views
+from .links import Answer, Line, Trouble
 
 INTERVAL_S = 1.0
 DISCOVER_S = 5.0
@@ -31,7 +39,8 @@ STATE_MARKS = {
 ROLE_MARKS = {"prefill": "P", "decode": "D"}
 RATES = ("requests_per_second", "output_tokens_per_second")
 LATENCIES = ("ttft_s", "tpot_s")
-Answer = tuple[dict[str, Any], str]
+CLOSE_S = 2.0
+SETTLED_SAMPLES = 4
 
 
 @dataclass(frozen=True)
@@ -45,21 +54,22 @@ class Source:
     slo: tuple[float | None, float | None] = (None, None)
     command: str = ""
     problem: str = ""
+    trouble: str = "unreadable"
+    target: str = "local"
+    ask: tuple[str, ...] = ()
+    saved: SavedFleet | None = None
 
 
-class Trouble(Exception):
-    def __init__(self, label: str, detail: str) -> None:
-        super().__init__(detail)
-        self.label = label
-
-
-class Line(Protocol):
-    def fetch(self) -> Answer: ...
-
-    def close(self) -> None: ...
+class Incomplete(Exception):
+    def __init__(self, sources: list[Source], cause: str) -> None:
+        super().__init__(cause)
+        self.sources = sources
 
 
 class RouterLine:
+    about: Mapping[str, Any] = MappingProxyType({})
+    paced = False
+
     def __init__(self, source: Source) -> None:
         self._url, self._tokens = source.address, list(source.tokens)
         self._client = httpx.Client(timeout=watch.FETCH_TIMEOUT_S, trust_env=False)
@@ -72,17 +82,17 @@ class RouterLine:
             if found.status_code != 401 or len(self._tokens) == 1:
                 break
             del self._tokens[0]
-        if found.status_code in (401, 403):
-            raise Trouble("token refused", "the router refused the control token")
-        if not found.is_success:
-            raise Trouble("router error", f"the router answered HTTP {found.status_code}")
-        return found
+        return links.checked(found)
 
     def fetch(self) -> Answer:
         return self._get("/narwhal/state").json(), self._get("/metrics").text
 
     def close(self) -> None:
         self._client.close()
+
+
+def connect(source: Source) -> Line:
+    return RouterLine(source) if source.saved is None else links.line(source.saved)
 
 
 def _trouble(error: Exception) -> tuple[str, str]:
@@ -123,6 +133,7 @@ def _names(roots: Iterable[Path]) -> dict[Path, str]:
 
 def _local(root: Path, name: str) -> Source:
     command = f"narwhal dev watch --run {shlex.quote(str(root))}"
+    ask = ("fleet", "ask", "--target", "local", "--run", str(root))
     try:
         config = lifecycle.read(root / "instance.json")
         context = watch.local_context(root, config)
@@ -136,6 +147,7 @@ def _local(root: Path, name: str) -> Source:
             context.slots,
             slo,
             command,
+            ask=ask,
         )
     except Exception as error:
         detail = str(error) or type(error).__name__
@@ -147,12 +159,56 @@ def local_sources(roots: Iterable[Path] | None = None) -> list[Source]:
     return [_local(root, name) for root, name in _names(found).items()]
 
 
+def _saved(name: str, saved: SavedFleet) -> Source:
+    if saved.target == "local" and not saved.host:
+        made = _local(Path(saved.run), name)
+        return replace(made, problem="the fleet is stopped", trouble="stopped")
+    if saved.host:
+        command = f"ssh {shlex.quote(saved.host)} narwhal dev watch --run {shlex.quote(saved.run)}"
+        return Source(name, saved.location, "", (), command=command, target=saved.host, saved=saved)
+    return Source(
+        name,
+        saved.location,
+        "",
+        (),
+        command=f"narwhal fleet watch --fleet {name}",
+        target=saved.target,
+        ask=("fleet", "ask", "--fleet", name),
+        saved=saved,
+    )
+
+
+def every_source(
+    local: Callable[[], list[Source]] = local_sources,
+    load: Callable[[], dict[str, SavedFleet]] = names.load,
+) -> list[Source]:
+    sources = {source.location: source for source in local()}
+    try:
+        known = load()
+    except (OSError, ValueError) as error:
+        raise Incomplete(list(sources.values()), str(error)) from None
+    named: set[str] = set()
+    for name, saved in known.items():
+        if saved.location in named:
+            continue
+        named.add(saved.location)
+        running = sources.get(saved.location)
+        sources[saved.location] = replace(running, name=name) if running else _saved(name, saved)
+    return list(sources.values())
+
+
+def _step(times: list[float]) -> float:
+    if len(times) < SETTLED_SAMPLES:
+        return INTERVAL_S
+    return round(statistics.median(b - a for a, b in itertools.pairwise(times)), 2)
+
+
 class Tracker:
     def __init__(
         self,
         source: Source,
         *,
-        connect: Callable[[Source], Line] = RouterLine,
+        connect: Callable[[Source], Line] = connect,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.source = source
@@ -166,29 +222,45 @@ class Tracker:
         self._counted: int | None = None
         self._shown: dict[str, Any] | None = None
         self._answered: float | None = None
-        self._problem = ("unreadable", source.problem) if source.problem else ("", "")
+        self._times: deque[float] = deque(maxlen=watch.TREND_FRAMES)
+        self._about: Mapping[str, Any] = {}
+        self._problem = (source.trouble, source.problem) if source.problem else ("", "")
 
-    def poll(self) -> None:
-        at = self._clock()
+    @property
+    def paced(self) -> bool:
+        return self._line is not None and self._line.paced
+
+    def _redactor(self) -> Redactor:
+        return Redactor((*self.source.tokens, *self._about.get("secrets", ())))
+
+    def poll(self) -> bool:
+        at: float | None = None
         try:
             if self._line is None:
                 self._line = self._connect(self.source)
             state, metrics = self._line.fetch()
+            self._about = self._line.about
+            at = self._clock()
             self._record(watch.parse(at, state, metrics, self.source.address))
+            return True
         except Exception as error:
             label, detail = _trouble(error)
             with self._lock:
-                self._problem = label, Redactor(self.source.tokens).text(detail)
+                self._problem = label, self._redactor().text(detail)
+                self._times.append(self._clock() if at is None else at)
                 self._frames.append({})
                 self._marks.append({})
+            return False
 
     def close(self) -> None:
         if self._line is not None:
             self._line.close()
 
     def view(self, name: str, engine: str) -> list[views.Row]:
-        secrets = Redactor(self.source.tokens)
+        secrets = self._redactor()
         try:
+            if name in views.FILES and self.source.saved is not None:
+                return [[(views.elsewhere(name, self.source.name, self.source.saved), "muted")]]
             if name in views.FILES:
                 rows = views.FILES[name](Path(self.source.location), engine)
             else:
@@ -196,7 +268,7 @@ class Tracker:
                     latest = self._window[-1].state if self._window else None
                 if latest is None:
                     return [[("the fleet has not answered yet", "muted")]]
-                rows = views.explain(latest, self.source.address)
+                rows = views.explain(latest, self.source.target)
         except Exception as error:
             rows = [[(str(error) or type(error).__name__, "bad")]]
         return [[(secrets.text(text), token) for text, token in row] for row in rows]
@@ -223,6 +295,7 @@ class Tracker:
                 self._switched.extend([sample.at] * seen)
             self._window, self._counted, self._shown = window, total, shown
             self._answered, self._problem = sample.at, ("", "")
+            self._times.append(sample.at)
             self._frames.append(frame)
             self._marks.append(marks)
 
@@ -231,14 +304,16 @@ class Tracker:
             shown, frames, now = self._shown, list(self._frames), self._clock()
             source, marks = self.source, list(self._marks)
             (trouble, error), answered = self._problem, self._answered
-            switched = list(self._switched)
+            switched, times, about = list(self._switched), list(self._times), self._about
         base = {
             "name": source.name,
             "location": source.location,
-            "address": source.address,
-            "model": source.model,
-            "slots": source.slots,
-            "target": "local",
+            "address": about.get("address") or source.address,
+            "model": about.get("model") or source.model,
+            "slots": about.get("slots") or source.slots,
+            "target": source.target,
+            "asks": bool(source.ask),
+            "step_s": _step(times),
             "command": source.command,
             "reachable": shown is not None and not trouble,
             "waiting": shown is None and not trouble,
@@ -295,12 +370,25 @@ class Tracker:
         }
 
 
+def _end_children() -> None:
+    with contextlib.suppress(OSError, ValueError):
+        found = subprocess.run(
+            ["pgrep", "-x", "-P", str(os.getpid()), "ssh"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for pid in found.stdout.split():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGTERM)
+
+
 class Board:
     def __init__(
         self,
-        discover: Callable[[], list[Source]] = local_sources,
+        discover: Callable[[], list[Source]] = every_source,
         *,
-        connect: Callable[[Source], Line] = RouterLine,
+        connect: Callable[[Source], Line] = connect,
         interval_s: float = INTERVAL_S,
         discover_s: float = DISCOVER_S,
         clock: Callable[[], float] = time.monotonic,
@@ -310,6 +398,7 @@ class Board:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._trackers: dict[str, tuple[Tracker, threading.Event]] = {}
+        self._threads: list[threading.Thread] = []
         self._problem = ""
         self.found = threading.Event()
 
@@ -321,6 +410,12 @@ class Board:
         with self._lock:
             for _, gone in self._trackers.values():
                 gone.set()
+            threads = list(self._threads)
+        deadline = time.monotonic() + CLOSE_S
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if any(thread.is_alive() for thread in threads):
+            _end_children()
 
     def _find(self) -> None:
         while not self._stop.is_set():
@@ -328,12 +423,16 @@ class Board:
             self._stop.wait(self._discover_s)
 
     def refresh(self) -> None:
+        problem = ""
         try:
-            sources = {source.location: source for source in self._discover()}
+            listed = self._discover()
+        except Incomplete as error:
+            listed, problem = error.sources, str(error)
         except Exception as error:
             self._problem = str(error) or type(error).__name__
             return
-        self._problem = ""
+        sources = {source.location: source for source in listed}
+        self._problem = problem
         with self._lock:
             for location in [k for k in self._trackers if k not in sources]:
                 self._trackers.pop(location)[1].set()
@@ -350,16 +449,21 @@ class Board:
         tracker = Tracker(source, connect=self._connect, clock=self._clock)
         gone = threading.Event()
         if not source.problem:
-            threading.Thread(
+            thread = threading.Thread(
                 target=self._follow, args=(tracker, gone), name="app-poll", daemon=True
-            ).start()
+            )
+            self._threads = [*(one for one in self._threads if one.is_alive()), thread]
+            thread.start()
         return tracker, gone
 
     def _follow(self, tracker: Tracker, gone: threading.Event) -> None:
         with contextlib.closing(tracker):
+            due = time.monotonic()
             while not gone.is_set():
-                tracker.poll()
-                gone.wait(self._interval_s)
+                if tracker.poll() and tracker.paced:
+                    continue
+                due = max(due + self._interval_s, time.monotonic())
+                gone.wait(due - time.monotonic())
 
     def tracker(self, location: str) -> Tracker | None:
         with self._lock:

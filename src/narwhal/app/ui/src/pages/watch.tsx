@@ -1,6 +1,6 @@
 import {useWindowSize} from 'ink';
 import {useEffect} from 'react';
-import {attention, type Body, condition, figures, pillsOf, stack, TABS, tabs, totals} from '../bands.js';
+import {attention, type Body, condition, figures, pillsOf, span, stack, TABS, tabs, totals} from '../bands.js';
 import {across, against, bars, type Cell, clip, extent, Frame, gauge, glyph, hints, history, inside, type Row, rate, s, seconds, slice} from '../draw.js';
 import {choice, clamp, type PageProps, problems, step, usePress} from '../nav.js';
 import type {Engine, Fleet as FleetState, View} from '../protocol.js';
@@ -26,7 +26,7 @@ function engineRow(engine: Engine, on: boolean, most: number): Cell[] {
 const engineBody = (fleet: FleetState, at: number, width: number): Body => {
   const most = Math.max(fleet.slots ?? 1, ...fleet.engines.map(engine => engine.requests));
   return {
-    columns: [{name: 'engine'}, {name: 'role'}, {name: 'requests'}, {name: 'state'}, {flex: true, name: size => (size > 15 ? `role, last ${size} s` : 'role')}],
+    columns: [{name: 'engine'}, {name: 'role'}, {name: 'requests'}, {name: 'state'}, {flex: true, name: size => (size > 15 ? `role, ${span(size, fleet.step_s)}` : 'role')}],
     count: fleet.engines.length,
     at,
     row: index => engineRow(fleet.engines[index]!, index === at, most),
@@ -55,6 +55,7 @@ function fleetRow(fleet: FleetState, on: boolean, most: number, wide: boolean): 
 
 function about(fleet: FleetState): Row {
   const lease = fleet.lease?.role ? [s(`   ${fleet.lease.role} router`), s(fleet.lease.epoch === null ? '' : `   lease epoch ${fleet.lease.epoch}`)] : [];
+  if (fleet.trouble === 'stopped') return [s(`   ${fleet.error}`, 'muted')];
   if (!fleet.reachable && !fleet.waiting) return [s(fleet.silent_s === null ? '   ' : `   for ${Math.round(fleet.silent_s)} s   `, 'bad'), s(fleet.error, 'muted')];
   return [...lease, s(fleet.controller ? `   controller ${fleet.controller}` : '', 'muted')];
 }
@@ -66,7 +67,7 @@ function looked(view: View | null, fleet: FleetState | undefined, engine: string
 
 type Scroll = {tab: number; up: number};
 
-function useTabs({memory, view, look, run}: Pick<PageProps<'home'>, 'memory' | 'view' | 'look' | 'run'>, fleet: FleetState | undefined, engine: string, room: number) {
+function useTabs({memory, view, look, run, say}: Pick<PageProps<'home'>, 'memory' | 'view' | 'look' | 'run' | 'say'>, fleet: FleetState | undefined, engine: string, room: number) {
   const held = (memory['tab'] ??= {tab: 0, up: 0}) as Scroll;
   const name = VIEWS[held.tab] ?? '';
   const location = fleet?.location ?? '';
@@ -86,7 +87,9 @@ function useTabs({memory, view, look, run}: Pick<PageProps<'home'>, 'memory' | '
   const body = [...rows.slice(0, fixed), ...rows.slice(fixed + from, fixed + from + size), ...(count > size ? [extent(from, size, count, 'lines')] : [])];
   const open = (tab: number) => {
     if (tab === ASK) {
-      if (fleet?.reachable) run('ask', location);
+      if (fleet?.reachable && fleet.asks) run('ask', location);
+      else if (fleet?.reachable) say(`To ask this fleet, open narwhal on ${fleet.target}`);
+      else say('The fleet does not answer');
     } else Object.assign(held, {tab, up: 0});
   };
   const scroll = (by: number) => {
@@ -123,6 +126,7 @@ export function Home(props: PageProps<'home'>) {
     else if (key.tab) shown.open((shown.at + (key.shift ? ASK - 1 : 1)) % ASK);
     else if (key.escape) shown.open(0);
     else if (key.return) go({page: 'fleet', fleet: fleet.location, name: fleet.name});
+    else if (input === 'a') go({page: 'add'});
     else if (input === 'n' && wrong.length > 0) {
       const ids = [...new Set(wrong.map(one => one.fleet))];
       const target = ids[(ids.indexOf(fleet.location) + 1) % ids.length]!;
@@ -131,15 +135,16 @@ export function Home(props: PageProps<'home'>) {
   });
   const most = Math.max(1, ...up.map(running));
   const wide = width >= 100;
-  const columnsOf = [{name: 'fleet'}, {name: 'roles'}, ...(wide ? [{name: 'requests'}] : []), {name: 'state'}, {name: 'req/s', right: true}, {name: 'TTFT p95', right: true}, {flex: true, name: (size: number) => (size > 28 ? `output tokens/s, last ${size} s` : size > 14 ? 'output tokens/s' : 'tok/s')}];
+  const even = fleets.every(one => Math.abs(one.step_s - fleet.step_s) < 0.15);
+  const columnsOf = [{name: 'fleet'}, {name: 'roles'}, ...(wide ? [{name: 'requests'}] : []), {name: 'state'}, {name: 'req/s', right: true}, {name: 'TTFT p95', right: true}, {flex: true, name: (size: number) => (size > 28 && even ? `output tokens/s, ${span(size, fleet.step_s)}` : size > 14 ? 'output tokens/s' : 'tok/s')}];
   const engines = engineBody(fleet, -1, width);
   const preview = fleet.engines.length > 0 ? stack({...engines, columns: [{name: `engine of ${clip(fleet.name, NAME)}`}, ...engines.columns.slice(1)], figures: () => [], totals: []}, width, fleet.engines.length + 2) : [];
   const body = shown.name
     ? shown.body
     : stack({columns: columnsOf, count: fleets.length, at: chosen.at, row: index => fleetRow(fleets[index]!, index === chosen.at, most, wide), noun: 'fleets', extra: {rows: preview, most: Math.max(...fleets.map(one => one.engines.length)) + 2}, figures: figures(fleet, clip(fleet.name, NAME), width), totals: totals(fleet, width)}, width, room);
   const selected: Row = [s(glyph.cursor(), 'info'), s(fleet.name, 'strong'), s(`  ${fleet.target}  `, 'muted'), ...condition(fleet), ...about(fleet)];
-  const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select fleet'], ['enter', 'open'], ...(wrong.length > 0 ? [['n', 'next problem'] as [string, string]] : []), ['/', 'find'], ['q', 'quit']];
-  return <Frame path={['narwhal']} top={top(shown.at)} body={body} foot={[selected, status ? [s(status, 'info')] : hints(keys)]} />;
+  const keys: [string, string][] = shown.name ? LOOKING : [['1-5/tab', 'views'], [glyph.up(), 'select fleet'], ['enter', 'open'], ...(wrong.length > 0 ? [['n', 'next problem'] as [string, string]] : []), ...(width >= 90 ? [['a', 'add a fleet'] as [string, string]] : []), ['/', 'find'], ['q', 'quit']];
+  return <Frame path={['narwhal']} top={top(shown.at)} body={body} foot={[selected, status ? [s(status, 'info')] : state.error ? [s(state.error, 'bad')] : hints(keys)]} />;
 }
 
 export function Fleet(props: PageProps<'fleet'>) {

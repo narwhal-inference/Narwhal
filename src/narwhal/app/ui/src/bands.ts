@@ -62,6 +62,8 @@ export function stack({columns, count, at, row, noun, extra, figures, totals}: B
 
 const UNKNOWN: NonNullable<Fleet['figures']> = {ttft_s: {p50: null, p95: null, series: []}, tpot_s: {p50: null, p95: null, series: []}, requests_per_second: {value: null, series: []}, output_tokens_per_second: {value: null, series: []}};
 
+export const span = (size: number, step: number) => `last ${Math.round(size * step)} s`;
+
 export function figures(fleet: Fleet, name: string, width: number) {
   return (height: number): Row[] => {
     const {ttft_s: ttft, tpot_s: tpot, requests_per_second: requests, output_tokens_per_second: tokens} = fleet.figures ?? UNKNOWN;
@@ -74,7 +76,7 @@ export function figures(fleet: Fleet, name: string, width: number) {
     const latency = (label: string, one: typeof ttft, slo: number | null) => line(label, [s(seconds(one.p50), against(one.p50, slo))], [s(seconds(one.p95), against(one.p95, slo))], one.series, 'ok', slo);
     const flow = (label: string, one: typeof requests, token: string) => line(label, [s(rate(one.value))], [], one.series, token);
     return table(
-      [{name}, {name: 'median', right: true}, {name: '95th percentile', right: true}, {flex: true, name: size => (size > 20 ? `trend, last ${size} s` : 'trend')}],
+      [{name}, {name: 'median', right: true}, {name: '95th percentile', right: true}, {flex: true, name: size => (size > 20 ? `trend, ${span(size, fleet.step_s)}` : 'trend')}],
       [
         ...latency('time to first token', ttft, fleet.slo?.ttft_s ?? null),
         ...latency('time per output token', tpot, fleet.slo?.tpot_s ?? null),
@@ -112,7 +114,7 @@ export function totals(fleet: Fleet, width: number): Row[] {
 
 export function condition(fleet: Fleet): Row {
   if (fleet.waiting) return [s('connecting', 'muted')];
-  if (!fleet.reachable) return [s(fleet.trouble, 'bad')];
+  if (!fleet.reachable) return [s(fleet.trouble, fleet.trouble === 'stopped' ? 'muted' : 'bad')];
   const off = fleet.engines.filter(engine => engine.state !== 'live' && engine.state !== 'cordoned');
   return off.length === 0 ? [s('live', 'ok')] : [s(`${off.length} ${off[0]!.state}`, off[0]!.state === 'draining' ? 'warn' : 'bad')];
 }

@@ -41,6 +41,8 @@ const fleet = (name: string, over: Partial<Fleet> = {}): Fleet => ({
   reachable: true,
   waiting: false,
   target: 'local',
+  asks: true,
+  step_s: 1,
   command: `narwhal dev watch --run /runs/${name}`,
   trouble: '',
   error: '',
@@ -292,7 +294,7 @@ test('find reaches engines, areas and commands, and takes q as text', async () =
   const hits = (text: string) => search(text, state(fleet('a')), areas.areas).map(hit => hit.label);
   assert.deepEqual(hits('a/n2'), ['a/n2']);
   assert.equal(hits('diagnose')[0], 'Diagnose');
-  assert.equal(hits('').length, 8);
+  assert.equal(hits('').length, 9);
 });
 
 test('text pasted with a final newline opens the best match', async () => {
@@ -459,6 +461,66 @@ test('the selection stays on its fleet when another one appears', async () => {
   assert.match(ui.text(), /▸ c /);
   ui.close();
 });
+
+test('a fleet on another machine shows where it runs, and ask explains itself', async () => {
+  const ui = await open(state(fleet('lab', {target: 'studio', asks: false})));
+  assert.match(ui.text(), /▸ lab  studio  live/);
+  await ui.press('5');
+  assert.match(ui.text(), /To ask this fleet, open narwhal on studio/);
+  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+  ui.close();
+});
+
+test('a stopped fleet needs no attention', async () => {
+  const ui = await open(state(fleet('a'), fleet('b', {reachable: false, trouble: 'stopped', error: 'the fleet is stopped', silent_s: null, figures: null, engines: []})));
+  assert.doesNotMatch(ui.text(), /attention/);
+  await ui.press(DOWN);
+  assert.match(ui.text(), /▸ b  local  stopped   the fleet is stopped/);
+  ui.close();
+});
+
+test('trend labels give seconds, not samples', async () => {
+  const ui = await open(state(fleet('a', {step_s: 2})), {columns: 122, rows: 30});
+  assert.match(ui.text(), /trend, last 128 s/);
+  ui.close();
+});
+
+test('a damaged list of saved fleets is named below the running ones', async () => {
+  const ui = await open({...state(fleet('a')), error: 'cannot read the saved fleets'});
+  assert.match(ui.text(), /▸ a [\s\S]*cannot read the saved fleets/);
+  ui.close();
+});
+
+test('the form saves a fleet under a suggested name and returns to it', async () => {
+  const ui = await open(state(fleet('a')));
+  await ui.press('a', 'q', '\u007F', 'user@Studio:runs/dev', ENTER);
+  assert.match(ui.text(), /where +user@Studio:runs\/dev[\s\S]*▸ name +studio/);
+  await ui.press(ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'save', name: 'studio', location: 'user@Studio:runs/dev'});
+  ui.deliver({type: 'saved', name: 'studio', location: '', error: 'studio already names /x'});
+  await pause();
+  assert.match(ui.text(), /studio already names \/x/);
+  await ui.press('-2', ENTER);
+  assert.deepEqual(ui.sent.at(-1), {type: 'save', name: '-2', location: 'user@Studio:runs/dev'});
+  ui.deliver(state(fleet('a'), fleet('studio', {location: 'user@Studio:runs/dev'})));
+  ui.deliver({type: 'saved', name: 'studio', location: 'user@Studio:runs/dev', error: ''});
+  await pause();
+  assert.match(ui.text(), /▸ studio [\s\S]*studio is saved/);
+  ui.close();
+});
+
+for (const [where, name] of [
+  ['/home/me/project/runs/dev', 'project'],
+  ['/fleets/prod/narwhal-fleet.yaml', 'prod'],
+  ['me@10.0.0.5:runs/dev', '10-0-0-5'],
+] as const) {
+  test(`the name suggested for ${where} is ${name}`, async () => {
+    const ui = await open(state(fleet('a')));
+    await ui.press('a', where, ENTER, ENTER);
+    assert.deepEqual(ui.sent.at(-1), {type: 'save', name, location: where});
+    ui.close();
+  });
+}
 
 test('with no fleet, enter starts one and the other areas stay reachable', async () => {
   const ui = await open(state());

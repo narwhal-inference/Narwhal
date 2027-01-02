@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -221,3 +222,36 @@ def test_a_run_directory_cannot_carry_a_command(connect, tmp_path):
 def test_a_path_under_home_expands_on_the_other_machine():
     assert remote._quoted("~/runs/dev") == '"$HOME"/runs/dev'
     assert remote._quoted("~/it's") == "\"$HOME\"'/it'\"'\"'s'"
+
+
+OPENS = """
+import sys
+from narwhal.fleet.remote import RemoteRun
+one = RemoteRun("lab", sys.argv[1], ssh=("ssh", "-F", sys.argv[2]))
+one.socket()
+print(one._process.pid, flush=True)
+sys.stdin.readline()
+"""
+
+
+def test_the_tunnel_ends_when_its_program_is_killed(server, run):
+    process = subprocess.Popen(
+        [sys.executable, "-c", OPENS, str(run), server[2]],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    tunnel = int(process.stdout.readline())
+
+    process.kill()
+    process.wait()
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(tunnel)], capture_output=True, text=True
+        ).stdout.strip()
+        if not state or state.startswith("Z"):
+            return
+    os.kill(tunnel, signal.SIGKILL)
+    raise AssertionError("the tunnel outlived its program")
