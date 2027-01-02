@@ -13,7 +13,10 @@ export const setLook = (next: Look) => {
 };
 export const emblem = () => look.emblem;
 export const splash = () => look.splash;
+export const hero = () => look.hero ?? [];
 export const plain = () => look.ascii || look.muted;
+export const isAscii = () => look.ascii;
+export const isMuted = () => look.muted;
 
 const pick = (fancy: string, ascii: string) => (look.ascii ? ascii : fancy);
 export const glyph = {

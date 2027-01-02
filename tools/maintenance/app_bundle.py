@@ -330,7 +330,9 @@ def _test_env(root: Path) -> dict[str, str]:
             for slo in (None, 0.5, 40)
         ]
         env["SPARKLINE_CASES"] = json.dumps(cases)
-        env["SPLASH_ART"] = json.dumps(look.describe(ascii_only=False)["splash"])
+        described_look = look.describe(ascii_only=False)
+        env["SPLASH_ART"] = json.dumps(described_look["splash"])
+        env["HERO_ART"] = json.dumps(described_look["hero"])
     except Exception:
         pass
     finally:

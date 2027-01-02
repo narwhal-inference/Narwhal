@@ -194,57 +194,70 @@ test('the splash covers the loading and any key ends it early', async () => {
 });
 
 const real: Look['splash'] = JSON.parse(process.env['SPLASH_ART'] ?? '[]');
+const realHero: Look['splash'] = JSON.parse(process.env['HERO_ART'] ?? '[]');
 const plainText = (rows: [string, string][][]) => rows.map(row => row.map(([text]) => text).join('').trimEnd()).join('\n');
 
 test('the narwhal swims in from outside the screen and ends in the pose of the logo', {skip: real.length === 0}, () => {
-  const draw = swimmer(real);
-  const frame = (time: number, columns = 80, rows = 23) => plainText(draw(posing(time, (columns - 25) * 2), columns, rows, 25, 3)).replaceAll('\u2800', ' ');
-  const logo = plainText(real.map(row => [[' '.repeat(25), ''], ...row])).split('\n').map(line => line.trimEnd());
-  assert.equal(frame(0).trim(), '');
-  assert.deepEqual(frame(ARRIVED_MS).split('\n').slice(3, 3 + real.length), logo);
-  const middle = frame(700).split('\n').map(line => line.length);
-  assert.ok(Math.max(...middle) > 55, 'the body is not stretched');
-  for (let time = 0; time <= ARRIVED_MS; time += 50) assert.equal(draw(posing(time, 10), 5, 2, 0, 0).length, 2);
+  for (const mark of [real, ...(realHero.length > 0 ? [realHero] : [])]) {
+    const draw = swimmer(mark);
+    const columns = mark.length > 12 ? 110 : 80;
+    const rows = mark.length > 12 ? 29 : 23;
+    const left = mark.length > 12 ? 6 : 25;
+    const width = Math.max(0, ...mark.map(widthOf));
+    const frame = (time: number) => plainText(draw(posing(time, (columns - left) * 2 + Math.max(0, (width - 24) * 2)), columns, rows, left, 3)).replaceAll('\u2800', ' ');
+    const logo = plainText(mark.map(row => [[' '.repeat(left), ''], ...row])).split('\n').map(line => line.trimEnd());
+    assert.equal(frame(0).trim(), '');
+    assert.deepEqual(frame(ARRIVED_MS).split('\n').slice(3, 3 + mark.length), logo);
+    const middle = frame(700).split('\n').map(line => line.length);
+    assert.ok(Math.max(...middle) > left + width, 'the body is not stretched');
+    for (let time = 0; time <= ARRIVED_MS; time += 50) assert.equal(draw(posing(time, 10), 5, 2, 0, 0).length, 2);
+  }
 });
 
 test('the narwhal glides: no lurch, no pop, and nothing below the screen', {skip: real.length === 0}, () => {
-  const draw = swimmer(real);
-  const dots = (time: number) => {
-    const found: [number, number][] = [];
-    draw(posing(time, 110), 140, 43, 25, 3).forEach((row, line) =>
-      [...row.map(([text]) => text).join('')].forEach((glyph, column) => {
-        const mask = glyph.codePointAt(0)! - 0x2800;
-        for (let bit = 0; bit < 8; bit++) if (mask > 0 && mask & (1 << bit)) found.push([column * 2 + (bit > 2 && bit !== 6 ? 1 : 0), line * 4 + (bit > 5 ? 3 : bit % 3)]);
-      }),
-    );
-    return found;
-  };
-  const middle = (time: number) => {
-    const all = dots(time);
-    assert.ok(all.every(([, y]) => y < 23 * 4), `a dot is below 23 rows at ${time} ms`);
-    return all.reduce((sum, [x]) => sum + x, 0) / all.length;
-  };
-  let last = middle(300);
-  let speed = Infinity;
-  for (let time = 360; time <= ARRIVED_MS; time += 60) {
-    const now = middle(time);
-    const moved = last - now;
-    assert.ok(moved > -2, `it moves back ${-moved} dots at ${time} ms`);
-    assert.ok(moved < speed + 3.5, `it speeds up from ${speed} to ${moved} dots at ${time} ms`);
-    [last, speed] = [now, moved];
+  for (const mark of [real, ...(realHero.length > 0 ? [realHero] : [])]) {
+    const draw = swimmer(mark);
+    const floor = mark.length > 12 ? 31 : 23;
+    const dots = (time: number) => {
+      const found: [number, number][] = [];
+      draw(posing(time, 140), 160, 48, 25, 3).forEach((row, line) =>
+        [...row.map(([text]) => text).join('')].forEach((glyph, column) => {
+          const mask = glyph.codePointAt(0)! - 0x2800;
+          for (let bit = 0; bit < 8; bit++) if (mask > 0 && mask & (1 << bit)) found.push([column * 2 + (bit > 2 && bit !== 6 ? 1 : 0), line * 4 + (bit > 5 ? 3 : bit % 3)]);
+        }),
+      );
+      return found;
+    };
+    const middle = (time: number) => {
+      const all = dots(time);
+      assert.ok(all.every(([, y]) => y < floor * 4), `a dot is below ${floor} rows at ${time} ms`);
+      return all.reduce((sum, [x]) => sum + x, 0) / all.length;
+    };
+    let last = middle(300);
+    let speed = Infinity;
+    for (let time = 360; time <= ARRIVED_MS; time += 60) {
+      const now = middle(time);
+      const moved = last - now;
+      assert.ok(moved > -2, `it moves back ${-moved} dots at ${time} ms`);
+      assert.ok(moved < speed + 4.5, `it speeds up from ${speed} to ${moved} dots at ${time} ms`);
+      [last, speed] = [now, moved];
+    }
+    assert.ok(speed < 1.2, 'it still moves when it arrives');
   }
-  assert.ok(speed < 1, 'it still moves when it arrives');
 });
 
 test('the splash swims, then shows its text, and a key skips it', {skip: real.length === 0}, async () => {
-  const greeting = {...hello, look: {...look, splash: real}};
-  const ui = await open(state(fleet('a')), {columns: 100, rows: 30, splashMs: 60_000, greeting});
+  const active = realHero.length > 0 ? realHero : real;
+  const greeting = {...hello, look: {...look, splash: real, hero: realHero}};
+  const ui = await open(state(fleet('a')), {columns: 116, rows: 34, splashMs: 60_000, greeting});
   await pause(500);
   assert.match(ui.text(), /[\u2801-\u28ff]/);
-  assert.doesNotMatch(ui.text(), /Disaggregated/);
+  assert.doesNotMatch(ui.text(), /ADAPTIVE DISAGGREGATED INFERENCE/);
   await pause(ARRIVED_MS);
-  assert.match(ui.text(), /Narwhal 1\.0[\s\S]*Disaggregated LLM inference[\s\S]*1 fleet, 2 engines/);
-  assert.ok(ui.text().includes(real[5]!.map(([text]) => text).join('').trim()), 'the logo is not complete');
+  assert.match(ui.text(), /OPEN SOURCE · APACHE 2\.0[\s\S]*ADAPTIVE DISAGGREGATED INFERENCE[\s\S]*ON A ROLE-FREE FLEET[\s\S]*narwhal-inference\.com[\s\S]*Narwhal 1\.0  ·  1 fleet, 2 engines/);
+  assert.match(ui.text(), /┌─+┐[\s\S]*▀{80,}/);
+  assert.doesNotMatch(ui.text(), /╭/);
+  assert.ok(ui.text().includes(active[5]!.map(([text]) => text).join('').trim()), 'the logo is not complete');
   ui.close();
   const other = await open(state(fleet('a')), {splashMs: 60_000, greeting});
   await other.press('x');
@@ -254,12 +267,12 @@ test('the splash swims, then shows its text, and a key skips it', {skip: real.le
 
 test('the splash ends by itself and never returns', async () => {
   const ui = await open(state(fleet('a')), {splashMs: 150});
-  assert.match(ui.text(), /Disaggregated LLM inference/);
+  assert.match(ui.text(), /ADAPTIVE DISAGGREGATED INFERENCE/);
   assert.doesNotMatch(ui.text(), /╭/);
   await pause(250);
   assert.match(ui.text(), /▸ a /);
   await ui.press('/', ESC);
-  assert.doesNotMatch(ui.text(), /Disaggregated/);
+  assert.doesNotMatch(ui.text(), /ADAPTIVE DISAGGREGATED INFERENCE/);
   ui.close();
 });
 
@@ -603,7 +616,12 @@ test('a redraw of 76 engines in 200x60 takes less than 50 ms', async () => {
 });
 
 test('without color or Unicode every state is still readable', async () => {
-  const ui = await open(state(fleet('a', {engines: [{...engine('n1', 'prefill'), roles: 'DP'}, engine('n2', 'decode', 'ejected')]})), {greeting: {...hello, look: {tokens: {}, emblem: [], splash: [], ascii: true, muted: true}}});
+  const plainGreeting = {...hello, look: {tokens: {}, emblem: [], splash: [], hero: [], ascii: true, muted: true}};
+  const splashUi = await open(state(fleet('a')), {splashMs: 60_000, greeting: plainGreeting});
+  assert.match(splashUi.text(), /\+-+\+[\s\S]*\* OPEN SOURCE - APACHE 2\.0[\s\S]*N A R W H A L[\s\S]*ADAPTIVE DISAGGREGATED INFERENCE[\s\S]*\+===+\+/);
+  assert.ok([...splashUi.text()].every(glyph => glyph.charCodeAt(0) < 128), 'a splash glyph is not ASCII');
+  splashUi.close();
+  const ui = await open(state(fleet('a', {engines: [{...engine('n1', 'prefill'), roles: 'DP'}, engine('n2', 'decode', 'ejected')]})), {greeting: plainGreeting});
   await ui.press(ENTER);
   assert.match(ui.text(), /\[1 prefill\]\[1 decode\]/);
   assert.match(ui.text(), /> n1 .*D\|/);

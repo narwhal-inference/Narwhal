@@ -38,10 +38,12 @@ def sparkline_cases():
 )
 def test_the_screens_pass_their_own_tests():
     binary = str(node.find())
+    described_look = look.describe(ascii_only=False)
     environment = {
         **os.environ,
         "SPARKLINE_CASES": json.dumps(sparkline_cases()),
-        "SPLASH_ART": json.dumps(look.describe(ascii_only=False)["splash"]),
+        "SPLASH_ART": json.dumps(described_look["splash"]),
+        "HERO_ART": json.dumps(described_look["hero"]),
     }
     subprocess.run([binary, "build.mjs", "--test"], cwd=UI, check=True, capture_output=True)
 

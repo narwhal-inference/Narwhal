@@ -10,7 +10,7 @@ from rich.color import ColorType
 from rich.console import Console
 from rich.style import Style
 
-from ..logo import LARGE, SMALL
+from ..logo import HERO, LARGE, SMALL
 from ..terminal.console import NarwhalTheme, active_theme, no_color_active
 
 ATTRIBUTES = (("bold", "bold"), ("dim", "dimColor"), ("underline", "underline"))
@@ -63,6 +63,7 @@ def describe(
         "tokens": tokens,
         "emblem": [] if plain else _art(SMALL),
         "splash": [] if plain else _art(LARGE),
+        "hero": [] if plain else _art(HERO),
         "ascii": plain,
         "muted": muted,
     }

@@ -17,11 +17,19 @@ const BELLY: Point = [28, 31];
 const BELLY_END = 44;
 const BELLY_GAP = 6.5;
 const STEPS = 48;
-const LENGTH = (ROOT - NECK) * RADIUS;
+
+type Rig = {center: Point; radius: number; straight: number; belly: Point; bellyEnd: number; bellyGap: number; length: number};
+function rig(art: Row[]): Rig {
+  const scale = art.length > 0 ? art.length / 12 : 1;
+  const center: Point = art.length === 18 ? [30, 46] : [Math.round(CENTER[0] * scale), Math.round(CENTER[1] * scale)];
+  const radius = RADIUS * scale;
+  const belly: Point = art.length === 18 ? [38, 51] : [Math.round(BELLY[0] * scale), Math.round(BELLY[1] * scale)];
+  return {center, radius, straight: STRAIGHT / scale, belly, bellyEnd: BELLY_END * scale, bellyGap: BELLY_GAP * scale, length: (ROOT - NECK) * radius};
+}
 
 const at = ([x, y]: Point, angle: number, out: number): Point => [x + Math.cos(angle) * out, y + Math.sin(angle) * out];
 
-function dots(art: Row[]): Dot[] {
+function dots(art: Row[], shape = rig(art)): Dot[] {
   const found: Dot[] = [];
   const index = new Map<string, number>();
   art.forEach((row, line) => {
@@ -33,13 +41,13 @@ function dots(art: Row[]): Dot[] {
         side.forEach((bit, dy) => {
           if (!(mask & bit)) return;
           const [x, y] = [column * 2 + dx, line * 4 + dy];
-          const [ox, oy] = [x - CENTER[0], y - CENTER[1]];
+          const [ox, oy] = [x - shape.center[0], y - shape.center[1]];
           const raw = Math.atan2(oy, ox);
           const angle = raw < -2.6 ? raw + 2 * Math.PI : raw;
           index.set(`${x},${y}`, found.length);
-          const s = (angle - NECK) * RADIUS;
+          const s = (angle - NECK) * shape.radius;
           const out = Math.hypot(ox, oy);
-          found.push({x, y, token, s, n: out - RADIUS, part: angle < NECK ? 'head' : angle > ROOT ? 'tail' : 'body', belly: 0, next: []});
+          found.push({x, y, token, s, n: out - shape.radius, part: angle < NECK ? 'head' : angle > ROOT ? 'tail' : 'body', belly: 0, next: []});
         }),
       );
     });
@@ -52,11 +60,11 @@ function dots(art: Row[]): Dot[] {
   }
   const near = found.map((): number[] => []);
   found.forEach((dot, from) => dot.next.forEach(to => (near[from]!.push(to), near[to]!.push(from))));
-  const line = [index.get(BELLY.join(',')) ?? -1].filter(one => one >= 0);
+  const line = [index.get(shape.belly.join(',')) ?? -1].filter(one => one >= 0);
   const seen = new Set(line);
   for (const one of line) {
     const dot = found[one]!;
-    dot.belly = Math.max(0, Math.min(1, dot.s / BELLY_END)) ** 2 * BELLY_GAP;
+    dot.belly = Math.max(0, Math.min(1, dot.s / shape.bellyEnd)) ** 2 * shape.bellyGap;
     for (const other of near[one]!) if (!seen.has(other)) line.push(other), seen.add(other);
   }
   return found;
@@ -65,11 +73,12 @@ function dots(art: Row[]): Dot[] {
 const mean = (points: Point[]): Point => [points.reduce((sum, [x]) => sum + x, 0) / points.length, points.reduce((sum, [, y]) => sum + y, 0) / points.length];
 
 export function swimmer(art: Row[]) {
-  const all = dots(art);
-  const neck = at(CENTER, NECK, RADIUS);
-  const root = at(CENTER, ROOT, RADIUS);
-  const full = 1 / RADIUS;
-  const size = LENGTH / STEPS;
+  const shape = rig(art);
+  const all = dots(art, shape);
+  const neck = at(shape.center, NECK, shape.radius);
+  const root = at(shape.center, ROOT, shape.radius);
+  const full = 1 / shape.radius;
+  const size = shape.length / STEPS;
   const middle = mean(all.map(({x, y}) => [x, y]));
 
   const place = ({curl, turn, x, y, beat, phase}: Pose): Point[] => {
@@ -79,13 +88,13 @@ export function swimmer(art: Row[]) {
     for (let step = 1; step <= STEPS; step++) {
       const along = (step - 0.5) / STEPS;
       const wave = beat * Math.cos(along * 3.4 - phase) * (0.35 + 0.65 * along);
-      const bend = (STRAIGHT + (full - STRAIGHT) * curl(along) + wave * full) * size;
+      const bend = (shape.straight + (full - shape.straight) * curl(along) + wave * full) * size;
       spine.push(at(spine[step - 1]!, NECK + Math.PI / 2 + angle + bend / 2, size));
       angle += bend;
       angles.push(angle);
     }
     const end = spine[STEPS]!;
-    const sway = angle - full * LENGTH;
+    const sway = angle - full * shape.length;
     const [endCos, endSin] = [Math.cos(sway), Math.sin(sway)];
     const shaped = all.map((dot): Point => {
       if (dot.part === 'head') return [dot.x, dot.y];

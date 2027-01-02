@@ -193,6 +193,7 @@ def test_logo_art_adapts_contrast_across_dark_light_and_no_color(monkeypatch):
     monkeypatch.setenv("NO_COLOR", "1")
     buf = io.StringIO()
     render_console(file=buf, width=80).print(logo.art(logo.LARGE))
+    render_console(file=buf, width=80).print(logo.art(logo.HERO))
     assert "\x1b[" not in buf.getvalue()
 
 

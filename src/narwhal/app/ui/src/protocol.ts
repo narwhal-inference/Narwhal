@@ -5,7 +5,7 @@ export const PROTOCOL = 1;
 
 export type Style = {color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean; underline?: boolean};
 export type Segment = [text: string, token: string];
-export type Look = {tokens: Record<string, Style>; emblem: Segment[][]; splash: Segment[][]; ascii: boolean; muted: boolean};
+export type Look = {tokens: Record<string, Style>; emblem: Segment[][]; splash: Segment[][]; hero?: Segment[][]; ascii: boolean; muted: boolean};
 export type Command = {name: string; summary: string; runs: boolean; changes: boolean};
 export type Area = {id: string; title: string; note: string; commands: Command[]};
 export type Hello = {type: 'hello'; protocol: number; version: string; look: Look};

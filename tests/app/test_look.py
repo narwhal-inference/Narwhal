@@ -40,4 +40,11 @@ def test_no_color_sends_no_styles_and_ascii_sends_no_emblem():
     described = look.describe(NO_COLOR_THEME, ascii_only=True)
 
     assert not any(described["tokens"].values())
-    assert (described["emblem"], described["ascii"], described["muted"]) == ([], True, True)
+    assert (
+        described["emblem"],
+        described["splash"],
+        described["hero"],
+        described["ascii"],
+        described["muted"],
+    ) == ([], [], [], True, True)
+    assert len(look.describe(DARK_THEME, ascii_only=False)["hero"]) == 18
