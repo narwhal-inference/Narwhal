@@ -82,9 +82,13 @@ def stand_in(tmp_path: Path) -> Callable[[str], Path]:
 def with_fleet(source: Callable[..., Source], monkeypatch: pytest.MonkeyPatch) -> Any:
     """Host of an app that follows one fleet, and the commands that it ran."""
     line = Scripted(answer(), repeat=True)
-    board = Board(lambda: [dataclasses.replace(source(), reach=ASK[2:])], connect=lambda _: line)
+    src = dataclasses.replace(source(), reach=ASK[2:])
+    board = Board(lambda: [src], connect=lambda _: line)
     board.refresh()
     assert line.asked.wait(5)
+    tracker = board.tracker(src.location)
+    assert tracker is not None
+    assert tracker.poll()
     ran: list[Any] = []
     monkeypatch.setattr(host.Host, "_call", lambda _, argv: ran.append(argv) or 0)
     monkeypatch.setattr("builtins.input", lambda *_: "")
