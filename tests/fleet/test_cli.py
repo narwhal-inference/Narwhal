@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import functools
 import json
 
 import httpx
@@ -9,8 +11,9 @@ import pytest
 
 from narwhal import command
 from narwhal.deployment.pipeline import run_record
-from narwhal.fleet import cli
+from narwhal.fleet import cli, console
 from narwhal.fleet.cli import relaunch_hint
+from narwhal.fleet.routers import RouterClient
 
 from .conftest import HOLDER, STANDBY, TOKEN
 
@@ -1893,3 +1896,102 @@ def test_fleet_cordon_and_restore_release_manifest_validation_and_skip_sig_warni
     err_restore = capsys.readouterr().err
     assert code_restore == 0
     assert "warning: skipping cosign signature check" in err_restore
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["status"],
+        ["drain", "d0"],
+        ["watch", "--once"],
+        ["explain"],
+        ["ask", "hello"],
+    ],
+    ids=lambda argv: argv[0],
+)
+def test_commands_stop_when_the_routers_belong_to_two_fleets(argv, monkeypatch, tmp_path, capsys):
+    sent = []
+
+    def handle(request):
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"journal_run": request.url.host})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+
+    status = command.main(["fleet", *argv, "--router", HOLDER, "--router", STANDBY])
+
+    assert status == 2
+    assert "different fleets" in capsys.readouterr().err
+    assert set(sent) == {("GET", "/narwhal/state")}
+
+
+def test_the_console_stops_when_the_routers_belong_to_two_fleets(monkeypatch):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"journal_run": request.url.host})
+    )
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+    args = command.build_parser().parse_args(
+        ["fleet", "console", "--target", "ssh", "--router", HOLDER, "--router", STANDBY]
+    )
+    environment = {"NARWHAL_ROUTER_TOKEN": TOKEN}
+
+    with (
+        pytest.raises(ValueError, match="different fleets"),
+        console.open_console_session(args, environment),
+    ):
+        pass
+
+
+def test_one_router_or_a_fleet_file_sends_no_check(monkeypatch):
+    monkeypatch.setattr(cli, "_require_one_fleet", lambda *_, **__: pytest.fail("checked"))
+    args = argparse.Namespace(router=[HOLDER, HOLDER])
+
+    assert cli._routers(args, {}, TOKEN) == [HOLDER, HOLDER]
+    args.router = []
+    loaded = {name: url for (name, _), url in zip(cli.ROUTERS, [HOLDER, STANDBY], strict=True)}
+    assert cli._routers(args, loaded, TOKEN) == [HOLDER, STANDBY]
+
+
+def test_ask_without_a_token_says_that_it_cannot_check(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_require_one_fleet", lambda *_, **__: pytest.fail("checked"))
+
+    assert cli._routers(argparse.Namespace(router=[HOLDER, STANDBY]), {}, "") == [HOLDER, STANDBY]
+    assert f"{STANDBY} belongs to the same fleet: NARWHAL_ROUTER_TOKEN" in capsys.readouterr().err
+
+
+def test_the_chat_stops_when_the_routers_belong_to_two_fleets(monkeypatch):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"journal_run": request.url.host})
+    )
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    args = command.build_parser().parse_args(
+        ["fleet", "ask", "--target", "ssh", "--router", HOLDER, "--router", STANDBY]
+    )
+
+    with pytest.raises(ValueError, match="different fleets"):
+        cli._run_fleet_ask_repl(args, timeout=1.0, raw=False)
+
+
+def test_autoscale_stops_when_the_routers_belong_to_two_fleets(monkeypatch, tmp_path, capsys):
+    fleet_file, run_dir = _ssh_autoscale_fixture(tmp_path)
+    sent = []
+
+    def handle(request):
+        sent.append((request.method, request.url.path))
+        return httpx.Response(200, json={"journal_run": request.url.host})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
+    where = ["--fleet", str(fleet_file), "--run", str(run_dir)]
+
+    status = command.main(
+        ["fleet", "autoscale", "--once", *where, "--router", HOLDER, "--router", STANDBY]
+    )
+
+    assert status == 2
+    assert "different fleets" in capsys.readouterr().err
+    assert set(sent) == {("GET", "/narwhal/state")}

@@ -56,6 +56,7 @@ class Answer:
     reasoning_tokens: int = 0
     reasoning_seconds: float = 0.0
     narwhal: dict[str, Any] | None = None
+    fleet: str | None = None
 
 
 def _body(
@@ -140,22 +141,38 @@ async def ask(
     reasoning_ended: float | None = None
     content_started = False
     request_id: str | None = None
+    served_fleet: str | None = None
     narwhal_meta: dict[str, Any] | None = None
     try:
         async with client.stream("POST", url + "/v1/chat/completions", json=body) as response:
             request_id = response.headers.get("x-request-id")
+            raw_fleet = (response.headers.get("x-narwhal-fleet") or "").strip()
+            served_fleet = raw_fleet or None
             if response.status_code != 200:
                 detail = (await response.aread()).decode(errors="replace")[:200]
-                return Answer(False, error=f"HTTP {response.status_code}: {detail}")
+                return Answer(
+                    False,
+                    error=f"HTTP {response.status_code}: {detail}",
+                    request_id=request_id,
+                    fleet=served_fleet,
+                )
             content_type = (response.headers.get("content-type") or "").lower()
             if "application/json" in content_type:
                 raw_payload = json.loads((await response.aread()).decode(errors="replace"))
                 if not isinstance(raw_payload, dict):
                     return Answer(
-                        False, error="Invalid JSON completion body", request_id=request_id
+                        False,
+                        error="Invalid JSON completion body",
+                        request_id=request_id,
+                        fleet=served_fleet,
                     )
                 if raw_payload.get("error"):
-                    return Answer(False, error=json.dumps(raw_payload["error"])[:200])
+                    return Answer(
+                        False,
+                        error=json.dumps(raw_payload["error"])[:200],
+                        request_id=request_id,
+                        fleet=served_fleet,
+                    )
                 piece, thought, output = _pieces(raw_payload)
                 if thought:
                     reasoning += thought
@@ -187,7 +204,12 @@ async def ask(
                         continue
                     chunk = json.loads(line[6:])
                     if chunk.get("error"):
-                        return Answer(False, error=json.dumps(chunk["error"])[:200])
+                        return Answer(
+                            False,
+                            error=json.dumps(chunk["error"])[:200],
+                            request_id=request_id,
+                            fleet=served_fleet,
+                        )
                     piece, thought, output = _pieces(chunk)
                     if thought:
                         reasoning += thought
@@ -218,7 +240,12 @@ async def ask(
                     if isinstance(chunk.get("narwhal"), dict):
                         narwhal_meta = dict(chunk["narwhal"])
     except (httpx.HTTPError, ValueError) as exc:
-        return Answer(False, error=f"{type(exc).__name__}: {exc}"[:200], request_id=request_id)
+        return Answer(
+            False,
+            error=f"{type(exc).__name__}: {exc}"[:200],
+            request_id=request_id,
+            fleet=served_fleet,
+        )
     ended = clock()
     interval = (
         (last - first) / (tokens - 1)
@@ -244,6 +271,7 @@ async def ask(
         reasoning_tokens=final_reasoning_tokens,
         reasoning_seconds=reasoning_seconds,
         narwhal=narwhal_meta,
+        fleet=served_fleet,
     )
 
 
@@ -262,6 +290,71 @@ def _round(value: float | None, digits: int) -> float | None:
 def _spread(values: list[float]) -> dict[str, float | None]:
     """Return the median and 95th percentile of `values`."""
     return {"p50": _round(percentile(values, 0.5), 4), "p95": _round(percentile(values, 0.95), 4)}
+
+
+def summarize_answers(
+    answers: Sequence[Answer],
+    seconds: float,
+    concurrency: int,
+    *,
+    fleet_names: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Aggregate combined and per-fleet request counts, throughput, TTFT, and TPOT."""
+    served = [answer for answer in answers if answer.ok]
+    failed = len(answers) - len(served)
+    counts = [answer.output_tokens for answer in served if answer.output_tokens is not None]
+    combined: dict[str, Any] = {
+        "status": "completed",
+        "requests": len(answers),
+        "served": len(served),
+        "failed": failed,
+        "concurrency": concurrency,
+        "seconds": round(seconds, 2),
+        "ttft_s": _spread([a.ttft_s for a in served if a.ttft_s is not None]),
+        "tpot_s": _spread([a.tpot_s for a in served if a.tpot_s is not None]),
+        "requests_per_second": _round(len(served) / seconds if seconds > 0 else None, 1),
+        "output_tokens_per_second": _round(
+            sum(counts) / seconds if counts and seconds > 0 else None, 1
+        ),
+        "replies_without_token_count": len(served) - len(counts),
+        **({"errors": sorted({a.error for a in answers if not a.ok})[:5]} if failed else {}),
+    }
+    if not fleet_names:
+        return combined
+
+    ordered = list(dict.fromkeys(fleet_names))
+    by_fleet: dict[str, list[Answer]] = {name: [] for name in ordered}
+    unattributed: list[Answer] = []
+    for item in answers:
+        if item.fleet and item.fleet in by_fleet:
+            by_fleet[item.fleet].append(item)
+        elif item.fleet:
+            by_fleet.setdefault(item.fleet, []).append(item)
+        else:
+            unattributed.append(item)
+    per_fleet: list[dict[str, Any]] = []
+    for name, bucket in by_fleet.items():
+        f_served = [a for a in bucket if a.ok]
+        f_failed = len(bucket) - len(f_served)
+        f_counts = [a.output_tokens for a in f_served if a.output_tokens is not None]
+        per_fleet.append(
+            {
+                "fleet": name,
+                "requests": len(bucket),
+                "served": len(f_served),
+                "failed": f_failed,
+                "ttft_s": _spread([a.ttft_s for a in f_served if a.ttft_s is not None]),
+                "tpot_s": _spread([a.tpot_s for a in f_served if a.tpot_s is not None]),
+                "requests_per_second": _round(len(f_served) / seconds if seconds > 0 else None, 1),
+                "output_tokens_per_second": _round(
+                    sum(f_counts) / seconds if f_counts and seconds > 0 else None, 1
+                ),
+            }
+        )
+    combined["fleets"] = per_fleet
+    if unattributed:
+        combined["unattributed_requests"] = len(unattributed)
+    return combined
 
 
 def _rows(journal: Path) -> list[dict]:

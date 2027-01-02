@@ -40,6 +40,15 @@ class ReferenceLine:
     style: str = "yellow"
 
 
+@dataclass(frozen=True)
+class PlotMarker:
+    """Vertical event marker drawn on the time axis of a `BraillePlot`."""
+
+    x: float
+    label: str = ""
+    style: str = "magenta"
+
+
 def _format_tick(value: float) -> str:
     """Format an axis tick value concisely across orders of magnitude."""
     abs_v = abs(value)
@@ -192,6 +201,7 @@ class BraillePlot:
         series: Sequence[BrailleSeries],
         *,
         references: Sequence[ReferenceLine] = (),
+        markers: Sequence[PlotMarker] = (),
         height: int = 8,
         title: str = "",
         x_label: str = "",
@@ -200,12 +210,15 @@ class BraillePlot:
         collision_style: str | None = None,
         cursor_x: float | None = None,
         cursor_style: str = "bold bright_white",
+        ascii_only: bool | None = None,
+        compact: bool = False,
     ) -> None:
-        """Initialize a Braille line chart with optional reference lines and vertical cursor."""
+        """Initialize a Braille line chart with optional reference lines and event markers."""
         if height < 2:
             raise ValueError("BraillePlot height must be at least 2 character rows")
         self.series = tuple(series)
         self.references = tuple(references)
+        self.markers = tuple(markers)
         self.height = height
         self.title = title
         self.x_label = x_label
@@ -214,6 +227,8 @@ class BraillePlot:
         self.collision_style = collision_style
         self.cursor_x = cursor_x
         self.cursor_style = cursor_style
+        self.ascii_only = ascii_only
+        self.compact = compact
 
     def _no_color(self, console: Console) -> bool:
         """Return True when ANSI colors are disabled on `console` or the active environment."""
@@ -228,6 +243,9 @@ class BraillePlot:
         """Render the Braille plot grid, axes, optional vertical cursor, and series legend."""
         max_w = max(16, options.max_width)
         no_color = self._no_color(console)
+        plain_ascii = (
+            bool(console.options.ascii_only) if self.ascii_only is None else self.ascii_only
+        )
 
         xs: list[float] = []
         ys: list[float] = []
@@ -237,6 +255,7 @@ class BraillePlot:
                     xs.append(float(px))
                     ys.append(float(py))
         ys.extend(float(ref.value) for ref in self.references if math.isfinite(ref.value))
+        xs.extend(float(mark.x) for mark in self.markers if math.isfinite(mark.x))
         if self.cursor_x is not None and math.isfinite(self.cursor_x):
             xs.append(float(self.cursor_x))
 
@@ -330,9 +349,35 @@ class BraillePlot:
         if self.cursor_x is not None and math.isfinite(self.cursor_x):
             c_sx, _ = to_sub(float(self.cursor_x), y_lo)
             cursor_col = max(0, min(plot_cols - 1, c_sx >> 1))
-            cursor_bits = _CURSOR_COL_BITS[c_sx & 1]
-            for r_idx in range(plot_rows):
-                masks[r_idx][cursor_col] |= cursor_bits
+            if not plain_ascii:
+                cursor_bits = _CURSOR_COL_BITS[c_sx & 1]
+                for r_idx in range(plot_rows):
+                    masks[r_idx][cursor_col] |= cursor_bits
+
+        marker_cols: dict[int, PlotMarker] = {}
+        for mark in self.markers:
+            if math.isfinite(mark.x) and x_lo <= mark.x <= x_hi:
+                m_sx, _ = to_sub(float(mark.x), y_lo)
+                marker_cols[max(0, min(plot_cols - 1, m_sx >> 1))] = mark
+
+        ascii_cells = [[" "] * plot_cols for _ in range(plot_rows)]
+        if plain_ascii:
+            for ref in self.references:
+                if not (y_lo <= ref.value <= y_hi):
+                    continue
+                _, ry = to_sub(x_lo, ref.value)
+                cell_r = max(0, min(plot_rows - 1, ry >> 2))
+                for col in range(0, plot_cols, 2):
+                    ascii_cells[cell_r][col] = "-"
+            for ser_idx in range(plot_rows):
+                for c_idx in range(plot_cols):
+                    if series_hits[ser_idx][c_idx]:
+                        first_layer = series_hits[ser_idx][c_idx][0][0]
+                        glyph = _NO_COLOR_GLYPHS[first_layer % len(_NO_COLOR_GLYPHS)]
+                        ascii_cells[ser_idx][c_idx] = glyph
+            if cursor_col is not None:
+                for r_idx in range(plot_rows):
+                    ascii_cells[r_idx][cursor_col] = "|"
 
         if self.title:
             yield Text(
@@ -342,24 +387,29 @@ class BraillePlot:
                 overflow="crop",
             )
 
+        bar_glyph = "|" if plain_ascii else "│"
         mid_row = plot_rows // 2
         for r_idx in range(plot_rows):
             if r_idx == 0:
                 lbl = top_tick.rjust(axis_w)
             elif r_idx == plot_rows - 1:
                 lbl = bot_tick.rjust(axis_w)
-            elif r_idx == mid_row and plot_rows >= 4:
+            elif r_idx == mid_row and (plot_rows >= 4 or (self.compact and plot_rows >= 3)):
                 lbl = mid_tick.rjust(axis_w)
             else:
                 lbl = " " * axis_w
 
             line = Text(no_wrap=True, overflow="crop")
-            line.append(f"{lbl} │", style="" if no_color else "dim")
+            line.append(f"{lbl} {bar_glyph}", style="" if no_color else "dim")
             row_masks = masks[r_idx]
             row_s_hits = series_hits[r_idx]
             row_r_hits = ref_hits[r_idx]
             for c_idx in range(plot_cols):
-                ch = chr(_BRAILLE_BASE + row_masks[c_idx])
+                ch = (
+                    ascii_cells[r_idx][c_idx]
+                    if plain_ascii
+                    else chr(_BRAILLE_BASE + row_masks[c_idx])
+                )
                 if cursor_col is not None and c_idx == cursor_col:
                     st = "" if no_color else self.cursor_style
                 else:
@@ -374,16 +424,25 @@ class BraillePlot:
 
         x_lo_s = _format_tick(x_lo)
         x_hi_s = _format_tick(x_hi)
-        axis_chars = ["─"] * plot_cols
+        rule_glyph = "-" if plain_ascii else "─"
+        corner_glyph = "+" if plain_ascii else "└"
+        cross_glyph = "+" if plain_ascii else "┼"
+        mark_glyph = "^" if plain_ascii else "▲"
+        axis_chars = [rule_glyph] * plot_cols
+        for m_col in marker_cols:
+            axis_chars[m_col] = mark_glyph
         if cursor_col is not None and 0 <= cursor_col < plot_cols:
-            axis_chars[cursor_col] = "┼"
-        axis_line = " " * axis_w + " └" + "".join(axis_chars)
-        yield Text(
-            axis_line[:max_w],
-            style="" if no_color else "dim",
-            no_wrap=True,
-            overflow="crop",
-        )
+            axis_chars[cursor_col] = cross_glyph
+        axis_line = Text(no_wrap=True, overflow="crop")
+        axis_line.append(" " * axis_w + f" {corner_glyph}", style="" if no_color else "dim")
+        for c_idx, ch in enumerate(axis_chars):
+            if c_idx in marker_cols and not no_color:
+                axis_line.append(ch, style=marker_cols[c_idx].style)
+            else:
+                axis_line.append(ch, style="" if no_color else "dim")
+        if len(axis_line.plain) > max_w:
+            axis_line.truncate(max_w)
+        yield axis_line
 
         footer_space = max(1, plot_cols - len(x_lo_s) - len(x_hi_s))
         mid_caption = self.x_label[: max(0, footer_space - 2)]
@@ -399,21 +458,36 @@ class BraillePlot:
             overflow="crop",
         )
 
+        if self.compact:
+            return
+
         legend = Text(no_wrap=True, overflow="crop")
         legend.append(" " * gutter_w)
         for idx, item in enumerate(self.series):
             if idx:
                 legend.append("  ")
-            marker = _NO_COLOR_GLYPHS[idx % len(_NO_COLOR_GLYPHS)] if no_color else "━"
+            marker = (
+                _NO_COLOR_GLYPHS[idx % len(_NO_COLOR_GLYPHS)] if (no_color or plain_ascii) else "━"
+            )
             legend.append(f"{marker} {item.label}", style="" if no_color else item.style)
+        ref_glyph = "-" if plain_ascii else "┈"
         for ref in self.references:
             if ref.label:
                 if self.series or len(legend.plain) > gutter_w:
                     legend.append("  ")
                 legend.append(
-                    f"┈ {ref.label}",
+                    f"{ref_glyph} {ref.label}",
                     style="" if no_color else ref.style,
                 )
+        labeled_marks = [mark for mark in self.markers if mark.label]
+        if labeled_marks:
+            if len(legend.plain) > gutter_w:
+                legend.append("  ")
+            first_mark = labeled_marks[0]
+            legend.append(
+                f"{mark_glyph} {first_mark.label}",
+                style="" if no_color else first_mark.style,
+            )
         if len(legend.plain) > max_w:
             legend.truncate(max_w)
         yield legend

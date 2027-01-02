@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -40,6 +40,32 @@ EXIT_CODES = {
     "error": 4,
     "interrupted": 130,
 }
+STATUS_BY_EXIT = {code: name for name, code in EXIT_CODES.items()}
+EXIT_SEVERITY = {
+    0: 0,
+    3: 1,
+    1: 2,
+    2: 3,
+    4: 4,
+    130: 5,
+}
+
+
+def status_for_exit(code: int) -> str:
+    """Return the result status string corresponding to `code`."""
+    return STATUS_BY_EXIT.get(code, "error" if code else "success")
+
+
+def most_severe_exit(codes: Iterable[int]) -> int:
+    """Return the highest-severity Narwhal exit code from `codes`, or `0` when empty."""
+    best = 0
+    best_rank = -1
+    for code in codes:
+        rank = EXIT_SEVERITY.get(code, 4 if code else 0)
+        if rank > best_rank:
+            best_rank = rank
+            best = code
+    return best
 
 
 @dataclass
@@ -56,6 +82,51 @@ class _Result:
 
 
 _active: ContextVar[_Result | None] = ContextVar("command_result", default=None)
+
+
+@dataclass
+class SubresultCapture:
+    """Captured payload, status, exit code, and errors for one sub-operation."""
+
+    operation: str
+    status: str = "success"
+    exit_code: int = 0
+    data: dict[str, Any] = field(default_factory=dict)
+    errors: list[dict[str, Any]] = field(default_factory=list)
+
+    def finalize(self, code: int, active_status: str | None) -> None:
+        """Finalize `status` and `exit_code` from a callback return code or recorded status."""
+        if active_status is not None and active_status in EXIT_CODES:
+            self.status = active_status
+            self.exit_code = code if code else EXIT_CODES[active_status]
+            if self.status != "success" and self.exit_code == 0:
+                self.exit_code = EXIT_CODES[self.status]
+        else:
+            self.exit_code = code
+            self.status = status_for_exit(code)
+
+
+@contextmanager
+def capture_subresult(
+    operation: str,
+    *,
+    command: str = "narwhal",
+) -> Iterator[tuple[SubresultCapture, _Result]]:
+    """Isolate `set_data`, `set_status`, and `record_error` for one sub-operation in JSON mode."""
+    parent = _active.get()
+    capture = SubresultCapture(operation=operation)
+    child = _Result(command, operation)
+    if parent is None:
+        yield capture, child
+        return
+    token = _active.set(child)
+    try:
+        yield capture, child
+    finally:
+        _active.reset(token)
+        parent.secrets |= child.secrets
+        for artifact_path, entry in child.artifacts.items():
+            parent.artifacts.setdefault(artifact_path, entry)
 
 
 def json_mode() -> bool:
@@ -360,9 +431,7 @@ def invoke(
             try:
                 code = callback(arguments)
                 if result.status is None:
-                    result.status = {0: "success", 1: "failed_gate", 2: "invalid_input"}.get(
-                        code, "error"
-                    )
+                    result.status = status_for_exit(code)
                 if code and not result.errors:
                     record_error(result.status, "Operation completed with " + result.status)
             except SystemExit as exc:

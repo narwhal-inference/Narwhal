@@ -5,13 +5,14 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 
 # `narwhal`
 
-`narwhal` dispatches to fourteen command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. The other eight families have their own pages.
+`narwhal` dispatches to fifteen command families. The root options and the options of `narwhal config`, `narwhal completion`, `narwhal card`, `narwhal fleets`, `narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. The other eight families have their own pages.
 
 | Command | Purpose | Options |
 | --- | --- | --- |
 | `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
 | `narwhal completion` | Print or install shell completion scripts for bash, zsh, fish, or PowerShell. | [`narwhal completion`](#narwhal-completion) |
 | `narwhal card` | Export, check, and list portable profile cards. | [`export`](#narwhal-card-export), [`verify`](#narwhal-card-verify), [`list`](#narwhal-card-list) |
+| `narwhal fleets` | Save, list, and forget names for local, `HOST:DIR`, SSH, and Kubernetes fleets, and serve saved fleets behind one local HAProxy endpoint. | [`add`](#narwhal-fleets-add), [`list`](#narwhal-fleets-list), [`forget`](#narwhal-fleets-forget), [`endpoint up`](#narwhal-fleets-endpoint-up), [`endpoint status`](#narwhal-fleets-endpoint-status), [`endpoint down`](#narwhal-fleets-endpoint-down) |
 | `narwhal observe` | Start, inspect, or stop the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`status`](#narwhal-observe-status), [`down`](#narwhal-observe-down), [`targets`](#narwhal-observe-targets) |
 | `narwhal journal` | Summarize and tail router request journals. | [`narwhal journal`](journal.md) |
 | `narwhal profile` | Measure, refit, merge, and copy engine performance profiles. | [`narwhal profile`](profile.md) |
@@ -31,7 +32,7 @@ For the tasks, see [Deploying to SSH hosts](../../deploy/ssh.md), [Simulating fl
 ```text
 narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
         [--theme {auto,dark,light}]
-        {config,completion,diagnostics,doctor,deploy,fleet,dev,profile,card,check,trial,observe,journal,what-if}
+        {config,completion,diagnostics,doctor,deploy,fleet,fleets,dev,profile,card,check,trial,observe,journal,what-if}
         ...
 ```
 
@@ -46,7 +47,7 @@ narwhal [-h] [--version] [--format {text,json}] [--color {auto,always,never}]
 
 ## Shared options
 
-`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `doctor`, `card export`, `card verify`, `card list`, `observe up`, `observe status`, `observe down` and `observe targets` accept these options:
+`config validate`, `config inspect`, `config diff`, `completion`, `diagnostics collect`, `doctor`, `fleets add`, `fleets list`, `fleets forget`, `fleets endpoint up`, `fleets endpoint status`, `fleets endpoint down`, `card export`, `card verify`, `card list`, `observe up`, `observe status`, `observe down` and `observe targets` accept these options:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -138,7 +139,7 @@ narwhal diagnostics collect [-h] [--format {text,json}] --router ROUTER --out OU
 | `--timeout` | float | `30.0` | Seconds allowed for the whole collection. |
 | `--max-source-bytes` | integer | `8388608` | Byte limit of each source. The bundle keeps the first bytes of a longer source. |
 
-`--router` is an absolute `http` or `https` URL without credentials, a query or a fragment, and its port is from 1 to 65535. `--instance` and `--run` exclude each other. `--source-timeout` and `--timeout` are finite and positive. `--max-source-bytes` is at least 1. `--out` must not exist.
+Pass `--router` or select one or more saved fleets with `--fleet`. A saved Kubernetes fleet without a saved `--url` also requires `--router`. `--router` is an absolute `http` or `https` URL without credentials, a query or a fragment, and its port is from 1 to 65535. `--instance` and `--run` exclude each other. `--source-timeout` and `--timeout` are finite and positive, and `--max-source-bytes` is at least 1. `--out` must not exist for a single fleet. With multiple `--fleet` names, `collect` writes `<out>/<fleet>/` for each fleet.
 
 ## `narwhal doctor`
 
@@ -156,6 +157,73 @@ narwhal doctor [-h] [--format {text,json}] [--target {ssh,kubernetes,local}] [--
 | `--run` | path | | Run directory for local or deployment checks. |
 | `--namespace` | string | | Kubernetes namespace to check with `--target kubernetes`. |
 | `--fix` | flag | | Apply safe local file-permission and manifest remediations. |
+
+## `narwhal fleets add`
+
+Save a name for a fleet.
+
+```text
+narwhal fleets add [-h] [--format {text,json}] [--namespace NAMESPACE] [--url URL] NAME [LOCATION]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | string | | Fleet name. |
+| `LOCATION` | string | | Run directory of a local fleet, HOST:DIR for one on another machine, or a fleet file for SSH hosts or Kubernetes. |
+| `--namespace` | string | | Kubernetes namespace of the fleet. |
+| `--url` | string | | Client HTTP or HTTPS URL for an SSH or Kubernetes fleet. |
+
+## `narwhal fleets list`
+
+List the saved fleets.
+
+```text
+narwhal fleets list [-h] [--format {text,json}]
+```
+
+## `narwhal fleets forget`
+
+Delete a saved name.
+
+```text
+narwhal fleets forget [-h] [--format {text,json}] NAME
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | string | | Fleet name. |
+
+## `narwhal fleets endpoint up`
+
+Start or update the local HAProxy endpoint across saved fleets.
+
+```text
+narwhal fleets endpoint up [-h] [--format {text,json}] [--bind ADDRESS] [--port PORT]
+                           [--url FLEET=URL] [NAME ...]
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `NAME` | list of strings | all saved fleets | Saved fleet names to serve. |
+| `--bind` | string | `127.0.0.1:8080` | Listen address as HOST:PORT. |
+| `--port` | integer | | TCP port overriding the port in `--bind`. |
+| `--url` | string, repeatable | | Reachable client HTTP or HTTPS URL for an SSH or Kubernetes fleet. |
+
+## `narwhal fleets endpoint status`
+
+Show the running state, bind address, and fleet weights of the multi-fleet endpoint.
+
+```text
+narwhal fleets endpoint status [-h] [--format {text,json}]
+```
+
+## `narwhal fleets endpoint down`
+
+Stop the multi-fleet HAProxy endpoint and close any SSH forwards.
+
+```text
+narwhal fleets endpoint down [-h] [--format {text,json}]
+```
 
 ## `narwhal card export`
 
@@ -206,7 +274,7 @@ Start Prometheus and Grafana with Docker Compose and check target scraping.
 narwhal observe up [-h] [--format {text,json}] [--ready-timeout READY_TIMEOUT]
                    [--router-url ROUTER_URL] [--targets-url TARGETS_URL] [--sidecar-url SIDECAR_URL]
                    [--witness-url WITNESS_URL] [--engine-gpu ENGINE_GPU] [--fleet-name FLEET_NAME]
-                   [--alertmanager-url ALERTMANAGER_URL]
+                   [--alertmanager-url ALERTMANAGER_URL] [--fleet NAME]
 ```
 
 | Option | Type | Default | Description |
@@ -219,18 +287,20 @@ narwhal observe up [-h] [--format {text,json}] [--ready-timeout READY_TIMEOUT]
 | `--engine-gpu` | string, repeatable | | DCGM exporter entry for an engine GPU, formatted as IID=UUID@ORIGIN. |
 | `--fleet-name` | string | `default` | Fleet label on scraped metric series. |
 | `--alertmanager-url` | string | | Alertmanager HTTP origin. |
+| `--fleet` | string | | Saved fleet name. |
 
 ## `narwhal observe status`
 
 Inspect the Docker Compose services of the local Prometheus and Grafana monitoring stack.
 
 ```text
-narwhal observe status [-h] [--format {text,json}] [--fleet-name FLEET_NAME]
+narwhal observe status [-h] [--format {text,json}] [--fleet-name FLEET_NAME] [--fleet NAME]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--fleet-name` | string | `default` | Fleet label for the Compose project. |
+| `--fleet` | string | | Saved fleet name. |
 
 ## `narwhal observe down`
 
@@ -238,12 +308,14 @@ Stop and remove the Docker Compose monitoring project for a fleet.
 
 ```text
 narwhal observe down [-h] [--format {text,json}] [--fleet-name FLEET_NAME] [--volumes]
+                     [--fleet NAME]
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--fleet-name` | string | `default` | Fleet label for the Compose project. |
 | `--volumes` | flag | | Remove named Prometheus and Grafana data volumes. |
+| `--fleet` | string | | Saved fleet name. |
 
 ## `narwhal observe targets`
 
@@ -251,7 +323,7 @@ Write JSON target files that Prometheus uses for router and engine discovery.
 
 ```text
 narwhal observe targets [-h] [--format {text,json}] --router-url ROUTER_URL
-                        [--targets-url TARGETS_URL] [--output-dir OUTPUT_DIR]
+                        [--targets-url TARGETS_URL] [--output-dir OUTPUT_DIR] [--fleet NAME]
 ```
 
 | Option | Type | Default | Description |
@@ -259,3 +331,4 @@ narwhal observe targets [-h] [--format {text,json}] --router-url ROUTER_URL
 | `--router-url` | string, repeatable | | Router HTTP origin. Required. |
 | `--targets-url` | string | | HTTP origin of the load balancer that reaches the primary router. |
 | `--output-dir` | path | `runs/observability/mounts/prometheus/targets` | Output directory for JSON target files. |
+| `--fleet` | string | | Saved fleet name. |

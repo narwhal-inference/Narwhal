@@ -821,22 +821,76 @@ def render_report(
     console.print(table)
 
 
+def _coerce_status(raw: Any) -> Status:
+    """Normalize `raw` into a valid `doctor` check status literal."""
+    if raw == "pass":
+        return "pass"
+    if raw == "warn":
+        return "warn"
+    return "fail"
+
+
 def run(args: argparse.Namespace) -> int:
     """Run `narwhal doctor` and return 0 (pass), 3 (warn), or 1 (fail)."""
+    from ..fleet import remote
+
     results.set_operation("doctor")
-    try:
-        target = args.target or target_infer.resolve_target(None, fleet=args.fleet, run=args.run)
-        checks = run_checks(
-            target=target,
-            fleet=args.fleet,
-            run_dir=args.run,
-            namespace=args.namespace,
-            fix=bool(getattr(args, "fix", False)),
-        )
-    except ValueError as error:
-        if results.json_mode():
-            raise
-        return failure("narwhal", "doctor", error, 2)
+    if remote_loc := remote.parse_remote_local(args.run):
+        tail = ["doctor", "--target", "local", *(["--fix"] if getattr(args, "fix", False) else [])]
+        try:
+            code, doc, stderr = remote.run_remote_narwhal(*remote_loc, tail)
+            if doc is None or not isinstance(doc.get("data"), Mapping):
+                raise remote.RemoteFleetError(stderr or f"doctor failed on {remote_loc[0]}")
+            exit_code, remote_status, err_code, err_msg = remote.extract_remote_error(
+                code, doc, stderr
+            )
+            if remote_status == "invalid_input" or exit_code == 2:
+                raise ValueError(err_msg)
+            raw_checks = doc["data"].get("checks")
+            has_checks = isinstance(raw_checks, list) and len(raw_checks) > 0
+            if exit_code != 0 and not (has_checks and remote_status in ("degraded", "failed_gate")):
+                if remote_status == "failed_gate" or exit_code == 1:
+                    results.set_status("failed_gate")
+                    results.record_error(err_code or "doctor_failed", err_msg)
+                    if not results.json_mode():
+                        return failure("narwhal", "doctor", RuntimeError(err_msg), 1)
+                    return 1
+                raise remote.RemoteFleetError(err_msg)
+        except ValueError as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "doctor", error, 2)
+        except OSError as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "doctor", error, 4)
+        target = "local"
+        checks = [
+            CheckResult(
+                name=str(row.get("name") or "check"),
+                status=_coerce_status(row.get("status")),
+                detail=str(row.get("detail") or ""),
+                fix=str(row["fix"]) if row.get("fix") else None,
+            )
+            for row in (raw_checks or [])
+            if isinstance(row, Mapping)
+        ]
+    else:
+        try:
+            target = args.target or target_infer.resolve_target(
+                None, fleet=args.fleet, run=args.run
+            )
+            checks = run_checks(
+                target=target,
+                fleet=args.fleet,
+                run_dir=args.run,
+                namespace=args.namespace,
+                fix=bool(getattr(args, "fix", False)),
+            )
+        except ValueError as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "doctor", error, 2)
     counts = {
         "pass": sum(item.status == "pass" for item in checks),
         "warn": sum(item.status == "warn" for item in checks),

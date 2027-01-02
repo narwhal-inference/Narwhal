@@ -370,3 +370,33 @@ def diff_configs(left: Path, right: Path) -> dict[str, Any]:
         "equal": not differences,
         "differences": differences,
     }
+
+
+def check_file(
+    path: Path,
+    *,
+    inspect: bool = False,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Validate or inspect a fleet JSON or NarwhalFleet YAML file with line diagnostics."""
+    from ..terminal.diagnostics import diagnose_problems
+
+    try:
+        kind = detect_kind(path)
+        if kind == ROUTER_KIND:
+            if model is not None:
+                raise ValueError("--model applies to NarwhalFleet YAML manifests only")
+            cfg = FleetConfig.load(path)
+            data = dict(_scrub(inspect_config(cfg, path)))
+        else:
+            data = inspect_manifest(path, model=model)
+        _ = inspect
+        return {"valid": True, "data": data, "problems": []}
+    except (ManifestValidationError, ValueError, OSError, yaml.YAMLError) as exc:
+        explicit = exc.problems if isinstance(exc, ManifestValidationError) else None
+        return {
+            "valid": False,
+            "source": str(path),
+            "data": None,
+            "problems": diagnose_problems(path, explicit, detail=str(exc), error=exc),
+        }

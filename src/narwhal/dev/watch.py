@@ -7,6 +7,7 @@ import dataclasses
 import io
 import math
 import os
+import re
 import sys
 import time
 from collections import deque
@@ -112,6 +113,14 @@ def parse(at: float, state: dict[str, Any], metrics: str, router: str = "") -> S
         if name in COUNTERS:
             counters[name] = counters.get(name, 0.0) + number
     return Sample(at, state, buckets, counters, router)
+
+
+def _engine_order(iid: str) -> tuple[tuple[int, int, str], ...]:
+    parts = [part for part in re.split(r"(\d+)", iid) if part]
+    return (
+        *((0, int(part), "") if part.isdecimal() else (1, 0, part) for part in parts),
+        (-1, 0, iid),
+    )
 
 
 def quantile(counts: dict[float, float], fraction: float) -> float | None:
@@ -259,7 +268,7 @@ def _extract_cordoned(state: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "cordoned_at": str(item.get("cordoned_at") or ""),
                 "gpu_footprint_mib": gpu_mib,
             }
-    return [entries[iid] for iid in sorted(entries)]
+    return [entries[iid] for iid in sorted(entries, key=_engine_order)]
 
 
 def _extract_autoscaling(
@@ -482,7 +491,7 @@ def view(old: Sample | None, new: Sample) -> dict[str, Any]:
     live_ids = set(roles) | set(resident)
     cordoned_entries = [entry for entry in _extract_cordoned(state) if entry["iid"] not in live_ids]
     cordoned_by_id = {entry["iid"]: entry for entry in cordoned_entries}
-    engine_ids = sorted(live_ids | set(cordoned_by_id))
+    engine_ids = sorted(live_ids | set(cordoned_by_id), key=_engine_order)
     engines: list[dict[str, Any]] = []
     for iid in engine_ids:
         if iid in cordoned_by_id:

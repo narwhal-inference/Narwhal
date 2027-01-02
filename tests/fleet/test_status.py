@@ -307,3 +307,42 @@ def test_ssh_status_decouples_corrupt_cordon_and_autoscaling_stores(
     assert "autoscaling" not in payload2["data"]
     assert [row["iid"] for row in payload2["data"]["cordoned"]] == ["d9"]
     assert payload2["data"]["cordoned"][0]["warm_standby"] is True
+
+
+@pytest.mark.anyio
+async def test_status_sorts_multi_digit_active_and_cordoned_engines_naturally(
+    fleet, client, capsys
+):
+    import io
+
+    from rich.console import Console
+
+    from narwhal.fleet import cli as fleet_cli
+
+    fleet.state["pools"] = {"prefill": ["n1", "n10"], "decode": ["n2"]}
+    fleet.membership["engines"] = [
+        {"iid": "n1", "role": "prefill"},
+        {"iid": "n10", "role": "prefill"},
+        {"iid": "n2", "role": "decode"},
+    ]
+    fleet.state["cordoned"] = {"n12": {"node": "host-c"}, "n3": {"node": "host-b"}}
+
+    found = await status(client, None, timeout_s=1.0)
+    assert [row["iid"] for row in found["cordoned"]] == ["n3", "n12"]
+
+    fleet_cli._print(found, console=None)
+    plain_lines = [
+        line.strip().split(":", 1)[0]
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("  n")
+    ]
+    assert plain_lines == ["n1", "n2", "n10", "n3", "n12"]
+
+    buf = io.StringIO()
+    rich_console = Console(
+        file=buf, width=100, force_terminal=False, no_color=True, color_system=None
+    )
+    fleet_cli._print_status_rich(rich_console, found)
+    rendered = buf.getvalue()
+    positions = [rendered.index(name) for name in ("n1 ", "n2 ", "n10 ", "n3 ", "n12 ")]
+    assert positions == sorted(positions)

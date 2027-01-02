@@ -57,7 +57,7 @@ def _table(header: tuple[str, ...], *rows: tuple[str, ...]) -> str:
 def _links(command: str, *names: str) -> str:
     """Subcommand names, each linked to its heading on the page of the command."""
     slug = command.replace(" ", "-")
-    return ", ".join(f"[`{name}`](#{slug}-{name})" for name in names)
+    return ", ".join(f"[`{name}`](#{slug}-{name.replace(' ', '-')})" for name in names)
 
 
 ROOT_PARSER = "narwhal.command:build_parser"
@@ -231,7 +231,7 @@ PAGES: tuple[Page, ...] = (
         Command(
             "narwhal",
             ROOT_PARSER,
-            only=("config", "completion", "card", "observe", "doctor", "diagnostics"),
+            only=("config", "completion", "card", "fleets", "observe", "doctor", "diagnostics"),
             rules=(
                 (
                     "",
@@ -256,10 +256,14 @@ PAGES: tuple[Page, ...] = (
                 ),
                 (
                     "diagnostics collect",
-                    "`--router` is an absolute `http` or `https` URL without credentials, a query "
-                    "or a fragment, and its port is from 1 to 65535. `--instance` and `--run` "
-                    "exclude each other. `--source-timeout` and `--timeout` are finite and "
-                    "positive. `--max-source-bytes` is at least 1. `--out` must not exist.",
+                    "Pass `--router` or select one or more saved fleets with `--fleet`. "
+                    "A saved Kubernetes fleet without a saved `--url` also requires "
+                    "`--router`. `--router` is an absolute `http` or `https` URL without "
+                    "credentials, a query or a fragment, and its port is from 1 to 65535. "
+                    "`--instance` and `--run` exclude each other. `--source-timeout` and "
+                    "`--timeout` are finite and positive, and `--max-source-bytes` is at "
+                    "least 1. `--out` must not exist for a single fleet. With multiple "
+                    "`--fleet` names, `collect` writes `<out>/<fleet>/` for each fleet.",
                 ),
             ),
         ),
@@ -269,10 +273,10 @@ PAGES: tuple[Page, ...] = (
         ),
         intro="\n\n".join(
             (
-                "`narwhal` dispatches to fourteen command families. The root options and the "
+                "`narwhal` dispatches to fifteen command families. The root options and the "
                 "options of `narwhal config`, `narwhal completion`, `narwhal card`, "
-                "`narwhal observe`, `narwhal doctor` and `narwhal diagnostics` are below. "
-                "The other eight families have their own pages.",
+                "`narwhal fleets`, `narwhal observe`, `narwhal doctor` and "
+                "`narwhal diagnostics` are below. The other eight families have their own pages.",
                 _table(
                     ("Command", "Purpose", "Options"),
                     (
@@ -291,6 +295,20 @@ PAGES: tuple[Page, ...] = (
                         "`narwhal card`",
                         "Export, check, and list portable profile cards.",
                         _links("narwhal card", "export", "verify", "list"),
+                    ),
+                    (
+                        "`narwhal fleets`",
+                        "Save, list, and forget names for local, `HOST:DIR`, SSH, and Kubernetes "
+                        "fleets, and serve saved fleets behind one local HAProxy endpoint.",
+                        _links(
+                            "narwhal fleets",
+                            "add",
+                            "list",
+                            "forget",
+                            "endpoint up",
+                            "endpoint status",
+                            "endpoint down",
+                        ),
                     ),
                     (
                         "`narwhal observe`",
@@ -906,13 +924,14 @@ PAGES: tuple[Page, ...] = (
             rules=(
                 (
                     "summary",
-                    "`--journal` and `--run` exclude each other. `--ttft-s` and `--tpot-s` are "
-                    "positive. `--strict` exits with status 1 on malformed JSON lines.",
+                    "`--journal`, `--run`, and `--fleet` exclude each other. `--ttft-s` and "
+                    "`--tpot-s` are positive. `--strict` exits with status 1 on malformed JSON "
+                    "lines.",
                 ),
                 (
                     "tail",
-                    "`--journal` and `--run` exclude each other. `--tail` is at least 1, "
-                    "`--slow-ms` is non-negative, and `--follow` rejects `--format json`.",
+                    "`--journal`, `--run`, and `--fleet` exclude each other. `--tail` is at least "
+                    "1, `--slow-ms` is non-negative, and `--follow` rejects `--format json`.",
                 ),
             ),
         ),

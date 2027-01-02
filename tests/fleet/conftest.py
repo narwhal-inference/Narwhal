@@ -46,6 +46,7 @@ class Fleet:
             "draining": [],
             "quarantined": [],
             "ha": {"epoch": 3, "holder": "r0"},
+            "journal_run": "run-1",
         }
         self.lifecycle: dict[str, Any] = {
             "wave": {"id": "", "active": False, "ready_to_stop": False},

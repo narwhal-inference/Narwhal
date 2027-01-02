@@ -43,6 +43,13 @@ include deploy/layouts/kubernetes/fleet.yaml
 include deploy/layouts/ssh/fleet.yaml
 include deploy/vllm-gguf/Dockerfile deploy/vllm-gguf/requirements.txt
 include deploy/vllm-gguf/check_packages.py deploy/vllm-gguf/install_plugin_sources.py
+include src/narwhal/app/app.mjs
+include src/narwhal/app/ui/package.json src/narwhal/app/ui/package-lock.json
+include src/narwhal/app/ui/tsconfig.json src/narwhal/app/ui/build.mjs src/narwhal/app/ui/stub.mjs
+recursive-include src/narwhal/app/ui/src *.ts *.tsx
+recursive-include src/narwhal/app/ui/test *.ts *.tsx
+prune src/narwhal/app/ui/node_modules
+prune src/narwhal/app/ui/build
 include src/narwhal/observability/stack/README.md
 recursive-include src/narwhal/simulation/cards *.card.json
 recursive-include tools *.py

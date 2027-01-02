@@ -15,3 +15,46 @@ https://github.com/sgl-project/sglang (Apache License 2.0).
 src/narwhal/backends/trtllm/icon.png is the NVIDIA logo mark, a trademark of
 NVIDIA Corporation, rendered from the Simple Icons path data,
 https://simpleicons.org (CC0 1.0).
+
+Bundled JavaScript packages
+
+src/narwhal/app/app.mjs bundles the following JavaScript packages:
+
+@alcalzone/ansi-tokenize 0.3.2 (MIT) - https://www.npmjs.com/package/@alcalzone/ansi-tokenize/v/0.3.2
+ansi-escapes 7.3.0 (MIT) - https://www.npmjs.com/package/ansi-escapes/v/7.3.0
+ansi-regex 6.6.0 (MIT) - https://www.npmjs.com/package/ansi-regex/v/6.6.0
+ansi-styles 6.2.3 (MIT) - https://www.npmjs.com/package/ansi-styles/v/6.2.3
+ansi-styles 7.0.0 (MIT) - https://www.npmjs.com/package/ansi-styles/v/7.0.0
+auto-bind 5.0.1 (MIT) - https://www.npmjs.com/package/auto-bind/v/5.0.1
+chalk 6.0.1 (MIT) - https://www.npmjs.com/package/chalk/v/6.0.1
+cli-boxes 4.0.1 (MIT) - https://www.npmjs.com/package/cli-boxes/v/4.0.1
+cli-cursor 4.0.0 (MIT) - https://www.npmjs.com/package/cli-cursor/v/4.0.0
+cli-truncate 6.2.1 (MIT) - https://www.npmjs.com/package/cli-truncate/v/6.2.1
+code-excerpt 4.0.0 (MIT) - https://www.npmjs.com/package/code-excerpt/v/4.0.0
+convert-to-spaces 2.0.1 (MIT) - https://www.npmjs.com/package/convert-to-spaces/v/2.0.1
+environment 1.1.0 (MIT) - https://www.npmjs.com/package/environment/v/1.1.0
+es-toolkit 1.54.0 (MIT) - https://www.npmjs.com/package/es-toolkit/v/1.54.0
+escape-string-regexp 2.0.0 (MIT) - https://www.npmjs.com/package/escape-string-regexp/v/2.0.0
+get-east-asian-width 1.7.0 (MIT) - https://www.npmjs.com/package/get-east-asian-width/v/1.7.0
+indent-string 5.0.0 (MIT) - https://www.npmjs.com/package/indent-string/v/5.0.0
+ink 8.0.0 (MIT) - https://www.npmjs.com/package/ink/v/8.0.0
+is-fullwidth-code-point 5.1.0 (MIT) - https://www.npmjs.com/package/is-fullwidth-code-point/v/5.1.0
+is-in-ci 2.0.0 (MIT) - https://www.npmjs.com/package/is-in-ci/v/2.0.0
+mimic-fn 2.1.0 (MIT) - https://www.npmjs.com/package/mimic-fn/v/2.1.0
+onetime 5.1.2 (MIT) - https://www.npmjs.com/package/onetime/v/5.1.2
+patch-console 2.0.0 (MIT) - https://www.npmjs.com/package/patch-console/v/2.0.0
+quick-lru 7.3.0 (MIT) - https://www.npmjs.com/package/quick-lru/v/7.3.0
+react 19.3.1 (MIT) - https://www.npmjs.com/package/react/v/19.3.1
+react-reconciler 0.34.0 (MIT) - https://www.npmjs.com/package/react-reconciler/v/0.34.0
+restore-cursor 4.0.0 (MIT) - https://www.npmjs.com/package/restore-cursor/v/4.0.0
+scheduler 0.28.0 (MIT) - https://www.npmjs.com/package/scheduler/v/0.28.0
+signal-exit 3.0.7 (ISC) - https://www.npmjs.com/package/signal-exit/v/3.0.7
+slice-ansi 10.0.1 (MIT) - https://www.npmjs.com/package/slice-ansi/v/10.0.1
+stack-utils 2.0.6 (MIT) - https://www.npmjs.com/package/stack-utils/v/2.0.6
+string-width 8.3.0 (MIT) - https://www.npmjs.com/package/string-width/v/8.3.0
+string-width 9.0.0 (MIT) - https://www.npmjs.com/package/string-width/v/9.0.0
+strip-ansi 7.2.0 (MIT) - https://www.npmjs.com/package/strip-ansi/v/7.2.0
+terminal-size 4.0.1 (MIT) - https://www.npmjs.com/package/terminal-size/v/4.0.1
+widest-line 6.0.0 (MIT) - https://www.npmjs.com/package/widest-line/v/6.0.0
+wrap-ansi 10.0.2 (MIT) - https://www.npmjs.com/package/wrap-ansi/v/10.0.2
+yoga-layout 3.2.1 (MIT) - https://www.npmjs.com/package/yoga-layout/v/3.2.1

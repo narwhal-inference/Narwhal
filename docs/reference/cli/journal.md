@@ -16,6 +16,7 @@ Every `narwhal journal` subcommand accepts these options:
 | `--format` | `text` or `json` | `text` | Output format. `json` writes one result document to stdout and sends other output to stderr. |
 | `--journal` | path | | JSON Lines file for the request journal. |
 | `--run` | path | | Run directory containing journal.jsonl or lifecycle.json. |
+| `--fleet` | string | | Saved fleet name. |
 | `--strict` | flag | | Fail with exit status 1 when the journal contains malformed JSON lines. |
 
 ## `narwhal journal summary`
@@ -23,8 +24,8 @@ Every `narwhal journal` subcommand accepts these options:
 Summarize outcomes, SLO attainment, latencies, prefix-cache hits, decode lending, retries, and handoffs across rotated request journals.
 
 ```text
-narwhal journal summary [-h] [--format {text,json}] [--journal PATH | --run DIR] [--ttft-s SECONDS]
-                        [--tpot-s SECONDS] [--strict]
+narwhal journal summary [-h] [--format {text,json}] [--journal PATH | --run DIR | --fleet NAME]
+                        [--ttft-s SECONDS] [--tpot-s SECONDS] [--strict]
 ```
 
 | Option | Type | Default | Description |
@@ -32,15 +33,16 @@ narwhal journal summary [-h] [--format {text,json}] [--journal PATH | --run DIR]
 | `--ttft-s` | float | `2.0` | Time-to-first-token SLO target in seconds. |
 | `--tpot-s` | float | `0.0333` | Time-per-output-token SLO target in seconds. |
 
-`--journal` and `--run` exclude each other. `--ttft-s` and `--tpot-s` are positive. `--strict` exits with status 1 on malformed JSON lines.
+`--journal`, `--run`, and `--fleet` exclude each other. `--ttft-s` and `--tpot-s` are positive. `--strict` exits with status 1 on malformed JSON lines.
 
 ## `narwhal journal tail`
 
 Print the newest matching request rows from a journal, or follow appended and rotated rows.
 
 ```text
-narwhal journal tail [-h] [--format {text,json}] [--journal PATH | --run DIR] [--tail N] [--follow]
-                     [--slow-ms MS] [--failed] [--retries] [--lending] [--strict]
+narwhal journal tail [-h] [--format {text,json}] [--journal PATH | --run DIR | --fleet NAME]
+                     [--tail N] [--follow] [--slow-ms MS] [--failed] [--retries] [--lending]
+                     [--strict]
 ```
 
 | Option | Type | Default | Description |
@@ -52,4 +54,4 @@ narwhal journal tail [-h] [--format {text,json}] [--journal PATH | --run DIR] [-
 | `--retries` | flag | | Print only rows with multiple attempts or failed attempts. |
 | `--lending` | flag | | Print only rows where a decode engine ran prefill. |
 
-`--journal` and `--run` exclude each other. `--tail` is at least 1, `--slow-ms` is non-negative, and `--follow` rejects `--format json`.
+`--journal`, `--run`, and `--fleet` exclude each other. `--tail` is at least 1, `--slow-ms` is non-negative, and `--follow` rejects `--format json`.

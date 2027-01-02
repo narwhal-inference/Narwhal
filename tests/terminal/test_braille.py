@@ -12,6 +12,7 @@ from rich.style import Style
 from narwhal.terminal.braille import (
     BraillePlot,
     BrailleSeries,
+    PlotMarker,
     ReferenceLine,
     blend_cell_style,
 )
@@ -148,3 +149,57 @@ def test_braille_plot_renders_vertical_cursor_and_honors_no_color(
     assert "┼" in raw_plain
     assert "* Load" in raw_plain
     assert all(len(line) <= 72 for line in raw_plain.splitlines())
+
+
+@pytest.mark.parametrize("width", [80, 120, 200])
+@pytest.mark.parametrize("mode", ["dark", "light", "no_color", "ascii"])
+def test_braille_plot_renders_markers_slo_and_ascii_across_widths(
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    mode: str,
+) -> None:
+    token = set_theme_mode("light" if mode == "light" else "dark")
+    try:
+        if mode in ("no_color", "ascii"):
+            monkeypatch.setenv("NO_COLOR", "1")
+        else:
+            monkeypatch.delenv("NO_COLOR", raising=False)
+        plot = BraillePlot(
+            series=(
+                BrailleSeries("p95", ((0.0, 0.15), (15.0, 0.35), (30.0, 0.55)), style="cyan"),
+                BrailleSeries("p50", ((0.0, 0.08), (15.0, 0.12), (30.0, 0.18)), style="green"),
+            ),
+            references=(ReferenceLine(0.5, label="SLO 500ms", style="yellow"),),
+            markers=(PlotMarker(15.0, label="role switch", style="magenta"),),
+            height=3 if width == 80 else 6,
+            title="TTFT",
+            x_label="window",
+            y_min=0.0,
+            y_max=0.6,
+            ascii_only=(mode == "ascii"),
+            compact=(width == 80),
+        )
+        buf = io.StringIO()
+        con = Console(
+            file=buf,
+            width=width,
+            no_color=(mode in ("no_color", "ascii")),
+            color_system=None if mode in ("no_color", "ascii") else "truecolor",
+            force_terminal=(mode in ("dark", "light")),
+        )
+        con.print(plot)
+        rendered = ANSI_CSI_RE.sub("", buf.getvalue())
+        lines = rendered.splitlines()
+        assert all(len(line) <= width for line in lines)
+        assert "TTFT" in rendered
+        assert ("^" if mode == "ascii" else "▲") in rendered
+        if mode == "ascii":
+            assert all(ord(ch) < 128 for ch in rendered)
+            assert "*" in rendered
+            assert "+" in rendered
+            assert "-" in rendered
+        elif width > 80:
+            assert "SLO 500ms" in rendered
+            assert "role switch" in rendered
+    finally:
+        reset_theme_mode(token)

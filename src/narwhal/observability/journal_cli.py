@@ -150,6 +150,7 @@ def _add_source_args(parser: argparse.ArgumentParser) -> None:
         metavar="DIR",
         help="run directory containing journal.jsonl or lifecycle.json",
     )
+    group.add_argument("--fleet", metavar="NAME", help="saved fleet name")
 
 
 def _latest_journal_in(directory: Path) -> Path | None:
@@ -640,13 +641,89 @@ def tail_journal(
     return shown, malformed
 
 
+def _run_remote_journal(args: argparse.Namespace, host: str, remote_dir: str) -> int:
+    """Execute `narwhal journal {summary,tail}` on `host` over non-interactive SSH."""
+    from ..fleet import remote
+
+    context = f"journal {args.action}"
+    if args.action == "summary":
+        tail = [
+            "journal",
+            "summary",
+            "--ttft-s",
+            str(args.ttft_s),
+            "--tpot-s",
+            str(args.tpot_s),
+            *(["--strict"] if args.strict else []),
+        ]
+    else:
+        if args.follow:
+            raise ValueError(
+                "journal tail --follow applies to local journal files; "
+                f"{host}:{remote_dir} is remote"
+            )
+        tail = [
+            "journal",
+            "tail",
+            "--tail",
+            str(args.tail),
+            *(["--slow-ms", str(args.slow_ms)] if args.slow_ms is not None else []),
+            *(["--failed"] if args.failed else []),
+            *(["--retries"] if args.retries else []),
+            *(["--lending"] if args.lending else []),
+            *(["--strict"] if args.strict else []),
+        ]
+    code, doc, stderr = remote.run_remote_narwhal(host, remote_dir, tail)
+    if doc is None:
+        raise remote.RemoteFleetError(stderr or f"remote {context} exited {code}")
+    exit_code, remote_status, first_code, first_msg = remote.extract_remote_error(code, doc, stderr)
+    if remote_status == "invalid_input" or exit_code == 2:
+        if first_code == "input_missing" or "not found" in first_msg.lower():
+            raise FileNotFoundError(first_msg)
+        raise ValueError(first_msg)
+    data = doc.get("data")
+    if not isinstance(data, Mapping):
+        raise remote.RemoteFleetError(first_msg)
+    has_payload = ("requests" in data) if args.action == "summary" else ("rows" in data)
+    if (exit_code != 0 or remote_status not in ("success", "degraded")) and not (
+        (remote_status == "failed_gate" or exit_code == 1) and has_payload
+    ):
+        if remote_status == "failed_gate" or exit_code == 1:
+            results.record_error(first_code or "malformed_journal", first_msg)
+            results.set_status("failed_gate")
+            if not results.json_mode():
+                return failure("narwhal", context, RuntimeError(first_msg), 1)
+            return 1
+        raise remote.RemoteFleetError(first_msg)
+    results.set_data(data)
+    if args.action == "summary":
+        if not results.json_mode():
+            render_summary(data)
+    else:
+        console = None if results.json_mode() else render_console()
+        if not results.json_mode():
+            for row in data.get("rows") or []:
+                if isinstance(row, Mapping):
+                    _print_tail_row(row, console)
+    if remote_status == "failed_gate" or exit_code == 1:
+        results.record_error(first_code or "malformed_journal", first_msg)
+        results.set_status("failed_gate")
+        return 1
+    results.set_status("success")
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     """Run `narwhal journal` and return its exit status."""
+    from ..fleet import remote
+
     results.set_operation(f"journal {args.action}")
     context = f"journal {args.action}"
     try:
         if args.action == "tail" and args.follow and results.json_mode():
             raise ValueError("--follow streams continuously; run it without --format json")
+        if remote_loc := remote.parse_remote_local(args.run):
+            return _run_remote_journal(args, *remote_loc)
         path = resolve_journal(args.journal, args.run)
         if args.action == "summary":
             data = summarize(path, ttft_s=args.ttft_s, tpot_s=args.tpot_s)

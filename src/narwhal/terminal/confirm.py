@@ -233,3 +233,49 @@ def confirm_blast_radius(
         console.print(Text("Cancelled.", style="" if muted else theme.muted))
         return False
     return True
+
+
+def prompt_confirmation(
+    *,
+    command: str,
+    action: str,
+    target_summary: str,
+    impact: str,
+    details: Sequence[str] = (),
+    assume_yes: bool = False,
+    json_error: str = "confirmation with --format json requires --yes",
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    keys: KeyReader | None = None,
+) -> bool:
+    """Render a blast-radius preview and prompt `[y/N]` unless `assume_yes` is True."""
+    if assume_yes:
+        return True
+    if results.json_mode():
+        raise ValueError(json_error)
+    in_stream = sys.stdin if stdin is None else stdin
+    out_stream = sys.stdout if stdout is None else stdout
+    redactor = Redactor()
+    console = render_console(file=out_stream)
+    theme = _resolve_theme(console)
+    _render_preview(
+        console,
+        theme,
+        command=redactor.text(command),
+        action=redactor.text(action),
+        target_summary=redactor.text(target_summary),
+        impact=redactor.text(impact),
+        details=[redactor.text(item) for item in details if str(item).strip()],
+    )
+    if keys is not None:
+        accepted = _read_key_decision(keys, out_stream)
+    elif _supports_cbreak(in_stream) and _is_tty(out_stream):
+        with RawTerminal(in_stream):
+            accepted = _read_key_decision(PosixKeyReader(in_stream), out_stream)
+    else:
+        accepted = _read_line_decision(in_stream)
+    if not accepted:
+        muted = theme.no_color
+        console.print(Text("Cancelled.", style="" if muted else theme.muted))
+        return False
+    return True

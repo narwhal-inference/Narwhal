@@ -25,6 +25,8 @@ config/fleet-*.yaml
 !config/fleet-secrets.example.yaml
 !config/fleet.stub.json
 **/__pycache__
+**/node_modules
+src/narwhal/app/ui/build
 .env
 .env.*
 config/deployment.env

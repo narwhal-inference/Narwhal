@@ -211,17 +211,22 @@ def resolve_ssh_forwards(
             raise ValueError(f"Select a role from the inventory, not {default_role}")
         host = by_role[default_role]
         explicit_addr = remote_address if remote_address is not None else "127.0.0.1"
-        for local_port, remote_port in explicit:
+        for req_local, remote_port in explicit:
+            if req_local == 0:
+                local_port, reassigned = port_picker(remote_port)
+                preferred = remote_port
+            else:
+                local_port, reassigned, preferred = req_local, False, req_local
             resolved.append(
                 (
                     host,
                     ForwardEntry(
                         service=f"{default_role}:{remote_port}",
                         local_port=local_port,
-                        preferred_port=local_port,
+                        preferred_port=preferred,
                         remote_port=remote_port,
                         remote_target=f"{host.id}:{explicit_addr}:{remote_port}",
-                        reassigned=False,
+                        reassigned=reassigned,
                         remote_address=explicit_addr,
                     ),
                 )
@@ -253,15 +258,20 @@ def resolve_k8s_forwards(
                 reassigned=reassigned,
             )
         )
-    for local_port, remote_port in explicit:
+    for req_local, remote_port in explicit:
+        if req_local == 0:
+            local_port, reassigned = port_picker(remote_port)
+            preferred = remote_port
+        else:
+            local_port, reassigned, preferred = req_local, False, req_local
         entries.append(
             ForwardEntry(
                 service=f"haproxy:{remote_port}",
                 local_port=local_port,
-                preferred_port=local_port,
+                preferred_port=preferred,
                 remote_port=remote_port,
                 remote_target=f"{namespace}/svc/haproxy:{remote_port}",
-                reassigned=False,
+                reassigned=reassigned,
             )
         )
     return entries
@@ -344,3 +354,137 @@ def run_kubernetes_tunnels(
                     proc.wait(timeout=3)
                 if proc.poll() is None:
                     proc.kill()
+            if (stderr := getattr(proc, "stderr", None)) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stderr.close()
+
+
+@dataclass
+class BackgroundTunnel:
+    """Running port-forward child process with loopback endpoint metadata and cleanup."""
+
+    tunnel_id: str
+    target: str
+    entry: ForwardEntry
+    process: subprocess.Popen[str]
+    cleanup: Callable[[], None] | None = None
+
+    @property
+    def active(self) -> bool:
+        """Whether the underlying tunnel subprocess is still running."""
+        return self.process.poll() is None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serializable tunnel status dictionary for the UI and structured tools."""
+        alive = self.active
+        status = (
+            (f"reassigned from :{self.entry.preferred_port}" if self.entry.reassigned else "active")
+            if alive
+            else "closed"
+        )
+        return {
+            "id": self.tunnel_id,
+            "target": self.target,
+            "service": self.entry.service,
+            "local_port": self.entry.local_port,
+            "local_url": self.entry.local_url,
+            "remote_port": self.entry.remote_port,
+            "remote_target": self.entry.remote_target,
+            "reassigned": self.entry.reassigned,
+            "active": alive,
+            "status": status,
+        }
+
+    def close(self) -> None:
+        """Terminate the port-forward subprocess and run any associated cleanup."""
+        try:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+        finally:
+            if (stderr := getattr(self.process, "stderr", None)) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stderr.close()
+            if self.cleanup is not None:
+                with contextlib.suppress(OSError):
+                    self.cleanup()
+
+
+def wait_local_port(
+    process: subprocess.Popen[str],
+    local_port: int,
+    *,
+    timeout_s: float = 5.0,
+) -> None:
+    """Wait until `127.0.0.1:local_port` accepts TCP connections or `process` exits."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            detail = ""
+            if (stderr := getattr(process, "stderr", None)) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    detail = stderr.read().strip()
+                    stderr.close()
+            suffix = f": {detail}" if detail else f" (exit status {process.returncode})"
+            raise RuntimeError(f"tunnel exited before opening 127.0.0.1:{local_port}{suffix}")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            if probe.connect_ex(("127.0.0.1", local_port)) == 0:
+                return
+        time.sleep(0.03)
+    if process.poll() is None:
+        process.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            process.wait(timeout=2)
+        if process.poll() is None:
+            process.kill()
+            with contextlib.suppress(OSError):
+                process.wait(timeout=1)
+    if (stderr := getattr(process, "stderr", None)) is not None:
+        with contextlib.suppress(OSError, ValueError):
+            stderr.close()
+    raise RuntimeError(f"timed out waiting for tunnel listener on 127.0.0.1:{local_port}")
+
+
+def start_direct_ssh_tunnel(
+    tunnel_id: str,
+    host: str,
+    entry: ForwardEntry,
+    *,
+    ssh_command: Sequence[str] = ("ssh",),
+    env: Mapping[str, str] | None = None,
+    ready_timeout_s: float = 5.0,
+) -> BackgroundTunnel:
+    """Spawn a background `ssh -N -T -L` forward to `host` and verify loopback readiness."""
+    forward_spec = f"127.0.0.1:{entry.local_port}:{entry.remote_address}:{entry.remote_port}"
+    argv = [
+        *ssh_command,
+        "-N",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-L",
+        forward_spec,
+        host,
+    ]
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=None if env is None else dict(env),
+        start_new_session=True,
+    )
+    wait_local_port(proc, entry.local_port, timeout_s=ready_timeout_s)
+    return BackgroundTunnel(tunnel_id=tunnel_id, target="ssh", entry=entry, process=proc)

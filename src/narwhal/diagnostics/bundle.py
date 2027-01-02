@@ -218,6 +218,224 @@ def _selected(run: Path, include_request_content: bool) -> list[Path]:
     return [path for path in files if include_request_content or path.name not in _REQUEST_FILES]
 
 
+def _validate_router_url(router: str) -> None:
+    """Validate that `router` is a clean HTTP or HTTPS base URL without credentials or query."""
+    parsed = urlsplit(router)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("--router requires an absolute HTTP or HTTPS URL")
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError("--router port must be between 1 and 65535")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("--router accepts a base URL with host, port and optional path")
+
+
+def _discover_sources(
+    *,
+    fleet: Path | None,
+    instance: Path | None,
+    run: Path | None,
+    artifacts: tuple[Path, ...],
+    include_request_content: bool,
+    max_source_bytes: int,
+    deadline: float,
+    redactor: Redactor,
+) -> tuple[list[Path], list[dict[str, Any]]]:
+    """Resolve deduplicated artifact paths and any instance-selection error rows."""
+    sources: list[Path] = [fleet] if fleet is not None else []
+    selection_errors: list[dict[str, Any]] = []
+    if instance is not None:
+        sources.extend(
+            instance / name for name in ("instance.json", "lifecycle.json", "fleet.json")
+        )
+        try:
+            state = _read(instance / "lifecycle.json", max_source_bytes, deadline)
+            if state.truncated:
+                raise ValueError("instance lifecycle state exceeds the source byte limit")
+            value = json.loads(state.data)
+            if not isinstance(value, dict):
+                raise ValueError("instance lifecycle state must be a JSON object")
+            selected = value.get("run")
+            if selected:
+                candidate = Path(selected).absolute()
+                if not candidate.resolve().is_relative_to(instance.resolve()):
+                    raise ValueError("instance run must belong to the selected instance directory")
+                run = candidate
+        except (OSError, ValueError, TypeError) as exc:
+            selection_errors.append(
+                {
+                    "source": str(instance / "lifecycle.json"),
+                    "kind": "selection",
+                    "status": "error",
+                    "error": redactor.text(str(exc)),
+                    "collected_at": _now(),
+                }
+            )
+    if run is not None:
+        sources.extend(_selected(run, include_request_content))
+        if not run.is_dir():
+            sources.append(run)
+    sources.extend(artifacts)
+    return list(dict.fromkeys(sources)), selection_errors
+
+
+def preview_bundle(
+    router: str,
+    output: Path,
+    *,
+    fleet: Path | None = None,
+    instance: Path | None = None,
+    run: Path | None = None,
+    artifacts: tuple[Path, ...] = (),
+    source_timeout: float = 5.0,
+    timeout: float = 30.0,
+    max_source_bytes: int = 8 * 1024 * 1024,
+    include_request_content: bool = False,
+) -> dict[str, Any]:
+    """Preview diagnostic bundle files, HTTP snapshots, and redactions without writing disk."""
+    _validate_router_url(router)
+    for name, value in (("--source-timeout", source_timeout), ("--timeout", timeout)):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+    if max_source_bytes < 1:
+        raise ValueError("--max-source-bytes must be positive")
+    if instance is not None and run is not None:
+        raise ValueError("choose --instance or --run")
+    if output.exists():
+        raise FileExistsError(f"bundle output directory already exists: {output}")
+    if not output.parent.is_dir():
+        raise FileNotFoundError(f"parent directory does not exist: {output.parent}")
+
+    deadline = time.monotonic() + timeout
+    redactor = Redactor(include_request_content)
+    sources, selection_errors = _discover_sources(
+        fleet=fleet,
+        instance=instance,
+        run=run,
+        artifacts=artifacts,
+        include_request_content=include_request_content,
+        max_source_bytes=max_source_bytes,
+        deadline=deadline,
+        redactor=redactor,
+    )
+    for path in sources:
+        if path.suffix == ".json" and not path.is_symlink() and not _credential_file(path):
+            try:
+                result = _read(
+                    path, max_source_bytes, min(deadline, time.monotonic() + source_timeout)
+                )
+                if not result.truncated:
+                    redactor.references(json.loads(result.data))
+            except (OSError, ValueError):
+                pass
+
+    items: list[dict[str, Any]] = list(selection_errors)
+    redacted_occurrences = 0
+    excluded_count = 0
+    included_count = 0
+    marker_bytes = redaction.REDACTED.encode("utf-8")
+
+    for path in sources:
+        safe_source = redactor.text(str(path.absolute()))
+        if _credential_file(path):
+            excluded_count += 1
+            items.append(
+                {
+                    "source": safe_source,
+                    "kind": "artifact",
+                    "status": "excluded",
+                    "reason": "credential file excluded",
+                    "redactions": 0,
+                }
+            )
+            continue
+        if path.name in _REQUEST_FILES and not include_request_content:
+            excluded_count += 1
+            items.append(
+                {
+                    "source": safe_source,
+                    "kind": "artifact",
+                    "status": "excluded",
+                    "reason": "request content file excluded",
+                    "redactions": 0,
+                }
+            )
+            continue
+        try:
+            result = _read(path, max_source_bytes, min(deadline, time.monotonic() + source_timeout))
+            exported = redactor.body(result.data)
+            before_markers = result.data.count(marker_bytes)
+            after_markers = exported.count(marker_bytes)
+            item_redactions = max(0, after_markers - before_markers)
+            redacted_occurrences += item_redactions
+            included_count += 1
+            items.append(
+                {
+                    "source": safe_source,
+                    "kind": "artifact",
+                    "status": "truncated" if result.truncated else "included",
+                    "source_bytes": len(result.data),
+                    "redacted_bytes": len(exported),
+                    "redactions": item_redactions,
+                }
+            )
+        except (OSError, ValueError) as exc:
+            items.append(
+                {
+                    "source": safe_source,
+                    "kind": "artifact",
+                    "status": "error",
+                    "error": redactor.text(str(exc)),
+                    "redactions": 0,
+                }
+            )
+
+    if run is not None and run.is_dir() and not include_request_content:
+        for req_file in sorted(
+            p for name in _REQUEST_FILES for p in (run / name,) if p.exists() and p not in sources
+        ):
+            excluded_count += 1
+            items.append(
+                {
+                    "source": redactor.text(str(req_file.absolute())),
+                    "kind": "artifact",
+                    "status": "excluded",
+                    "reason": "request journal excluded unless --include-request-content is set",
+                    "redactions": 0,
+                }
+            )
+
+    for snap_name, endpoint in SNAPSHOTS:
+        url = router.rstrip("/") + endpoint
+        included_count += 1
+        items.append(
+            {
+                "source": redactor.text(url),
+                "kind": "http",
+                "name": snap_name,
+                "status": "included",
+                "redactions": 0,
+            }
+        )
+
+    rules = ["credentials and secret environment values replaced with [REDACTED]"]
+    rules.append("credential and private key files excluded")
+    if include_request_content:
+        rules.append("prompts, completions, and request journals included")
+    else:
+        rules.append("prompts, completions, and request journals excluded or redacted")
+
+    return {
+        "output": str(output),
+        "router": redactor.text(router),
+        "include_request_content": include_request_content,
+        "included_sources": included_count,
+        "excluded_sources": excluded_count,
+        "redaction_count": redacted_occurrences,
+        "redaction_rules": rules,
+        "sources": items,
+    }
+
+
 async def collect(
     router: str,
     output: Path,
@@ -235,13 +453,7 @@ async def collect(
     activity: ToolActivity | None = None,
 ) -> dict[str, Any]:
     """Collect router snapshots and artifacts into a private bundle and return its manifest."""
-    parsed = urlsplit(router)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("--router requires an absolute HTTP or HTTPS URL")
-    if parsed.port is not None and not 1 <= parsed.port <= 65535:
-        raise ValueError("--router port must be between 1 and 65535")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("--router accepts a base URL with host, port and optional path")
+    _validate_router_url(router)
     for name, value in (("--source-timeout", source_timeout), ("--timeout", timeout)):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
@@ -272,40 +484,17 @@ async def collect(
             "sources": [],
         },
     )
-    sources: list[Path] = [fleet] if fleet is not None else []
-    if instance is not None:
-        sources.extend(
-            instance / name for name in ("instance.json", "lifecycle.json", "fleet.json")
-        )
-        try:
-            state = _read(instance / "lifecycle.json", max_source_bytes, deadline)
-            if state.truncated:
-                raise ValueError("instance lifecycle state exceeds the source byte limit")
-            value = json.loads(state.data)
-            if not isinstance(value, dict):
-                raise ValueError("instance lifecycle state must be a JSON object")
-            selected = value.get("run")
-            if selected:
-                candidate = Path(selected).absolute()
-                if not candidate.resolve().is_relative_to(instance.resolve()):
-                    raise ValueError("instance run must belong to the selected instance directory")
-                run = candidate
-        except (OSError, ValueError, TypeError) as exc:
-            manifest["sources"].append(
-                {
-                    "source": str(instance / "lifecycle.json"),
-                    "kind": "selection",
-                    "status": "error",
-                    "error": redactor.text(str(exc)),
-                    "collected_at": _now(),
-                }
-            )
-    if run is not None:
-        sources.extend(_selected(run, include_request_content))
-        if not run.is_dir():
-            sources.append(run)
-    sources.extend(artifacts)
-    sources = list(dict.fromkeys(sources))
+    sources, selection_errors = _discover_sources(
+        fleet=fleet,
+        instance=instance,
+        run=run,
+        artifacts=artifacts,
+        include_request_content=include_request_content,
+        max_source_bytes=max_source_bytes,
+        deadline=deadline,
+        redactor=redactor,
+    )
+    manifest["sources"].extend(selection_errors)
     if activity is not None:
         activity.plan(len(sources) + len(SNAPSHOTS))
         if sources:
@@ -594,29 +783,51 @@ def render_bundle_summary(
 def run(args: argparse.Namespace) -> int:
     """Run `diagnostics collect` and return its exit status."""
     from .. import command_results
+    from ..fleet import remote as remote_mod
 
     command_results.set_operation("diagnostics collect")
     command_results.add_artifact("diagnostic_manifest", args.out / "manifest.json")
     activity = ToolActivity("diagnostics-collect")
     try:
-        token = read_token()
-        with live_activity(activity, title="narwhal diagnostics collect"):
-            manifest = asyncio.run(
-                collect(
-                    args.router,
-                    args.out,
-                    fleet=args.fleet,
-                    instance=args.instance,
-                    run=args.run,
-                    artifacts=tuple(args.artifact),
-                    source_timeout=args.source_timeout,
-                    timeout=args.timeout,
-                    max_source_bytes=args.max_source_bytes,
-                    include_request_content=args.include_request_content,
-                    token=token,
-                    activity=activity,
+        with contextlib.ExitStack() as stack:
+            router_url = args.router
+            run_dir = args.run
+            transport: httpx.AsyncBaseTransport | None = None
+            if (
+                args.run is not None
+                and (remote_loc := remote_mod.parse_remote_local(args.run)) is not None
+            ):
+                remote_run = remote_mod.RemoteRun(*remote_loc)
+                stack.callback(remote_run.close)
+                sock = remote_run.socket()
+                token = (
+                    read_token({"NARWHAL_ROUTER_TOKEN": remote_run.token})
+                    if remote_run.token
+                    else read_token()
                 )
-            )
+                transport = httpx.AsyncHTTPTransport(uds=os.fspath(sock))
+                router_url = remote_run.address or args.router
+                run_dir = None
+            else:
+                token = read_token()
+            with live_activity(activity, title="narwhal diagnostics collect"):
+                manifest = asyncio.run(
+                    collect(
+                        router_url,
+                        args.out,
+                        fleet=args.fleet,
+                        instance=args.instance,
+                        run=run_dir,
+                        artifacts=tuple(args.artifact),
+                        source_timeout=args.source_timeout,
+                        timeout=args.timeout,
+                        max_source_bytes=args.max_source_bytes,
+                        include_request_content=args.include_request_content,
+                        transport=transport,
+                        token=token,
+                        activity=activity,
+                    )
+                )
     except (OSError, ValueError) as exc:
         if command_results.json_mode():
             raise

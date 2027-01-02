@@ -232,6 +232,7 @@ def multiplex_streams(
     follow: bool = False,
     on_line: Callable[[LogLine], None] | None = None,
     procs: list[subprocess.Popen[str]] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[LogLine]:
     """Merge and redact log lines across `sources`, and follow live output when requested."""
     if not sources:
@@ -248,12 +249,15 @@ def multiplex_streams(
         return limited
 
     out_q: queue.Queue[LogLine | BaseException | None] = queue.Queue()
-    stop = threading.Event()
+    local_stop = threading.Event()
+
+    def stopping() -> bool:
+        return local_stop.is_set() or (stop_event is not None and stop_event.is_set())
 
     def worker(source: str, role: str, iterator: Iterator[str]) -> None:
         try:
             for raw in iterator:
-                if stop.is_set():
+                if stopping():
                     break
                 out_q.put(_redact_line(source, role, raw, redactor))
         except BaseException as exc:
@@ -272,6 +276,8 @@ def multiplex_streams(
     first_error: BaseException | None = None
     try:
         while finished < len(threads):
+            if stopping():
+                break
             try:
                 item = out_q.get(timeout=0.1)
             except queue.Empty:
@@ -282,13 +288,13 @@ def multiplex_streams(
             if isinstance(item, BaseException):
                 if first_error is None:
                     first_error = item
-                stop.set()
+                local_stop.set()
                 continue
             collected.append(item)
             if on_line is not None:
                 on_line(item)
     finally:
-        stop.set()
+        local_stop.set()
         for proc in procs or ():
             if proc.poll() is None:
                 with contextlib.suppress(OSError):
@@ -311,6 +317,7 @@ def _file_iterator(
     follow: bool,
     sleep: Callable[[float], None] = time.sleep,
     max_polls: int | None = None,
+    stop_event: threading.Event | None = None,
 ) -> Iterator[str]:
     yield from _tail_file_lines(path, tail)
     if not follow:
@@ -321,7 +328,11 @@ def _file_iterator(
         offset = 0
     polls = 0
     while max_polls is None or polls < max_polls:
-        sleep(FOLLOW_POLL_S)
+        if stop_event is not None:
+            if stop_event.wait(FOLLOW_POLL_S):
+                return
+        else:
+            sleep(FOLLOW_POLL_S)
         polls += 1
         try:
             size = path.stat().st_size
@@ -350,6 +361,7 @@ def read_local_logs(
     on_line: Callable[[LogLine], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     max_polls: int | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[LogLine]:
     """Read or follow redacted log files from a local or SSH run directory."""
     files = discover_local_logs(run_dir, stage=stage, role=role, targets=targets)
@@ -357,11 +369,25 @@ def read_local_logs(
         (
             source,
             inferred,
-            _file_iterator(path, tail=tail, follow=follow, sleep=sleep, max_polls=max_polls),
+            _file_iterator(
+                path,
+                tail=tail,
+                follow=follow,
+                sleep=sleep,
+                max_polls=max_polls,
+                stop_event=stop_event,
+            ),
         )
         for source, inferred, path in files
     ]
-    return multiplex_streams(sources, redactor, tail=tail, follow=follow, on_line=on_line)
+    return multiplex_streams(
+        sources,
+        redactor,
+        tail=tail,
+        follow=follow,
+        on_line=on_line,
+        stop_event=stop_event,
+    )
 
 
 def _stream_subprocess(
@@ -450,6 +476,7 @@ def read_kubernetes_logs(
     run_cmd: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     popen: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
     on_line: Callable[[LogLine], None] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[LogLine]:
     """Stream and redact logs from matching Kubernetes pods."""
     binary = kubectl or environ.get("NARWHAL_KUBECTL") or shutil.which("kubectl")
@@ -474,7 +501,13 @@ def read_kubernetes_logs(
             argv.extend(["-c", container])
         sources.append((pod, comp, _stream_subprocess(argv, popen=popen, procs=procs)))
     return multiplex_streams(
-        sources, redactor, tail=tail, follow=follow, on_line=on_line, procs=procs
+        sources,
+        redactor,
+        tail=tail,
+        follow=follow,
+        on_line=on_line,
+        procs=procs,
+        stop_event=stop_event,
     )
 
 
@@ -537,6 +570,7 @@ def read_ssh_container_logs(
     follow: bool = False,
     popen: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
     on_line: Callable[[LogLine], None] | None = None,
+    stop_event: threading.Event | None = None,
 ) -> list[LogLine]:
     """Stream and redact `docker logs` over SSH across remote container entries."""
     procs: list[subprocess.Popen[str]] = []
@@ -560,7 +594,13 @@ def read_ssh_container_logs(
         for source, role, destination, container in entries
     ]
     return multiplex_streams(
-        sources, redactor, tail=tail, follow=follow, on_line=on_line, procs=procs
+        sources,
+        redactor,
+        tail=tail,
+        follow=follow,
+        on_line=on_line,
+        procs=procs,
+        stop_event=stop_event,
     )
 
 
